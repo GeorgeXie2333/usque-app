@@ -327,6 +327,14 @@ const Map<String, String> kRuCatalog = <String, String>{
       'Если включены «Постоянная VPN» и «Блокировать соединения без VPN», невыбранные приложения блокируются, а не направляются в обход туннеля.',
   'per_app_proxy_tunnel_hint':
       'Действует, когда VPN включён. Прокси SOCKS5 и HTTP не фильтруют трафик по приложениям.',
+  'per_app_bypass_enable': 'Исключить выбранные приложения',
+  'per_app_bypass_on': 'Исключено приложений: {count}',
+  'per_app_bypass_help':
+      'Отмеченные приложения подключаются напрямую, без VPN. Все остальные приложения, включая новые, используют VPN.',
+  'per_app_bypass_scope':
+      'Исключённые приложения не проходят через Usque, поэтому его DNS, блокировка рекламы и правила маршрутизации к ним не применяются.',
+  'per_app_bypass_lockdown_help':
+      'Если включены «Постоянная VPN» и «Блокировать соединения без VPN», исключённые приложения блокируются, а не подключаются напрямую.',
   'per_app_search': 'Поиск приложений',
   'per_app_show_system': 'Показывать системные приложения',
   'per_app_select_visible': 'Выбрать видимые',
@@ -353,7 +361,7 @@ const Map<String, String> kRuCatalog = <String, String>{
       'Проверяйте проблемы подключения, экспортируйте журналы и управляйте локальными данными.',
   'engine_status': 'Сведения о подключении',
   'version': 'Версия',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.3.6-beta.1',
   'logs': 'Локальные журналы',
   'export_diagnostics': 'Экспортировать диагностический пакет',
   'diagnostics_saved': 'Диагностический пакет сохранён в',
@@ -403,6 +411,10 @@ const Map<String, String> kRuCatalog = <String, String>{
   'bypass_unsupported':
       'Эта версия Usque не поддерживает свои цели обхода. Проверьте обновления в Настройках.',
   'bypass_limit': 'Не более 256 правил адресов и 256 доменов.',
+  'routing_limit':
+      'Не более 4096 правил адресов и 4096 доменов, всего до 384 КБ текста правил.',
+  'routing_search': 'Поиск правил',
+  'routing_show_more': 'Показать ещё (осталось {count})',
   'bypass_line_error': 'Строка {line}: {reason}',
   'bypass_summary': 'Регионов: {countries} · Своих целей: {targets}',
   'geo_direct_help':

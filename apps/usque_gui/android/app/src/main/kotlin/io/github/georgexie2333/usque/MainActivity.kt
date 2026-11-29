@@ -211,6 +211,14 @@ class MainActivity : FlutterFragmentActivity() {
                 connectWithPermission(profileJson, mode, result)
             }
 
+            override fun retryAfterValidation(
+                mode: String,
+                result: MethodChannel.Result,
+                onGranted: () -> Unit,
+            ) {
+                permissionCoordinator.connect(result, mode == "vpn", onGranted)
+            }
+
             override fun selectDiagnosticsDestination(
                 result: MethodChannel.Result,
                 payload: AndroidEngineMethodHandler.DiagnosticExportPayload,
@@ -289,15 +297,10 @@ class MainActivity : FlutterFragmentActivity() {
 
             override fun loadPerAppProxy(): Map<String, Any?> = PerAppProxyStore.load(this@MainActivity).toMap()
 
-            override fun savePerAppProxy(
-                enabled: Boolean,
-                packageNames: List<String>,
-            ): Map<String, Any?> =
+            override fun savePerAppProxy(settings: PerAppProxySettings): Map<String, Any?> =
                 PerAppProxyStore
-                    .save(
-                        this@MainActivity,
-                        PerAppProxySettings(enabled = enabled, packageNames = packageNames),
-                    ).toMap() + mapOf("revision" to PerAppProxyStore.preferences(this@MainActivity).revision())
+                    .save(this@MainActivity, settings)
+                    .toMap() + mapOf("revision" to PerAppProxyStore.preferences(this@MainActivity).revision())
 
             override fun getUpdateCacheDirectory(): String {
                 updateInstaller.prepareCache()
@@ -1046,13 +1049,23 @@ class MainActivity : FlutterFragmentActivity() {
         mode: String,
         result: MethodChannel.Result,
     ) {
-        val intent =
-            Intent(this, UsqueVpnService::class.java)
-                .setAction(UsqueVpnService.ACTION_CONNECT)
-                .putExtra(UsqueVpnService.EXTRA_PROFILE_JSON, profileJson)
+        var handoff: LargeIpcPayload.Handoff? = null
         try {
+            val extras = Bundle()
+            handoff =
+                LargeIpcPayload.putString(
+                    LargeIpcPayload.directory(this),
+                    extras,
+                    UsqueVpnService.EXTRA_PROFILE_JSON,
+                    profileJson,
+                )
+            val intent =
+                Intent(this, UsqueVpnService::class.java)
+                    .setAction(UsqueVpnService.ACTION_CONNECT)
+                    .putExtras(extras)
             ContextCompat.startForegroundService(this, intent)
         } catch (error: Exception) {
+            handoff?.let { LargeIpcPayload.discard(listOf(it)) }
             result.error(
                 "ENGINE_START_FAILED",
                 "Android could not start the network service.",

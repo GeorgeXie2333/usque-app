@@ -70,6 +70,11 @@ class UsqueVpnService : VpnService() {
         const val MSG_TILE_SNAPSHOT = 21
         const val MSG_PROTON_VPN = 22
         const val MSG_SCENARIOS = 23
+        const val MSG_ENDPOINT_SUBSCRIPTIONS = 24
+        const val CONTROL_SERVICE_INACTIVE = "CONTROL_SERVICE_INACTIVE"
+        private val settingsRequestMessages =
+            setOf(MSG_SCENARIOS, MSG_ENDPOINT_SUBSCRIPTIONS, MSG_SAVE_SETTINGS, MSG_GET_SETTINGS)
+        const val MSG_ENDPOINT_SUBSCRIPTION_EVENT = 25
 
         private const val NATIVE_STATUS_INTERVAL_MILLIS = 1_000L
         private const val PHYSICAL_NETWORK_WAIT_MILLIS = 8_000L
@@ -80,7 +85,9 @@ class UsqueVpnService : VpnService() {
         internal const val LAST_PROFILE = "last_profile_json"
         internal const val START_ON_BOOT = "start_on_boot"
         internal const val TILE_VPN_ACTIVE = "tile_vpn_active"
-        private const val MAX_PROFILE_BYTES = 256 * 1024
+        internal const val TILE_VPN_PROTECTION_RETAINED = "tile_vpn_protection_retained"
+        internal const val TILE_PROTECTION_ACTIVE_ERROR = "TILE_PROTECTION_ACTIVE"
+        private const val MAX_PROFILE_BYTES = LargeIpcPayload.MAX_PROFILE_BYTES
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -144,6 +151,11 @@ class UsqueVpnService : VpnService() {
     private val clearAllRequested = AtomicBoolean()
     private val activeProfileJson = AtomicReference<String?>(null)
     private val settingsExecutor = Executors.newSingleThreadExecutor()
+    private val subscriptionExecutor =
+        Executors.newCachedThreadPool { task ->
+            Thread(task, "usque-android-sub").apply { isDaemon = true }
+        }
+    private val handoffDirectory: File by lazy { LargeIpcPayload.directory(this) }
     private val settingsApplication = NetworkSettingsApplicationTracker()
     private var settingsStateJson: String? = null
     private var settingsUncertain = false
@@ -210,14 +222,28 @@ class UsqueVpnService : VpnService() {
     private val statusTaskLock = Any()
     private var statusTaskGeneration = 0L
     private var statusTask: ScheduledFuture<*>? = null
-    private var gateHandoffGeneration = -1L
 
     private val controlMessenger =
         Messenger(
             Handler(Looper.getMainLooper()) { message ->
+                // Large requests arrive as file handoffs; resolve them once here.
+                LargeIpcPayload.inline(handoffDirectory, message.peekData())
+                // A destroyed instance can still receive messages through a
+                // client's stale Messenger. Answer at once instead of letting
+                // the request wait for its timeout; the client rebinds a
+                // write, and reads fall back to the saved configuration.
+                if (destroyed && message.what in settingsRequestMessages) {
+                    replySettings(Message.obtain(message), null, CONTROL_SERVICE_INACTIVE)
+                    return@Handler true
+                }
                 when (message.what) {
                     MSG_SCENARIOS -> {
                         networkSettingsRequest(Message.obtain(message))
+                        true
+                    }
+
+                    MSG_ENDPOINT_SUBSCRIPTIONS -> {
+                        endpointSubscriptionRequest(Message.obtain(message))
                         true
                     }
 
@@ -236,13 +262,7 @@ class UsqueVpnService : VpnService() {
                             if (!eventClients.contains(client)) eventClients += client
                             sendEvent(client)
                             settingsStateJson?.let { json ->
-                                runCatching {
-                                    client.send(
-                                        Message.obtain(null, MSG_SETTINGS_EVENT).apply {
-                                            data = Bundle().apply { putString("network_settings", json) }
-                                        },
-                                    )
-                                }
+                                sendSettings(client, Message.obtain(null, MSG_SETTINGS_EVENT), json)
                             }
                         }
                         true
@@ -356,6 +376,8 @@ class UsqueVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        // Credential storage is unavailable before unlock; the next start sweeps.
+        settingsExecutor.execute { runCatching { LargeIpcPayload.sweep(handoffDirectory) } }
         logStore.resume()
         recordLog(AndroidLogStore.Event.SERVICE_CREATED)
         notifications.createChannel()
@@ -514,7 +536,9 @@ class UsqueVpnService : VpnService() {
         startedConnectionOwner = true
         when (intent?.action) {
             ACTION_CONNECT -> {
-                beginConnection(intent.getStringExtra(EXTRA_PROFILE_JSON) ?: "{}")
+                beginConnection(
+                    LargeIpcPayload.getString(handoffDirectory, intent.extras, EXTRA_PROFILE_JSON) ?: "{}",
+                )
             }
 
             ACTION_DISCONNECT -> {
@@ -610,6 +634,9 @@ class UsqueVpnService : VpnService() {
         submitNativeStop(beginNativeStop(previousLogContext))
         engineExecutor.shutdownNow()
         settingsExecutor.shutdownNow()
+        // NativeEngine.cancel() above already cancelled in-flight downloads
+        // and probes; no new subscription work may start on this service.
+        subscriptionExecutor.shutdownNow()
         statusExecutor.shutdownNow()
         stopExecutor.shutdown()
         networkMonitor.unregister(getSystemService(ConnectivityManager::class.java))
@@ -684,7 +711,13 @@ class UsqueVpnService : VpnService() {
                 broadcastSnapshot()
                 return
             }
-        if (continuous && nativeRuntimeActive.get() && activeProfileJson.get() == profileJson) {
+        // Only a repeated user connect intent may join the running continuous
+        // session. A settings or reconfigure cold reconnect has already
+        // published its target as the active profile and must still restart.
+        if (
+            continuous && newSession && settingsToken == null && !networkRecovery &&
+            nativeRuntimeActive.get() && activeProfileJson.get() == profileJson
+        ) {
             NativeEngine.wakeRecovery()
             return
         }
@@ -1372,19 +1405,42 @@ class UsqueVpnService : VpnService() {
         request?.let(::replyWithSnapshot)
     }
 
+    private fun isVpnProtectionRetained(): Boolean = tunnel.get()?.fileDescriptor?.valid() == true
+
     private fun toggleFromTile(request: Message) {
         val anyFrontendActive = activeProfileJson.get() != null
         val vpnFrontendActive = anyFrontendActive && activeMode.get() == "vpn"
-        if (vpnFrontendActive) {
-            disconnect(stopService = true, request = request)
-        } else if (anyFrontendActive) {
-            replyControlError(
-                request,
-                "TILE_VPN_FRONTEND_INACTIVE",
-                AndroidLocaleController.getString(this, R.string.tile_proxy_only),
+        when (
+            QuickSettingsTileState.toggleAction(
+                phase = snapshotState.phase,
+                anyFrontendActive = anyFrontendActive,
+                vpnFrontendActive = vpnFrontendActive,
+                protectionRetained = isVpnProtectionRetained(),
             )
-        } else {
-            connectLastProfile(request)
+        ) {
+            QuickSettingsTileState.ToggleAction.OPEN_APP_PROTECTION_ACTIVE -> {
+                replyControlError(
+                    request,
+                    TILE_PROTECTION_ACTIVE_ERROR,
+                    AndroidLocaleController.getString(this, R.string.tile_open_app),
+                )
+            }
+
+            QuickSettingsTileState.ToggleAction.DISCONNECT -> {
+                disconnect(stopService = true, request = request)
+            }
+
+            QuickSettingsTileState.ToggleAction.ERROR_PROXY_ONLY -> {
+                replyControlError(
+                    request,
+                    "TILE_VPN_FRONTEND_INACTIVE",
+                    AndroidLocaleController.getString(this, R.string.tile_proxy_only),
+                )
+            }
+
+            QuickSettingsTileState.ToggleAction.CONNECT -> {
+                connectLastProfile(request)
+            }
         }
     }
 
@@ -1393,6 +1449,7 @@ class UsqueVpnService : VpnService() {
             QuickSettingsTileState.fromSnapshot(
                 snapshotState.phase,
                 activeProfileJson.get() != null && activeMode.get() == "vpn",
+                isVpnProtectionRetained(),
             )
         if (nextPresentation == lastTilePresentation) return
         lastTilePresentation = nextPresentation
@@ -1431,7 +1488,7 @@ class UsqueVpnService : VpnService() {
                 return
             }
         if (permissionRequired) {
-            fail(generation, "VPN permission is not granted.")
+            fail(generation, "VPN_PERMISSION_DENIED", "VPN permission is not granted.")
             return
         }
 
@@ -1889,6 +1946,17 @@ class UsqueVpnService : VpnService() {
                 }
                 if (added == 0) {
                     throw PerAppProxyEmptyException()
+                }
+            }
+
+            is PerAppPlan.Disallow -> {
+                for (excluded in plan.packages) {
+                    try {
+                        builder.addDisallowedApplication(excluded)
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        // Uninstalled between planning and establish; it has
+                        // no traffic left to exclude, so the tunnel stays whole.
+                    }
                 }
             }
         }
@@ -2578,13 +2646,27 @@ class UsqueVpnService : VpnService() {
     private fun publishSettings(json: String) {
         settingsStateJson = json
         eventClients.toList().forEach { client ->
-            runCatching {
-                client.send(
-                    Message.obtain(null, MSG_SETTINGS_EVENT).apply {
-                        data = Bundle().apply { putString("network_settings", json) }
-                    },
-                )
-            }
+            sendSettings(client, Message.obtain(null, MSG_SETTINGS_EVENT), json)
+        }
+    }
+
+    /** Each client gets its own handoff; an undelivered one is removed at once. */
+    private fun sendSettings(
+        client: Messenger?,
+        message: Message,
+        json: String?,
+        error: String? = null,
+    ) {
+        var handoff: LargeIpcPayload.Handoff? = null
+        try {
+            message.data =
+                Bundle().apply {
+                    handoff = LargeIpcPayload.putString(handoffDirectory, this, "network_settings", json)
+                    putString("settings_error", error)
+                }
+            requireNotNull(client).send(message)
+        } catch (_: Exception) {
+            handoff?.let { LargeIpcPayload.discard(listOf(it)) }
         }
     }
 
@@ -2593,16 +2675,205 @@ class UsqueVpnService : VpnService() {
         json: String?,
         error: String?,
     ) {
-        runCatching {
-            request.replyTo?.send(
-                Message.obtain(null, request.what, request.arg1, 0).apply {
-                    data =
+        request.replyTo?.let { client ->
+            sendSettings(client, Message.obtain(null, request.what, request.arg1, 0), json, error)
+        }
+    }
+
+    @Keep
+    fun onEndpointSubscriptionProbeProgress(json: String) {
+        mainHandler.post {
+            if (destroyed) return@post
+            eventClients.toList().forEach { client ->
+                var handoff: LargeIpcPayload.Handoff? = null
+                try {
+                    val message = Message.obtain(null, MSG_ENDPOINT_SUBSCRIPTION_EVENT)
+                    message.data =
                         Bundle().apply {
-                            putString("network_settings", json)
-                            putString("settings_error", error)
+                            handoff = LargeIpcPayload.putString(handoffDirectory, this, "probe_progress", json)
                         }
-                },
+                    client.send(message)
+                } catch (_: Exception) {
+                    handoff?.let { LargeIpcPayload.discard(listOf(it)) }
+                }
+            }
+        }
+    }
+
+    private fun endpointSubscriptionRequest(request: Message) {
+        if (clearAllRequested.get() || destroyed) {
+            replySettings(request, null, "SUBSCRIPTION_STORAGE_UNAVAILABLE")
+            return
+        }
+        val rawRequest = request.data.getString("settings_request").orEmpty()
+        val parsedRequest = runCatching { JSONObject(rawRequest) }.getOrNull()
+        val action = parsedRequest?.optString("action")
+        val validActions =
+            setOf(
+                "list",
+                "add",
+                "update",
+                "delete",
+                "refresh",
+                "cancel_refresh",
+                "select_endpoint",
+                "deactivate",
+                "set_pinned",
+                "start_probe",
+                "cancel_probe",
             )
+        if (action == null || action !in validActions) {
+            replySettings(request, null, "SUBSCRIPTION_INVALID_REQUEST")
+            return
+        }
+        val generation = connectionGeneration.get()
+        settingsApplication.cancelIfStale(generation)
+        val phase = snapshotState.phase
+        val available =
+            !destroyed && !settingsApplication.busy && !settingsUncertain && !runtimeReconfigureInFlight &&
+                nativeRuntimeActive.get() && phase in setOf("connected", "degraded")
+        // An update can re-tier the active subscription and clear its binding,
+        // so it joins the settings transaction and its reconnect like delete.
+        val mutatingEndpoint = action in setOf("select_endpoint", "deactivate", "delete", "update")
+        if (mutatingEndpoint &&
+            (
+                settingsApplication.busy || settingsUncertain || runtimeReconfigureInFlight ||
+                    phase !in setOf("disconnected", "idle", "error", "connected", "degraded")
+            )
+        ) {
+            replySettings(request, null, "SUBSCRIPTION_BUSY")
+            return
+        }
+        val token = if (mutatingEndpoint && available) settingsApplication.begin(generation) else null
+        val executor = if (mutatingEndpoint) settingsExecutor else subscriptionExecutor
+        executor.execute {
+            var secret = ByteArray(0)
+            val outcome =
+                runCatching {
+                    val envelope =
+                        JSONObject()
+                            .put("request", parsedRequest)
+                            .put("phase", phase)
+                            .put("available", available)
+                            .put("session_id", generation.toString())
+                            .put("allow_physical", cataloguePhysicalAllowed())
+                    if (action == "start_probe") {
+                        val catalog =
+                            JSONObject(
+                                requireNotNull(
+                                    NativeEngine.applyProfileCommand(
+                                        settingsPath,
+                                        """{"command":"list_profiles"}""",
+                                    ),
+                                ),
+                            )
+                        val activeId = catalog.optString("active_profile_id")
+                        val profiles = catalog.optJSONArray("profiles")
+                        val activeProfile =
+                            if (profiles != null) {
+                                (0 until profiles.length())
+                                    .asSequence()
+                                    .map { profiles.getJSONObject(it) }
+                                    .firstOrNull { it.optString("id") == activeId }
+                            } else {
+                                null
+                            }
+                        if (activeId.isBlank() || activeProfile == null) {
+                            error("WARP_IDENTITY_REQUIRED")
+                        }
+                        secret = loadWarpSecret(activeId, activeProfile.toString(), readOnly = true)
+                            ?: error("WARP_IDENTITY_REQUIRED")
+                    }
+                    JSONObject(
+                        requireNotNull(
+                            NativeEngine.endpointSubscriptionCommand(
+                                settingsPath,
+                                envelope.toString(),
+                                secret,
+                                this,
+                            ),
+                        ),
+                    )
+                }.also {
+                    secret.fill(0)
+                }
+            mainHandler.post {
+                val source = outcome.getOrNull()
+                if (source == null) {
+                    if (token != null) settingsApplication.finish(token, generation)
+                    val msg = outcome.exceptionOrNull()?.message
+                    val code =
+                        msg?.takeIf {
+                            it.matches(Regex("(SUBSCRIPTION_[A-Z_]{1,64}|WARP_IDENTITY_REQUIRED)"))
+                        } ?: "SUBSCRIPTION_STORAGE_UNAVAILABLE"
+                    replySettings(request, null, code)
+                    return@post
+                }
+                val target = source.optJSONObject("target")?.toString()
+                source.remove("target")
+                val settingsObj = source.optJSONObject("network_settings")
+                val settings = settingsObj?.toString()
+                val committedOpId =
+                    parsedRequest.optString("operation_id").ifEmpty {
+                        settingsObj?.optString("operation_id").orEmpty()
+                    }
+                source.remove("network_settings")
+                if (isCurrent(generation) && (token == null || settingsApplication.owns(token, generation))) {
+                    if (settings != null) publishSettings(settings)
+                }
+                replySettings(request, source.toString(), null)
+                if (token == null || !isCurrent(generation) || !settingsApplication.owns(token, generation)) return@post
+                val phaseReady = snapshotState.phase == "connected" || snapshotState.phase == "degraded"
+                if (target == null || !phaseReady || committedOpId.isEmpty()) {
+                    settingsApplication.finish(token, generation)
+                    observeNetworkSettings()
+                    return@post
+                }
+                if (!settingsApplication.committed(token, generation, committedOpId)) return@post
+                val reply =
+                    Messenger(
+                        Handler(Looper.getMainLooper()) { replyMessage ->
+                            val currentGeneration = connectionGeneration.get()
+                            if (!isCurrent(currentGeneration)) return@Handler true
+                            val application =
+                                settingsApplication.runtimeReplied(token, currentGeneration) ?: return@Handler true
+                            val errorCode = replyMessage.data.getString("control_error_code")
+                            if (errorCode != null) {
+                                val failedGeneration = application.generation
+                                val failure = NetworkSettingsRuntimeFailure.fromReply(application, errorCode)
+                                settingsUncertain = failure.uncertain
+                                settingsApplication.finish(token, failedGeneration)
+                                settingsExecutor.execute {
+                                    val json =
+                                        runCatching {
+                                            NativeEngine.networkSettings(
+                                                settingsPath,
+                                                failure.command(application).toString(),
+                                            )
+                                        }.getOrNull()
+                                    mainHandler.post {
+                                        if (isCurrent(failedGeneration) && settingsApplication.isLatest(token) &&
+                                            json != null
+                                        ) {
+                                            publishSettings(json)
+                                        }
+                                    }
+                                }
+                                return@Handler true
+                            }
+                            observeNetworkSettings()
+                            refreshNativeSnapshot()
+                            true
+                        },
+                    )
+                reconfigureConnection(
+                    Message.obtain(null, MSG_RECONFIGURE).apply {
+                        replyTo = reply
+                        data = Bundle().apply { putString(EXTRA_PROFILE_JSON, target) }
+                    },
+                    settingsToken = token,
+                )
+            }
         }
     }
 
@@ -2630,31 +2901,9 @@ class UsqueVpnService : VpnService() {
         failureNetworkGeneration: Long = networkMonitor.generation(),
     ) {
         val merge = snapshotState.applyNativeSnapshot(source)
-        val gate = source.optJSONObject("vpn_gate")
-        val gateGeneration = gate?.optLong("generation", -1L) ?: -1L
-        if (gate?.optString("stage") == "configuring_network" &&
-            source.optJSONObject("final_network") != null &&
-            !runtimeReconfigureInFlight && gateGeneration != gateHandoffGeneration
-        ) {
-            val profileJson = activeProfileJson.get()
-            val profile = profileJson?.let { runCatching { AndroidVpnProfile.parse(it) }.getOrNull() }
-            if (profile?.vpnGateEnabled == true && VpnReconfigure.tunnelFrontendEnabled(JSONObject(profileJson))) {
-                gateHandoffGeneration = gateGeneration
-                val generation = connectionGeneration.get()
-                runtimeReconfigureInFlight = true
-                val request =
-                    Message.obtain(null, MSG_RECONFIGURE).apply {
-                        data = Bundle().apply { putLong("runtime_reconfigure_generation", generation) }
-                    }
-                engineExecutor.execute {
-                    if (isCurrent(generation)) {
-                        attachTunWhileRunning(generation, profileJson, request)
-                    } else {
-                        mainHandler.post { replyWithSnapshot(request) }
-                    }
-                }
-            }
-        }
+        // Startup and RECONFIGURE_NEED_ATTACH own TUN attachment directly; an
+        // established chain session already owns its attached TUN and must not
+        // re-run attachTunWhileRunning from periodic status snapshots.
         val publishObservedSnapshot = snapshotPublisher.observeNativeSnapshot()
         merge.cacheWrite?.let { write ->
             statusExecutor.execute {
@@ -2820,6 +3069,7 @@ class UsqueVpnService : VpnService() {
                         )
                         if (policy.protectedCapture && confirmed && !policy.killSwitch) accountHandoff.stable()
                     }
+                    notifyTileStateChanged()
                     broadcastSnapshot()
                 }
             }
@@ -2935,6 +3185,7 @@ class UsqueVpnService : VpnService() {
                 Bundle().apply {
                     putString(ServiceSnapshotState.WireKeys.PHASE, snapshotState.phase)
                     putBoolean(TILE_VPN_ACTIVE, activeProfileJson.get() != null && activeMode.get() == "vpn")
+                    putBoolean(TILE_VPN_PROTECTION_RETAINED, isVpnProtectionRetained())
                 }
             },
             fullSnapshot = ::snapshotBundle,
@@ -2950,6 +3201,10 @@ class UsqueVpnService : VpnService() {
             putBoolean(
                 TILE_VPN_ACTIVE,
                 activeProfileJson.get() != null && activeMode.get() == "vpn",
+            )
+            putBoolean(
+                TILE_VPN_PROTECTION_RETAINED,
+                isVpnProtectionRetained(),
             )
         }
 
@@ -3088,13 +3343,6 @@ class UsqueVpnService : VpnService() {
             secret.fill(0)
         }
 
-    private data class NativeStartFailure(
-        val code: String,
-        val message: String,
-        val gateStatus: String? = null,
-        val details: ServiceSnapshotState.FailureFields? = null,
-    )
-
     private fun withProxyPassword(
         profileJson: String,
         operation: (ByteArray) -> Int,
@@ -3220,72 +3468,14 @@ class UsqueVpnService : VpnService() {
         }.getOrNull() ?: ByteArray(0)
     }
 
-    private fun nativeStartFailure(result: Int): NativeStartFailure {
+    private fun nativeStartFailure(result: Int): ConnectionFailure {
         val nativeSnapshot =
             try {
                 NativeEngine.snapshot()?.let(::JSONObject)
             } catch (_: Exception) {
                 null
             }
-        val structuredCode = nativeSnapshot?.optNullableString("error_code")
-        val structuredMessage = nativeSnapshot?.optNullableString("warning")
-        val fallback =
-            when (result) {
-                NativeEngine.ERROR_INVALID_WARP_SECRET -> {
-                    NativeStartFailure(
-                        "IDENTITY_INVALID",
-                        "The stored WARP identity was rejected.",
-                    )
-                }
-
-                NativeEngine.ERROR_ALREADY_RUNNING -> {
-                    NativeStartFailure(
-                        "ANDROID_RUNTIME_FAILED",
-                        "Another native data channel is already running.",
-                    )
-                }
-
-                NativeEngine.ERROR_INVALID_PROFILE -> {
-                    NativeStartFailure(
-                        "ANDROID_RUNTIME_FAILED",
-                        "The Rust engine rejected this profile.",
-                    )
-                }
-
-                NativeEngine.ERROR_PLATFORM_FAILURE -> {
-                    NativeStartFailure(
-                        "ANDROID_RUNTIME_FAILED",
-                        "Android could not initialize the native runtime.",
-                    )
-                }
-
-                NativeEngine.ERROR_TRANSPORT_FAILURE -> {
-                    NativeStartFailure(
-                        "MASQUE_CONNECT_FAILED",
-                        "The MASQUE endpoint could not be reached with HTTP/3 or HTTP/2.",
-                    )
-                }
-
-                NativeEngine.ERROR_TUN_FAILURE -> {
-                    NativeStartFailure(
-                        "ANDROID_RUNTIME_FAILED",
-                        "The Rust engine could not own the VPN interface.",
-                    )
-                }
-
-                else -> {
-                    NativeStartFailure(
-                        "ANDROID_RUNTIME_FAILED",
-                        "The native engine rejected the network request ($result).",
-                    )
-                }
-            }
-        return NativeStartFailure(
-            structuredCode?.take(64) ?: fallback.code,
-            structuredMessage?.take(512) ?: fallback.message,
-            VpnGateFields.status(nativeSnapshot?.optJSONObject("vpn_gate"))?.let { JSONObject(it).toString() },
-            nativeSnapshot?.let { ServiceSnapshotState.fromNativeJson(it).failure },
-        )
+        return ConnectionFailure.fromNativeStartResult(result, nativeSnapshot)
     }
 
     private fun safeMessage(error: Exception): String = (error.message ?: error.javaClass.simpleName).take(256)

@@ -101,6 +101,14 @@ internal class AndroidEngineMethodHandler(
             result: MethodChannel.Result,
         )
 
+        fun retryAfterValidation(
+            mode: String,
+            result: MethodChannel.Result,
+            onGranted: () -> Unit,
+        ) {
+            onGranted()
+        }
+
         fun selectDiagnosticsDestination(
             result: MethodChannel.Result,
             payload: DiagnosticExportPayload,
@@ -142,10 +150,7 @@ internal class AndroidEngineMethodHandler(
 
         fun loadPerAppProxy(): Map<String, Any?>
 
-        fun savePerAppProxy(
-            enabled: Boolean,
-            packageNames: List<String>,
-        ): Map<String, Any?>
+        fun savePerAppProxy(settings: PerAppProxySettings): Map<String, Any?>
 
         fun getUpdateCacheDirectory(): String = ""
 
@@ -200,6 +205,8 @@ internal class AndroidEngineMethodHandler(
 
         fun readPersistedScenarios(configPath: String): String? = null
 
+        fun readPersistedEndpointSubscriptions(configPath: String): String? = null
+
         fun isReady(): Boolean
 
         fun applyProfileCommand(
@@ -243,6 +250,14 @@ internal class AndroidEngineMethodHandler(
             NativeEngine.scenarioCommand(
                 configPath,
                 """{"request":{"action":"list"},"phase":"unknown","available":false,"session_id":"","vpn_authorized":false}""",
+            )
+
+        override fun readPersistedEndpointSubscriptions(configPath: String): String? =
+            NativeEngine.endpointSubscriptionCommand(
+                configPath,
+                """{"request":{"action":"list"},"phase":"disconnected","available":false,"session_id":"","allow_physical":false}""",
+                ByteArray(0),
+                null,
             )
 
         override fun isReady(): Boolean = NativeEngine.isReady()
@@ -422,10 +437,38 @@ internal class AndroidEngineMethodHandler(
             "scenarioCommand" -> {
                 val request = flutterValueToJson(call.arguments)
                 val passive = runCatching { ScenarioFields.action(request) == "list" }.getOrDefault(false)
-                controlClient.requestScenarios(
-                    request,
-                    if (passive) persistedReadFallback(result, scenario = true) else result,
-                )
+                if (passive) {
+                    controlClient.requestScenarios(request, persistedReadFallback(result, scenario = true))
+                } else {
+                    // A scene may bind a tier-matched subscription.
+                    afterEntitlementSync(result) { controlClient.requestScenarios(request, result) }
+                }
+            }
+
+            "endpointSubscriptionCommand" -> {
+                if (call.arguments !is Map<*, *>) {
+                    result.error("SUBSCRIPTION_INVALID_REQUEST", "The subscription request is malformed.", null)
+                    return
+                }
+                val request = flutterValueToJson(call.arguments)
+                val passive = runCatching { JSONObject(request).optString("action") == "list" }.getOrDefault(false)
+                val generation = dataGeneration.get()
+                identityExecutor.execute {
+                    // Only commands that bind or probe need a fresh tier. A
+                    // passive list refresh skips the Keystore reads; connects,
+                    // saves and scenes sync before using the tier anyway.
+                    if (!passive) runCatching { syncConsumerEntitlements() }
+                    mainScheduler.post {
+                        if (generation != dataGeneration.get() || controlClient.isClosed) {
+                            result.error("ENGINE_IPC_CLOSED", "The subscription service is unavailable.", null)
+                        } else {
+                            controlClient.requestEndpointSubscriptions(
+                                request,
+                                if (passive) persistedEndpointSubscriptionFallback(result) else result,
+                            )
+                        }
+                    }
+                }
             }
 
             "beginControlOperation" -> {
@@ -451,16 +494,12 @@ internal class AndroidEngineMethodHandler(
                     } else {
                         null
                     }
-                controlClient.requestNetworkSettings(
-                    request,
-                    if (request ==
-                        null
-                    ) {
-                        persistedReadFallback(result, scenario = false)
-                    } else {
-                        result
-                    },
-                )
+                if (request == null) {
+                    controlClient.requestNetworkSettings(null, persistedReadFallback(result, scenario = false))
+                } else {
+                    // Subscription bindings are resolved for the account tier.
+                    afterEntitlementSync(result) { controlClient.requestNetworkSettings(request, result) }
+                }
             }
 
             "getCapabilities" -> {
@@ -471,7 +510,7 @@ internal class AndroidEngineMethodHandler(
                             "h3_congestion_control_algorithms" to CongestionControlSettings.capabilities(native),
                             "tls_fingerprints" to TlsFingerprintSettings.capabilities(native),
                             "max_masque_connections" to MasqueConnectionSettings.maximum(native),
-                        ),
+                        ) + RoutingLimitSettings.capabilities(native),
                 )
             }
 
@@ -544,12 +583,7 @@ internal class AndroidEngineMethodHandler(
             }
 
             "retry" -> {
-                connectionIntent.incrementAndGet()
-                activityCommands.cancelPendingVpnConnection(
-                    "VPN_PERMISSION_CANCELLED",
-                    "A newer connection was requested.",
-                )
-                controlClient.requestRetry(result, call.argument<Boolean>("continuous") == true)
+                retry(call, result)
             }
 
             "connect" -> {
@@ -838,25 +872,47 @@ internal class AndroidEngineMethodHandler(
         call: MethodCall,
         result: MethodChannel.Result,
     ) {
-        val enabled = call.argument<Boolean>("enabled")
+        val enabled = call.argument<Any?>("enabled")
+        val rawMode = call.argument<Any?>("mode")
         val rawNames = call.argument<List<*>>("package_names")
-        if (enabled == null || rawNames == null) {
+        val rawBypass =
+            if (call.hasArgument("bypass_package_names")) {
+                call.argument<Any?>("bypass_package_names")
+            } else {
+                emptyList<String>()
+            }
+        // A client that predates the mode field sends only the INCLUDE flag.
+        val mode =
+            when {
+                rawMode is String -> PerAppMode.parse(rawMode)
+                rawMode == null && enabled is Boolean -> if (enabled) PerAppMode.INCLUDE else PerAppMode.OFF
+                else -> null
+            }
+        if (mode == null || (enabled != null && enabled !is Boolean) || rawNames == null || rawBypass !is List<*>) {
             result.error("INVALID_ARGUMENT", "The per-app proxy setting is malformed.", null)
             return
         }
         val packageNames = rawNames.mapNotNull { item -> item as? String }
-        if (packageNames.size != rawNames.size) {
+        val bypassPackageNames = rawBypass.mapNotNull { item -> item as? String }
+        if (packageNames.size != rawNames.size || bypassPackageNames.size != rawBypass.size) {
             result.error("INVALID_ARGUMENT", "The per-app package list is malformed.", null)
             return
         }
         try {
-            val saved = activityCommands.savePerAppProxy(enabled, packageNames)
+            val saved =
+                activityCommands.savePerAppProxy(
+                    PerAppProxySettings(
+                        mode = mode,
+                        packageNames = packageNames,
+                        bypassPackageNames = bypassPackageNames,
+                    ),
+                )
             controlClient.notifyApplyPerApp((saved["revision"] as? Number)?.toLong() ?: 0L)
             result.success(saved)
         } catch (error: PerAppProxyStoreException) {
             val message =
                 if (error.code == ANDROID_PER_APP_EMPTY) {
-                    "Select at least one installed app before enabling per-app proxy."
+                    "Select at least one installed app before enabling per-app routing."
                 } else {
                     "The per-app proxy setting is invalid."
                 }
@@ -1786,6 +1842,105 @@ internal class AndroidEngineMethodHandler(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private fun persistedEndpointSubscriptionFallback(result: MethodChannel.Result): MethodChannel.Result {
+        val generation = dataGeneration.get()
+        return object : MethodChannel.Result {
+            override fun success(value: Any?) = result.success(value)
+
+            override fun notImplemented() = result.notImplemented()
+
+            override fun error(
+                code: String,
+                message: String?,
+                details: Any?,
+            ) {
+                if (code != "CONTROL_SERVICE_INACTIVE") {
+                    result.error(code, message, details)
+                    return
+                }
+                identityExecutor.execute {
+                    val read =
+                        runCatching {
+                            check(generation == dataGeneration.get() && !controlClient.isClosed)
+                            NetworkSettingsFields.decodeObject(
+                                requireNotNull(engineBridge.readPersistedEndpointSubscriptions(profileConfigPath)),
+                            )
+                        }
+                    mainScheduler.post {
+                        if (generation != dataGeneration.get() || controlClient.isClosed) {
+                            result.error("ENGINE_REQUEST_CANCELLED", "The subscription read was retired.", null)
+                        } else {
+                            read.fold(
+                                onSuccess = result::success,
+                                onFailure = {
+                                    result.error(
+                                        "SUBSCRIPTION_STORAGE_UNAVAILABLE",
+                                        "Saved endpoint subscriptions could not be read.",
+                                        null,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Mirrors every Consumer account's verified entitlement into Rust storage,
+     * clearing a value whose identity is no longer a valid Consumer license.
+     * Subscription tiers are resolved from this value, so a downgrade or an
+     * invalid identity must never keep a higher tier's binding usable.
+     */
+    private fun syncConsumerEntitlements() {
+        val catalog = loadProfileCatalog()
+        val profiles = catalog.optJSONArray("profiles") ?: return
+        for (index in 0 until profiles.length()) {
+            val profile = profiles.optJSONObject(index) ?: continue
+            val profileId = profile.optString("id")
+            if (profileId.isBlank()) continue
+            val provider = runCatching { storedIdentityProvider(profileId, profile) }.getOrNull() ?: continue
+            if (provider.provider != "consumer") continue
+            val desired =
+                provider.entitlement
+                    ?.takeIf { provider.valid && (it == "free" || it == "warp_plus") }
+            val current = profile.optString("consumer_entitlement").takeIf { it.isNotEmpty() }
+            if (current == desired) continue
+            engineBridge.applyProfileCommand(
+                profileConfigPath,
+                JSONObject()
+                    .put("command", "set_consumer_entitlement")
+                    .put("profile_id", profileId)
+                    .put("entitlement", desired ?: JSONObject.NULL)
+                    .toString(),
+            )
+        }
+    }
+
+    private fun consumerMetadataEntitlement(metadata: ByteArray?): String? =
+        metadata
+            ?.let { runCatching { JSONObject(it.toString(Charsets.UTF_8)).optString("entitlement") }.getOrNull() }
+            ?.takeIf { it == "free" || it == "warp_plus" }
+
+    /** Runs [action] on the main thread after a best-effort entitlement sync. */
+    private fun afterEntitlementSync(
+        result: MethodChannel.Result,
+        action: () -> Unit,
+    ) {
+        val generation = dataGeneration.get()
+        identityExecutor.execute {
+            runCatching { syncConsumerEntitlements() }
+            mainScheduler.post {
+                if (generation != dataGeneration.get() || controlClient.isClosed) {
+                    result.error("ENGINE_IPC_CLOSED", "The engine request was retired.", null)
+                } else {
+                    action()
                 }
             }
         }
@@ -2723,6 +2878,8 @@ internal class AndroidEngineMethodHandler(
                         )
                 if (method == "zeroTrust") {
                     commitCommand.put("organization", team)
+                } else {
+                    consumerMetadataEntitlement(metadata)?.let { commitCommand.put("entitlement", it) }
                 }
                 val response =
                     engineBridge.applyProfileCommand(
@@ -3277,6 +3434,58 @@ internal class AndroidEngineMethodHandler(
         }
     }
 
+    private fun retry(
+        call: MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        if (!engineBridge.isReady()) {
+            result.error(
+                "ENGINE_UNAVAILABLE",
+                "The Rust data channel is not available; no VPN interface was created.",
+                null,
+            )
+            return
+        }
+        val continuous = call.argument<Boolean>("continuous") == true
+        val intent = connectionIntent.incrementAndGet()
+        activityCommands.cancelPendingVpnConnection(
+            "VPN_PERMISSION_CANCELLED",
+            "A newer connection was requested.",
+        )
+        identityExecutor.execute {
+            val mode =
+                try {
+                    val catalog =
+                        requireNotNull(
+                            engineBridge.applyProfileCommand(profileConfigPath, """{"command":"list_profiles"}"""),
+                        )
+                    val profileJson = requireNotNull(CurrentAccountProfile.read(catalog))
+                    VpnReconfigure.canonicalMode(VpnReconfigure.tunnelFrontendEnabled(profileJson))
+                } catch (_: Exception) {
+                    null
+                }
+            mainScheduler.post {
+                if (intent != connectionIntent.get() || controlClient.isClosed) {
+                    result.error("ENGINE_REQUEST_CANCELLED", "The connection request was cancelled.", null)
+                } else if (mode == null) {
+                    result.error(
+                        "PROFILE_STORE_FAILED",
+                        "The saved account could not be loaded.",
+                        null,
+                    )
+                } else {
+                    activityCommands.retryAfterValidation(mode, result) {
+                        if (intent != connectionIntent.get() || controlClient.isClosed) {
+                            result.error("ENGINE_REQUEST_CANCELLED", "The connection request was cancelled.", null)
+                        } else {
+                            controlClient.requestRetry(result, continuous)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun connect(
         call: MethodCall,
         result: MethodChannel.Result,
@@ -3312,6 +3521,9 @@ internal class AndroidEngineMethodHandler(
         val intent = connectionIntent.incrementAndGet()
         identityExecutor.execute {
             try {
+                // The session hydrates a bound subscription for the account's
+                // current tier; mirror the verified entitlement first.
+                runCatching { syncConsumerEntitlements() }
                 val catalog =
                     requireNotNull(
                         engineBridge.applyProfileCommand(profileConfigPath, """{"command":"list_profiles"}"""),

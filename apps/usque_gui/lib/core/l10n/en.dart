@@ -322,6 +322,14 @@ const Map<String, String> kEnCatalog = <String, String>{
       'If Always-on VPN and Block connections without VPN are on, apps you do not select are blocked, not sent outside the tunnel.',
   'per_app_proxy_tunnel_hint':
       'Takes effect when VPN is on. SOCKS5 and HTTP proxies do not filter by app.',
+  'per_app_bypass_enable': 'Bypass selected apps',
+  'per_app_bypass_on': 'Bypassing {count} apps',
+  'per_app_bypass_help':
+      'Checked apps connect directly, outside the VPN. All other apps, including newly installed ones, use the VPN.',
+  'per_app_bypass_scope':
+      'Bypassed apps do not pass through Usque, so its DNS, ad blocking and routing rules do not apply to them.',
+  'per_app_bypass_lockdown_help':
+      'If Always-on VPN and Block connections without VPN are on, apps you bypass are blocked instead of connecting directly.',
   'per_app_search': 'Search apps',
   'per_app_show_system': 'Show system apps',
   'per_app_select_visible': 'Select visible',
@@ -348,7 +356,7 @@ const Map<String, String> kEnCatalog = <String, String>{
       'Check connection problems, export logs and manage local data.',
   'engine_status': 'Connection information',
   'version': 'Version',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.3.6-beta.1',
   'logs': 'Local logs',
   'export_diagnostics': 'Export diagnostic bundle',
   'diagnostics_saved': 'Diagnostic bundle saved to',
@@ -398,6 +406,10 @@ const Map<String, String> kEnCatalog = <String, String>{
   'bypass_unsupported':
       'This version of Usque does not support custom bypass targets. Check for updates in Settings.',
   'bypass_limit': 'At most 256 address rules and 256 domains.',
+  'routing_limit':
+      'At most 4096 address rules and 4096 domains, with up to 384 KB of rule text in total.',
+  'routing_search': 'Search rules',
+  'routing_show_more': 'Show more ({count} left)',
   'bypass_line_error': 'Line {line}: {reason}',
   'bypass_summary': '{countries} regions · {targets} custom targets',
   'geo_direct_help':

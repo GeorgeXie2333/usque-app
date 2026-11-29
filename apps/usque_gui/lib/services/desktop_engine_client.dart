@@ -40,7 +40,8 @@ class DesktopEngineClient
         LinuxServiceClient,
         MacosServiceClient,
         MacosKeychainClient,
-        AdsRulesClient {
+        AdsRulesClient,
+        EndpointSubscriptionClient {
   @override
   Future<MacosServiceState> getMacosServiceState() async =>
       MacosServiceState.fromMap(
@@ -200,6 +201,40 @@ class DesktopEngineClient
         }
         return result;
       });
+
+  @override
+  Future<Map<String, Object?>> endpointSubscriptionCommand(
+    Map<String, Object?> request,
+  ) {
+    Future<Map<String, Object?>> send() async {
+      final payload = ControlPayloadWriter()..string(1, jsonEncode(request));
+      final result = (await _request(
+        54,
+        payload.takeBytes(),
+      )).endpointSubscription;
+      if (result == null) {
+        throw const EngineException(
+          'SUBSCRIPTION_RESULT_UNKNOWN',
+          'The endpoint subscription result could not be confirmed.',
+        );
+      }
+      return result;
+    }
+
+    // Binding changes join the profile mutation order. Downloads, probes,
+    // reads and cancellations run beside it: a 15 s download must neither
+    // block other IPC nor delay the cancellation meant to stop it. The
+    // Engine serializes its own catalogue and settings transactions.
+    return _serializedSubscriptionActions.contains(request['action'])
+        ? _serialized(send)
+        : send();
+  }
+
+  static const _serializedSubscriptionActions = {
+    'select_endpoint',
+    'deactivate',
+    'delete',
+  };
 
   @override
   Future<Map<Object?, Object?>> warpWireguard(Map<String, Object?> request) =>
@@ -367,6 +402,26 @@ class DesktopEngineClient
   Future<void> _requestTail = Future<void>.value();
   int _connectionIntent = 0;
   bool _continuousConnection = false;
+  String? _lastObservedErrorSignature;
+  int _nonErrorObservationEpoch = 0;
+
+  void _observeSnapshot(EngineSnapshot? snapshot) {
+    if (snapshot == null) return;
+    if (snapshot.phase != ConnectionPhase.error) {
+      _nonErrorObservationEpoch += 1;
+    }
+    _lastObservedErrorSignature = snapshot.connectionErrorKey;
+  }
+
+  static bool _isAuthoritativeRecoveryError(String? code) => switch (code) {
+    'WINDOWS_RECOVERY_BLOCKED' ||
+    'WINDOWS_RECOVERY_EXHAUSTED' ||
+    'WINDOWS_RECOVERY_CONFLICT' ||
+    'WINDOWS_RECOVERY_TIMEOUT' ||
+    'WINDOWS_RECOVERY_FAILED' ||
+    'WINDOWS_RECOVERY_UNSUPPORTED' => true,
+    _ => false,
+  };
 
   @override
   bool get supportsSnapshotEvents => _transport.supportsSnapshotEvents;
@@ -377,7 +432,9 @@ class DesktopEngineClient
       StreamTransformer<Uint8List, EngineSnapshotEvent>.fromHandlers(
         handleData: (Uint8List value, EventSink<EngineSnapshotEvent> sink) {
           try {
-            sink.add(_codec.decodeEvent(value));
+            final event = _codec.decodeEvent(value);
+            _observeSnapshot(event.snapshot);
+            sink.add(event);
           } on Object catch (error) {
             debugPrint('Usque: ignored invalid engine event frame ($error).');
           }
@@ -722,6 +779,7 @@ class DesktopEngineClient
         'The Engine did not confirm disconnection cleanup. Retry Disconnect.',
       );
     }
+    _observeSnapshot(snapshot);
     return snapshot;
   }
 
@@ -744,7 +802,9 @@ class DesktopEngineClient
   Future<EngineSnapshot> snapshot() {
     return _serialized(() async {
       final response = await _request(10, Uint8List(0));
-      return response.snapshot ?? const EngineSnapshot();
+      final snapshot = response.snapshot ?? const EngineSnapshot();
+      _observeSnapshot(snapshot);
+      return snapshot;
     });
   }
 
@@ -1082,12 +1142,16 @@ class DesktopEngineClient
     Uint8List payload, {
     required int connectionIntent,
   }) async {
+    final previousErrorSignature = _lastObservedErrorSignature;
+    final previousObservationEpoch = _nonErrorObservationEpoch;
     try {
-      return await _request(
+      final response = await _request(
         payloadField,
         payload,
         connectionIntent: connectionIntent,
       );
+      _observeSnapshot(response.snapshot);
+      return response;
     } on EngineException catch (error) {
       if (!_continuousConnection || error.code != 'ENGINE_REQUEST_TIMEOUT') {
         rethrow;
@@ -1098,9 +1162,19 @@ class DesktopEngineClient
         connectionIntent: connectionIntent,
       );
       final snapshot = observed.snapshot;
+      _observeSnapshot(snapshot);
       if (snapshot != null &&
           (snapshot.isTransitional || snapshot.isConnected)) {
         return observed;
+      }
+      if (snapshot != null && snapshot.phase == ConnectionPhase.error) {
+        final observedSignature = snapshot.connectionErrorKey;
+        if (observedSignature != null &&
+            (_isAuthoritativeRecoveryError(snapshot.errorCode) ||
+                observedSignature != previousErrorSignature ||
+                _nonErrorObservationEpoch != previousObservationEpoch)) {
+          return observed;
+        }
       }
       rethrow;
     }
@@ -1269,6 +1343,8 @@ Duration linuxRequestTimeoutForPayload(int payloadField) {
     47,
     48,
     49,
+    // Probes and entitlement checks read the account identity.
+    54,
   };
   if (keyringOperations.contains(payloadField)) {
     return base + const Duration(seconds: 360);
@@ -1314,6 +1390,8 @@ Duration requestTimeoutForPayload(int payloadField) {
       // Checksum and rules downloads each try up to three 30-second hosts;
       // allow another 15 seconds for validation, cache commit and IPC reporting.
       return const Duration(seconds: 195);
+    case 54:
+      return const Duration(seconds: 30);
     default:
       return const Duration(seconds: 5);
   }

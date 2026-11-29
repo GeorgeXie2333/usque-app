@@ -334,6 +334,14 @@ const Map<String, String> kItCatalog = <String, String>{
       'Se “VPN sempre attiva” e “Blocca connessioni senza VPN” sono attive, le app non selezionate vengono bloccate, non inviate fuori dal tunnel.',
   'per_app_proxy_tunnel_hint':
       'Ha effetto quando la VPN è attiva. I proxy SOCKS5 e HTTP non filtrano per app.',
+  'per_app_bypass_enable': 'Escludi le app selezionate',
+  'per_app_bypass_on': '{count} app escluse',
+  'per_app_bypass_help':
+      'Le app selezionate si connettono direttamente, senza VPN. Tutte le altre, comprese quelle appena installate, usano la VPN.',
+  'per_app_bypass_scope':
+      'Le app escluse non passano da Usque, quindi DNS, blocco degli annunci e regole di instradamento di Usque non si applicano.',
+  'per_app_bypass_lockdown_help':
+      'Se “VPN sempre attiva” e “Blocca connessioni senza VPN” sono attive, le app escluse vengono bloccate invece di connettersi direttamente.',
   'per_app_search': 'Cerca app',
   'per_app_show_system': 'Mostra le app di sistema',
   'per_app_select_visible': 'Seleziona le app visibili',
@@ -360,7 +368,7 @@ const Map<String, String> kItCatalog = <String, String>{
       'Controlla i problemi di connessione, esporta i registri e gestisci i dati locali.',
   'engine_status': 'Informazioni sulla connessione',
   'version': 'Versione',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.3.6-beta.1',
   'logs': 'Log locali',
   'export_diagnostics': 'Esporta pacchetto diagnostico',
   'diagnostics_saved': 'Pacchetto diagnostico salvato in',
@@ -411,6 +419,10 @@ const Map<String, String> kItCatalog = <String, String>{
   'bypass_unsupported':
       'Questa versione di Usque non supporta destinazioni di bypass personalizzate. Cerca aggiornamenti in Impostazioni.',
   'bypass_limit': 'Massimo 256 regole di indirizzo e 256 domini.',
+  'routing_limit':
+      'Massimo 4096 regole di indirizzo e 4096 domini, con al massimo 384 KB di testo delle regole in totale.',
+  'routing_search': 'Cerca regole',
+  'routing_show_more': 'Mostra altre ({count} rimanenti)',
   'bypass_line_error': 'Riga {line}: {reason}',
   'bypass_summary':
       '{countries} regioni · {targets} destinazioni personalizzate',

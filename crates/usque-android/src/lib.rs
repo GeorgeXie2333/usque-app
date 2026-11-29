@@ -153,6 +153,10 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "automatic_endpoints": engine_ready(),
             "endpoint_presets": engine_ready(),
             "zero_trust_endpoint_editing": engine_ready(),
+            "endpoint_subscriptions": engine_ready(),
+            "endpoint_subscription_domain_endpoints": engine_ready(),
+            "endpoint_subscription_probe": engine_ready(),
+            "endpoint_subscription_connected_tun_probe": engine_ready(),
             "routing_rules": engine_ready(),
             "live_ads_rules": engine_ready(),
             "chain_openvpn_multi_endpoint": engine_ready(),
@@ -165,6 +169,8 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "h3_congestion_control_algorithms": if engine_ready() { usque_core::CongestionControlAlgorithm::ALL.to_vec() } else { Vec::new() },
             "tls_fingerprints": if engine_ready() { usque_core::TlsFingerprint::ALL.to_vec() } else { Vec::new() },
             "max_masque_connections": if engine_ready() { usque_core::MAX_MASQUE_CONNECTIONS } else { 0 },
+            "max_routing_rules_per_kind": if engine_ready() { usque_core::config::MAX_ROUTING_RULES_PER_KIND } else { 0 },
+            "max_routing_target_bytes": if engine_ready() { usque_core::config::MAX_ROUTING_TARGET_BYTES } else { 0 },
             "l4_masque_connections": engine_ready(),
         })
         .to_string();
@@ -261,6 +267,11 @@ fn native_start<'local>(environment: &mut Env<'local>, request: NativeVpnStart<'
         Ok(path) if PathBuf::from(&path).is_absolute() => PathBuf::from(path),
         _ => return START_INVALID_PROFILE,
     };
+    record_config_dir(&geo_cache_dir);
+    let mut profile = profile;
+    if endpoint_subscriptions::hydrate_profile_in_dir(&geo_cache_dir, None, &mut profile).is_err() {
+        return START_INVALID_PROFILE;
+    }
     let identity = match warp_identity_from_secret(&secret) {
         Ok(identity) => identity,
         Err(_) => return INVALID_WARP_SECRET,
@@ -356,6 +367,11 @@ fn native_start_proxy<'local>(
         Ok(path) if PathBuf::from(&path).is_absolute() => PathBuf::from(path),
         _ => return START_INVALID_PROFILE,
     };
+    record_config_dir(&geo_cache_dir);
+    let mut profile = profile;
+    if endpoint_subscriptions::hydrate_profile_in_dir(&geo_cache_dir, None, &mut profile).is_err() {
+        return START_INVALID_PROFILE;
+    }
     let identity = match warp_identity_from_secret(&secret) {
         Ok(identity) => identity,
         Err(_) => return INVALID_WARP_SECRET,
@@ -488,10 +504,13 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeRec
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return START_INVALID_PROFILE,
         };
-        let profile = match attach_android_proxy_password(profile, password) {
+        let mut profile = match attach_android_proxy_password(profile, password) {
             Ok(profile) => profile,
             Err(code) => return code,
         };
+        if hydrate_android_profile(&mut profile).is_err() {
+            return START_INVALID_PROFILE;
+        }
         reconfigure_engine(profile)
     })
 }
@@ -520,10 +539,13 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeAtt
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return START_INVALID_PROFILE,
         };
-        let profile = match attach_android_proxy_password(profile, password) {
+        let mut profile = match attach_android_proxy_password(profile, password) {
             Ok(profile) => profile,
             Err(code) => return code,
         };
+        if hydrate_android_profile(&mut profile).is_err() {
+            return START_INVALID_PROFILE;
+        }
         attach_tun_engine(tun_file_descriptor, profile)
     })
 }
@@ -880,9 +902,34 @@ fn native_apply_profile_command(
     }
 }
 
+mod endpoint_subscriptions;
 mod network_settings;
 mod scenarios;
 mod vpngate;
+
+static LAST_CONFIG_DIR: OnceLock<std::sync::Mutex<Option<PathBuf>>> = OnceLock::new();
+
+pub(crate) fn record_config_dir(dir: &std::path::Path) {
+    if let Ok(mut guard) = LAST_CONFIG_DIR
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+    {
+        *guard = Some(dir.to_path_buf());
+    }
+}
+
+fn hydrate_android_profile(profile: &mut Profile) -> Result<(), String> {
+    if profile.endpoint.subscription_id.is_none() {
+        profile.subscription_endpoint = None;
+        return Ok(());
+    }
+    let dir = LAST_CONFIG_DIR
+        .get()
+        .and_then(|guard| guard.lock().ok())
+        .and_then(|guard| guard.clone())
+        .ok_or_else(|| "SUBSCRIPTION_STORAGE_UNAVAILABLE".to_owned())?;
+    endpoint_subscriptions::hydrate_profile_in_dir(&dir, None, profile)
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeVpnGate<'local>(
@@ -986,6 +1033,164 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeVpn
             Ok(value) => environment
                 .new_string(value)
                 .map_or(std::ptr::null_mut(), |v| v.into_raw()),
+            Err(error) => {
+                throw_io_error(environment, &error);
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeEndpointSubscriptionCommand<
+    'local,
+>(
+    mut environment: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    config_path: JString<'local>,
+    request_json: JString<'local>,
+    warp_secret: JByteArray<'local>,
+    vpn_service: JObject<'local>,
+) -> jstring {
+    with_jni_env(&mut environment, |environment| {
+        let result = (|| -> Result<String, String> {
+            let path = config_path
+                .try_to_string(environment)
+                .map_err(|_| "SUBSCRIPTION_INVALID_REQUEST".to_owned())?;
+            if let Some(dir) = std::path::Path::new(&path).parent() {
+                record_config_dir(dir);
+            }
+            let request = request_json
+                .try_to_string(environment)
+                .map_err(|_| "SUBSCRIPTION_INVALID_REQUEST".to_owned())?;
+            let secret = Zeroizing::new(
+                environment
+                    .convert_byte_array(&warp_secret)
+                    .map_err(|_| "SUBSCRIPTION_INVALID_REQUEST".to_owned())?,
+            );
+            let warp_identity = if secret.is_empty() {
+                None
+            } else {
+                Some(
+                    warp_identity_from_secret(&secret)
+                        .map_err(|_| "WARP_IDENTITY_REQUIRED".to_owned())?,
+                )
+            };
+            #[cfg(target_os = "android")]
+            let warp = android_runtime::internal_networks().map(|(_, warp)| warp);
+            #[cfg(not(target_os = "android"))]
+            let warp = None;
+
+            let context = if !vpn_service.is_null() {
+                let allow_physical = environment
+                    .call_method(
+                        &vpn_service,
+                        jni_str!("cataloguePhysicalAllowed"),
+                        jni_sig!("()Z"),
+                        &[],
+                    )
+                    .and_then(|v| v.z())
+                    .unwrap_or(false)
+                    && warp.is_none();
+                // A thrown check is a refusal; no further JNI call may run
+                // with its exception pending.
+                clear_pending_exception(environment);
+                let java_vm = environment
+                    .get_java_vm()
+                    .map_err(|_| "SUBSCRIPTION_STORAGE_UNAVAILABLE".to_owned())?;
+                let progress_service = environment
+                    .new_global_ref(&vpn_service)
+                    .map_err(|_| "SUBSCRIPTION_STORAGE_UNAVAILABLE".to_owned())?;
+                let service_ref = environment
+                    .new_global_ref(vpn_service)
+                    .map_err(|_| "SUBSCRIPTION_STORAGE_UNAVAILABLE".to_owned())?;
+                let progress_vm = java_vm.clone();
+                let on_probe_progress: std::sync::Arc<dyn Fn(&str) + Send + Sync> =
+                    std::sync::Arc::new(move |json: &str| {
+                        let _ =
+                            progress_vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                                let arg = env.new_string(json)?;
+                                let obj = JObject::from(arg);
+                                let _ = env.call_method(
+                                    &progress_service,
+                                    jni_str!("onEndpointSubscriptionProbeProgress"),
+                                    jni_sig!("(Ljava/lang/String;)V"),
+                                    &[JValue::Object(&obj)],
+                                )?;
+                                Ok(())
+                            });
+                    });
+                #[cfg(target_os = "android")]
+                let (protector, runtime_cancel): (
+                    Arc<dyn SocketProtector>,
+                    Option<tokio_util::sync::CancellationToken>,
+                ) = if let Some(runtime_cancel) = android_runtime::runtime_cancellation() {
+                    let generation = environment
+                        .call_method(
+                            &service_ref,
+                            jni_str!("getUnderlyingNetworkGeneration"),
+                            jni_sig!("()J"),
+                            &[],
+                        )
+                        .and_then(|v| v.j())
+                        .unwrap_or_default()
+                        .max(0) as u64;
+                    clear_pending_exception(environment);
+                    // Match the running session: only a TUN session can use
+                    // VpnService.protect; a proxy-only session binds directly.
+                    let policy = if android_runtime::requires_vpn_protection().unwrap_or(true) {
+                        AndroidSocketRoutePolicy::Vpn
+                    } else {
+                        AndroidSocketRoutePolicy::Proxy
+                    };
+                    let inner = AndroidSocketProtector {
+                        java_vm,
+                        service: service_ref,
+                        policy,
+                        network_generation: AtomicU64::new(generation),
+                        physical_watch: OnceLock::new(),
+                    };
+                    (
+                        Arc::new(diagnostic_probe::ProbeProtector(inner)),
+                        Some(runtime_cancel),
+                    )
+                } else {
+                    (Arc::new(usque_transport::NoopSocketProtector), None)
+                };
+                #[cfg(not(target_os = "android"))]
+                let (protector, runtime_cancel): (
+                    Arc<dyn SocketProtector>,
+                    Option<tokio_util::sync::CancellationToken>,
+                ) = {
+                    let _ = (java_vm, service_ref);
+                    (Arc::new(usque_transport::NoopSocketProtector), None)
+                };
+                endpoint_subscriptions::AndroidFetchContext {
+                    warp,
+                    allow_physical,
+                    allow_auto_refresh: true,
+                    warp_identity,
+                    protector,
+                    runtime_cancel,
+                    on_probe_progress: Some(on_probe_progress),
+                }
+            } else {
+                endpoint_subscriptions::AndroidFetchContext {
+                    warp,
+                    allow_physical: false,
+                    allow_auto_refresh: false,
+                    warp_identity,
+                    protector: Arc::new(usque_transport::NoopSocketProtector),
+                    runtime_cancel: None,
+                    on_probe_progress: None,
+                }
+            };
+            endpoint_subscriptions::command(&path, &request, context)
+        })();
+        match result {
+            Ok(value) => environment
+                .new_string(value)
+                .map_or(std::ptr::null_mut(), |value| value.into_raw()),
             Err(error) => {
                 throw_io_error(environment, &error);
                 std::ptr::null_mut()
@@ -1135,6 +1340,8 @@ struct AndroidProfile {
     endpoint_selection: usque_core::EndpointSelection,
     #[serde(default)]
     endpoint_preset_region: Option<usque_core::EndpointPresetRegion>,
+    #[serde(default)]
+    endpoint_subscription_id: Option<uuid::Uuid>,
     endpoint_port: u16,
     sni: String,
     mtu: u16,
@@ -1223,8 +1430,12 @@ fn default_proxy_dns_v6() -> String {
     usque_core::config::DEFAULT_DNS_V6.to_string()
 }
 
+/// One profile, including up to 8192 device-wide routing rules (about 1.2 MB
+/// of JSON). Kotlin applies the same bound before handing a profile over.
+const MAX_ANDROID_PROFILE_BYTES: usize = 2 * 1024 * 1024;
+
 fn parse_android_profile(json: &str) -> Result<Profile, String> {
-    if json.len() > 256 * 1024 {
+    if json.len() > MAX_ANDROID_PROFILE_BYTES {
         return Err("Android profile exceeds the safety limit".to_owned());
     }
     let source: AndroidProfile =
@@ -1352,6 +1563,7 @@ fn android_profile_to_core(source: AndroidProfile) -> Result<Profile, String> {
             sni: source.sni,
             selection: source.endpoint_selection,
             preset_region: source.endpoint_preset_region,
+            subscription_id: source.endpoint_subscription_id,
         },
         ip_policy,
         mtu: source.mtu,
@@ -1374,6 +1586,7 @@ fn android_profile_to_core(source: AndroidProfile) -> Result<Profile, String> {
         routing: source.routing.unwrap_or_default(),
         direct_dns,
         warp_dns,
+        subscription_endpoint: None,
         proxy: ProxySettings {
             socks5_listeners: source.proxy.socks5_listeners.unwrap_or_else(|| {
                 vec![
@@ -1457,6 +1670,8 @@ enum AndroidConfigCommand {
         error_code: Option<String>,
         endpoint_ipv4: Option<String>,
         endpoint_ipv6: Option<String>,
+        #[serde(default)]
+        entitlement: Option<ConsumerEntitlement>,
     },
     GetInitialIdentityState {
         profile_id: String,
@@ -1469,6 +1684,8 @@ enum AndroidConfigCommand {
         profile: Box<AndroidProfile>,
         identity_provider: Option<String>,
         organization: Option<String>,
+        #[serde(default)]
+        entitlement: Option<ConsumerEntitlement>,
     },
     SetProxyUsername {
         profile_id: String,
@@ -1484,6 +1701,10 @@ enum AndroidConfigCommand {
     SetActiveProfile {
         profile_id: String,
     },
+    SetConsumerEntitlement {
+        profile_id: String,
+        entitlement: Option<ConsumerEntitlement>,
+    },
     CompleteIdentityDeletions {
         profile_ids: Vec<String>,
     },
@@ -1494,6 +1715,8 @@ enum AndroidConfigCommand {
         profile: Box<AndroidProfile>,
         identity_provider: Option<String>,
         organization: Option<String>,
+        #[serde(default)]
+        entitlement: Option<ConsumerEntitlement>,
     },
     CompleteIdentityCreations {
         profile_ids: Vec<String>,
@@ -1508,6 +1731,8 @@ enum AndroidConfigCommand {
         profile: Box<AndroidProfile>,
         identity_provider: Option<String>,
         organization: Option<String>,
+        #[serde(default)]
+        entitlement: Option<ConsumerEntitlement>,
     },
     CompleteIdentityReplacements {
         profile_ids: Vec<String>,
@@ -1548,6 +1773,9 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
         || config_path.file_name().and_then(|name| name.to_str()) != Some("profiles-v2.json")
     {
         return Err("Android profile-store path is invalid".to_owned());
+    }
+    if let Some(dir) = config_path.parent() {
+        record_config_dir(dir);
     }
     let command: AndroidConfigCommand = serde_json::from_str(request_json)
         .map_err(|error| format!("invalid profile-store command: {error}"))?;
@@ -1634,6 +1862,7 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             error_code,
             endpoint_ipv4,
             endpoint_ipv6,
+            entitlement,
         } => {
             let operation_id = parse_value(&operation_id, "initial operation ID")?;
             let profile_id = parse_value(&profile_id, "profile ID")?;
@@ -1674,11 +1903,15 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                     config
                         .set_managed_endpoint_ips(profile_id, endpoints)
                         .map_err(|error| error.to_string())?;
+                    config.set_consumer_entitlement(profile_id, None);
                     usque_core::IdentityProvider::zero_trust(team)
                         .map_err(|error| error.to_string())?
                 } else {
                     if endpoint_ipv4.is_some() || endpoint_ipv6.is_some() {
                         return Err("Consumer initial identity has managed endpoints".into());
+                    }
+                    if let Some(ent) = entitlement {
+                        config.set_consumer_entitlement(profile_id, Some(ent));
                     }
                     usque_core::IdentityProvider::Consumer
                 };
@@ -1755,6 +1988,7 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             profile,
             identity_provider,
             organization,
+            entitlement,
         } => {
             validate_android_routing_client(&profile, &config)?;
             let binding = parse_identity_binding(identity_provider, organization)?;
@@ -1770,7 +2004,14 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                 return Err("profile identity provider cannot be changed".to_owned());
             }
             if let Some(binding) = binding {
+                if matches!(binding, IdentityProvider::ZeroTrust { .. }) {
+                    config.set_consumer_entitlement(profile_id, None);
+                } else if let Some(ent) = entitlement {
+                    config.set_consumer_entitlement(profile_id, Some(ent));
+                }
                 config.identity_bindings.insert(profile_id, binding);
+            } else if let Some(ent) = entitlement {
+                config.set_consumer_entitlement(profile_id, Some(ent));
             }
             config
                 .upsert_runtime_profile(profile)
@@ -1818,6 +2059,7 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                 .ok_or_else(|| "profile does not exist".to_owned())?;
             config.profiles.remove(index);
             config.identity_bindings.remove(&profile_id);
+            config.set_consumer_entitlement(profile_id, None);
             if config
                 .initial_identity_operation
                 .as_ref()
@@ -1843,6 +2085,17 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                 return Err("profile does not exist".to_owned());
             }
             config.active_profile_id = Some(profile_id);
+            changed = true;
+        }
+        AndroidConfigCommand::SetConsumerEntitlement {
+            profile_id,
+            entitlement,
+        } => {
+            let profile_id = parse_value(&profile_id, "profile ID")?;
+            if config.account(profile_id).is_none() {
+                return Err("profile does not exist".to_owned());
+            }
+            config.set_consumer_entitlement(profile_id, entitlement);
             changed = true;
         }
         AndroidConfigCommand::CompleteIdentityDeletions { profile_ids } => {
@@ -1876,6 +2129,7 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             profile,
             identity_provider,
             organization,
+            entitlement,
         } => {
             let binding = parse_identity_binding(identity_provider, organization)?;
             let profile = android_profile_to_core(*profile)?;
@@ -1892,11 +2146,21 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             {
                 return Err("profile already exists".to_owned());
             }
+            let committed_profile_id = profile.id;
             config
                 .pending_identity_creations
-                .retain(|profile_id| *profile_id != profile.id);
+                .retain(|profile_id| *profile_id != committed_profile_id);
             if let Some(binding) = binding {
-                config.identity_bindings.insert(profile.id, binding);
+                if matches!(binding, IdentityProvider::ZeroTrust { .. }) {
+                    config.set_consumer_entitlement(committed_profile_id, None);
+                } else if let Some(ent) = entitlement {
+                    config.set_consumer_entitlement(committed_profile_id, Some(ent));
+                }
+                config
+                    .identity_bindings
+                    .insert(committed_profile_id, binding);
+            } else if let Some(ent) = entitlement {
+                config.set_consumer_entitlement(committed_profile_id, Some(ent));
             }
             config
                 .insert_account(profile.id, profile.name, managed_endpoint_ips)
@@ -1953,6 +2217,7 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             profile,
             identity_provider,
             organization,
+            entitlement,
         } => {
             let binding = parse_identity_binding(identity_provider, organization)?;
             let profile = android_profile_to_core(*profile)?;
@@ -1976,7 +2241,14 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                 return Err("profile identity provider cannot be changed".to_owned());
             }
             if let Some(binding) = binding {
+                if matches!(binding, IdentityProvider::ZeroTrust { .. }) {
+                    config.set_consumer_entitlement(profile_id, None);
+                } else if let Some(ent) = entitlement {
+                    config.set_consumer_entitlement(profile_id, Some(ent));
+                }
                 config.identity_bindings.insert(profile_id, binding);
+            } else if let Some(ent) = entitlement {
+                config.set_consumer_entitlement(profile_id, Some(ent));
             }
             config
                 .upsert_runtime_profile(profile)
@@ -1985,6 +2257,9 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                 config
                     .set_managed_endpoint_ips(profile_id, managed_endpoint_ips)
                     .map_err(|error| error.to_string())?;
+                if let Some(account) = config.account_mut(profile_id) {
+                    account.zero_trust_subscription_id = None;
+                }
             }
             config.pending_identity_replacements.remove(&profile_id);
             changed = true;
@@ -2066,10 +2341,10 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             }
         }
         if clear_all_data {
-            usque_core::chain_exit::store::clear_library(
-                store.path().parent().ok_or("Invalid storage path")?,
-            )
-            .map_err(|_| "Chain profile cleanup failed")?;
+            let dir = store.path().parent().ok_or("Invalid storage path")?;
+            usque_core::chain_exit::store::clear_library(dir)
+                .map_err(|_| "Chain profile cleanup failed")?;
+            endpoint_subscriptions::cancel_all_and_clear(dir)?;
             let _ = std::fs::remove_file(store.backup_path());
         }
     }
@@ -2172,6 +2447,9 @@ fn android_profile_catalog(config: &AppConfig) -> serde_json::Value {
                     value["registered_endpoint_ipv4"] = serde_json::json!(pair.ipv4.to_string());
                     value["registered_endpoint_ipv6"] = serde_json::json!(pair.ipv6.to_string());
                 }
+                if let Some(entitlement) = config.consumer_entitlements.get(&account.id) {
+                    value["consumer_entitlement"] = serde_json::json!(entitlement);
+                }
                 Some(value)
             })
             .collect::<Vec<_>>(),
@@ -2260,6 +2538,7 @@ fn android_profile_value(
         "endpoint_v6": profile.endpoint.ipv6.to_string(),
         "endpoint_selection": profile.endpoint.selection,
         "endpoint_preset_region": profile.endpoint.preset_region,
+        "endpoint_subscription_id": profile.endpoint.subscription_id.map(|id| id.to_string()),
         "endpoint_port": profile.endpoint.port,
         "sni": profile.endpoint.sni,
         "identity_provider": match binding {
@@ -2640,6 +2919,66 @@ impl SocketProtector for AndroidSocketProtector {
         Ok(DirectEgressLease::for_generation(expected_generation))
     }
 
+    async fn protect_masque_endpoint_generation(
+        &self,
+        socket: SocketHandle,
+        remote: SocketAddr,
+        protocol: DirectProtocol,
+        expected_generation: u64,
+    ) -> Result<DirectEgressLease, String> {
+        self.protect_for_target_generation(socket, remote, protocol, expected_generation)
+            .await
+    }
+
+    async fn protect_endpoint_preset_dns_generation(
+        &self,
+        socket: SocketHandle,
+        remote: SocketAddr,
+        protocol: DirectProtocol,
+        expected_generation: u64,
+    ) -> Result<DirectEgressLease, String> {
+        self.protect_for_target_generation(socket, remote, protocol, expected_generation)
+            .await
+    }
+
+    async fn resolve_endpoint_hostname(
+        &self,
+        host: &str,
+        port: u16,
+        ip_policy: IpPolicy,
+        expected_generation: u64,
+    ) -> Result<Vec<SocketAddr>, String> {
+        if self.physical_dns_servers().is_empty() {
+            if self.network_generation().unwrap_or_default() != expected_generation {
+                return Err(STALE_GENERATION_REASON.to_owned());
+            }
+            // Java DNS blocks; never stall a Tokio worker on it.
+            let service = self
+                .java_vm
+                .attach_current_thread(|environment| environment.new_global_ref(&self.service))
+                .map_err(|error| format!("resolve on Android underlying network: {error}"))?;
+            let java_vm = self.java_vm.clone();
+            let host = host.to_owned();
+            let addrs = tokio::task::spawn_blocking(move || {
+                resolve_underlying_host(&java_vm, &service, &host, port)
+            })
+            .await
+            .map_err(|_| "Android underlying DNS task failed".to_owned())??;
+            if self.network_generation().unwrap_or_default() != expected_generation {
+                return Err(STALE_GENERATION_REASON.to_owned());
+            }
+            return Ok(addrs);
+        }
+        usque_transport::resolve_physical_endpoint_hostname(
+            self,
+            host,
+            port,
+            ip_policy,
+            expected_generation,
+        )
+        .await
+    }
+
     fn tun_direct_available(&self) -> bool {
         self.policy.requires_vpn_protection()
     }
@@ -2720,51 +3059,60 @@ impl SocketProtector for AndroidSocketProtector {
     }
 
     fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
-        let resolved = self
-            .java_vm
-            .attach_current_thread(|environment| -> jni::errors::Result<Vec<String>> {
-                let host = environment.new_string(host)?;
-                let host_object = JObject::from(host);
-                let resolved = environment
-                    .call_method(
-                        &self.service,
-                        jni_str!("resolveUnderlyingHost"),
-                        jni_sig!("(Ljava/lang/String;)[Ljava/lang/String;"),
-                        &[JValue::Object(&host_object)],
-                    )?
-                    .l()?;
-                let resolved =
-                    environment.cast_local::<JObjectArray<JString<'static>>>(resolved)?;
-                let length = resolved.len(environment)?;
-                let mut values = Vec::with_capacity(length);
-                for index in 0..length {
-                    let value = resolved.get_element(environment, index)?;
-                    values.push(value.try_to_string(environment)?);
-                }
-                Ok(values)
-            })
-            .map_err(|error| format!("resolve on Android underlying network: {error}"))?;
-        let mut addresses = Vec::with_capacity(resolved.len());
-        for value in resolved {
-            if let Ok(ip) = value
-                .split('%')
-                .next()
-                .unwrap_or_default()
-                .parse::<IpAddr>()
-                && !ip.is_unspecified()
-                && !ip.is_multicast()
-            {
-                addresses.push(SocketAddr::new(ip, port));
+        resolve_underlying_host(&self.java_vm, &self.service, host, port)
+    }
+}
+
+/// Resolves through `Network.getAllByName` on the underlying network. This
+/// blocks on Java DNS; async callers run it on a blocking thread.
+fn resolve_underlying_host(
+    java_vm: &JavaVM,
+    service: &Global<JObject<'static>>,
+    host: &str,
+    port: u16,
+) -> Result<Vec<SocketAddr>, String> {
+    let resolved = java_vm
+        .attach_current_thread(|environment| -> jni::errors::Result<Vec<String>> {
+            let host = environment.new_string(host)?;
+            let host_object = JObject::from(host);
+            let resolved = environment
+                .call_method(
+                    service,
+                    jni_str!("resolveUnderlyingHost"),
+                    jni_sig!("(Ljava/lang/String;)[Ljava/lang/String;"),
+                    &[JValue::Object(&host_object)],
+                )?
+                .l()?;
+            let resolved = environment.cast_local::<JObjectArray<JString<'static>>>(resolved)?;
+            let length = resolved.len(environment)?;
+            let mut values = Vec::with_capacity(length);
+            for index in 0..length {
+                let value = resolved.get_element(environment, index)?;
+                values.push(value.try_to_string(environment)?);
             }
+            Ok(values)
+        })
+        .map_err(|error| format!("resolve on Android underlying network: {error}"))?;
+    let mut addresses = Vec::with_capacity(resolved.len());
+    for value in resolved {
+        if let Ok(ip) = value
+            .split('%')
+            .next()
+            .unwrap_or_default()
+            .parse::<IpAddr>()
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+        {
+            addresses.push(SocketAddr::new(ip, port));
         }
-        addresses.sort();
-        addresses.dedup();
-        addresses.truncate(16);
-        if addresses.is_empty() {
-            Err("Android underlying network returned no usable address".to_owned())
-        } else {
-            Ok(addresses)
-        }
+    }
+    addresses.sort();
+    addresses.dedup();
+    addresses.truncate(16);
+    if addresses.is_empty() {
+        Err("Android underlying network returned no usable address".to_owned())
+    } else {
+        Ok(addresses)
     }
 }
 
@@ -3491,6 +3839,10 @@ fn stop_engine() {
 }
 
 fn stop_engine_confirmed() -> bool {
+    endpoint_subscriptions::signal_cancel();
+    // Cancelled downloads return promptly; join them so none outlives the
+    // stopped session (their commits are epoch-checked regardless).
+    endpoint_subscriptions::join_in_flight_downloads();
     if !vpngate::cancel_refresh() {
         return false;
     }
@@ -3505,12 +3857,14 @@ fn stop_engine_confirmed() -> bool {
 }
 
 fn cancel_engine() {
+    endpoint_subscriptions::signal_cancel();
     vpngate::signal_cancel();
     #[cfg(target_os = "android")]
     android_runtime::cancel();
 }
 
 fn notify_network_changed(generation: u64) {
+    endpoint_subscriptions::signal_cancel();
     vpngate::signal_cancel();
     #[cfg(target_os = "android")]
     android_runtime::notify_network_changed(generation);
@@ -3758,7 +4112,32 @@ fn check_for_updates() -> Result<String, String> {
     serde_json::to_string(&result).map_err(|_| "UPDATE_CHECK_FAILED".to_owned())
 }
 
+/// The two JNI operations used to retire a pending Java exception.
+trait PendingJavaException {
+    fn exception_pending(&mut self) -> bool;
+    fn clear_exception(&mut self);
+}
+
+impl PendingJavaException for Env<'_> {
+    fn exception_pending(&mut self) -> bool {
+        self.exception_check()
+    }
+    fn clear_exception(&mut self) {
+        self.exception_clear();
+    }
+}
+
+/// Clears a Java exception left by a failed upcall whose result was already
+/// mapped to a fail-closed value, before any further JNI call is made.
+fn clear_pending_exception(environment: &mut impl PendingJavaException) {
+    if environment.exception_pending() {
+        environment.clear_exception();
+    }
+}
+
 fn throw_io_error(environment: &mut Env<'_>, message: &str) {
+    // ThrowNew is undefined with another exception already pending.
+    clear_pending_exception(environment);
     let message: String = message.chars().take(512).collect();
     let message = JNIString::from(message);
     let _ = environment.throw_new(jni_str!("java/io/IOException"), &message);
@@ -5264,5 +5643,220 @@ mod tests {
     fn automatic_registration_rejects_invalid_locale_before_network_access() {
         assert!(register_consumer_warp("").is_err());
         assert!(register_consumer_warp(&"x".repeat(33)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod pending_exception_tests {
+    use super::{PendingJavaException, clear_pending_exception};
+
+    #[derive(Default)]
+    struct FakeEnv {
+        pending: bool,
+        clears: usize,
+    }
+
+    impl PendingJavaException for FakeEnv {
+        fn exception_pending(&mut self) -> bool {
+            self.pending
+        }
+        fn clear_exception(&mut self) {
+            self.pending = false;
+            self.clears += 1;
+        }
+    }
+
+    #[test]
+    fn a_thrown_upcall_is_cleared_before_the_next_jni_call() {
+        let mut thrown = FakeEnv {
+            pending: true,
+            clears: 0,
+        };
+        clear_pending_exception(&mut thrown);
+        assert!(!thrown.pending);
+        assert_eq!(thrown.clears, 1);
+
+        // A clean environment is left untouched.
+        let mut clean = FakeEnv::default();
+        clear_pending_exception(&mut clean);
+        assert_eq!(clean.clears, 0);
+    }
+}
+
+/// The JNI exception handling exercised against a real JVM (the host
+/// libjvm, started with `-Xcheck:jni`) instead of a fake environment.
+#[cfg(all(test, target_os = "linux"))]
+mod real_jvm_exception_tests {
+    use super::{clear_pending_exception, throw_io_error};
+    use jni::{JValue, JavaVM, jni_sig, jni_str, objects::JObject, sys};
+    use std::sync::OnceLock;
+
+    /// A service whose JNI upcall throws, like a failing
+    /// `UsqueVpnService.cataloguePhysicalAllowed()`.
+    const THROWING_SERVICE: &str = "public final class ThrowingService {\n\
+        public boolean cataloguePhysicalAllowed() {\n\
+            throw new IllegalStateException(\"injected upcall failure\");\n\
+        }\n\
+        public void onEndpointSubscriptionProbeProgress(String json) {}\n\
+    }\n";
+
+    fn jvm() -> Option<&'static JavaVM> {
+        static VM: OnceLock<Option<JavaVM>> = OnceLock::new();
+        VM.get_or_init(|| {
+            let home = std::path::PathBuf::from(std::env::var_os("JAVA_HOME")?);
+            // The fixture class is compiled with the same JDK.
+            let classes: &'static tempfile::TempDir =
+                Box::leak(Box::new(tempfile::tempdir().expect("fixture directory")));
+            let source = classes.path().join("ThrowingService.java");
+            std::fs::write(&source, THROWING_SERVICE).expect("fixture source");
+            let compiled = std::process::Command::new(home.join("bin/javac"))
+                .arg("-d")
+                .arg(classes.path())
+                .arg(&source)
+                .status()
+                .expect("JAVA_HOME has no runnable bin/javac");
+            assert!(compiled.success(), "javac failed for the fixture");
+            let path = home.join("lib/server/libjvm.so");
+            // SAFETY: loads the host JVM library, which stays loaded for the
+            // rest of the test process (a JVM cannot be unloaded).
+            let library: &'static libloading::Library = Box::leak(Box::new(
+                unsafe { libloading::Library::new(&path) }
+                    .expect("JAVA_HOME does not contain a loadable lib/server/libjvm.so"),
+            ));
+            type CreateJavaVm = unsafe extern "system" fn(
+                *mut *mut sys::JavaVM,
+                *mut *mut std::ffi::c_void,
+                *mut std::ffi::c_void,
+            ) -> sys::jint;
+            // SAFETY: JNI_CreateJavaVM has exactly this C signature.
+            let create = unsafe { library.get::<CreateJavaVm>(b"JNI_CreateJavaVM\0") }
+                .expect("libjvm exports JNI_CreateJavaVM");
+            let mut check = *b"-Xcheck:jni\0";
+            let mut class_path =
+                format!("-Djava.class.path={}\0", classes.path().display()).into_bytes();
+            let mut options = [
+                sys::JavaVMOption {
+                    optionString: check.as_mut_ptr().cast(),
+                    extraInfo: std::ptr::null_mut(),
+                },
+                sys::JavaVMOption {
+                    optionString: class_path.as_mut_ptr().cast(),
+                    extraInfo: std::ptr::null_mut(),
+                },
+            ];
+            let mut arguments = sys::JavaVMInitArgs {
+                version: sys::JNI_VERSION_1_8,
+                nOptions: 2,
+                options: options.as_mut_ptr(),
+                ignoreUnrecognized: sys::JNI_FALSE,
+            };
+            let mut vm = std::ptr::null_mut();
+            let mut env = std::ptr::null_mut();
+            // SAFETY: all pointers are valid for the call; the arguments only
+            // need to live until it returns.
+            let status = unsafe {
+                create(
+                    &mut vm,
+                    &mut env,
+                    (&raw mut arguments).cast::<std::ffi::c_void>(),
+                )
+            };
+            assert_eq!(status, sys::JNI_OK, "JNI_CreateJavaVM failed");
+            // SAFETY: `vm` is the live JavaVM created above.
+            Some(unsafe { JavaVM::from_raw(vm) })
+        })
+        .as_ref()
+    }
+
+    #[test]
+    fn a_throwing_service_upcall_still_completes_the_exported_command() {
+        let Some(vm) = jvm() else {
+            eprintln!("real-JVM JNI check not_run: JAVA_HOME is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let config_path = directory.path().join("profiles-v2.json");
+        vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let service_class = env.find_class(jni_str!("ThrowingService"))?;
+            let service = env.new_object(&service_class, jni_sig!("()V"), &[])?;
+            let engine_class = env.find_class(jni_str!("java/lang/Object"))?;
+            let path = env.new_string(config_path.to_str().unwrap())?;
+            let request = env.new_string(
+                r#"{"request":{"action":"list"},"phase":"disconnected","available":false,"session_id":"","allow_physical":false}"#,
+            )?;
+            let secret = env.new_byte_array(0)?;
+            // SAFETY: `env` is this thread's live attachment; the unowned
+            // view is used only for the duration of the exported call.
+            let unowned = unsafe { jni::EnvUnowned::from_raw(env.get_raw()) };
+            // The exported JNI function, exactly as Java calls it. Its
+            // cataloguePhysicalAllowed() upcall throws a real Java exception.
+            let raw = super::Java_io_github_georgexie2333_usque_NativeEngine_nativeEndpointSubscriptionCommand(
+                unowned,
+                engine_class,
+                path,
+                request,
+                secret,
+                service,
+            );
+            // The thrown upcall was cleared and treated as "not allowed"; the
+            // command still returned its catalogue with nothing pending.
+            assert!(!env.exception_check(), "a Java exception was left pending");
+            assert!(!raw.is_null(), "the command failed after the upcall threw");
+            // SAFETY: `raw` is the local string reference just returned.
+            let reply = unsafe { JObject::from_raw(env, raw) };
+            let reply = env.cast_local::<jni::objects::JString>(reply)?;
+            let reply = reply.try_to_string(env)?;
+            let catalogue: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            assert!(catalogue["subscriptions"].is_array());
+            Ok(())
+        })
+        .expect("JVM attachment");
+    }
+
+    #[test]
+    fn a_thrown_java_upcall_is_cleared_and_an_io_error_replaces_it() {
+        let Some(vm) = jvm() else {
+            // Reported, not passed: the real-JVM check needs JAVA_HOME.
+            eprintln!("real-JVM JNI check not_run: JAVA_HOME is not set");
+            return;
+        };
+        vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let throwing_call = |env: &mut jni::Env<'_>| -> bool {
+                let Ok(text) = env.new_string("not-a-number") else {
+                    return false;
+                };
+                let text = JObject::from(text);
+                // Like a thrown cataloguePhysicalAllowed(): fail closed.
+                env.call_static_method(
+                    jni_str!("java/lang/Integer"),
+                    jni_str!("parseInt"),
+                    jni_sig!("(Ljava/lang/String;)I"),
+                    &[JValue::Object(&text)],
+                )
+                .and_then(|value| value.i())
+                .map(|value| value != 0)
+                .unwrap_or(false)
+            };
+
+            // The upcall failure leaves a real Java exception pending.
+            assert!(!throwing_call(env));
+            assert!(env.exception_check());
+            clear_pending_exception(env);
+            assert!(!env.exception_check());
+            // The next JNI call runs cleanly (CheckJNI would report otherwise).
+            let _ = env.new_string("after the upcall")?;
+
+            // A pending exception is replaced by the IOException that the
+            // caller is meant to see, never left underneath it.
+            assert!(!throwing_call(env));
+            assert!(env.exception_check());
+            throw_io_error(env, "SUBSCRIPTION_STORAGE_UNAVAILABLE");
+            let thrown = env.exception_occurred().expect("an IOException is pending");
+            env.exception_clear();
+            assert!(env.is_instance_of(&thrown, jni_str!("java/io/IOException"))?);
+            assert!(!env.is_instance_of(&thrown, jni_str!("java/lang/NumberFormatException"))?);
+            Ok(())
+        })
+        .expect("JVM attachment");
     }
 }

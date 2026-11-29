@@ -52,9 +52,16 @@ mod chain_dns_live_tests;
 mod chain_exit;
 mod connection_evidence;
 mod continuous_connection;
+#[cfg(any(target_os = "macos", test))]
+mod data_plane_slot;
+#[cfg(any(target_os = "macos", test))]
+use data_plane_slot::DataPlaneSlot;
+#[cfg(not(any(target_os = "macos", test)))]
+type DataPlaneSlot = Mutex<Option<ActiveDataPlane>>;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod desktop_chain;
 pub mod diagnostics;
+mod endpoint_subscriptions;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod event_stream;
 mod gui_startup;
@@ -150,13 +157,15 @@ pub struct ControlServiceState {
     pub(crate) state: Arc<Mutex<StateMachine>>,
     pub(crate) mutation_lock: Arc<Mutex<()>>,
     vault: Arc<dyn SecretVault>,
-    pub(crate) data_plane: Arc<Mutex<Option<ActiveDataPlane>>>,
+    pub(crate) data_plane: Arc<DataPlaneSlot>,
     #[cfg(target_os = "macos")]
     macos_provider: RwLock<Arc<dyn macos_runtime::ProviderControl>>,
     #[cfg(target_os = "macos")]
     macos_reserved: Mutex<Option<usque_macos_runtime::protocol::SessionKey>>,
     #[cfg(target_os = "macos")]
     macos_proxy_recovery_error: Mutex<Option<macos_system_proxy::Error>>,
+    #[cfg(target_os = "macos")]
+    macos_proxy_stop_pending: std::sync::atomic::AtomicBool,
     #[cfg(target_os = "macos")]
     macos_proxy_context: macos_system_proxy::Context,
     #[cfg(target_os = "macos")]
@@ -198,6 +207,8 @@ pub struct ControlServiceState {
     network_quality_tx: watch::Sender<usque_transport::NetworkQualitySnapshot>,
     network_quality_relay: Mutex<Option<AbortOnDropHandle<()>>>,
     session_generation: AtomicU64,
+    /// A queued handoff supersedes this runtime's health before the worker can replace it.
+    superseded_session_generation: AtomicU64,
     /// Survives internal reconnects, but is reset by a new user connection.
     session_congestion_control: Mutex<Option<(Uuid, usque_core::CongestionControlAlgorithm)>>,
     session_profile: Mutex<Option<Profile>>,
@@ -210,7 +221,7 @@ pub struct ControlServiceState {
     scenario_unconfirmed_operation: Mutex<Option<Uuid>>,
     system_proxy_applications: Mutex<network_settings::SystemProxyApplications>,
     #[cfg(target_os = "linux")]
-    linux_platform: Mutex<Option<diagnostics::LinuxPlatformObservation>>,
+    linux_platform: Mutex<linux_observation::LinuxObservationCache>,
     #[cfg(windows)]
     windows_recovery: Mutex<WindowsRecoveryRuntime>,
     #[cfg(windows)]
@@ -223,6 +234,7 @@ pub struct ControlServiceState {
     test_windows_agent: Mutex<Option<windows_agent::WindowsAgentClient>>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
     event_sequence: AtomicU64,
+    endpoint_subscriptions: endpoint_subscriptions::EndpointSubscriptionRuntime,
     #[cfg(test)]
     remote_license_unbinds: Mutex<Vec<Uuid>>,
 }
@@ -539,6 +551,7 @@ impl ControlService {
         let retained = usque_core::scenarios::retained_vpn_gate_selections(&config);
         let _ = usque_core::vpngate::CatalogueStore::new(&cache_dir).recover_references(&retained);
         let (geo_progress_tx, _) = tokio::sync::broadcast::channel(16);
+        let (probe_progress_tx, _) = tokio::sync::broadcast::channel(32);
         let (network_quality_tx, _) = watch::channel(network_quality::disconnected_snapshot());
         let (settings_tx, _) = watch::channel(0);
         Ok(Self {
@@ -568,7 +581,7 @@ impl ControlService {
                 state: Arc::new(Mutex::new(StateMachine::default())),
                 mutation_lock: Arc::new(Mutex::new(())),
                 vault,
-                data_plane: Arc::new(Mutex::new(None)),
+                data_plane: Arc::default(),
                 #[cfg(target_os = "macos")]
                 macos_provider: RwLock::new(Arc::new(macos_runtime::UnavailableProvider)),
                 #[cfg(target_os = "macos")]
@@ -587,6 +600,8 @@ impl ControlService {
                 },
                 #[cfg(target_os = "macos")]
                 macos_proxy_recovery_error: Mutex::new(None),
+                #[cfg(target_os = "macos")]
+                macos_proxy_stop_pending: Default::default(),
                 #[cfg(target_os = "macos")]
                 macos_proxy_context: macos_system_proxy::Context::new(
                     &profile_dir,
@@ -609,12 +624,13 @@ impl ControlService {
                 continuous_connection: Mutex::new(None),
                 proton_selection: Default::default(),
                 cache_dir,
-                profile_dir,
+                profile_dir: profile_dir.clone(),
                 chain_cipher,
                 geo_progress_tx,
                 network_quality_tx,
                 network_quality_relay: Mutex::new(None),
                 session_generation: AtomicU64::new(0),
+                superseded_session_generation: AtomicU64::new(0),
                 session_congestion_control: Mutex::new(None),
                 session_profile: Mutex::new(None),
                 settings: Mutex::new(Default::default()),
@@ -626,7 +642,7 @@ impl ControlService {
                 scenario_unconfirmed_operation: Mutex::new(None),
                 system_proxy_applications: Mutex::new(Default::default()),
                 #[cfg(target_os = "linux")]
-                linux_platform: Mutex::new(None),
+                linux_platform: Mutex::default(),
                 #[cfg(windows)]
                 windows_recovery: Mutex::new(WindowsRecoveryRuntime::default()),
                 #[cfg(windows)]
@@ -639,6 +655,10 @@ impl ControlService {
                 test_windows_agent: Mutex::new(None),
                 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
                 event_sequence: AtomicU64::new(0),
+                endpoint_subscriptions: endpoint_subscriptions::EndpointSubscriptionRuntime::new(
+                    &profile_dir,
+                    probe_progress_tx,
+                ),
                 #[cfg(test)]
                 remote_license_unbinds: Mutex::new(Vec::new()),
             }),
@@ -677,15 +697,34 @@ impl ControlService {
 
     #[cfg(target_os = "macos")]
     pub async fn recover_macos_user_state(&self) -> Result<(), ControlServiceError> {
-        self.recover_macos_proxy(false).await
+        self.recover_macos_proxy(macos_system_proxy::RecoveryRequest::Startup)
+            .await
     }
 
     #[cfg(target_os = "macos")]
-    async fn recover_macos_proxy(&self, interactive: bool) -> Result<(), ControlServiceError> {
-        let result = self.macos_proxy_context.recover(interactive).await;
+    async fn recover_macos_proxy(
+        &self,
+        request: macos_system_proxy::RecoveryRequest,
+    ) -> Result<(), ControlServiceError> {
+        use macos_system_proxy::RecoveryRequest;
+        let result = self
+            .macos_proxy_context
+            .recover(!matches!(request, RecoveryRequest::Startup))
+            .await;
         let previous = {
             let mut pending = self.macos_proxy_recovery_error.lock().await;
             let previous = *pending;
+            // At startup a surviving receipt belongs to the previous process.
+            // Its only remaining operation is restoring the user's preferences.
+            if result.is_ok()
+                || matches!(
+                    request,
+                    RecoveryRequest::Startup | RecoveryRequest::Disconnect
+                )
+            {
+                self.macos_proxy_stop_pending
+                    .store(result.is_err(), Ordering::Release);
+            }
             *pending = result.as_ref().err().copied();
             previous
         };
@@ -713,7 +752,8 @@ impl ControlService {
     async fn retry_macos_proxy_recovery(&self) -> Result<(), ControlServiceError> {
         let pending = self.macos_proxy_recovery_error.lock().await.is_some();
         if pending {
-            self.recover_macos_proxy(true).await?;
+            self.recover_macos_proxy(macos_system_proxy::RecoveryRequest::Retry)
+                .await?;
         }
         Ok(())
     }
@@ -1021,6 +1061,15 @@ impl ControlService {
         &self,
         payload: control_request::Payload,
     ) -> Result<control_response::Payload, ControlServiceError> {
+        #[cfg(target_os = "macos")]
+        let payload = match payload {
+            control_request::Payload::Retry(_)
+                if self.macos_proxy_stop_pending.load(Ordering::Acquire) =>
+            {
+                control_request::Payload::Disconnect(v1::DisconnectRequest {})
+            }
+            other => other,
+        };
         let _provider_lease = if matches!(
             &payload,
             control_request::Payload::Connect(_)
@@ -1090,7 +1139,7 @@ impl ControlService {
                             "an active profile is required".to_owned(),
                         )
                     })?;
-                    self.connect_continuously(id).await?
+                    self.retry_continuously(id).await?
                 } else {
                     self.retry().await?
                 };
@@ -1113,6 +1162,11 @@ impl ControlService {
             control_request::Payload::Scenario(request) => Ok(control_response::Payload::Scenario(
                 Box::pin(self.scenario_command(request)).await?,
             )),
+            control_request::Payload::EndpointSubscription(request) => {
+                Ok(control_response::Payload::EndpointSubscription(
+                    Box::pin(self.endpoint_subscription_command(request)).await?,
+                ))
+            }
             control_request::Payload::ProtonVpn(request) => {
                 Ok(control_response::Payload::ProtonVpn(
                     Box::pin(self.proton_vpn_command(request)).await?,
@@ -1165,7 +1219,7 @@ impl ControlService {
                 Ok(control_response::Payload::ProfileList(catalog))
             }
             control_request::Payload::GetCapabilities(_) => Ok(
-                control_response::Payload::Capabilities(runtime_capabilities().await),
+                control_response::Payload::Capabilities(self.service_capabilities().await),
             ),
             control_request::Payload::ChainProfile(request) => {
                 Ok(control_response::Payload::ChainProfiles(
@@ -1504,6 +1558,9 @@ impl ControlService {
         let platform_recovery_pending = self.windows_recovery.lock().await.pending.is_some();
         #[cfg(not(windows))]
         let platform_recovery_pending = false;
+        #[cfg(target_os = "macos")]
+        let (mut data_plane, replacing) = self.data_plane.lock_for_status().await;
+        #[cfg(not(target_os = "macos"))]
         let mut data_plane = self.data_plane.lock().await;
         let mut state = self.state.lock().await;
         if let Some(active) = data_plane.as_mut() {
@@ -1514,7 +1571,10 @@ impl ControlService {
             ));
             self.gate_status.send_replace(gate.clone());
             state.update_data_plane(active.profile.data_plane, active.runtime.l4_snapshot());
-            if !platform_recovery_pending {
+            if !platform_recovery_pending
+                && active.session_generation
+                    != self.superseded_session_generation.load(Ordering::Acquire)
+            {
                 match active.runtime.health() {
                     RuntimeHealth::Connected { path, .. }
                         if matches!(
@@ -1651,7 +1711,10 @@ impl ControlService {
         }
         #[cfg(target_os = "macos")]
         if let Some(error) = *self.macos_proxy_recovery_error.lock().await {
-            let error = connection_error_for(&ControlServiceError::MacSystemProxy(error));
+            let mut error = connection_error_for(&ControlServiceError::MacSystemProxy(error));
+            if self.macos_proxy_stop_pending.load(Ordering::Acquire) {
+                error.code = ErrorCode::DisconnectCleanupFailed;
+            }
             snapshot.phase = ConnectionPhase::Error;
             snapshot.error = Some(error.clone());
             snapshot
@@ -1666,7 +1729,14 @@ impl ControlService {
         }
         #[cfg(target_os = "macos")]
         {
-            let orphan = data_plane.is_none();
+            // A reconnect can still own the old proxy lease while its shutdown
+            // worker restores preferences.
+            let handoff_cleanup = snapshot.phase == ConnectionPhase::Reconnecting
+                && self
+                    .disconnect_owners
+                    .try_lock()
+                    .map_or(true, |owners| !owners.is_empty());
+            let orphan = data_plane.is_none() && !replacing && !handoff_cleanup;
             drop(state);
             drop(data_plane);
             if orphan {
@@ -1816,6 +1886,14 @@ impl ControlService {
             return None;
         }
         let protector: Arc<dyn usque_transport::SocketProtector> = Arc::new(NoopSocketProtector);
+        // H3 probes dial the subscription's selected endpoint. An unresolved
+        // binding leaves no probe target rather than a dormant manual address.
+        let mut profile = profile;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            self.hydrate_profile_subscription_endpoint(&mut profile),
+        )
+        .await;
         let identity = tokio::time::timeout(
             std::time::Duration::from_millis(250),
             self.load_diagnostic_tls_identity(profile.id),
@@ -2537,6 +2615,19 @@ impl ControlService {
         {
             profile = session.clone();
         }
+        if let Err(error) = self
+            .hydrate_profile_subscription_endpoint(&mut profile)
+            .await
+        {
+            if !startup_cancel.is_cancelled() {
+                self.mark_connection_error(&error).await;
+            }
+            return Err(error);
+        }
+        #[cfg(target_os = "macos")]
+        let macos_dial_request = startup_wake
+            .filter(|_| profile.frontends.tunnel)
+            .map(|wake| (wake, profile.clone()));
         self.attach_proxy_auth(&mut profile).await?;
 
         let continuous = self.continuous_requested(profile_id).await;
@@ -2859,6 +2950,7 @@ impl ControlService {
             #[cfg(target_os = "macos")]
             {
                 if !macos_runtime::provider_permitted(self.macos_provider.read().await.as_ref()) {
+                    let dial_profile = self.track_macos_agent_dial(macos_dial_request).await;
                     let telemetry = usque_transport::ConnectionTelemetry::default();
                     let startup = Box::pin(macos_agent_runtime::MacAgentRuntime::start(
                         &profile,
@@ -2877,14 +2969,15 @@ impl ControlService {
                         },
                         self.macos_proxy_context.clone(),
                     ));
-                    match macos_agent_runtime::with_startup_retries(
+                    let result = macos_agent_runtime::with_startup_retries(
                         startup,
                         startup_wake,
                         &startup_cancel,
                         || telemetry.request_recovery(),
                     )
-                    .await
-                    {
+                    .await;
+                    drop(dial_profile);
+                    match result {
                         Ok(runtime) => ActiveRuntime::Vpn(Box::new(runtime)),
                         Err(error) => {
                             let error = macos_agent_runtime::map_error(error);
@@ -3353,11 +3446,12 @@ impl ControlService {
                 cleanup?;
             }
             #[cfg(target_os = "macos")]
-            // Check durable ownership even if a cancelled/panicking startup
-            // never reached the in-memory recovery registration.
-            self.recover_macos_proxy(true).await?;
-            #[cfg(target_os = "macos")]
             {
+                // A durable proxy receipt can outlive the runtime. Keep the
+                // native permission error for this caller and publish the
+                // outstanding Stop to other status readers.
+                self.recover_macos_proxy(macos_system_proxy::RecoveryRequest::Disconnect)
+                    .await?;
                 self.macos_probe_cache.invalidate().await;
                 if let Err(error) =
                     macos_agent::recover_on_explicit_disconnect(&self.macos_agent_install).await
@@ -3391,18 +3485,25 @@ impl ControlService {
     pub(crate) async fn disconnect_locked(
         &self,
     ) -> Result<ConnectionSnapshot, ControlServiceError> {
-        self.disconnect_locked_with_cleanup(false).await
+        self.disconnect_locked_with_cleanup(false, false).await
     }
 
     pub(crate) async fn disconnect_locked_deferred(
         &self,
     ) -> Result<ConnectionSnapshot, ControlServiceError> {
-        self.disconnect_locked_with_cleanup(true).await
+        self.disconnect_locked_with_cleanup(true, false).await
+    }
+
+    pub(crate) async fn teardown_for_reconnect_locked(
+        &self,
+    ) -> Result<ConnectionSnapshot, ControlServiceError> {
+        self.disconnect_locked_with_cleanup(false, true).await
     }
 
     async fn disconnect_locked_with_cleanup(
         &self,
         defer_cleanup: bool,
+        keep_reconnecting: bool,
     ) -> Result<ConnectionSnapshot, ControlServiceError> {
         self.gate_status.send_replace(Default::default());
         self.abort_exit_probe().await;
@@ -3418,7 +3519,7 @@ impl ControlService {
             }
             return Ok(self.state.lock().await.snapshot().clone());
         }
-        if phase == ConnectionPhase::Disconnected && data_plane.is_none() {
+        if !keep_reconnecting && phase == ConnectionPhase::Disconnected && data_plane.is_none() {
             drop(data_plane);
             if !defer_cleanup {
                 self.start_queued_shutdown().await;
@@ -3427,8 +3528,13 @@ impl ControlService {
         }
         {
             let mut state = self.state.lock().await;
-            if state.snapshot().phase != ConnectionPhase::Disconnecting {
-                state.transition(ConnectionPhase::Disconnecting)?;
+            let phase = if keep_reconnecting {
+                ConnectionPhase::Reconnecting
+            } else {
+                ConnectionPhase::Disconnecting
+            };
+            if state.snapshot().phase != phase {
+                state.transition(phase)?;
             }
         }
         let cleanup_owner = if let Some(mut active) = data_plane.take() {
@@ -3443,22 +3549,26 @@ impl ControlService {
             // rollback (routes, WFP, DNS and system proxy) can take seconds and
             // must not keep the Disconnect action or data plane alive.
             active.runtime.cancel_immediately();
-            drop(data_plane);
             Some((active.runtime, generation))
         } else {
-            drop(data_plane);
             None
         };
+        if keep_reconnecting {
+            self.state.lock().await.clear_session_metadata();
+        }
+        drop(data_plane);
         if let Some((runtime, generation)) = cleanup_owner {
             // Retain identity before any further fallible state transition.
             self.queue_runtime_shutdown(runtime, Some(generation)).await;
         }
-        let snapshot = self
-            .state
-            .lock()
-            .await
-            .transition(ConnectionPhase::Disconnected)?
-            .clone();
+        let snapshot = {
+            let mut state = self.state.lock().await;
+            if keep_reconnecting {
+                state.snapshot().clone()
+            } else {
+                state.transition(ConnectionPhase::Disconnected)?.clone()
+            }
+        };
         self.publish_settings_runtime(None, None).await;
         let retained =
             usque_core::scenarios::retained_vpn_gate_selections(&*self.config.read().await);
@@ -3508,10 +3618,45 @@ impl ControlService {
         profile_id: Uuid,
         startup_cancel: tokio_util::sync::CancellationToken,
     ) -> Result<ConnectionSnapshot, ControlServiceError> {
+        self.retry_connection_step_locked(
+            profile_id,
+            startup_cancel,
+            true,
+            None,
+            #[cfg(target_os = "macos")]
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn retry_connection_step_locked(
+        &self,
+        profile_id: Uuid,
+        startup_cancel: tokio_util::sync::CancellationToken,
+        restart_exhausted_recovery: bool,
+        mut startup_lock: Option<tokio::sync::OwnedMutexGuard<()>>,
+        #[cfg(target_os = "macos")] startup_wake: Option<&tokio::sync::Notify>,
+    ) -> Result<ConnectionSnapshot, ControlServiceError> {
         self.stop_failed_gate_locked().await?;
+        #[cfg(target_os = "macos")]
+        if let Some(snapshot) = self
+            .replace_macos_target(profile_id, &startup_cancel)
+            .await?
+        {
+            return Ok(snapshot);
+        }
+        #[cfg(target_os = "macos")]
+        self.prepare_macos_mode_switch(profile_id, &startup_cancel)
+            .await?;
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(snapshot) = self
-            .retry_protected_target(profile_id, &startup_cancel, true)
+            .retry_protected_target_with_lock(
+                profile_id,
+                &startup_cancel,
+                true,
+                restart_exhausted_recovery,
+                &mut startup_lock,
+            )
             .await?
         {
             return Ok(snapshot);
@@ -3541,6 +3686,9 @@ impl ControlService {
                 .runtime_profile(profile_id)
                 .ok_or(ControlServiceError::ProfileNotFound(profile_id))?;
             self.attach_proxy_auth(&mut profile).await?;
+            // The running profile carries a resolved subscription endpoint.
+            self.hydrate_profile_subscription_endpoint(&mut profile)
+                .await?;
             if matches!(
                 usque_core::classify_reconfigure(&previous, &profile),
                 usque_core::ReconfigureClass::PersistOnly
@@ -3586,9 +3734,22 @@ impl ControlService {
                 // The Agent journal remains Active and WFP stays fail-closed.
                 // `connect_locked` detects that transaction and recreates only
                 // MASQUE plus the volatile packet session.
-                let result = self
-                    .connect_with_cancellation_locked(profile_id, startup_cancel, true)
-                    .await;
+                let result = if let Some(lock) = startup_lock.take() {
+                    Box::pin(self.connect_with_startup_lock(
+                        profile_id,
+                        startup_cancel,
+                        restart_exhausted_recovery,
+                        Some(lock),
+                    ))
+                    .await
+                } else {
+                    self.connect_with_cancellation_locked(
+                        profile_id,
+                        startup_cancel,
+                        restart_exhausted_recovery,
+                    )
+                    .await
+                };
                 if result.is_err() {
                     self.clear_windows_connection_intent_if(intent_generation)
                         .await;
@@ -3597,16 +3758,31 @@ impl ControlService {
             }
         }
 
-        let disconnected = self.disconnect_locked().await;
+        let disconnected = self.teardown_for_reconnect_locked().await;
         #[cfg(windows)]
         if disconnected.is_err() {
             self.clear_windows_connection_intent_if(intent_generation)
                 .await;
         }
         disconnected?;
-        let result = self
-            .connect_with_cancellation_locked(profile_id, startup_cancel, true)
-            .await;
+        let result = if let Some(lock) = startup_lock.take() {
+            Box::pin(self.connect_with_startup_lock(
+                profile_id,
+                startup_cancel,
+                restart_exhausted_recovery,
+                Some(lock),
+                #[cfg(target_os = "macos")]
+                startup_wake,
+            ))
+            .await
+        } else {
+            self.connect_with_cancellation_locked(
+                profile_id,
+                startup_cancel,
+                restart_exhausted_recovery,
+            )
+            .await
+        };
         #[cfg(windows)]
         if result.is_err() {
             self.clear_windows_connection_intent_if(intent_generation)
@@ -3681,6 +3857,9 @@ impl ControlService {
             cipher.reset_session_key();
         }
         self.maintenance.clear_local_state().await?;
+        self.endpoint_subscriptions
+            .cancel_active_tasks_and_clear()
+            .await?;
         *self.settings.lock().await = Default::default();
         self.settings_tx.send_replace(0);
         Ok(())
@@ -4184,6 +4363,14 @@ impl ControlService {
         is_zero_trust: bool,
     ) -> Result<(), ControlServiceError> {
         let profile_id = profile.id;
+        let entitlement = if matches!(identity_provider, IdentityProvider::Consumer) {
+            self.load_identity_metadata(profile_id)
+                .await
+                .ok()
+                .and_then(|metadata| metadata.entitlement)
+        } else {
+            None
+        };
         let mut committed = self.config.read().await.clone();
         committed
             .pending_identity_creations
@@ -4191,6 +4378,7 @@ impl ControlService {
         committed
             .identity_bindings
             .insert(profile.id, identity_provider);
+        committed.set_consumer_entitlement(profile.id, entitlement);
         if let Err(error) = committed.insert_account(profile.id, profile.name, managed_endpoint_ips)
         {
             self.abort_pending_identity_creation(profile.id).await;
@@ -4718,6 +4906,10 @@ impl ControlService {
             (IdentityProvider::ZeroTrust { .. }, None) => {}
         }
         next.identity_bindings.insert(profile_id, new_provider);
+        next.set_consumer_entitlement(profile_id, new_identity.entitlement());
+        if let Some(account) = next.account_mut(profile_id) {
+            account.zero_trust_subscription_id = None;
+        }
 
         let previous = match self.load_warp_identity(profile_id).await {
             Ok(identity) => Some(identity),
@@ -5004,6 +5196,7 @@ impl ControlService {
         }
         next.profiles.remove(index);
         next.identity_bindings.remove(&id);
+        next.set_consumer_entitlement(id, None);
         if next.active_profile_id == Some(id) {
             next.active_profile_id = next.profiles.first().map(|profile| profile.id);
         }
@@ -5067,6 +5260,8 @@ impl ControlService {
                     .await
                     .runtime_profile(id)
                     .ok_or(ControlServiceError::ProfileNotFound(id))?;
+                self.hydrate_profile_subscription_endpoint(&mut target)
+                    .await?;
                 self.attach_proxy_auth(&mut target).await?;
                 Box::pin(self.execute_settings_plan(
                     &target,
@@ -5299,6 +5494,8 @@ pub enum ControlServiceError {
     #[error("{0}")]
     Scenario(#[from] usque_core::scenarios::ScenarioError),
     #[error("{0}")]
+    EndpointSubscription(#[from] usque_core::endpoint_subscriptions::SubscriptionError),
+    #[error("{0}")]
     ScenarioUnavailable(&'static str),
     #[error("{0}")]
     VpnGate(usque_core::vpngate::DirectoryError),
@@ -5450,6 +5647,14 @@ impl ControlServiceError {
         }
         let (code, retryable) = match self {
             Self::Scenario(error) => (error.code(), false),
+            Self::EndpointSubscription(error) => (
+                error.code(),
+                matches!(
+                    error,
+                    usque_core::endpoint_subscriptions::SubscriptionError::Network
+                        | usque_core::endpoint_subscriptions::SubscriptionError::Timeout
+                ),
+            ),
             Self::ScenarioUnavailable(code) => (*code, true),
             Self::InvalidRequest(_) | Self::InvalidConfiguration(_) => ("INVALID_ARGUMENT", false),
             Self::InvalidDirectDnsConfiguration { code, .. } => (*code, false),
@@ -5573,6 +5778,8 @@ impl ControlServiceError {
 
 fn connection_error_wire_code(code: ErrorCode) -> String {
     match code {
+        ErrorCode::AuthenticationFailed => "AUTHENTICATION_FAILED".to_owned(),
+        ErrorCode::MissingCredential => "MISSING_CREDENTIAL".to_owned(),
         ErrorCode::WindowsRecoveryFailed => "WINDOWS_RECOVERY_FAILED".to_owned(),
         ErrorCode::WindowsRecoveryExhausted => "WINDOWS_RECOVERY_EXHAUSTED".to_owned(),
         ErrorCode::WindowsRecoveryBlocked => "WINDOWS_RECOVERY_BLOCKED".to_owned(),
@@ -5582,6 +5789,7 @@ fn connection_error_wire_code(code: ErrorCode) -> String {
         ErrorCode::MacosProxyAgentRequired => "MACOS_PROXY_AGENT_REQUIRED".to_owned(),
         ErrorCode::MacosKeychainAccessRequired => "MACOS_KEYCHAIN_ACCESS_REQUIRED".to_owned(),
         ErrorCode::MacosAgentRecoveryUnconfirmed => "MACOS_AGENT_RECOVERY_UNCONFIRMED".to_owned(),
+        ErrorCode::DisconnectCleanupFailed => "DISCONNECT_CLEANUP_FAILED".to_owned(),
         // Preserve the pre-existing wire spelling for every other error.
         code => format!("{code:?}").to_ascii_uppercase(),
     }
@@ -5638,6 +5846,7 @@ fn connection_error_for(error: &ControlServiceError) -> ConnectionError {
             | TransportError::InvalidPrivateKey
             | TransportError::InvalidEndpointPin,
         ) => ErrorCode::AuthenticationFailed,
+        ControlServiceError::DisconnectCleanup(_) => ErrorCode::DisconnectCleanupFailed,
         ControlServiceError::Vault(VaultError::InteractionRequired) => {
             ErrorCode::MacosKeychainAccessRequired
         }
@@ -6042,6 +6251,11 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
                     )?,
                 )
             },
+            subscription_id: if endpoint.subscription_id.is_empty() {
+                None
+            } else {
+                Some(parse_profile_id(&endpoint.subscription_id)?)
+            },
         },
         ip_policy: match source.ip_policy {
             value if value == v1::IpPolicy::Unspecified as i32 => IpPolicy::Auto,
@@ -6140,6 +6354,7 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
         direct_dns,
         warp_dns,
         vpn_gate: vpngate::settings_from_proto(source.vpn_gate)?,
+        subscription_endpoint: None,
     };
     profile.canonicalize_mode();
     profile
@@ -6178,6 +6393,11 @@ mod masque_connections_tests {
             assert!(profile_from_proto(invalid).is_err());
         }
         assert_eq!(current_capabilities().max_masque_connections, 8);
+        let capabilities = current_capabilities();
+        if capabilities.routing_rules {
+            assert_eq!(capabilities.max_routing_rules_per_kind, 4096);
+            assert_eq!(capabilities.max_routing_target_bytes, 384 * 1024);
+        }
         assert!(current_capabilities().l4_masque_connections);
     }
 }
@@ -6221,6 +6441,11 @@ pub(crate) fn profile_to_proto(profile: &Profile) -> v1::Profile {
                 .endpoint
                 .preset_region
                 .map(|region| region.as_str().to_owned())
+                .unwrap_or_default(),
+            subscription_id: profile
+                .endpoint
+                .subscription_id
+                .map(|id| id.to_string())
                 .unwrap_or_default(),
             ipv4: profile.endpoint.ipv4.to_string(),
             ipv6: profile.endpoint.ipv6.to_string(),
@@ -6343,11 +6568,23 @@ fn geo_results_to_proto(results: Vec<usque_core::GeoRulesUpdate>) -> v1::GeoRule
 
 fn profile_list_to_proto(config: &AppConfig) -> v1::ProfileList {
     v1::ProfileList {
-        profiles: config
-            .runtime_profiles()
-            .iter()
-            .map(profile_to_proto)
-            .collect(),
+        // Routing is device-wide and travels once, in shared_network_profile.
+        // Repeating it per account would multiply the largest field in the
+        // message by the number of accounts; clients hydrate from the shared copy.
+        profiles: {
+            let mut network = config.network.clone();
+            network.routing = Default::default();
+            config
+                .profiles
+                .iter()
+                .map(|account| v1::Profile {
+                    routing: None,
+                    ..profile_to_proto(
+                        &network.hydrate_for_tier(account, config.account_tier(account.id)),
+                    )
+                })
+                .collect()
+        },
         active_profile_id: config
             .active_profile_id
             .map(|id| id.to_string())
@@ -6404,14 +6641,15 @@ async fn runtime_capabilities() -> v1::Capabilities {
             let agent = linux_agent::LinuxAgentClient::connect().await.ok()?;
             let caps = agent.capabilities().await.ok()?;
             linux_runtime::validate_capabilities(&caps, &Profile::default()).ok()?;
-            Some(())
+            Some(caps.connected_endpoint_probe_leases)
         };
-        capabilities.vpn = tokio::time::timeout(std::time::Duration::from_secs(5), available)
+        let connected_probe = tokio::time::timeout(std::time::Duration::from_secs(5), available)
             .await
             .ok()
-            .flatten()
-            .is_some();
+            .flatten();
+        capabilities.vpn = connected_probe.is_some();
         capabilities.l4_tun_tcp = capabilities.vpn;
+        capabilities.endpoint_subscription_connected_tun_probe = connected_probe.unwrap_or(false);
         capabilities
     }
     #[cfg(all(target_os = "macos", not(test)))]
@@ -6431,10 +6669,27 @@ async fn runtime_capabilities() -> v1::Capabilities {
         capabilities.vpn = status.as_ref().is_some_and(macos_agent::capability);
         capabilities.l4_tun_tcp = capabilities.vpn;
         capabilities.platform_lockdown = capabilities.vpn;
+        capabilities.endpoint_subscription_connected_tun_probe = capabilities.vpn
+            && status
+                .as_ref()
+                .is_some_and(|s| s.connected_endpoint_probe_leases);
         capabilities
     }
     #[cfg(not(all(any(target_os = "linux", target_os = "macos"), not(test))))]
     current_capabilities()
+}
+
+impl ControlService {
+    pub(crate) async fn service_capabilities(&self) -> v1::Capabilities {
+        let mut caps = runtime_capabilities().await;
+        if let Some(active) = self.data_plane.lock().await.as_ref()
+            && active.runtime.is_vpn()
+        {
+            caps.endpoint_subscription_connected_tun_probe =
+                active.runtime.connected_tun_probe_supported();
+        }
+        caps
+    }
 }
 
 fn current_capabilities() -> v1::Capabilities {
@@ -6468,6 +6723,17 @@ fn current_capabilities() -> v1::Capabilities {
         vpn_gate_epoch_requests: true,
         max_masque_connections: u32::from(usque_core::MAX_MASQUE_CONNECTIONS),
         l4_masque_connections: true,
+        max_routing_rules_per_kind: if cfg!(any(windows, target_os = "macos", target_os = "linux"))
+        {
+            u32::try_from(usque_core::config::MAX_ROUTING_RULES_PER_KIND).unwrap_or(u32::MAX)
+        } else {
+            0
+        },
+        max_routing_target_bytes: if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
+            u32::try_from(usque_core::config::MAX_ROUTING_TARGET_BYTES).unwrap_or(u32::MAX)
+        } else {
+            0
+        },
         application_quic_blocking: true,
         account_metadata_mutations: true,
         shared_proxy_auth_application: true,
@@ -6512,6 +6778,10 @@ fn current_capabilities() -> v1::Capabilities {
         encrypted_warp_dns: usque_transport::ENCRYPTED_DIRECT_DNS_ENABLED,
         quic_migration: usque_transport::PRODUCTION_NETWORK_FEATURES.quic_migration,
         automatic_pmtu: usque_transport::PRODUCTION_NETWORK_FEATURES.automatic_pmtu,
+        endpoint_subscriptions: true,
+        endpoint_subscription_domain_endpoints: true,
+        endpoint_subscription_probe: true,
+        endpoint_subscription_connected_tun_probe: cfg!(windows),
     }
 }
 
@@ -6698,7 +6968,7 @@ fn exit_probe_for_session(
 
 async fn apply_exit_info(
     state: &Mutex<StateMachine>,
-    data_plane: &Mutex<Option<ActiveDataPlane>>,
+    data_plane: &DataPlaneSlot,
     profile_id: Uuid,
     session_generation: u64,
     exit: ExitInfo,
@@ -6955,6 +7225,56 @@ mod tests {
         assert_eq!(&frame[4..], &[10, 1, b'p', 18, 1, b'X']);
     }
 
+    #[test]
+    fn largest_rule_set_fits_every_desktop_frame() {
+        let mut config = AppConfig::default();
+        config.network.routing = usque_core::config::largest_routing_settings();
+        while config.profiles.len() < usque_core::config::MAX_PROFILES {
+            config.profiles.push(usque_core::config::Account {
+                id: uuid::Uuid::new_v4(),
+                name: format!("Account {}", config.profiles.len()),
+                managed_endpoint_ips: None,
+                zero_trust_endpoint_override: None,
+                zero_trust_subscription_id: None,
+            });
+        }
+        config.validate().unwrap();
+        let profile = profile_to_proto(&config.runtime_profile(config.profiles[0].id).unwrap());
+        // Accounts do not repeat the device-wide rules; the shared copy has them.
+        let catalog = profile_list_to_proto(&config);
+        assert!(catalog.profiles.iter().all(|entry| entry.routing.is_none()));
+        assert_eq!(
+            catalog.shared_network_profile.as_ref().unwrap().routing,
+            profile.routing
+        );
+        let responses = [
+            control_response::Payload::ProfileList(catalog),
+            control_response::Payload::NetworkSettings(Box::new(v1::NetworkSettingsState {
+                stored_profile: Some(profile.clone()),
+                applied_profile: Some(profile.clone()),
+                shared_network_profile: Some(profile.clone()),
+                ..Default::default()
+            })),
+            control_response::Payload::Profile(Box::new(profile.clone())),
+        ];
+        for payload in responses {
+            usque_ipc::encode_frame(&v1::ControlResponse {
+                payload: Some(payload),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        usque_ipc::encode_frame(&v1::ControlRequest {
+            payload: Some(control_request::Payload::UpsertProfile(Box::new(
+                v1::UpsertProfileRequest {
+                    profile: Some(profile),
+                },
+            ))),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn old_whole_profile_writes_cannot_clear_routing_but_explicit_empty_can() {
         let directory = tempfile::tempdir().unwrap();
@@ -7179,40 +7499,30 @@ mod tests {
 
         service.begin_windows_connection_intent(original).await;
         let mutation = service.mutation_lock.lock().await;
+        let cancelled = service.windows_recovery_notify.notified();
         let switch = {
             let service = Arc::clone(&service);
             tokio::spawn(async move { service.set_active_profile(extra.id).await })
         };
-        tokio::time::timeout(Duration::from_millis(100), async {
-            loop {
-                if service.windows_recovery.lock().await.intent.is_none() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("profile switch must cancel recovery before the mutation lock is available");
+        tokio::time::timeout(Duration::from_secs(10), cancelled)
+            .await
+            .expect("profile switch must cancel recovery before the mutation lock is available");
+        assert!(service.windows_recovery.lock().await.intent.is_none());
         assert!(!switch.is_finished());
         drop(mutation);
         switch.await.unwrap().unwrap();
 
         service.begin_windows_connection_intent(extra.id).await;
         let mutation = service.mutation_lock.lock().await;
+        let cancelled = service.windows_recovery_notify.notified();
         let delete = {
             let service = Arc::clone(&service);
             tokio::spawn(async move { service.delete_profile(original).await })
         };
-        tokio::time::timeout(Duration::from_millis(100), async {
-            loop {
-                if service.windows_recovery.lock().await.intent.is_none() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("profile deletion must cancel recovery before the mutation lock is available");
+        tokio::time::timeout(Duration::from_secs(10), cancelled)
+            .await
+            .expect("profile deletion must cancel recovery before the mutation lock is available");
+        assert!(service.windows_recovery.lock().await.intent.is_none());
         assert!(!delete.is_finished());
         drop(mutation);
         delete.await.unwrap().unwrap();
@@ -7628,7 +7938,7 @@ mod tests {
         test_identity_with_entitlement(provider, license, entitlement)
     }
 
-    fn test_identity_with_entitlement(
+    pub(crate) fn test_identity_with_entitlement(
         provider: IdentityProvider,
         license: Option<&str>,
         entitlement: Option<ConsumerEntitlement>,
@@ -8125,6 +8435,7 @@ mod tests {
                 sni: usque_core::ZERO_TRUST_SNI.to_owned(),
                 selection: usque_core::EndpointSelection::Custom,
                 preset_region: None,
+                subscription_id: None,
             },
             ..Profile::default()
         };
@@ -9520,6 +9831,7 @@ mod tests {
             sni: usque_core::ZERO_TRUST_SNI.to_owned(),
             selection: usque_core::EndpointSelection::Custom,
             preset_region: None,
+            subscription_id: None,
         };
         service
             .update_config(move |latest| {
@@ -10282,6 +10594,7 @@ mod tests {
             sni: "shared.example.com".to_owned(),
             selection: usque_core::EndpointSelection::Custom,
             preset_region: None,
+            subscription_id: None,
         };
         let managed = ManagedEndpointIps {
             ipv4: "162.159.197.8".parse().unwrap(),

@@ -322,6 +322,14 @@ const Map<String, String> kViCatalog = <String, String>{
       'Nếu “VPN luôn bật” và “Chặn các đường kết nối không qua VPN” đang bật, ứng dụng bạn không chọn sẽ bị chặn, không bị gửi ra ngoài đường hầm.',
   'per_app_proxy_tunnel_hint':
       'Có hiệu lực khi bật VPN. Proxy SOCKS5 và HTTP không lọc theo ứng dụng.',
+  'per_app_bypass_enable': 'Bỏ qua các ứng dụng đã chọn',
+  'per_app_bypass_on': 'Đang bỏ qua {count} ứng dụng',
+  'per_app_bypass_help':
+      'Các ứng dụng được đánh dấu kết nối trực tiếp, không qua VPN. Mọi ứng dụng khác, kể cả ứng dụng mới cài, đều dùng VPN.',
+  'per_app_bypass_scope':
+      'Ứng dụng bị bỏ qua không đi qua Usque, nên DNS, chặn quảng cáo và quy tắc định tuyến của Usque không áp dụng cho chúng.',
+  'per_app_bypass_lockdown_help':
+      'Nếu “VPN luôn bật” và “Chặn các đường kết nối không qua VPN” đang bật, ứng dụng bị bỏ qua sẽ bị chặn thay vì kết nối trực tiếp.',
   'per_app_search': 'Tìm ứng dụng',
   'per_app_show_system': 'Hiện ứng dụng hệ thống',
   'per_app_select_visible': 'Chọn mục đang hiện',
@@ -348,7 +356,7 @@ const Map<String, String> kViCatalog = <String, String>{
       'Kiểm tra sự cố kết nối, xuất nhật ký và quản lý dữ liệu cục bộ.',
   'engine_status': 'Thông tin kết nối',
   'version': 'Phiên bản',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.3.6-beta.1',
   'logs': 'Nhật ký cục bộ',
   'export_diagnostics': 'Xuất gói chẩn đoán',
   'diagnostics_saved': 'Đã lưu gói chẩn đoán vào',
@@ -398,6 +406,10 @@ const Map<String, String> kViCatalog = <String, String>{
   'bypass_unsupported':
       'Phiên bản Usque này không hỗ trợ đích trực tiếp tùy chỉnh. Hãy kiểm tra bản cập nhật trong Cài đặt.',
   'bypass_limit': 'Tối đa 256 quy tắc địa chỉ và 256 tên miền.',
+  'routing_limit':
+      'Tối đa 4096 quy tắc địa chỉ và 4096 tên miền, tổng văn bản quy tắc tối đa 384 KB.',
+  'routing_search': 'Tìm quy tắc',
+  'routing_show_more': 'Hiển thị thêm (còn {count})',
   'bypass_line_error': 'Dòng {line}: {reason}',
   'bypass_summary': '{countries} khu vực · {targets} đích tùy chỉnh',
   'geo_direct_help':

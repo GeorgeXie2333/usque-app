@@ -13,6 +13,9 @@ use super::journal::{
 /// only touch resources derived from the operation UUID and verified ownership.
 pub trait Backend: Send {
     fn preflight(&self, plan: &ValidatedTunnelPlan) -> io::Result<()>;
+    /// Retires a probe lease, which belongs to the network configuration a
+    /// chain transition is replacing.
+    fn retire_probe_lease(&mut self, _resources: &Resources) {}
     fn take_reusable_egress_mark(&mut self) -> Option<u16> {
         None
     }
@@ -383,6 +386,9 @@ impl<B: Backend> Coordinator<B> {
             .is_some_and(|plan| plan.defer_network_configuration)
         {
             return Ok(());
+        }
+        if let Some(resources) = self.journal.resources.as_ref() {
+            self.backend.retire_probe_lease(resources);
         }
         let mut next = self.journal.clone();
         next.phase = Phase::Recovering;
@@ -1170,6 +1176,7 @@ mod tests {
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            hostname_endpoint_policy: None,
         }
     }
 

@@ -330,6 +330,14 @@ const Map<String, String> kPlCatalog = <String, String>{
       'Jeśli włączone są opcje „Stały VPN” i „Blokuj połączenia bez VPN”, niewybrane aplikacje są blokowane, a nie wysyłane poza tunel.',
   'per_app_proxy_tunnel_hint':
       'Działa, gdy VPN jest włączony. Proxy SOCKS5 i HTTP nie filtrują ruchu według aplikacji.',
+  'per_app_bypass_enable': 'Pomijaj wybrane aplikacje',
+  'per_app_bypass_on': 'Pominięte aplikacje: {count}',
+  'per_app_bypass_help':
+      'Zaznaczone aplikacje łączą się bezpośrednio, bez VPN. Wszystkie pozostałe, także nowo zainstalowane, używają VPN.',
+  'per_app_bypass_scope':
+      'Pominięte aplikacje nie przechodzą przez Usque, więc jego DNS, blokowanie reklam i reguły routingu ich nie dotyczą.',
+  'per_app_bypass_lockdown_help':
+      'Jeśli włączone są opcje „Stały VPN” i „Blokuj połączenia bez VPN”, pominięte aplikacje są blokowane zamiast łączyć się bezpośrednio.',
   'per_app_search': 'Szukaj aplikacji',
   'per_app_show_system': 'Pokaż aplikacje systemowe',
   'per_app_select_visible': 'Zaznacz widoczne',
@@ -356,7 +364,7 @@ const Map<String, String> kPlCatalog = <String, String>{
       'Sprawdzaj problemy z połączeniem, eksportuj dzienniki i zarządzaj danymi lokalnymi.',
   'engine_status': 'Informacje o połączeniu',
   'version': 'Wersja',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.3.6-beta.1',
   'logs': 'Dzienniki lokalne',
   'export_diagnostics': 'Eksportuj pakiet diagnostyczny',
   'diagnostics_saved': 'Pakiet diagnostyczny zapisano w',
@@ -407,6 +415,10 @@ const Map<String, String> kPlCatalog = <String, String>{
   'bypass_unsupported':
       'Ta wersja Usque nie obsługuje własnych celów omijania. Sprawdź aktualizacje w Ustawieniach.',
   'bypass_limit': 'Maksymalnie 256 reguł adresów i 256 domen.',
+  'routing_limit':
+      'Maksymalnie 4096 reguł adresów i 4096 domen, łącznie do 384 KB tekstu reguł.',
+  'routing_search': 'Szukaj reguł',
+  'routing_show_more': 'Pokaż więcej (pozostało {count})',
   'bypass_line_error': 'Wiersz {line}: {reason}',
   'bypass_summary': 'Regiony: {countries} · Własne cele: {targets}',
   'geo_direct_help':

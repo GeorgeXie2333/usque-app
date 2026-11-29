@@ -75,6 +75,8 @@ pub(crate) struct HarnessRuntime {
     pub(crate) path: RuntimePath,
     pub(crate) reconnect_count: u32,
     pub(crate) vpn: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) operation_id: uuid::Uuid,
     pub(crate) listeners: Vec<SocketAddr>,
     socks5_listeners: Vec<SocketAddr>,
     http_listeners: Vec<SocketAddr>,
@@ -131,6 +133,8 @@ impl HarnessRuntime {
             fail_routing_prepare: false,
             fail_routing_publish: false,
             vpn,
+            #[cfg(target_os = "linux")]
+            operation_id: uuid::Uuid::new_v4(),
             listeners,
             socks5_listeners,
             http_listeners,
@@ -238,6 +242,14 @@ impl ActiveRuntime {
             return runtime.protection_active();
         }
         false
+    }
+
+    pub(crate) fn protection_committed(&self) -> bool {
+        #[cfg(windows)]
+        if let Self::Vpn(runtime) = self {
+            return runtime.protection_committed();
+        }
+        self.target_committed()
     }
 
     pub(crate) fn replacement_pending(&self) -> bool {
@@ -520,6 +532,37 @@ impl ActiveRuntime {
             Self::MacVpn(_) => None,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Self::Vpn(runtime) => runtime.diagnostic_dns_context(),
+            #[cfg(test)]
+            Self::Harness(_) => None,
+        }
+    }
+
+    pub(crate) fn connected_tun_probe_supported(&self) -> bool {
+        match self {
+            Self::Proxy(_) => false,
+            #[cfg(target_os = "macos")]
+            Self::MacVpn(_) => false,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            Self::Vpn(runtime) => runtime.connected_tun_probe_supported(),
+            #[cfg(test)]
+            Self::Harness(_) => false,
+        }
+    }
+
+    pub(crate) fn probe_protector(
+        &self,
+        dns_hostname: Option<String>,
+    ) -> Option<(
+        std::sync::Arc<dyn usque_transport::SocketProtector>,
+        tokio_util::sync::CancellationToken,
+    )> {
+        let _ = &dns_hostname;
+        match self {
+            Self::Proxy(runtime) => Some(runtime.runtime.diagnostic_dns_context()),
+            #[cfg(target_os = "macos")]
+            Self::MacVpn(_) => None,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            Self::Vpn(runtime) => runtime.probe_protector(dns_hostname),
             #[cfg(test)]
             Self::Harness(_) => None,
         }

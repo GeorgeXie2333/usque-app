@@ -10,9 +10,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
-import android.os.RemoteException
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -36,6 +36,8 @@ internal class VpnControlClient(
     private val controlServiceProcessAbsent: () -> Boolean = { false },
 ) {
     companion object {
+        private const val SUBSCRIPTION_PROBE_JOB = "endpoint-subscription-probe"
+
         const val SNAPSHOT_TIMEOUT_MILLIS = 2_000L
         const val CLEAR_ALL_TIMEOUT_MILLIS = 45_000L
         const val EVENT_REFRESH_INTERVAL_MILLIS = 5_000L
@@ -70,25 +72,30 @@ internal class VpnControlClient(
                 endpointFromBinder = { binder, replyHandler ->
                     // A retry may bind the same live service. Reuse the callback
                     // Binder so its subscriber list cannot accumulate old listeners.
+                    val handoffDirectory = LargeIpcPayload.directory(context)
                     val replyMessenger =
                         replies.takeIf { repliesFor === replyHandler } ?: Messenger(
                             Handler(looper) { message ->
+                                // Large settings results arrive as file handoffs.
+                                LargeIpcPayload.inline(handoffDirectory, message.peekData())
                                 replyHandler(message.what, message.arg1, message.data)
                             },
                         ).also {
                             replies = it
                             repliesFor = replyHandler
                         }
-                    MessengerControlEndpoint(Messenger(binder), replyMessenger)
+                    MessengerControlEndpoint(Messenger(binder), replyMessenger, handoffDirectory)
                 },
                 controlServiceProcessAbsent = {
+                    val activityManager = context.getSystemService(ActivityManager::class.java)
                     ControlServiceProcess.knownAbsent(
                         context.packageName,
-                        context
-                            .getSystemService(ActivityManager::class.java)
-                            ?.runningAppProcesses
-                            ?.map { it.processName },
-                    )
+                        activityManager?.runningAppProcesses?.map { it.processName },
+                    ) ||
+                        ControlServiceProcess.serviceStopped(
+                            context.packageName,
+                            activityManager?.let(::runningOwnServices),
+                        )
                 },
             )
         }
@@ -138,6 +145,7 @@ internal class VpnControlClient(
     )
 
     private val pendingSettings = mutableMapOf<Int, SettingsRequest>()
+    private val pendingEndpointSubscriptions = mutableMapOf<Int, SettingsRequest>()
     private val pendingVpnGate = mutableMapOf<Int, SettingsRequest>()
 
     private class ProtonRequest(
@@ -493,6 +501,146 @@ internal class VpnControlClient(
                 )?.result
                 ?.error("CONTROL_SERVICE_INACTIVE", "No live VPN control service is available.", null)
         }
+        pendingEndpointSubscriptions.filterValues { it.passive && !it.sent }.keys.forEach { id ->
+            scheduler.cancel("sub-$id")
+            pendingEndpointSubscriptions
+                .remove(
+                    id,
+                )?.result
+                ?.error("CONTROL_SERVICE_INACTIVE", "No live VPN control service is available.", null)
+        }
+    }
+
+    fun requestEndpointSubscriptions(
+        json: String,
+        result: MethodChannel.Result,
+    ) {
+        if (destroyed) {
+            result.error("ENGINE_IPC_CLOSED", "The subscription service is unavailable.", null)
+            return
+        }
+        val id = allocateRequestId()
+        val passive = runCatching { JSONObject(json).optString("action") == "list" }.getOrDefault(false)
+        pendingEndpointSubscriptions[id] =
+            SettingsRequest(
+                json,
+                if (passive) result else creatingResult(result),
+                passive = passive,
+            )
+        postDelayed(25_000L, "sub-$id") {
+            pendingEndpointSubscriptions.remove(id)?.let { request ->
+                val inactive = passive && !request.sent
+                if (inactive && uiVisible && endpoint == null && !bindings.createsService) {
+                    controlServiceInactive = true
+                }
+                request.result.error(
+                    if (inactive) "CONTROL_SERVICE_INACTIVE" else "SUBSCRIPTION_STORAGE_UNAVAILABLE",
+                    if (inactive) {
+                        "No live VPN control service is available."
+                    } else {
+                        "The subscription request timed out."
+                    },
+                    null,
+                )
+            }
+            completeInactivePassiveReads()
+        }
+        bind()
+        flushEndpointSubscriptions()
+        if (passive && endpoint == null && (!bindings.isBound || controlServiceKnownInactive())) {
+            scheduler.cancel("sub-$id")
+            pendingEndpointSubscriptions
+                .remove(
+                    id,
+                )?.result
+                ?.error("CONTROL_SERVICE_INACTIVE", "No live VPN control service is available.", null)
+        }
+        reconcileBindings()
+    }
+
+    private fun flushEndpointSubscriptions() {
+        val service = endpoint ?: return
+        pendingEndpointSubscriptions.toMap().forEach { (id, request) ->
+            if (!request.sent) {
+                request.sent = true
+                markSent(request.result)
+                if (!service.send(
+                        UsqueVpnService.MSG_ENDPOINT_SUBSCRIPTIONS,
+                        id,
+                        mapOf("settings_request" to request.json),
+                    )
+                ) {
+                    scheduler.cancel("sub-$id")
+                    pendingEndpointSubscriptions.remove(id)?.result?.error(
+                        "SUBSCRIPTION_STORAGE_UNAVAILABLE",
+                        "The subscription request could not be delivered.",
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
+    internal fun deliverEndpointSubscriptionReply(
+        id: Int,
+        json: String?,
+        error: String? = null,
+    ) {
+        if (error == UsqueVpnService.CONTROL_SERVICE_INACTIVE) {
+            val request = pendingEndpointSubscriptions.remove(id) ?: return
+            if (retryAfterInactiveService(id, request, pendingEndpointSubscriptions)) return
+            pendingEndpointSubscriptions[id] = request
+        }
+        scheduler.cancel("sub-$id")
+        pendingEndpointSubscriptions.remove(id)?.let { request ->
+            val result = request.result
+            val parsed = json?.let { runCatching { NetworkSettingsFields.decodeObject(it) }.getOrNull() }
+            if (parsed == null) {
+                result.error(
+                    error ?: "SUBSCRIPTION_STORAGE_UNAVAILABLE",
+                    error ?: "Endpoint subscription request failed.",
+                    null,
+                )
+            } else {
+                // A started probe keeps running in the service after this reply.
+                // Retain the service until the probe reports a terminal state.
+                // Registering before completing the reply keeps the binding.
+                trackEndpointProbe(request.json, parsed)
+                result.success(parsed)
+            }
+        }
+    }
+
+    private fun trackEndpointProbe(
+        requestJson: String?,
+        reply: Map<String, Any?>,
+    ) {
+        when (runCatching { JSONObject(requestJson.orEmpty()).optString("action") }.getOrDefault("")) {
+            "start_probe" -> {
+                val probeId = reply["probe_id"] as? String ?: return
+                jobs[SUBSCRIPTION_PROBE_JOB] = ServiceJob(SUBSCRIPTION_PROBE_JOB, probeId, serviceEpoch)
+                scheduleJobRefresh()
+            }
+
+            "cancel_probe" -> {
+                if (jobs.remove(SUBSCRIPTION_PROBE_JOB) != null) reconcileBindings()
+            }
+        }
+    }
+
+    /**
+     * Retires the probe job on its own terminal event, or when the service
+     * lists no running probe with its id (a lost event or a replaced probe).
+     */
+    private fun retireEndpointProbe(
+        probeId: String?,
+        running: Boolean,
+    ) {
+        val job = jobs[SUBSCRIPTION_PROBE_JOB] ?: return
+        val retire = if (running) probeId != job.id else probeId == null || probeId == job.id
+        if (!retire) return
+        jobs.remove(SUBSCRIPTION_PROBE_JOB)
+        reconcileBindings()
     }
 
     fun requestScenarios(
@@ -528,11 +676,40 @@ internal class VpnControlClient(
         }
     }
 
+    /**
+     * A stopping service answers instead of accepting work. Nothing ran, so
+     * a write is resent through a fresh binding; a passive read completes as
+     * inactive and uses the saved configuration. Returns whether the reply
+     * was consumed here.
+     */
+    private fun retryAfterInactiveService(
+        id: Int,
+        request: SettingsRequest,
+        pending: MutableMap<Int, SettingsRequest>,
+    ): Boolean {
+        endpoint = null
+        eventSubscriptionReachable = false
+        if (request.passive) {
+            if (!bindings.createsService) controlServiceInactive = true
+            return false
+        }
+        request.sent = false
+        pending[id] = request
+        bind()
+        reconcileBindings()
+        return true
+    }
+
     internal fun deliverSettingsReply(
         id: Int,
         json: String?,
         error: String? = null,
     ) {
+        if (error == UsqueVpnService.CONTROL_SERVICE_INACTIVE) {
+            val request = pendingSettings.remove(id) ?: return
+            if (retryAfterInactiveService(id, request, pendingSettings)) return
+            pendingSettings[id] = request
+        }
         scheduler.cancel("settings-$id")
         pendingSettings.remove(id)?.let { request ->
             val result = request.result
@@ -765,6 +942,7 @@ internal class VpnControlClient(
     private fun pendingLiveReads(): Boolean =
         pendingSnapshots.values.any { it !is ServiceResult } ||
             pendingSettings.values.any { it.result !is ServiceResult } ||
+            pendingEndpointSubscriptions.values.any { it.result !is ServiceResult } ||
             pendingDiagnosticProbes.isNotEmpty() || pendingTimeline != null || pendingLogs != null ||
             (pendingNetworkProbe != null && pendingNetworkProbeEpoch == serviceEpoch)
 
@@ -812,6 +990,7 @@ internal class VpnControlClient(
             sendClearAllData(result)
         }
         flushSettings()
+        flushEndpointSubscriptions()
         flushVpnGate()
         flushProton()
         flushLocale()
@@ -1004,9 +1183,40 @@ internal class VpnControlClient(
                     override fun notImplemented() = finished()
                 }
             when (job.domain) {
-                "proton" -> requestProtonVpn("""{"action":"get"}""", ByteArray(0), reply)
-                "warp" -> requestVpnGate("""{"command":"warp_wireguard","warp_wireguard":{"action":"get"}}""", reply)
-                else -> requestVpnGate("""{"command":"list","limit":1,"status_only":true}""", reply)
+                SUBSCRIPTION_PROBE_JOB -> {
+                    requestEndpointSubscriptions(
+                        """{"action":"list"}""",
+                        object : MethodChannel.Result {
+                            override fun success(result: Any?) {
+                                val active = (result as? Map<*, *>)?.get("active_probe") as? Map<*, *>
+                                // A list without this running probe retires it.
+                                val runningId = active?.get("probe_id") as? String
+                                retireEndpointProbe(runningId, running = true)
+                                reply.success(result)
+                            }
+
+                            override fun error(
+                                code: String,
+                                message: String?,
+                                details: Any?,
+                            ) = reply.error(code, message, details)
+
+                            override fun notImplemented() = reply.notImplemented()
+                        },
+                    )
+                }
+
+                "proton" -> {
+                    requestProtonVpn("""{"action":"get"}""", ByteArray(0), reply)
+                }
+
+                "warp" -> {
+                    requestVpnGate("""{"command":"warp_wireguard","warp_wireguard":{"action":"get"}}""", reply)
+                }
+
+                else -> {
+                    requestVpnGate("""{"command":"list","limit":1,"status_only":true}""", reply)
+                }
             }
         }
     }
@@ -1627,6 +1837,11 @@ internal class VpnControlClient(
             request.result.error("NETWORK_SETTINGS_UNCONFIRMED", "The settings result is not confirmed.", null)
         }
         pendingSettings.clear()
+        pendingEndpointSubscriptions.forEach { (id, request) ->
+            scheduler.cancel("sub-$id")
+            request.result.error("SUBSCRIPTION_STORAGE_UNAVAILABLE", "The subscription request was closed.", null)
+        }
+        pendingEndpointSubscriptions.clear()
         scheduler.cancel("clear-all-bind")
         pendingClearAllBind?.error("CLEAR_ALL_CANCELLED", "The Android UI closed before clearing data.", null)
         pendingClearAllBind = null
@@ -1914,6 +2129,31 @@ internal class VpnControlClient(
                 true
             }
 
+            UsqueVpnService.MSG_ENDPOINT_SUBSCRIPTIONS -> {
+                deliverEndpointSubscriptionReply(
+                    arg1,
+                    data.getString("network_settings"),
+                    data.getString("settings_error"),
+                )
+                true
+            }
+
+            UsqueVpnService.MSG_ENDPOINT_SUBSCRIPTION_EVENT -> {
+                val progress =
+                    data.getString("probe_progress")?.let { json ->
+                        runCatching { NetworkSettingsFields.decodeObject(json) }.getOrNull()
+                    }
+                if (progress != null) {
+                    if (progress["state"] != "running") {
+                        retireEndpointProbe(progress["probe_id"] as? String, running = false)
+                    }
+                    if (eventDeliveryWanted) {
+                        eventListener?.onEvent(mapOf("endpoint_subscription_probe_progress" to progress))
+                    }
+                }
+                true
+            }
+
             UsqueVpnService.MSG_SETTINGS_EVENT -> {
                 if (eventDeliveryWanted) {
                     data.getString("network_settings")?.let { json ->
@@ -2162,28 +2402,36 @@ internal class VpnControlClient(
     private class MessengerControlEndpoint(
         private val service: Messenger,
         private val replyTo: Messenger,
+        private val handoffDirectory: File,
     ) : ControlEndpoint {
         override fun send(
             what: Int,
             requestId: Int,
             extras: Map<String, Any?>?,
-        ): Boolean =
-            try {
+        ): Boolean {
+            val handoffs = mutableListOf<LargeIpcPayload.Handoff>()
+            return try {
                 service.send(
                     Message.obtain(null, what).apply {
                         arg1 = requestId
                         replyTo = this@MessengerControlEndpoint.replyTo
                         if (extras != null) {
-                            data = extrasToBundle(extras)
+                            data = extrasToBundle(extras, handoffs)
                         }
                     },
                 )
                 true
-            } catch (_: RemoteException) {
+            } catch (_: Exception) {
+                // RemoteException, or a handoff that could not be written.
+                LargeIpcPayload.discard(handoffs)
                 false
             }
+        }
 
-        private fun extrasToBundle(extras: Map<String, Any?>): Bundle {
+        private fun extrasToBundle(
+            extras: Map<String, Any?>,
+            handoffs: MutableList<LargeIpcPayload.Handoff>,
+        ): Bundle {
             val bundle = Bundle()
             for ((key, value) in extras) {
                 when (value) {
@@ -2191,7 +2439,7 @@ internal class VpnControlClient(
                     is Boolean -> bundle.putBoolean(key, value)
                     is Int -> bundle.putInt(key, value)
                     is Long -> bundle.putLong(key, value)
-                    is String -> bundle.putString(key, value)
+                    is String -> LargeIpcPayload.putString(handoffDirectory, bundle, key, value)?.let(handoffs::add)
                     is ByteArray -> bundle.putByteArray(key, value)
                     else -> bundle.putString(key, value.toString())
                 }
@@ -2229,3 +2477,16 @@ internal class VpnControlClient(
         }
     }
 }
+
+/**
+ * The app's own running services. Android keeps the `:vpn` process cached
+ * after the control service stops, so process liveness alone cannot tell a
+ * passive read that no service will ever answer it.
+ */
+@Suppress("DEPRECATION")
+private fun runningOwnServices(activityManager: ActivityManager): List<Pair<String, String>>? =
+    runCatching {
+        activityManager.getRunningServices(Int.MAX_VALUE).map { info ->
+            info.service.packageName to info.service.className
+        }
+    }.getOrNull()

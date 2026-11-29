@@ -5,8 +5,9 @@ Download packages from this repository's
 
 ## Version scope
 
-The v0.3.5 candidate adds macOS desktop packages and configurable parallel
-connections, and retains connection scenes and optional Proton VPN. For an installed release, use its release
+The v0.3.6-beta.1 pre-release adds [endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md),
+Android per-app VPN choices and larger [custom routing lists](ROUTING.md).
+Install the Beta manually. For an installed release, use its release
 notes and guide at the matching Git tag; consult GitHub Releases for published
 versions. Back up data
 before upgrading and review compatibility below before considering a downgrade.
@@ -26,6 +27,12 @@ format with required endpoints. Obsolete development scene formats are not
 migrated. Schema 28 adds the shared connection count, defaulting to one when
 older configurations migrate. Clients supporting schema 26, including v0.3.3,
 cannot read schema 27, and v0.3.4 and older cannot read schema 28.
+Schema 29 raises the custom routing limit to 4096 rules per kind with a
+384 KiB total for their targets; migration changes no stored setting, and
+v0.3.5 and older cannot read schema 29.
+Schema 30 stores endpoint subscriptions and account-tier selections. v0.3.5
+cannot read a configuration saved by v0.3.6-beta.1. Keep your v0.3.5 backup if
+you plan to return to that version.
 Migrated and new configurations use the Chrome 155 fingerprint unless you had
 explicitly chosen another one; the original handshake is now labeled unsafe.
 Older configurations start without an IPv6 preset. Other settings migrate as
@@ -65,19 +72,19 @@ remains disabled in release builds. The DMGs use the project signing identity,
 not Apple notarization; macOS may require an explicit open confirmation. See
 [macOS signature verification](CODE_SIGNING.md#configure-and-verify-macos-release-signing).
 
-### Package names (v0.3.5)
+### Package names (v0.3.6-beta.1)
 
-- `usque-v0.3.5-windows-x64-v2.exe`
-- `usque-v0.3.5-windows-arm64.exe`
-- `usque-v0.3.5-macos-arm64.dmg`
-- `usque-v0.3.5-macos-x86_64.dmg`
-- `usque-v0.3.5-android-arm64-v8a.apk`
-- `usque-v0.3.5-android-x86_64.apk`
-- `usque-v0.3.5-android-armeabi-v7a.apk`
-- `usque-v0.3.5-android-universal.apk`
+- `usque-v0.3.6-beta.1-windows-x64-v2.exe`
+- `usque-v0.3.6-beta.1-windows-arm64.exe`
+- `usque-v0.3.6-beta.1-macos-arm64.dmg`
+- `usque-v0.3.6-beta.1-macos-x86_64.dmg`
+- `usque-v0.3.6-beta.1-android-arm64-v8a.apk`
+- `usque-v0.3.6-beta.1-android-x86_64.apk`
+- `usque-v0.3.6-beta.1-android-armeabi-v7a.apk`
+- `usque-v0.3.6-beta.1-android-universal.apk`
 
-The release also includes `usque-v0.3.5-windows-x64-v2.msi` and
-`usque-v0.3.5-windows-arm64.msi` for Usque's in-app update flow. Use the EXE for
+The release also includes `usque-v0.3.6-beta.1-windows-x64-v2.msi` and
+`usque-v0.3.6-beta.1-windows-arm64.msi` for Usque's in-app update flow. Use the EXE for
 manual Windows installation. Linux AppImage/deb/rpm packages for amd64/arm64
 use the same version; the six filenames are listed in [Linux desktop](LINUX_DESKTOP.md#choose-and-verify-a-package).
 
@@ -88,7 +95,7 @@ validation packages and files from other sites are not official releases.
 ## Verify before installing
 
 Download the package and `SHA256SUMS` from the same release. The examples below
-use the v0.3.5 names; substitute the exact filename and published tag you
+use the v0.3.6-beta.1 names; substitute the exact filename and published tag you
 downloaded. These commands inspect files without installing or running them.
 
 ### Check the file SHA-256
@@ -96,7 +103,7 @@ downloaded. These commands inspect files without installing or running them.
 In PowerShell, open the folder containing the download and run:
 
 ```powershell
-$package = '.\usque-v0.3.5-windows-x64-v2.exe'
+$package = '.\usque-v0.3.6-beta.1-windows-x64-v2.exe'
 Get-FileHash -LiteralPath $package -Algorithm SHA256
 ```
 
@@ -150,7 +157,7 @@ directory:
 
 ```powershell
 $apksignerPath = 'C:\path\to\Android\Sdk\build-tools\<version>\apksigner.bat'
-& $apksignerPath verify --verbose --print-certs '.\usque-v0.3.5-android-arm64-v8a.apk'
+& $apksignerPath verify --verbose --print-certs '.\usque-v0.3.6-beta.1-android-arm64-v8a.apk'
 if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
 ```
 
@@ -164,7 +171,7 @@ as described above. You can then copy that verified file to the Android device.
 If you have GitHub CLI, verify the attestation for the same downloaded file:
 
 ```powershell
-gh attestation verify $package --repo GeorgeXie2333/usque-app --source-ref refs/tags/v0.3.5 --signer-workflow GeorgeXie2333/usque-app/.github/workflows/release.yml
+gh attestation verify $package --repo GeorgeXie2333/usque-app --source-ref refs/tags/v0.3.6-beta.1 --signer-workflow GeorgeXie2333/usque-app/.github/workflows/release.yml
 if ($LASTEXITCODE -ne 0) { throw 'Build provenance verification failed.' }
 ```
 
@@ -364,12 +371,23 @@ under **Connection & protection**.
 ### Per-app proxy
 
 This setting is shared across accounts and takes effect when the VPN is on.
-When off, every app uses the VPN. When on, only checked apps use it; newly
-installed apps must be selected. **Select visible** checks the apps currently
-shown and does not disable the filter. Usque itself is not listed.
+Choose one mode:
 
-With **Block connections without VPN** enabled, unchecked apps are blocked
-instead of using the network directly.
+- **All apps use the VPN** turns the filter off.
+- **Proxy only selected apps** sends only checked apps through the VPN; newly
+  installed apps must be selected.
+- **Bypass selected apps** lets checked apps connect directly, outside the VPN.
+  Every other app, including newly installed ones, uses the VPN. Bypassed apps
+  do not pass through Usque, so its DNS, Ads and routing rules do not apply to
+  them. If every bypassed app has been uninstalled, all apps use the VPN.
+
+Each mode keeps its own list, so switching modes does not move a selection.
+**Select visible** checks the apps currently shown in the selected mode and
+does not change the mode. Usque itself is not listed.
+
+With **Block connections without VPN** enabled, apps outside the VPN (unchecked
+apps in the first mode, checked apps in the second) are blocked instead of
+using the network directly.
 
 ### Remove the app
 
@@ -435,7 +453,7 @@ not replace a valid cached ruleset.
 | Windows shows an unknown publisher | Check the official file hash and certificate SHA-256. The fixed self-signed certificate is expected before v1.0; do not add it to a trust store. |
 | A Usque adapter remains after disconnect | It is retained for reuse. Fully exit the app to start removal. |
 | A connection reports recovery or adapter-removal failure | Keep the recovery journal. Report the error with sanitized diagnostics; do not remove services or network objects manually. |
-| Android apps cannot connect with per-app filtering | Check the selected apps and system blocking settings. Unselected apps are blocked when Block connections without VPN is on. |
+| Android apps cannot connect with per-app filtering | Check the mode, the selected apps and system blocking settings. Apps outside the VPN are blocked when Block connections without VPN is on. |
 | A setting is saved but not active | Follow the pending-state message. Some changes apply only on the next manual connection. |
 
 Use [Network Doctor](network-doctor.md) for local checks. Keep credentials and

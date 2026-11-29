@@ -286,6 +286,12 @@ const Map<String, String> kZhTwCatalog = <String, String>{
   'per_app_proxy_lockdown_help':
       '若已開啟「永久連線 VPN」與「封鎖沒有 VPN 的連線」，未選取的應用程式會被封鎖，而不會改從通道外送出。',
   'per_app_proxy_tunnel_hint': '開啟 VPN 後生效；SOCKS5 與 HTTP 代理不會依應用程式區分。',
+  'per_app_bypass_enable': '略過所選應用程式',
+  'per_app_bypass_on': '正在略過 {count} 個應用程式',
+  'per_app_bypass_help': '勾選的應用程式會直接連線，不經過 VPN。其他應用程式（包括新安裝的）都會使用 VPN。',
+  'per_app_bypass_scope': '略過的應用程式不經過 Usque，因此 Usque 的 DNS、廣告封鎖與分流規則對它們無效。',
+  'per_app_bypass_lockdown_help':
+      '若已開啟「永久連線 VPN」與「封鎖沒有 VPN 的連線」，略過的應用程式會被封鎖，而不會直接連線。',
   'per_app_search': '搜尋應用程式',
   'per_app_show_system': '顯示系統應用程式',
   'per_app_select_visible': '選取可見項目',
@@ -310,7 +316,7 @@ const Map<String, String> kZhTwCatalog = <String, String>{
   'diagnostics_subtitle': '檢查連線問題、匯出紀錄及管理本機資料。',
   'engine_status': '連線資訊',
   'version': '版本',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.3.6-beta.1',
   'logs': '本機記錄',
   'export_diagnostics': '匯出診斷套件',
   'diagnostics_saved': '診斷套件已儲存至',
@@ -356,6 +362,9 @@ const Map<String, String> kZhTwCatalog = <String, String>{
       '每行一個 CIDR、IP 或網域。網域包含所有子網域；自行使用加密 DNS 的應用程式只能按 IP 分流。',
   'bypass_unsupported': '此版本的 Usque 不支援自訂直連目標，請在「設定」中檢查更新。',
   'bypass_limit': '最多 256 條位址規則和 256 個網域。',
+  'routing_limit': '最多 4096 條位址規則和 4096 個網域，規則文字總計不超過 384 KB。',
+  'routing_search': '搜尋規則',
+  'routing_show_more': '顯示更多（還有 {count} 條）',
   'bypass_line_error': '第 {line} 行：{reason}',
   'bypass_summary': '{countries} 個地區 · {targets} 個自訂目標',
   'geo_direct_help':

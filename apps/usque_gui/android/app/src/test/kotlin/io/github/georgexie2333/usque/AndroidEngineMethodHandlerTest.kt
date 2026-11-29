@@ -27,6 +27,8 @@ class AndroidEngineMethodHandlerTest {
         assertEquals(listOf("cubic", "reno", "bbr", "bbr3"), capabilities["h3_congestion_control_algorithms"])
         assertEquals(listOf("default", "chrome155"), capabilities["tls_fingerprints"])
         assertEquals(8, capabilities["max_masque_connections"])
+        assertEquals(4096, capabilities["max_routing_rules_per_kind"])
+        assertEquals(384 * 1024, capabilities["max_routing_target_bytes"])
         for (key in listOf("l4_masque_connections", "connection_scenarios", "network_settings_application")) {
             assertEquals(true, capabilities[key])
         }
@@ -50,6 +52,7 @@ class AndroidEngineMethodHandlerTest {
             handler.handle(MethodCall("getCapabilities", null), result)
             val capabilities = result.successValue as Map<*, *>
             assertEquals(0, capabilities["max_masque_connections"])
+            assertEquals(0, capabilities["max_routing_rules_per_kind"])
             assertEquals(false, capabilities["l4_masque_connections"])
             assertEquals(emptyList<String>(), capabilities["h3_congestion_control_algorithms"])
         }
@@ -546,6 +549,35 @@ class AndroidEngineMethodHandlerTest {
     }
 
     @Test
+    fun tierSensitiveRequestsMirrorAndClearConsumerEntitlements() {
+        engineBridge.profileCatalogJson =
+            """{"active_profile_id":"p1","profiles":[""" +
+            """{"id":"p1","identity_provider":"consumer","consumer_entitlement":"warp_plus"},""" +
+            """{"id":"p2","identity_provider":"consumer","consumer_entitlement":"free"}]}"""
+        identityStore.put(
+            "p1",
+            SecureIdentityStore.Record.IDENTITY_METADATA,
+            """{"version":1,"provider":"consumer","entitlement":"free"}""".toByteArray(),
+        )
+        identityStore.put(
+            "p2",
+            SecureIdentityStore.Record.IDENTITY_METADATA,
+            """{"version":2,"provider":"consumer","entitlement":"free"}""".toByteArray(),
+        )
+
+        handler.handle(MethodCall("saveNetworkSettings", mapOf("command" to "save")), RecordingResult())
+
+        val updates =
+            engineBridge.commands
+                .map(::JSONObject)
+                .filter { it.optString("command") == "set_consumer_entitlement" }
+                .associate { it.getString("profile_id") to it.opt("entitlement") }
+        // A downgrade is mirrored, and an unverifiable identity loses its tier.
+        assertEquals("free", updates["p1"])
+        assertEquals(JSONObject.NULL, updates["p2"])
+    }
+
+    @Test
     fun dispatchesSnapshotToControlClient() {
         val result = RecordingResult()
         handler.handle(MethodCall("snapshot", null), result)
@@ -769,10 +801,47 @@ class AndroidEngineMethodHandlerTest {
 
     @Test
     fun dispatchesRetryToControlClient() {
+        val profileId = "00000000-0000-0000-0000-000000000001"
+        engineBridge.profileCatalogJson =
+            """{"active_profile_id":"$profileId","profiles":[{"id":"$profileId","mode":"socks5","frontends":{"tunnel":false,"socks5":true,"http":false}}]}"""
         val result = RecordingResult()
         handler.handle(MethodCall("retry", null), result)
+        assertEquals(1, activityCommands.retryCount)
+        assertEquals("socks5", activityCommands.lastRetryMode)
         assertEquals(listOf(UsqueVpnService.MSG_RETRY), endpoint.whats)
         assertNull(result.errorCode)
+    }
+
+    @Test
+    fun retryFailsClosedWhenSavedProfileCannotBeLoaded() {
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1"}]}"""
+        val result = RecordingResult()
+        handler.handle(MethodCall("retry", mapOf("continuous" to true)), result)
+        assertEquals("PROFILE_STORE_FAILED", result.errorCode)
+        assertEquals(0, activityCommands.retryCount)
+        assertTrue(endpoint.whats.isEmpty())
+    }
+
+    @Test
+    fun retryValidatesVpnPermissionForSavedVpnProfile() {
+        val profileId = "00000000-0000-0000-0000-000000000010"
+        engineBridge.profileCatalogJson =
+            """{"active_profile_id":"$profileId","profiles":[{"id":"$profileId","mode":"vpn","frontends":{"tunnel":true,"socks5":false,"http":false}}]}"""
+        activityCommands.denyRetryPermission = true
+        val denied = RecordingResult()
+        handler.handle(MethodCall("retry", mapOf("continuous" to true)), denied)
+        assertEquals(1, activityCommands.retryCount)
+        assertEquals("vpn", activityCommands.lastRetryMode)
+        assertEquals("VPN_PERMISSION_DENIED", denied.errorCode)
+        assertTrue(endpoint.whats.isEmpty())
+
+        activityCommands.denyRetryPermission = false
+        val granted = RecordingResult()
+        handler.handle(MethodCall("retry", mapOf("continuous" to true)), granted)
+        assertEquals(2, activityCommands.retryCount)
+        assertEquals("vpn", activityCommands.lastRetryMode)
+        assertEquals(listOf(UsqueVpnService.MSG_RETRY), endpoint.whats)
+        assertNull(granted.errorCode)
     }
 
     @Test
@@ -791,8 +860,54 @@ class AndroidEngineMethodHandlerTest {
         assertEquals(listOf(UsqueVpnService.MSG_APPLY_PER_APP), endpoint.whats)
         val saved = result.successValue as Map<*, *>
         assertEquals(true, saved["enabled"])
+        assertEquals("include", saved["mode"])
         assertEquals(listOf("com.example.app"), saved["package_names"])
         assertNull(result.errorCode)
+    }
+
+    @Test
+    fun setPerAppProxyPassesTheExcludeModeAndItsOwnList() {
+        val result = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "setPerAppProxy",
+                mapOf(
+                    "enabled" to false,
+                    "mode" to "exclude",
+                    "package_names" to listOf("com.bank.app"),
+                    "bypass_package_names" to listOf("com.game.app"),
+                ),
+            ),
+            result,
+        )
+        assertNull(result.errorCode)
+        assertEquals(listOf(UsqueVpnService.MSG_APPLY_PER_APP), endpoint.whats)
+        assertEquals(
+            PerAppProxySettings(
+                mode = PerAppMode.EXCLUDE,
+                packageNames = listOf("com.bank.app"),
+                bypassPackageNames = listOf("com.game.app"),
+            ),
+            activityCommands.savedPerApp,
+        )
+        val saved = result.successValue as Map<*, *>
+        assertEquals("exclude", saved["mode"])
+        assertEquals(false, saved["enabled"])
+    }
+
+    @Test
+    fun setPerAppProxyRejectsUnknownModeOrMalformedBypassList() {
+        for (arguments in listOf(
+            mapOf("mode" to "everything", "package_names" to emptyList<String>()),
+            mapOf("mode" to "exclude", "package_names" to emptyList<String>(), "bypass_package_names" to listOf(1)),
+            mapOf("mode" to "exclude", "package_names" to emptyList<String>(), "bypass_package_names" to "x"),
+        )) {
+            val result = RecordingResult()
+            handler.handle(MethodCall("setPerAppProxy", arguments), result)
+            assertEquals("INVALID_ARGUMENT", result.errorCode)
+        }
+        assertTrue(endpoint.whats.isEmpty())
+        assertNull(activityCommands.savedPerApp)
     }
 
     @Test
@@ -2201,6 +2316,9 @@ class AndroidEngineMethodHandlerTest {
         var connectCount = 0
         var lastProfileJson: String? = null
         var lastMode: String? = null
+        var retryCount = 0
+        var lastRetryMode: String? = null
+        var denyRetryPermission = false
         var diagnosticsCount = 0
         var diagnosticsPayload: AndroidEngineMethodHandler.DiagnosticExportPayload? = null
 
@@ -2221,6 +2339,20 @@ class AndroidEngineMethodHandlerTest {
             lastProfileJson = profileJson
             lastMode = mode
             result.success(mapOf("phase" to "preparing"))
+        }
+
+        override fun retryAfterValidation(
+            mode: String,
+            result: MethodChannel.Result,
+            onGranted: () -> Unit,
+        ) {
+            retryCount += 1
+            lastRetryMode = mode
+            if (denyRetryPermission && mode == "vpn") {
+                result.error("VPN_PERMISSION_DENIED", "VPN permission denied.", null)
+                return
+            }
+            onGranted()
         }
 
         override fun selectDiagnosticsDestination(
@@ -2283,13 +2415,14 @@ class AndroidEngineMethodHandlerTest {
 
         override fun getAppIcon(packageName: String): ByteArray? = null
 
-        override fun loadPerAppProxy(): Map<String, Any?> =
-            mapOf("enabled" to false, "package_names" to emptyList<String>())
+        var savedPerApp: PerAppProxySettings? = null
 
-        override fun savePerAppProxy(
-            enabled: Boolean,
-            packageNames: List<String>,
-        ): Map<String, Any?> = mapOf("enabled" to enabled, "package_names" to packageNames)
+        override fun loadPerAppProxy(): Map<String, Any?> = PerAppProxySettings().toMap()
+
+        override fun savePerAppProxy(settings: PerAppProxySettings): Map<String, Any?> {
+            savedPerApp = settings
+            return settings.toMap()
+        }
     }
 
     private class FakeEngineBridge : AndroidEngineMethodHandler.EngineBridge {
@@ -2306,6 +2439,7 @@ class AndroidEngineMethodHandlerTest {
         var capabilitiesJson: String? = null
         var persistedSettingsJson: String? = null
         var persistedScenariosJson: String? = null
+        var persistedEndpointSubscriptionsJson: String? = null
         var persistedReadCount = 0
         var zeroTrustFailure: IOException? = null
         var zeroTrustRegistrationCount = 0
@@ -2327,6 +2461,11 @@ class AndroidEngineMethodHandlerTest {
         override fun readPersistedScenarios(configPath: String): String? {
             persistedReadCount++
             return persistedScenariosJson
+        }
+
+        override fun readPersistedEndpointSubscriptions(configPath: String): String? {
+            persistedReadCount++
+            return persistedEndpointSubscriptionsJson
         }
 
         override fun applyProfileCommand(
