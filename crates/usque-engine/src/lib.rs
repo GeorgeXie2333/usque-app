@@ -2123,6 +2123,7 @@ impl ControlService {
                 return Err(error.into());
             }
         };
+        self.endpoint_subscriptions.drain_physical_downloads().await;
         self.windows_recovery_notify.notify_waiters();
         Ok(snapshot)
     }
@@ -2597,33 +2598,21 @@ impl ControlService {
             self.recover_pending_identity_replacements_locked(Some(profile_id))
                 .await?;
         }
-        let mut profile = {
-            let config = self.config.read().await;
-            if config.zero_trust_endpoint_needs_reauthentication(profile_id) {
-                return Err(ControlServiceError::InvalidStoredIdentity);
+        let mut profile = match Box::pin(self.profile_for_startup(profile_id)).await {
+            Ok(profile) => profile,
+            Err(error) => {
+                if !startup_cancel.is_cancelled()
+                    && !matches!(
+                        error,
+                        ControlServiceError::InvalidStoredIdentity
+                            | ControlServiceError::ProfileNotFound(_)
+                    )
+                {
+                    self.mark_connection_error(&error).await;
+                }
+                return Err(error);
             }
-            config
-                .runtime_profile(profile_id)
-                .ok_or(ControlServiceError::ProfileNotFound(profile_id))?
         };
-        if let Some(session) = self
-            .session_profile
-            .lock()
-            .await
-            .as_ref()
-            .filter(|session| session.id == profile_id)
-        {
-            profile = session.clone();
-        }
-        if let Err(error) = self
-            .hydrate_profile_subscription_endpoint(&mut profile)
-            .await
-        {
-            if !startup_cancel.is_cancelled() {
-                self.mark_connection_error(&error).await;
-            }
-            return Err(error);
-        }
         #[cfg(target_os = "macos")]
         let macos_dial_request = startup_wake
             .filter(|_| profile.frontends.tunnel)
@@ -2682,6 +2671,7 @@ impl ControlService {
                 state.transition(ConnectionPhase::Preparing)?;
             }
         }
+        self.endpoint_subscriptions.drain_physical_downloads().await;
         let warp_identity = match self.load_warp_identity(profile_id).await {
             Ok(identity) => identity,
             Err(error) => {
@@ -4378,7 +4368,6 @@ impl ControlService {
         committed
             .identity_bindings
             .insert(profile.id, identity_provider);
-        committed.set_consumer_entitlement(profile.id, entitlement);
         if let Err(error) = committed.insert_account(profile.id, profile.name, managed_endpoint_ips)
         {
             self.abort_pending_identity_creation(profile.id).await;
@@ -4387,6 +4376,7 @@ impl ControlService {
                 is_zero_trust,
             ));
         }
+        committed.set_consumer_entitlement(profile.id, entitlement);
         if let Err(error) = self.persist(committed).await {
             let _ = self.vault.delete_identity(profile_id).await;
             self.abort_pending_identity_creation(profile_id).await;
@@ -5224,6 +5214,7 @@ impl ControlService {
         #[cfg(windows)]
         self.clear_windows_connection_intent().await;
         let _mutation = self.mutation_lock.lock().await;
+        self.sync_account_entitlement(id).await;
         let previous = self
             .data_plane
             .lock()

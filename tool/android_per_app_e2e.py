@@ -975,7 +975,7 @@ def observe(
             and in_vpn == expected_vpn[name]
             and warp is not None
             and (warp != "off") == expected_vpn[name]
-            and route != ("other" if expected_vpn[name] else "tun")
+            and route == ("tun" if expected_vpn[name] else "other")
         )
         result["probes"][name] = {
             "expected_vpn": expected_vpn[name],

@@ -15,8 +15,8 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::EndpointPresetTier;
-use crate::storage::StoreError;
+use crate::storage::{ConfigStore, StoreError};
+use crate::{AppConfig, EndpointPresetTier};
 
 pub mod fetch;
 pub mod parser;
@@ -201,6 +201,30 @@ pub struct EndpointSubscription {
 }
 
 impl EndpointSubscription {
+    pub fn refresh_due_at(&self, now_ms: u64) -> bool {
+        self.auto_refresh != SubscriptionRefreshInterval::Off
+            && self
+                .next_refresh_at_unix_ms
+                .is_none_or(|next| now_ms >= next)
+    }
+
+    pub fn apply_refresh_result(
+        &mut self,
+        expected_url: &str,
+        only_due: bool,
+        now_ms: u64,
+        fetched: Result<ParsedSubscription, SubscriptionError>,
+    ) -> Result<(), SubscriptionError> {
+        if self.url != expected_url || (only_due && !self.refresh_due_at(now_ms)) {
+            return Err(SubscriptionError::StaleRevision);
+        }
+        match fetched {
+            Ok(parsed) => self.reconcile_endpoints(parsed, now_ms),
+            Err(error) => self.record_refresh_failure(error.code(), now_ms),
+        }
+        Ok(())
+    }
+
     pub fn active_endpoint(&self) -> Option<(&SubscriptionEndpoint, bool)> {
         if let Some(selected_id) = &self.selected_endpoint_id {
             if let Some(found) = self.endpoints.iter().find(|ep| &ep.id == selected_id) {
@@ -393,6 +417,10 @@ pub enum EndpointSubscriptionCommand {
         #[serde(default)]
         known_revision: Option<String>,
     },
+    ListPage {
+        catalog_revision: String,
+        offset: usize,
+    },
     Add {
         name: String,
         url: String,
@@ -415,6 +443,7 @@ pub enum EndpointSubscriptionCommand {
     Refresh {
         id: Uuid,
     },
+    RefreshDue,
     CancelRefresh {
         id: Uuid,
     },
@@ -454,6 +483,7 @@ impl EndpointSubscriptionCommand {
         let object = value.as_object().ok_or(SubscriptionError::InvalidRequest)?;
         let allowed: &[&str] = match object.get("action").and_then(Value::as_str) {
             Some("list") => &["action", "known_revision"],
+            Some("list_page") => &["action", "catalog_revision", "offset"],
             Some("add") => &["action", "name", "url", "account_tier", "auto_refresh"],
             Some("update") => &[
                 "action",
@@ -466,6 +496,7 @@ impl EndpointSubscriptionCommand {
             ],
             Some("delete") => &["action", "id", "expected_revision"],
             Some("refresh" | "cancel_refresh") => &["action", "id"],
+            Some("refresh_due") => &["action"],
             Some("select_endpoint") => &[
                 "action",
                 "subscription_id",
@@ -644,6 +675,60 @@ impl EndpointSubscriptionStore {
         let result = change(&mut catalog)?;
         self.save(&catalog)?;
         Ok((catalog, result))
+    }
+
+    /// Delete or re-tier a subscription without leaving saved accounts
+    /// pointing at a missing or incompatible catalog entry. If the second
+    /// write fails, the original entry can still be edited with its revision.
+    pub fn update_with_bindings<T, E>(
+        &self,
+        config_store: &ConfigStore,
+        subscription_id: Uuid,
+        keep_tier: Option<EndpointPresetTier>,
+        change: impl FnOnce(&mut EndpointSubscriptionCatalogFile) -> Result<T, E>,
+    ) -> Result<(AppConfig, T, bool), E>
+    where
+        E: From<StoreError>,
+    {
+        // Settings and scene writers can read the catalog while holding the
+        // config lock. Use the same order for operations that own both.
+        let _config_lock = config_store.lock_exclusive()?;
+        let _catalog_lock = self.lock_exclusive()?;
+        let mut catalog = self.load_or_default()?;
+        let result = change(&mut catalog)?;
+        catalog
+            .validate()
+            .map_err(|err| StoreError::NetworkSettings(err.code().to_owned()))?;
+        let mut config = config_store.load_or_default()?;
+        let before = config.clone();
+        let mut changed = false;
+        for tier in [EndpointPresetTier::Free, EndpointPresetTier::Plus] {
+            let bindings = &mut config.network.consumer_tier_subscriptions;
+            if keep_tier != Some(tier) && bindings.for_tier(tier) == Some(subscription_id) {
+                bindings.set_for_tier(tier, None);
+                changed = true;
+            }
+        }
+        if keep_tier != Some(EndpointPresetTier::ZeroTrust) {
+            for account in &mut config.profiles {
+                if account.zero_trust_subscription_id == Some(subscription_id) {
+                    account.zero_trust_subscription_id = None;
+                    changed = true;
+                }
+            }
+        }
+        let is_bound = |config: &AppConfig| {
+            config
+                .active_profile()
+                .is_some_and(|p| p.endpoint.subscription_id == Some(subscription_id))
+        };
+        let cleared_active = is_bound(&before) && !is_bound(&config);
+        if changed {
+            crate::scenarios::retire_restore_after_change(&before, &mut config);
+            config_store.save(&config)?;
+        }
+        self.save(&catalog)?;
+        Ok((config, result, cleared_active))
     }
 
     pub fn clear(&self) -> Result<(), StoreError> {

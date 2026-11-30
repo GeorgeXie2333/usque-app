@@ -2461,6 +2461,14 @@ impl WindowsVpnRuntime {
             Ok(lease) => lease,
             Err(error) => return Err((tunnel, error)),
         };
+        let probe_protector = prepare_hot_attach_probe_protector(
+            &agent,
+            operation_id,
+            registration_api,
+            profile,
+            &capabilities,
+        )
+        .await;
         let mut runtime = bind_agent_session(
             profile,
             tunnel,
@@ -2470,6 +2478,7 @@ impl WindowsVpnRuntime {
             Some(startup_lease),
         )
         .await?;
+        runtime.socket_protector = probe_protector;
         runtime.connected_tun_probe_supported = capabilities.connected_endpoint_probe_leases;
         Ok(runtime)
     }
@@ -2726,6 +2735,30 @@ async fn rollback_startup(
     reason: &'static str,
 ) -> Result<(), WindowsVpnError> {
     agent.rollback(operation_id, reason).await.map(|_| ())
+}
+
+async fn prepare_hot_attach_probe_protector(
+    agent: &WindowsAgentClient,
+    operation_id: Uuid,
+    registration_api: Vec<SocketAddr>,
+    profile: &Profile,
+    capabilities: &AgentCapabilities,
+) -> Option<Arc<WindowsVpnSocketProtector>> {
+    if !capabilities.connected_endpoint_probe_leases {
+        return None;
+    }
+    // The live MASQUE transport retains its proxy-mode sockets. Agent-owned
+    // probe sockets use the generation of the new platform transaction.
+    match prepare_vpn_protector(agent, operation_id, registration_api, profile).await {
+        Ok(protector) => Some(protector),
+        Err(error) => {
+            tracing::debug!(
+                code = error.diagnostic_code(),
+                "agent-owned probes unavailable after hot attach"
+            );
+            None
+        }
+    }
 }
 
 async fn prepare_vpn_protector(
@@ -7542,6 +7575,57 @@ mod tests {
         );
 
         assert_eq!(plan.dns_servers, vec!["1.1.1.1", "2606:4700:4700::1111"]);
+    }
+
+    #[tokio::test]
+    async fn hot_tunnel_attachment_uses_the_new_agents_probe_generation() {
+        let operation_id = Uuid::new_v4();
+        let (client, task) = scripted_recovery_client(vec![
+            AgentResponse {
+                payload: Some(agent_response::Payload::State(AgentState {
+                    operation_id: operation_id.to_string(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            AgentResponse {
+                payload: Some(agent_response::Payload::PhysicalNetworkInfo(
+                    PhysicalNetworkInfo {
+                        generation: 37,
+                        interfaces: vec![agent_v1::PhysicalInterface {
+                            interface_luid: 1,
+                            interface_index: 2,
+                            dns_servers: vec!["192.0.2.53".into()],
+                            address_family_mask: 3,
+                        }],
+                    },
+                )),
+                ..Default::default()
+            },
+        ]);
+        let protector = prepare_hot_attach_probe_protector(
+            &client,
+            operation_id,
+            Vec::new(),
+            &Profile::default(),
+            &AgentCapabilities {
+                connected_endpoint_probe_leases: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("hot attachment with Agent support has a probe protector");
+        assert_eq!(protector.operation_id, operation_id);
+        assert_eq!(
+            protector.physical.read().unwrap().agent_generation,
+            Some(37)
+        );
+        let requests = task.await.unwrap();
+        assert!(matches!(
+            requests.as_slice(),
+            [agent_request::Payload::GetState(_), agent_request::Payload::GetPhysicalNetworkInfo(request)]
+                if request.operation_id == operation_id.to_string()
+        ));
     }
 
     #[test]

@@ -711,7 +711,9 @@ impl Service {
             return;
         };
         // TTL expiry is enforced on this tick, not only on the next probe RPC.
-        let _ = state.backend_mut().reap_expired_probe_lease();
+        if let Err(error) = state.backend_mut().reap_expired_probe_lease() {
+            tracing::debug!(kind = ?error.kind(), "macOS probe lease revocation remains pending");
+        }
         let Some(transaction) = state.state().cloned() else {
             return;
         };

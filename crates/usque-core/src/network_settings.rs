@@ -163,10 +163,12 @@ impl NetworkSettingsState {
                     .into_iter()
                     .filter(|field| field != "auto_connect")
                     .collect::<Vec<_>>();
-                if applied.subscription_endpoint != stored.subscription_endpoint
-                    && !fields
-                        .iter()
-                        .any(|field| field == "endpoint.subscription_id")
+                if !crate::endpoint_subscriptions::same_subscription_target(
+                    applied.subscription_endpoint.as_ref(),
+                    stored.subscription_endpoint.as_ref(),
+                ) && !fields
+                    .iter()
+                    .any(|field| field == "endpoint.subscription_id")
                 {
                     fields.push("endpoint.subscription_id".to_owned());
                 }
@@ -420,10 +422,8 @@ pub fn plan_application(
                 target
                     .subscription_endpoint
                     .clone_from(&stored.subscription_endpoint);
-                if target.endpoint.subscription_id.is_some() {
-                    target.endpoint.selection = crate::EndpointSelection::Custom;
-                    target.endpoint.preset_region = None;
-                }
+                target.endpoint.selection = stored.endpoint.selection;
+                target.endpoint.preset_region = stored.endpoint.preset_region;
             } else if (field == "endpoint.preset_region" && target.endpoint.preset_region.is_some())
                 || (matches!(field.as_str(), "endpoint.ipv4" | "endpoint.ipv6")
                     && stored.endpoint.subscription_id.is_none())
@@ -442,8 +442,10 @@ pub fn plan_application(
             status: if changed_fields(previous, stored)
                 .iter()
                 .any(|field| field != "auto_connect")
-                || previous.subscription_endpoint != stored.subscription_endpoint
-            {
+                || !crate::endpoint_subscriptions::same_subscription_target(
+                    previous.subscription_endpoint.as_ref(),
+                    stored.subscription_endpoint.as_ref(),
+                ) {
                 ApplyStatus::Deferred
             } else {
                 ApplyStatus::Applied
@@ -1247,6 +1249,17 @@ mod tests {
             restored.endpoint.preset_region,
             Some(crate::EndpointPresetRegion::De)
         );
+        let applied = plan_application(
+            Some(&free_after_mtu),
+            &restored,
+            &deactivate_edit.changed_fields,
+            ConnectionPhase::Connected,
+            true,
+        )
+        .unwrap()
+        .target
+        .unwrap();
+        assert_eq!(applied.endpoint, restored.endpoint);
         assert_eq!(
             config
                 .runtime_profile(plus_id)
@@ -1285,6 +1298,31 @@ mod tests {
             note: String::new(),
             pinned: false,
         });
+        let mut presentation_change = applied.clone();
+        let endpoint = presentation_change.subscription_endpoint.as_mut().unwrap();
+        endpoint.pinned = true;
+        endpoint.note = "Updated note".into();
+        let mut metadata_only = NetworkSettingsState {
+            applied_profile: Some(applied.clone()),
+            stored_profile: Some(presentation_change.clone()),
+            apply_status: ApplyStatus::Applied,
+            ..Default::default()
+        };
+        metadata_only.advance();
+        assert!(metadata_only.deferred_fields.is_empty());
+        assert_eq!(metadata_only.apply_status, ApplyStatus::Applied);
+        assert_eq!(
+            plan_application(
+                Some(&applied),
+                &presentation_change,
+                &["endpoint.subscription_id".into()],
+                ConnectionPhase::Connected,
+                true,
+            )
+            .unwrap()
+            .status,
+            ApplyStatus::Applied,
+        );
         let mut state = NetworkSettingsState {
             applied_profile: Some(applied.clone()),
             stored_profile: Some(stored.clone()),

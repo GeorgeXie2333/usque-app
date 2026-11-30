@@ -1251,6 +1251,11 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
       'masque_connections',
       'endpoint.subscription_id',
     ];
+    final selectedManual =
+        _baseline.last != '' &&
+        !_usingSubscription &&
+        !_usingPreset &&
+        _endpointSelection == EndpointSelection.custom;
     final changedFields = <String>{
       for (var i = 0; i < paths.length; i++)
         if (_values[i] != _baseline[i] &&
@@ -1258,6 +1263,9 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
             !(endpointIpsManaged && paths[i] == 'endpoint.selection') &&
             !(_warpDns.mode != WarpDnsMode.plain && paths[i] == 'dns_servers'))
           paths[i],
+      // An explicit Manual choice clears the dormant preset as well as the
+      // subscription. Both sources may already show the same mode and IPs.
+      if (selectedManual) 'endpoint.preset_region',
     }.toList();
     final saved = await widget.controller.saveNetwork(
       profile.copyWith(

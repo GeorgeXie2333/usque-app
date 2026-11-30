@@ -164,10 +164,23 @@ fn reconcile_preserves_pins_and_retains_removed_active_endpoint() {
     };
     sub.endpoints[1].pinned = true;
 
+    let current = sub.clone();
+    assert_eq!(
+        sub.apply_refresh_result(
+            "https://example.com/previous.txt",
+            false,
+            2_000,
+            Err(SubscriptionError::Timeout),
+        ),
+        Err(SubscriptionError::StaleRevision),
+    );
+    assert_eq!(sub, current);
+
     let updated =
         parse_subscription_body(b"162.159.193.11:443@Node B New\n162.159.193.12:443@Node C\n")
             .unwrap();
-    sub.reconcile_endpoints(updated, 2_000);
+    sub.apply_refresh_result(&current.url, true, 2_000, Ok(updated))
+        .unwrap();
 
     // Selected endpoint removed upstream -> retained fail-closed, never silently switched
     assert_eq!(
@@ -223,5 +236,69 @@ fn store_persists_atomically_and_rejects_unknown_command_fields() {
     assert!(EndpointSubscriptionCommand::parse(r#"{"action":"list"}"#).is_ok());
 
     store.clear().unwrap();
+    assert!(store.load_or_default().unwrap().subscriptions.is_empty());
+}
+
+#[test]
+fn interrupted_delete_leaves_the_catalog_entry_retryable_and_the_account_unbound() {
+    let dir = TempDir::new().unwrap();
+    let config_store = crate::storage::ConfigStore::new(dir.path().join("profiles.json"));
+    let store = EndpointSubscriptionStore::in_directory(dir.path());
+    let id = Uuid::new_v4();
+    let (catalog, ()) = store
+        .update::<_, StoreError>(|catalog| {
+            let parsed = parse_subscription_body(b"162.159.193.10:443").unwrap();
+            catalog.subscriptions.push(EndpointSubscription {
+                id,
+                revision: Uuid::new_v4(),
+                name: "Saved".into(),
+                url: "https://example.com/list".into(),
+                account_tier: EndpointPresetTier::Free,
+                auto_refresh: SubscriptionRefreshInterval::Off,
+                last_refreshed_at_unix_ms: None,
+                next_refresh_at_unix_ms: None,
+                last_refresh_error: None,
+                skipped_line_count: 0,
+                endpoints: parsed.endpoints,
+                selected_endpoint_id: None,
+                retained_missing_endpoint: None,
+            });
+            Ok(())
+        })
+        .unwrap();
+    let mut config = AppConfig::default();
+    let account = config.active_profile_id.unwrap();
+    config.set_consumer_entitlement(account, Some(crate::ConsumerEntitlement::Free));
+    config.network.consumer_tier_subscriptions.free = Some(id);
+    config_store.save(&config).unwrap();
+
+    let backup = dir.path().join("catalog-before-delete.json");
+    let result = store.update_with_bindings::<_, StoreError>(&config_store, id, None, |current| {
+        current.subscriptions.clear();
+        // Block only the second atomic replacement, using this test's store.
+        std::fs::rename(store.path(), &backup)?;
+        std::fs::create_dir(store.path())?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        config_store
+            .load()
+            .unwrap()
+            .runtime_profile(account)
+            .unwrap()
+            .endpoint
+            .subscription_id,
+        None
+    );
+    std::fs::remove_dir(store.path()).unwrap();
+    std::fs::rename(&backup, store.path()).unwrap();
+    assert_eq!(store.load_or_default().unwrap(), catalog);
+    store
+        .update_with_bindings::<_, StoreError>(&config_store, id, None, |current| {
+            current.subscriptions.clear();
+            Ok(())
+        })
+        .unwrap();
     assert!(store.load_or_default().unwrap().subscriptions.is_empty());
 }
