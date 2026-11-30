@@ -47,6 +47,10 @@ engine producer and keep the seven-job signing review and independent publish
 review. Configuration is schema 30, Agent protocol is 3 and Windows/Linux
 recovery journals are 7/1.
 
+CI scans the shipping lockfiles and blocks on high, critical, and unclassified
+OSV findings. It validates the reason and expiry of each configured exception.
+The archived Go oracle has a separate informational report.
+
 ## Preparing v0.3.5
 
 The candidate uses thirteen Cargo packages at `0.3.5`, Flutter `0.3.5+31`,
@@ -71,15 +75,10 @@ sixteen SPDX SBOMs, four Linux signature metadata files, the candidate
 manifest and SHA256SUMS. Protected laboratory checks remain optional and
 `not_run` when absent.
 
-The candidate temporarily retains `chrono` for UTC timestamps and RFC 3339
-parsing. [RUSTSEC-2026-0543](https://github.com/RustSec/advisory-db/blob/main/crates/chrono/RUSTSEC-2026-0543.md)
-is an unmaintained-status advisory; it identifies no vulnerable function and
-provides no patched version. Its narrowly scoped OSV exception expires on
-2026-11-30. Before expiry, migrate to a maintained alternative and verify
-the existing serialized timestamps, parsers and public interfaces. This does
-not except other advisories or change the high/critical/unknown gate. CI checks
-the current advisory text and metadata before applying the exception and fails
-closed if its identity, scope, aliases or severity change.
+The v0.3.5 candidate retained `chrono` for UTC timestamps and RFC 3339
+parsing. Its OSV exception for the `chrono` maintenance advisory expired on
+2026-11-30. CI checked the advisory text and metadata before applying the
+exception. [RUSTSEC-2026-0543](https://github.com/RustSec/advisory-db/blob/main/crates/chrono/RUSTSEC-2026-0543.md)
 
 ## Preparing v0.3.4
 

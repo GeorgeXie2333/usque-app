@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::UtcTimestamp;
 use crate::exit_probe::ExitInfo;
 use crate::failure::TransportFailure;
 
@@ -103,7 +103,7 @@ pub struct ConnectionSnapshot {
     #[serde(default)]
     pub session_congestion_control: Option<crate::CongestionControlAlgorithm>,
     pub phase: ConnectionPhase,
-    pub changed_at: DateTime<Utc>,
+    pub changed_at: UtcTimestamp,
     pub transport: Option<Transport>,
     pub address_family: Option<AddressFamily>,
     #[serde(default)]
@@ -133,7 +133,7 @@ impl Default for ConnectionSnapshot {
             data_plane: None,
             l4: None,
             session_congestion_control: None,
-            changed_at: Utc::now(),
+            changed_at: UtcTimestamp::now(),
             transport: None,
             address_family: None,
             endpoint_source: None,
@@ -241,7 +241,7 @@ impl StateMachine {
             activity.cancel();
         }
         self.snapshot.phase = phase;
-        self.snapshot.changed_at = Utc::now();
+        self.snapshot.changed_at = UtcTimestamp::now();
     }
 
     pub fn transition(

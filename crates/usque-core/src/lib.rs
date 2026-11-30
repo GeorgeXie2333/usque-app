@@ -19,6 +19,7 @@ pub mod registration;
 pub mod scenarios;
 pub mod state;
 pub mod storage;
+pub mod timestamp;
 pub mod update;
 pub mod vpngate;
 pub mod warp_wireguard;
@@ -76,6 +77,7 @@ pub use state::{
     EndpointSource, ErrorCode, FrontendKind, FrontendPhase, FrontendStatus, KillSwitchState,
     LockdownState, StateMachine, Statistics, Transport,
 };
+pub use timestamp::UtcTimestamp;
 
 pub const PRODUCT_NAME: &str = "Usque";
 pub const APPLICATION_ID: &str = "io.github.georgexie2333.usque";

@@ -35,6 +35,11 @@ third_party/smoltcp-0.14.0/LICENSE-0BSD.txt whitespace=-blank-at-eof
 third_party/ts_netstack_smoltcp-0.7.1/README.md whitespace=-blank-at-eol
 third_party/ts_netstack_smoltcp-0.7.1/src/netsock/README.md whitespace=-blank-at-eol
 
+# Preserve the published X25519 license and changelog whitespace.
+apps/usque_gui/assets/licenses/x25519-dalek.txt whitespace=-blank-at-eol
+third_party/x25519-dalek-2.0.1/LICENSE whitespace=-blank-at-eol
+third_party/x25519-dalek-2.0.1/CHANGELOG.md whitespace=-blank-at-eol,-blank-at-eof
+
 # The native source inventory hashes these upstream MSVC examples with CRLF.
 # Preserve their bytes when staging and checking out on any host.
 third_party/lz4-1.10.0/lib/dll/example/fullbench-dll.sln -text

@@ -6,8 +6,6 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-import tomllib
-
 from check_osv_results import classify_vulnerability, summarize, validate_exceptions
 
 
@@ -47,16 +45,15 @@ class ExceptionTests(unittest.TestCase):
             self.assertEqual(1, len(errors))
             self.assertIn("expired", errors[0])
 
-    def test_reviewed_exception_is_specific_and_expires(self) -> None:
-        config = Path(__file__).resolve().parent.parent / "osv-scanner.toml"
-        entries = tomllib.loads(config.read_text(encoding="utf-8"))["IgnoredVulns"]
-        reviewed = [entry for entry in entries if entry.get("id") == "RUSTSEC-2026-0543"]
-        self.assertEqual(1, len(reviewed))
-        self.assertEqual(date(2026, 11, 30), reviewed[0]["ignoreUntil"])
-        self.assertEqual([], validate_exceptions(config, today=date(2026, 11, 17)))
-        errors = validate_exceptions(config, today=date(2026, 12, 1))
-        self.assertEqual(1, len(errors))
-        self.assertIn("2026-11-30", errors[0])
+    def test_exception_is_valid_through_its_expiry_date(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "osv-scanner.toml"
+            config.write_text(
+                '[[IgnoredVulns]]\nid="GHSA-test"\n'
+                'reason="Not reachable in the shipping binary."\nignoreUntil=2026-11-30\n',
+                encoding="utf-8",
+            )
+            self.assertEqual([], validate_exceptions(config, today=date(2026, 11, 30)))
 
 
 class SummaryTests(unittest.TestCase):
@@ -77,9 +74,19 @@ class SummaryTests(unittest.TestCase):
                                                 "id": "LOW-1",
                                                 "database_specific": {"severity": "LOW"},
                                             },
-                                            {"id": "UNKNOWN-1"},
                                         ],
-                                    }
+                                    },
+                                    {
+                                        "package": {"name": "chrono", "version": "0.4.45"},
+                                        "vulnerabilities": [
+                                            {
+                                                "id": "RUSTSEC-2026-0543",
+                                                "database_specific": {
+                                                    "informational": "unmaintained"
+                                                },
+                                            },
+                                        ],
+                                    },
                                 ],
                             }
                         ]
@@ -90,6 +97,7 @@ class SummaryTests(unittest.TestCase):
             lines, blockers = summarize(report, "Test", True)
             self.assertTrue(blockers)
             self.assertTrue(any("LOW-1" in line for line in lines))
+            self.assertTrue(any("Unknown | `RUSTSEC-2026-0543`" in line for line in lines))
 
 
 if __name__ == "__main__":
