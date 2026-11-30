@@ -186,6 +186,15 @@ jobs:
           mkdir -p "$dir"
           for ((attempt = 0; attempt < 44; attempt++)); do
             if gh run download "$GITHUB_RUN_ID" -n "macos-tun-observer-$GITHUB_RUN_ATTEMPT" -D "$dir"; then break; fi
+            receiver_result=$(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+              --jq '.jobs[] | select(.name | endswith("Independent HTTPS receiver")) | .conclusion // ""' || true)
+            case "$receiver_result" in
+              failure|cancelled|timed_out|action_required)
+                echo "::error::Independent HTTPS receiver ended with $receiver_result"
+                exit 1
+                ;;
+            esac
             sleep 10
           done
           python3 tool/macos_tun_observer.py prepare "$dir/endpoint.json"
