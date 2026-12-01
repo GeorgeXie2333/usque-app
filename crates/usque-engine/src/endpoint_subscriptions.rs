@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::{Mutex, Semaphore, broadcast};
+use tokio::sync::{Mutex, RwLock, Semaphore, broadcast};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -48,6 +48,10 @@ const PROBE_TARGET_TIMEOUT: Duration = Duration::from_millis(3500);
 const MAX_AGENT_PROBE_LEASE_TARGETS: usize = 8;
 const AUTO_REFRESH_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const PROBE_REPLACEMENT_WAIT: Duration = Duration::from_secs(5);
+// Reserve space for the protobuf envelope. Four complete subscriptions and
+// one mutation result fit even at the catalog's maximum JSON escape lengths.
+const MAX_SUBSCRIPTION_RESPONSE_BYTES: usize = usque_ipc::MAX_FRAME_SIZE - 8192;
+const CATALOG_PAGE_SIZE: usize = 4;
 /// Domain candidates probed serially under one Agent lease. Their combined
 /// per-target timeouts stay well inside the 15-second lease TTL.
 const DOMAIN_CANDIDATES_PER_LEASE: usize = 3;
@@ -78,6 +82,14 @@ async fn await_probe_finished(mut finished: tokio::sync::watch::Receiver<bool>) 
 struct ActiveProbeInfo {
     probe_id: Uuid,
     subscription_id: Uuid,
+}
+
+enum SubscriptionFetchRoute {
+    Protected(usque_transport::InternalNetwork),
+    Physical {
+        _permit: tokio::sync::OwnedRwLockReadGuard<()>,
+        disconnected: CancellationToken,
+    },
 }
 
 /// Prior catalogue selection, restored when the account commit fails.
@@ -215,6 +227,7 @@ pub(crate) struct EndpointSubscriptionRuntime {
     store: EndpointSubscriptionStore,
     store_epoch: StoreEpoch,
     refresh_cancels: Mutex<RefreshRegistry>,
+    physical_downloads: Arc<RwLock<()>>,
     active_probe: Mutex<Option<ActiveProbeSession>>,
     probe_progress_tx: broadcast::Sender<v1::EndpointSubscriptionProbeProgress>,
     auto_refresh_started: AtomicBool,
@@ -230,6 +243,7 @@ impl EndpointSubscriptionRuntime {
             store: EndpointSubscriptionStore::in_directory(profile_dir),
             store_epoch: StoreEpoch::default(),
             refresh_cancels: Mutex::new(RefreshRegistry::default()),
+            physical_downloads: Arc::new(RwLock::new(())),
             active_probe: Mutex::new(None),
             probe_progress_tx,
             auto_refresh_started: AtomicBool::new(false),
@@ -239,6 +253,12 @@ impl EndpointSubscriptionRuntime {
 
     pub(crate) fn store(&self) -> &EndpointSubscriptionStore {
         &self.store
+    }
+
+    /// Startup has already retired the disconnected token. Join its direct
+    /// HTTP clients before creating any connected-session resources.
+    pub(crate) async fn drain_physical_downloads(&self) {
+        drop(self.physical_downloads.write().await);
     }
 
     pub(crate) async fn cancel_active_tasks_and_clear(&self) -> Result<(), ControlServiceError> {
@@ -314,13 +334,9 @@ struct ListRevisionState<'a> {
     active_probe: Option<&'a ActiveProbeInfo>,
 }
 
-fn list_revision(
-    catalog: &EndpointSubscriptionCatalogFile,
-    state_view: ListRevisionState<'_>,
-) -> String {
-    let base = catalog_revision(catalog);
+fn list_revision(content_revision: &str, state_view: ListRevisionState<'_>) -> String {
     let state = serde_json::to_vec(&(
-        base,
+        content_revision,
         state_view.active_account_id,
         state_view.active_tier,
         state_view.active_subscription_id,
@@ -330,6 +346,27 @@ fn list_revision(
     ))
     .unwrap_or_default();
     sha256_hex(&state)
+}
+
+fn encode_catalog_response(mut metadata: serde_json::Value) -> Result<String, SubscriptionError> {
+    let encode = |value: &serde_json::Value| {
+        serde_json::to_string(value).map_err(|_| SubscriptionError::InvalidBody)
+    };
+    let full = encode(&metadata)?;
+    if full.len() <= MAX_SUBSCRIPTION_RESPONSE_BYTES {
+        return Ok(full);
+    }
+    let entries = metadata["subscriptions"]
+        .as_array_mut()
+        .filter(|entries| entries.len() > CATALOG_PAGE_SIZE)
+        .ok_or(SubscriptionError::Limit)?;
+    entries.truncate(CATALOG_PAGE_SIZE);
+    metadata["next_offset"] = json!(CATALOG_PAGE_SIZE);
+    let page = encode(&metadata)?;
+    if page.len() > MAX_SUBSCRIPTION_RESPONSE_BYTES {
+        return Err(SubscriptionError::Limit);
+    }
+    Ok(page)
 }
 
 fn probe_outcome_to_result(
@@ -487,6 +524,38 @@ impl ControlService {
         Ok(())
     }
 
+    pub(crate) async fn profile_for_startup(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Profile, ControlServiceError> {
+        self.sync_account_entitlement(profile_id).await;
+        let mut profile = {
+            let config = self.config.read().await;
+            if config.zero_trust_endpoint_needs_reauthentication(profile_id) {
+                return Err(ControlServiceError::InvalidStoredIdentity);
+            }
+            config
+                .runtime_profile(profile_id)
+                .ok_or(ControlServiceError::ProfileNotFound(profile_id))?
+        };
+        if let Some(session) = self
+            .session_profile
+            .lock()
+            .await
+            .as_ref()
+            .filter(|session| session.id == profile_id)
+        {
+            profile = session.clone();
+        }
+        // Settings application and rollback can both supply an exact,
+        // previously validated dial target. A fresh dial resolves the store.
+        if profile.subscription_endpoint.is_none() {
+            self.hydrate_profile_subscription_endpoint(&mut profile)
+                .await?;
+        }
+        Ok(profile)
+    }
+
     pub(crate) async fn current_subscription_endpoint(
         &self,
         config: &AppConfig,
@@ -520,34 +589,50 @@ impl ControlService {
     /// the WARP tunnel; a disconnected Engine may use the physical network only
     /// while no data plane or retained platform protection exists. Every other
     /// phase fails closed instead of leaving the tunnel or Kill Switch.
-    async fn subscription_fetch_route(
-        &self,
-    ) -> Result<Option<usque_transport::InternalNetwork>, SubscriptionError> {
-        let phase = self.state.lock().await.snapshot().phase;
-        let (data_plane_present, warp) = {
-            let guard = self.data_plane.lock().await;
+    async fn subscription_fetch_route(&self) -> Result<SubscriptionFetchRoute, SubscriptionError> {
+        let mut state = self.state.lock().await;
+        let phase = state.snapshot().phase;
+        let direct = state.disconnected_activity().map(|disconnected| {
             (
-                guard.is_some(),
-                guard
-                    .as_ref()
-                    .filter(|active| {
-                        matches!(
-                            active.runtime.health(),
-                            usque_transport::RuntimeHealth::Connected { .. }
-                        )
-                    })
-                    .and_then(|active| active.runtime.internal_networks())
-                    .map(|(_, warp)| warp),
+                Arc::clone(&self.endpoint_subscriptions.physical_downloads).try_read_owned(),
+                disconnected,
             )
-        };
+        });
+        drop(state);
         match phase {
-            ConnectionPhase::Connected | ConnectionPhase::Degraded => warp
-                .map(Some)
+            ConnectionPhase::Connected | ConnectionPhase::Degraded => self
+                .data_plane
+                .lock()
+                .await
+                .as_ref()
+                .filter(|active| {
+                    matches!(
+                        active.runtime.health(),
+                        usque_transport::RuntimeHealth::Connected { .. }
+                    )
+                })
+                .and_then(|active| active.runtime.internal_networks())
+                .map(|(_, warp)| SubscriptionFetchRoute::Protected(warp))
                 .ok_or(SubscriptionError::ProtectedPathUnavailable),
-            ConnectionPhase::Disconnected
-                if !data_plane_present && self.subscription_physical_fetch_permitted().await =>
-            {
-                Ok(None)
+            ConnectionPhase::Disconnected => {
+                let Some((Ok(permit), disconnected)) = direct else {
+                    return Err(SubscriptionError::ProtectedPathUnavailable);
+                };
+                let allowed = tokio::select! {
+                    biased;
+                    _ = disconnected.cancelled() => false,
+                    allowed = async {
+                        let absent = self.data_plane.lock().await.is_none();
+                        absent && self.subscription_physical_fetch_permitted().await
+                    } => allowed,
+                };
+                if !allowed {
+                    return Err(SubscriptionError::ProtectedPathUnavailable);
+                }
+                Ok(SubscriptionFetchRoute::Physical {
+                    _permit: permit,
+                    disconnected,
+                })
             }
             _ => Err(SubscriptionError::ProtectedPathUnavailable),
         }
@@ -571,8 +656,12 @@ impl ControlService {
         }
         #[cfg(target_os = "macos")]
         {
-            self.macos_reserved.lock().await.is_none()
-                && self.macos_proxy_recovery_error.lock().await.is_none()
+            if self.macos_reserved.lock().await.is_some()
+                || self.macos_proxy_recovery_error.lock().await.is_some()
+            {
+                return false;
+            }
+            crate::macos_agent::clean_for_disconnected_egress(&self.macos_agent_install).await
         }
         #[cfg(not(any(
             all(windows, not(test)),
@@ -590,7 +679,7 @@ impl ControlService {
         cancel: &CancellationToken,
     ) -> Result<ParsedSubscription, SubscriptionError> {
         let bytes = match self.subscription_fetch_route().await? {
-            Some(warp) => warp
+            SubscriptionFetchRoute::Protected(warp) => warp
                 .get_https_bounded(
                     url,
                     MAX_SUBSCRIPTION_BODY_BYTES,
@@ -600,15 +689,20 @@ impl ControlService {
                 )
                 .await
                 .map_err(|err| err.to_subscription_error())?,
-            None => fetch_subscription_direct(
-                url,
-                MAX_SUBSCRIPTION_BODY_BYTES,
-                MAX_FETCH_REDIRECTS,
-                FETCH_TOTAL_TIMEOUT,
-                cancel,
-            )
-            .await
-            .map_err(|err| err.to_subscription_error())?,
+            SubscriptionFetchRoute::Physical {
+                _permit,
+                disconnected,
+            } => tokio::select! {
+                biased;
+                _ = disconnected.cancelled() => return Err(SubscriptionError::Cancelled),
+                result = fetch_subscription_direct(
+                    url,
+                    MAX_SUBSCRIPTION_BODY_BYTES,
+                    MAX_FETCH_REDIRECTS,
+                    FETCH_TOTAL_TIMEOUT,
+                    cancel,
+                ) => result.map_err(|err| err.to_subscription_error())?,
+            },
         };
         let parsed = parse_subscription_body(&bytes)?;
         if parsed.endpoints.is_empty() {
@@ -620,17 +714,20 @@ impl ControlService {
     async fn refresh_subscription_by_id(
         &self,
         id: Uuid,
+        only_due: bool,
     ) -> Result<EndpointSubscription, ControlServiceError> {
-        let catalog = self.load_catalog().await?;
-        let url = catalog
-            .subscriptions
-            .iter()
-            .find(|sub| sub.id == id)
-            .map(|sub| sub.url.clone())
-            .ok_or(SubscriptionError::NotFound)?;
-
         let epoch = self.endpoint_subscriptions.store_epoch.clone();
         let started_epoch = epoch.current();
+        let catalog = self.load_catalog().await?;
+        let current = catalog
+            .subscriptions
+            .into_iter()
+            .find(|sub| sub.id == id)
+            .ok_or(SubscriptionError::NotFound)?;
+        if only_due && !current.refresh_due_at(unix_ms_now()) {
+            return Err(SubscriptionError::StaleRevision.into());
+        }
+
         let (ticket, cancel) = self
             .endpoint_subscriptions
             .refresh_cancels
@@ -638,56 +735,47 @@ impl ControlService {
             .await
             .register(id);
 
+        let url = current.url;
         let fetched = self.fetch_and_parse_subscription(&url, &cancel).await;
-
+        let fetch_error = fetched.as_ref().err().copied();
+        // Cancelled and fail-closed downloads leave the refresh schedule intact.
+        let result = if let Some(
+            error @ (SubscriptionError::Cancelled | SubscriptionError::ProtectedPathUnavailable),
+        ) = fetch_error
+        {
+            Err(error.into())
+        } else {
+            let now_ms = unix_ms_now();
+            let store = self.endpoint_subscriptions.store.clone();
+            match tokio::task::spawn_blocking(move || {
+                epoch.commit(started_epoch, || {
+                    store.update::<EndpointSubscription, ControlServiceError>(|catalog| {
+                        let sub = catalog
+                            .subscriptions
+                            .iter_mut()
+                            .find(|sub| sub.id == id)
+                            .ok_or(SubscriptionError::NotFound)?;
+                        if cancel.is_cancelled() {
+                            return Err(SubscriptionError::Cancelled.into());
+                        }
+                        sub.apply_refresh_result(&url, only_due, now_ms, fetched)?;
+                        Ok(sub.clone())
+                    })
+                })
+            })
+            .await
+            {
+                Ok(Ok((_, updated))) => fetch_error.map_or(Ok(updated), |error| Err(error.into())),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(ControlServiceError::PersistenceWorker(error.to_string())),
+            }
+        };
         self.endpoint_subscriptions
             .refresh_cancels
             .lock()
             .await
             .finish(id, ticket);
-
-        let now_ms = unix_ms_now();
-        let store = self.endpoint_subscriptions.store.clone();
-        match fetched {
-            Ok(parsed) => {
-                let (_, updated) = tokio::task::spawn_blocking(move || {
-                    epoch.commit(started_epoch, || {
-                        store.update::<EndpointSubscription, ControlServiceError>(|catalog| {
-                            let Some(sub) = catalog.subscriptions.iter_mut().find(|s| s.id == id)
-                            else {
-                                return Err(SubscriptionError::NotFound.into());
-                            };
-                            sub.reconcile_endpoints(parsed, now_ms);
-                            Ok(sub.clone())
-                        })
-                    })
-                })
-                .await
-                .map_err(|err| ControlServiceError::PersistenceWorker(err.to_string()))??;
-                Ok(updated)
-            }
-            // A cancelled or fail-closed download is not a server failure and
-            // must not schedule a backoff for the next protected attempt.
-            Err(
-                err @ (SubscriptionError::Cancelled | SubscriptionError::ProtectedPathUnavailable),
-            ) => Err(err.into()),
-            Err(err) => {
-                let code = err.code().to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
-                    epoch.commit(started_epoch, || {
-                        store.update::<(), ControlServiceError>(|catalog| {
-                            if let Some(sub) = catalog.subscriptions.iter_mut().find(|s| s.id == id)
-                            {
-                                sub.record_refresh_failure(&code, now_ms);
-                            }
-                            Ok(())
-                        })
-                    })
-                })
-                .await;
-                Err(err.into())
-            }
-        }
+        result
     }
 
     async fn run_due_auto_refreshes(&self) {
@@ -698,19 +786,14 @@ impl ControlService {
         let due_ids: Vec<Uuid> = catalog
             .subscriptions
             .iter()
-            .filter(|sub| {
-                sub.auto_refresh != SubscriptionRefreshInterval::Off
-                    && sub
-                        .next_refresh_at_unix_ms
-                        .is_none_or(|next| now_ms >= next)
-            })
+            .filter(|sub| sub.refresh_due_at(now_ms))
             .map(|sub| sub.id)
             .collect();
         for id in due_ids {
             // Retry on a later tick, after the protected path returns.
             if let Err(ControlServiceError::EndpointSubscription(
                 SubscriptionError::ProtectedPathUnavailable | SubscriptionError::Cancelled,
-            )) = self.refresh_subscription_by_id(id).await
+            )) = self.refresh_subscription_by_id(id, true).await
             {
                 break;
             }
@@ -721,13 +804,12 @@ impl ControlService {
         &self,
         known_revision: Option<String>,
     ) -> Result<serde_json::Value, ControlServiceError> {
-        let config = self.config.read().await.clone();
-        let active_id = config.active_profile_id;
+        let active_id = self.config.read().await.active_profile_id;
         if let Some(id) = active_id {
-            drop(config);
             self.sync_account_entitlement(id).await;
         }
         let config = self.config.read().await.clone();
+        let active_id = config.active_profile_id;
         let active_tier = active_id.and_then(|id| config.account_tier(id));
         let active_profile = config.active_profile();
         let active_subscription_id = active_profile
@@ -759,8 +841,9 @@ impl ControlService {
                 probe_id: p.probe_id,
                 subscription_id: p.subscription_id,
             });
+        let content_revision = catalog_revision(&catalog);
         let revision = list_revision(
-            &catalog,
+            &content_revision,
             ListRevisionState {
                 active_account_id: active_id,
                 active_tier,
@@ -774,6 +857,7 @@ impl ControlService {
         Ok(json!({
             "revision": revision,
             "unchanged": unchanged,
+            "catalog_revision": content_revision,
             "subscriptions": (!unchanged).then_some(&catalog.subscriptions),
             "active_account_id": active_id,
             "active_account_tier": active_tier,
@@ -781,6 +865,26 @@ impl ControlService {
             "active_endpoint_id": active_endpoint_id,
             "refreshing_subscription_ids": refreshing_ids,
             "active_probe": active_probe,
+        }))
+    }
+
+    async fn catalog_page(
+        &self,
+        expected_revision: &str,
+        offset: usize,
+    ) -> Result<serde_json::Value, ControlServiceError> {
+        let catalog = self.load_catalog().await?;
+        if catalog_revision(&catalog) != expected_revision {
+            return Err(SubscriptionError::StaleRevision.into());
+        }
+        if offset == 0 || offset >= catalog.subscriptions.len() {
+            return Err(SubscriptionError::InvalidRequest.into());
+        }
+        let end = (offset + CATALOG_PAGE_SIZE).min(catalog.subscriptions.len());
+        Ok(json!({
+            "catalog_revision": expected_revision,
+            "subscriptions": &catalog.subscriptions[offset..end],
+            "next_offset": (end < catalog.subscriptions.len()).then_some(end),
         }))
     }
 
@@ -794,6 +898,10 @@ impl ControlService {
             EndpointSubscriptionCommand::List { known_revision } => {
                 self.build_list_json(known_revision).await?
             }
+            EndpointSubscriptionCommand::ListPage {
+                catalog_revision,
+                offset,
+            } => self.catalog_page(&catalog_revision, offset).await?,
             EndpointSubscriptionCommand::Add {
                 name,
                 url,
@@ -826,11 +934,14 @@ impl ControlService {
                 expected_revision,
             } => self.delete_subscription(id, expected_revision).await?,
             EndpointSubscriptionCommand::Refresh { id } => {
-                let updated = self.refresh_subscription_by_id(id).await?;
+                let updated = self.refresh_subscription_by_id(id, false).await?;
                 let mut payload = self.build_list_json(None).await?;
                 payload["subscription"] =
                     serde_json::to_value(updated).map_err(|_| SubscriptionError::InvalidBody)?;
                 payload
+            }
+            EndpointSubscriptionCommand::RefreshDue => {
+                return Err(SubscriptionError::InvalidRequest.into());
             }
             EndpointSubscriptionCommand::CancelRefresh { id } => {
                 self.endpoint_subscriptions
@@ -905,8 +1016,7 @@ impl ControlService {
             }
         };
         Ok(v1::EndpointSubscriptionResponse {
-            metadata_json: serde_json::to_string(&metadata)
-                .map_err(|_| ControlServiceError::configuration("invalid subscription JSON"))?,
+            metadata_json: encode_catalog_response(metadata)?,
         })
     }
 
@@ -1028,10 +1138,12 @@ impl ControlService {
         };
 
         let now_ms = unix_ms_now();
-        let store = self.endpoint_subscriptions.store.clone();
-        let (_, (updated, tier_changed)) = tokio::task::spawn_blocking(move || {
-            epoch.commit(started_epoch, || {
-                store.update::<(EndpointSubscription, bool), ControlServiceError>(|catalog| {
+        let updated = self
+            .edit_subscription_with_bindings(
+                id,
+                Some(account_tier),
+                started_epoch,
+                move |catalog| {
                     let sub = catalog
                         .subscriptions
                         .iter_mut()
@@ -1040,7 +1152,6 @@ impl ControlService {
                     if sub.revision != expected_revision {
                         return Err(SubscriptionError::StaleRevision.into());
                     }
-                    let tier_changed = sub.account_tier != account_tier;
                     sub.name = name;
                     sub.url = url;
                     sub.account_tier = account_tier;
@@ -1053,17 +1164,10 @@ impl ControlService {
                             .map(|interval| now_ms.saturating_add(interval));
                         sub.revision = Uuid::new_v4();
                     }
-                    Ok((sub.clone(), tier_changed))
-                })
-            })
-        })
-        .await
-        .map_err(|err| ControlServiceError::PersistenceWorker(err.to_string()))??;
-
-        if tier_changed {
-            self.cleanup_subscription_references(id, Some(account_tier))
-                .await?;
-        }
+                    Ok(sub.clone())
+                },
+            )
+            .await?;
 
         let mut payload = self.build_list_json(None).await?;
         payload["subscription"] =
@@ -1089,34 +1193,36 @@ impl ControlService {
                 session.cancel.cancel();
             }
         }
-        let store = self.endpoint_subscriptions.store.clone();
-        tokio::task::spawn_blocking(move || {
-            store.update::<(), ControlServiceError>(|catalog| {
-                let idx = catalog
-                    .subscriptions
-                    .iter()
-                    .position(|s| s.id == id)
-                    .ok_or(SubscriptionError::NotFound)?;
-                if catalog.subscriptions[idx].revision != expected_revision {
-                    return Err(SubscriptionError::StaleRevision.into());
-                }
-                catalog.subscriptions.remove(idx);
-                Ok(())
-            })
+        let epoch = self.endpoint_subscriptions.store_epoch.current();
+        self.edit_subscription_with_bindings(id, None, epoch, move |catalog| {
+            let idx = catalog
+                .subscriptions
+                .iter()
+                .position(|s| s.id == id)
+                .ok_or(SubscriptionError::NotFound)?;
+            if catalog.subscriptions[idx].revision != expected_revision {
+                return Err(SubscriptionError::StaleRevision.into());
+            }
+            catalog.subscriptions.remove(idx);
+            Ok(())
         })
-        .await
-        .map_err(|err| ControlServiceError::PersistenceWorker(err.to_string()))??;
-
-        self.cleanup_subscription_references(id, None).await?;
+        .await?;
         self.build_list_json(None).await
     }
 
-    async fn cleanup_subscription_references(
+    async fn edit_subscription_with_bindings<T: Send + 'static>(
         &self,
         subscription_id: Uuid,
         keep_tier: Option<EndpointPresetTier>,
-    ) -> Result<(), ControlServiceError> {
+        started_epoch: u64,
+        change: impl FnOnce(&mut EndpointSubscriptionCatalogFile) -> Result<T, ControlServiceError>
+        + Send
+        + 'static,
+    ) -> Result<T, ControlServiceError> {
         let _submission = self.settings_submission.lock().await;
+        if self.scenario_applying.load(Ordering::SeqCst) {
+            return Err(ControlServiceError::ScenarioUnavailable("SCENARIO_BUSY"));
+        }
         let observed_intent = self.settings_intent.load(Ordering::SeqCst);
         let runtime = self.data_plane.try_lock().ok().and_then(|active| {
             active.as_ref().map(|active| {
@@ -1130,44 +1236,40 @@ impl ControlService {
         let phase = self.state.lock().await.snapshot().phase;
         let lifecycle = Arc::clone(&self.mutation_lock).try_lock_owned().ok();
 
-        let (stored, shared, cleared_active) = {
+        let (stored, shared, result) = {
             let mut config_guard = self.config.write().await;
-            let store = self.store.clone();
-            let next = tokio::task::spawn_blocking(move || {
-                store.update::<bool, ControlServiceError>(|config| {
-                    let mut touched = false;
-                    if keep_tier != Some(EndpointPresetTier::Free)
-                        && config.network.consumer_tier_subscriptions.free == Some(subscription_id)
-                    {
-                        config.network.consumer_tier_subscriptions.free = None;
-                        touched = true;
-                    }
-                    if keep_tier != Some(EndpointPresetTier::Plus)
-                        && config.network.consumer_tier_subscriptions.plus == Some(subscription_id)
-                    {
-                        config.network.consumer_tier_subscriptions.plus = None;
-                        touched = true;
-                    }
-                    if keep_tier != Some(EndpointPresetTier::ZeroTrust) {
-                        for account in &mut config.profiles {
-                            if account.zero_trust_subscription_id == Some(subscription_id) {
-                                account.zero_trust_subscription_id = None;
-                                touched = true;
-                            }
-                        }
-                    }
-                    Ok(touched)
-                })
+            let config_store = self.store.clone();
+            let catalog_store = self.endpoint_subscriptions.store.clone();
+            let epoch = self.endpoint_subscriptions.store_epoch.clone();
+            let (outcome, observed) = tokio::task::spawn_blocking(move || {
+                let outcome = epoch.commit(started_epoch, || {
+                    catalog_store.update_with_bindings(
+                        &config_store,
+                        subscription_id,
+                        keep_tier,
+                        change,
+                    )
+                });
+                // The config write may have committed before a catalog
+                // failure. Refresh the in-memory snapshot in either case.
+                let observed = outcome
+                    .is_err()
+                    .then(|| config_store.load_or_default().ok())
+                    .flatten();
+                (outcome, observed)
             })
             .await
-            .map_err(|err| ControlServiceError::PersistenceWorker(err.to_string()))??;
-            let (updated_config, cleared) = next;
+            .map_err(|err| ControlServiceError::PersistenceWorker(err.to_string()))?;
+            if let Some(observed) = observed {
+                *config_guard = observed;
+            }
+            let (updated_config, result, _) = outcome?;
             let stored = updated_config.active_profile();
             let shared = updated_config
                 .network
                 .hydrate(&usque_core::config::Account::default_account());
             *config_guard = updated_config;
-            (stored, shared, cleared)
+            (stored, shared, result)
         };
 
         if let Some(mut stored) = stored {
@@ -1178,7 +1280,7 @@ impl ControlService {
                 phase,
                 ConnectionPhase::Connected | ConnectionPhase::Degraded
             );
-            let plan = if cleared_active
+            let plan = if stored.endpoint.subscription_id != Some(subscription_id)
                 && runtime
                     .as_ref()
                     .is_some_and(|(p, _, _)| p.endpoint.subscription_id == Some(subscription_id))
@@ -1234,7 +1336,7 @@ impl ControlService {
                 );
             }
         }
-        Ok(())
+        Ok(result)
     }
 
     async fn select_subscription_endpoint(
@@ -1688,10 +1790,11 @@ impl ControlService {
         }
 
         let warp_identity = self.load_warp_identity(active_id).await?;
-        let identity = MasqueTlsIdentity::from_warp_identity(&warp_identity)?;
         let profile = config
             .runtime_profile(active_id)
             .ok_or(ControlServiceError::ProfileNotFound(active_id))?;
+        let identity = MasqueTlsIdentity::from_warp_identity(&warp_identity)?
+            .with_fingerprint(profile.tls_fingerprint);
         let sni = if profile.data_plane == DataPlaneMode::L4Proxy {
             identity
                 .l4_server_name()
@@ -1722,7 +1825,7 @@ impl ControlService {
             return Err(SubscriptionError::EndpointNotFound.into());
         }
 
-        let (connected_tun, session_generation, initial_protector, runtime_cancel) = {
+        let (connected_tun, session_generation, initial_protector, mut runtime_cancel) = {
             let guard = self.data_plane.lock().await;
             if let Some(active) = guard.as_ref() {
                 if active.runtime.is_vpn() {
@@ -1758,11 +1861,17 @@ impl ControlService {
         };
         // Without a data plane the probe is an ordinary physical connection.
         // Admit it only where a physical download would be admitted.
-        if session_generation.is_none()
-            && (self.state.lock().await.snapshot().phase != ConnectionPhase::Disconnected
-                || !self.subscription_physical_fetch_permitted().await)
-        {
-            return Err(SubscriptionError::ProtectedPathUnavailable.into());
+        if session_generation.is_none() {
+            let disconnected = self
+                .state
+                .lock()
+                .await
+                .disconnected_activity()
+                .ok_or(SubscriptionError::ProtectedPathUnavailable)?;
+            if !self.subscription_physical_fetch_permitted().await || disconnected.is_cancelled() {
+                return Err(SubscriptionError::ProtectedPathUnavailable.into());
+            }
+            runtime_cancel = disconnected;
         }
 
         let cancel = CancellationToken::new();
@@ -1938,6 +2047,7 @@ impl ControlService {
                                         &identity,
                                         protector,
                                         child_cancel.clone(),
+                                        generation,
                                         PROBE_TARGET_TIMEOUT,
                                     ) => out,
                                 };
@@ -2092,7 +2202,9 @@ impl ControlService {
                                     .map(move |protocol| ProbeLeaseTarget { addr, protocol })
                             })
                             .collect();
-                        let generation = initial_protector.network_generation().unwrap_or_default();
+                        // The permitted targets must come from a lookup on
+                        // this same physical network, even if releasing the
+                        // DNS lease observed a newer one.
                         let Ok(target_lease) = initial_protector
                             .acquire_endpoint_probe_lease(
                                 &session_id_str,
@@ -2104,7 +2216,11 @@ impl ControlService {
                         else {
                             results.push(probe_outcome_to_result(
                                 ep.id,
-                                SubscriptionProbeOutcome::Failed,
+                                if initial_protector.network_generation() != Some(generation) {
+                                    SubscriptionProbeOutcome::NetworkChanged
+                                } else {
+                                    SubscriptionProbeOutcome::Failed
+                                },
                             ));
                             emit_probe_progress(
                                 progress_tx,
@@ -2134,6 +2250,7 @@ impl ControlService {
                                     &identity,
                                     Arc::clone(&initial_protector),
                                     cancel.clone(),
+                                    generation,
                                     PROBE_TARGET_TIMEOUT,
                                 )
                                 .await;
@@ -2143,6 +2260,7 @@ impl ControlService {
                                     SubscriptionProbeOutcome::Passed { .. }
                                         | SubscriptionProbeOutcome::PinMismatch
                                         | SubscriptionProbeOutcome::Cancelled
+                                        | SubscriptionProbeOutcome::NetworkChanged
                                 ) {
                                     break;
                                 }
@@ -2355,6 +2473,167 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_full_catalog_and_its_mutation_responses_fit_desktop_frames() {
+        let (dir, service) = service_fixture();
+        let template = seed_subscription(
+            dir.path(),
+            EndpointPresetTier::Free,
+            "https://example.com/list",
+        );
+        let note = "中".repeat(usque_core::endpoint_subscriptions::MAX_SUBSCRIPTION_NOTE_CHARS);
+        let body: String = (0..usque_core::endpoint_subscriptions::MAX_ENDPOINTS_PER_SUBSCRIPTION)
+            .map(|index| format!("e{index}.example.com@{note}\n"))
+            .collect();
+        assert!(body.len() <= MAX_SUBSCRIPTION_BODY_BYTES);
+        let parsed = parse_subscription_body(body.as_bytes()).unwrap();
+        let mut catalog = EndpointSubscriptionCatalogFile::default();
+        for _ in 0..MAX_ENDPOINT_SUBSCRIPTIONS {
+            let mut subscription = template.clone();
+            subscription.id = Uuid::new_v4();
+            subscription.selected_endpoint_id = None;
+            subscription.reconcile_endpoints(parsed.clone(), 1);
+            catalog.subscriptions.push(subscription);
+        }
+        service.endpoint_subscriptions.store.save(&catalog).unwrap();
+
+        let request = |command: serde_json::Value| {
+            service.endpoint_subscription_command(v1::EndpointSubscriptionRequest {
+                command_json: command.to_string(),
+            })
+        };
+        let decode = |response: v1::EndpointSubscriptionResponse| {
+            let decoded: serde_json::Value = serde_json::from_str(&response.metadata_json).unwrap();
+            assert!(
+                usque_ipc::encode_frame_vec(&v1::ControlResponse {
+                    payload: Some(v1::control_response::Payload::EndpointSubscription(
+                        response
+                    )),
+                    ..Default::default()
+                })
+                .is_ok()
+            );
+            decoded
+        };
+        let first = decode(request(json!({"action": "list"})).await.unwrap());
+        let mut page = first.clone();
+        let mut all = Vec::new();
+        loop {
+            all.extend(page["subscriptions"].as_array().unwrap().iter().cloned());
+            let Some(offset) = page["next_offset"].as_u64() else {
+                break;
+            };
+            assert_eq!(offset as usize, all.len());
+            page = decode(request(json!({
+                "action": "list_page", "catalog_revision": first["catalog_revision"], "offset": offset
+            })).await.unwrap());
+        }
+        let reassembled: Vec<EndpointSubscription> = serde_json::from_value(json!(all)).unwrap();
+        assert_eq!(reassembled, catalog.subscriptions);
+
+        let unchanged = decode(
+            request(json!({
+                "action": "list", "known_revision": first["revision"],
+            }))
+            .await
+            .unwrap(),
+        );
+        assert_eq!(unchanged["unchanged"], true);
+        assert!(unchanged["subscriptions"].is_null());
+
+        let sub = &reassembled[0];
+        let mutation = decode(
+            request(json!({
+                "action": "set_pinned", "subscription_id": sub.id,
+                "endpoint_id": sub.endpoints[0].id, "pinned": true,
+            }))
+            .await
+            .unwrap(),
+        );
+        assert_eq!(mutation["subscriptions"][0]["endpoints"][0]["pinned"], true);
+        assert!(mutation["next_offset"].is_number());
+        assert!(matches!(
+            request(json!({
+                "action": "list_page", "catalog_revision": first["catalog_revision"],
+                "offset": first["next_offset"],
+            }))
+            .await,
+            Err(ControlServiceError::EndpointSubscription(
+                SubscriptionError::StaleRevision
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn startup_uses_the_committed_tier_and_preserves_an_explicit_rollback_target() {
+        let (dir, service) = service_fixture();
+        let sub = seed_subscription(
+            dir.path(),
+            EndpointPresetTier::Free,
+            "https://example.com/list",
+        );
+        let subscription_id = sub.id;
+        service
+            .update_config(move |config| {
+                config.network.consumer_tier_subscriptions.free = Some(subscription_id);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let profile_id = Uuid::new_v4();
+        let identity = crate::tests::test_identity_with_entitlement(
+            IdentityProvider::Consumer,
+            None,
+            Some(ConsumerEntitlement::Free),
+        );
+        service
+            .persist_identity(profile_id, &identity, None)
+            .await
+            .unwrap();
+        service
+            .commit_pending_profile_identity(
+                Profile {
+                    id: profile_id,
+                    name: "Free account".into(),
+                    ..Default::default()
+                },
+                IdentityProvider::Consumer,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            service.config_snapshot().await.account_tier(profile_id),
+            Some(EndpointPresetTier::Free)
+        );
+        let confirmed = service.profile_for_startup(profile_id).await.unwrap();
+        assert_eq!(
+            confirmed.subscription_endpoint.as_ref(),
+            Some(&sub.endpoints[0])
+        );
+        service
+            .endpoint_subscriptions
+            .store
+            .update::<(), StoreError>(|catalog| {
+                catalog.subscriptions[0].selected_endpoint_id = Some(sub.endpoints[1].id.clone());
+                Ok(())
+            })
+            .unwrap();
+        *service.session_profile.lock().await = Some(confirmed);
+        let rollback = service.profile_for_startup(profile_id).await.unwrap();
+        assert_eq!(
+            rollback.subscription_endpoint.as_ref(),
+            Some(&sub.endpoints[0])
+        );
+        *service.session_profile.lock().await = None;
+        let fresh = service.profile_for_startup(profile_id).await.unwrap();
+        assert_eq!(
+            fresh.subscription_endpoint.as_ref(),
+            Some(&sub.endpoints[1])
+        );
+    }
+
+    #[tokio::test]
     async fn downloads_fail_closed_outside_disconnected_or_protected_tunnel() {
         let (dir, service) = service_fixture();
         let sub = seed_subscription(
@@ -2363,7 +2642,10 @@ mod tests {
             "https://example.com/f.txt",
         );
         // Disconnected without a data plane is the only physical route.
-        assert!(matches!(service.subscription_fetch_route().await, Ok(None)));
+        assert!(matches!(
+            service.subscription_fetch_route().await,
+            Ok(SubscriptionFetchRoute::Physical { .. })
+        ));
         for phase in [ConnectionPhase::Preparing, ConnectionPhase::ConnectingHttp3] {
             service.state.lock().await.transition(phase).unwrap();
             assert!(matches!(
@@ -2371,7 +2653,7 @@ mod tests {
                 Err(SubscriptionError::ProtectedPathUnavailable)
             ));
             let error = service
-                .refresh_subscription_by_id(sub.id)
+                .refresh_subscription_by_id(sub.id, false)
                 .await
                 .unwrap_err();
             assert!(matches!(
@@ -2398,6 +2680,63 @@ mod tests {
                 .ids()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn startup_cancels_and_drains_an_admitted_physical_download() {
+        let (_dir, service) = service_fixture();
+        let route = service.subscription_fetch_route().await.unwrap();
+        let SubscriptionFetchRoute::Physical { disconnected, .. } = &route else {
+            panic!("disconnected work needs a physical permit");
+        };
+        assert!(!disconnected.is_cancelled());
+        service
+            .state
+            .lock()
+            .await
+            .transition(ConnectionPhase::Preparing)
+            .unwrap();
+        assert!(disconnected.is_cancelled());
+        assert!(
+            service
+                .endpoint_subscriptions
+                .physical_downloads
+                .try_write()
+                .is_err()
+        );
+        assert!(matches!(
+            service.subscription_fetch_route().await,
+            Err(SubscriptionError::ProtectedPathUnavailable)
+        ));
+        drop(route);
+        service
+            .endpoint_subscriptions
+            .drain_physical_downloads()
+            .await;
+        {
+            let mut state = service.state.lock().await;
+            state.transition(ConnectionPhase::Disconnecting).unwrap();
+            state.transition(ConnectionPhase::Disconnected).unwrap();
+        }
+        let SubscriptionFetchRoute::Physical { disconnected, .. } =
+            service.subscription_fetch_route().await.unwrap()
+        else {
+            panic!("new disconnected phase needs a fresh permit");
+        };
+        assert!(!disconnected.is_cancelled());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_macos_agent_install_without_clean_evidence_blocks_physical_work() {
+        let (_dir, service) = service_fixture();
+        assert!(service.subscription_physical_fetch_permitted().await);
+        std::fs::create_dir(&service.macos_agent_install).unwrap();
+        assert!(!service.subscription_physical_fetch_permitted().await);
+        assert!(matches!(
+            service.subscription_fetch_route().await,
+            Err(SubscriptionError::ProtectedPathUnavailable)
+        ));
     }
 
     #[test]

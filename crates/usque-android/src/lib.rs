@@ -1063,6 +1063,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeEnd
             let request = request_json
                 .try_to_string(environment)
                 .map_err(|_| "SUBSCRIPTION_INVALID_REQUEST".to_owned())?;
+            let download_generation = endpoint_subscriptions::download_generation();
             let secret = Zeroizing::new(
                 environment
                     .convert_byte_array(&warp_secret)
@@ -1094,6 +1095,24 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeEnd
                     && warp.is_none();
                 // A thrown check is a refusal; no further JNI call may run
                 // with its exception pending.
+                clear_pending_exception(environment);
+                let download_phase = environment
+                    .call_method(
+                        &vpn_service,
+                        jni_str!("endpointSubscriptionDownloadPhase"),
+                        jni_sig!("()Ljava/lang/String;"),
+                        &[],
+                    )
+                    .and_then(|value| value.l())
+                    .ok()
+                    .and_then(|value| {
+                        environment
+                            .cast_local::<JString>(value)
+                            .ok()?
+                            .try_to_string(environment)
+                            .ok()
+                    })
+                    .unwrap_or_default();
                 clear_pending_exception(environment);
                 let java_vm = environment
                     .get_java_vm()
@@ -1168,7 +1187,8 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeEnd
                 endpoint_subscriptions::AndroidFetchContext {
                     warp,
                     allow_physical,
-                    allow_auto_refresh: true,
+                    download_phase,
+                    download_generation,
                     warp_identity,
                     protector,
                     runtime_cancel,
@@ -1178,7 +1198,8 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeEnd
                 endpoint_subscriptions::AndroidFetchContext {
                     warp,
                     allow_physical: false,
-                    allow_auto_refresh: false,
+                    download_phase: String::new(),
+                    download_generation,
                     warp_identity,
                     protector: Arc::new(usque_transport::NoopSocketProtector),
                     runtime_cancel: None,
@@ -2150,6 +2171,9 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             config
                 .pending_identity_creations
                 .retain(|profile_id| *profile_id != committed_profile_id);
+            config
+                .insert_account(profile.id, profile.name, managed_endpoint_ips)
+                .map_err(|error| error.to_string())?;
             if let Some(binding) = binding {
                 if matches!(binding, IdentityProvider::ZeroTrust { .. }) {
                     config.set_consumer_entitlement(committed_profile_id, None);
@@ -2162,9 +2186,6 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             } else if let Some(ent) = entitlement {
                 config.set_consumer_entitlement(committed_profile_id, Some(ent));
             }
-            config
-                .insert_account(profile.id, profile.name, managed_endpoint_ips)
-                .map_err(|error| error.to_string())?;
             config.preferences.profiles_migrated_from_flutter = true;
             changed = true;
         }
@@ -2430,19 +2451,24 @@ fn geo_update_json(
 }
 
 fn android_profile_catalog(config: &AppConfig) -> serde_json::Value {
+    // Routing is device-wide. A catalog can contain 128 accounts, so carry
+    // the rules once and rehydrate only the profile a caller intends to use.
+    let mut account_network = config.network.clone();
+    account_network.routing = Default::default();
     serde_json::json!({
         "initial_identity_operation": config.initial_identity_operation,
         "shared_network_profile": android_profile_value(&config.network.hydrate(&usque_core::config::Account::default_account()), None, false),
         "profiles": config
             .profiles
             .iter()
-            .filter_map(|account| {
-                let profile = config.runtime_profile(account.id)?;
+            .map(|account| {
+                let profile = account_network.hydrate_for_tier(account, config.account_tier(account.id));
                 let mut value = android_profile_value(
                     &profile,
                     config.identity_bindings.get(&profile.id),
                     account.managed_endpoint_ips.is_some(),
                 );
+                value.as_object_mut().expect("profile object").remove("routing");
                 if let Some(pair) = &account.managed_endpoint_ips {
                     value["registered_endpoint_ipv4"] = serde_json::json!(pair.ipv4.to_string());
                     value["registered_endpoint_ipv6"] = serde_json::json!(pair.ipv6.to_string());
@@ -2450,7 +2476,7 @@ fn android_profile_catalog(config: &AppConfig) -> serde_json::Value {
                 if let Some(entitlement) = config.consumer_entitlements.get(&account.id) {
                     value["consumer_entitlement"] = serde_json::json!(entitlement);
                 }
-                Some(value)
+                value
             })
             .collect::<Vec<_>>(),
         "active_profile_id": config
@@ -4862,6 +4888,80 @@ mod tests {
     }
 
     #[test]
+    fn android_catalog_encodes_device_wide_rules_once_for_all_supported_accounts() {
+        let mut config = AppConfig::default();
+        while config.profiles.len() < usque_core::config::MAX_PROFILES {
+            config
+                .insert_account(uuid::Uuid::new_v4(), "Account".into(), None)
+                .unwrap();
+        }
+        config.network.routing = usque_core::config::largest_routing_settings();
+        config.validate().unwrap();
+        let catalog = android_profile_catalog(&config);
+        let profiles = catalog["profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), usque_core::config::MAX_PROFILES);
+        assert!(
+            profiles
+                .iter()
+                .all(|profile| profile.get("routing").is_none())
+        );
+        assert_eq!(
+            catalog["shared_network_profile"]["routing"],
+            serde_json::json!(config.network.routing)
+        );
+        assert!(serde_json::to_vec(&catalog).unwrap().len() < 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn android_commit_persists_the_verified_tier_for_the_new_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let store = ConfigStore::new(&file);
+        let mut config = AppConfig::default();
+        let subscription_id = uuid::Uuid::new_v4();
+        config.network.consumer_tier_subscriptions.free = Some(subscription_id);
+        store.save(&config).unwrap();
+        let profile = Profile {
+            id: uuid::Uuid::new_v4(),
+            name: "Free account".into(),
+            ..Profile::default()
+        };
+        apply_profile_command(
+            path,
+            &serde_json::json!({
+                "command": "begin_identity_creation", "profile_id": profile.id,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        apply_profile_command(
+            path,
+            &serde_json::json!({
+                "command": "commit_profile_with_identity",
+                "profile": android_profile_value(&profile, None, false),
+                "identity_provider": "consumer",
+                "entitlement": "free",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let stored = store.load().unwrap();
+        assert_eq!(
+            stored.account_tier(profile.id),
+            Some(usque_core::EndpointPresetTier::Free)
+        );
+        assert_eq!(
+            stored
+                .runtime_profile(profile.id)
+                .unwrap()
+                .endpoint
+                .subscription_id,
+            Some(subscription_id)
+        );
+    }
+
+    #[test]
     fn android_direct_gateway_projection_distinguishes_absent_zero_and_observed() {
         use usque_transport::DirectGatewaySnapshot;
 
@@ -5697,6 +5797,7 @@ mod real_jvm_exception_tests {
         public boolean cataloguePhysicalAllowed() {\n\
             throw new IllegalStateException(\"injected upcall failure\");\n\
         }\n\
+        public String endpointSubscriptionDownloadPhase() { return \"disconnected\"; }\n\
         public void onEndpointSubscriptionProbeProgress(String json) {}\n\
     }\n";
 

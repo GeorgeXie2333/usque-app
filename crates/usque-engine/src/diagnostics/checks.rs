@@ -2,13 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 use usque_core::{
     ConnectionPhase, ConnectionSnapshot, DiagnosticCategory, DiagnosticCheckStatus,
     DiagnosticFinding, DiagnosticMode, DiagnosticObservation, DiagnosticObservationAvailability,
     DiagnosticObservationSource, FailureSeverity, FrontendKind, FrontendPhase, KillSwitchState,
-    Transport, TransportFailure, TransportFailureCode, TransportStage,
+    Transport, TransportFailure, TransportFailureCode, TransportStage, UtcTimestamp,
 };
 use usque_ipc::agent_v1::{AutomaticRecoveryPhase, PlatformState};
 use usque_transport::{ConnectionEventType, ConnectionTimelineSnapshot};
@@ -1281,7 +1280,7 @@ fn finding<const N: usize>(
             .iter()
             .map(|value| (*value).to_owned())
             .collect(),
-        started_at: Some(Utc::now()),
+        started_at: Some(UtcTimestamp::now()),
         duration_milliseconds: None,
         dependency_reason: None,
         observation: None,

@@ -436,6 +436,23 @@ pub async fn check_clean() -> io::Result<()> {
         Err(invalid())
     }
 }
+
+/// Physical downloads and probes require fresh proof even when display
+/// snapshots are still using a cached Agent observation.
+pub(super) async fn clean_for_disconnected_egress(install: &Path) -> bool {
+    match fs::symlink_metadata(install) {
+        Err(error) => return error.kind() == io::ErrorKind::NotFound,
+        Ok(directory) if !directory.is_dir() => return false,
+        Ok(_) => (),
+    }
+    let pinned = install.join("usque-engine");
+    if std::env::current_exe().ok().as_deref() == Some(pinned.as_path()) {
+        check_clean().await.is_ok()
+    } else {
+        verify_probe(&pinned).is_ok() && run_clean_probe(&pinned).await.is_ok()
+    }
+}
+
 pub(super) async fn recover_on_explicit_disconnect(install: &Path) -> io::Result<()> {
     recover_from(install, &std::env::current_exe()?).await
 }

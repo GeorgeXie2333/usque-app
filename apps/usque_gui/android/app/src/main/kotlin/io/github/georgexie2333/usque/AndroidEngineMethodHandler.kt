@@ -1559,6 +1559,11 @@ internal class AndroidEngineMethodHandler(
                     responseObject = JSONObject(response)
                 }
                 deleteStaleIdentityReplacementBackups(responseObject)
+                if (accountSelectionIntent != null) {
+                    val selectedId = responseObject.optString("active_profile_id")
+                    val synced = runCatching { syncConsumerEntitlements(responseObject, selectedId) }
+                    responseObject = synced.getOrDefault(responseObject)
+                }
                 val catalog =
                     if (returnCatalog) {
                         appendIdentityStatuses(responseObject)
@@ -1893,18 +1898,20 @@ internal class AndroidEngineMethodHandler(
     }
 
     /**
-     * Mirrors every Consumer account's verified entitlement into Rust storage,
-     * clearing a value whose identity is no longer a valid Consumer license.
+     * Mirrors verified Consumer entitlements into Rust storage, clearing a
+     * value whose identity is no longer a valid Consumer license.
      * Subscription tiers are resolved from this value, so a downgrade or an
      * invalid identity must never keep a higher tier's binding usable.
      */
-    private fun syncConsumerEntitlements() {
-        val catalog = loadProfileCatalog()
-        val profiles = catalog.optJSONArray("profiles") ?: return
+    private fun syncConsumerEntitlements(
+        catalog: JSONObject = loadProfileCatalog(),
+        onlyProfileId: String? = null,
+    ): JSONObject {
+        val profiles = catalog.optJSONArray("profiles") ?: return catalog
         for (index in 0 until profiles.length()) {
             val profile = profiles.optJSONObject(index) ?: continue
             val profileId = profile.optString("id")
-            if (profileId.isBlank()) continue
+            if (profileId.isBlank() || (onlyProfileId != null && profileId != onlyProfileId)) continue
             val provider = runCatching { storedIdentityProvider(profileId, profile) }.getOrNull() ?: continue
             if (provider.provider != "consumer") continue
             val desired =
@@ -1912,15 +1919,18 @@ internal class AndroidEngineMethodHandler(
                     ?.takeIf { provider.valid && (it == "free" || it == "warp_plus") }
             val current = profile.optString("consumer_entitlement").takeIf { it.isNotEmpty() }
             if (current == desired) continue
-            engineBridge.applyProfileCommand(
-                profileConfigPath,
-                JSONObject()
-                    .put("command", "set_consumer_entitlement")
-                    .put("profile_id", profileId)
-                    .put("entitlement", desired ?: JSONObject.NULL)
-                    .toString(),
-            )
+            val refreshed =
+                engineBridge.applyProfileCommand(
+                    profileConfigPath,
+                    JSONObject()
+                        .put("command", "set_consumer_entitlement")
+                        .put("profile_id", profileId)
+                        .put("entitlement", desired ?: JSONObject.NULL)
+                        .toString(),
+                )
+            if (onlyProfileId != null && refreshed != null) return JSONObject(refreshed)
         }
+        return catalog
     }
 
     private fun consumerMetadataEntitlement(metadata: ByteArray?): String? =
@@ -3078,14 +3088,7 @@ internal class AndroidEngineMethodHandler(
     private fun profileFromCatalog(
         catalog: JSONObject,
         profileId: String,
-    ): JSONObject {
-        val profiles = catalog.getJSONArray("profiles")
-        for (index in 0 until profiles.length()) {
-            val profile = profiles.getJSONObject(index)
-            if (profile.optString("id") == profileId) return profile
-        }
-        throw IllegalStateException("Profile does not exist")
-    }
+    ): JSONObject = CurrentAccountProfile.find(catalog, profileId) ?: error("Profile does not exist")
 
     private fun loadProfile(profileId: String): JSONObject = profileFromCatalog(loadProfileCatalog(), profileId)
 

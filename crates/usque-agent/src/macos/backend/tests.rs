@@ -8,6 +8,7 @@ struct FakeRunner {
     foreign_ipv6_host: bool,
     rules: String,
     fail_load: bool,
+    fail_read_once: bool,
     fail_enable: bool,
     reference: bool,
     loads: usize,
@@ -52,6 +53,9 @@ impl Runner for FakeRunner {
             self.firewall_audits += 1;
             stdout = "anchor \"com.apple/*\" all\n".into();
         } else if args.last().is_some_and(|s| s == "-sr") {
+            if std::mem::take(&mut self.fail_read_once) {
+                return Err(io::Error::other("transient PF read failure"));
+            }
             stdout = self.rules.clone();
         } else if args == ["-E"] {
             stderr = "Token : 42\n".into();
@@ -112,6 +116,7 @@ fn fixture() -> (tempfile::TempDir, NativeBackend<FakeRunner>, Fence) {
             foreign_ipv6_host: false,
             rules: String::new(),
             fail_load: false,
+            fail_read_once: false,
             fail_enable: false,
             reference: false,
             loads: 0,
@@ -141,6 +146,45 @@ fn fixture() -> (tempfile::TempDir, NativeBackend<FakeRunner>, Fence) {
             network: 1,
         },
     )
+}
+
+#[test]
+fn an_expired_probe_lease_retries_incomplete_socket_revocation() {
+    let (_dir, mut backend, fence) = fixture();
+    backend.apply_and_verify(fence, Step::Protection).unwrap();
+    backend.leases.insert(
+        7,
+        PhysicalSocket::unopened_fixture(firewall::Permit {
+            local: "192.0.2.2:12000".parse().unwrap(),
+            remote: "198.51.100.7:443".parse().unwrap(),
+            protocol: 17,
+            interface: "en0".into(),
+        }),
+    );
+    backend.update_permits().unwrap();
+    backend.active_probe_lease = Some(MacosActiveProbeLease {
+        lease_id: 1,
+        probe_session_id: "expired".into(),
+        expires_at: Instant::now(),
+        targets: vec![],
+        allow_dns: false,
+        socket_lease_ids: vec![7],
+    });
+    backend.runner.fail_read_once = true;
+    assert!(backend.prune_expired_probe_lease(fence).is_err());
+    assert_eq!(
+        backend
+            .active_probe_lease
+            .as_ref()
+            .unwrap()
+            .socket_lease_ids,
+        [7]
+    );
+    assert!(backend.leases.contains_key(&7));
+    backend.prune_expired_probe_lease(fence).unwrap();
+    assert!(backend.active_probe_lease.is_none());
+    assert!(!backend.leases.contains_key(&7));
+    assert!(backend.retired_probe_sockets.contains(&7));
 }
 #[test]
 fn a_route_conflict_does_not_strand_independent_receipts() {

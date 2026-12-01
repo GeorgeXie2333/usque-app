@@ -986,6 +986,11 @@ class MethodChannelEngineClient
       activeProfileId: active,
       identityStates: _identityStatesFromMap(map),
       identityStatuses: _identityStatusesFromMap(map),
+      sharedNetwork: map['shared_network_profile'] is Map
+          ? UsqueProfile.fromMap(
+              Map<String, Object?>.from(map['shared_network_profile'] as Map),
+            )
+          : null,
     );
   }
 

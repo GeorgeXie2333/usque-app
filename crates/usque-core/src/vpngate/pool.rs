@@ -58,9 +58,8 @@ pub(super) fn timestamp(value: &str) -> Result<i64, DirectoryError> {
     if value.len() != 24 {
         return Err(DirectoryError::InvalidDirectory);
     }
-    let time = chrono::DateTime::parse_from_rfc3339(value)
-        .map_err(|_| DirectoryError::InvalidDirectory)?;
-    if time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) != value {
+    let time = crate::UtcTimestamp::parse_rfc3339(value).ok_or(DirectoryError::InvalidDirectory)?;
+    if time.to_rfc3339_millis() != value {
         return Err(DirectoryError::InvalidDirectory);
     }
     Ok(time.timestamp_millis())

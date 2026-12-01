@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -85,6 +86,85 @@ const List<int> _goldenProfileBytes = <int>[
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'subscription pages restart a changed catalog without replaying a mutation',
+    () async {
+      var calls = 0;
+      Uint8List reply(Map<String, Object?> metadata) {
+        final payload = ControlPayloadWriter()..string(1, jsonEncode(metadata));
+        return const ControlCodec().frame(
+          (ControlPayloadWriter()
+                ..string(1, 'subscription-request')
+                ..message(30, payload.takeBytes()))
+              .takeBytes(),
+        );
+      }
+
+      final client = DesktopEngineClient.forTest(
+        transport: DesktopEngineTransport.forTest(
+          requestIdFactory: () => 'subscription-request',
+          exchange: (frame) async {
+            final wireText = utf8.decode(frame, allowMalformed: true);
+            switch (++calls) {
+              case 1:
+                expect(wireText, contains('"action":"add"'));
+                return reply({
+                  'subscription': {'id': 'saved'},
+                  'catalog_revision': 'old',
+                  'subscriptions': [
+                    {'id': 'old'},
+                  ],
+                  'next_offset': 1,
+                });
+              case 2:
+                expect(wireText, contains('"action":"list_page"'));
+                expect(wireText, contains('"catalog_revision":"old"'));
+                final error = ControlPayloadWriter()
+                  ..string(1, 'SUBSCRIPTION_STALE_REVISION');
+                return const ControlCodec().frame(
+                  (ControlPayloadWriter()
+                        ..string(1, 'subscription-request')
+                        ..message(2, error.takeBytes()))
+                      .takeBytes(),
+                );
+              case 3:
+                expect(wireText, contains('"action":"list"'));
+                return reply({
+                  'catalog_revision': 'new',
+                  'subscriptions': [
+                    {'id': 'first'},
+                  ],
+                  'next_offset': 1,
+                });
+              default:
+                expect(wireText, contains('"action":"list_page"'));
+                expect(wireText, contains('"catalog_revision":"new"'));
+                expect(wireText, contains('"offset":1'));
+                return reply({
+                  'catalog_revision': 'new',
+                  'subscriptions': [
+                    {'id': 'second'},
+                  ],
+                });
+            }
+          },
+        ),
+      );
+      addTearDown(client.dispose);
+      final result = await client.endpointSubscriptionCommand({
+        'action': 'add',
+      });
+      expect(calls, 4);
+      expect(result['subscription'], {'id': 'saved'});
+      expect(result['subscriptions'], [
+        {'id': 'first'},
+        {'id': 'second'},
+      ]);
+      expect(result['next_offset'], isNull);
+    },
+  );
+
   test('scenario command uses its own request and response boundary', () async {
     Uint8List? request;
     final client = DesktopEngineClient.forTest(

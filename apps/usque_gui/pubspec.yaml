@@ -30,6 +30,8 @@ flutter:
     - assets/branding/usque-ui-icon-dark.png
     - assets/licenses/vpngate.txt
     - assets/licenses/boringtun.txt
+    - assets/licenses/curve25519-dalek.txt
+    - assets/licenses/x25519-dalek.txt
     - assets/licenses/wgcf.txt
     - assets/licenses/proton-srp.txt
     - assets/icons/openvpn.svg

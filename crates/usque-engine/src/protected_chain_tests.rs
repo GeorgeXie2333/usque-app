@@ -461,7 +461,7 @@ async fn rapid_account_activations_and_old_exit_callbacks_cannot_restore_a_prior
         ipv6: None,
         ipv4_location: None,
         ipv6_location: None,
-        checked_at: chrono::Utc::now(),
+        checked_at: usque_core::UtcTimestamp::now(),
     };
     apply_exit_info(
         &service.state,
@@ -485,7 +485,7 @@ async fn rapid_account_activations_and_old_exit_callbacks_cannot_restore_a_prior
         ipv6: None,
         ipv4_location: None,
         ipv6_location: None,
-        checked_at: chrono::Utc::now(),
+        checked_at: usque_core::UtcTimestamp::now(),
     };
     apply_exit_info(
         &service.state,

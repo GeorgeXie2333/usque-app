@@ -944,6 +944,29 @@ class AndroidEngineMethodHandlerTest {
     }
 
     @Test
+    fun selectionRestoresOnlyTheSelectedAccountsVerifiedEntitlementBeforeReconfigure() {
+        for (id in listOf("p1", "p2")) {
+            identityStore.put(
+                id,
+                SecureIdentityStore.Record.IDENTITY_METADATA,
+                """{"version":1,"provider":"consumer","entitlement":"warp_plus"}""".toByteArray(),
+            )
+        }
+        engineBridge.profileCatalogJson = """{"active_profile_id":"p2","profiles":[{"id":"p1"},{"id":"p2"}]}"""
+
+        val result = RecordingResult()
+        handler.handle(MethodCall("setActiveProfile", mapOf("profile_id" to "p2")), result)
+
+        val requests = engineBridge.commands.map { JSONObject(it) }
+        assertEquals(listOf("set_active_profile", "set_consumer_entitlement"), requests.map { it.getString("command") })
+        assertEquals("p2", requests.last().getString("profile_id"))
+        assertEquals(listOf(UsqueVpnService.MSG_RECONFIGURE), endpoint.whats)
+        val profile = JSONObject(endpoint.lastExtras?.get(UsqueVpnService.EXTRA_PROFILE_JSON) as String)
+        assertEquals("warp_plus", profile.getString("consumer_entitlement"))
+        assertNull(result.errorCode)
+    }
+
+    @Test
     fun rapidAccountChangesDoNotDispatchTheSupersededSelection() {
         val pending = mutableListOf<Runnable>()
         val delayed =
@@ -2480,6 +2503,18 @@ class AndroidEngineMethodHandlerTest {
                 error("state unavailable")
             }
             when (request.optString("command")) {
+                "set_consumer_entitlement" -> {
+                    val catalog = JSONObject(profileCatalogJson)
+                    val profiles = catalog.getJSONArray("profiles")
+                    for (index in 0 until profiles.length()) {
+                        val profile = profiles.getJSONObject(index)
+                        if (profile.getString("id") == request.getString("profile_id")) {
+                            profile.put("consumer_entitlement", request.get("entitlement"))
+                        }
+                    }
+                    profileCatalogJson = catalog.toString()
+                }
+
                 "begin_initial_identity" -> {
                     initialOperation = JSONObject(request.toString()).put("phase", "pending")
                 }

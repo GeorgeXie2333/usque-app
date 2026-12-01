@@ -47,6 +47,7 @@ class SubscriptionTestEngine extends SceneEngine
   bool probeSupported = true;
   bool connectedTunProbe = true;
   bool networkMutationChanged = false;
+  List<String> lastNetworkChangedFields = const [];
   int nextRev = 1;
   String? activeProbeId;
   String? activeProbeSubId;
@@ -218,6 +219,7 @@ class SubscriptionTestEngine extends SceneEngine
     UsqueProfile values,
     List<String> changedFields,
   ) async {
+    lastNetworkChangedFields = changedFields;
     // Mirror EndpointSettings::validate on the complete wire profile.
     if (values.endpointSubscriptionId != null &&
         (values.endpointSelection != EndpointSelection.custom ||
@@ -273,7 +275,7 @@ class SubscriptionTestEngine extends SceneEngine
             activeSubByTier[tier] != subId &&
             request['zero_trust_risk_acknowledged'] != true) {
           throw const EngineException(
-            'ZERO_TRUST_WARNING_REQUIRED',
+            'SUBSCRIPTION_ZT_RISK_REQUIRED',
             'Confirm ZT risk first.',
           );
         }
@@ -379,6 +381,113 @@ void main() {
       'onboarding_complete': true,
     });
   });
+
+  test(
+    'clear data retires an add waiting behind a slow catalog read',
+    () async {
+      final entered = Completer<void>();
+      final reply = Completer<Map<String, Object?>>();
+      var adds = 0;
+      final controller = EndpointSubscriptionsController((request) async {
+        if (request['action'] == 'add') {
+          adds++;
+          return {};
+        }
+        if (!entered.isCompleted) entered.complete();
+        return reply.future;
+      });
+      addTearDown(controller.dispose);
+      controller.setCapabilities(
+        const EngineCapabilities(endpointSubscriptions: true),
+      );
+      await entered.future;
+      final add = controller.addSubscription(
+        name: 'Was queued',
+        url: 'https://example.com/list',
+        accountTier: EndpointSubscriptionTier.free,
+      );
+      controller.reset();
+      final busyUpdates = <bool>[];
+      controller.addListener(() => busyUpdates.add(controller.busy));
+      reply.complete({'revision': 'old', 'subscriptions': []});
+      expect((await add).errorCode, 'SUBSCRIPTION_CANCELLED');
+      expect(adds, 0);
+      expect(controller.catalog, isNull);
+      expect(busyUpdates, isNot(contains(true)));
+    },
+  );
+
+  test(
+    'a catalog read retires a finished probe after its terminal event was lost',
+    () async {
+      String? running;
+      final controller = EndpointSubscriptionsController((request) async {
+        if (request['action'] == 'start_probe') {
+          running = request['probe_id'] as String;
+        }
+        return {
+          'revision': 'r1',
+          'subscriptions': [],
+          'active_probe': running == null
+              ? null
+              : {'probe_id': running, 'subscription_id': 'sub-a'},
+        };
+      });
+      addTearDown(controller.dispose);
+      controller.setCapabilities(
+        const EngineCapabilities(
+          endpointSubscriptions: true,
+          endpointSubscriptionProbe: true,
+        ),
+      );
+      // Settle the initial catalog lookup before the probe is acknowledged.
+      await controller.refresh();
+      await controller.startProbe('sub-a');
+      expect(controller.probeRunning, isTrue);
+      final finished = running;
+      running = null;
+      await controller.refresh(force: true);
+      expect(controller.probeRunning, isFalse);
+      controller.acceptProbeProgress({
+        'probe_id': finished,
+        'subscription_id': 'sub-a',
+        'state': 'running',
+      });
+      expect(controller.probeRunning, isFalse);
+    },
+  );
+
+  test(
+    'a late terminal event cannot restore results from the previous path',
+    () async {
+      final controller = EndpointSubscriptionsController((_) async => {});
+      addTearDown(controller.dispose);
+      controller.setCapabilities(
+        const EngineCapabilities(
+          endpointSubscriptions: true,
+          endpointSubscriptionProbe: true,
+        ),
+      );
+      await controller.startProbe('sub-a', endpointIds: ['ep-1']);
+      final probeId = controller.runningProbeId;
+      final progress = <String, Object?>{
+        'probe_id': probeId,
+        'subscription_id': 'sub-a',
+        'state': 'running',
+        'completed': 1,
+        'total': 2,
+        'results': [
+          {'endpoint_id': 'ep-1', 'status': 'reachable', 'rtt_ms': 23},
+        ],
+      };
+      controller.acceptProbeProgress(progress);
+      expect(controller.probeResultsFor('sub-a')['ep-1']?.rttMs, 23);
+      controller.invalidateProbeResults();
+      controller.acceptProbeProgress({...progress, 'state': 'cancelled'});
+      expect(controller.probeResultsFor('sub-a'), isEmpty);
+      expect(controller.probeRunning, isFalse);
+    },
+  );
 
   test('a single-endpoint probe marks only that endpoint as loading', () async {
     final controller = EndpointSubscriptionsController(
@@ -792,6 +901,24 @@ void main() {
       expect(find.byType(ZeroTrustEndpointWarning), findsNothing);
       expect(app.endpointSubscriptions.catalog?.activeEndpointId, 'ep-zt-2');
 
+      // The engine may have unbound it since the GUI last read the catalog.
+      engine.activeSubByTier['zero_trust'] = null;
+      await tester.tap(find.byKey(const ValueKey('sub-endpoint-ep-zt-1')));
+      await tester.pumpAndSettle();
+      expect(
+        engine.subCalls
+            .where((call) => call['action'] == 'select_endpoint')
+            .last['zero_trust_risk_acknowledged'],
+        false,
+      );
+      expect(engine.activeSubByTier['zero_trust'], isNull);
+      expect(find.byType(ZeroTrustEndpointWarning), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('zt-endpoint-risk-ack')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('zt-endpoint-risk-continue')));
+      await tester.pumpAndSettle();
+      expect(engine.activeSubByTier['zero_trust'], 'sub-zt');
+
       // Home displays both the non-dismissible ZT risk banner and the quick-switch link.
       app.selectSection(AppSection.home);
       await tester.pumpAndSettle();
@@ -1035,6 +1162,28 @@ void main() {
       await tester.pump(const Duration(milliseconds: 120));
       await preview.clearAllData(confirmed: true);
       await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'Advanced Settings sends an explicit manual source even when IPs stay the same',
+    (tester) async {
+      final engine = SubscriptionTestEngine()
+        ..activeSubByTier['free'] = 'sub-free-a';
+      addTearDown(engine.closeEvents);
+      final app = await _pumpSubApp(tester, engine);
+      expect(app.activeProfile.endpointSubscriptionId, 'sub-free-a');
+      await tester.pumpWidget(
+        workflowHost(app, home: AdvancedSettingsScreen(controller: app)),
+      );
+      await tester.pumpAndSettle();
+      await choose(tester, app.strings.get('endpoint_manual'));
+      await apply(tester, app);
+      expect(
+        engine.lastNetworkChangedFields,
+        unorderedEquals(['endpoint.subscription_id', 'endpoint.preset_region']),
+      );
+      expect(app.activeProfile.endpointSubscriptionId, isNull);
     },
   );
 

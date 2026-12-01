@@ -1299,25 +1299,11 @@ where
         let operation_id = parse_operation_id(&request.operation_id)?;
         let journal = self.state().await;
         let plan = validate_direct_context(&journal, operation_id, caller, true)?;
-        let policy = plan
-            .preset_endpoint_policy
-            .as_ref()
-            .ok_or(ServiceError::DirectEgressTarget)?;
-        if self.stopping.load(Ordering::Acquire) || request.hostname != policy.hostname {
+        if self.stopping.load(Ordering::Acquire) {
             return Err(ServiceError::DirectEgressTarget);
         }
         validate_preset_endpoint_ready(&journal, request.expected_generation)?;
-        let endpoints = request
-            .ipv6_candidates
-            .iter()
-            .map(|value| {
-                value
-                    .parse::<SocketAddr>()
-                    .map_err(|_| ServiceError::DirectEgressTarget)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        crate::plan::validate_hostname_candidates(plan, &endpoints)
-            .map_err(|_| ServiceError::DirectEgressTarget)?;
+        let endpoints = parse_preset_candidates(plan, &request)?;
         let physical = self.physical_network_info(operation_id, caller).await?;
         validate_expected_generation(request.expected_generation, physical.generation)?;
         let mut registry = self.direct_egress.lock().await;
@@ -2817,6 +2803,26 @@ fn acquire_egress_permit_for_purpose<Permit>(
     }
 }
 
+fn parse_preset_candidates(
+    plan: &ValidatedTunnelPlan,
+    request: &agent_v1::SetPresetEndpointCandidatesRequest,
+) -> Result<Vec<SocketAddr>, ServiceError> {
+    let policy = plan
+        .preset_endpoint_policy
+        .as_ref()
+        .filter(|policy| request.hostname == policy.hostname)
+        .ok_or(ServiceError::DirectEgressTarget)?;
+    let endpoints = request
+        .ipv6_candidates
+        .iter()
+        .map(|value| value.parse().map_err(|_| ServiceError::DirectEgressTarget))
+        .collect::<Result<Vec<_>, _>>()?;
+    policy
+        .validate_candidates(&endpoints)
+        .map_err(|_| ServiceError::DirectEgressTarget)?;
+    Ok(endpoints)
+}
+
 fn validate_preset_endpoint_ready(
     journal: &RecoveryJournal,
     generation: u64,
@@ -3495,6 +3501,35 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn preset_update_validates_empty_and_populated_candidates_without_a_hostname_policy() {
+        let mut plan = egress_plan();
+        let hostname =
+            usque_core::EndpointPresetRegion::Us.hostname(usque_core::EndpointPresetTier::Free);
+        plan.preset_endpoint_policy = Some(crate::plan::PresetEndpointPolicy {
+            hostname: hostname.into(),
+            port: 443,
+            ipv4_fallback: None,
+            tcp: true,
+            udp: true,
+        });
+        plan.validate().unwrap();
+        let mut request = agent_v1::SetPresetEndpointCandidatesRequest {
+            hostname: hostname.into(),
+            ..Default::default()
+        };
+        assert!(parse_preset_candidates(&plan, &request).unwrap().is_empty());
+        request
+            .ipv6_candidates
+            .push("[2606:4700:103::42]:443".into());
+        assert_eq!(
+            parse_preset_candidates(&plan, &request).unwrap(),
+            ["[2606:4700:103::42]:443".parse::<SocketAddr>().unwrap()]
+        );
+        request.ipv6_candidates.push("192.0.2.1:443".into());
+        assert!(parse_preset_candidates(&plan, &request).is_err());
     }
 
     #[test]

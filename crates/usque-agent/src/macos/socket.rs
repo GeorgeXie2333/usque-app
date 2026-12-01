@@ -56,6 +56,15 @@ fn bind_interface(socket: &Socket, ipv4: bool, index: u32) -> io::Result<()> {
     Ok(())
 }
 impl PhysicalSocket {
+    #[cfg(test)]
+    pub(super) fn unopened_fixture(permit: Permit) -> Self {
+        Self {
+            socket: Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap(),
+            revoked: AtomicBool::new(false),
+            permit,
+        }
+    }
+
     pub fn create(network: &Network, remote: SocketAddr, protocol: u8) -> io::Result<Self> {
         // SAFETY: read process credential before allocating anything.
         if unsafe { libc::geteuid() } != 0 {

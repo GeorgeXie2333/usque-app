@@ -71,6 +71,31 @@ class ParsingTests(unittest.TestCase):
         )
         self.assertEqual(harness.parse_route_device("RTNETLINK answers: error"), "unknown")
 
+    def test_missing_kernel_route_cannot_pass_either_per_app_mode(self):
+        class Device:
+            last_networks = []
+
+            def vpn_ranges(self, owner_uid):
+                return [(10150, 10150)]
+
+            def route(self, uid):
+                return harness.parse_route_device("RTNETLINK answers: error")
+
+            def warp(self, package):
+                return "on" if package == "inside" else "off"
+
+        result = harness.observe(
+            Device(),
+            10160,
+            [("inside", 10150), ("outside", 10151)],
+            {"inside": True, "outside": False},
+        )
+        self.assertFalse(result["passed"])
+        self.assertEqual(
+            [(probe["kernel_route"], probe["passed"]) for probe in result["probes"].values()],
+            [("unknown", False), ("unknown", False)],
+        )
+
     def test_trace_warp_field(self):
         body = "HTTP/1.1 200 OK\r\n\r\nh=www.cloudflare.com\nip=192.0.2.1\nwarp=on\n"
         self.assertEqual(harness.parse_warp(body), "on")

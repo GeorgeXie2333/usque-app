@@ -120,6 +120,7 @@ impl ControlService {
         >,
     > {
         Box::pin(async move {
+            self.sync_account_entitlement(profile_id).await;
             let mut requested = self
                 .config
                 .read()

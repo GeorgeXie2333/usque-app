@@ -1,9 +1,9 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use crate::UtcTimestamp;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use chrono::{SecondsFormat, Utc};
 use p256::elliptic_curve::Generate;
 use reqwest::header::HeaderValue;
 use reqwest::{Client, Method, StatusCode, Url};
@@ -719,7 +719,7 @@ impl<'a> RegistrationRequest<'a> {
             key: BASE64_STANDARD.encode(wireguard_placeholder),
             install_id: "",
             fcm_token: "",
-            tos: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            tos: UtcTimestamp::now().to_rfc3339_millis(),
             model: options.model.trim(),
             serial_number: hex_lower(&serial),
             os_version: "",

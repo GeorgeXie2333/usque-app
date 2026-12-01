@@ -207,18 +207,20 @@ class DesktopEngineClient
     Map<String, Object?> request,
   ) {
     Future<Map<String, Object?>> send() async {
-      final payload = ControlPayloadWriter()..string(1, jsonEncode(request));
-      final result = (await _request(
-        54,
-        payload.takeBytes(),
-      )).endpointSubscription;
-      if (result == null) {
-        throw const EngineException(
-          'SUBSCRIPTION_RESULT_UNKNOWN',
-          'The endpoint subscription result could not be confirmed.',
-        );
+      final initial = await _subscriptionRequest(request);
+      if (initial['next_offset'] == null) return initial;
+      var catalog = initial;
+      for (var retries = 0; ; retries++) {
+        try {
+          return {...initial, ...await _completeSubscriptionCatalog(catalog)};
+        } on EngineException catch (error) {
+          if (error.code != 'SUBSCRIPTION_STALE_REVISION' || retries == 2) {
+            rethrow;
+          }
+          // Only the read is retried. Keep the original mutation receipt.
+          catalog = await _subscriptionRequest({'action': 'list'});
+        }
       }
-      return result;
     }
 
     // Binding changes join the profile mutation order. Downloads, probes,
@@ -228,6 +230,61 @@ class DesktopEngineClient
     return _serializedSubscriptionActions.contains(request['action'])
         ? _serialized(send)
         : send();
+  }
+
+  Future<Map<String, Object?>> _subscriptionRequest(
+    Map<String, Object?> request,
+  ) async {
+    final payload = ControlPayloadWriter()..string(1, jsonEncode(request));
+    final result = (await _request(
+      54,
+      payload.takeBytes(),
+    )).endpointSubscription;
+    return result ??
+        (throw const EngineException(
+          'SUBSCRIPTION_RESULT_UNKNOWN',
+          'The endpoint subscription result could not be confirmed.',
+        ));
+  }
+
+  Future<Map<String, Object?>> _completeSubscriptionCatalog(
+    Map<String, Object?> first,
+  ) async {
+    if (first['next_offset'] == null) return {...first, 'next_offset': null};
+    const invalidPage = EngineException(
+      'ENGINE_IPC_INVALID_RESPONSE',
+      'The endpoint subscription page could not be decoded.',
+    );
+    final revision = first['catalog_revision'];
+    final firstEntries = first['subscriptions'];
+    if (revision is! String || revision.isEmpty || firstEntries is! List) {
+      throw invalidPage;
+    }
+    final entries = <Object?>[...firstEntries];
+    var offset = first['next_offset'];
+    while (offset != null) {
+      if (offset is! int ||
+          offset != entries.length ||
+          offset < 1 ||
+          offset >= 32) {
+        throw invalidPage;
+      }
+      final page = await _subscriptionRequest({
+        'action': 'list_page',
+        'catalog_revision': revision,
+        'offset': offset,
+      });
+      final pageEntries = page['subscriptions'];
+      if (page['catalog_revision'] != revision ||
+          pageEntries is! List ||
+          pageEntries.isEmpty ||
+          offset + pageEntries.length > 32) {
+        throw invalidPage;
+      }
+      entries.addAll(pageEntries);
+      offset = page['next_offset'];
+    }
+    return {...first, 'subscriptions': entries, 'next_offset': null};
   }
 
   static const _serializedSubscriptionActions = {

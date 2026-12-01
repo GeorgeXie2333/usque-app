@@ -1145,9 +1145,9 @@ pub fn project_public_log(bytes: &[u8]) -> Vec<u8> {
     if let Some(timestamp) = input
         .get("timestamp")
         .and_then(Value::as_str)
-        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .and_then(usque_core::timestamp::normalize_rfc3339_with_offset)
     {
-        output.insert("timestamp".into(), Value::String(timestamp.to_rfc3339()));
+        output.insert("timestamp".into(), Value::String(timestamp));
     }
     if let Some(target) = input
         .get("target")

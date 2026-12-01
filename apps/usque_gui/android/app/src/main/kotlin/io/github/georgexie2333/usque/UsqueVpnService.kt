@@ -159,7 +159,8 @@ class UsqueVpnService : VpnService() {
     private val settingsApplication = NetworkSettingsApplicationTracker()
     private var settingsStateJson: String? = null
     private var settingsUncertain = false
-    private var runtimeReconfigureInFlight = false
+
+    @Volatile private var runtimeReconfigureInFlight = false
     private var confirmedSettingsProfile: String? = null
     private val accountHandoff = ProtectedAccountHandoff()
     private val establishedTunProtection = EstablishedTunProtection()
@@ -222,6 +223,7 @@ class UsqueVpnService : VpnService() {
     private val statusTaskLock = Any()
     private var statusTaskGeneration = 0L
     private var statusTask: ScheduledFuture<*>? = null
+    private var subscriptionRefreshTask: ScheduledFuture<*>? = null
 
     private val controlMessenger =
         Messenger(
@@ -382,6 +384,8 @@ class UsqueVpnService : VpnService() {
         recordLog(AndroidLogStore.Event.SERVICE_CREATED)
         notifications.createChannel()
         networkMonitor.register(getSystemService(ConnectivityManager::class.java))
+        subscriptionRefreshTask =
+            statusExecutor.scheduleWithFixedDelay(::refreshDueEndpointSubscriptions, 0, 1, TimeUnit.MINUTES)
     }
 
     // Called by JNI before permitting ordinary HTTP or temporary WARP egress.
@@ -390,6 +394,25 @@ class UsqueVpnService : VpnService() {
         !destroyed && tunnel.get() == null && !nativeRuntimeActive.get() &&
             !runtimeReconfigureInFlight && snapshotState.phase in setOf("disconnected", "error") &&
             !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled)
+
+    @Keep
+    fun endpointSubscriptionDownloadPhase(): String =
+        if (destroyed || runtimeReconfigureInFlight) "" else snapshotState.phase
+
+    private fun refreshDueEndpointSubscriptions() {
+        val phase = endpointSubscriptionDownloadPhase()
+        if (clearAllRequested.get() || phase !in setOf("disconnected", "connected", "degraded")) return
+        // JNI admits the current download route again and runs the due work
+        // outside the status executor. A UI client need not be bound.
+        runCatching {
+            val envelope =
+                JSONObject()
+                    .put("request", JSONObject().put("action", "refresh_due"))
+                    .put("phase", phase)
+                    .put("allow_physical", cataloguePhysicalAllowed())
+            NativeEngine.endpointSubscriptionCommand(settingsPath, envelope.toString(), ByteArray(0), this)
+        }
+    }
 
     @Keep
     fun protonWarpSecret(
@@ -618,6 +641,7 @@ class UsqueVpnService : VpnService() {
             recordLog(AndroidLogStore.Event.SERVICE_DESTROYED, phase = snapshotState.phase)
         }
         destroyed = true
+        subscriptionRefreshTask?.cancel(false)
         accountHandoff.disconnect()
         networkMonitor.cancelScheduledSelection()
         connectionGeneration.incrementAndGet()

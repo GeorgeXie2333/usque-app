@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use usque_core::ConnectionSnapshot;
+use usque_core::{ConnectionSnapshot, UtcTimestamp};
 use usque_transport::{ConnectionTimelineSnapshot, NetworkQualitySnapshot};
 
 use crate::{ActiveDataPlane, ControlService};
@@ -98,7 +98,7 @@ pub(crate) enum CaptureScope {
 pub(crate) struct CaptureMetadata {
     schema_version: u32,
     scope: CaptureScope,
-    captured_at: chrono::DateTime<chrono::Utc>,
+    captured_at: UtcTimestamp,
     current_phase: usque_core::ConnectionPhase,
     captured_phase: usque_core::ConnectionPhase,
     pub(crate) session_generation: Option<u64>,
