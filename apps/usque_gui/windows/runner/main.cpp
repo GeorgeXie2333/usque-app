@@ -11,7 +11,6 @@
 #include "flutter_window.h"
 #include "shell_integration.h"
 #include "utils.h"
-#include "window_geometry.h"
 #include "window_placement.h"
 #include "zero_trust_callback.h"
 
@@ -109,9 +108,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       usque::ReadWindowPlacement(HKEY_CURRENT_USER, usque::kUsqueSettingsKey);
   FlutterWindow window(project, start_hidden,
                        placement.has_value() && placement->maximized);
-  // Reserve space for both Home and the Flutter-drawn caption.
-  Win32Window::Size size(usque::kDefaultWindowWidth, usque::kDefaultWindowHeight);
-  if (!window.Create(L"Usque", size, placement)) {
+  if (!window.Create(L"Usque", placement)) {
     ::CloseHandle(instance_mutex);
     return EXIT_FAILURE;
   }

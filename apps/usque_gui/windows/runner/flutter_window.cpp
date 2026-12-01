@@ -949,19 +949,21 @@ void FlutterWindow::ShowAndActivate() {
 void FlutterWindow::RememberNormalBounds() {
   const HWND window = GetHandle();
   if (window == nullptr || ::IsIconic(window) || ::IsZoomed(window)) return;
-  RECT bounds{};
-  if (::GetWindowRect(window, &bounds)) normal_bounds_ = bounds;
+  usque::WindowPlacement placement;
+  if (::GetWindowRect(window, &placement.bounds)) {
+    placement.dpi = FlutterDesktopGetDpiForHWND(window);
+    placement.default_size = HasDefaultSize(placement.bounds);
+    normal_placement_ = placement;
+  }
 }
 
 void FlutterWindow::SaveWindowPlacement() {
   const HWND window = GetHandle();
-  if (window == nullptr || !normal_bounds_.has_value() ||
+  if (window == nullptr || !normal_placement_.has_value() ||
       !::IsWindowVisible(window) || ::IsIconic(window)) {
     return;
   }
-  usque::WindowPlacement placement;
-  placement.bounds = *normal_bounds_;
-  placement.dpi = FlutterDesktopGetDpiForHWND(window);
+  usque::WindowPlacement placement = *normal_placement_;
   placement.maximized = ::IsZoomed(window) != FALSE;
   usque::WriteWindowPlacement(HKEY_CURRENT_USER, usque::kUsqueSettingsKey,
                               placement);
@@ -1219,6 +1221,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_SIZE:
       RememberNormalBounds();
       usque::PublishWindowFrameState(hwnd, false);
+      break;
+    case WM_MOVE:
+      RememberNormalBounds();
       break;
     case WM_ACTIVATE:
       usque::PublishWindowFrameState(hwnd, false);

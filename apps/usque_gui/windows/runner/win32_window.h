@@ -21,22 +21,15 @@ class Win32Window {
     Point(unsigned int x, unsigned int y) : x(x), y(y) {}
   };
 
-  struct Size {
-    unsigned int width;
-    unsigned int height;
-    Size(unsigned int width, unsigned int height)
-        : width(width), height(height) {}
-  };
-
   Win32Window();
   virtual ~Win32Window();
 
   // Creates a win32 window with |title|. A |saved| placement that still
   // overlaps a monitor is restored there; otherwise the window is centred on
-  // the monitor under the pointer at the logical |size|, scaled for that
-  // monitor's DPI. The window is invisible until |Show| is called. Returns
+  // the monitor under the pointer at a size appropriate for its DPI and work
+  // area. The window is invisible until |Show| is called. Returns
   // true if the window was created successfully.
-  bool Create(const std::wstring& title, const Size& size,
+  bool Create(const std::wstring& title,
               const std::optional<usque::WindowPlacement>& saved);
 
   // Show the current window. Returns true if the window was successfully shown.
@@ -59,6 +52,8 @@ class Win32Window {
   RECT GetClientArea();
 
  protected:
+  bool HasDefaultSize(const RECT& bounds) const;
+
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
   // inheriting classes can handle.
@@ -94,6 +89,8 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+  // The automatic size on the current monitor while the user has not resized.
+  std::optional<SIZE> default_size_;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

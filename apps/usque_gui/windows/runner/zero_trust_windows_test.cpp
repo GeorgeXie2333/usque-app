@@ -96,6 +96,53 @@ void firstLaunchCentresAndRestoreRescales() {
          "windowBounds.restorePullsFrameIntoWorkArea");
 }
 
+void defaultWindowOnMixedDpiMonitors() {
+  // 2560x1440 at 125% and a 2736x1824 Surface at 200%, with taskbars.
+  const RECT external{0, 0, 2560, 1380};
+  const RECT surface{-2736, 0, 0, 1728};
+  const SIZE external_default = usque::DefaultWindowSize(120, external);
+  const SIZE surface_default = usque::DefaultWindowSize(192, surface);
+  Expect(external_default.cx == 1300 && external_default.cy == 950,
+         "windowBounds.defaultFitsExternal");
+  const RECT first_launch =
+      usque::CenterWindowBounds(surface_default.cx, surface_default.cy, surface);
+  Expect(first_launch.left == -2394 && first_launch.top == 216 &&
+             usque::HasWindowSize(first_launch, {2052, 1296}),
+         "windowBounds.defaultCentredOnSurface");
+
+  const RECT initial{100, 80, 1400, 1030};
+  const RECT suggested{-2500, 60, -420, 1580};  // 1040x760 at 192 DPI.
+  const RECT moved = usque::DpiChangedWindowBounds(
+      initial, external_default, suggested, surface_default);
+  Expect(moved.left == suggested.left && moved.top == suggested.top &&
+             usque::HasWindowSize(moved, surface_default),
+         "windowBounds.dpiChangeKeepsDragOrigin");
+  const RECT returned = usque::DpiChangedWindowBounds(
+      moved, surface_default, {100, 80, 1383, 890}, external_default);
+  Expect(::EqualRect(&initial, &returned), "windowBounds.mixedDpiRoundTrip");
+
+  const RECT restored = usque::RestoreWindowBounds(suggested, 192, 192, surface,
+                                                   surface_default);
+  Expect(::EqualRect(&moved, &restored), "windowBounds.defaultLeavesRoomOnSurface");
+
+  // Changing just one dimension makes the window user-sized.
+  const RECT resized{100, 80, 1400, 1080};
+  const RECT custom_suggestion{-2500, 60, -420, 1660};
+  const RECT custom_move = usque::DpiChangedWindowBounds(
+      resized, external_default, custom_suggestion, surface_default);
+  Expect(::EqualRect(&custom_move, &custom_suggestion),
+         "windowBounds.customSizeFollowsWindows");
+  const RECT custom = usque::RestoreWindowBounds(
+      {-2500, 60, -1200, 1060}, 120, 192, surface);
+  Expect(::EqualRect(&custom, &custom_suggestion),
+         "windowBounds.customSizeSurvivesMixedDpiRestore");
+
+  const SIZE short_screen = usque::DefaultWindowSize(192, {0, 0, 1600, 1400});
+  const SIZE tiny_screen = usque::DefaultWindowSize(192, {0, 0, 900, 900});
+  Expect(short_screen.cy == 1200 && tiny_screen.cx == 900 && tiny_screen.cy == 900,
+         "windowBounds.minimumSizeFitsTheWorkArea");
+}
+
 void windowPlacementRoundTripsAndRejectsForeignValues() {
   const std::wstring key =
       L"Software\\io.github.georgexie2333\\Usque\\placement-test-" +
@@ -107,11 +154,12 @@ void windowPlacementRoundTripsAndRejectsForeignValues() {
   saved.bounds = {-1800, 60, -400, 1000};
   saved.dpi = 144;
   saved.maximized = true;
+  saved.default_size = true;
   Expect(usque::WriteWindowPlacement(HKEY_CURRENT_USER, key.c_str(), saved),
          "windowPlacement.write");
   const auto restored = usque::ReadWindowPlacement(HKEY_CURRENT_USER, key.c_str());
   Expect(restored.has_value() && ::EqualRect(&restored->bounds, &saved.bounds) &&
-             restored->dpi == 144 && restored->maximized,
+             restored->dpi == 144 && restored->maximized && restored->default_size,
          "windowPlacement.roundTrip");
 
   usque::WindowPlacement degenerate;
@@ -122,6 +170,31 @@ void windowPlacementRoundTripsAndRejectsForeignValues() {
   HKEY handle = nullptr;
   if (::RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_SET_VALUE,
                       &handle) == ERROR_SUCCESS) {
+    // A v1 placement from before default-size tracking, maximized after using
+    // the old 1040x760 default on a 200% monitor.
+    DWORD legacy[] = {1, 100, 80, 2180, 1600, 192, 1};
+    const auto read_legacy = [&] {
+      Expect(::RegSetValueExW(handle, L"WindowPlacement", 0, REG_BINARY,
+                              reinterpret_cast<const BYTE*>(legacy),
+                              sizeof(legacy)) == ERROR_SUCCESS,
+             "windowPlacement.writeLegacy");
+      return usque::ReadWindowPlacement(HKEY_CURRENT_USER, key.c_str());
+    };
+    const auto old_default = read_legacy();
+    Expect(old_default && old_default->default_size && old_default->maximized,
+           "windowPlacement.recognizesLegacyDefault");
+    if (old_default) {
+      auto explicit_size = *old_default;
+      explicit_size.default_size = false;
+      Expect(usque::WriteWindowPlacement(HKEY_CURRENT_USER, key.c_str(), explicit_size),
+             "windowPlacement.writeCustomSize");
+      const auto custom = usque::ReadWindowPlacement(HKEY_CURRENT_USER, key.c_str());
+      Expect(custom && !custom->default_size, "windowPlacement.keepsExplicitSize");
+    }
+    ++legacy[3];  // One physical pixel wider than the old default.
+    const auto old_custom = read_legacy();
+    Expect(old_custom && !old_custom->default_size, "windowPlacement.keepsLegacyCustomSize");
+
     const DWORD foreign = 1;
     ::RegSetValueExW(handle, L"WindowPlacement", 0, REG_BINARY,
                      reinterpret_cast<const BYTE*>(&foreign), sizeof(foreign));
@@ -702,6 +775,7 @@ int main() {
   g_failures += RunShellIntegrationTests();
   initialWindowStaysWithinMonitorWorkArea();
   firstLaunchCentresAndRestoreRescales();
+  defaultWindowOnMixedDpiMonitors();
   windowPlacementRoundTripsAndRejectsForeignValues();
   matchingCallbackIsConsumedOnlyOnce();
   callbackRequiresAnActiveSameTeamLogin();

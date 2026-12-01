@@ -74,8 +74,9 @@ class FlutterWindow : public Win32Window {
   bool start_hidden_ = false;
   // Cleared by whichever path first makes the window visible.
   bool pending_maximize_ = false;
-  // Last restored (not maximized or minimized) frame, in physical pixels.
-  std::optional<RECT> normal_bounds_;
+  // The normal frame and its DPI must come from the same monitor, even if the
+  // window is later maximized and closed on another monitor.
+  std::optional<usque::WindowPlacement> normal_placement_;
   std::unique_ptr<ProtonVerification> proton_verification_;
   bool chain_picker_busy_ = false;
   bool close_to_tray_ = true;
