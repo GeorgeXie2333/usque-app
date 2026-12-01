@@ -7,6 +7,23 @@ import org.junit.Test
 
 class CurrentAccountProfileTest {
     @Test
+    fun sharedRulesAreRestoredForConnectRetryAndBoot() {
+        val catalog = """{"active_profile_id":"b","profiles":[{"id":"a"},{"id":"b","auto_connect":true}],
+            "shared_network_profile":{"routing":{"ads_enabled":true,"rules":[{"target":"example.com"}]}}}"""
+        val profiles =
+            listOf(
+                CurrentAccountProfile.read(catalog),
+                NetworkSettingsFields.savedProfile("""{"id":"b"}""", catalog),
+                BootConnectPolicy.profile(catalog),
+            )
+        for (profile in profiles) {
+            val rules = JSONObject(requireNotNull(profile)).getJSONObject("routing")
+            assertEquals(true, rules.getBoolean("ads_enabled"))
+            assertEquals("example.com", rules.getJSONArray("rules").getJSONObject(0).getString("target"))
+        }
+    }
+
+    @Test
     fun manualRetryUsesCurrentActiveAccountRegardlessOfAutoConnect() {
         val catalog = """{"active_profile_id":"b","profiles":[
             {"id":"a","auto_connect":true},{"id":"b","auto_connect":false}]}"""

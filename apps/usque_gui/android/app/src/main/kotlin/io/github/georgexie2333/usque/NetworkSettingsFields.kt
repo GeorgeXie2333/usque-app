@@ -44,12 +44,8 @@ internal object NetworkSettingsFields {
         catalog: String,
     ): String {
         val id = JSONObject(requested).getString("id")
-        val profiles = JSONObject(catalog).getJSONArray("profiles")
-        for (index in 0 until profiles.length()) {
-            val profile = profiles.getJSONObject(index)
-            if (profile.getString("id") == id) return profile.toString()
-        }
-        error("The saved account is unavailable")
+        return CurrentAccountProfile.find(JSONObject(catalog), id)?.toString()
+            ?: error("The saved account is unavailable")
     }
 
     private fun objectMap(source: JSONObject): Map<String, Any?> =

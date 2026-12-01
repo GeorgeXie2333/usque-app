@@ -522,6 +522,7 @@ class AppController extends ChangeNotifier {
   bool _disposed = false;
   int _connectionIntent = 0;
   _ConnectionCommand? _pendingConnection;
+  bool _verifyConnectionErrorsAfterCancel = false;
   int? _proxyCleanupIntent;
   bool get hasPendingConnectionStart {
     final command = _pendingConnection;
@@ -1907,6 +1908,18 @@ class AppController extends ChangeNotifier {
           value.phase == ConnectionPhase.error &&
           value.errorCode != 'WINDOWS_RECOVERY_BLOCKED');
 
+  bool _connectionErrorNeedsReadback(EngineSnapshot value) {
+    final code = value.errorCode ?? '';
+    return _verifyConnectionErrorsAfterCancel &&
+        value.phase == ConnectionPhase.error &&
+        (snapshot.phase != ConnectionPhase.error ||
+            value.connectionErrorKey != snapshot.connectionErrorKey) &&
+        !_needsDisconnectCleanup(value) &&
+        !code.startsWith('WINDOWS_RECOVERY_') &&
+        !code.startsWith('SYSTEM_PROXY_') &&
+        code != 'MACOS_PROXY_AGENT_REQUIRED';
+  }
+
   bool get canDisconnectProtectedError =>
       snapshot.phase == ConnectionPhase.error &&
       snapshot.errorCode != 'WINDOWS_RECOVERY_BLOCKED' &&
@@ -1932,6 +1945,8 @@ class AppController extends ChangeNotifier {
         !canDisconnectProtectedError) {
       return;
     }
+    _verifyConnectionErrorsAfterCancel =
+        snapshot.isTransitional || hasPendingConnectionStart;
     final retryingProxyCleanup = _proxyCleanupIntent == _connectionIntent;
     final stop = _ConnectionCommand(
       ++_connectionIntent,
@@ -2180,7 +2195,16 @@ class AppController extends ChangeNotifier {
         return;
       }
       _initialStatusLoaded = true;
-      if (!(_pendingConnection?.observe(next) ?? true)) return;
+      final command = _pendingConnection;
+      if (command != null &&
+          !command.observe(
+            next,
+            defer:
+                command.awaitingStopReply &&
+                _connectionErrorNeedsReadback(next),
+          )) {
+        return;
+      }
       _setSnapshot(
         next,
         observeQuality: uiObservation == _uiObservationGeneration,
@@ -2807,6 +2831,7 @@ class AppController extends ChangeNotifier {
     if (_clearing || _disposed) return false;
     _clearing = true;
     _pendingConnection = null;
+    _verifyConnectionErrorsAfterCancel = false;
     _adsTimer?.cancel();
     _adsWork = null;
     adsRulesBusy = false;
@@ -3130,7 +3155,16 @@ class AppController extends ChangeNotifier {
       if (preservesActiveSession) {
         snapshot = connectionStart.latest;
         unawaited(refreshSnapshot(silent: true));
-        lastError = message;
+        // The observed session can settle a fresh Connect whose reply was lost.
+        if (connectionStart.dispatched &&
+            (connectionStart.initial.phase == ConnectionPhase.disconnected ||
+                connectionStart.initial.phase == ConnectionPhase.error) &&
+            _ConnectionCommand.replyUnavailable(error)) {
+          if (snapshot.isConnected) return true;
+          _setConnectionError(message);
+        } else {
+          lastError = message;
+        }
         return false;
       }
       if (affectsConnection &&
@@ -3868,7 +3902,10 @@ class AppController extends ChangeNotifier {
         generation != _snapshotSubscriptionGeneration) {
       return;
     }
-    if (event.snapshot != null || event.networkQuality != null) {
+    final next = event.snapshot;
+    final deferError = next != null && _connectionErrorNeedsReadback(next);
+    // Repeated unconfirmed snapshots must not invalidate their status read.
+    if ((next != null && !deferError) || event.networkQuality != null) {
       _snapshotRevision++;
     }
     _snapshotStreamEstablished = true;
@@ -3911,9 +3948,15 @@ class AppController extends ChangeNotifier {
     if (event.endpointSubscriptionProbeProgress case final progress?) {
       endpointSubscriptions.acceptProbeProgress(progress);
     }
-    final next = event.snapshot;
-    if (next != null) _initialStatusLoaded = true;
-    if (next == null || !(_pendingConnection?.observe(next) ?? true)) {
+    final command = _pendingConnection;
+    // An error may have been sampled before Stop and delivered after its reply.
+    // While Stop is pending, its reply reconciles deferred observations.
+    if (deferError && command?.awaitingStopReply != true) {
+      unawaited(refreshSnapshot(silent: true));
+    }
+    if (next != null && !deferError) _initialStatusLoaded = true;
+    if (next == null ||
+        !(command?.observe(next, defer: deferError) ?? !deferError)) {
       if ((wasDegraded || handledNetworkQuality || handledCapabilities) &&
           !handledGeoProgress) {
         _notifyListeners();
@@ -4040,6 +4083,7 @@ class _ConnectionCommand {
   int acceptedObservations = 0;
   bool get sawChange => acceptedObservations != 0;
   bool get dispatched => _atDispatch != null;
+  bool get awaitingStopReply => stopping && !acknowledged;
 
   static bool replyUnavailable(Object error) =>
       error is TimeoutException ||
@@ -4054,10 +4098,11 @@ class _ConnectionCommand {
 
   void dispatch() => _atDispatch = latest;
 
-  bool observe(EngineSnapshot next) {
-    latest = next;
+  bool observe(EngineSnapshot next, {bool defer = false}) {
     final baseline = _atDispatch ?? initial;
     if (dispatched) afterDispatch = next;
+    if (defer) return false;
+    latest = next;
     if (!acknowledged &&
         !sawChange &&
         (sameState(baseline, next) ||

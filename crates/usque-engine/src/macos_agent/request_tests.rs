@@ -156,6 +156,7 @@ async fn cancelling_a_sent_dial_releases_the_late_lease_and_preserves_the_owner(
             }],
         },
         vec![],
+        None,
     )
     .unwrap();
     let (received, sent) = oneshot::channel();

@@ -16,8 +16,8 @@ use usque_core::endpoint_subscriptions::{
     EndpointSubscription, EndpointSubscriptionCatalogFile, EndpointSubscriptionCommand,
     EndpointSubscriptionStore, MAX_ENDPOINT_SUBSCRIPTIONS, MAX_SUBSCRIPTION_BODY_BYTES,
     MAX_SUBSCRIPTION_PROBE_TARGETS, ParsedSubscription, SubscriptionEndpoint, SubscriptionError,
-    SubscriptionRefreshInterval, catalog_revision, fetch_subscription_direct,
-    parse_subscription_body, sha256_hex, validate_subscription_name, validate_subscription_url,
+    catalog_revision, fetch_subscription_direct, parse_subscription_body, sha256_hex,
+    validate_subscription_name, validate_subscription_url,
 };
 use usque_core::network_settings::{ApplyStatus, NetworkSettingsPatch, merge_patch};
 use usque_core::{
@@ -64,6 +64,7 @@ struct ProbeEndpointResult {
 #[derive(Default)]
 struct RefreshRegistry {
     next_ticket: u64,
+    generation: u64,
     entries: HashMap<Uuid, (u64, CancellationToken)>,
 }
 
@@ -78,13 +79,24 @@ fn refresh_cancels() -> &'static Mutex<RefreshRegistry> {
     REFRESH_CANCELS.get_or_init(|| Mutex::new(RefreshRegistry::default()))
 }
 
-fn register_refresh(id: Uuid) -> (u64, CancellationToken) {
+pub(crate) fn download_generation() -> u64 {
+    refresh_cancels()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .generation
+}
+
+fn register_refresh(id: Uuid, generation: u64) -> (u64, CancellationToken) {
     let token = CancellationToken::new();
     let Ok(mut registry) = refresh_cancels().lock() else {
         // An unusable registry cannot be cancelled; refuse to start.
         token.cancel();
         return (0, token);
     };
+    if registry.generation != generation {
+        token.cancel();
+        return (0, token);
+    }
     registry.next_ticket = registry.next_ticket.wrapping_add(1);
     let ticket = registry.next_ticket;
     if let Some((_, previous)) = registry.entries.insert(id, (ticket, token.clone())) {
@@ -146,7 +158,8 @@ fn unix_ms_now() -> u64 {
 }
 
 pub(crate) fn signal_cancel() {
-    if let Ok(registry) = refresh_cancels().lock() {
+    if let Ok(mut registry) = refresh_cancels().lock() {
+        registry.generation = registry.generation.wrapping_add(1);
         for (_, token) in registry.entries.values() {
             token.cancel();
         }
@@ -258,7 +271,8 @@ struct Envelope {
 pub(crate) struct AndroidFetchContext {
     pub warp: Option<InternalNetwork>,
     pub allow_physical: bool,
-    pub allow_auto_refresh: bool,
+    pub download_phase: String,
+    pub download_generation: u64,
     pub warp_identity: Option<WarpIdentity>,
     pub protector: Arc<dyn SocketProtector>,
     pub runtime_cancel: Option<CancellationToken>,
@@ -272,7 +286,8 @@ impl Default for AndroidFetchContext {
         Self {
             warp: None,
             allow_physical: false,
-            allow_auto_refresh: false,
+            download_phase: String::new(),
+            download_generation: 0,
             warp_identity: None,
             protector: Arc::new(NoopSocketProtector),
             runtime_cancel: None,
@@ -418,15 +433,44 @@ fn in_flight_downloads() -> usize {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The request phase and the phase observed directly from the service must
+/// agree. The VPN Gate's catalogue permission alone also admits some errors.
+fn subscription_download_route<'a>(
+    envelope: &Envelope,
+    context: &'a AndroidFetchContext,
+) -> Result<Option<&'a InternalNetwork>, SubscriptionError> {
+    if envelope.phase != context.download_phase {
+        return Err(SubscriptionError::ProtectedPathUnavailable);
+    }
+    match envelope.phase.as_str() {
+        "disconnected"
+            if envelope.allow_physical && context.allow_physical && context.warp.is_none() =>
+        {
+            Ok(None)
+        }
+        "connected" | "degraded" => context
+            .warp
+            .as_ref()
+            .filter(|warp| {
+                matches!(
+                    warp.health_snapshot(),
+                    usque_transport::RuntimeHealth::Connected { .. }
+                )
+            })
+            .map(Some)
+            .ok_or(SubscriptionError::ProtectedPathUnavailable),
+        _ => Err(SubscriptionError::ProtectedPathUnavailable),
+    }
+}
+
 fn fetch_and_parse_sync(
     url: &str,
     cancel: &CancellationToken,
     warp: Option<&InternalNetwork>,
-    allow_physical: bool,
 ) -> Result<ParsedSubscription, SubscriptionError> {
     let _in_flight = InFlightDownload::begin();
-    if warp.is_none() && !allow_physical {
-        return Err(SubscriptionError::Network);
+    if cancel.is_cancelled() {
+        return Err(SubscriptionError::Cancelled);
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -462,10 +506,97 @@ fn fetch_and_parse_sync(
     Ok(parsed)
 }
 
-fn maybe_spawn_auto_refresh(dir: PathBuf, warp: Option<InternalNetwork>, allow_physical: bool) {
-    if warp.is_none() && !allow_physical {
-        return;
+fn find_subscription(
+    store: &EndpointSubscriptionStore,
+    id: Uuid,
+) -> Result<EndpointSubscription, SubscriptionError> {
+    store
+        .load_or_default()?
+        .subscriptions
+        .into_iter()
+        .find(|sub| sub.id == id)
+        .ok_or(SubscriptionError::NotFound)
+}
+
+fn refresh_subscription(
+    store: &EndpointSubscriptionStore,
+    id: Uuid,
+    only_due: bool,
+    generation: u64,
+    fetch: impl FnOnce(&str, &CancellationToken) -> Result<ParsedSubscription, SubscriptionError>,
+) -> Result<Option<EndpointSubscription>, String> {
+    let epoch = store_epoch();
+    let current = find_subscription(store, id).map_err(|error| error.to_string())?;
+    if only_due && !current.refresh_due_at(unix_ms_now()) {
+        return Ok(None);
     }
+    let (ticket, cancel) = register_refresh(id, generation);
+    let fetched = if cancel.is_cancelled() {
+        Err(SubscriptionError::Cancelled)
+    } else {
+        fetch(&current.url, &cancel)
+    };
+    let fetch_error = fetched.as_ref().err().copied();
+    let result = if let Some(
+        error @ (SubscriptionError::Cancelled | SubscriptionError::ProtectedPathUnavailable),
+    ) = fetch_error
+    {
+        Err(error.to_string())
+    } else {
+        let now = unix_ms_now();
+        commit_for_epoch(epoch, || {
+            store
+                .update::<_, SubscriptionError>(|catalog| {
+                    let sub = catalog
+                        .subscriptions
+                        .iter_mut()
+                        .find(|sub| sub.id == id)
+                        .ok_or(SubscriptionError::NotFound)?;
+                    if cancel.is_cancelled() {
+                        return Err(SubscriptionError::Cancelled);
+                    }
+                    sub.apply_refresh_result(&current.url, only_due, now, fetched)?;
+                    Ok(sub.clone())
+                })
+                .map(|(_, updated)| Some(updated))
+                .map_err(|error| error.to_string())
+        })
+    };
+    finish_refresh(id, ticket);
+    let result = result?;
+    if let Some(error) = fetch_error {
+        return Err(error.to_string());
+    }
+    Ok(result)
+}
+
+fn refresh_due_subscriptions(
+    store: &EndpointSubscriptionStore,
+    generation: u64,
+    mut fetch: impl FnMut(&str, &CancellationToken) -> Result<ParsedSubscription, SubscriptionError>,
+) {
+    let Ok(catalog) = store.load_or_default() else {
+        return;
+    };
+    let now = unix_ms_now();
+    for sub in catalog
+        .subscriptions
+        .iter()
+        .filter(|sub| sub.refresh_due_at(now))
+    {
+        // Only carry the ID into the transaction. An earlier download may
+        // have taken long enough for this subscription to be edited.
+        let result = refresh_subscription(store, sub.id, true, generation, &mut fetch);
+        if matches!(
+            result.as_ref().err().map(String::as_str),
+            Some("SUBSCRIPTION_CANCELLED" | "SUBSCRIPTION_PROTECTED_PATH_UNAVAILABLE")
+        ) {
+            break;
+        }
+    }
+}
+
+fn maybe_spawn_auto_refresh(dir: PathBuf, warp: Option<InternalNetwork>, generation: u64) {
     if AUTO_REFRESH_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -480,69 +611,17 @@ fn maybe_spawn_auto_refresh(dir: PathBuf, warp: Option<InternalNetwork>, allow_p
             }
             let _reset = ResetFlag;
             let store = EndpointSubscriptionStore::in_directory(&dir);
-            let Ok(catalog) = store.load_or_default() else {
-                return;
-            };
-            let now_ms = unix_ms_now();
-            let due: Vec<(Uuid, String)> = catalog
-                .subscriptions
-                .into_iter()
-                .filter(|sub| {
-                    sub.auto_refresh != SubscriptionRefreshInterval::Off
-                        && sub
-                            .next_refresh_at_unix_ms
-                            .is_none_or(|next| now_ms >= next)
-                })
-                .map(|sub| (sub.id, sub.url))
-                .collect();
-            let epoch = store_epoch();
-            for (id, url) in due {
-                let (ticket, cancel) = register_refresh(id);
-                let result = fetch_and_parse_sync(&url, &cancel, warp.as_ref(), allow_physical);
-                finish_refresh(id, ticket);
-                let done_ms = unix_ms_now();
-                let update = |apply: &dyn Fn(&mut EndpointSubscription)| {
-                    commit_for_epoch(epoch, || {
-                        // A subscription deleted meanwhile leaves the file as is.
-                        let present = store
-                            .load_or_default()
-                            .is_ok_and(|catalog| catalog.subscriptions.iter().any(|s| s.id == id));
-                        if !present {
-                            return Ok(());
-                        }
-                        store
-                            .update::<(), StoreError>(|catalog| {
-                                if let Some(sub) =
-                                    catalog.subscriptions.iter_mut().find(|s| s.id == id)
-                                {
-                                    apply(sub);
-                                }
-                                Ok(())
-                            })
-                            .map(|_| ())
-                            .map_err(|err| err.to_string())
-                    })
-                };
-                match result {
-                    Ok(parsed) => {
-                        let parsed = std::cell::RefCell::new(Some(parsed));
-                        let _ = update(&|sub| {
-                            if let Some(parsed) = parsed.borrow_mut().take() {
-                                sub.reconcile_endpoints(parsed, done_ms);
-                            }
-                        });
-                    }
-                    // Clear All Data, stop or a network change ends the batch.
-                    Err(SubscriptionError::Cancelled) => break,
-                    Err(err) => {
-                        let code = err.code().to_owned();
-                        let _ = update(&|sub| sub.record_refresh_failure(&code, done_ms));
-                    }
+            refresh_due_subscriptions(&store, generation, |url, cancel| {
+                if warp.as_ref().is_some_and(|warp| {
+                    !matches!(
+                        warp.health_snapshot(),
+                        usque_transport::RuntimeHealth::Connected { .. }
+                    )
+                }) {
+                    return Err(SubscriptionError::ProtectedPathUnavailable);
                 }
-                if store_epoch() != epoch {
-                    break;
-                }
-            }
+                fetch_and_parse_sync(url, cancel, warp.as_ref())
+            });
         });
     if spawned.is_err() {
         AUTO_REFRESH_RUNNING.store(false, Ordering::SeqCst);
@@ -574,16 +653,15 @@ pub(crate) fn command(
         .map_err(|err| err.code().to_owned())?;
     let config_store = ConfigStore::new(path);
     let sub_store = EndpointSubscriptionStore::in_directory(dir);
+    let download_route = || {
+        subscription_download_route(&envelope, &context).map_err(|error| error.code().to_owned())
+    };
 
     let result = match command {
+        EndpointSubscriptionCommand::ListPage { .. } => {
+            return Err(SubscriptionError::InvalidRequest.code().to_owned());
+        }
         EndpointSubscriptionCommand::List { known_revision } => {
-            if context.allow_auto_refresh {
-                maybe_spawn_auto_refresh(
-                    dir.to_path_buf(),
-                    context.warp.clone(),
-                    envelope.allow_physical && context.allow_physical,
-                );
-            }
             let _lock = config_store
                 .lock_exclusive()
                 .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
@@ -591,6 +669,15 @@ pub(crate) fn command(
                 .load_or_default()
                 .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
             build_list_json(dir, &config, known_revision)?
+        }
+        EndpointSubscriptionCommand::RefreshDue => {
+            let warp = download_route()?;
+            maybe_spawn_auto_refresh(
+                dir.to_path_buf(),
+                warp.cloned(),
+                context.download_generation,
+            );
+            return Ok("{}".to_owned());
         }
         EndpointSubscriptionCommand::Add {
             name,
@@ -600,6 +687,7 @@ pub(crate) fn command(
         } => {
             let name = validate_subscription_name(&name).map_err(|e| e.code().to_owned())?;
             let url = validate_subscription_url(&url).map_err(|e| e.code().to_owned())?;
+            let warp = download_route()?;
             let current = sub_store
                 .load_or_default()
                 .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
@@ -609,13 +697,8 @@ pub(crate) fn command(
             // Registered so Clear All Data, stop and network changes cancel it.
             let epoch = store_epoch();
             let pending_id = Uuid::new_v4();
-            let (ticket, cancel) = register_refresh(pending_id);
-            let fetched = fetch_and_parse_sync(
-                &url,
-                &cancel,
-                context.warp.as_ref(),
-                envelope.allow_physical && context.allow_physical,
-            );
+            let (ticket, cancel) = register_refresh(pending_id, context.download_generation);
+            let fetched = fetch_and_parse_sync(&url, &cancel, warp);
             finish_refresh(pending_id, ticket);
             let parsed = fetched.map_err(|e| e.code().to_owned())?;
             let now_ms = unix_ms_now();
@@ -684,13 +767,9 @@ pub(crate) fn command(
             }
             let epoch = store_epoch();
             let parsed = if existing.url != url {
-                let (ticket, cancel) = register_refresh(id);
-                let res = fetch_and_parse_sync(
-                    &url,
-                    &cancel,
-                    context.warp.as_ref(),
-                    envelope.allow_physical && context.allow_physical,
-                );
+                let warp = download_route()?;
+                let (ticket, cancel) = register_refresh(id, context.download_generation);
+                let res = fetch_and_parse_sync(&url, &cancel, warp);
                 // Retire only this registration, never a newer refresh's token.
                 finish_refresh(id, ticket);
                 Some(res.map_err(|e| e.code().to_owned())?)
@@ -698,47 +777,39 @@ pub(crate) fn command(
                 None
             };
             let now_ms = unix_ms_now();
-            let (_, (updated, tier_changed)) = commit_for_epoch(epoch, || {
+            let (config, updated, cleared_active) = commit_for_epoch(epoch, || {
                 sub_store
-                    .update::<(EndpointSubscription, bool), SubscriptionError>(|catalog| {
-                        let sub = catalog
-                            .subscriptions
-                            .iter_mut()
-                            .find(|s| s.id == id)
-                            .ok_or(SubscriptionError::NotFound)?;
-                        if sub.revision != expected_revision {
-                            return Err(SubscriptionError::StaleRevision);
-                        }
-                        let tier_changed = sub.account_tier != account_tier;
-                        sub.name = name;
-                        sub.url = url;
-                        sub.account_tier = account_tier;
-                        sub.auto_refresh = auto_refresh;
-                        if let Some(parsed) = parsed {
-                            sub.reconcile_endpoints(parsed, now_ms);
-                        } else {
-                            sub.next_refresh_at_unix_ms = auto_refresh
-                                .interval_ms()
-                                .map(|interval| now_ms.saturating_add(interval));
-                            sub.revision = Uuid::new_v4();
-                        }
-                        Ok((sub.clone(), tier_changed))
-                    })
+                    .update_with_bindings::<EndpointSubscription, SubscriptionError>(
+                        &config_store,
+                        id,
+                        Some(account_tier),
+                        |catalog| {
+                            let sub = catalog
+                                .subscriptions
+                                .iter_mut()
+                                .find(|s| s.id == id)
+                                .ok_or(SubscriptionError::NotFound)?;
+                            if sub.revision != expected_revision {
+                                return Err(SubscriptionError::StaleRevision);
+                            }
+                            sub.name = name;
+                            sub.url = url;
+                            sub.account_tier = account_tier;
+                            sub.auto_refresh = auto_refresh;
+                            if let Some(parsed) = parsed {
+                                sub.reconcile_endpoints(parsed, now_ms);
+                            } else {
+                                sub.next_refresh_at_unix_ms = auto_refresh
+                                    .interval_ms()
+                                    .map(|interval| now_ms.saturating_add(interval));
+                                sub.revision = Uuid::new_v4();
+                            }
+                            Ok(sub.clone())
+                        },
+                    )
                     .map_err(|err| err.to_string())
             })?;
-            let mutation = if tier_changed {
-                cleanup_subscription_references(&config_store, &envelope, id, Some(account_tier))?
-            } else {
-                None
-            };
-            let config = {
-                let _lock = config_store
-                    .lock_exclusive()
-                    .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
-                config_store
-                    .load_or_default()
-                    .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?
-            };
+            let mutation = record_subscription_unbind(&config, &envelope, id, cleared_active)?;
             let mut list = build_list_json(dir, &config, None)?;
             list["subscription"] = serde_json::to_value(updated)
                 .map_err(|_| SubscriptionError::InvalidBody.code().to_owned())?;
@@ -756,97 +827,52 @@ pub(crate) fn command(
             {
                 session.cancel.cancel();
             }
-            sub_store
-                .update::<(), SubscriptionError>(|catalog| {
-                    let idx = catalog
-                        .subscriptions
-                        .iter()
-                        .position(|s| s.id == id)
-                        .ok_or(SubscriptionError::NotFound)?;
-                    if catalog.subscriptions[idx].revision != expected_revision {
-                        return Err(SubscriptionError::StaleRevision);
-                    }
-                    catalog.subscriptions.remove(idx);
-                    Ok(())
-                })
-                .map_err(|err| err.to_string())?;
-            let mutation = cleanup_subscription_references(&config_store, &envelope, id, None)?;
-            let config = {
-                let _lock = config_store
-                    .lock_exclusive()
-                    .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
-                config_store
-                    .load_or_default()
-                    .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?
-            };
+            let epoch = store_epoch();
+            let (config, (), cleared_active) = commit_for_epoch(epoch, || {
+                sub_store
+                    .update_with_bindings::<(), SubscriptionError>(
+                        &config_store,
+                        id,
+                        None,
+                        |catalog| {
+                            let idx = catalog
+                                .subscriptions
+                                .iter()
+                                .position(|s| s.id == id)
+                                .ok_or(SubscriptionError::NotFound)?;
+                            if catalog.subscriptions[idx].revision != expected_revision {
+                                return Err(SubscriptionError::StaleRevision);
+                            }
+                            catalog.subscriptions.remove(idx);
+                            Ok(())
+                        },
+                    )
+                    .map_err(|err| err.to_string())
+            })?;
+            let mutation = record_subscription_unbind(&config, &envelope, id, cleared_active)?;
             let mut list = build_list_json(dir, &config, None)?;
             attach_mutation(&mut list, mutation);
             list
         }
         EndpointSubscriptionCommand::Refresh { id } => {
-            let url = sub_store
-                .load_or_default()
-                .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?
-                .subscriptions
-                .into_iter()
-                .find(|s| s.id == id)
-                .map(|s| s.url)
-                .ok_or_else(|| SubscriptionError::NotFound.code().to_owned())?;
-            let epoch = store_epoch();
-            let (ticket, cancel) = register_refresh(id);
-            let fetched = fetch_and_parse_sync(
-                &url,
-                &cancel,
-                context.warp.as_ref(),
-                envelope.allow_physical && context.allow_physical,
-            );
-            finish_refresh(id, ticket);
-            let now_ms = unix_ms_now();
-            let updated = match fetched {
-                Ok(parsed) => commit_for_epoch(epoch, || {
-                    sub_store
-                        .update::<EndpointSubscription, SubscriptionError>(|catalog| {
-                            let sub = catalog
-                                .subscriptions
-                                .iter_mut()
-                                .find(|s| s.id == id)
-                                .ok_or(SubscriptionError::NotFound)?;
-                            sub.reconcile_endpoints(parsed, now_ms);
-                            Ok(sub.clone())
-                        })
-                        .map(|(_, updated)| updated)
-                        .map_err(|err| err.to_string())
-                })?,
-                Err(SubscriptionError::Cancelled) => {
-                    return Err(SubscriptionError::Cancelled.code().to_owned());
-                }
-                Err(err) => {
-                    let code = err.code().to_owned();
-                    let _ = commit_for_epoch(epoch, || {
-                        sub_store
-                            .update::<(), StoreError>(|catalog| {
-                                if let Some(sub) =
-                                    catalog.subscriptions.iter_mut().find(|s| s.id == id)
-                                {
-                                    sub.record_refresh_failure(&code, now_ms);
-                                }
-                                Ok(())
-                            })
-                            .map(|_| ())
-                            .map_err(|err| err.to_string())
-                    });
-                    return Err(code);
-                }
-            };
+            let warp = download_route()?;
+            let updated = refresh_subscription(
+                &sub_store,
+                id,
+                false,
+                context.download_generation,
+                |url, cancel| fetch_and_parse_sync(url, cancel, warp),
+            )?
+            .ok_or_else(|| SubscriptionError::NotFound.to_string())?;
             let _lock = config_store
                 .lock_exclusive()
-                .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
+                .map_err(|_| SubscriptionError::StorageUnavailable.to_string())?;
             let config = config_store
                 .load_or_default()
-                .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
+                .map_err(|_| SubscriptionError::StorageUnavailable.to_string())?;
             let mut list = build_list_json(dir, &config, None)?;
             list["subscription"] = serde_json::to_value(updated)
-                .map_err(|_| SubscriptionError::InvalidBody.code().to_owned())?;
+                .map_err(|_| SubscriptionError::InvalidBody.to_string())?;
             list
         }
         EndpointSubscriptionCommand::CancelRefresh { id } => {
@@ -962,6 +988,12 @@ pub(crate) fn command(
                                 SubscriptionError::VerifyAccount.code().into(),
                             ));
                         }
+                        // Delete and re-tier hold this same config lock before
+                        // updating the catalog. Revalidate before binding.
+                        sub_store
+                            .load_or_default()?
+                            .resolve_target(subscription_id, Some(tier))
+                            .map_err(|error| StoreError::NetworkSettings(error.code().into()))?;
                         let current_active = active_id;
                         let mut patch_profile = latest
                             .runtime_profile(current_active)
@@ -980,9 +1012,7 @@ pub(crate) fn command(
                             .map_err(|err| StoreError::NetworkSettings(err.to_string()))
                     })
                     .map_err(|error| match error {
-                        StoreError::NetworkSettings(code)
-                            if code == SubscriptionError::VerifyAccount.code() =>
-                        {
+                        StoreError::NetworkSettings(code) if code.starts_with("SUBSCRIPTION_") => {
                             code
                         }
                         _ => SubscriptionError::StorageUnavailable.code().to_owned(),
@@ -1146,7 +1176,8 @@ pub(crate) fn command(
                 .warp_identity
                 .ok_or_else(|| "WARP_IDENTITY_REQUIRED".to_owned())?;
             let identity = MasqueTlsIdentity::from_warp_identity(&warp_identity)
-                .map_err(|_| "WARP_IDENTITY_REQUIRED".to_owned())?;
+                .map_err(|_| "WARP_IDENTITY_REQUIRED".to_owned())?
+                .with_fingerprint(profile.tls_fingerprint);
             let sni = if profile.data_plane == DataPlaneMode::L4Proxy {
                 identity
                     .l4_server_name()
@@ -1366,47 +1397,36 @@ fn attach_mutation(list: &mut Value, mutation: Option<(Option<Profile>, Value)>)
     }
 }
 
-fn cleanup_subscription_references(
-    config_store: &ConfigStore,
+fn record_subscription_unbind(
+    config: &AppConfig,
     envelope: &Envelope,
     subscription_id: Uuid,
-    keep_tier: Option<EndpointPresetTier>,
+    cleared_active: bool,
 ) -> Result<Option<(Option<Profile>, Value)>, String> {
-    let (config, cleared_active) = config_store
-        .update::<bool, StoreError>(|config| {
-            let was_active = config
-                .active_profile()
-                .is_some_and(|p| p.endpoint.subscription_id == Some(subscription_id));
-            if keep_tier != Some(EndpointPresetTier::Free)
-                && config.network.consumer_tier_subscriptions.free == Some(subscription_id)
-            {
-                config.network.consumer_tier_subscriptions.free = None;
-            }
-            if keep_tier != Some(EndpointPresetTier::Plus)
-                && config.network.consumer_tier_subscriptions.plus == Some(subscription_id)
-            {
-                config.network.consumer_tier_subscriptions.plus = None;
-            }
-            if keep_tier != Some(EndpointPresetTier::ZeroTrust) {
-                for account in &mut config.profiles {
-                    if account.zero_trust_subscription_id == Some(subscription_id) {
-                        account.zero_trust_subscription_id = None;
-                    }
-                }
-            }
-            Ok(was_active)
-        })
-        .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
-    if !cleared_active {
-        return Ok(None);
-    }
-    let Some(mut stored) = config.active_profile() else {
+    let Some(stored) = config
+        .active_profile()
+        .filter(|p| p.endpoint.subscription_id.is_none())
+    else {
         return Ok(None);
     };
-    stored.subscription_endpoint = None;
+    if !cleared_active {
+        // A preceding attempt may have saved the fallback before its catalog
+        // write failed. On retry, check whether the same session still needs it.
+        if !envelope.available {
+            return Ok(None);
+        }
+        let observed = crate::network_settings::scenario_snapshot()?;
+        if observed.session_id.as_deref() != Some(envelope.session_id.as_str())
+            || !observed.applied_profile.as_ref().is_some_and(|p| {
+                p.id == stored.id && p.endpoint.subscription_id == Some(subscription_id)
+            })
+        {
+            return Ok(None);
+        }
+    }
     let operation_id = Uuid::new_v4();
     let (_, target, settings_json) = crate::network_settings::record_subscription_mutation(
-        &config,
+        config,
         &stored,
         operation_id,
         &envelope.phase,
@@ -1534,12 +1554,61 @@ pub(crate) fn plan_requires_runtime_target(
 
 #[cfg(test)]
 mod tests {
+    use usque_core::endpoint_subscriptions::SubscriptionRefreshInterval;
+
+    #[test]
+    fn retrying_an_unbind_applies_the_saved_fallback_to_the_same_session() {
+        let _test = crate::network_settings::TEST_STATE.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles-v2.json");
+        let path = path.to_str().unwrap();
+        let config = AppConfig::default();
+        ConfigStore::new(path).save(&config).unwrap();
+        let id = Uuid::new_v4();
+        let mut applied = config.active_profile().unwrap();
+        applied.endpoint.selection = usque_core::EndpointSelection::Custom;
+        applied.endpoint.subscription_id = Some(id);
+        crate::network_settings::command(path, r#"{"command":"reset"}"#).unwrap();
+        crate::network_settings::command(
+            path,
+            &json!({
+                "command": "observe",
+                "profile": crate::android_profile_value(&applied, None, false),
+                "session_id": "7",
+                "applying": false,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut envelope: Envelope = serde_json::from_value(json!({
+            "request": {"action": "list"},
+            "phase": "connected",
+            "available": true,
+            "session_id": "6",
+        }))
+        .unwrap();
+        assert!(
+            record_subscription_unbind(&config, &envelope, id, false)
+                .unwrap()
+                .is_none()
+        );
+        envelope.session_id = "7".into();
+        let (target, _) = record_subscription_unbind(&config, &envelope, id, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            target.unwrap().endpoint,
+            config.active_profile().unwrap().endpoint
+        );
+        crate::network_settings::command(path, r#"{"command":"reset"}"#).unwrap();
+    }
 
     #[test]
     fn a_finishing_download_retires_only_its_own_registration() {
         let id = Uuid::new_v4();
-        let (first, first_token) = register_refresh(id);
-        let (second, second_token) = register_refresh(id);
+        let generation = download_generation();
+        let (first, first_token) = register_refresh(id, generation);
+        let (second, second_token) = register_refresh(id, generation);
         assert!(first_token.is_cancelled());
         finish_refresh(id, first);
         assert!(refresh_cancels().lock().unwrap().entries.contains_key(&id));
@@ -1588,6 +1657,82 @@ mod tests {
     use super::*;
     use usque_core::endpoint_subscriptions::SubscriptionEndpointHost;
     use usque_core::{ConsumerEntitlement, IdentityProvider, ManagedEndpointIps};
+
+    #[test]
+    fn download_commands_reject_error_and_stale_phases_even_with_catalogue_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles-v2.json");
+        let sub = seed_sub(dir.path(), EndpointPresetTier::Free);
+        for (request_phase, service_phase) in [
+            ("error", "error"),
+            ("disconnected", "error"),
+            ("preparing", "preparing"),
+            ("connected", "connected"),
+        ] {
+            let context = AndroidFetchContext {
+                allow_physical: true,
+                download_phase: service_phase.into(),
+                ..Default::default()
+            };
+            let envelope = json!({
+                "request": {"action": "refresh", "id": sub.id},
+                "phase": request_phase,
+                "allow_physical": true,
+            });
+            let denied =
+                command(path.to_str().unwrap(), &envelope.to_string(), context).unwrap_err();
+            assert_eq!(denied, SubscriptionError::ProtectedPathUnavailable.code());
+        }
+        let actual = EndpointSubscriptionStore::in_directory(dir.path())
+            .load_or_default()
+            .unwrap();
+        assert_eq!(actual.subscriptions, [sub]);
+    }
+
+    #[test]
+    fn background_refresh_rechecks_each_subscription_and_rejects_results_for_an_edited_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = seed_sub(dir.path(), EndpointPresetTier::Free);
+        let second = seed_sub(dir.path(), EndpointPresetTier::Free);
+        let store = EndpointSubscriptionStore::in_directory(dir.path());
+        let old_url = "https://example.com/old";
+        let new_url = "https://example.com/new";
+        let newest_url = "https://example.com/latest";
+        let newest_target = "v4:162.159.193.99:443";
+        store
+            .update::<_, StoreError>(|catalog| {
+                for sub in &mut catalog.subscriptions {
+                    sub.auto_refresh = SubscriptionRefreshInterval::Daily;
+                }
+                catalog.subscriptions[1].url = old_url.into();
+                Ok(())
+            })
+            .unwrap();
+
+        let mut downloaded = Vec::new();
+        refresh_due_subscriptions(&store, download_generation(), |url, _| {
+            downloaded.push(url.to_owned());
+            store
+                .update::<_, StoreError>(|catalog| {
+                    let pending = &mut catalog.subscriptions[1];
+                    if url == first.url {
+                        pending.url = new_url.into();
+                    } else {
+                        assert_eq!(url, new_url);
+                        pending.url = newest_url.into();
+                        let latest = parse_subscription_body(b"162.159.193.99:443").unwrap();
+                        pending.reconcile_endpoints(latest, unix_ms_now());
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            parse_subscription_body(b"162.159.193.10:2408")
+        });
+        assert_eq!(downloaded, [first.url, new_url.to_owned()]);
+        let saved = find_subscription(&store, second.id).unwrap();
+        assert_eq!(saved.url, newest_url);
+        assert_eq!(saved.endpoints[0].id, newest_target);
+    }
 
     fn seed_sub(dir: &Path, tier: EndpointPresetTier) -> EndpointSubscription {
         let store = EndpointSubscriptionStore::in_directory(dir);

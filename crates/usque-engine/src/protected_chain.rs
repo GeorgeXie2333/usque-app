@@ -80,6 +80,7 @@ impl ControlService {
         if !eligible {
             return Ok(None);
         }
+        self.sync_account_entitlement(profile_id).await;
         let mut target = self
             .config
             .read()

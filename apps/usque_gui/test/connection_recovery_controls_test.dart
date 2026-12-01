@@ -884,9 +884,131 @@ void main() {
 
   for (final viaPoll in [false, true]) {
     test(
-      'Disconnect reconciles a late clean receipt with a cleanup failure from ${viaPoll ? 'GetStatus' : 'events'}',
+      'cancelling startup rejects stale failures from ${viaPoll ? 'GetStatus' : 'events'}',
+      () async {
+        const connecting = EngineSnapshot(phase: ConnectionPhase.connectingH3);
+        const failure = EngineSnapshot(
+          phase: ConnectionPhase.error,
+          errorCode: 'INVALID_CONNECTION_STATE',
+        );
+        const disconnected = EngineSnapshot();
+        final connectReply = Completer<EngineSnapshot>();
+        final disconnectReply = Completer<EngineSnapshot>();
+        final engine = _RecoveryControlsEngine()
+          ..pendingConnect = connectReply
+          ..pendingDisconnect = disconnectReply;
+        final app = await engine.openController();
+        final start = app.connectOrDisconnect();
+        await Future<void>.delayed(Duration.zero);
+        expect(engine.calls, contains('connect'));
+        engine.emit(connecting);
+        await Future<void>.delayed(Duration.zero);
+        expect(app.snapshot.phase, ConnectionPhase.connectingH3);
+
+        final stop = app.connectOrDisconnect();
+        if (viaPoll) {
+          engine.snapshotReply = failure;
+          await app.refreshSnapshot(silent: true);
+        } else {
+          engine.emit(failure);
+          await Future<void>.delayed(Duration.zero);
+        }
+        expect(app.snapshot.phase, ConnectionPhase.disconnecting);
+        expect(app.lastError, isNull);
+        connectReply.completeError(
+          const EngineException('ENGINE_REQUEST_CANCELLED', 'cancelled'),
+        );
+        engine.snapshotReply = disconnected;
+        disconnectReply.complete(disconnected);
+        await Future.wait([start, stop]);
+        expect(app.snapshot.phase, ConnectionPhase.disconnected);
+        expect(app.lastError, isNull);
+
+        engine.pendingConnect = null;
+        await app.connectOrDisconnect();
+        final connected = app.snapshot;
+        expect(connected.isConnected, isTrue);
+        engine.pendingSnapshot = Completer<EngineSnapshot>();
+        engine.emit(failure);
+        await Future<void>.delayed(Duration.zero);
+        expect(app.snapshot, connected);
+        expect(app.lastError, isNull);
+        engine.pendingSnapshot!.complete(connected);
+        await Future<void>.delayed(Duration.zero);
+        expect(app.snapshot, connected);
+        expect(app.lastError, isNull);
+
+        engine.pendingSnapshot = null;
+        engine.snapshotReply = failure;
+        engine.emit(failure);
+        await Future<void>.delayed(Duration.zero);
+        expect(app.snapshot, failure);
+        expect(app.lastError, app.strings.get('operation_failed'));
+      },
+    );
+  }
+
+  for (final (initialPhase, observedConnected) in [
+    (ConnectionPhase.disconnected, false),
+    (ConnectionPhase.disconnected, true),
+    (ConnectionPhase.error, false),
+    (ConnectionPhase.error, true),
+  ]) {
+    test(
+      'a lost reply starting from ${initialPhase.name} clears when Connected is observed ${observedConnected ? 'before' : 'after'} it',
       () async {
         const connected = EngineSnapshot(phase: ConnectionPhase.connected);
+        const connecting = EngineSnapshot(phase: ConnectionPhase.connectingH3);
+        final reply = Completer<EngineSnapshot>();
+        final retrying = initialPhase == ConnectionPhase.error;
+        final engine = _RecoveryControlsEngine()
+          ..snapshotReply = EngineSnapshot(
+            phase: initialPhase,
+            errorCode: retrying ? 'AUTHENTICATION_FAILED' : null,
+          );
+        if (retrying) {
+          engine.pendingRetry = reply;
+        } else {
+          engine.pendingConnect = reply;
+        }
+        final app = await engine.openController();
+        final start = retrying ? app.retry() : app.connectOrDisconnect();
+        await Future<void>.delayed(Duration.zero);
+        expect(engine.retryCalls, retrying ? 1 : 0);
+        expect(engine.calls.contains('connect'), !retrying);
+        final observed = observedConnected ? connected : connecting;
+        engine.snapshotReply = observed;
+        engine.emit(observed);
+        await Future<void>.delayed(Duration.zero);
+        expect(app.snapshot, observed);
+
+        reply.completeError(
+          const EngineException('ENGINE_IPC_TIMEOUT', 'lost reply'),
+        );
+        await start;
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          app.lastError,
+          observedConnected ? isNull : app.strings.get('operation_failed'),
+        );
+
+        engine.emit(connected);
+        await Future<void>.delayed(Duration.zero);
+        expect(app.snapshot, connected);
+        expect(app.lastError, isNull);
+      },
+    );
+  }
+
+  for (final (viaPoll, priorPhase) in [
+    (false, ConnectionPhase.connected),
+    (true, ConnectionPhase.connected),
+    (false, ConnectionPhase.connectingH3),
+    (true, ConnectionPhase.connectingH3),
+  ]) {
+    test(
+      'Disconnect from ${priorPhase.name} reconciles a late clean receipt with a cleanup failure from ${viaPoll ? 'GetStatus' : 'events'}',
+      () async {
         const failure = EngineSnapshot(
           phase: ConnectionPhase.error,
           errorCode: 'DISCONNECT_CLEANUP_FAILED',
@@ -894,7 +1016,7 @@ void main() {
         );
         const stopped = EngineSnapshot(phase: ConnectionPhase.disconnected);
         final engine = _RecoveryControlsEngine()
-          ..snapshotReply = connected
+          ..snapshotReply = EngineSnapshot(phase: priorPhase)
           ..pendingDisconnect = Completer<EngineSnapshot>();
         final app = await engine.openController();
         final stop = app.disconnect();

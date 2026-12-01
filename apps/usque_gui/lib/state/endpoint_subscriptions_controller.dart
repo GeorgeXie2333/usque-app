@@ -59,6 +59,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
 
   void _retireProbe(String probeId) {
     _retiredProbeIds.add(probeId);
+    _probeTargets.remove(probeId);
     while (_retiredProbeIds.length > 32) {
       _retiredProbeIds.remove(_retiredProbeIds.first);
     }
@@ -68,6 +69,8 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     final id = catalog?.activeProbeId;
     return id == null || _retiredProbeIds.contains(id) ? null : id;
   }
+
+  String? _pendingProbeStartId;
 
   String? get runningProbeId =>
       activeProbeProgress?.state == EndpointProbeState.running
@@ -117,9 +120,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     probeSupported = nextProbe;
     connectedTunProbeSupported = nextTunProbe;
     if (!supported) {
-      _probeResults.clear();
-      activeProbeProgress = null;
-      lastProbeErrorCode = null;
+      _clearProbeState();
     }
     if (changed && !_disposed) notifyListeners();
     if (newlySupported) unawaited(refresh(force: true));
@@ -137,7 +138,49 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     return completer.future;
   }
 
-  void _acceptCatalog(Map<String, Object?> reply, {int? expectedGen}) {
+  void _checkGeneration(int generation) {
+    if (_disposed || generation != _generation) {
+      throw const EngineException(
+        'SUBSCRIPTION_CANCELLED',
+        'The endpoint subscription operation was retired.',
+      );
+    }
+    if (!supported) {
+      throw const EngineException(
+        'SUBSCRIPTION_UNAVAILABLE',
+        'Endpoint subscriptions are unavailable.',
+      );
+    }
+  }
+
+  Future<Map<String, Object?>> _dispatch(
+    int generation,
+    Map<String, Object?> request,
+  ) async {
+    _checkGeneration(generation);
+    final reply = await _command(request);
+    _checkGeneration(generation);
+    return reply;
+  }
+
+  void _beginMutation(int generation) {
+    _checkGeneration(generation);
+    busy = true;
+    errorCode = null;
+    _notify();
+  }
+
+  void _endMutation(int generation) {
+    if (generation != _generation) return;
+    busy = false;
+    _notify();
+  }
+
+  void _acceptCatalog(
+    Map<String, Object?> reply, {
+    int? expectedGen,
+    String? observedProbeId,
+  }) {
     if (_disposed || (expectedGen != null && expectedGen != _generation)) {
       return;
     }
@@ -146,12 +189,19 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     }
     final prevAccountId = catalog?.activeAccountId;
     final next = EndpointSubscriptionCatalog.fromMap(reply, previous: catalog);
-    if (prevAccountId != null &&
-        next.activeAccountId != null &&
-        prevAccountId != next.activeAccountId) {
-      _probeResults.clear();
-      activeProbeProgress = null;
-      lastProbeErrorCode = null;
+    if (prevAccountId != null && prevAccountId != next.activeAccountId) {
+      _clearProbeState();
+      if (next.activeProbeId case final id?) _retireProbe(id);
+    } else if (observedProbeId != null &&
+        runningProbeId == observedProbeId &&
+        reply.containsKey('active_probe') &&
+        next.activeProbeId != observedProbeId) {
+      // An acknowledged probe may have ended while the event stream was
+      // unavailable. A list predating a pending start cannot retire it.
+      _retireProbe(observedProbeId);
+      if (activeProbeProgress?.probeId == observedProbeId) {
+        activeProbeProgress = null;
+      }
     }
     catalog = next;
     errorCode = null;
@@ -170,19 +220,28 @@ class EndpointSubscriptionsController extends ChangeNotifier {
             _notify();
           }
           try {
-            final reply = await _command(<String, Object?>{
+            final observedProbe = _pendingProbeStartId == null
+                ? runningProbeId
+                : null;
+            final reply = await _dispatch(gen, <String, Object?>{
               'action': 'list',
               if (!force && catalog != null && catalog!.revision.isNotEmpty)
                 'known_revision': catalog!.revision,
             });
-            _acceptCatalog(reply, expectedGen: gen);
+            _acceptCatalog(
+              reply,
+              expectedGen: gen,
+              observedProbeId: observedProbe,
+            );
           } on Object catch (error) {
             if (gen == _generation) {
               errorCode = _errorCode(error);
             }
           } finally {
-            loading = false;
-            _notify();
+            if (gen == _generation) {
+              loading = false;
+              _notify();
+            }
           }
         }).whenComplete(() {
           if (identical(_refreshWork, work)) _refreshWork = null;
@@ -206,11 +265,9 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     }
     final gen = _generation;
     return _enqueue(() async {
-      busy = true;
-      errorCode = null;
-      _notify();
       try {
-        final reply = await _command(<String, Object?>{
+        _beginMutation(gen);
+        final reply = await _dispatch(gen, <String, Object?>{
           'action': 'add',
           'name': name.trim(),
           'url': url.trim(),
@@ -231,8 +288,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
         if (gen == _generation) errorCode = code;
         return (subscription: null, errorCode: code);
       } finally {
-        busy = false;
-        _notify();
+        _endMutation(gen);
       }
     });
   }
@@ -250,11 +306,9 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     }
     final gen = _generation;
     return _enqueue(() async {
-      busy = true;
-      errorCode = null;
-      _notify();
       try {
-        final reply = await _command(<String, Object?>{
+        _beginMutation(gen);
+        final reply = await _dispatch(gen, <String, Object?>{
           'action': 'update',
           'id': id,
           'name': name.trim(),
@@ -279,8 +333,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
         if (gen == _generation) errorCode = code;
         return (ok: false, errorCode: code);
       } finally {
-        busy = false;
-        _notify();
+        _endMutation(gen);
       }
     });
   }
@@ -294,11 +347,9 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     }
     final gen = _generation;
     return _enqueue(() async {
-      busy = true;
-      errorCode = null;
-      _notify();
       try {
-        final reply = await _command(<String, Object?>{
+        _beginMutation(gen);
+        final reply = await _dispatch(gen, <String, Object?>{
           'action': 'delete',
           'id': id,
           'expected_revision': expectedRevision,
@@ -323,8 +374,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
         if (gen == _generation) errorCode = code;
         return (ok: false, errorCode: code);
       } finally {
-        busy = false;
-        _notify();
+        _endMutation(gen);
       }
     });
   }
@@ -338,7 +388,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     errorCode = null;
     _notify();
     try {
-      final reply = await _command(<String, Object?>{
+      final reply = await _dispatch(gen, <String, Object?>{
         'action': 'refresh',
         'id': id,
       });
@@ -349,8 +399,10 @@ class EndpointSubscriptionsController extends ChangeNotifier {
       if (gen == _generation) errorCode = code;
       return (ok: false, errorCode: code);
     } finally {
-      _localRefreshingIds.remove(id);
-      _notify();
+      if (gen == _generation) {
+        _localRefreshingIds.remove(id);
+        _notify();
+      }
     }
   }
 
@@ -358,7 +410,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     if (_disposed || !supported) return;
     final gen = _generation;
     try {
-      final reply = await _command(<String, Object?>{
+      final reply = await _dispatch(gen, <String, Object?>{
         'action': 'cancel_refresh',
         'id': id,
       });
@@ -367,8 +419,10 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     } on Object {
       // Cancellation is best-effort.
     } finally {
-      _localRefreshingIds.remove(id);
-      _notify();
+      if (gen == _generation) {
+        _localRefreshingIds.remove(id);
+        _notify();
+      }
     }
   }
 
@@ -387,11 +441,9 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     }
     final gen = _generation;
     return _enqueue(() async {
-      busy = true;
-      errorCode = null;
-      _notify();
       try {
-        final reply = await _command(<String, Object?>{
+        _beginMutation(gen);
+        final reply = await _dispatch(gen, <String, Object?>{
           'action': 'select_endpoint',
           'subscription_id': subscriptionId,
           'endpoint_id': endpointId,
@@ -415,8 +467,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
         if (gen == _generation) errorCode = code;
         return (applied: false, applyStatus: null, errorCode: code);
       } finally {
-        busy = false;
-        _notify();
+        _endMutation(gen);
       }
     });
   }
@@ -432,11 +483,9 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     }
     final gen = _generation;
     return _enqueue(() async {
-      busy = true;
-      errorCode = null;
-      _notify();
       try {
-        final reply = await _command(<String, Object?>{
+        _beginMutation(gen);
+        final reply = await _dispatch(gen, <String, Object?>{
           'action': 'deactivate',
           'operation_id': _newUuidV4(),
         });
@@ -457,8 +506,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
         if (gen == _generation) errorCode = code;
         return (applied: false, applyStatus: null, errorCode: code);
       } finally {
-        busy = false;
-        _notify();
+        _endMutation(gen);
       }
     });
   }
@@ -474,7 +522,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     final gen = _generation;
     return _enqueue(() async {
       try {
-        final reply = await _command(<String, Object?>{
+        final reply = await _dispatch(gen, <String, Object?>{
           'action': 'set_pinned',
           'subscription_id': subscriptionId,
           'endpoint_id': endpointId,
@@ -501,6 +549,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     }
     final gen = _generation;
     final probeId = _newUuidV4();
+    _pendingProbeStartId = probeId;
     // The Engine replaces a running probe; its late events are stale.
     if (runningProbeId case final previous?) _retireProbe(previous);
     _probeTargets
@@ -531,7 +580,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     }
     _notify();
     try {
-      final reply = await _command(<String, Object?>{
+      final reply = await _dispatch(gen, <String, Object?>{
         'action': 'start_probe',
         'subscription_id': subscriptionId,
         'endpoint_ids': ?endpointIds,
@@ -542,8 +591,9 @@ class EndpointSubscriptionsController extends ChangeNotifier {
       return (started: true, errorCode: null);
     } on Object catch (error) {
       final code = _errorCode(error);
+      final wasRetired = _retiredProbeIds.contains(probeId);
       _retireProbe(probeId);
-      if (gen == _generation) {
+      if (gen == _generation && !wasRetired) {
         if (activeProbeProgress?.probeId == probeId) {
           activeProbeProgress = null;
         }
@@ -551,6 +601,8 @@ class EndpointSubscriptionsController extends ChangeNotifier {
       }
       _notify();
       return (started: false, errorCode: code);
+    } finally {
+      if (_pendingProbeStartId == probeId) _pendingProbeStartId = null;
     }
   }
 
@@ -562,7 +614,7 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     // Even if the request fails, this probe is no longer shown as running.
     _retireProbe(probeId);
     try {
-      final reply = await _command(<String, Object?>{
+      final reply = await _dispatch(gen, <String, Object?>{
         'action': 'cancel_probe',
         'probe_id': probeId,
       });
@@ -635,26 +687,34 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     if (_disposed) return;
     if (_probeResults.isEmpty &&
         activeProbeProgress == null &&
+        _catalogProbeId == null &&
         lastProbeErrorCode == null) {
       return;
     }
+    _clearProbeState();
+    _notify();
+  }
+
+  void _clearProbeState() {
+    if (activeProbeProgress?.probeId case final id?) _retireProbe(id);
+    if (catalog?.activeProbeId case final id?) _retireProbe(id);
+    if (_pendingProbeStartId case final id?) _retireProbe(id);
+    _pendingProbeStartId = null;
+    _probeTargets.clear();
     _probeResults.clear();
     activeProbeProgress = null;
     lastProbeErrorCode = null;
-    _notify();
   }
 
   void reset() {
     _generation++;
     _refreshWork = null;
     _localRefreshingIds.clear();
-    _probeResults.clear();
+    _clearProbeState();
     catalog = null;
     loading = false;
     busy = false;
     errorCode = null;
-    lastProbeErrorCode = null;
-    activeProbeProgress = null;
     _notify();
   }
 

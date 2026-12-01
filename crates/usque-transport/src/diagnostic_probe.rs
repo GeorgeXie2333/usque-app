@@ -468,9 +468,9 @@ pub async fn probe_resolved_subscription_target(
     identity: &MasqueTlsIdentity,
     protector: Arc<dyn SocketProtector>,
     cancellation: CancellationToken,
+    expected_generation: u64,
     io_timeout: Duration,
 ) -> SubscriptionProbeOutcome {
-    let generation = protector.network_generation();
     probe_resolved_subscription_target_at(
         target,
         sni,
@@ -480,7 +480,7 @@ pub async fn probe_resolved_subscription_target(
         protector,
         cancellation,
         io_timeout,
-        generation,
+        Some(expected_generation),
     )
     .await
 }
@@ -620,12 +620,13 @@ pub async fn probe_subscription_endpoint(
         return SubscriptionProbeOutcome::Cancelled;
     }
     let generation = protector.network_generation();
-    let target = match host {
+    let started = Instant::now();
+    let candidates = match host {
         usque_core::endpoint_subscriptions::SubscriptionEndpointHost::Ipv4(ip) => {
-            SocketAddr::new(std::net::IpAddr::V4(*ip), port)
+            vec![SocketAddr::new(std::net::IpAddr::V4(*ip), port)]
         }
         usque_core::endpoint_subscriptions::SubscriptionEndpointHost::Ipv6(ip) => {
-            SocketAddr::new(std::net::IpAddr::V6(*ip), port)
+            vec![SocketAddr::new(std::net::IpAddr::V6(*ip), port)]
         }
         usque_core::endpoint_subscriptions::SubscriptionEndpointHost::Domain(domain) => {
             let resolved = tokio::select! {
@@ -651,30 +652,76 @@ pub async fn probe_subscription_endpoint(
                     Err(_) => return SubscriptionProbeOutcome::TimedOut,
                 }
             };
-            let candidates = crate::endpoint_subscription::canonical_subscription_candidates(
+            if protector.network_generation() != generation {
+                return SubscriptionProbeOutcome::NetworkChanged;
+            }
+            crate::endpoint_subscription::canonical_subscription_candidates(
                 resolved, port, ip_policy,
-            );
-            let Some(chosen) = candidates
-                .into_iter()
-                .find(|addr| protector.endpoint_family_available(*addr) != Some(false))
-            else {
-                return SubscriptionProbeOutcome::Failed;
-            };
-            chosen
+            )
         }
     };
-    probe_resolved_subscription_target_at(
-        target,
-        sni,
-        transport,
-        data_plane,
-        identity,
-        protector,
-        cancellation,
-        io_timeout,
-        generation,
+    let mut candidates = candidates
+        .into_iter()
+        .filter(|addr| protector.endpoint_family_available(*addr) != Some(false))
+        .collect::<Vec<_>>();
+    if let Some(first) = candidates.first().copied()
+        && let Some(other_family) = candidates
+            .iter()
+            .position(|addr| addr.is_ipv4() != first.is_ipv4())
+    {
+        // Give the alternate family a turn before exhausting the budget on
+        // a sequence of unresponsive addresses of the preferred family.
+        candidates[1..=other_family].rotate_right(1);
+    }
+    probe_subscription_candidates(
+        &candidates,
+        io_timeout.saturating_sub(started.elapsed()),
+        |target, budget| {
+            probe_resolved_subscription_target_at(
+                target,
+                sni,
+                transport,
+                data_plane,
+                identity,
+                Arc::clone(&protector),
+                cancellation.clone(),
+                budget,
+                generation,
+            )
+        },
     )
     .await
+}
+
+async fn probe_subscription_candidates<F, Fut>(
+    candidates: &[SocketAddr],
+    timeout: Duration,
+    mut attempt: F,
+) -> SubscriptionProbeOutcome
+where
+    F: FnMut(SocketAddr, Duration) -> Fut,
+    Fut: Future<Output = SubscriptionProbeOutcome>,
+{
+    let started = Instant::now();
+    let mut result = SubscriptionProbeOutcome::Failed;
+    for (index, target) in candidates.iter().copied().enumerate() {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return SubscriptionProbeOutcome::TimedOut;
+        }
+        // Keep useful handshake time per address even for a long list, and
+        // reserve budget for alternate candidates when the first times out.
+        let attempts = (candidates.len() - index).min(4) as u32;
+        let budget = remaining / attempts;
+        match tokio::time::timeout(budget, attempt(target, budget)).await {
+            Ok(SubscriptionProbeOutcome::Failed) => (),
+            Ok(SubscriptionProbeOutcome::TimedOut) | Err(_) => {
+                result = SubscriptionProbeOutcome::TimedOut;
+            }
+            Ok(outcome) => return outcome,
+        }
+    }
+    result
 }
 
 pub(crate) fn elapsed_ms(started: Instant) -> u64 {
@@ -685,6 +732,39 @@ pub(crate) fn elapsed_ms(started: Instant) -> u64 {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn subscription_probe_tries_the_next_address_and_stops_on_pin_mismatch() {
+        let endpoints = [
+            "[2606:4700:103::1]:443".parse().unwrap(),
+            "162.159.193.10:443".parse().unwrap(),
+        ];
+        let passed = SubscriptionProbeOutcome::Passed {
+            milliseconds: 18,
+            transport: usque_core::Transport::Http3,
+        };
+        let mut visited = Vec::new();
+        let result =
+            probe_subscription_candidates(&endpoints, Duration::from_secs(3), |address, _| {
+                visited.push(address);
+                std::future::ready(if address == endpoints[0] {
+                    SubscriptionProbeOutcome::TimedOut
+                } else {
+                    passed
+                })
+            })
+            .await;
+        assert_eq!(visited, endpoints);
+        assert_eq!(result, passed);
+
+        let result =
+            probe_subscription_candidates(&endpoints, Duration::from_secs(3), |address, _| {
+                assert_eq!(address, endpoints[0]);
+                std::future::ready(SubscriptionProbeOutcome::PinMismatch)
+            })
+            .await;
+        assert_eq!(result, SubscriptionProbeOutcome::PinMismatch);
+    }
 
     struct DiscoveryProtector {
         generation: AtomicU64,
@@ -734,6 +814,40 @@ mod tests {
             self.protections.fetch_add(1, Ordering::SeqCst);
             Err("a stale candidate reached socket admission".into())
         }
+    }
+
+    #[tokio::test]
+    async fn subscription_probe_never_rebinds_a_candidate_to_a_new_generation() {
+        let key = usque_core::MasqueKeyPair::generate();
+        let identity = MasqueTlsIdentity::new(
+            key.private_sec1_der().unwrap(),
+            &key.public_spki_der().unwrap(),
+            "172.16.0.2".parse().unwrap(),
+            "2001:db8::2".parse().unwrap(),
+        )
+        .unwrap();
+        let protector = Arc::new(DiscoveryProtector {
+            generation: AtomicU64::new(2),
+            change_on_family_check: AtomicBool::new(false),
+            generation_reads_until_change: AtomicUsize::new(0),
+            protections: AtomicUsize::new(0),
+        });
+        assert_eq!(
+            probe_resolved_subscription_target(
+                "162.159.193.10:443".parse().unwrap(),
+                "example.invalid",
+                usque_core::TransportPolicy::Auto,
+                usque_core::DataPlaneMode::ConnectIp,
+                &identity,
+                protector.clone(),
+                CancellationToken::new(),
+                1,
+                Duration::from_secs(1),
+            )
+            .await,
+            SubscriptionProbeOutcome::NetworkChanged
+        );
+        assert_eq!(protector.protections.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

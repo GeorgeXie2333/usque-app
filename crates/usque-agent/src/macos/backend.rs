@@ -337,22 +337,28 @@ impl<R: Runner> NativeBackend<R> {
     fn revoke_probe_sockets(
         &mut self,
         fence: Fence,
-        lease: MacosActiveProbeLease,
+        mut lease: MacosActiveProbeLease,
     ) -> io::Result<()> {
         let mut first_error = None;
-        for socket_id in lease.socket_lease_ids {
-            if self.leases.contains_key(&socket_id) {
-                match self.release_socket(fence, socket_id) {
-                    Ok(()) => self.retire_probe_socket(socket_id),
-                    Err(error) => {
-                        first_error.get_or_insert(error);
-                    }
+        lease.socket_lease_ids.retain(|&id| {
+            if let Some(socket) = self.leases.get(&id) {
+                let _ = socket.shutdown();
+                if let Err(error) = self.release_socket(fence, id) {
+                    first_error.get_or_insert(error);
+                    return true;
                 }
-            } else {
-                self.retire_probe_socket(socket_id);
             }
+            self.retire_probe_socket(id);
+            false
+        });
+        if let Some(error) = first_error {
+            // Fence new sockets immediately and retain failed cleanup for
+            // the next tick or the normal per-socket release.
+            lease.expires_at = Instant::now();
+            self.active_probe_lease = Some(lease);
+            return Err(error);
         }
-        first_error.map_or(Ok(()), Err)
+        Ok(())
     }
     fn retire_probe_socket(&mut self, socket_id: u64) {
         const MAX_RETIRED_PROBE_SOCKETS: usize = 256;

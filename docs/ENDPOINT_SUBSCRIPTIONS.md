@@ -80,23 +80,25 @@ to logs, error strings, or exported diagnostics.
   reconnecting, disconnecting, error, or a connected session without an
   internal WARP network such as macOS system TUN) fails closed with
   `SUBSCRIPTION_PROTECTED_PATH_UNAVAILABLE` instead of using the physical
-  network. Manual, 24-hour (`daily`), and 7-day (`weekly`) schedules check
-  due subscriptions while the Engine runs, starting with the Engine process
-  (1-hour failure backoff). A fail-closed or cancelled attempt records no
-  failure and is retried on a later tick; refreshes never trigger background
-  reconnects. Clear All Data cancels every in-flight download, and a download
-  that finishes afterwards cannot recreate the cleared catalogue.
+  network. Starting a desktop connection cancels and drains any disconnected
+  subscription HTTP request before starting the data plane. The desktop Engine
+  and Android VPN service check for due `daily` and `weekly` subscriptions
+  once a minute while running. Download failures use a one-hour backoff.
+  A fail-closed or cancelled attempt is retried on a later tick without
+  recording a download failure. Refreshes never trigger background reconnects.
+  Clear All Data cancels every in-flight download and prevents a late result
+  from recreating the cleared catalogue.
 - **Numeric IP vs domain dialing**: Selecting a numeric IPv4 or IPv6 entry
   dials only that address and port without silently falling back to the legacy
   pair. Selecting a domain entry resolves A/AAAA candidates on the physical
   network per `ip_policy` (4 s budget, 16 per family) without persisting
   resolved IPs.
 - **MASQUE handshakes & volatile leases**: **Test latency** runs real MASQUE
-  handshakes (`probe_h3_handshake` / `probe_h2_handshake`, verifying TLS
-  fingerprints and Cloudflare P-256 SPKI pins without opening `CONNECT-IP`
-  tunnels) up to 4 concurrent probes and streams progress via `EventEnvelope`
-  tag `26`. While desktop system TUN is connected, the Engine requests
-  short-lived, in-memory, process-scoped 5-tuple permits
+  handshakes (`probe_h3_handshake` / `probe_h2_handshake`) using the profile's
+  TLS fingerprint and Cloudflare P-256 SPKI pin verification. It runs up to
+  four concurrent handshakes, opens no `CONNECT-IP` tunnel, and streams progress
+  via `EventEnvelope` tag `26`. While desktop system TUN is connected, the
+  Engine requests short-lived, in-memory, process-scoped 5-tuple permits
   (`AcquireEndpointProbeLeaseRequest` / `ReleaseEndpointProbeLeaseRequest`)
   from the privileged Agent and closes sockets before releasing leases. The
   Agent admits one lease at a time: a replacement probe waits for the previous
@@ -120,6 +122,11 @@ to logs, error strings, or exported diagnostics.
   requests `37..39` / response `20`, macOS Agent ops `24..26`, and
   `MacosFailure` value `15` (`PROBE_REJECTED`, a non-fatal probe refusal) are
   strictly append-only and capability-gated.
+- **Desktop catalog pages**. Oversized catalog responses provide the first
+  page, a catalog revision and a next offset within the existing JSON payload.
+  The client requests `list_page` with that revision and offset and restarts
+  the catalog read if the stored revision changes during paging. Mutation
+  requests are sent once.
 - **Isolated checks**: Deterministic parser, store, Schema 30, mock H2/H3 probe,
   Agent lease policy, Android unit/Kotlin, and Flutter UI/golden checks run on
   development hosts. Real desktop WFP/nftables/PF lease leak checks, Android

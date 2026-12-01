@@ -218,33 +218,52 @@ class _EndpointSubscriptionsViewState extends State<EndpointSubscriptionsView> {
         );
       return;
     }
+    final accountId = app.activeProfile.id;
     final activeSubId = app.activeProfile.endpointSubscriptionId;
     final switchingSubscription = activeSubId != sub.id;
-    var ztAck =
-        sub.accountTier == EndpointSubscriptionTier.zeroTrust &&
-        !switchingSubscription;
+    Future<bool> confirmZeroTrust() async {
+      final accepted = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => ZeroTrustEndpointWarning(strings: strings),
+      );
+      return mounted && accepted == true && app.activeProfile.id == accountId;
+    }
+
+    var ztAck = false;
     if (switchingSubscription) {
       if (sub.accountTier == EndpointSubscriptionTier.zeroTrust) {
-        final accepted = await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (_) => ZeroTrustEndpointWarning(strings: strings),
-        );
-        if (!mounted || accepted != true) return;
+        if (!await confirmZeroTrust()) return;
         ztAck = true;
       }
       // Any cross-subscription switch also modifies an unmodified scene.
       final confirmed = await _confirmSceneDriftIfNeeded();
       if (!mounted || !confirmed) return;
       // The binding may have changed while a dialog was open.
-      if (app.activeProfile.endpointSubscriptionId != activeSubId) return;
+      if (app.activeProfile.id != accountId ||
+          app.activeProfile.endpointSubscriptionId != activeSubId) {
+        return;
+      }
     }
-    final result = await subs.selectEndpoint(
+    Future<({bool applied, String? applyStatus, String? errorCode})> select(
+      bool acknowledged,
+    ) => subs.selectEndpoint(
       subscriptionId: sub.id,
       endpointId: ep.id,
-      zeroTrustRiskAcknowledged: ztAck,
+      zeroTrustRiskAcknowledged: acknowledged,
     );
+    var result = await select(ztAck);
     if (!mounted) return;
+    if (!ztAck &&
+        result.errorCode == 'SUBSCRIPTION_ZT_RISK_REQUIRED' &&
+        sub.accountTier == EndpointSubscriptionTier.zeroTrust &&
+        app.activeProfile.id == accountId) {
+      if (!await confirmZeroTrust()) return;
+      final confirmed = await _confirmSceneDriftIfNeeded();
+      if (!mounted || !confirmed || app.activeProfile.id != accountId) return;
+      result = await select(true);
+      if (!mounted) return;
+    }
     if (result.errorCode case final code?) {
       ScaffoldMessenger.maybeOf(context)
         ?..hideCurrentSnackBar()
