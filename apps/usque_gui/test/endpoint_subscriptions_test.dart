@@ -1280,6 +1280,109 @@ void main() {
       expect(find.text('Free List B'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'Scenario Editor hides the port in subscription mode and keeps the saved port',
+    (tester) async {
+      final engine = SubscriptionTestEngine();
+      engine.entries = [
+        <String, Object?>{
+          'id': 'scene-port',
+          'name': 'Manual Scene',
+          'revision': 'r1',
+          'bound_account_id': null,
+          'settings': ScenarioSettings.fromProfile(
+            UsqueProfile.defaultProfile().copyWith(
+              endpointSelection: EndpointSelection.custom,
+              endpointPort: 8443,
+            ),
+          ).toMap(),
+        },
+      ];
+      addTearDown(engine.closeEvents);
+      final app = await _pumpSubApp(tester, engine);
+      await app.scenarios.refresh();
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: ScenarioEditorScreen(
+            controller: app,
+            scene: app.scenarios.catalog!.scenarios.single,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final port = find.byKey(const ValueKey('scenario-endpoint-port'));
+      expect(port, findsOneWidget);
+
+      // An invalid manual port draft must neither block nor leak into a
+      // subscription save: subscription entries carry their own ports.
+      await tester.ensureVisible(port);
+      await tester.enterText(port, '0');
+      await tester.pumpAndSettle();
+      await choose(tester, app.strings.get('endpoint_subscription_mode'));
+      expect(port, findsNothing);
+      expect(find.text('Free List A'), findsOneWidget);
+
+      await choose(tester, app.strings.get('endpoint_manual'));
+      expect(port, findsOneWidget);
+      expect(find.descendant(of: port, matching: find.text('0')), findsOne);
+      await choose(tester, app.strings.get('endpoint_subscription_mode'));
+
+      await choose(tester, app.strings.get('scenario_save'));
+      final save = engine.sceneCalls.singleWhere((c) => c['action'] == 'save');
+      final endpoint = (save['settings'] as Map)['endpoint'] as Map;
+      expect(endpoint['subscription_id'], 'sub-free-a');
+      expect(endpoint['port'], 8443);
+    },
+  );
+
+  testWidgets(
+    'Advanced Settings disables the port in subscription mode and keeps the saved port',
+    (tester) async {
+      final engine = SubscriptionTestEngine();
+      engine.storedProfiles = [
+        UsqueProfile.defaultProfile().copyWith(
+          endpointSelection: EndpointSelection.custom,
+          endpointPort: 8443,
+        ),
+      ];
+      addTearDown(engine.closeEvents);
+      final app = await _pumpSubApp(tester, engine);
+      await tester.pumpWidget(
+        workflowHost(app, home: AdvancedSettingsScreen(controller: app)),
+      );
+      await tester.pumpAndSettle();
+      final port = find.byWidgetPredicate(
+        (w) =>
+            w is TextField &&
+            w.decoration?.labelText == app.strings.get('port'),
+      );
+      TextField portField() => tester.widget<TextField>(port);
+      expect(portField().enabled, isTrue);
+
+      // An invalid manual draft neither blocks nor leaks into a subscription
+      // save; the greyed field shows the port bare entries fall back to.
+      await tester.ensureVisible(port);
+      await tester.enterText(port, '0');
+      await tester.pumpAndSettle();
+      await choose(tester, app.strings.get('endpoint_subscription_mode'));
+      expect(portField().enabled, isFalse);
+      expect(portField().controller!.text, '8443');
+
+      await choose(tester, app.strings.get('endpoint_manual'));
+      expect(portField().enabled, isTrue);
+      expect(portField().controller!.text, '0');
+      await choose(tester, app.strings.get('endpoint_subscription_mode'));
+
+      await apply(tester, app);
+      await app.flushProfileWrites();
+      expect(engine.lastNetworkChangedFields, isNot(contains('endpoint.port')));
+      final stored = engine.storedProfiles.single;
+      expect(stored.endpointSubscriptionId, 'sub-free-a');
+      expect(stored.endpointPort, 8443);
+    },
+  );
 }
 
 class _NoScenesSubscriptionEngine extends SubscriptionTestEngine {

@@ -47,6 +47,10 @@ class ScenarioEndpointEditor extends StatefulWidget {
 class ScenarioEndpointEditorState extends State<ScenarioEndpointEditor> {
   late final TextEditingController _v4, _v6, _port, _sni;
   late final String _savedV4, _savedV6;
+
+  /// Subscription entries carry their own port; bare entries fall back to the
+  /// scene port, so subscription mode hides the field and keeps this value.
+  late final int _savedPort;
   late EndpointSelection _selection;
   late EndpointPresetRegion _region;
   late bool _preset;
@@ -100,7 +104,8 @@ class ScenarioEndpointEditorState extends State<ScenarioEndpointEditor> {
     _savedV6 = inherited ? widget.account.endpointIpv6 : value.endpointIpv6;
     _v4 = TextEditingController(text: _savedV4);
     _v6 = TextEditingController(text: _savedV6);
-    _port = TextEditingController(text: '${value.endpointPort}');
+    _savedPort = value.endpointPort;
+    _port = TextEditingController(text: '$_savedPort');
     _sni = TextEditingController(text: value.sni);
     _selection = _managed ? EndpointSelection.custom : value.endpointSelection;
     _initialSubscriptionId = widget.inheritsSubscriptionConfirmation
@@ -150,7 +155,9 @@ class ScenarioEndpointEditorState extends State<ScenarioEndpointEditor> {
             !_usingSubscription || _subscriptionId == null,
         endpointIpv4: preserve ? _savedV4 : _v4.text.trim(),
         endpointIpv6: preserve ? _savedV6 : _v6.text.trim(),
-        endpointPort: int.tryParse(_port.text) ?? 0,
+        endpointPort: _usingSubscription
+            ? _savedPort
+            : int.tryParse(_port.text) ?? 0,
         sni: _sni.text.trim(),
         ipPolicy: policy,
       ),
@@ -383,21 +390,22 @@ class ScenarioEndpointEditorState extends State<ScenarioEndpointEditor> {
             address(_v4, InternetAddressType.IPv4, 'endpoint_ipv4'),
           if (addresses)
             address(_v6, InternetAddressType.IPv6, 'endpoint_ipv6'),
-          tvTextFormField(
-            key: const ValueKey('scenario-endpoint-port'),
-            controller: _port,
-            enabled: widget.enabled,
-            onChanged: (_) => _emit(),
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: InputDecoration(labelText: s.get('port')),
-            validator: (value) {
-              final port = int.tryParse(value ?? '');
-              return port != null && port > 0 && port <= 65535
-                  ? null
-                  : '1–65535';
-            },
-          ),
+          if (!_usingSubscription)
+            tvTextFormField(
+              key: const ValueKey('scenario-endpoint-port'),
+              controller: _port,
+              enabled: widget.enabled,
+              onChanged: (_) => _emit(),
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: InputDecoration(labelText: s.get('port')),
+              validator: (value) {
+                final port = int.tryParse(value ?? '');
+                return port != null && port > 0 && port <= 65535
+                    ? null
+                    : '1–65535';
+              },
+            ),
           if (widget.value.dataPlane == DataPlaneMode.l4Proxy)
             tvTextFormField(
               key: ValueKey(_managed),

@@ -93,7 +93,11 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
                 _endpointSelection == EndpointSelection.automatic)
         ? widget.controller.activeProfile.endpointIpv6
         : _endpointV6.text,
-    _port.text,
+    // Subscription entries carry their own port; entries without one fall
+    // back to the saved account port, which the disabled field shows.
+    _usingSubscription
+        ? '${widget.controller.activeProfile.endpointPort}'
+        : _port.text,
     _sni.text,
     _warpDns.mode == WarpDnsMode.plain
         ? _dnsV4.text
@@ -729,19 +733,29 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
               validator: (value) =>
                   _validateIp(value, InternetAddressType.IPv6),
             ),
-          tvTextFormField(
-            key: _fieldKeys[2],
-            focusNode: _focus[2],
-            enabled: !_saving,
-            controller: _port,
-            onChanged: (_) => _edited(),
-            keyboardType: TextInputType.number,
-            inputFormatters: <TextInputFormatter>[
-              FilteringTextInputFormatter.digitsOnly,
-            ],
-            decoration: InputDecoration(labelText: strings.get('port')),
-            validator: _validatePort,
-          ),
+          if (_usingSubscription)
+            tvTextFormField(
+              key: ValueKey(
+                'endpoint-port-subscription-${widget.controller.activeProfile.endpointPort}',
+              ),
+              initialValue: '${widget.controller.activeProfile.endpointPort}',
+              enabled: false,
+              decoration: InputDecoration(labelText: strings.get('port')),
+            )
+          else
+            tvTextFormField(
+              key: _fieldKeys[2],
+              focusNode: _focus[2],
+              enabled: !_saving,
+              controller: _port,
+              onChanged: (_) => _edited(),
+              keyboardType: TextInputType.number,
+              inputFormatters: <TextInputFormatter>[
+                FilteringTextInputFormatter.digitsOnly,
+              ],
+              decoration: InputDecoration(labelText: strings.get('port')),
+              validator: _validatePort,
+            ),
           if (_dataPlane == DataPlaneMode.l4Proxy)
             tvTextFormField(
               key: ValueKey(managed),
@@ -1291,7 +1305,9 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
         endpointIpv6: preserveEndpointIps
             ? profile.endpointIpv6
             : _endpointV6.text.trim(),
-        endpointPort: int.parse(_port.text),
+        endpointPort: _usingSubscription
+            ? profile.endpointPort
+            : int.parse(_port.text),
         sni: _sni.text.trim(),
         mtu: int.parse(_mtu.text),
         dnsIpv4: _warpDns.mode == WarpDnsMode.plain

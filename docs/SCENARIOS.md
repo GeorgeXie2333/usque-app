@@ -127,6 +127,8 @@ Automatic scenes inherit the target Zero Trust account's addresses; preset
 scenes retain that account's IPv4 fallback. Neither changes Consumer addresses.
 The preview includes endpoint differences and reconnect requirements, and
 Restore covers endpoints without overwriting later endpoint edits.
+Custom → Subscription hides the scene port field: subscription entries supply
+their own port, and entries without one fall back to the scene's saved port.
 
 **端点** 分组与 **高级网络设置** 共用控件：自动或自定义、手动 IPv4/IPv6 或内置
 IPv6 预设、端口、SNI 与端点 IP 策略。自动与预设保留此前保存的手动地址；预设要求
@@ -134,6 +136,8 @@ IPv6 预设、端口、SNI 与端点 IP 策略。自动与预设保留此前保�
 确认；使用包含手动 Zero Trust 覆盖地址的场景时，在切换预览前再次确认。自动场景
 沿用目标 Zero Trust 账号的地址，预设沿用该账号的 IPv4 回退地址，均不改动 Consumer
 地址。预览列出端点差异及重连要求，恢复也包括端点，但不会覆盖后续端点修改。
+选择自定义 → 端点订阅时不显示场景端口输入项：订阅条目自带端口，未写端口的条目沿用
+场景已保存的端口。
 
 The chain-proxy subpage uses the same source, node library, import, generation
 and sign-in controls as **Proxy → Chain proxy**. Choose **Use this selection**
