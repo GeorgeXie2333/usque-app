@@ -560,7 +560,6 @@ class _EndpointSubscriptionsViewState extends State<EndpointSubscriptionsView> {
                 sub: focused,
                 ep: retained,
                 isActive: isFocusedActive && activeEndpointId == retained.id,
-                isSelectedInSub: focused.selectedEndpointId == retained.id,
                 removedUpstream: true,
                 canActivate: canActivate,
                 probe: probeResults[retained.id],
@@ -576,7 +575,6 @@ class _EndpointSubscriptionsViewState extends State<EndpointSubscriptionsView> {
                 sub: focused,
                 ep: ep,
                 isActive: isFocusedActive && activeEndpointId == ep.id,
-                isSelectedInSub: focused.selectedEndpointId == ep.id,
                 removedUpstream: false,
                 canActivate: canActivate,
                 probe: probeResults[ep.id],
@@ -1032,7 +1030,6 @@ class _EndpointSubscriptionsViewState extends State<EndpointSubscriptionsView> {
     required EndpointSubscription sub,
     required SubscriptionEndpoint ep,
     required bool isActive,
-    required bool isSelectedInSub,
     required bool removedUpstream,
     required bool canActivate,
     required EndpointProbeResult? probe,
@@ -1067,18 +1064,6 @@ class _EndpointSubscriptionsViewState extends State<EndpointSubscriptionsView> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          ExcludeSemantics(
-            child: Icon(
-              ep.kind == SubscriptionEndpointHostKind.domain
-                  ? LucideIcons.globe
-                  : LucideIcons.network,
-              size: 20,
-              color: isActive || isSelectedInSub
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(width: 13),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
