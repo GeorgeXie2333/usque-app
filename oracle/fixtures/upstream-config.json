@@ -1,0 +1,12 @@
+{
+  "private_key": "MHcCAQEEIBERERERERERERERERERERERERERERERERERERERERERoAoGCCqGSM49AwEHoUQDQgAEAhfmF/C2RDkoJ4+WmZ5pojpPLBUr321s32bluAKC1O0ZSn3ry5dxLS3aPKhaqHZaVvRfx1hZllLyiXxlMG5XlA==",
+  "endpoint_v4": "162.159.198.1",
+  "endpoint_v6": "2606:4700:103::",
+  "endpoint_h2_v4": "162.159.198.2",
+  "endpoint_h2_v6": "",
+  "endpoint_pub_key": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1lqTl3yqPRsIGFL/V6eeRl8WYFdz\nBLrq1QXdOkhYnPNQGF6JU3LfYiHqOhN1V+Rz/dtnVfBb1QfDxTP86ckShQ==\n-----END PUBLIC KEY-----\n",
+  "id": "00000000-0000-0000-0000-000000000001",
+  "access_token": "00000000-0000-0000-0000-000000000002",
+  "ipv4": "172.16.0.2",
+  "ipv6": "2606:4700:110:8f13::2"
+}
