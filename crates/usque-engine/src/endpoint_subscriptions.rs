@@ -2597,7 +2597,7 @@ mod tests {
                     ..Default::default()
                 },
                 IdentityProvider::Consumer,
-                None,
+                crate::IdentityCommitEffects::default(),
                 false,
             )
             .await

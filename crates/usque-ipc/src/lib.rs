@@ -1576,6 +1576,27 @@ mod tests {
     }
 
     #[test]
+    fn warp_config_import_capability_wire_field_is_append_only() {
+        let capabilities = crate::v1::Capabilities {
+            warp_config_import: true,
+            ..Default::default()
+        };
+        // Field 64, varint: tag 0x200 encodes as 0x80 0x04.
+        assert_eq!(capabilities.encode_to_vec(), [0x80, 0x04, 0x01]);
+        assert!(
+            crate::v1::Capabilities::decode(capabilities.encode_to_vec().as_slice())
+                .unwrap()
+                .warp_config_import
+        );
+        // An older Engine never sets it, and a decoder must read that as absent.
+        assert!(
+            !crate::v1::Capabilities::decode([0xe8, 0x02, 0x01].as_slice())
+                .unwrap()
+                .warp_config_import
+        );
+    }
+
+    #[test]
     fn zero_trust_endpoint_editing_wire_fields_are_append_only() {
         let capabilities = crate::v1::Capabilities {
             zero_trust_endpoint_editing: true,

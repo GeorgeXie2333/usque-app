@@ -261,6 +261,18 @@ impl ControlService {
                             .team_name,
                     )?),
                 ),
+                // An imported file is parsed here, before a journal exists, so
+                // a bad file never leaves a failed onboarding record behind.
+                // Journal labels stay within the stored whitelist: persisted
+                // records must remain readable by older versions.
+                Ok(v1::IdentityProvisioningMethod::ImportSecret) => {
+                    match Self::plan_import_provider(&provisioning)? {
+                        IdentityProvider::Consumer => ("register", None),
+                        IdentityProvider::ZeroTrust { organization } => {
+                            ("zeroTrust", Some(organization))
+                        }
+                    }
+                }
                 _ => {
                     return Err(ControlServiceError::InvalidRequest(
                         "initial provisioning method is invalid".into(),
@@ -324,7 +336,7 @@ impl ControlService {
                 self.replace_identity_records_locked(
                     profile_id,
                     provisioned.identity(),
-                    provisioned.managed_endpoint_ips().cloned(),
+                    provisioned.commit_effects(),
                 )
                 .await?;
                 self.update_config(move |config| {
@@ -367,7 +379,7 @@ impl ControlService {
                 }
                 return Err(Self::after_zero_trust_registration(
                     error,
-                    provisioned.is_zero_trust(),
+                    provisioned.registered_zero_trust_remotely(),
                 ));
             }
             Ok(())
@@ -431,12 +443,16 @@ impl ControlService {
     ) -> Result<ProvisionedIdentity, ControlServiceError> {
         let secret = Zeroizing::new(provisioning.warp_secret);
         let license = Zeroizing::new(provisioning.license_key);
-        if !secret.is_empty() {
-            return Err(ControlServiceError::FeatureRemoved("WARP Secret import"));
+        let method = v1::IdentityProvisioningMethod::try_from(provisioning.method);
+        let importing = method == Ok(v1::IdentityProvisioningMethod::ImportSecret);
+        if !importing && !secret.is_empty() {
+            return Err(ControlServiceError::InvalidRequest(
+                "a configuration file is only valid for the import method".into(),
+            ));
         }
         let options = registration_options(provisioning.device_name, provisioning.locale);
         let client = ConsumerRegistrationClient::new()?;
-        match v1::IdentityProvisioningMethod::try_from(provisioning.method) {
+        match method {
             Ok(v1::IdentityProvisioningMethod::Register) if license.is_empty() => Ok(
                 ProvisionedIdentity::consumer(client.register(&options).await?),
             ),
@@ -462,8 +478,15 @@ impl ControlService {
                     &result.endpoint,
                 ))
             }
-            Ok(v1::IdentityProvisioningMethod::ImportSecret) => {
-                Err(ControlServiceError::FeatureRemoved("WARP Secret import"))
+            // A first-run profile has no provider yet, so the file alone (or
+            // the requested organization) decides it.
+            Ok(v1::IdentityProvisioningMethod::ImportSecret) if license.is_empty() => {
+                self.import_upstream_identity(
+                    &secret,
+                    provisioning.zero_trust.as_ref(),
+                    &IdentityProvisioningBoundary::Unclaimed,
+                )
+                .await
             }
             _ => Err(ControlServiceError::InvalidRequest(
                 "initial provisioning method or credentials are invalid".into(),
@@ -711,6 +734,55 @@ mod tests {
         assert!(service.load_warp_identity(profile_id).await.is_err());
         assert!(store.load().unwrap().initial_identity_operation.is_none());
         assert_eq!(service.remote_license_unbinds.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_import_commit_never_unbinds_the_files_license() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(directory.path().join("config.json")),
+            Arc::new(MemoryVault::default()),
+        )
+        .unwrap();
+        let profile_id = service.config_snapshot().await.profiles[0].id;
+        // A file that claims a paid license and tier, like one exported by a
+        // client that tracks them. The import reads neither.
+        let identity = test_identity(IdentityProvider::Consumer, None);
+        let mut file: serde_json::Value = serde_json::from_str(
+            &identity
+                .to_upstream_config_json(&usque_core::UpstreamEndpoints::consumer_default())
+                .unwrap(),
+        )
+        .unwrap();
+        file["license"] = "uncommitted-license".into();
+        file["entitlement"] = "warp_plus".into();
+        let file = serde_json::to_vec(&file).unwrap();
+        let late_service = service.clone();
+
+        let result = service
+            .initial_identity_with(request(profile_id), |_| async move {
+                let imported = late_service
+                    .import_upstream_identity(&file, None, &IdentityProvisioningBoundary::Unclaimed)
+                    .await?;
+                assert!(imported.identity().license().is_none());
+                // Fence the operation so the commit fails after the import.
+                late_service
+                    .update_config(|config| {
+                        *config = AppConfig::default();
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                Ok(imported)
+            })
+            .await;
+
+        assert!(result.is_err());
+        assert!(service.load_warp_identity(profile_id).await.is_err());
+        assert!(
+            service.remote_license_unbinds.lock().await.is_empty(),
+            "an imported device belongs to the user's other clients"
+        );
     }
 
     #[tokio::test]

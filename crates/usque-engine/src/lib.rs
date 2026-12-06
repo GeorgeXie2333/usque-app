@@ -89,6 +89,7 @@ mod vpngate_connection_tests;
 mod warp_wireguard;
 
 mod active_runtime;
+mod config_import;
 mod initial_identity;
 mod reconfigure;
 
@@ -237,6 +238,10 @@ pub struct ControlServiceState {
     endpoint_subscriptions: endpoint_subscriptions::EndpointSubscriptionRuntime,
     #[cfg(test)]
     remote_license_unbinds: Mutex<Vec<Uuid>>,
+    /// Scripted outcome of the online credential check an import performs, so
+    /// no test ever reaches the network.
+    #[cfg(test)]
+    import_credential_check: Mutex<config_import::CredentialCheck>,
 }
 
 #[cfg(windows)]
@@ -285,11 +290,42 @@ fn should_unbind_remote_license(identity: &WarpIdentity) -> bool {
         && identity.entitlement() != Some(ConsumerEntitlement::Free)
 }
 
+/// The endpoint pair an imported Consumer `config.json` carried. Either family
+/// may be absent, and a file without any endpoint leaves the settings alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ImportedConsumerEndpoint {
+    ipv4: Option<Ipv4Addr>,
+    ipv6: Option<Ipv6Addr>,
+}
+
+/// Configuration changes that must commit atomically with an identity.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct IdentityCommitEffects {
+    /// Zero Trust registered address pair, stored with the account.
+    managed_endpoint_ips: Option<ManagedEndpointIps>,
+    /// Imported Consumer address pair, applied to the shared endpoint.
+    consumer_endpoint: Option<ImportedConsumerEndpoint>,
+}
+
+impl IdentityCommitEffects {
+    fn managed(managed_endpoint_ips: Option<ManagedEndpointIps>) -> Self {
+        Self {
+            managed_endpoint_ips,
+            consumer_endpoint: None,
+        }
+    }
+}
+
 enum ProvisionedIdentity {
-    Consumer(WarpIdentity),
+    Consumer {
+        identity: WarpIdentity,
+        imported_endpoint: Option<ImportedConsumerEndpoint>,
+    },
     ZeroTrust {
         identity: WarpIdentity,
         endpoint_ips: ManagedEndpointIps,
+        /// Read from a user-selected file. No remote registration happened.
+        imported: bool,
     },
 }
 
@@ -302,6 +338,14 @@ enum IdentityProvisioningBoundary {
 }
 
 impl IdentityProvisioningBoundary {
+    /// The provider that already owns the profile, if any.
+    fn provider(&self) -> Option<&IdentityProvider> {
+        match self {
+            Self::Unclaimed => None,
+            Self::Provider(provider) => Some(provider),
+        }
+    }
+
     fn permits_consumer(&self) -> bool {
         matches!(
             self,
@@ -320,40 +364,74 @@ impl IdentityProvisioningBoundary {
 
 impl ProvisionedIdentity {
     fn consumer(identity: WarpIdentity) -> Self {
-        Self::Consumer(identity)
+        Self::Consumer {
+            identity,
+            imported_endpoint: None,
+        }
+    }
+
+    fn imported_consumer(identity: WarpIdentity, endpoint: ImportedConsumerEndpoint) -> Self {
+        Self::Consumer {
+            identity,
+            imported_endpoint: Some(endpoint),
+        }
     }
 
     fn zero_trust(identity: WarpIdentity, endpoint: &EndpointSettings) -> Self {
         Self::ZeroTrust {
             identity,
             endpoint_ips: ManagedEndpointIps::from_endpoint(endpoint),
+            imported: false,
         }
     }
 
-    fn is_zero_trust(&self) -> bool {
-        matches!(self, Self::ZeroTrust { .. })
+    fn imported_zero_trust(identity: WarpIdentity, endpoint_ips: ManagedEndpointIps) -> Self {
+        Self::ZeroTrust {
+            identity,
+            endpoint_ips,
+            imported: true,
+        }
+    }
+
+    /// True only when this attempt registered a new Zero Trust device remotely.
+    /// An import registers nothing, so a later local failure must not be
+    /// reported as "registration completed remotely".
+    fn registered_zero_trust_remotely(&self) -> bool {
+        matches!(
+            self,
+            Self::ZeroTrust {
+                imported: false,
+                ..
+            }
+        )
     }
 
     fn identity(&self) -> &WarpIdentity {
         match self {
-            Self::Consumer(identity) | Self::ZeroTrust { identity, .. } => identity,
+            Self::Consumer { identity, .. } | Self::ZeroTrust { identity, .. } => identity,
         }
     }
 
-    fn managed_endpoint_ips(&self) -> Option<&ManagedEndpointIps> {
+    fn commit_effects(&self) -> IdentityCommitEffects {
         match self {
-            Self::Consumer(_) => None,
-            Self::ZeroTrust { endpoint_ips, .. } => Some(endpoint_ips),
+            Self::Consumer {
+                imported_endpoint, ..
+            } => IdentityCommitEffects {
+                managed_endpoint_ips: None,
+                consumer_endpoint: *imported_endpoint,
+            },
+            Self::ZeroTrust { endpoint_ips, .. } => {
+                IdentityCommitEffects::managed(Some(endpoint_ips.clone()))
+            }
         }
     }
 
-    fn into_parts(self) -> (WarpIdentity, Option<ManagedEndpointIps>) {
+    fn into_parts(self) -> (WarpIdentity, IdentityCommitEffects) {
+        let effects = self.commit_effects();
         match self {
-            Self::Consumer(identity) => (identity, None),
-            Self::ZeroTrust {
-                identity,
-                endpoint_ips,
-            } => (identity, Some(endpoint_ips)),
+            Self::Consumer { identity, .. } | Self::ZeroTrust { identity, .. } => {
+                (identity, effects)
+            }
         }
     }
 }
@@ -661,6 +739,8 @@ impl ControlService {
                 ),
                 #[cfg(test)]
                 remote_license_unbinds: Mutex::new(Vec::new()),
+                #[cfg(test)]
+                import_credential_check: Mutex::new(config_import::CredentialCheck::default()),
             }),
         })
     }
@@ -4162,15 +4242,28 @@ impl ControlService {
         }
 
         let manual_secret = Zeroizing::new(request.warp_secret);
-        if !manual_secret.is_empty() {
-            return Err(ControlServiceError::FeatureRemoved("WARP Secret import"));
-        }
         let license_key = Zeroizing::new(request.license_key);
         let method = v1::IdentityProvisioningMethod::try_from(request.method)
             .unwrap_or(v1::IdentityProvisioningMethod::Unspecified);
+        let importing = method == v1::IdentityProvisioningMethod::ImportSecret;
+        if !importing && !manual_secret.is_empty() {
+            return Err(ControlServiceError::InvalidRequest(
+                "a configuration file is only valid for the import method".to_owned(),
+            ));
+        }
+        let existing_boundary = self.load_identity_provisioning_boundary(profile_id).await?;
+        if importing {
+            if !license_key.is_empty() {
+                return Err(ControlServiceError::InvalidRequest(
+                    "an imported configuration must not contain a License Key".to_owned(),
+                ));
+            }
+            // An import never replaces working credentials: it repairs a
+            // profile whose identity is missing or unreadable.
+            self.ensure_identity_importable(profile_id).await?;
+        }
         let options = registration_options(request.device_name, request.locale);
         let client = ConsumerRegistrationClient::new()?;
-        let existing_boundary = self.load_identity_provisioning_boundary(profile_id).await?;
         let provisioned = match method {
             v1::IdentityProvisioningMethod::Register => {
                 if !license_key.is_empty() {
@@ -4215,7 +4308,12 @@ impl ControlService {
                 ProvisionedIdentity::zero_trust(result.identity, &result.endpoint)
             }
             v1::IdentityProvisioningMethod::ImportSecret => {
-                return Err(ControlServiceError::FeatureRemoved("WARP Secret import"));
+                self.import_upstream_identity(
+                    &manual_secret,
+                    request.zero_trust.as_ref(),
+                    &existing_boundary,
+                )
+                .await?
             }
             // Older clients did not send this field. Preserve their existing
             // license-key based Consumer provisioning behavior.
@@ -4235,11 +4333,16 @@ impl ControlService {
             }
         };
 
-        let is_zero_trust = provisioned.is_zero_trust();
+        let is_zero_trust = provisioned.registered_zero_trust_remotely();
         let _identity_lease = self.identity_execution_lease().await?;
         let _mutation = self.mutation_lock.lock().await;
         if let Err(error) = self.ensure_profile_exists(profile_id).await {
             return Err(Self::after_zero_trust_registration(error, is_zero_trust));
+        }
+        if importing {
+            // The earlier check ran without the lock; credentials may have
+            // appeared meanwhile.
+            self.ensure_identity_importable(profile_id).await?;
         }
         let current_boundary = match self.load_identity_provisioning_boundary(profile_id).await {
             Ok(boundary) => boundary,
@@ -4262,9 +4365,9 @@ impl ControlService {
                 return Err(Self::after_zero_trust_registration(error, is_zero_trust));
             }
         }
-        let (identity, managed_endpoint_ips) = provisioned.into_parts();
+        let (identity, effects) = provisioned.into_parts();
         if let Err(error) = self
-            .replace_identity_locked(profile_id, identity, managed_endpoint_ips)
+            .replace_identity_with_effects_locked(profile_id, identity, effects)
             .await
         {
             return Err(Self::after_zero_trust_registration(error, is_zero_trust));
@@ -4302,9 +4405,9 @@ impl ControlService {
 
         let provisioned = self.register_initial_identity(provisioning).await?;
 
-        let is_zero_trust = provisioned.is_zero_trust();
+        let is_zero_trust = provisioned.registered_zero_trust_remotely();
         let identity_provider = provisioned.identity().provider().clone();
-        let managed_endpoint_ips = provisioned.managed_endpoint_ips().cloned();
+        let effects = provisioned.commit_effects();
 
         let _identity_lease = self.identity_execution_lease().await?;
         let _mutation = self.mutation_lock.lock().await;
@@ -4336,20 +4439,15 @@ impl ControlService {
             return Err(Self::after_zero_trust_registration(error, is_zero_trust));
         }
 
-        self.commit_pending_profile_identity(
-            profile,
-            identity_provider,
-            managed_endpoint_ips,
-            is_zero_trust,
-        )
-        .await
+        self.commit_pending_profile_identity(profile, identity_provider, effects, is_zero_trust)
+            .await
     }
 
     async fn commit_pending_profile_identity(
         &self,
         profile: Profile,
         identity_provider: IdentityProvider,
-        managed_endpoint_ips: Option<ManagedEndpointIps>,
+        effects: IdentityCommitEffects,
         is_zero_trust: bool,
     ) -> Result<(), ControlServiceError> {
         let profile_id = profile.id;
@@ -4368,7 +4466,8 @@ impl ControlService {
         committed
             .identity_bindings
             .insert(profile.id, identity_provider);
-        if let Err(error) = committed.insert_account(profile.id, profile.name, managed_endpoint_ips)
+        if let Err(error) =
+            committed.insert_account(profile.id, profile.name, effects.managed_endpoint_ips)
         {
             self.abort_pending_identity_creation(profile.id).await;
             return Err(Self::after_zero_trust_registration(
@@ -4377,7 +4476,10 @@ impl ControlService {
             ));
         }
         committed.set_consumer_entitlement(profile.id, entitlement);
-        if let Err(error) = self.persist(committed).await {
+        if let Err(error) = self
+            .persist_with_imported_endpoint(committed, profile_id, effects.consumer_endpoint)
+            .await
+        {
             let _ = self.vault.delete_identity(profile_id).await;
             self.abort_pending_identity_creation(profile_id).await;
             return Err(Self::after_zero_trust_registration(error, is_zero_trust));
@@ -4649,9 +4751,11 @@ impl ControlService {
         }
         let profile_id = parse_profile_id(&request.profile_id)?;
         self.ensure_profile_exists(profile_id).await?;
-        Self::require_consumer_identity(&self.load_identity_provider(profile_id).await?)?;
         let identity = self.load_warp_identity(profile_id).await?;
-        let secret = identity.to_portable_secret_json()?;
+        let endpoints = self
+            .upstream_export_endpoints(profile_id, &identity)
+            .await?;
+        let secret = identity.to_upstream_config_json(&endpoints)?;
         let destination = std::path::PathBuf::from(request.destination);
         tokio::task::spawn_blocking(move || {
             sensitive_output::export_secret_noclobber(&destination, &secret)
@@ -4859,7 +4963,21 @@ impl ControlService {
         new_identity: WarpIdentity,
         managed_endpoint_ips: Option<ManagedEndpointIps>,
     ) -> Result<(), ControlServiceError> {
-        self.replace_identity_records_locked(profile_id, &new_identity, managed_endpoint_ips)
+        self.replace_identity_with_effects_locked(
+            profile_id,
+            new_identity,
+            IdentityCommitEffects::managed(managed_endpoint_ips),
+        )
+        .await
+    }
+
+    async fn replace_identity_with_effects_locked(
+        &self,
+        profile_id: Uuid,
+        new_identity: WarpIdentity,
+        effects: IdentityCommitEffects,
+    ) -> Result<(), ControlServiceError> {
+        self.replace_identity_records_locked(profile_id, &new_identity, effects)
             .await
     }
 
@@ -4867,8 +4985,12 @@ impl ControlService {
         &self,
         profile_id: Uuid,
         new_identity: &WarpIdentity,
-        managed_endpoint_ips: Option<ManagedEndpointIps>,
+        effects: IdentityCommitEffects,
     ) -> Result<(), ControlServiceError> {
+        let IdentityCommitEffects {
+            managed_endpoint_ips,
+            consumer_endpoint,
+        } = effects;
         let new_provider = new_identity.provider().clone();
         let current = self.config.read().await.clone();
         if current.account(profile_id).is_none() {
@@ -4900,7 +5022,6 @@ impl ControlService {
         if let Some(account) = next.account_mut(profile_id) {
             account.zero_trust_subscription_id = None;
         }
-
         let previous = match self.load_warp_identity(profile_id).await {
             Ok(identity) => Some(identity),
             Err(
@@ -4943,7 +5064,13 @@ impl ControlService {
         if let Some(cleanup_id) = cleanup_id {
             next.pending_identity_deletions.push(cleanup_id);
         }
-        if let Err(error) = self.persist(next).await {
+        // Only this final write carries the shared-endpoint change. The staged
+        // journal written first does not, so an interrupted commit restores the
+        // identity and the endpoint together.
+        if let Err(error) = self
+            .persist_with_imported_endpoint(next, profile_id, consumer_endpoint)
+            .await
+        {
             if new_identity.license().is_some() {
                 let _ = ConsumerRegistrationClient::new()?
                     .unbind_license(new_identity)
@@ -5444,10 +5571,28 @@ impl ControlService {
 
     /// Account operations are serialized by the lifecycle lock, but settings
     /// saves are independent. Never copy their older network snapshot back.
-    async fn persist(&self, mut next: AppConfig) -> Result<(), ControlServiceError> {
+    async fn persist(&self, next: AppConfig) -> Result<(), ControlServiceError> {
+        self.persist_with_imported_endpoint(next, Uuid::nil(), None)
+            .await
+    }
+
+    /// [`Self::persist`], plus an imported Consumer endpoint applied to the
+    /// newest stored shared network settings inside the same write. A change
+    /// made to the caller's snapshot would be discarded by the network copy
+    /// above, so it must be made here.
+    async fn persist_with_imported_endpoint(
+        &self,
+        mut next: AppConfig,
+        profile_id: Uuid,
+        endpoint: Option<ImportedConsumerEndpoint>,
+    ) -> Result<(), ControlServiceError> {
         self.update_config(move |latest| {
             next.network = latest.network.clone();
             next.initial_identity_operation = latest.initial_identity_operation.clone();
+            if let Some(endpoint) = endpoint {
+                next.apply_imported_consumer_endpoint(profile_id, endpoint.ipv4, endpoint.ipv6)
+                    .map_err(ControlServiceError::configuration)?;
+            }
             *latest = next;
             Ok(())
         })
@@ -5496,8 +5641,6 @@ pub enum ControlServiceError {
     InvalidRequest(String),
     #[error("the requested feature is not available yet: {0}")]
     FeatureUnavailable(&'static str),
-    #[error("the requested feature has been removed: {0}")]
-    FeatureRemoved(&'static str),
     #[error("invalid profile configuration: {0}")]
     InvalidConfiguration(String),
     #[error("invalid direct DNS configuration: {message}")]
@@ -5554,6 +5697,14 @@ pub enum ControlServiceError {
     },
     #[error("Cloudflare terms must be accepted before identity provisioning")]
     TermsNotAccepted,
+    #[error("the configuration file cannot be imported: {0}")]
+    ImportConfig(#[from] usque_core::UpstreamConfigError),
+    #[error("Cloudflare rejected the credentials in the imported configuration")]
+    ImportCredentialsRejected,
+    #[error(
+        "this account already has a working identity; import into a new account or after its identity is lost"
+    )]
+    ImportIdentityExists,
     #[error("the manually entered WARP Secret is not UTF-8")]
     InvalidManualSecretEncoding,
     #[error("the WARP License Key is not UTF-8")]
@@ -5653,7 +5804,6 @@ impl ControlServiceError {
             Self::InvalidProxyAuth(_) => ("CONFIGURATION_INVALID", false),
             Self::ProxyAuthApplyFailed => ("PROXY_AUTH_APPLY_FAILED", true),
             Self::FeatureUnavailable(_) => ("FEATURE_UNAVAILABLE", false),
-            Self::FeatureRemoved(_) => ("FEATURE_REMOVED", false),
             Self::ProfileNotFound(_) => ("PROFILE_NOT_FOUND", false),
             Self::AlreadyConnected(_) => ("ALREADY_CONNECTED", false),
             Self::LastProfile => ("LAST_PROFILE", false),
@@ -5693,6 +5843,9 @@ impl ControlServiceError {
                 code, retryable, ..
             } => (*code, *retryable),
             Self::TermsNotAccepted => ("TERMS_NOT_ACCEPTED", false),
+            Self::ImportConfig(error) => (error.code(), false),
+            Self::ImportCredentialsRejected => ("IMPORT_CREDENTIALS_REJECTED", false),
+            Self::ImportIdentityExists => ("IMPORT_IDENTITY_EXISTS", false),
             Self::InvalidManualSecretEncoding | Self::Identity(_) => ("INVALID_WARP_SECRET", false),
             Self::InvalidLicenseEncoding => ("INVALID_LICENSE_KEY", false),
             Self::IdentityProviderChangeUnsupported => {
@@ -6761,6 +6914,7 @@ fn current_capabilities() -> v1::Capabilities {
         system_start: cfg!(any(windows, target_os = "android", target_os = "linux")),
         license_management: true,
         warp_secret_export: true,
+        warp_config_import: true,
         diagnostics_sessions: true,
         connection_timeline: true,
         deep_diagnostics: true,
@@ -9067,10 +9221,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn identity_provisioning_requires_terms_and_valid_utf8() {
+    async fn identity_provisioning_requires_terms_and_a_well_formed_import_file() {
         let directory = tempfile::tempdir().expect("tempdir");
-        let service = ControlService::open(ConfigStore::new(directory.path().join("config.json")))
-            .expect("service");
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(directory.path().join("config.json")),
+            Arc::new(MemoryVault::default()),
+        )
+        .expect("service");
         let profile_id = service.config_snapshot().await.profiles[0].id.to_string();
 
         let terms = service
@@ -9093,11 +9250,13 @@ mod tests {
             Some("TERMS_NOT_ACCEPTED")
         );
 
-        let encoding = service
+        // A file is only meaningful for the import method; any other method
+        // must not silently ignore (or later reuse) secret-bearing bytes.
+        let stray = service
             .handle(request(
-                "encoding",
+                "stray",
                 control_request::Payload::ProvisionIdentity(v1::ProvisionIdentityRequest {
-                    profile_id,
+                    profile_id: profile_id.clone(),
                     warp_secret: vec![0xff],
                     terms_accepted: true,
                     locale: "en_US".to_owned(),
@@ -9109,13 +9268,33 @@ mod tests {
             ))
             .await;
         assert_eq!(
+            stray.error.as_ref().map(|error| error.code.as_str()),
+            Some("INVALID_ARGUMENT")
+        );
+
+        let encoding = service
+            .handle(request(
+                "encoding",
+                control_request::Payload::ProvisionIdentity(v1::ProvisionIdentityRequest {
+                    profile_id,
+                    warp_secret: vec![0xff],
+                    terms_accepted: true,
+                    locale: "en_US".to_owned(),
+                    device_name: String::new(),
+                    license_key: Vec::new(),
+                    method: v1::IdentityProvisioningMethod::ImportSecret as i32,
+                    zero_trust: None,
+                }),
+            ))
+            .await;
+        assert_eq!(
             encoding.error.as_ref().map(|error| error.code.as_str()),
-            Some("FEATURE_REMOVED")
+            Some("IMPORT_CONFIG_INVALID")
         );
     }
 
     #[tokio::test]
-    async fn removed_secret_import_cannot_leave_a_partial_profile_transaction() {
+    async fn rejected_config_import_cannot_leave_a_partial_profile_transaction() {
         let directory = tempfile::tempdir().expect("tempdir");
         let config_path = directory.path().join("config.json");
         let vault = Arc::new(MemoryVault::default());
@@ -9151,7 +9330,7 @@ mod tests {
             .await;
         assert_eq!(
             rejected.error.as_ref().map(|error| error.code.as_str()),
-            Some("FEATURE_REMOVED")
+            Some("IMPORT_CONFIG_INVALID")
         );
         let rejected_config = service.config_snapshot().await;
         assert!(
@@ -9765,6 +9944,9 @@ mod tests {
             service.copy_license_key(profile_id).await,
             Err(ControlServiceError::IdentityOperationUnsupported)
         ));
+        // A Zero Trust file is only useful with the organization's address
+        // pair, which this account does not have yet (see the config_import
+        // tests for the exports that do).
         assert!(matches!(
             service
                 .export_warp_secret(v1::ExportWarpSecretRequest {
@@ -9773,8 +9955,9 @@ mod tests {
                     confirmed: true,
                 })
                 .await,
-            Err(ControlServiceError::IdentityOperationUnsupported)
+            Err(ControlServiceError::InvalidStoredIdentity)
         ));
+        assert!(!directory.path().join("secret.json").exists());
 
         vault
             .delete(profile_id, SecretRecord::AccessToken)
@@ -10215,7 +10398,7 @@ mod tests {
             .commit_pending_profile_identity(
                 profile,
                 IdentityProvider::zero_trust("example-team").unwrap(),
-                Some(managed),
+                IdentityCommitEffects::managed(Some(managed)),
                 true,
             )
             .await;
