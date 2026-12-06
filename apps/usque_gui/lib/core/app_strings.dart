@@ -6,6 +6,7 @@ import '../models/endpoint_subscriptions.dart';
 import 'l10n/ads.dart';
 import 'l10n/catalogs.dart';
 import 'l10n/chain.dart';
+import 'l10n/config_transfer.dart';
 import 'l10n/diagnostics.dart';
 import 'l10n/endpoint_presets.dart';
 import 'l10n/endpoint_subscriptions.dart';
@@ -117,6 +118,9 @@ class AppStrings {
         kEndpointSubscriptionCatalogs[catalogId] ??
         kEndpointSubscriptionCatalogs['en']!;
     if (subs.containsKey(key)) return subs[key]!;
+    final transfer =
+        kConfigTransferCatalogs[catalogId] ?? kConfigTransferCatalogs['en']!;
+    if (transfer.containsKey(key)) return transfer[key]!;
     final values = kCatalogs[catalogId] ?? kEnCatalog;
     return values[key] ?? kEnCatalog[key] ?? key;
   }
@@ -219,6 +223,10 @@ class AppStrings {
         !_featureTablesComplete(
           kEndpointSubscriptionCatalogs,
           kEndpointSubscriptionCatalogs['en']!,
+        ) ||
+        !_featureTablesComplete(
+          kConfigTransferCatalogs,
+          kConfigTransferCatalogs['en']!,
         )) {
       return false;
     }
@@ -318,6 +326,7 @@ class AppStrings {
     scan(kEndpointPresetCatalogs, kEndpointPresetCatalogs['en']!);
     scan(kUxRefinementCatalogs, kUxRefinementCatalogs['en']!);
     scan(kEndpointSubscriptionCatalogs, kEndpointSubscriptionCatalogs['en']!);
+    scan(kConfigTransferCatalogs, kConfigTransferCatalogs['en']!);
     for (final catalogEntry in kWindowsAdapterCleanupCatalogs.entries) {
       if (catalogEntry.key == 'en') {
         continue;
@@ -368,6 +377,10 @@ class AppStrings {
         !_placeholdersPreserved(
           kEndpointSubscriptionCatalogs['en']!,
           kEndpointSubscriptionCatalogs.values,
+        ) ||
+        !_placeholdersPreserved(
+          kConfigTransferCatalogs['en']!,
+          kConfigTransferCatalogs.values,
         )) {
       return false;
     }

@@ -37,6 +37,7 @@ class DesktopEngineClient
         ProtonVpnClient,
         ProtonHumanVerificationClient,
         InitialIdentityClient,
+        IdentityConfigurationClient,
         LinuxServiceClient,
         MacosServiceClient,
         MacosKeychainClient,
@@ -162,6 +163,106 @@ class DesktopEngineClient
     } finally {
       license.fillRange(0, license.length, 0);
       callback.fillRange(0, callback.length, 0);
+    }
+  });
+
+  @override
+  Future<IdentityConfigurationFile?> pickIdentityConfiguration() =>
+      pickIdentityConfigurationFile();
+
+  /// `IdentityProvisioning` for the import method, encoded. The file travels
+  /// as the request's secret bytes; the optional team name is the only other
+  /// input. The caller overwrites the result once the request is sent.
+  Uint8List _configurationProvisioning(
+    IdentityConfigurationFile file,
+    String? teamName,
+  ) {
+    final provisioning = ControlPayloadWriter()
+      ..enumeration(
+        1,
+        _identityProvisioningWireValue(IdentityProvisioningMethod.importConfig),
+      )
+      ..bytes(2, file.bytes)
+      ..boolean(3, true)
+      ..string(4, Platform.localeName);
+    final team = teamName?.trim() ?? '';
+    if (team.isNotEmpty) {
+      provisioning.message(
+        7,
+        (ControlPayloadWriter()..string(1, team)).takeBytes(),
+      );
+    }
+    return provisioning.takeBytes();
+  }
+
+  void _wipeBuffer(Uint8List bytes) => bytes.fillRange(0, bytes.length, 0);
+
+  @override
+  Future<InitialIdentityState> initializeIdentityFromConfiguration(
+    UsqueProfile profile, {
+    required String operationId,
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) => _serialized(() async {
+    final provisioning = _configurationProvisioning(file, teamName);
+    final encoded =
+        (ControlPayloadWriter()
+              ..string(1, operationId)
+              ..string(2, profile.id)
+              ..message(3, provisioning))
+            .takeBytes();
+    try {
+      return _requireInitialIdentityState(await _request(49, encoded));
+    } finally {
+      _wipeBuffer(provisioning);
+      _wipeBuffer(encoded);
+    }
+  });
+
+  @override
+  Future<ProfileCatalog> createProfileFromConfiguration(
+    UsqueProfile profile, {
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) => _serialized(() async {
+    final provisioning = _configurationProvisioning(file, teamName);
+    final encoded =
+        (ControlPayloadWriter()
+              ..message(1, _codec.encodeProfile(profile))
+              ..message(2, provisioning))
+            .takeBytes();
+    try {
+      return _codec.requireProfileCatalog(await _request(26, encoded));
+    } finally {
+      _wipeBuffer(provisioning);
+      _wipeBuffer(encoded);
+    }
+  });
+
+  @override
+  Future<void> provisionIdentityFromConfiguration(
+    UsqueProfile profile, {
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) => _serialized(() async {
+    final payload = ControlPayloadWriter()
+      ..string(1, profile.id)
+      ..bytes(2, file.bytes)
+      ..boolean(3, true)
+      ..string(4, Platform.localeName)
+      ..enumeration(
+        7,
+        _identityProvisioningWireValue(IdentityProvisioningMethod.importConfig),
+      );
+    final team = teamName?.trim() ?? '';
+    if (team.isNotEmpty) {
+      payload.message(8, (ControlPayloadWriter()..string(1, team)).takeBytes());
+    }
+    final encoded = payload.takeBytes();
+    try {
+      await _request(23, encoded);
+    } finally {
+      _wipeBuffer(encoded);
     }
   });
 
@@ -1459,5 +1560,6 @@ int _identityProvisioningWireValue(IdentityProvisioningMethod method) {
     IdentityProvisioningMethod.register => 1,
     IdentityProvisioningMethod.registerWithLicense => 3,
     IdentityProvisioningMethod.zeroTrust => 4,
+    IdentityProvisioningMethod.importConfig => 2,
   };
 }

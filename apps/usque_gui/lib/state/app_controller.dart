@@ -182,6 +182,54 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  /// Whether an account's identity can come from an upstream `config.json`.
+  /// Both the client surface and the Engine must offer it.
+  bool get supportsConfigImport =>
+      _engine is IdentityConfigurationClient &&
+      (engineCapabilities?.warpConfigImport ?? false);
+
+  /// Lets the user choose one `config.json`. Null when the dialog was
+  /// cancelled. The caller owns the returned file and must [wipe] it.
+  Future<IdentityConfigurationFile?> pickIdentityConfiguration() {
+    final engine = _engine;
+    if (engine is IdentityConfigurationClient) {
+      return (engine as IdentityConfigurationClient)
+          .pickIdentityConfiguration();
+    }
+    throw const EngineException(
+      'IMPORT_UNAVAILABLE',
+      'Configuration import is unavailable.',
+    );
+  }
+
+  /// The import client for [file], or the failure the user should see. A file
+  /// the picker could not read never reaches the Engine.
+  IdentityConfigurationClient _configurationClient(
+    IdentityConfigurationFile? file,
+  ) {
+    final engine = _engine;
+    if (engine is! IdentityConfigurationClient ||
+        !(engineCapabilities?.warpConfigImport ?? false)) {
+      throw const EngineException(
+        'IMPORT_UNAVAILABLE',
+        'Configuration import is unavailable.',
+      );
+    }
+    if (file == null) {
+      throw const EngineException(
+        'IMPORT_FILE_REQUIRED',
+        'Choose a configuration file first.',
+      );
+    }
+    if (!file.isUsable) {
+      throw EngineException(
+        file.errorCode ?? 'IMPORT_CONFIG_INVALID',
+        'The configuration file cannot be used.',
+      );
+    }
+    return engine as IdentityConfigurationClient;
+  }
+
   AppController(
     EngineClient engine, {
     UpdateDownloader? updateDownloader,
@@ -1404,6 +1452,7 @@ class AppController extends ChangeNotifier {
     String? licenseKey,
     String? teamName,
     String? callbackUri,
+    IdentityConfigurationFile? configuration,
   }) async {
     if (_disposed || _clearing || _onboardingSubmitting) return false;
     if (!onboardingTermsAccepted) {
@@ -1460,6 +1509,10 @@ class AppController extends ChangeNotifier {
                   onboardingPhase == OnboardingPhase.unavailable) {
                 return;
               }
+              // An unusable file fails here, before any setup state changes.
+              if (method == IdentityProvisioningMethod.importConfig) {
+                _configurationClient(configuration);
+              }
               final profileId = _onboardingProfileId ?? activeProfileId;
               final profile = profiles.firstWhere(
                 (profile) => profile.id == profileId,
@@ -1482,15 +1535,25 @@ class AppController extends ChangeNotifier {
               onboardingPhase = OnboardingPhase.submitting;
               _notifyListeners();
               try {
-                final state = await (engine as InitialIdentityClient)
-                    .initializeIdentity(
-                      profile,
-                      operationId: _onboardingOperationId!,
-                      method: method,
-                      licenseKey: licenseKey,
-                      teamName: teamName,
-                      callbackUri: callbackUri,
-                    );
+                final operationId = _onboardingOperationId!;
+                final state = method == IdentityProvisioningMethod.importConfig
+                    ? await _configurationClient(
+                        configuration,
+                      ).initializeIdentityFromConfiguration(
+                        profile,
+                        operationId: operationId,
+                        file: configuration!,
+                        teamName: teamName,
+                      )
+                    : await (engine as InitialIdentityClient)
+                          .initializeIdentity(
+                            profile,
+                            operationId: operationId,
+                            method: method,
+                            licenseKey: licenseKey,
+                            teamName: teamName,
+                            callbackUri: callbackUri,
+                          );
                 if (_disposed || generation != _dataGeneration || _clearing) {
                   return;
                 }
@@ -1532,7 +1595,8 @@ class AppController extends ChangeNotifier {
               _acceptInitialIdentityState(confirmed, profileId);
               if (onboardingPhase != OnboardingPhase.ready) return;
             }
-            await _refreshProfileCatalog();
+            // A completed import may have set the shared endpoint.
+            await _refreshProfileCatalog(syncSharedNetwork: true);
             if (_disposed || generation != _dataGeneration || _clearing) return;
             final saved = await _writeOnboardingPreference(
               (preferences) =>
@@ -1718,7 +1782,7 @@ class AppController extends ChangeNotifier {
       if (_disposed || generation != _dataGeneration || _clearing) return;
       _acceptInitialIdentityState(resumed, profile.id);
       if (resumed.phase == InitialIdentityPhase.completed) {
-        await _refreshProfileCatalog();
+        await _refreshProfileCatalog(syncSharedNetwork: true);
       }
     }, affectsConnection: false);
   }
@@ -1747,7 +1811,7 @@ class AppController extends ChangeNotifier {
       if (_disposed || generation != _dataGeneration || _clearing) return false;
       _acceptInitialIdentityState(state, profileId);
       if (state.phase == InitialIdentityPhase.completed) {
-        await _refreshProfileCatalog();
+        await _refreshProfileCatalog(syncSharedNetwork: true);
         if (_disposed || generation != _dataGeneration || _clearing) {
           return false;
         }
@@ -1805,7 +1869,6 @@ class AppController extends ChangeNotifier {
           const {
             'INITIAL_IDENTITY_UNSUPPORTED',
             'ENGINE_UNAVAILABLE',
-            'FEATURE_REMOVED',
             'INVALID_REQUEST',
           }.contains(error.code);
       onboardingPhase = unsupported
@@ -2308,8 +2371,9 @@ class AppController extends ChangeNotifier {
 
   Future<void> _mutateIdentity(
     String profileId,
-    Future<void> Function() mutation,
-  ) async {
+    Future<void> Function() mutation, {
+    bool importedConfiguration = false,
+  }) async {
     final intent = _connectionIntent;
     final reconnect = profileId == activeProfileId && snapshot.isConnected;
     var committed = false;
@@ -2324,7 +2388,10 @@ class AppController extends ChangeNotifier {
       try {
         await mutation();
         committed = true;
-        await _refreshProfileCatalog();
+        await _refreshProfileCatalog(syncSharedNetwork: importedConfiguration);
+        // The file's endpoints are already stored; adopt them before any
+        // reconnect so the session and the settings page agree.
+        if (importedConfiguration) await networkSettings.refresh();
         refreshed = true;
       } finally {
         if (reconnect &&
@@ -2378,7 +2445,10 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshProfileCatalog() async {
+  /// Re-reads the catalog. [syncSharedNetwork] also adopts the Engine's shared
+  /// network: a configuration import can change the shared endpoint, which no
+  /// network-settings notification announces.
+  Future<void> _refreshProfileCatalog({bool syncSharedNetwork = false}) async {
     if (_clearing) return;
     final generation = _dataGeneration;
     final catalog = await _engine.importLegacyProfiles(
@@ -2391,6 +2461,9 @@ class AppController extends ChangeNotifier {
     activeProfileId = catalog.activeProfileId;
     profileIdentityStates = catalog.identityStates;
     profileIdentityStatuses = catalog.identityStatuses;
+    if (syncSharedNetwork) {
+      sharedNetwork = catalog.sharedNetwork ?? sharedNetwork;
+    }
     _rememberManagedAccounts();
     for (final apply in _pendingAccountViews) {
       apply();
@@ -3406,30 +3479,45 @@ class AppController extends ChangeNotifier {
     String? licenseKey,
     String? teamName,
     String? callbackUri,
+    IdentityConfigurationFile? configuration,
   }) async {
     final normalized = name.trim();
     if (normalized.isEmpty || normalized.runes.length > 64) return false;
     final profile = sharedNetwork.copyWith(id: _newUuidV4(), name: normalized);
     final generation = _dataGeneration;
+    final imported = method == IdentityProvisioningMethod.importConfig;
     ProfileCatalog? catalog;
     final success = await _run(() async {
-      catalog = await _engine.createProfileWithIdentity(
-        profile,
-        method: method,
-        licenseKey: licenseKey,
-        teamName: teamName,
-        callbackUri: callbackUri,
-      );
+      catalog = imported
+          ? await _configurationClient(
+              configuration,
+            ).createProfileFromConfiguration(
+              profile,
+              file: configuration!,
+              teamName: teamName,
+            )
+          : await _engine.createProfileWithIdentity(
+              profile,
+              method: method,
+              licenseKey: licenseKey,
+              teamName: teamName,
+              callbackUri: callbackUri,
+            );
       if (_disposed || generation != _dataGeneration || _clearing) return;
       _profilesLoaded = true;
       profiles = catalog!.profiles;
       activeProfileId = catalog!.activeProfileId;
       profileIdentityStates = catalog!.identityStates;
       profileIdentityStatuses = catalog!.identityStatuses;
+      if (imported) {
+        // The file's Consumer endpoints replace the shared endpoint.
+        sharedNetwork = catalog!.sharedNetwork ?? sharedNetwork;
+      }
       _rememberManagedAccounts();
       for (final apply in _pendingAccountViews) {
         apply();
       }
+      if (imported) await networkSettings.refresh();
     }, affectsConnection: false);
     return success;
   }
@@ -3440,17 +3528,28 @@ class AppController extends ChangeNotifier {
     String? licenseKey,
     String? teamName,
     String? callbackUri,
+    IdentityConfigurationFile? configuration,
   }) async {
+    final imported = method == IdentityProvisioningMethod.importConfig;
     return _run(
       () => _mutateIdentity(
         profile.id,
-        () => _engine.provisionIdentity(
-          profile,
-          method: method,
-          licenseKey: licenseKey,
-          teamName: teamName,
-          callbackUri: callbackUri,
-        ),
+        () => imported
+            ? _configurationClient(
+                configuration,
+              ).provisionIdentityFromConfiguration(
+                profile,
+                file: configuration!,
+                teamName: teamName,
+              )
+            : _engine.provisionIdentity(
+                profile,
+                method: method,
+                licenseKey: licenseKey,
+                teamName: teamName,
+                callbackUri: callbackUri,
+              ),
+        importedConfiguration: imported,
       ),
       affectsConnection: false,
       connectionIntent: _connectionIntent,

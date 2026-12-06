@@ -30,6 +30,144 @@ abstract interface class InitialIdentityClient {
   Future<InitialIdentityState> getInitialIdentityState(String profileId);
 }
 
+/// The largest `config.json` any layer accepts. A real file is about 1.5 KiB.
+const identityConfigurationMaxBytes = 32 * 1024;
+
+/// A `config.json` the platform picker read once. It carries the account's
+/// secrets, so it lives in memory only until it is submitted or discarded; it
+/// never holds a path or URI. The Engine does all parsing: this side only
+/// forwards the bytes.
+class IdentityConfigurationFile {
+  IdentityConfigurationFile({required this.name, required Uint8List bytes})
+    : errorCode = null {
+    _bytes = bytes;
+  }
+
+  /// A picked file that could not be used. It carries no bytes.
+  IdentityConfigurationFile.failed({
+    required this.name,
+    required String this.errorCode,
+  });
+
+  /// Display name only; never a directory.
+  final String name;
+  final String? errorCode;
+  Uint8List? _bytes;
+
+  bool get isUsable => errorCode == null && _bytes != null;
+
+  Uint8List get bytes =>
+      _bytes ?? (throw StateError('The configuration file was discarded.'));
+
+  /// Overwrites and drops the secrets. Safe to call more than once.
+  void wipe() {
+    final bytes = _bytes;
+    if (bytes != null) bytes.fillRange(0, bytes.length, 0);
+    _bytes = null;
+  }
+}
+
+/// Optional capability: importing an upstream usque `config.json` as an
+/// account's identity. Kept apart from [EngineClient] so an engine without it
+/// needs no placeholder methods.
+abstract interface class IdentityConfigurationClient {
+  /// Lets the user choose one file. Null when the dialog was cancelled.
+  Future<IdentityConfigurationFile?> pickIdentityConfiguration();
+
+  /// First-run setup from a file. Fills the same journal as the other methods.
+  Future<InitialIdentityState> initializeIdentityFromConfiguration(
+    UsqueProfile profile, {
+    required String operationId,
+    required IdentityConfigurationFile file,
+    String? teamName,
+  });
+
+  Future<ProfileCatalog> createProfileFromConfiguration(
+    UsqueProfile profile, {
+    required IdentityConfigurationFile file,
+    String? teamName,
+  });
+
+  /// Repairs a profile whose identity is missing or invalid; never replaces a
+  /// working one.
+  Future<void> provisionIdentityFromConfiguration(
+    UsqueProfile profile, {
+    required IdentityConfigurationFile file,
+    String? teamName,
+  });
+}
+
+/// Reads one `config.json` through the platform picker, shared by every
+/// platform's native bridge.
+Future<IdentityConfigurationFile?> pickIdentityConfigurationFile() async {
+  const channel = MethodChannel('io.github.georgexie2333.usque/engine');
+  Map<Object?, Object?>? picked;
+  try {
+    picked = await channel.invokeMapMethod<Object?, Object?>(
+      'readWarpConfiguration',
+    );
+  } on MissingPluginException {
+    throw const EngineException(
+      'IMPORT_FILE_UNAVAILABLE',
+      'File picker unavailable.',
+    );
+  } on PlatformException catch (error) {
+    final code = switch (error.code) {
+      'IMPORT_FILE_UNAVAILABLE' || 'IMPORT_FILE_BUSY' => error.code,
+      _ => 'IMPORT_FILE_READ_FAILED',
+    };
+    throw EngineException(code, 'The configuration file could not be read.');
+  }
+  if (picked == null) return null;
+  final name = _displayName(picked['name']);
+  final error = picked['error'];
+  if (error is String) {
+    return IdentityConfigurationFile.failed(
+      name: name,
+      errorCode: switch (error) {
+        'IMPORT_CONFIG_TOO_LARGE' => error,
+        _ => 'IMPORT_FILE_READ_FAILED',
+      },
+    );
+  }
+  final bytes = picked['bytes'];
+  if (bytes is! Uint8List || bytes.isEmpty) {
+    return IdentityConfigurationFile.failed(
+      name: name,
+      errorCode: 'IMPORT_FILE_READ_FAILED',
+    );
+  }
+  if (bytes.length > identityConfigurationMaxBytes) {
+    _wipeIfMutable(bytes);
+    return IdentityConfigurationFile.failed(
+      name: name,
+      errorCode: 'IMPORT_CONFIG_TOO_LARGE',
+    );
+  }
+  // Platform replies may be immutable. Keep and wipe only our own copy.
+  final owned = Uint8List.fromList(bytes);
+  _wipeIfMutable(bytes);
+  return IdentityConfigurationFile(name: name, bytes: owned);
+}
+
+void _wipeIfMutable(Uint8List bytes) {
+  try {
+    bytes.fillRange(0, bytes.length, 0);
+  } on UnsupportedError {
+    // An unmodifiable platform buffer cannot be wiped from here.
+  }
+}
+
+/// A file name for display: no control characters and a bounded length.
+String _displayName(Object? raw) {
+  final name = raw is String
+      ? raw.replaceAll(RegExp(r'[\u0000-\u001f\u007f]'), ' ').trim()
+      : '';
+  return name.runes.length <= 96
+      ? name
+      : '${String.fromCharCodes(name.runes.take(95))}…';
+}
+
 abstract interface class MacosKeychainClient {
   Future<EngineSnapshot> connect(
     UsqueProfile profile, {
@@ -439,6 +577,7 @@ class MethodChannelEngineClient
         ProtonHumanVerificationClient,
         EndpointSubscriptionClient,
         InitialIdentityClient,
+        IdentityConfigurationClient,
         OnboardingPermissionsClient,
         ControlOperationClient,
         AdsRulesClient {
@@ -507,6 +646,71 @@ class MethodChannelEngineClient
       );
     }
     return InitialIdentityState.fromMap(value);
+  }
+
+  @override
+  Future<IdentityConfigurationFile?> pickIdentityConfiguration() =>
+      pickIdentityConfigurationFile();
+
+  @override
+  Future<InitialIdentityState> initializeIdentityFromConfiguration(
+    UsqueProfile profile, {
+    required String operationId,
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) async {
+    final value = await _invoke<Map<Object?, Object?>>('initializeIdentity', {
+      'operation_id': operationId,
+      'profile_id': profile.id,
+      'method': IdentityProvisioningMethod.importConfig.name,
+      'resume_only': false,
+      'configuration': file.bytes,
+      'team_name': teamName,
+      'terms_accepted': true,
+      'locale': PlatformDispatcher.instance.locale.toLanguageTag(),
+    }).timeout(identityRegistrationTimeout);
+    if (value == null) {
+      throw const EngineException(
+        'INITIAL_IDENTITY_UNSUPPORTED',
+        'Initial setup unavailable.',
+      );
+    }
+    return InitialIdentityState.fromMap(value);
+  }
+
+  @override
+  Future<ProfileCatalog> createProfileFromConfiguration(
+    UsqueProfile profile, {
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) async => _profileCatalogFromMap(
+    await _invoke<Map<Object?, Object?>>(
+      'createProfileWithIdentity',
+      <String, Object?>{
+        'profile': profile.toMap(),
+        'method': IdentityProvisioningMethod.importConfig.name,
+        'configuration': file.bytes,
+        'team_name': teamName,
+        'terms_accepted': true,
+        'locale': PlatformDispatcher.instance.locale.toLanguageTag(),
+      },
+    ),
+  );
+
+  @override
+  Future<void> provisionIdentityFromConfiguration(
+    UsqueProfile profile, {
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) async {
+    await _invoke<void>('provisionIdentity', <String, Object?>{
+      'profile_id': profile.id,
+      'method': IdentityProvisioningMethod.importConfig.name,
+      'configuration': file.bytes,
+      'team_name': teamName,
+      'terms_accepted': true,
+      'locale': PlatformDispatcher.instance.locale.toLanguageTag(),
+    });
   }
 
   @override
@@ -953,18 +1157,23 @@ class MethodChannelEngineClient
     String? teamName,
     String? callbackUri,
   }) async {
-    final result = await _invoke<Map<Object?, Object?>>(
-      'createProfileWithIdentity',
-      <String, Object?>{
-        'profile': profile.toMap(),
-        'method': method.name,
-        'license_key': licenseKey,
-        'team_name': teamName,
-        'callback_uri': callbackUri,
-        'terms_accepted': true,
-        'locale': PlatformDispatcher.instance.locale.toLanguageTag(),
-      },
+    return _profileCatalogFromMap(
+      await _invoke<Map<Object?, Object?>>(
+        'createProfileWithIdentity',
+        <String, Object?>{
+          'profile': profile.toMap(),
+          'method': method.name,
+          'license_key': licenseKey,
+          'team_name': teamName,
+          'callback_uri': callbackUri,
+          'terms_accepted': true,
+          'locale': PlatformDispatcher.instance.locale.toLanguageTag(),
+        },
+      ),
     );
+  }
+
+  ProfileCatalog _profileCatalogFromMap(Map<Object?, Object?>? result) {
     final map = result ?? const <Object?, Object?>{};
     final profiles =
         (map['profiles'] as List?)

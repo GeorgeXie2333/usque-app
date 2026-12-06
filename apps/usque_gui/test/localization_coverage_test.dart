@@ -8,6 +8,7 @@ import 'package:usque/core/iso_countries.dart';
 import 'package:usque/core/l10n/ads.dart';
 import 'package:usque/core/l10n/catalogs.dart';
 import 'package:usque/core/l10n/chain.dart';
+import 'package:usque/core/l10n/config_transfer.dart';
 import 'package:usque/core/l10n/countries.dart';
 import 'package:usque/core/l10n/diagnostics.dart';
 import 'package:usque/core/l10n/endpoint_presets.dart';
@@ -34,6 +35,7 @@ const _tables = {
   'main': kCatalogs,
   'ads': kAdsCatalogs,
   'chain': kChainCatalogs,
+  'config transfer': kConfigTransferCatalogs,
   'diagnostics': kDiagnosticsCatalogs,
   'endpoint presets': kEndpointPresetCatalogs,
   'endpoint subscriptions': kEndpointSubscriptionCatalogs,

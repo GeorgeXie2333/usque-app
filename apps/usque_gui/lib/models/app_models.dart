@@ -264,7 +264,14 @@ class DirectDnsSettings {
   );
 }
 
-enum IdentityProvisioningMethod { register, registerWithLicense, zeroTrust }
+/// How an account's identity is obtained. [importConfig] reads a `config.json`
+/// that upstream usque or another Usque wrote; it registers nothing.
+enum IdentityProvisioningMethod {
+  register,
+  registerWithLicense,
+  zeroTrust,
+  importConfig,
+}
 
 enum IdentityProvider { consumer, zeroTrust }
 
@@ -2296,6 +2303,7 @@ class EngineCapabilities {
     this.endpointSubscriptionDomainEndpoints = false,
     this.endpointSubscriptionProbe = false,
     this.endpointSubscriptionConnectedTunProbe = false,
+    this.warpConfigImport = false,
   });
 
   factory EngineCapabilities.fromMap(
@@ -2369,6 +2377,7 @@ class EngineCapabilities {
     endpointSubscriptionProbe: map['endpoint_subscription_probe'] == true,
     endpointSubscriptionConnectedTunProbe:
         map['endpoint_subscription_connected_tun_probe'] == true,
+    warpConfigImport: map['warp_config_import'] == true,
   );
 
   final bool vpn;
@@ -2432,6 +2441,10 @@ class EngineCapabilities {
   final bool endpointSubscriptionProbe;
   final bool endpointSubscriptionConnectedTunProbe;
 
+  /// The Engine can import an upstream `config.json` and export one for
+  /// Consumer and Zero Trust accounts.
+  final bool warpConfigImport;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -2486,7 +2499,8 @@ class EngineCapabilities {
               other.endpointSubscriptionDomainEndpoints &&
           endpointSubscriptionProbe == other.endpointSubscriptionProbe &&
           endpointSubscriptionConnectedTunProbe ==
-              other.endpointSubscriptionConnectedTunProbe;
+              other.endpointSubscriptionConnectedTunProbe &&
+          warpConfigImport == other.warpConfigImport;
 
   @override
   int get hashCode => Object.hash(
@@ -2539,6 +2553,7 @@ class EngineCapabilities {
       endpointSubscriptionDomainEndpoints,
       endpointSubscriptionProbe,
       endpointSubscriptionConnectedTunProbe,
+      warpConfigImport,
     ),
   );
 }

@@ -1941,6 +1941,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var endpointSubscriptionDomainEndpoints = false;
   var endpointSubscriptionProbe = false;
   var endpointSubscriptionConnectedTunProbe = false;
+  var warpConfigImport = false;
   while (!reader.isDone) {
     final field = reader.field();
     switch (field.number) {
@@ -2048,6 +2049,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         endpointSubscriptionProbe = reader.varint(field) != 0;
       case 63:
         endpointSubscriptionConnectedTunProbe = reader.varint(field) != 0;
+      case 64:
+        warpConfigImport = reader.varint(field) != 0;
       case 24:
         final values = field.wireType == 2 ? reader.message(field) : null;
         if (values != null && values.isDone) break;
@@ -2114,6 +2117,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     endpointSubscriptionProbe: endpointSubscriptionProbe,
     endpointSubscriptionConnectedTunProbe:
         endpointSubscriptionConnectedTunProbe,
+    warpConfigImport: warpConfigImport,
   );
 }
 
