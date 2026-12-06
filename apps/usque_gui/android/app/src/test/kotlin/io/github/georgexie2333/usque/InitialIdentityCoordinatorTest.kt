@@ -2,6 +2,7 @@ package io.github.georgexie2333.usque
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -139,7 +140,43 @@ class InitialIdentityCoordinatorTest {
         assertTrue(fixture.commands.none { it.contains("replacement") })
     }
 
+    @Test
+    fun anImportedConsumerPairAndTierReachTheCompletingCommandAndNothingElseDoes() {
+        val fixture = Fixture()
+        fixture.coordinator.initialize(fixture.request) { commit ->
+            fixture.registrations++
+            commit(
+                JSONObject()
+                    .put("consumer_endpoint_ipv4", "198.51.100.7")
+                    .put("consumer_endpoint_ipv6", "2001:db8::7")
+                    .put("entitlement", "free")
+                    .put("unrelated", "never forwarded"),
+            )
+        }
+        val finish = fixture.sent.single { it.getString("command") == "finish_initial_identity" }
+        assertEquals("completed", finish.getString("phase"))
+        assertEquals("198.51.100.7", finish.getString("consumer_endpoint_ipv4"))
+        assertEquals("2001:db8::7", finish.getString("consumer_endpoint_ipv6"))
+        assertEquals("free", finish.getString("entitlement"))
+        assertFalse(finish.has("unrelated"))
+        assertFalse(finish.has("endpoint_ipv4"))
+    }
+
+    @Test
+    fun aRegistrationCompletesWithoutAnyEndpointOrTierItDidNotCarry() {
+        val fixture = Fixture()
+        fixture.coordinator.initialize(fixture.request) { commit ->
+            fixture.registrations++
+            commit(JSONObject())
+        }
+        val finish = fixture.sent.single { it.getString("command") == "finish_initial_identity" }
+        for (key in listOf("endpoint_ipv4", "consumer_endpoint_ipv4", "consumer_endpoint_ipv6", "entitlement")) {
+            assertFalse(key, finish.has(key))
+        }
+    }
+
     private class Fixture {
+        val sent = mutableListOf<JSONObject>()
         val request =
             InitialIdentityCoordinator.Request(
                 "00000000-0000-4000-8000-000000000001",
@@ -157,6 +194,7 @@ class InitialIdentityCoordinatorTest {
             InitialIdentityCoordinator(
                 command = { command ->
                     commands.add(command.getString("command"))
+                    sent.add(JSONObject(command.toString()))
                     when (command.getString("command")) {
                         "begin_initial_identity" -> journal = JSONObject(command.toString()).put("phase", "pending")
                         "finish_initial_identity" -> journal?.put("phase", command.getString("phase"))

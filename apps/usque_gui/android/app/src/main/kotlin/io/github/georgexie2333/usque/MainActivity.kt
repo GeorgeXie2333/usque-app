@@ -147,6 +147,34 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
+    private var pendingConfigurationFileResult: MethodChannel.Result? = null
+    private val configurationFilePicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val result = pendingConfigurationFileResult ?: return@registerForActivityResult
+            if (uri == null) {
+                pendingConfigurationFileResult = null
+                result.success(null)
+                return@registerForActivityResult
+            }
+            try {
+                identityExecutor.execute {
+                    val file = WarpConfigurationFiles.read(contentResolver, uri)
+                    runOnUiThread {
+                        try {
+                            if (!isDestroyed && pendingConfigurationFileResult === result) {
+                                pendingConfigurationFileResult = null
+                                result.success(file)
+                            }
+                        } finally {
+                            WarpConfigurationFiles.clear(file)
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                pendingConfigurationFileResult = null
+                result.error("IMPORT_FILE_READ_FAILED", "Unable to read the configuration file.", null)
+            }
+        }
     private var pendingDiagnosticsPayload: AndroidEngineMethodHandler.DiagnosticExportPayload? = null
     private var pendingWarpSecretResult: MethodChannel.Result? = null
     private var pendingWarpSecretProfileId: String? = null
@@ -509,6 +537,19 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("CHAIN_FILE_UNAVAILABLE", "Paste the configuration text instead.", null)
                     }
                 }
+            } else if (call.method == "readWarpConfiguration") {
+                if (pendingConfigurationFileResult != null) {
+                    result.error("IMPORT_FILE_BUSY", "A file picker is already open.", null)
+                } else {
+                    pendingConfigurationFileResult = result
+                    try {
+                        configurationFilePicker.launch(arrayOf("*/*"))
+                    } catch (_: Exception) {
+                        // Some TV builds ship no document provider.
+                        pendingConfigurationFileResult = null
+                        result.error("IMPORT_FILE_UNAVAILABLE", "No Android document provider is available.", null)
+                    }
+                }
             } else if (call.method == "updatePlatformLocale") {
                 updatePlatformLocale(call.argument<String>("catalog_id"), result)
             } else {
@@ -588,6 +629,8 @@ class MainActivity : FlutterFragmentActivity() {
         protonVerificationWindow.hostStopped()
         pendingChainFileResult?.success(null)
         pendingChainFileResult = null
+        pendingConfigurationFileResult?.success(null)
+        pendingConfigurationFileResult = null
         permissionCoordinator.destroy()
         pendingDiagnosticsResult?.error(
             "DIAGNOSTICS_CANCELLED",
@@ -982,7 +1025,8 @@ class MainActivity : FlutterFragmentActivity() {
         pendingWarpSecretResult = result
         pendingWarpSecretProfileId = profileId
         try {
-            warpSecretDestinationLauncher.launch("usque-warp-secret.json")
+            // The name upstream usque reads by default.
+            warpSecretDestinationLauncher.launch("config.json")
         } catch (error: Exception) {
             pendingWarpSecretResult = null
             pendingWarpSecretProfileId = null
@@ -1009,14 +1053,15 @@ class MainActivity : FlutterFragmentActivity() {
         }
         val mainHandler = android.os.Handler(mainLooper)
         identityExecutor.execute {
-            var secret: ByteArray? = null
+            var document: ByteArray? = null
             try {
-                secret =
-                    identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET)
-                        ?: throw IllegalStateException("The Profile identity is missing")
+                // The upstream usque config.json of the account: converted from its
+                // decrypted identity only now, so no secret waits in memory while
+                // the destination picker is open.
+                document = methodHandler.exportUpstreamDocument(profileId)
                 contentResolver.openOutputStream(destination, "wt").use { output ->
                     checkNotNull(output) { "The document provider returned no output stream" }
-                    output.write(secret)
+                    output.write(document)
                     output.flush()
                 }
                 runOnUiThread { result.success(destination.toString()) }
@@ -1024,12 +1069,12 @@ class MainActivity : FlutterFragmentActivity() {
                 runOnUiThread {
                     result.error(
                         "SENSITIVE_OUTPUT_FAILED",
-                        "Android could not save the WARP Secret.",
+                        "Android could not save the config.json file.",
                         error.javaClass.simpleName,
                     )
                 }
             } finally {
-                secret?.fill(0)
+                document?.fill(0)
             }
         }
     }

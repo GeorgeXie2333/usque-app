@@ -73,6 +73,7 @@ pub const RECONFIGURE_NOT_RUNNING: i32 = -10;
 pub const RECONFIGURE_REJECTED: i32 = -11;
 
 mod chain_exit;
+mod config_transfer;
 mod connection_timeline;
 mod diagnostic_probe;
 #[cfg(any(test, target_os = "android"))]
@@ -139,6 +140,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "vpn_gate_pool_favorites": engine_ready(),
             "vpn_gate_epoch_requests": engine_ready(),
             "chain_profile_import": engine_ready(),
+            "warp_config_import": engine_ready(),
             "chain_openvpn_udp": engine_ready(),
             "chain_wireguard": engine_ready() && cfg!(feature = "wireguard"),
             "chain_warp_wireguard": engine_ready() && cfg!(feature = "wireguard"),
@@ -794,6 +796,186 @@ fn native_register_zero_trust_warp(
             std::ptr::null_mut()
         }
     }
+}
+
+/// Validates the bytes of a user-selected upstream `config.json` and returns
+/// the identity material Kotlin commits (see `config_transfer`). Failures are
+/// thrown as `IOException` whose message is a stable code and never contains
+/// any part of the file.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeImportUpstreamConfig<
+    'local,
+>(
+    mut environment: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    configuration: JByteArray<'local>,
+    requested_team: JString<'local>,
+    bound_provider: JString<'local>,
+    bound_organization: JString<'local>,
+) -> jbyteArray {
+    with_jni_env(&mut environment, |environment| {
+        native_import_upstream_config(
+            environment,
+            configuration,
+            requested_team,
+            bound_provider,
+            bound_organization,
+        )
+    })
+}
+
+fn native_import_upstream_config(
+    environment: &mut Env<'_>,
+    configuration: JByteArray<'_>,
+    requested_team: JString<'_>,
+    bound_provider: JString<'_>,
+    bound_organization: JString<'_>,
+) -> jbyteArray {
+    let file = match environment.convert_byte_array(&configuration) {
+        Ok(bytes) => Zeroizing::new(bytes),
+        Err(_) => {
+            throw_io_error(environment, config_transfer::INVALID_CONFIGURATION);
+            return std::ptr::null_mut();
+        }
+    };
+    let mut text = [String::new(), String::new(), String::new()];
+    for (slot, value) in
+        text.iter_mut()
+            .zip([&requested_team, &bound_provider, &bound_organization])
+    {
+        match value.try_to_string(environment) {
+            Ok(value) => *slot = value,
+            Err(_) => {
+                throw_io_error(environment, config_transfer::INVALID_CONFIGURATION);
+                return std::ptr::null_mut();
+            }
+        }
+    }
+    let [requested_team, bound_provider, bound_organization] = text;
+    let output =
+        config_transfer::bound_provider(&bound_provider, &bound_organization).and_then(|bound| {
+            config_transfer::import_upstream_config(
+                &file,
+                &requested_team,
+                bound.as_ref(),
+                check_imported_credentials,
+            )
+        });
+    let output = match output {
+        Ok(output) => output,
+        Err(code) => {
+            throw_io_error(environment, code);
+            return std::ptr::null_mut();
+        }
+    };
+    match environment.byte_array_from_slice(&output) {
+        Ok(output) => output.into_raw(),
+        Err(_) => {
+            throw_io_error(environment, config_transfer::INVALID_CONFIGURATION);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// The optional read-only Cloudflare lookup of imported Consumer credentials.
+/// Anything but an explicit refusal leaves the import going, so an offline
+/// device can still import.
+fn check_imported_credentials(identity: &WarpIdentity) -> usque_core::CredentialCheck {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return usque_core::CredentialCheck::Unverified;
+    };
+    let Ok(client) = ConsumerRegistrationClient::new() else {
+        return usque_core::CredentialCheck::Unverified;
+    };
+    runtime.block_on(client.check_credentials(identity, usque_core::CREDENTIAL_CHECK_TIMEOUT))
+}
+
+/// Serializes one stored account as an upstream `config.json`: the identity
+/// Kotlin decrypted plus the endpoint pair the profile store says the account
+/// dials. Failures are thrown as `IOException` with a stable code.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeExportUpstreamConfig<
+    'local,
+>(
+    mut environment: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    config_path: JString<'local>,
+    profile_id: JString<'local>,
+    warp_secret: JByteArray<'local>,
+) -> jbyteArray {
+    with_jni_env(&mut environment, |environment| {
+        native_export_upstream_config(environment, config_path, profile_id, warp_secret)
+    })
+}
+
+fn native_export_upstream_config(
+    environment: &mut Env<'_>,
+    config_path: JString<'_>,
+    profile_id: JString<'_>,
+    warp_secret: JByteArray<'_>,
+) -> jbyteArray {
+    let secret = match environment.convert_byte_array(&warp_secret) {
+        Ok(bytes) => Zeroizing::new(bytes),
+        Err(_) => {
+            throw_io_error(environment, config_transfer::INVALID_STORED_IDENTITY);
+            return std::ptr::null_mut();
+        }
+    };
+    let (config_path, profile_id) = match (
+        config_path.try_to_string(environment),
+        profile_id.try_to_string(environment),
+    ) {
+        (Ok(path), Ok(id)) => (path, id),
+        _ => {
+            throw_io_error(environment, config_transfer::PROFILE_NOT_FOUND);
+            return std::ptr::null_mut();
+        }
+    };
+    let exported = export_account_config(&config_path, &profile_id, &secret);
+    let exported = match exported {
+        Ok(exported) => exported,
+        Err(code) => {
+            throw_io_error(environment, code);
+            return std::ptr::null_mut();
+        }
+    };
+    match environment.byte_array_from_slice(exported.as_bytes()) {
+        Ok(output) => output.into_raw(),
+        Err(_) => {
+            throw_io_error(environment, config_transfer::INVALID_STORED_IDENTITY);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+fn export_account_config(
+    config_path: &str,
+    profile_id: &str,
+    secret: &[u8],
+) -> Result<Zeroizing<String>, &'static str> {
+    let profile_id: uuid::Uuid = profile_id
+        .parse()
+        .map_err(|_| config_transfer::PROFILE_NOT_FOUND)?;
+    let config_path = PathBuf::from(config_path);
+    if config_path.as_os_str().len() > 4096
+        || !config_path.is_absolute()
+        || config_path.file_name().and_then(|name| name.to_str()) != Some("profiles-v2.json")
+    {
+        return Err(config_transfer::PROFILE_NOT_FOUND);
+    }
+    let store = ConfigStore::new(config_path);
+    // The same lock the profile commands take, so the pair read here is one
+    // the store committed whole.
+    let _lock = store
+        .lock_exclusive()
+        .map_err(|_| config_transfer::PROFILE_NOT_FOUND)?;
+    let config = store
+        .load_or_default()
+        .map_err(|_| config_transfer::PROFILE_NOT_FOUND)?;
+    config_transfer::export_upstream_config(&config, profile_id, secret)
 }
 
 #[unsafe(no_mangle)]
@@ -1693,6 +1875,12 @@ enum AndroidConfigCommand {
         endpoint_ipv6: Option<String>,
         #[serde(default)]
         entitlement: Option<ConsumerEntitlement>,
+        /// The endpoint pair of an imported Consumer `config.json`, applied to
+        /// the shared endpoint. Zero Trust uses `endpoint_ipv4/6` above.
+        #[serde(default)]
+        consumer_endpoint_ipv4: Option<String>,
+        #[serde(default)]
+        consumer_endpoint_ipv6: Option<String>,
     },
     GetInitialIdentityState {
         profile_id: String,
@@ -1738,6 +1926,11 @@ enum AndroidConfigCommand {
         organization: Option<String>,
         #[serde(default)]
         entitlement: Option<ConsumerEntitlement>,
+        /// See `FinishInitialIdentity`.
+        #[serde(default)]
+        consumer_endpoint_ipv4: Option<String>,
+        #[serde(default)]
+        consumer_endpoint_ipv6: Option<String>,
     },
     CompleteIdentityCreations {
         profile_ids: Vec<String>,
@@ -1754,6 +1947,11 @@ enum AndroidConfigCommand {
         organization: Option<String>,
         #[serde(default)]
         entitlement: Option<ConsumerEntitlement>,
+        /// See `FinishInitialIdentity`.
+        #[serde(default)]
+        consumer_endpoint_ipv4: Option<String>,
+        #[serde(default)]
+        consumer_endpoint_ipv6: Option<String>,
     },
     CompleteIdentityReplacements {
         profile_ids: Vec<String>,
@@ -1783,6 +1981,36 @@ fn validate_android_routing_client(
         return Err("ROUTING_UPGRADE_REQUIRED".into());
     }
     Ok(())
+}
+
+/// Applies the endpoint pair of an imported Consumer `config.json` to the
+/// device-wide endpoint, exactly as a manual address edit would. Both fields
+/// absent is the ordinary case and changes nothing; a pair for any other kind
+/// of account is a malformed command.
+fn apply_imported_consumer_endpoint(
+    config: &mut AppConfig,
+    profile_id: uuid::Uuid,
+    binding: Option<&IdentityProvider>,
+    ipv4: Option<String>,
+    ipv6: Option<String>,
+) -> Result<(), String> {
+    if ipv4.is_none() && ipv6.is_none() {
+        return Ok(());
+    }
+    if !matches!(binding, Some(IdentityProvider::Consumer)) {
+        return Err("imported Consumer endpoints require a Consumer identity".into());
+    }
+    let ipv4 = ipv4
+        .as_deref()
+        .map(|value| parse_value(value, "imported endpoint IPv4"))
+        .transpose()?;
+    let ipv6 = ipv6
+        .as_deref()
+        .map(|value| parse_value(value, "imported endpoint IPv6"))
+        .transpose()?;
+    config
+        .apply_imported_consumer_endpoint(profile_id, ipv4, ipv6)
+        .map_err(|error| error.to_string())
 }
 
 fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String, String> {
@@ -1884,6 +2112,8 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             endpoint_ipv4,
             endpoint_ipv6,
             entitlement,
+            consumer_endpoint_ipv4,
+            consumer_endpoint_ipv6,
         } => {
             let operation_id = parse_value(&operation_id, "initial operation ID")?;
             let profile_id = parse_value(&profile_id, "profile ID")?;
@@ -1936,7 +2166,16 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                     }
                     usque_core::IdentityProvider::Consumer
                 };
-                config.identity_bindings.insert(profile_id, provider);
+                config
+                    .identity_bindings
+                    .insert(profile_id, provider.clone());
+                apply_imported_consumer_endpoint(
+                    &mut config,
+                    profile_id,
+                    Some(&provider),
+                    consumer_endpoint_ipv4,
+                    consumer_endpoint_ipv6,
+                )?;
             }
             changed = true;
         }
@@ -2151,6 +2390,8 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             identity_provider,
             organization,
             entitlement,
+            consumer_endpoint_ipv4,
+            consumer_endpoint_ipv6,
         } => {
             let binding = parse_identity_binding(identity_provider, organization)?;
             let profile = android_profile_to_core(*profile)?;
@@ -2174,7 +2415,7 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             config
                 .insert_account(profile.id, profile.name, managed_endpoint_ips)
                 .map_err(|error| error.to_string())?;
-            if let Some(binding) = binding {
+            if let Some(binding) = binding.clone() {
                 if matches!(binding, IdentityProvider::ZeroTrust { .. }) {
                     config.set_consumer_entitlement(committed_profile_id, None);
                 } else if let Some(ent) = entitlement {
@@ -2186,6 +2427,13 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             } else if let Some(ent) = entitlement {
                 config.set_consumer_entitlement(committed_profile_id, Some(ent));
             }
+            apply_imported_consumer_endpoint(
+                &mut config,
+                committed_profile_id,
+                binding.as_ref(),
+                consumer_endpoint_ipv4,
+                consumer_endpoint_ipv6,
+            )?;
             config.preferences.profiles_migrated_from_flutter = true;
             changed = true;
         }
@@ -2239,6 +2487,8 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             identity_provider,
             organization,
             entitlement,
+            consumer_endpoint_ipv4,
+            consumer_endpoint_ipv6,
         } => {
             let binding = parse_identity_binding(identity_provider, organization)?;
             let profile = android_profile_to_core(*profile)?;
@@ -2261,7 +2511,7 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             {
                 return Err("profile identity provider cannot be changed".to_owned());
             }
-            if let Some(binding) = binding {
+            if let Some(binding) = binding.clone() {
                 if matches!(binding, IdentityProvider::ZeroTrust { .. }) {
                     config.set_consumer_entitlement(profile_id, None);
                 } else if let Some(ent) = entitlement {
@@ -2271,9 +2521,28 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             } else if let Some(ent) = entitlement {
                 config.set_consumer_entitlement(profile_id, Some(ent));
             }
-            config
-                .upsert_runtime_profile(profile)
-                .map_err(|error| error.to_string())?;
+            if matches!(binding, Some(IdentityProvider::Consumer)) {
+                // A Consumer replacement swaps credentials; it has no settings to
+                // save. Rewriting the shared network from the profile it carries
+                // would rebind or drop a subscription: that profile was rendered
+                // for the account's previous tier, not the one just verified.
+                if config.account(profile_id).is_none() {
+                    return Err("profile does not exist".to_owned());
+                }
+            } else {
+                config
+                    .upsert_runtime_profile(profile)
+                    .map_err(|error| error.to_string())?;
+            }
+            // After the upsert: it rewrites the shared settings from the
+            // profile Kotlin sent, and the file's pair must win.
+            apply_imported_consumer_endpoint(
+                &mut config,
+                profile_id,
+                binding.as_ref(),
+                consumer_endpoint_ipv4,
+                consumer_endpoint_ipv6,
+            )?;
             if let Some(managed_endpoint_ips) = managed_endpoint_ips {
                 config
                     .set_managed_endpoint_ips(profile_id, managed_endpoint_ips)
@@ -4959,6 +5228,454 @@ mod tests {
                 .subscription_id,
             Some(subscription_id)
         );
+    }
+
+    const IMPORTED_V4: &str = "198.51.100.7";
+    const IMPORTED_V6: &str = "2001:db8::7";
+
+    fn endpoint_of(path: &std::path::Path) -> usque_core::EndpointSettings {
+        ConfigStore::new(path).load().unwrap().network.endpoint
+    }
+
+    #[test]
+    fn a_first_run_consumer_import_applies_the_files_pair_to_the_shared_endpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let profile = usque_core::DEFAULT_PROFILE_ID.to_string();
+        let operation = uuid::Uuid::new_v4().to_string();
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command":"begin_initial_identity", "operation_id":operation,
+                "profile_id":profile, "method":"register", "organization":null,
+                "owner_epoch":uuid::Uuid::new_v4().to_string()})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            endpoint_of(&file).selection,
+            usque_core::EndpointSelection::Automatic
+        );
+
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command":"finish_initial_identity", "operation_id":operation,
+                "profile_id":profile, "phase":"completed", "entitlement":"free",
+                "consumer_endpoint_ipv4":IMPORTED_V4, "consumer_endpoint_ipv6":IMPORTED_V6})
+            .to_string(),
+        )
+        .unwrap();
+
+        let endpoint = endpoint_of(&file);
+        assert_eq!(endpoint.selection, usque_core::EndpointSelection::Custom);
+        assert_eq!(endpoint.ipv4.to_string(), IMPORTED_V4);
+        assert_eq!(endpoint.ipv6.to_string(), IMPORTED_V6);
+        assert!(endpoint.preset_region.is_none());
+    }
+
+    #[test]
+    fn a_first_run_import_without_a_pair_leaves_the_shared_endpoint_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let profile = usque_core::DEFAULT_PROFILE_ID.to_string();
+        let operation = uuid::Uuid::new_v4().to_string();
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command":"begin_initial_identity", "operation_id":operation,
+                "profile_id":profile, "method":"register", "organization":null,
+                "owner_epoch":uuid::Uuid::new_v4().to_string()})
+            .to_string(),
+        )
+        .unwrap();
+        let before = endpoint_of(&file);
+
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command":"finish_initial_identity", "operation_id":operation,
+                "profile_id":profile, "phase":"completed"})
+            .to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(endpoint_of(&file), before);
+    }
+
+    #[test]
+    fn a_zero_trust_commit_never_accepts_a_consumer_pair_and_writes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let profile = Profile {
+            id: uuid::Uuid::new_v4(),
+            name: "Organization".into(),
+            ..Profile::default()
+        };
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command": "begin_identity_creation", "profile_id": profile.id})
+                .to_string(),
+        )
+        .unwrap();
+        let before = std::fs::read(&file).unwrap();
+
+        let error = apply_profile_command(
+            path,
+            &serde_json::json!({
+                "command": "commit_profile_with_identity",
+                "profile": android_profile_value(&profile, None, false),
+                "identity_provider": "zero_trust",
+                "organization": "example-team",
+                "consumer_endpoint_ipv4": IMPORTED_V4,
+            })
+            .to_string(),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("Consumer identity"), "{error}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn a_new_consumer_account_import_sets_the_pair_and_releases_only_its_tiers_subscription() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let store = ConfigStore::new(&file);
+        let mut config = AppConfig::default();
+        let free = uuid::Uuid::new_v4();
+        let plus = uuid::Uuid::new_v4();
+        config.network.consumer_tier_subscriptions.free = Some(free);
+        config.network.consumer_tier_subscriptions.plus = Some(plus);
+        store.save(&config).unwrap();
+        let profile = Profile {
+            id: uuid::Uuid::new_v4(),
+            name: "Imported".into(),
+            ..Profile::default()
+        };
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command": "begin_identity_creation", "profile_id": profile.id})
+                .to_string(),
+        )
+        .unwrap();
+
+        apply_profile_command(
+            path,
+            &serde_json::json!({
+                "command": "commit_profile_with_identity",
+                "profile": android_profile_value(&profile, None, false),
+                "identity_provider": "consumer",
+                "entitlement": "free",
+                "consumer_endpoint_ipv4": IMPORTED_V4,
+                "consumer_endpoint_ipv6": IMPORTED_V6,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let stored = store.load().unwrap();
+        let endpoint = &stored.network.endpoint;
+        assert_eq!(endpoint.selection, usque_core::EndpointSelection::Custom);
+        assert_eq!(endpoint.ipv4.to_string(), IMPORTED_V4);
+        assert_eq!(endpoint.ipv6.to_string(), IMPORTED_V6);
+        assert_eq!(stored.network.consumer_tier_subscriptions.free, None);
+        assert_eq!(stored.network.consumer_tier_subscriptions.plus, Some(plus));
+        // Every Consumer account dials the imported pair.
+        let hydrated = stored.runtime_profile(profile.id).unwrap();
+        assert_eq!(hydrated.endpoint.ipv4.to_string(), IMPORTED_V4);
+    }
+
+    #[test]
+    fn a_consumer_repair_import_lets_the_files_pair_win_over_the_profile_kotlin_sent() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let profile_id = "8c30b771-9ebd-457a-b67b-bbc74a1ddba6";
+        for command in ["begin_identity_replacement", "arm_identity_replacement"] {
+            apply_profile_command(
+                path,
+                &serde_json::json!({"command": command, "profile_id": profile_id}).to_string(),
+            )
+            .unwrap();
+        }
+        let armed: serde_json::Value = serde_json::from_str(
+            &apply_profile_command(
+                path,
+                &serde_json::json!({"command": "list_profiles"}).to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let profile = armed["profiles"][0].clone();
+
+        // Only the IPv4 half is in the file: IPv6 keeps what the profile had.
+        let committed: serde_json::Value = serde_json::from_str(
+            &apply_profile_command(
+                path,
+                &serde_json::json!({
+                    "command": "commit_identity_replacement",
+                    "profile": profile,
+                    "identity_provider": "consumer",
+                    "consumer_endpoint_ipv4": IMPORTED_V4,
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let endpoint = endpoint_of(&file);
+        assert_eq!(endpoint.selection, usque_core::EndpointSelection::Custom);
+        assert_eq!(endpoint.ipv4.to_string(), IMPORTED_V4);
+        assert_eq!(
+            endpoint.ipv6.to_string(),
+            profile["endpoint_v6"].as_str().unwrap()
+        );
+        assert_eq!(committed["profiles"][0]["endpoint_v4"], IMPORTED_V4);
+        assert!(
+            committed["pending_identity_replacements"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_consumer_repair_without_a_pair_keeps_every_tiers_subscription_whatever_the_tier() {
+        use usque_core::ConsumerEntitlement::{Free, WarpPlus};
+
+        // (tier stored before the repair, tier the credentials verified as)
+        for (stored_tier, verified) in [
+            (Some(Free), "warp_plus"),
+            (Some(WarpPlus), "free"),
+            (None, "free"),
+            (None, "warp_plus"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let file = directory.path().join("profiles-v2.json");
+            let path = file.to_str().unwrap();
+            let store = ConfigStore::new(&file);
+            let id = usque_core::DEFAULT_PROFILE_ID;
+            let mut config = AppConfig::default();
+            let free = uuid::Uuid::new_v4();
+            let plus = uuid::Uuid::new_v4();
+            config.network.consumer_tier_subscriptions.free = Some(free);
+            config.network.consumer_tier_subscriptions.plus = Some(plus);
+            config.set_consumer_entitlement(id, stored_tier);
+            store.save(&config).unwrap();
+            for command in ["begin_identity_replacement", "arm_identity_replacement"] {
+                apply_profile_command(
+                    path,
+                    &serde_json::json!({"command": command, "profile_id": id}).to_string(),
+                )
+                .unwrap();
+            }
+            // Kotlin sends the profile as the catalog rendered it for the
+            // account's previous tier.
+            let catalog: serde_json::Value = serde_json::from_str(
+                &apply_profile_command(
+                    path,
+                    &serde_json::json!({"command": "list_profiles"}).to_string(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+            apply_profile_command(
+                path,
+                &serde_json::json!({
+                    "command": "commit_identity_replacement",
+                    "profile": catalog["profiles"][0].clone(),
+                    "identity_provider": "consumer",
+                    "entitlement": verified,
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let stored = store.load().unwrap();
+            let case = format!("{stored_tier:?} -> {verified}");
+            assert_eq!(
+                stored.network.consumer_tier_subscriptions.free,
+                Some(free),
+                "{case}"
+            );
+            assert_eq!(
+                stored.network.consumer_tier_subscriptions.plus,
+                Some(plus),
+                "{case}"
+            );
+            assert_eq!(
+                stored.network.endpoint.selection,
+                usque_core::EndpointSelection::Automatic,
+                "{case}"
+            );
+            assert_eq!(
+                serde_json::to_value(stored.consumer_entitlements.get(&id)).unwrap(),
+                serde_json::json!(verified),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_trust_import_keeps_any_endpoint_pair_on_all_three_commit_paths() {
+        // Outside every Cloudflare range: an import never checks organization ranges.
+        const FOREIGN_V4: &str = "192.0.2.10";
+        const FOREIGN_V6: &str = "2001:db8::10";
+        let registered = |config: &AppConfig, id: uuid::Uuid| {
+            let pair = config
+                .account(id)
+                .unwrap()
+                .managed_endpoint_ips
+                .clone()
+                .expect("registered pair");
+            (pair.ipv4.to_string(), pair.ipv6.to_string())
+        };
+        let foreign = (FOREIGN_V4.to_owned(), FOREIGN_V6.to_owned());
+
+        // First run.
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let first_run = usque_core::DEFAULT_PROFILE_ID;
+        let operation = uuid::Uuid::new_v4().to_string();
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command":"begin_initial_identity", "operation_id":operation,
+                "profile_id":first_run, "method":"zeroTrust", "organization":"example-team",
+                "owner_epoch":uuid::Uuid::new_v4().to_string()})
+            .to_string(),
+        )
+        .unwrap();
+        let shared_before = endpoint_of(&file);
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command":"finish_initial_identity", "operation_id":operation,
+                "profile_id":first_run, "phase":"completed",
+                "endpoint_ipv4":FOREIGN_V4, "endpoint_ipv6":FOREIGN_V6})
+            .to_string(),
+        )
+        .unwrap();
+        let stored = ConfigStore::new(&file).load().unwrap();
+        assert_eq!(registered(&stored, first_run), foreign);
+        assert_eq!(stored.network.endpoint, shared_before);
+
+        // A new account.
+        let created = Profile {
+            id: uuid::Uuid::new_v4(),
+            name: "Organization".into(),
+            ..Profile::default()
+        };
+        let mut profile = android_profile_value(&created, None, false);
+        profile["endpoint_v4"] = FOREIGN_V4.into();
+        profile["endpoint_v6"] = FOREIGN_V6.into();
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command": "begin_identity_creation", "profile_id": created.id})
+                .to_string(),
+        )
+        .unwrap();
+        apply_profile_command(
+            path,
+            &serde_json::json!({
+                "command": "commit_profile_with_identity", "profile": profile,
+                "identity_provider": "zero_trust", "organization": "example-team",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let stored = ConfigStore::new(&file).load().unwrap();
+        assert_eq!(registered(&stored, created.id), foreign);
+        assert_eq!(stored.network.endpoint, shared_before);
+
+        // A repair of an account that already exists.
+        let repaired = usque_core::DEFAULT_PROFILE_ID;
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        for command in ["begin_identity_replacement", "arm_identity_replacement"] {
+            apply_profile_command(
+                path,
+                &serde_json::json!({"command": command, "profile_id": repaired}).to_string(),
+            )
+            .unwrap();
+        }
+        let catalog: serde_json::Value = serde_json::from_str(
+            &apply_profile_command(
+                path,
+                &serde_json::json!({"command": "list_profiles"}).to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut profile = catalog["profiles"][0].clone();
+        profile["endpoint_v4"] = FOREIGN_V4.into();
+        profile["endpoint_v6"] = FOREIGN_V6.into();
+        apply_profile_command(
+            path,
+            &serde_json::json!({
+                "command": "commit_identity_replacement", "profile": profile,
+                "identity_provider": "zero_trust", "organization": "example-team",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let stored = ConfigStore::new(&file).load().unwrap();
+        assert_eq!(registered(&stored, repaired), foreign);
+        assert!(
+            stored
+                .account(repaired)
+                .unwrap()
+                .zero_trust_endpoint_override
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_malformed_imported_pair_is_refused_before_anything_is_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let profile_id = "8c30b771-9ebd-457a-b67b-bbc74a1ddba6";
+        for command in ["begin_identity_replacement", "arm_identity_replacement"] {
+            apply_profile_command(
+                path,
+                &serde_json::json!({"command": command, "profile_id": profile_id}).to_string(),
+            )
+            .unwrap();
+        }
+        let armed: serde_json::Value = serde_json::from_str(
+            &apply_profile_command(
+                path,
+                &serde_json::json!({"command": "list_profiles"}).to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let before = std::fs::read(&file).unwrap();
+
+        for (v4, v6) in [
+            ("not-an-address", None),
+            ("2001:db8::1", None),
+            (IMPORTED_V4, Some("192.0.2.1")),
+        ] {
+            let error = apply_profile_command(
+                path,
+                &serde_json::json!({
+                    "command": "commit_identity_replacement",
+                    "profile": armed["profiles"][0].clone(),
+                    "identity_provider": "consumer",
+                    "consumer_endpoint_ipv4": v4,
+                    "consumer_endpoint_ipv6": v6,
+                })
+                .to_string(),
+            )
+            .unwrap_err();
+            assert!(error.starts_with("invalid imported endpoint"), "{error}");
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+        }
     }
 
     #[test]

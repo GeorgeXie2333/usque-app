@@ -119,6 +119,14 @@ class NetworkQualityFieldsTest {
         }
     }
 
+    @Test fun configImportCapabilityRequiresExplicitBooleanSupport() {
+        val key = "warp_config_import"
+        assertEquals(true, NetworkQualityFields.capabilities("{\"$key\":true}").getValue(key))
+        for (source in listOf(null, "{}", "{\"$key\":false}", "{\"$key\":\"true\"}", "invalid")) {
+            assertEquals(false, NetworkQualityFields.capabilities(source).getValue(key))
+        }
+    }
+
     @Test fun encryptedWarpDnsCapabilityRequiresExplicitBooleanSupport() {
         val key = "encrypted_warp_dns"
         assertEquals(true, NetworkQualityFields.capabilities("{\"encrypted_warp_dns\":true}").getValue(key))

@@ -61,7 +61,7 @@ internal class InitialIdentityCoordinator(
             var committed = false
             val commit: (JSONObject) -> Unit = { completion ->
                 val finish = request.json("finish_initial_identity").put("phase", "completed")
-                for (key in listOf("endpoint_ipv4", "endpoint_ipv6")) {
+                for (key in COMPLETION_KEYS) {
                     if (completion.has(key)) finish.put(key, completion.getString(key))
                 }
                 try {
@@ -227,6 +227,21 @@ internal class InitialIdentityCoordinator(
         )
 
     companion object {
+        /**
+         * What a registration or import may add to the completing command.
+         * `endpoint_*` is a Zero Trust account's registered pair;
+         * `consumer_endpoint_*` and `entitlement` are the pair of an imported
+         * Consumer `config.json` and the tier its credential check verified.
+         */
+        private val COMPLETION_KEYS =
+            listOf(
+                "endpoint_ipv4",
+                "endpoint_ipv6",
+                "consumer_endpoint_ipv4",
+                "consumer_endpoint_ipv6",
+                "entitlement",
+            )
+
         fun acquire(configPath: String): AutoCloseable? {
             val config = Paths.get(configPath).toAbsolutePath()
             val name =
