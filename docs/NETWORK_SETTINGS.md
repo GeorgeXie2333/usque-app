@@ -197,6 +197,31 @@ JSON. Missing registration requires sign-in, never a Consumer-default substitute
 Saving addresses retains TLS and endpoint public-key pin checks and uses the
 existing controlled cold reconnect when the active session can apply the change.
 
+## Endpoints from an imported config.json / 导入 config.json 的端点
+
+Importing a [config.json](CONFIG_IMPORT_EXPORT.md) applies its `endpoint_v4` and
+`endpoint_v6`:
+
+- A Consumer file sets the shared endpoint to that pair as **Custom**, in the
+  same save as the identity, so it changes every Consumer account. A selected
+  built-in preset or endpoint subscription is released. A family missing from the
+  file keeps its current value, and a file with neither changes nothing. Choose
+  Automatic again under **Endpoint** whenever you want to leave the pair.
+- A Zero Trust file stores the pair as that account's registered pair, without
+  checking that it belongs to Cloudflare, and clears any custom override and
+  subscription for the account. Other accounts and the shared Consumer endpoint
+  are untouched. Because the pair is stored as the registered pair, **Reset**
+  restores it, and the Home risk banner for hand-typed addresses does not
+  appear.
+- `endpoint_h2_*` is ignored: Custom mode uses one pair for HTTP/3 and HTTP/2.
+
+导入 config.json 时会应用其中的 `endpoint_v4`／`endpoint_v6`：个人版文件在保存身份的
+同一次提交中把共享端点设为该地址对（自定义），影响所有个人版账号，并解除已选的
+内置预设或端点订阅；缺少的地址族保持原值，两族都缺则不改。Zero Trust 文件只作为该
+账号的登记地址保存，不检查地址范围，并清除该账号的自定义覆盖与订阅，其他账号不受
+影响；该地址对按登记地址保存，因此首页不会显示手动地址的风险提示。文件中的
+`endpoint_h2_*` 不会被应用。
+
 ## Automatic endpoints / 自动选择端点
 
 Open **Settings → Advanced network settings → Endpoint**, choose

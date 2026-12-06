@@ -159,7 +159,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Model strict endpoint-pin requirements and structured failures.
 - [x] Implement IP.SB dual-stack and geo-location probing interfaces.
 - [x] Add log redaction for secret fields and values.
-- [x] Implement Consumer WARP® and WARP License Key registration; retain Secret parsing for stored identities with zeroized temporary buffers. New Secret import is removed from the UI and rejected by the provisioning API.
+- [x] Implement Consumer WARP® and WARP License Key registration; retain Secret parsing for stored identities with zeroized temporary buffers. Import and export use the upstream usque `config.json` format; see [config.json import and export](CONFIG_IMPORT_EXPORT.md).
 - [x] Add experimental Zero Trust Access callback exchange, secure provider metadata plus a non-secret profile binding, registered endpoint discovery, and rollback-safe profile commits.
 - [x] Port the Abobo7 P-256 Endpoint Pin semantics and authenticated one-shot refresh.
 - [x] Implement bounded RFC 9484 ADDRESS_ASSIGN, ADDRESS_REQUEST, and ROUTE_ADVERTISEMENT codecs.
@@ -203,7 +203,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Add Agent protocol v3 physical-DNS snapshots and reference-counted, pipe-leased exact WFP permits so Windows TUN can route GeoSite/GeoIP hits directly without a broad Engine egress rule.
 - [x] Run bounded UDP/TCP Split DNS at `198.18.0.1` / `fd00::1`, classify QNAME before upstream selection, retry truncated UDP over TCP, and cache only question-reachable A/AAAA hints.
 - [x] Credential Manager vault backend for all identity record types.
-- [x] Export a saved Secret only after explicit confirmation to a user-selected destination, without revealing it in the UI or diagnostics.
+- [x] Export a saved account as an upstream-format `config.json` only after explicit confirmation to a user-selected destination, without revealing it in the UI or diagnostics.
 - [x] Implement transactional system-proxy snapshot, apply, and crash/uninstall recovery.
 - [x] Add WiX 5 MSI authoring, a selectable and upgrade-persistent install
   directory, a default-off current-user data purge choice, exact
@@ -251,10 +251,10 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Wire arm64-v8a, x86_64, and armeabi-v7a Rust targets into the Gradle release build and produce a universal APK.
 - [x] Transfer connection snapshots from `:vpn` to the UI over a bounded-time Binder request.
 - [x] Hand profiles and settings results over 32 Ki characters between the UI and `:vpn` through single-use, SHA-256-verified files instead of Binder.
-- [x] Validate serialized WARP identity material in Rust for Android secure storage and startup. Retained parsers do not enable new Secret imports.
+- [x] Validate serialized WARP identity material in Rust for Android secure storage and startup. Imports go through the `config.json` parser instead; see [config.json import and export](CONFIG_IMPORT_EXPORT.md).
 - [x] Stream native events/counters from `:vpn` through Binder callbacks and Flutter `EventChannel`.
 - [x] Automatic Consumer registration through Rust before Android Keystore persistence.
-- [x] Export a saved Secret through Android SAF after explicit confirmation, without revealing it in the UI or diagnostics.
+- [x] Export a saved account as an upstream-format `config.json` through Android SAF after explicit confirmation, without revealing it in the UI or diagnostics.
 - [x] Implement `VpnService.Builder` address/DNS setup, API 26–32 CIDR complements, API 33+ exclusions, a 256-route ceiling, retained TUN reconnects, `protect(fd)`, and underlying-network rebinding.
 - [x] Terminate GeoIP- or GeoSite-hint-selected Android TUN TCP/UDP flows in a bounded userspace gateway and relay them through protected sockets bound to the selected physical network.
 - [x] Snapshot Android `LinkProperties.dnsServers`, publish internal Split DNS routes, and fail VPN startup if a valid physical DNS path is unavailable.
@@ -281,7 +281,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Add Windows manual Zero Trust callback entry and an Android process-local, same-team, single-consumption protocol callback.
 - [x] Add Windows clipboard fill, live Access-callback validation, login-scoped current-user HKCU protocol association with automatic restoration, and single-instance URI forwarding.
 - [x] Add a Windows tray status badge, tray TUN/system-proxy items, background connection notifications, restored window placement and desktop keyboard shortcuts.
-- [x] Keep identity plaintext hidden while supporting explicit, confirmed Secret export to a user-selected destination.
+- [x] Keep identity plaintext hidden while supporting explicit, confirmed `config.json` export and import through user-selected files.
 - [x] Add shared network-output toggles across accounts, runtime-aware frontend status chips, shared-session totals, WARP License Key management, and platform quick actions.
 - [x] Validate and explicitly apply proxy drafts, report local save outcomes, guard unapplied advanced edits, and keep apply actions visible while scrolling.
 - [x] Apply online output changes through a rollback-capable desktop reconnect or one controlled Android reconnect.

@@ -48,7 +48,7 @@ migration.
 If you may need to go back to an older version, back up the old installation
 and user data, including the platform-protected credentials, before upgrading,
 and ask the maintainer for restore steps for your device. A copied configuration
-file, diagnostic export or WARP Secret export is not a complete backup. Do not
+file, diagnostic export or config.json export is not a complete backup. Do not
 edit `schema_version` or delete recovery records to make an older version start.
 If an upgrade fails, keep your data and recovery records and install a newer
 official fix.
@@ -392,9 +392,11 @@ using the network directly.
 ### Remove the app
 
 Android removes Usque's private data and Keystore entries during uninstall.
-You can export a Consumer WARP® Secret beforehand, but Usque does not accept new
-Secret imports, so that export cannot restore the account in Usque after a
-reinstall. Secrets are excluded from diagnostics and ordinary settings backups.
+You can export an account as `config.json` beforehand and import it again after
+a reinstall ([import and export](CONFIG_IMPORT_EXPORT.md)). The file holds only
+that account's credentials and endpoint addresses: it carries no settings,
+License Key or other accounts, and is stored in plain text, so keep it private.
+Secrets are excluded from diagnostics and ordinary settings backups.
 
 ## Updates
 
