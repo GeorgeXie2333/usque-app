@@ -48,6 +48,8 @@ mod feedback;
 mod network_path;
 pub(crate) use network_path::ActiveNetworkPath;
 #[cfg(test)]
+mod direct_tcp_tests;
+#[cfg(test)]
 mod feedback_tests;
 #[cfg(test)]
 mod network_path_tests;
@@ -71,6 +73,21 @@ const PREFERRED_TCP_RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
 const PREFERRED_TCP_TRANSMIT_BUFFER: usize = 1024 * 1024;
 const FALLBACK_TCP_RECEIVE_BUFFER: usize = 1024 * 1024;
 const FALLBACK_TCP_TRANSMIT_BUFFER: usize = 256 * 1024;
+/// DIRECT sockets terminate the local application's connection, so these
+/// buffers only cover the short TUN-to-engine leg; the physical connection
+/// uses the operating system's socket buffers. `receive` carries upload data
+/// and `transmit` carries download data. The preferred tier keeps the legacy
+/// 1 MiB symmetric size. The fallback tier reuses the L4 TUN terminator's
+/// 64 KiB receive size and the proxy fallback's 256 KiB transmit size, so a
+/// socket costs 2 MiB below the preferred budget and 320 KiB above it.
+const DIRECT_PREFERRED_TCP_BUFFER: TcpBufferTier = TcpBufferTier {
+    receive: 1024 * 1024,
+    transmit: 1024 * 1024,
+};
+const DIRECT_FALLBACK_TCP_BUFFER: TcpBufferTier = TcpBufferTier {
+    receive: 64 * 1024,
+    transmit: 256 * 1024,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimePath {
@@ -550,19 +567,25 @@ pub(crate) fn bounded_piped(config: Config) -> (Netstack<PacketDevice>, WakingPi
     bounded_piped_with_capacity(config, PROXY_PACKET_PIPE_CAPACITY)
 }
 
-/// Direct listeners keep their existing symmetric buffers, but all listener,
-/// half-open and accepted sockets now participate in the platform budget.
+/// All direct listener, half-open and accepted sockets participate in the
+/// platform budget. The total budget is unchanged; see [`apply_direct_tiers`]
+/// for how it is divided between the two buffer tiers.
 pub(crate) fn direct_netstack_config(profile: &Profile) -> (Config, TcpBufferMetrics) {
     let (mut config, metrics) = proxy_netstack_config(profile);
     config.tcp_listener_budgeted = true;
-    let tier = TcpBufferTier {
-        receive: config.tcp_buffer_size,
-        transmit: config.tcp_buffer_size,
-    };
-    let policy = config.tcp_buffer_policy.as_mut().expect("proxy TCP policy");
-    policy.preferred = tier;
-    policy.fallback = tier;
+    apply_direct_tiers(config.tcp_buffer_policy.as_mut().expect("proxy TCP policy"));
     (config, metrics)
+}
+
+/// Sockets take the legacy 1 MiB buffers while preferred sockets still fit
+/// within half of the total budget, and the small fallback tier after that. A
+/// flow admitted under pressure keeps its small buffers because smoltcp cannot
+/// grow a socket's buffers, but it is still served directly instead of falling
+/// back to the tunnel.
+fn apply_direct_tiers(policy: &mut TcpBufferPolicy) {
+    policy.preferred = DIRECT_PREFERRED_TCP_BUFFER;
+    policy.fallback = DIRECT_FALLBACK_TCP_BUFFER;
+    policy.preferred_budget = policy.total_budget / 2;
 }
 
 pub(crate) fn bounded_piped_with_capacity(
