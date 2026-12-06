@@ -246,6 +246,20 @@ enum DesktopContractMain {
     try require(DesktopConfigurationFiles.read(folder).error == "CHAIN_FILE_READ_FAILED", "directory accepted as configuration")
     try Data().write(to: limit)
     try require(DesktopConfigurationFiles.read(limit).error == "CHAIN_FILE_READ_FAILED", "empty configuration accepted")
+
+    // The account import accepts at most 32 KiB and reports its own codes.
+    let account = folder.appendingPathComponent("config.json")
+    try Data("{\"id\":\"test-only\"}\n".utf8).write(to: account)
+    let imported = DesktopConfigurationFiles.readWarpConfiguration(account)
+    try require(imported.name == "config.json" && imported.bytes != nil && imported.error == nil, "account configuration bytes lost")
+    let exact = Data(repeating: 1, count: DesktopConfigurationFiles.maximumWarpConfigurationBytes)
+    try exact.write(to: account)
+    try require(DesktopConfigurationFiles.readWarpConfiguration(account).bytes?.count == exact.count, "account configuration at the limit rejected")
+    try Data(repeating: 1, count: DesktopConfigurationFiles.maximumWarpConfigurationBytes + 1).write(to: account)
+    try require(DesktopConfigurationFiles.readWarpConfiguration(account).error == "IMPORT_CONFIG_TOO_LARGE", "oversized account configuration accepted")
+    try require(DesktopConfigurationFiles.readWarpConfiguration(folder).error == "IMPORT_FILE_READ_FAILED", "directory accepted as account configuration")
+    try Data().write(to: account)
+    try require(DesktopConfigurationFiles.readWarpConfiguration(account).error == "IMPORT_FILE_READ_FAILED", "empty account configuration accepted")
   }
 
   private static func restoredWindow() throws {

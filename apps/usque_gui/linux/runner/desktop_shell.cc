@@ -42,6 +42,7 @@ struct Shell {
   bool tray_available = false;
   bool watcher_present = false;
   bool close_to_tray = false;
+  bool configuration_picker_busy = false;
 };
 Shell* shell = nullptr;
 
@@ -526,6 +527,79 @@ void pick_files(Shell* self, FlMethodCall* call) {
   success(call, files);
 }
 
+constexpr off_t kConfigurationLimit = 32 * 1024;
+
+void wipe_bytes(guint8* bytes, size_t size) {
+  volatile guint8* sensitive = bytes;
+  for (size_t i = 0; i < size; ++i) sensitive[i] = 0;
+}
+
+// Reads the one config.json the user chooses. The reply carries the display
+// name and the bytes only; the directory never leaves this function. A
+// cancelled dialog replies null. The copies made here are overwritten once
+// the reply has been serialized.
+void pick_configuration(Shell* self, FlMethodCall* call) {
+  if (self->configuration_picker_busy) {
+    fail(call, "IMPORT_FILE_BUSY", "A file dialog is already open.");
+    return;
+  }
+  self->configuration_picker_busy = true;
+  GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,
+      GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
+  gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), FALSE);
+  GtkFileFilter* json_files = gtk_file_filter_new();
+  gtk_file_filter_set_name(json_files, "JSON (*.json)");
+  gtk_file_filter_add_pattern(json_files, "*.json");
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), json_files);
+  GtkFileFilter* every_file = gtk_file_filter_new();
+  gtk_file_filter_set_name(every_file, "*");
+  gtk_file_filter_add_pattern(every_file, "*");
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), every_file);
+  g_autoptr(FlValue) reply = nullptr;
+  guint8* bytes = nullptr;
+  size_t length = 0;
+  if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+    g_autofree gchar* path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+    if (path != nullptr) {
+      reply = fl_value_new_map();
+      g_autofree gchar* name = g_path_get_basename(path);
+      put(reply, "name", fl_value_new_string(name));
+      int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      struct stat metadata {};
+      const bool regular = fd >= 0 && fstat(fd, &metadata) == 0 && S_ISREG(metadata.st_mode);
+      if (!regular || metadata.st_size <= 0 || metadata.st_size > kConfigurationLimit) {
+        put(reply, "error", fl_value_new_string(regular && metadata.st_size > kConfigurationLimit
+            ? "IMPORT_CONFIG_TOO_LARGE" : "IMPORT_FILE_READ_FAILED"));
+      } else {
+        length = static_cast<size_t>(metadata.st_size);
+        bytes = static_cast<guint8*>(g_malloc(length));
+        size_t total = 0;
+        while (total < length) {
+          ssize_t count = read(fd, bytes + total, length - total);
+          if (count <= 0) break;
+          total += static_cast<size_t>(count);
+        }
+        if (total != length) put(reply, "error", fl_value_new_string("IMPORT_FILE_READ_FAILED"));
+        else put(reply, "bytes", fl_value_new_uint8_list(bytes, length));
+      }
+      if (fd >= 0) close(fd);
+    }
+  }
+  g_object_unref(dialog);
+  self->configuration_picker_busy = false;
+  success(call, reply);
+  if (bytes != nullptr) {
+    wipe_bytes(bytes, length);
+    g_free(bytes);
+  }
+  if (reply != nullptr) {
+    FlValue* sent = fl_value_lookup_string(reply, "bytes");
+    if (sent != nullptr && fl_value_get_type(sent) == FL_VALUE_TYPE_UINT8_LIST) {
+      wipe_bytes(const_cast<guint8*>(fl_value_get_uint8_list(sent)), fl_value_get_length(sent));
+    }
+  }
+}
+
 void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   auto* self = static_cast<Shell*>(data);
   if (usque_engine_method(call)) return;
@@ -690,13 +764,15 @@ void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     success(call, value);
   } else if (strcmp(method, "readChainConfigurations") == 0) {
     pick_files(self, call);
+  } else if (strcmp(method, "readWarpConfiguration") == 0) {
+    pick_configuration(self, call);
   } else if (strcmp(method, "selectDiagnosticsDestination") == 0 ||
              strcmp(method, "selectWarpSecretDestination") == 0) {
     GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,
         GTK_FILE_CHOOSER_ACTION_SAVE, nullptr, nullptr);
     gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
     gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog),
-        strcmp(method, "selectDiagnosticsDestination") == 0 ? "usque-diagnostics.zip" : "warp-account.json");
+        strcmp(method, "selectDiagnosticsDestination") == 0 ? "usque-diagnostics.zip" : "config.json");
     g_autoptr(FlValue) value = nullptr;
     if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
       g_autofree gchar* path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));

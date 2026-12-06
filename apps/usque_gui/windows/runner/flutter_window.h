@@ -78,7 +78,8 @@ class FlutterWindow : public Win32Window {
   // window is later maximized and closed on another monitor.
   std::optional<usque::WindowPlacement> normal_placement_;
   std::unique_ptr<ProtonVerification> proton_verification_;
-  bool chain_picker_busy_ = false;
+  // One modal file dialog at a time, whichever picker opened it.
+  bool file_picker_busy_ = false;
   bool close_to_tray_ = true;
   bool force_exit_ = false;
   bool exit_pending_ = false;

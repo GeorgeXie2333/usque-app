@@ -31,15 +31,33 @@ namespace {
 
 constexpr size_t kMaxChainFiles = 128;
 constexpr DWORD kMaxChainFileBytes = 128 * 1024;
+// A real upstream config.json is about 1.5 KiB; every layer accepts at most
+// this much.
+constexpr DWORD kMaxConfigurationBytes = 32 * 1024;
 
-flutter::EncodableMap ReadChainFile(IShellItem* item) {
+// What one picked file may hold and the error codes its picker reports.
+struct PickedFileLimits {
+  DWORD max_bytes;
+  const char* too_large;
+  const char* read_failed;
+};
+
+constexpr PickedFileLimits kChainFileLimits = {
+    kMaxChainFileBytes, "CHAIN_FILE_TOO_LARGE", "CHAIN_FILE_READ_FAILED"};
+constexpr PickedFileLimits kConfigurationFileLimits = {
+    kMaxConfigurationBytes, "IMPORT_CONFIG_TOO_LARGE", "IMPORT_FILE_READ_FAILED"};
+
+// Reads one picked file. The reply holds the display name and either the bytes
+// or an error code; the directory is never returned.
+flutter::EncodableMap ReadPickedFile(IShellItem* item,
+                                     const PickedFileLimits& limits) {
   using flutter::EncodableValue;
   flutter::EncodableMap result;
   PWSTR path = nullptr;
   if (item != nullptr) item->GetDisplayName(SIGDN_FILESYSPATH, &path);
   if (path == nullptr) {
     result[EncodableValue("name")] = EncodableValue("");
-    result[EncodableValue("error")] = EncodableValue("CHAIN_FILE_READ_FAILED");
+    result[EncodableValue("error")] = EncodableValue(limits.read_failed);
     return result;
   }
   const std::wstring full_path(path);
@@ -50,10 +68,10 @@ flutter::EncodableMap ReadChainFile(IShellItem* item) {
                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   CoTaskMemFree(path);
   if (file == INVALID_HANDLE_VALUE) {
-    result[EncodableValue("error")] = EncodableValue("CHAIN_FILE_READ_FAILED");
+    result[EncodableValue("error")] = EncodableValue(limits.read_failed);
     return result;
   }
-  std::vector<uint8_t> bytes(kMaxChainFileBytes + 1);
+  std::vector<uint8_t> bytes(limits.max_bytes + 1);
   DWORD count = 0;
   bool ok = true;
   while (count < bytes.size()) {
@@ -67,15 +85,19 @@ flutter::EncodableMap ReadChainFile(IShellItem* item) {
     count += read;
   }
   CloseHandle(file);
-  if (!ok || count == 0 || count > kMaxChainFileBytes) {
+  if (!ok || count == 0 || count > limits.max_bytes) {
     result[EncodableValue("error")] = EncodableValue(
-        count > kMaxChainFileBytes ? "CHAIN_FILE_TOO_LARGE" : "CHAIN_FILE_READ_FAILED");
+        count > limits.max_bytes ? limits.too_large : limits.read_failed);
     SecureZeroMemory(bytes.data(), bytes.size());
   } else {
     bytes.resize(count);
     result[EncodableValue("bytes")] = EncodableValue(std::move(bytes));
   }
   return result;
+}
+
+flutter::EncodableMap ReadChainFile(IShellItem* item) {
+  return ReadPickedFile(item, kChainFileLimits);
 }
 
 std::optional<flutter::EncodableList> ReadChainConfigurations(
@@ -116,6 +138,37 @@ std::optional<flutter::EncodableList> ReadChainConfigurations(
   }
   items->Release();
   return files;
+}
+
+// Lets the user choose one config.json. Nothing but the display name and the
+// bytes (or an error code) is returned. `cancelled` is set when the dialog was
+// dismissed, which is not an error.
+std::optional<flutter::EncodableMap> ReadWarpConfiguration(
+    HWND owner, bool& cancelled, std::string& error) {
+  cancelled = false;
+  error = "IMPORT_FILE_READ_FAILED";
+  IFileOpenDialog* dialog = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(&dialog)))) {
+    error = "IMPORT_FILE_UNAVAILABLE";
+    return std::nullopt;
+  }
+  const COMDLG_FILTERSPEC filters[] = {
+      {L"JSON file (*.json)", L"*.json"}, {L"All files", L"*.*"}};
+  dialog->SetFileTypes(2, filters);
+  DWORD options = 0;
+  dialog->GetOptions(&options);
+  dialog->SetOptions(options | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST |
+                     FOS_FORCEFILESYSTEM);
+  const HRESULT shown = dialog->Show(owner);
+  if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) cancelled = true;
+  IShellItem* item = nullptr;
+  if (SUCCEEDED(shown)) dialog->GetResult(&item);
+  dialog->Release();
+  if (item == nullptr) return std::nullopt;
+  flutter::EncodableMap file = ReadPickedFile(item, kConfigurationFileLimits);
+  item->Release();
+  return file;
 }
 
 constexpr UINT kEngineIpcComplete = WM_APP + 17;
@@ -403,16 +456,43 @@ bool FlutterWindow::OnCreate() {
           result->Success();
           return;
         }
+        if (call.method_name() == "readWarpConfiguration") {
+          if (file_picker_busy_) {
+            result->Error("IMPORT_FILE_BUSY", "A file picker is already open.");
+            return;
+          }
+          file_picker_busy_ = true;
+          bool cancelled = false;
+          std::string error;
+          auto file = ReadWarpConfiguration(GetHandle(), cancelled, error);
+          file_picker_busy_ = false;
+          if (file) {
+            flutter::EncodableValue value(std::move(*file));
+            result->Success(value);
+            // The reply has been serialized; overwrite the plaintext copy.
+            auto& fields = std::get<flutter::EncodableMap>(value);
+            const auto found = fields.find(flutter::EncodableValue("bytes"));
+            if (found != fields.end()) {
+              auto& data = std::get<std::vector<uint8_t>>(found->second);
+              SecureZeroMemory(data.data(), data.size());
+            }
+          } else if (cancelled) {
+            result->Success();
+          } else {
+            result->Error(error, "The configuration file could not be read.");
+          }
+          return;
+        }
         if (call.method_name() == "readChainConfigurations") {
-          if (chain_picker_busy_) {
+          if (file_picker_busy_) {
             result->Error("CHAIN_FILE_BUSY", "A file picker is already open.");
             return;
           }
-          chain_picker_busy_ = true;
+          file_picker_busy_ = true;
           bool cancelled = false;
           std::string error;
           auto files = ReadChainConfigurations(GetHandle(), cancelled, error);
-          chain_picker_busy_ = false;
+          file_picker_busy_ = false;
           if (files) {
             flutter::EncodableValue value(std::move(*files));
             result->Success(value);
@@ -534,7 +614,7 @@ bool FlutterWindow::OnCreate() {
         if (call.method_name() == "selectWarpSecretDestination") {
           const SaveDialogResult selection = SelectDestination(
               GetHandle(), L"JSON file (*.json)", L"*.json", L"json",
-              L"usque-warp-secret.json");
+              L"config.json");
           if (!selection.error.empty()) {
             result->Error("WARP_SECRET_DESTINATION_FAILED", selection.error);
           } else if (selection.path.has_value()) {
