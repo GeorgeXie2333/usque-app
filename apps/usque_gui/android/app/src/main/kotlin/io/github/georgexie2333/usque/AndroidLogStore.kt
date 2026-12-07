@@ -209,7 +209,7 @@ internal class AndroidLogStore internal constructor(
 
     private fun drain() {
         while (true) {
-            val command =
+            val command: Command =
                 synchronized(lock) {
                     if (pending.isEmpty()) {
                         scheduled = false
@@ -231,7 +231,8 @@ internal class AndroidLogStore internal constructor(
                                 appendRecord(active, command.line)
                             } catch (error: Exception) {
                                 // A failed append must not join a partial record to the next event.
-                                runCatching { RandomAccessFile(active, "rw").use { it.setLength(originalLength) } }
+                                val _ =
+                                    runCatching { RandomAccessFile(active, "rw").use { it.setLength(originalLength) } }
                                 throw error
                             }
                             enforceTotalSize(directory)

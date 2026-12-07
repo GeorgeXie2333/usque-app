@@ -61,7 +61,7 @@ internal class VpnControlBindings(
         val connection = (if (creating) creator else observer) ?: return
         if (creating) creator = null else observer = null
         if (!isBound) retiredBinders.clear()
-        runCatching { unbindService(connection) }
+        val _ = runCatching { unbindService(connection) }
         val replacement = creator?.binder ?: observer?.binder
         if (currentBinder !== replacement) {
             if (unexpected && isBound) currentBinder?.let { retiredBinders.add(it) }

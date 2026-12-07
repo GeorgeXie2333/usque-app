@@ -502,7 +502,9 @@ internal class AndroidEngineMethodHandler(
                     // Only commands that bind or probe need a fresh tier. A
                     // passive list refresh skips the Keystore reads; connects,
                     // saves and scenes sync before using the tier anyway.
-                    if (!passive) runCatching { syncConsumerEntitlements() }
+                    if (!passive) {
+                        val _ = runCatching { syncConsumerEntitlements() }
+                    }
                     mainScheduler.post {
                         if (generation != dataGeneration.get() || controlClient.isClosed) {
                             result.error("ENGINE_IPC_CLOSED", "The subscription service is unavailable.", null)
@@ -1511,27 +1513,28 @@ internal class AndroidEngineMethodHandler(
                 mainScheduler.post { result.success(null) }
             } catch (error: Exception) {
                 if (identityReplaced && oldIdentity != null) {
-                    runCatching {
-                        identityStore.put(
-                            profileId,
-                            SecureIdentityStore.Record.WARP_SECRET,
-                            oldIdentity,
-                        )
-                        restoreIdentityRecord(
-                            profileId,
-                            SecureIdentityStore.Record.IDENTITY_METADATA,
-                            oldMetadata,
-                        )
-                        if (oldLicense != null) {
+                    val _ =
+                        runCatching {
                             identityStore.put(
                                 profileId,
-                                SecureIdentityStore.Record.LICENSE,
-                                oldLicense,
+                                SecureIdentityStore.Record.WARP_SECRET,
+                                oldIdentity,
                             )
-                        } else {
-                            identityStore.delete(profileId, SecureIdentityStore.Record.LICENSE)
+                            restoreIdentityRecord(
+                                profileId,
+                                SecureIdentityStore.Record.IDENTITY_METADATA,
+                                oldMetadata,
+                            )
+                            if (oldLicense != null) {
+                                identityStore.put(
+                                    profileId,
+                                    SecureIdentityStore.Record.LICENSE,
+                                    oldLicense,
+                                )
+                            } else {
+                                identityStore.delete(profileId, SecureIdentityStore.Record.LICENSE)
+                            }
                         }
-                    }
                 }
                 mainScheduler.post {
                     result.error(
@@ -1745,12 +1748,13 @@ internal class AndroidEngineMethodHandler(
         for (index in 0 until profiles.length()) {
             val profileId = profiles.optJSONObject(index)?.optString("id").orEmpty()
             if (profileId.isNotBlank() && profileId !in pending) {
-                runCatching {
-                    identityStore.delete(
-                        profileId,
-                        SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
-                    )
-                }
+                val _ =
+                    runCatching {
+                        identityStore.delete(
+                            profileId,
+                            SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
+                        )
+                    }
             }
         }
     }
@@ -2015,7 +2019,7 @@ internal class AndroidEngineMethodHandler(
     ) {
         val generation = dataGeneration.get()
         identityExecutor.execute {
-            runCatching { syncConsumerEntitlements() }
+            val _ = runCatching { syncConsumerEntitlements() }
             mainScheduler.post {
                 if (generation != dataGeneration.get() || controlClient.isClosed) {
                     result.error("ENGINE_IPC_CLOSED", "The engine request was retired.", null)
@@ -2197,12 +2201,13 @@ internal class AndroidEngineMethodHandler(
                         throw InitialIdentityCoordinator.Failure("INITIAL_IDENTITY_REPAIR_REQUIRED")
                     }
                 }
-                runCatching {
-                    identityStore.delete(
-                        request.profileId,
-                        SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
-                    )
-                }
+                val _ =
+                    runCatching {
+                        identityStore.delete(
+                            request.profileId,
+                            SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
+                        )
+                    }
                 return true
             }
         } finally {
@@ -2519,12 +2524,13 @@ internal class AndroidEngineMethodHandler(
             licenseBytes?.let { identityStore.put(request.profileId, SecureIdentityStore.Record.LICENSE, it) }
             requireInitialIdentityFence(request, generation)
             commit(completion)
-            runCatching {
-                identityStore.delete(
-                    request.profileId,
-                    SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
-                )
-            }
+            val _ =
+                runCatching {
+                    identityStore.delete(
+                        request.profileId,
+                        SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
+                    )
+                }
         } catch (error: Exception) {
             if ((error as? InitialIdentityCoordinator.Failure)?.uncertain == true) throw error
             val remoteCleanupFailed =
@@ -2542,33 +2548,39 @@ internal class AndroidEngineMethodHandler(
                             SecureIdentityStore.Record.IDENTITY_METADATA -> metadata
                             else -> licenseBytes
                         }
-                    runCatching {
-                        val actual = identityStore.get(request.profileId, record)
-                        try {
-                            if (actual != null && expected != null &&
-                                actual.contentEquals(expected)
-                            ) {
-                                identityStore.delete(request.profileId, record)
+                    val _ =
+                        runCatching {
+                            val actual = identityStore.get(request.profileId, record)
+                            try {
+                                if (actual != null && expected != null &&
+                                    actual.contentEquals(expected)
+                                ) {
+                                    identityStore.delete(request.profileId, record)
+                                }
+                            } finally {
+                                actual?.fill(0)
                             }
-                        } finally {
-                            actual?.fill(0)
                         }
-                    }
                 }
                 if (!remoteCleanupFailed) {
-                    runCatching {
-                        identityStore.delete(request.profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE)
-                    }
+                    val _ =
+                        runCatching {
+                            identityStore.delete(
+                                request.profileId,
+                                SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
+                            )
+                        }
                 }
             }
             if (remoteCleanupFailed) {
-                runCatching {
-                    identityStore.put(
-                        request.profileId,
-                        SecureIdentityStore.Record.PENDING_CLEANUP_SECRET,
-                        checkNotNull(identity),
-                    )
-                }
+                val _ =
+                    runCatching {
+                        identityStore.put(
+                            request.profileId,
+                            SecureIdentityStore.Record.PENDING_CLEANUP_SECRET,
+                            checkNotNull(identity),
+                        )
+                    }
             }
             if (remoteCleanupFailed) throw InitialIdentityCoordinator.Failure("INITIAL_IDENTITY_COMMIT_FAILED")
             val code =
@@ -2844,12 +2856,13 @@ internal class AndroidEngineMethodHandler(
                         commitCommand.toString(),
                     ) ?: throw IllegalStateException("Rust did not persist the identity binding")
                     replacementCommitted = true
-                    runCatching {
-                        identityStore.delete(
-                            profileId,
-                            SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
-                        )
-                    }
+                    val _ =
+                        runCatching {
+                            identityStore.delete(
+                                profileId,
+                                SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
+                            )
+                        }
                     replacementBackupStored = false
                 }
 
@@ -2890,22 +2903,24 @@ internal class AndroidEngineMethodHandler(
                             )
                         }.isSuccess
                     if (acknowledged) {
+                        val _ =
+                            runCatching {
+                                identityStore.delete(
+                                    profileId,
+                                    SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
+                                )
+                            }
+                        replacementBackupStored = false
+                    }
+                }
+                if (replacementBackupStored && !replacementPrepared) {
+                    val _ =
                         runCatching {
                             identityStore.delete(
                                 profileId,
                                 SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
                             )
                         }
-                        replacementBackupStored = false
-                    }
-                }
-                if (replacementBackupStored && !replacementPrepared) {
-                    runCatching {
-                        identityStore.delete(
-                            profileId,
-                            SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
-                        )
-                    }
                 }
                 val code =
                     when {
@@ -3141,18 +3156,19 @@ internal class AndroidEngineMethodHandler(
                 mainScheduler.post { result.success(catalog) }
             } catch (error: Exception) {
                 if (stored && !committed) {
-                    runCatching { identityStore.deleteIdentity(profileId) }
+                    val _ = runCatching { identityStore.deleteIdentity(profileId) }
                 }
                 if (prepared && !committed) {
-                    runCatching {
-                        engineBridge.applyProfileCommand(
-                            profileConfigPath,
-                            JSONObject()
-                                .put("command", "complete_identity_creations")
-                                .put("profile_ids", JSONArray().put(profileId))
-                                .toString(),
-                        )
-                    }
+                    val _ =
+                        runCatching {
+                            engineBridge.applyProfileCommand(
+                                profileConfigPath,
+                                JSONObject()
+                                    .put("command", "complete_identity_creations")
+                                    .put("profile_ids", JSONArray().put(profileId))
+                                    .toString(),
+                            )
+                        }
                 }
                 val code =
                     when {
@@ -3924,7 +3940,7 @@ internal class AndroidEngineMethodHandler(
             try {
                 // The session hydrates a bound subscription for the account's
                 // current tier; mirror the verified entitlement first.
-                runCatching { syncConsumerEntitlements() }
+                val _ = runCatching { syncConsumerEntitlements() }
                 val catalog =
                     requireNotNull(
                         engineBridge.applyProfileCommand(profileConfigPath, """{"command":"list_profiles"}"""),

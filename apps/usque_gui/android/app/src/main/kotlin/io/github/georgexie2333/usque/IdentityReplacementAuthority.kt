@@ -47,7 +47,9 @@ internal data class IdentityReplacementAuthority(
             }
 
             IdentityReplacementState.None -> {
-                if (encodedRollback != null && !readOnly) runCatching(discardRollback)
+                if (encodedRollback != null && !readOnly) {
+                    val _ = runCatching(discardRollback)
+                }
                 readCurrent()
             }
         }

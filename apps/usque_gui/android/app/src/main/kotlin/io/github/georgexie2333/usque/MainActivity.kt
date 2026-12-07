@@ -612,7 +612,7 @@ class MainActivity : FlutterFragmentActivity() {
     private fun restoreRecentsVisibility() {
         // Never crash launch on a task/storage failure. Flutter's preferences
         // read retries and exposes the structured error instead.
-        runCatching { recentsVisibility.restore() }
+        val _ = runCatching { recentsVisibility.restore() }
     }
 
     override fun onStop() {
@@ -1059,8 +1059,9 @@ class MainActivity : FlutterFragmentActivity() {
                 // decrypted identity only now, so no secret waits in memory while
                 // the destination picker is open.
                 document = methodHandler.exportUpstreamDocument(profileId)
-                contentResolver.openOutputStream(destination, "wt").use { output ->
-                    checkNotNull(output) { "The document provider returned no output stream" }
+                checkNotNull(contentResolver.openOutputStream(destination, "wt")) {
+                    "The document provider returned no output stream"
+                }.use { output ->
                     output.write(document)
                     output.flush()
                 }

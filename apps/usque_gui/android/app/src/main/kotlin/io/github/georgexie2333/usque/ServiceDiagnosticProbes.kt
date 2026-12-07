@@ -57,13 +57,14 @@ internal class ServiceDiagnosticProbes(
         val reply = request.replyTo ?: return
 
         fun respond(json: String?) {
-            runCatching {
-                reply.send(
-                    Message.obtain(null, UsqueVpnService.MSG_DIAGNOSTIC_PROBE, id, 0).apply {
-                        data = Bundle().apply { putString("probe_result", json ?: "{\"code\":\"not_applicable\"}") }
-                    },
-                )
-            }
+            val _ =
+                runCatching {
+                    reply.send(
+                        Message.obtain(null, UsqueVpnService.MSG_DIAGNOSTIC_PROBE, id, 0).apply {
+                            data = Bundle().apply { putString("probe_result", json ?: "{\"code\":\"not_applicable\"}") }
+                        },
+                    )
+                }
         }
         val json = profile()
         if (id <= 0 || kind !in setOf("dns", "h3") || json == null || json.length > 256 * 1024 ||

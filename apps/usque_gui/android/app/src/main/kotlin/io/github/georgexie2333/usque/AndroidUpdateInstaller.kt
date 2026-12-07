@@ -195,7 +195,7 @@ internal class AndroidUpdateInstaller(
             clearPendingJournal(apk)
         } catch (error: Exception) {
             if (sessionId != null) {
-                runCatching { installer.abandonSession(sessionId) }
+                val _ = runCatching { installer.abandonSession(sessionId) }
                 installPreferences().edit(commit = true) { remove(sessionKey(sessionId)) }
             }
             if (!cancelled()) discard(request)
@@ -211,17 +211,18 @@ internal class AndroidUpdateInstaller(
     fun canRequestPackageInstalls(): Boolean = context.packageManager.canRequestPackageInstalls()
 
     fun discard(request: Request) {
-        runCatching {
-            val root = cacheDirectory.canonicalFile
-            val finalFile = File(root, request.name).canonicalFile
-            val partialFile = File(root, "${request.name}.part").canonicalFile
-            val candidate = File(request.path).canonicalFile
-            if (finalFile.parentFile != root || partialFile.parentFile != root) return@runCatching
-            if (candidate != finalFile && candidate != partialFile) return@runCatching
-            runCatching { finalFile.delete() }
-            runCatching { partialFile.delete() }
-            clearPendingJournal(finalFile)
-        }
+        val _ =
+            runCatching {
+                val root = cacheDirectory.canonicalFile
+                val finalFile = File(root, request.name).canonicalFile
+                val partialFile = File(root, "${request.name}.part").canonicalFile
+                val candidate = File(request.path).canonicalFile
+                if (finalFile.parentFile != root || partialFile.parentFile != root) return@runCatching
+                if (candidate != finalFile && candidate != partialFile) return@runCatching
+                val _ = runCatching { finalFile.delete() }
+                val _ = runCatching { partialFile.delete() }
+                clearPendingJournal(finalFile)
+            }
     }
 
     fun consumeTerminalResult(): Pair<Boolean, String?>? {
@@ -358,11 +359,12 @@ internal class AndroidUpdateInstaller(
         val preferences = installPreferences()
         val pendingPath = preferences.getString(PENDING_REQUEST_PATH, null)
         if (pendingPath != null) {
-            runCatching {
-                val canonicalRoot = root.canonicalFile
-                val pending = File(pendingPath).canonicalFile
-                if (pending.parentFile == canonicalRoot && isManaged(pending)) pending.delete()
-            }
+            val _ =
+                runCatching {
+                    val canonicalRoot = root.canonicalFile
+                    val pending = File(pendingPath).canonicalFile
+                    if (pending.parentFile == canonicalRoot && isManaged(pending)) pending.delete()
+                }
             preferences.edit(commit = true) { remove(PENDING_REQUEST_PATH) }
         }
     }
@@ -378,7 +380,7 @@ internal class AndroidUpdateInstaller(
         val cutoff = System.currentTimeMillis() - STALE_MILLIS
         root.listFiles()?.forEach { file ->
             if (file.isFile && isManaged(file) && file.lastModified() < cutoff) {
-                runCatching { file.delete() }
+                val _ = runCatching { file.delete() }
             }
         }
     }
@@ -473,7 +475,9 @@ internal class UpdateInstallStatusReceiver : BroadcastReceiver() {
             context.getSharedPreferences(AndroidUpdateInstaller.INSTALL_PREFERENCES, Context.MODE_PRIVATE)
         val path = preferences.getString(AndroidUpdateInstaller.sessionKey(sessionId), null)
         val pendingPath = preferences.getString(AndroidUpdateInstaller.PENDING_REQUEST_PATH, null)
-        if (path != null) runCatching { File(path).delete() }
+        if (path != null) {
+            val _ = runCatching { File(path).delete() }
+        }
         val success = status == PackageInstaller.STATUS_SUCCESS
         val message =
             if (success) {
@@ -508,7 +512,9 @@ internal class UpdatePackageReplacedReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val root = File(context.cacheDir, AndroidUpdateInstaller.UPDATE_DIRECTORY)
         root.listFiles()?.forEach { file ->
-            if (file.isFile && AndroidUpdateInstaller.isManaged(file)) runCatching { file.delete() }
+            if (file.isFile && AndroidUpdateInstaller.isManaged(file)) {
+                val _ = runCatching { file.delete() }
+            }
         }
         context
             .getSharedPreferences(AndroidUpdateInstaller.INSTALL_PREFERENCES, Context.MODE_PRIVATE)
