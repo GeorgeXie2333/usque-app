@@ -350,6 +350,12 @@ SaveDialogResult SelectDestination(HWND owner, const wchar_t* label,
   dialog->SetFileTypes(1, filters);
   dialog->SetDefaultExtension(extension);
   dialog->SetFileName(file_name);
+  // A chosen existing file is replaced, so the dialog must ask first. This is
+  // the save dialog's default; set it explicitly so it cannot be lost.
+  FILEOPENDIALOGOPTIONS options = 0;
+  if (SUCCEEDED(dialog->GetOptions(&options))) {
+    dialog->SetOptions(options | FOS_OVERWRITEPROMPT);
+  }
   const HRESULT show_result = dialog->Show(owner);
   if (show_result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
     dialog->Release();
@@ -612,9 +618,26 @@ bool FlutterWindow::OnCreate() {
           return;
         }
         if (call.method_name() == "selectWarpSecretDestination") {
-          const SaveDialogResult selection = SelectDestination(
-              GetHandle(), L"JSON file (*.json)", L"*.json", L"json",
-              L"config.json");
+          // Only the two names the app suggests: an upstream config.json, or
+          // the secret file of an Engine that cannot import one. Anything else
+          // falls back to config.json.
+          const auto* arguments =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          const auto iterator =
+              arguments == nullptr
+                  ? flutter::EncodableMap::const_iterator{}
+                  : arguments->find(flutter::EncodableValue("suggested_name"));
+          const auto* suggested =
+              arguments != nullptr && iterator != arguments->end()
+                  ? std::get_if<std::string>(&iterator->second)
+                  : nullptr;
+          const wchar_t* file_name =
+              suggested != nullptr && *suggested == "usque-warp-secret.json"
+                  ? L"usque-warp-secret.json"
+                  : L"config.json";
+          const SaveDialogResult selection =
+              SelectDestination(GetHandle(), L"JSON file (*.json)", L"*.json",
+                                L"json", file_name);
           if (!selection.error.empty()) {
             result->Error("WARP_SECRET_DESTINATION_FAILED", selection.error);
           } else if (selection.path.has_value()) {

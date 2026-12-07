@@ -277,28 +277,47 @@ their original results and package identities.
 
 ## Keychain access
 
-The Engine stores each WARP account in one login Keychain item. The private
-key, token, endpoint information and optional fields share that item's access
-decision. The Engine keeps recently unlocked accounts in bounded, zeroizing
-memory until eviction or exit. The optional local proxy password and the
-encryption key for chain profiles have independent lifetimes.
+The login Keychain holds one Usque item: a random 256-bit vault key labeled
+"Usque". Every account, the optional local proxy password and the chain-profile
+encryption key are sealed with AES-256-GCM under that key in
+`~/Library/Application Support/Usque/secure-vault-v1.sealed` (mode 0600,
+atomic replacement, no plaintext names or values). The Engine keeps the key
+and recently unlocked records in bounded, zeroizing memory until it exits.
+
+macOS identifies the Keychain user of ad-hoc and project self-signed code by
+the code hash of each build, so every Usque update needs a new approval. One
+item means one dialog per update, regardless of the number of accounts. A new
+user's setup shows no Keychain dialog. The service's pinned Engine is a
+byte-identical copy of the bundled Engine and shares its approval. The vault
+key is created add-only and never replaced.
 
 Startup, account-list refreshes and automatic connection attempts use
-noninteractive Keychain access. The account list shows when macOS requires
-authorization. Selecting Connect or explicitly checking initial account setup
-allows the user to approve access. Rejecting a request leaves the account
-available for a later manual retry.
+noninteractive Keychain access; no dialog appears. When macOS requires approval,
+Accounts (and Home, for the active account) show **Allow Keychain access**. **Allow access**, Connect, or
+explicitly checking initial account setup requests the single approval. The
+notice asks the user to enter the login password and choose **Always Allow**.
+With **Allow** only, every new Engine process asks again. Rejecting a request
+leaves the accounts available for a later retry.
 
-An older build stored each field in a separate item under the same service
-name. During migration macOS can therefore show several identically named
-dialogs. The Engine keeps individually approved fields for this session and
-retires old items only after reading back the complete replacement. A failed
-read leaves the originals intact. Changes to an ad-hoc signed Engine or a locked
-login keychain can require authorization for the packed item on a later run.
+Items written by older builds (one item per account, or one per field before
+that) are adopted on their first read. That read is the only dialog for the
+item; afterwards its old Keychain item is removed without prompting. An old
+item that cannot be removed silently is ignored once its record is sealed. If
+an account is deleted while its old item remains, a tombstone keeps the item
+from being read again; an explicit retry removes it. Older builds cannot read
+the sealed vault, so downgrading loses access to the migrated accounts.
 
-The regression tests use synthetic account records. The native UI-policy test
-checks the Security framework setting and restores it without opening a
-keychain. Interactive testing with an existing user's ACLs remains pending.
+A damaged vault file, or one whose Keychain key is missing, fails closed. After
+a Keychain reset, repairing an account keeps the unreadable file aside as
+`secure-vault-v1.sealed.orphaned-<time>` and starts a new vault. Clearing all
+data removes the sealed records; the random vault key item remains.
+
+Regression tests run on every CI host with a simulated per-build Keychain:
+one approval per update for any number of accounts, background reads without a
+dialog, one-time migration and retirement of old items, tombstoned deletion,
+tampering and key loss. The native UI-policy test checks the Security framework
+setting on macOS without opening a keychain. Real dialogs and existing users'
+ACLs remain `not_run`.
 
 ## System-proxy authorization
 

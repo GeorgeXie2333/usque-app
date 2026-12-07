@@ -266,6 +266,13 @@ impl ControlService {
                 // Journal labels stay within the stored whitelist: persisted
                 // records must remain readable by older versions.
                 Ok(v1::IdentityProvisioningMethod::ImportSecret) => {
+                    // A malformed import request is refused here too, so it
+                    // never leaves a failed record behind.
+                    if !provisioning.license_key.is_empty() {
+                        return Err(ControlServiceError::InvalidRequest(
+                            "an imported configuration must not contain a License Key".into(),
+                        ));
+                    }
                     match Self::plan_import_provider(&provisioning)? {
                         IdentityProvider::Consumer => ("register", None),
                         IdentityProvider::ZeroTrust { organization } => {
@@ -287,6 +294,14 @@ impl ControlService {
             Uuid::new_v4(),
         )
         .map_err(ControlServiceError::configuration)?;
+        // An import registers nothing, so its failure is a local one. The
+        // journal keeps to codes older versions can read.
+        let failure_code =
+            if provisioning.method == v1::IdentityProvisioningMethod::ImportSecret as i32 {
+                "INITIAL_IDENTITY_COMMIT_FAILED"
+            } else {
+                "REGISTRATION_FAILED"
+            };
         self.update_config(move |config| {
             if let Some(previous) = &mut config.initial_identity_operation
                 && previous.phase == InitialIdentityPhase::Pending
@@ -395,7 +410,7 @@ impl ControlService {
                             operation_id,
                             profile_id,
                             InitialIdentityPhase::Failed,
-                            Some("REGISTRATION_FAILED".into()),
+                            Some(failure_code.into()),
                         )
                         .map_err(ControlServiceError::configuration)
                 })
@@ -451,16 +466,18 @@ impl ControlService {
             ));
         }
         let options = registration_options(provisioning.device_name, provisioning.locale);
-        let client = ConsumerRegistrationClient::new()?;
+        // Only registration builds a client; an import contacts no
+        // registration endpoint.
+        let client = ConsumerRegistrationClient::new;
         match method {
             Ok(v1::IdentityProvisioningMethod::Register) if license.is_empty() => Ok(
-                ProvisionedIdentity::consumer(client.register(&options).await?),
+                ProvisionedIdentity::consumer(client()?.register(&options).await?),
             ),
             Ok(v1::IdentityProvisioningMethod::RegisterWithLicense) => {
                 let license = std::str::from_utf8(&license)
                     .map_err(|_| ControlServiceError::InvalidLicenseEncoding)?;
                 Ok(ProvisionedIdentity::consumer(
-                    client.register_with_license(&options, license).await?,
+                    client()?.register_with_license(&options, license).await?,
                 ))
             }
             Ok(v1::IdentityProvisioningMethod::RegisterZeroTrust) if license.is_empty() => {
@@ -470,7 +487,7 @@ impl ControlService {
                 let callback = Zeroizing::new(enrollment.callback_uri);
                 let callback = std::str::from_utf8(&callback)
                     .map_err(|_| RegistrationError::InvalidZeroTrustCallback)?;
-                let result = client
+                let result = client()?
                     .register_zero_trust(&options, &enrollment.team_name, callback)
                     .await?;
                 Ok(ProvisionedIdentity::zero_trust(
@@ -783,6 +800,43 @@ mod tests {
             service.remote_license_unbinds.lock().await.is_empty(),
             "an imported device belongs to the user's other clients"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_import_is_journaled_as_a_local_commit_failure() {
+        for (import, expected) in [
+            (true, "INITIAL_IDENTITY_COMMIT_FAILED"),
+            (false, "REGISTRATION_FAILED"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = ConfigStore::new(directory.path().join("config.json"));
+            let service =
+                ControlService::open_with_vault(store.clone(), Arc::new(MemoryVault::default()))
+                    .unwrap();
+            let profile_id = service.config_snapshot().await.profiles[0].id;
+            let mut request = request(profile_id);
+            if import {
+                let identity = test_identity(IdentityProvider::Consumer, None);
+                let provisioning = request.provisioning.as_mut().unwrap();
+                provisioning.method = v1::IdentityProvisioningMethod::ImportSecret as i32;
+                provisioning.warp_secret = identity
+                    .to_upstream_config_json(&usque_core::UpstreamEndpoints::consumer_default())
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec();
+            }
+
+            let result = service
+                .initial_identity_with(request, |_| async {
+                    Err(ControlServiceError::InvalidRequest("failed".into()))
+                })
+                .await;
+
+            assert!(result.is_err());
+            let operation = store.load().unwrap().initial_identity_operation.unwrap();
+            assert_eq!(operation.phase, InitialIdentityPhase::Failed);
+            assert_eq!(operation.error_code.as_deref(), Some(expected));
+        }
     }
 
     #[tokio::test]

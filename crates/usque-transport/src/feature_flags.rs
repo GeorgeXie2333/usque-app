@@ -9,6 +9,9 @@ pub struct NetworkFeatureFlags {
     pub udp_batch_io: bool,
     pub automatic_pmtu: bool,
     pub quic_migration: bool,
+    /// Coalesce equal-size H3 UDP datagrams into kernel segmentation offload
+    /// sends where the socket supports it (Linux/Android `UDP_SEGMENT`).
+    pub udp_segmentation_offload: bool,
 }
 
 pub const PRODUCTION_NETWORK_FEATURES: NetworkFeatureFlags = NetworkFeatureFlags {
@@ -17,6 +20,7 @@ pub const PRODUCTION_NETWORK_FEATURES: NetworkFeatureFlags = NetworkFeatureFlags
     udp_batch_io: true,
     automatic_pmtu: true,
     quic_migration: true,
+    udp_segmentation_offload: true,
 };
 
 // This is only an emergency capability rollback. Normal encryption selection

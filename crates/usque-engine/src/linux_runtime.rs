@@ -4,13 +4,7 @@ use crate::{
     ControlServiceError, desktop_tunnel_plan, linux_agent::LinuxAgentClient,
     linux_socket::LinuxSocketProtector, linux_system_proxy::LinuxSystemProxyGuard,
 };
-use bytes::Bytes;
-use std::{
-    io,
-    os::fd::{AsRawFd, OwnedFd},
-    sync::Arc,
-    time::Duration,
-};
+use std::{io, os::fd::OwnedFd, sync::Arc, time::Duration};
 use tokio::{io::unix::AsyncFd, sync::watch};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use usque_core::{Profile, chain_exit::store::ProfileCipher};
@@ -903,26 +897,19 @@ fn register_packet_descriptor(descriptor: OwnedFd) -> io::Result<AsyncFd<OwnedFd
 }
 
 fn spawn_packet_pump(
-    mut transport: TunPacketIo,
+    transport: TunPacketIo,
     device: AsyncFd<OwnedFd>,
     cancel: CancellationToken,
     failure: watch::Sender<Option<String>>,
 ) -> AbortOnDropHandle<()> {
     AbortOnDropHandle::new(tokio::spawn(async move {
-        let mut inbound = [0u8; 65536];
-        let mut outbound: Option<Bytes> = None;
-        type PacketSend =
-            std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), TransportError>> + Send>>;
-        let mut upload: Option<PacketSend> = None;
-        let result=async {loop {
-            tokio::select! {
-                ()=cancel.cancelled()=>return Ok::<(),io::Error>(()),
-                result=async {match upload.as_mut(){Some(send)=>send.await,None=>std::future::pending().await}},if upload.is_some()=>{result.map_err(error)?;upload=None;},
-                result=read_packet(&device,&mut inbound),if upload.is_none()=>{let size=result?;upload=Some(Box::pin(transport.start_send_owned_packet(Bytes::copy_from_slice(&inbound[..size]))));},
-                result=transport.receive_packet(),if outbound.is_none()=>{outbound=Some(result.map_err(error)?);},
-                result=async {match outbound.as_ref(){Some(packet)=>write_packet(&device,packet).await,None=>std::future::pending().await}},if outbound.is_some()=>{result?;outbound=None;},
-            }
-        }}.await;
+        let result = crate::unix_tun_pump::run_pump(
+            transport,
+            &device,
+            crate::unix_tun_pump::RawFraming,
+            &cancel,
+        )
+        .await;
         if result.is_err() && !cancel.is_cancelled() {
             failure.send_replace(Some(
                 "Linux packet transport failed; protection is retained".into(),
@@ -930,59 +917,6 @@ fn spawn_packet_pump(
             cancel.cancel();
         }
     }))
-}
-async fn read_packet(device: &AsyncFd<OwnedFd>, buffer: &mut [u8]) -> io::Result<usize> {
-    loop {
-        let mut ready = device.readable().await?;
-        match ready.try_io(|descriptor| {
-            // SAFETY: the owned FD stays alive and the buffer is valid and exclusive.
-            let size = unsafe {
-                libc::read(
-                    descriptor.get_ref().as_raw_fd(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                )
-            };
-            if size < 0 {
-                Err(io::Error::last_os_error())
-            } else if size == 0 {
-                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "TUN closed"))
-            } else {
-                Ok(size as usize)
-            }
-        }) {
-            Ok(value) => return value,
-            Err(_) => continue,
-        }
-    }
-}
-async fn write_packet(device: &AsyncFd<OwnedFd>, packet: &[u8]) -> io::Result<()> {
-    loop {
-        let mut ready = device.writable().await?;
-        match ready.try_io(|descriptor| {
-            // SAFETY: the descriptor and packet slice outlive the synchronous write.
-            let size = unsafe {
-                libc::write(
-                    descriptor.get_ref().as_raw_fd(),
-                    packet.as_ptr().cast(),
-                    packet.len(),
-                )
-            };
-            if size < 0 {
-                Err(io::Error::last_os_error())
-            } else if size as usize != packet.len() {
-                Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "partial TUN packet write",
-                ))
-            } else {
-                Ok(())
-            }
-        }) {
-            Ok(value) => return value,
-            Err(_) => continue,
-        }
-    }
 }
 #[cfg(test)]
 mod tests {
@@ -1511,7 +1445,7 @@ mod tests {
         observer.set_nonblocking(true).unwrap();
         let device = register_packet_descriptor(OwnedFd::from(device)).unwrap();
         let mut buffer = [0u8; 1280];
-        let mut pending = Box::pin(read_packet(&device, &mut buffer));
+        let mut pending = Box::pin(crate::unix_tun_pump::read_frame(&device, &mut buffer));
         std::future::poll_fn(|context| {
             assert!(std::future::Future::poll(pending.as_mut(), context).is_pending());
             std::task::Poll::Ready(())
@@ -1535,12 +1469,21 @@ mod tests {
         let device = register_packet_descriptor(OwnedFd::from(device)).unwrap();
         observer.send(&[0x45, 0, 0, 4]).unwrap();
         let mut buffer = [0u8; 1280];
-        let size = tokio::time::timeout(Duration::from_secs(3), read_packet(&device, &mut buffer))
-            .await
-            .unwrap()
-            .unwrap();
+        let size = tokio::time::timeout(
+            Duration::from_secs(3),
+            crate::unix_tun_pump::read_frame(&device, &mut buffer),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(&buffer[..size], &[0x45, 0, 0, 4]);
-        write_packet(&device, &[0x60, 1, 2, 3]).await.unwrap();
+        crate::unix_tun_pump::write_frame(
+            &device,
+            &crate::unix_tun_pump::RawFraming,
+            &[0x60, 1, 2, 3],
+        )
+        .await
+        .unwrap();
         assert_eq!(observer.recv(&mut buffer).unwrap(), 4);
         assert_eq!(&buffer[..4], &[0x60, 1, 2, 3]);
     }

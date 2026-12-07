@@ -19,7 +19,10 @@ use usque_transport::{
 
 use crate::exit_probe_task::{ExitProbeTask, run_probe};
 use crate::session_pump::{SessionDataEvent, next_session_data, wait_pending};
-use crate::tun_read_slab::TunReadSlab;
+use usque_transport::tun_pump::{
+    ReadyBatch, ReadyDrainError, ReadyDrainStop, ReadyRead, ReadyWriteEvent, TunReadSlab,
+    collect_ready_packets, drain_ready_packets,
+};
 
 use super::{
     AndroidEndpointPinRefresher, AndroidSocketProtector, MasqueTlsIdentity, NativeFailure,
@@ -955,7 +958,23 @@ async fn run_session(
                             break;
                         }
                     };
-                    pending_send.set(Some(io.start_send_mut_packet(packet)));
+                    // Move the packets that are already queued in the kernel
+                    // with this wakeup, as one owned and ordered send. The read
+                    // slot stays closed until the whole batch is admitted.
+                    let slot_size = usize::from(profile.mtu);
+                    let mut budget = ReadyBatch::new();
+                    budget.completed(packet.len());
+                    let mut packets = vec![packet];
+                    if let Some(tun) = tun.as_ref() {
+                        collect_ready_packets(
+                            &mut packets,
+                            &mut budget,
+                            slot_size,
+                            || cancellation.is_cancelled(),
+                            || read_ready_packet(tun, &mut packet_slab, slot_size, io),
+                        );
+                    }
+                    pending_send.set(Some(io.start_send_mut_batch(packets)));
                 }
                 SessionDataEvent::TunnelReceive(received) => {
                     let Some(received) = received else { continue; };
@@ -1006,10 +1025,7 @@ async fn run_session(
         // Drain only ready packets; the existing pending slot retains a
         // WouldBlock/budget remainder without combining distinct IP packets.
         if let (Some(tun), Some(io)) = (tun.as_ref(), tun_io.as_mut()) {
-            use crate::session_pump::{
-                ReadyDrainError, ReadyDrainStop, ReadyWriteEvent, drain_ready_packets,
-            };
-            let mut batch = crate::session_pump::ReadyBatch::new();
+            let mut batch = ReadyBatch::new();
             if let Some(bytes) = completed_write {
                 batch.completed(bytes);
             }
@@ -1651,6 +1667,41 @@ fn set_nonblocking(fd: &OwnedFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// One nonblocking read after the awaited first packet. Errors and EOF are not
+/// consumed here: the ordinary awaited read reports them on its next attempt.
+fn read_ready_packet(
+    tun: &AsyncFd<TunFd>,
+    slab: &mut TunReadSlab,
+    slot_size: usize,
+    io: &TunPacketIo,
+) -> ReadyRead<bytes::BytesMut> {
+    match slab.prepare(slot_size) {
+        Ok(true) => io.record_platform_packet_buffer_allocation(),
+        Ok(false) => {}
+        Err(_) => return ReadyRead::Deferred,
+    }
+    let buffer = slab.read_buffer();
+    let read = tun.try_io(tokio::io::Interest::READABLE, |inner| {
+        // SAFETY: the owned nonblocking descriptor and the exclusive slab slot
+        // outlive this synchronous read; the slot is valid for its length.
+        let read =
+            unsafe { libc::read(inner.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+        if read < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(read as usize)
+        }
+    });
+    match read {
+        Ok(0) => ReadyRead::Deferred,
+        Ok(length) => slab
+            .take_packet(length)
+            .map_or(ReadyRead::Deferred, ReadyRead::Packet),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => ReadyRead::WouldBlock,
+        Err(_) => ReadyRead::Deferred,
+    }
 }
 
 async fn read_packet(tun: &AsyncFd<TunFd>, packet: &mut [u8]) -> io::Result<usize> {

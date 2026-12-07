@@ -22,6 +22,10 @@ const kMacDesktopEn = <String, String>{
   'macos_keychain_locked': 'Connect to unlock this account in Keychain.',
   'macos_keychain_permission':
       'Access to this account is pending. Click Connect to retry and allow Usque to read the account from your login keychain.',
+  'macos_keychain_unlock_title': 'Allow Keychain access',
+  'macos_keychain_unlock_body':
+      'macOS asks for your approval before Usque can open your saved accounts. Enter your login password and choose Always Allow. One approval opens every account until the next Usque update.',
+  'macos_keychain_unlock': 'Allow access',
   'macos_service_title': 'macOS background service',
   'macos_service_admin_hint':
       'Repairing, restoring the network, or uninstalling the service requires administrator approval.',
@@ -83,6 +87,10 @@ const kMacDesktopZhCN = <String, String>{
   'macos_onboarding_permissions_body': '你可以现在授权安装后台服务，也可以稍后在设置中安装。',
   'macos_keychain_locked': '点击“连接”即可授权访问钥匙串中的账户。',
   'macos_keychain_permission': '尚未获得账户访问权限。请点击“连接”重试，在登录钥匙串弹窗中允许 Usque 读取此账户。',
+  'macos_keychain_unlock_title': '允许访问钥匙串',
+  'macos_keychain_unlock_body':
+      'macOS 需要你授权后，Usque 才能打开已保存的账户。请输入登录密码并选择“始终允许”。一次授权即可打开所有账户，直到下次更新 Usque。',
+  'macos_keychain_unlock': '允许访问',
   'macos_service_title': 'macOS 后台服务',
   'macos_service_admin_hint': '修复服务、恢复网络或卸载服务时需要管理员授权。',
   'macos_service_missing': '未安装',
@@ -128,6 +136,10 @@ const kMacDesktopZhHant = <String, String>{
   'macos_onboarding_permissions_body': '你可以現在授權安裝背景服務，也可以稍後在設定中安裝。',
   'macos_keychain_locked': '按下「連線」即可授權存取鑰匙圈中的帳戶。',
   'macos_keychain_permission': '尚未取得帳戶存取權限。請按下「連線」重試，在登入鑰匙圈提示中允許 Usque 讀取此帳戶。',
+  'macos_keychain_unlock_title': '允許存取鑰匙圈',
+  'macos_keychain_unlock_body':
+      'macOS 需要你授權後，Usque 才能開啟已儲存的帳戶。請輸入登入密碼並選擇「永遠允許」。一次授權即可開啟所有帳戶，直到下次更新 Usque。',
+  'macos_keychain_unlock': '允許存取',
   'macos_service_title': 'macOS 背景服務',
   'macos_service_admin_hint': '修復服務、還原網路或解除安裝服務時需要管理員授權。',
   'macos_service_missing': '未安裝',

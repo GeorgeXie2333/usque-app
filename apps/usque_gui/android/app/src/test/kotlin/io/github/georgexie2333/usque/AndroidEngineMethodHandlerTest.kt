@@ -1500,6 +1500,34 @@ class AndroidEngineMethodHandlerTest {
     }
 
     @Test
+    fun firstRunConsumerImportWithoutAPairStillCommitsItsVerifiedTier() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        engineBridge.importEnvelope = importedEnvelope(entitlement = "warp_plus")
+
+        assertNull(firstRunImport(profileId, "x".toByteArray()).errorCode)
+
+        val finish = commandsNamed("finish_initial_identity").single { it.optString("phase") == "completed" }
+        assertEquals("warp_plus", finish.getString("entitlement"))
+        assertFalse(finish.has("consumer_endpoint_ipv4"))
+        assertFalse(finish.has("consumer_endpoint_ipv6"))
+    }
+
+    @Test
+    fun aFirstRunImportFailureIsJournaledAsALocalCommitFailure() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        engineBridge.importEnvelope = importedEnvelope()
+        engineBridge.warpSecretValidation = 1
+
+        val result = firstRunImport(profileId, "x".toByteArray())
+
+        assertEquals("IDENTITY_INVALID", (result.successValue as Map<*, *>)["error_code"])
+        val failed = commandsNamed("finish_initial_identity").single { it.optString("phase") == "failed" }
+        // Nothing was registered, so the journal never records a registration failure.
+        assertEquals("INITIAL_IDENTITY_COMMIT_FAILED", failed.getString("error_code"))
+        assertEquals(0, engineBridge.consumerRegistrationCount)
+    }
+
+    @Test
     fun firstRunZeroTrustImportJournalsTheFilesOrganizationAndCommitsItsOwnPair() {
         val profileId = "00000000-0000-4000-8000-000000000002"
         // Outside every Cloudflare range: an import never checks organization ranges.
@@ -1670,6 +1698,53 @@ class AndroidEngineMethodHandlerTest {
         assertFalse(finish.has("consumer_endpoint_ipv6"))
         assertEquals("warp_plus", finish.getString("entitlement"))
         assertNull(identityStore.get(profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE))
+    }
+
+    @Test
+    fun anInterruptedConsumerImportWithoutAPairIsRecoveredWithItsTier() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        val request =
+            InitialIdentityCoordinator.Request(
+                "00000000-0000-4000-8000-000000000001",
+                profileId,
+                "register",
+                null,
+            )
+        engineBridge.profileCatalogJson = """{"active_profile_id":"$profileId","profiles":[{"id":"$profileId"}]}"""
+        engineBridge.applyProfileCommand("unused", request.json("begin_initial_identity").toString())
+        val candidate =
+            InitialIdentityCandidate(
+                request,
+                "imported-secret".toByteArray(),
+                """{"version":1,"provider":"consumer","entitlement":"warp_plus"}""".toByteArray(),
+                null,
+                JSONObject(),
+            )
+        val encoded = candidate.encode()
+        identityStore.put(profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE, encoded)
+        encoded.fill(0)
+        candidate.close()
+        engineBridge.commands.clear()
+
+        val result = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "initializeIdentity",
+                mapOf(
+                    "operation_id" to request.operationId,
+                    "profile_id" to profileId,
+                    "method" to "register",
+                    "terms_accepted" to true,
+                    "resume_only" to true,
+                ),
+            ),
+            result,
+        )
+
+        assertEquals("completed", (result.successValue as Map<*, *>)["phase"])
+        val finish = commandsNamed("finish_initial_identity").single { it.optString("phase") == "completed" }
+        assertEquals("warp_plus", finish.getString("entitlement"))
+        assertFalse(finish.has("consumer_endpoint_ipv4"))
     }
 
     private fun provisionImport(
@@ -1887,7 +1962,7 @@ class AndroidEngineMethodHandlerTest {
     }
 
     @Test
-    fun aConsumerImportCreatesAnAccountAndAppliesThePairInTheSameCommit() {
+    fun aConsumerImportCreatesAnAccountAndSendsThePairInTheSameCommit() {
         engineBridge.importEnvelope =
             importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7", entitlement = "free")
         val file = "x".toByteArray()
@@ -1912,6 +1987,33 @@ class AndroidEngineMethodHandlerTest {
         assertEquals(0, engineBridge.consumerRegistrationCount)
         assertEquals(0, engineBridge.unbindCount)
         assertTrue(file.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun aCommittedAccountIsNeverRolledBackWhenOnlyTheReplyFails() {
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        engineBridge.malformedProfileCommitReply = true
+
+        // The catalog is read once more for the reply.
+        val recovered = createImport("x".toByteArray())
+
+        assertNull(recovered.errorCode)
+        assertTrue(recovered.successValue is Map<*, *>)
+        assertEquals("imported-secret", storedSecret("p-new"))
+        assertEquals(1, commandsNamed("list_profiles").size)
+
+        // Without a readable catalog the request fails, but the saved account stays.
+        engineBridge.commands.clear()
+        identityStore.deleteIdentity("p-new")
+        engineBridge.failProfileListing = true
+        val failed = createImport("x".toByteArray())
+
+        assertEquals("PROFILE_STORE_FAILED", failed.errorCode)
+        assertEquals("imported-secret", storedSecret("p-new"))
+        for (command in listOf("delete_profile", "complete_identity_deletions", "complete_identity_creations")) {
+            assertTrue(command, commandsNamed(command).isEmpty())
+        }
+        assertEquals(0, engineBridge.unbindCount)
     }
 
     @Test
@@ -3133,6 +3235,8 @@ class AndroidEngineMethodHandlerTest {
         var unbindResult = true
         var licensedRegistrationCount = 0
         var failCommitReply = false
+        var malformedProfileCommitReply = false
+        var failProfileListing = false
         var failInitialStateReads = false
         var consumerRegistrationCount = 0
         var unbindCount = 0
@@ -3182,6 +3286,12 @@ class AndroidEngineMethodHandlerTest {
                 failInitialStateReads
             ) {
                 error("state unavailable")
+            }
+            if (request.optString("command") == "list_profiles" && failProfileListing) {
+                error("catalog unavailable")
+            }
+            if (request.optString("command") == "commit_profile_with_identity" && malformedProfileCommitReply) {
+                return "not a catalog"
             }
             when (request.optString("command")) {
                 "set_consumer_entitlement" -> {
@@ -3286,7 +3396,9 @@ class AndroidEngineMethodHandlerTest {
             return unbindResult
         }
 
-        override fun validateWarpSecret(secret: ByteArray): Int = 0
+        var warpSecretValidation = 0
+
+        override fun validateWarpSecret(secret: ByteArray): Int = warpSecretValidation
 
         class ImportCall(
             val configuration: ByteArray,

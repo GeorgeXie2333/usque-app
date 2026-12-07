@@ -62,6 +62,18 @@ Widget? profilesOperationBanner(AppController app, {bool refreshable = false}) {
   final strings = app.strings, scenes = app.scenarios, state = scenes.catalog;
   final failed = scenes.runtimeConfirmed && state?.applyStatus == 'failed';
   final banners = [
+    if (app.keychainAccessPending)
+      WarningBanner(
+        key: const ValueKey('macos-keychain-access'),
+        title: strings.get('macos_keychain_unlock_title'),
+        message: strings.get('macos_keychain_unlock_body'),
+        action: TextButton.icon(
+          key: const ValueKey('macos-keychain-allow'),
+          onPressed: app.busy ? null : app.allowKeychainAccess,
+          icon: const Icon(LucideIcons.keyRound, size: 18),
+          label: Text(strings.get('macos_keychain_unlock')),
+        ),
+      ),
     if (app.lastError != null)
       WarningBanner(
         title: strings.get('error_generic'),

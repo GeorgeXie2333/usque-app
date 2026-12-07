@@ -99,24 +99,24 @@ impl L4TunIo {
         let cancellation = self.cancellation.clone();
         let metrics = self.metrics.clone();
         let mtu = self.mtu;
+        async move { send_l4_packet(&outgoing, &cancellation, &metrics, mtu, packet).await }
+    }
+
+    /// Admit one ready TUN batch in order with the per-packet policy of
+    /// [`Self::start_send_owned_packet`]; the first failure ends the batch.
+    pub(crate) fn start_send_owned_batch(
+        &self,
+        packets: Vec<Bytes>,
+    ) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + use<> {
+        let outgoing = self.outgoing.clone();
+        let cancellation = self.cancellation.clone();
+        let metrics = self.metrics.clone();
+        let mtu = self.mtu;
         async move {
-            if cancellation.is_cancelled() {
-                return Err(TransportError::TunnelClosed);
+            for packet in packets {
+                send_l4_packet(&outgoing, &cancellation, &metrics, mtu, packet).await?;
             }
-            if crate::h2::validate_ip_packet(&packet).is_err() || packet.len() > mtu {
-                metrics.update(|m| m.unsupported_packets += 1);
-                return Ok(());
-            }
-            let length = packet.len();
-            tokio::select! {
-                _ = cancellation.cancelled() => Err(TransportError::TunnelClosed),
-                result = outgoing.send(packet) => {
-                    result.map_err(|_| TransportError::TunnelClosed)?;
-                    metrics.performance.tun_ingress_packets.fetch_add(1, Ordering::Relaxed);
-                    metrics.performance.tun_ingress_bytes.fetch_add(length as u64, Ordering::Relaxed);
-                    Ok(())
-                },
-            }
+            Ok(())
         }
     }
 
@@ -153,6 +153,32 @@ impl L4TunIo {
         }
     }
 }
+async fn send_l4_packet(
+    outgoing: &MeasuredSender,
+    cancellation: &CancellationToken,
+    metrics: &L4Metrics,
+    mtu: usize,
+    packet: Bytes,
+) -> Result<(), TransportError> {
+    if cancellation.is_cancelled() {
+        return Err(TransportError::TunnelClosed);
+    }
+    if crate::h2::validate_ip_packet(&packet).is_err() || packet.len() > mtu {
+        metrics.update(|m| m.unsupported_packets += 1);
+        return Ok(());
+    }
+    let length = packet.len();
+    tokio::select! {
+        _ = cancellation.cancelled() => Err(TransportError::TunnelClosed),
+        result = outgoing.send(packet) => {
+            result.map_err(|_| TransportError::TunnelClosed)?;
+            metrics.performance.tun_ingress_packets.fetch_add(1, Ordering::Relaxed);
+            metrics.performance.tun_ingress_bytes.fetch_add(length as u64, Ordering::Relaxed);
+            Ok(())
+        },
+    }
+}
+
 impl Drop for L4TunIo {
     fn drop(&mut self) {
         self.cancellation.cancel();

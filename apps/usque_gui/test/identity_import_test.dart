@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/app.dart';
+import 'package:usque/core/user_facing_errors.dart';
 import 'package:usque/models/app_models.dart';
+import 'package:usque/models/scenarios.dart';
 import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
 
@@ -23,9 +25,12 @@ class _ImportCall {
 
 class _ImportEngine extends FakeEngineClient
     implements IdentityConfigurationClient {
-  _ImportEngine({this.importCapability = true});
+  _ImportEngine({this.importCapability = true, this.scenes = false});
 
   final bool importCapability;
+
+  /// Whether the Engine offers scenes, where a Consumer file's pair is saved.
+  final bool scenes;
   IdentityConfigurationFile? nextPick;
   Object? pickError;
   int pickCalls = 0;
@@ -33,9 +38,11 @@ class _ImportEngine extends FakeEngineClient
   final List<String> exported = <String>[];
   final Set<String> missingIdentities = <String>{};
 
-  /// The shared endpoint a Consumer import leaves behind, as the Engine would
-  /// report it in the catalog.
-  UsqueProfile? importedShared;
+  /// Whether a Consumer import saves a scene, as the Engine does for a file
+  /// with a custom pair and room in the library.
+  bool savesScene = false;
+  final List<Map<String, Object?>> sceneLibrary = <Map<String, Object?>>[];
+  int sceneLists = 0;
 
   @override
   Future<EngineCapabilities?> getCapabilities() async => EngineCapabilities(
@@ -45,7 +52,35 @@ class _ImportEngine extends FakeEngineClient
     tlsFingerprints: TlsFingerprint.values,
     automaticEndpoints: true,
     warpConfigImport: importCapability,
+    connectionScenarios: scenes,
   );
+
+  @override
+  Future<Map<String, Object?>> scenarioCommand(
+    Map<String, Object?> command,
+  ) async {
+    if (!scenes || command['action'] != 'list') {
+      return super.scenarioCommand(command);
+    }
+    sceneLists++;
+    return <String, Object?>{
+      'scenarios': List<Object?>.of(sceneLibrary),
+      'catalogue_revision': 'library-${sceneLibrary.length}',
+      'source_epoch': 'epoch',
+      'observation_session_id': null,
+    };
+  }
+
+  Map<String, Object?> scene(String id, String name, {String? account}) =>
+      <String, Object?>{
+        'id': id,
+        'name': name,
+        'revision': 'r-$id',
+        'bound_account_id': account,
+        'settings': ScenarioSettings.fromProfile(
+          UsqueProfile.defaultProfile(),
+        ).toMap(),
+      };
 
   @override
   Future<ProfileCatalog> importLegacyProfiles(
@@ -63,25 +98,20 @@ class _ImportEngine extends FakeEngineClient
               : entry.value,
       },
       identityStatuses: base.identityStatuses,
-      sharedNetwork: importedShared,
     );
   }
 
-  void _applyImportedEndpoint() {
-    final shared = importedShared;
-    if (shared == null) return;
-    storedProfiles = storedProfiles
-        .map(
-          (profile) =>
-              storedIdentityStatuses[profile.id]?.provider ==
-                  IdentityProvider.zeroTrust
-              ? profile
-              : profile.copyWith(
-                  endpointIpv4: shared.endpointIpv4,
-                  endpointIpv6: shared.endpointIpv6,
-                ),
-        )
-        .toList(growable: false);
+  /// The Engine saves the file's pair as a scene bound to [profile]; the
+  /// shared endpoint every account dials stays as it was.
+  void _saveImportedScene(UsqueProfile profile) {
+    if (!savesScene) return;
+    sceneLibrary.add(
+      scene(
+        'imported-${sceneLibrary.length}',
+        '${profile.name} · config.json',
+        account: profile.id,
+      ),
+    );
   }
 
   _ImportCall _record(
@@ -118,7 +148,7 @@ class _ImportEngine extends FakeEngineClient
       method: IdentityProvisioningMethod.importConfig,
       teamName: teamName,
     );
-    _applyImportedEndpoint();
+    _saveImportedScene(profile);
     return state;
   }
 
@@ -134,13 +164,12 @@ class _ImportEngine extends FakeEngineClient
       method: IdentityProvisioningMethod.importConfig,
       teamName: teamName,
     );
-    _applyImportedEndpoint();
+    _saveImportedScene(profile);
     return ProfileCatalog(
       profiles: List<UsqueProfile>.unmodifiable(storedProfiles),
       activeProfileId: catalog.activeProfileId,
       identityStates: catalog.identityStates,
       identityStatuses: catalog.identityStatuses,
-      sharedNetwork: importedShared,
     );
   }
 
@@ -157,7 +186,7 @@ class _ImportEngine extends FakeEngineClient
       teamName: teamName,
     );
     missingIdentities.remove(profile.id);
-    _applyImportedEndpoint();
+    _saveImportedScene(profile);
   }
 
   @override
@@ -172,12 +201,6 @@ IdentityConfigurationFile _file([String body = '{"id":"device"}']) =>
       name: 'config.json',
       bytes: Uint8List.fromList(utf8.encode(body)),
     );
-
-UsqueProfile _importedNetwork() => UsqueProfile.defaultProfile().copyWith(
-  endpointSelection: EndpointSelection.custom,
-  endpointIpv4: '192.0.2.10',
-  endpointIpv6: '2001:db8::10',
-);
 
 Future<AppController> _controller(
   _ImportEngine engine, {
@@ -222,11 +245,12 @@ void main() {
     });
 
     test(
-      'first-run import sends the file once and adopts the endpoint',
+      'first-run import sends the file once and keeps the shared endpoint',
       () async {
-        final engine = _ImportEngine()..importedShared = _importedNetwork();
+        final engine = _ImportEngine()..savesScene = true;
         final controller = await _controller(engine, onboardingComplete: false);
         await controller.setOnboardingTermsAccepted(true);
+        final shared = controller.sharedNetwork;
         final file = _file('{"id":"first-run"}');
 
         expect(
@@ -245,10 +269,9 @@ void main() {
           IdentityProvisioningMethod.importConfig,
         );
         expect(controller.onboardingComplete, isTrue);
-        // The file's endpoints replaced the shared endpoint in the Engine; the
-        // controller must show them, not the pre-import default.
-        expect(controller.sharedNetwork.endpointIpv4, '192.0.2.10');
-        expect(controller.sharedNetwork.endpointIpv6, '2001:db8::10');
+        // The file's pair went into a scene; the shared endpoint is unchanged.
+        expect(controller.sharedNetwork.endpointIpv4, shared.endpointIpv4);
+        expect(controller.sharedNetwork.endpointIpv6, shared.endpointIpv6);
       },
     );
 
@@ -309,12 +332,14 @@ void main() {
     });
 
     test(
-      'a new account imported from a file syncs the shared endpoint',
+      'a new account imported from a file names the scene it saved',
       () async {
-        final engine = _ImportEngine()..importedShared = _importedNetwork();
+        final engine = _ImportEngine(scenes: true)..savesScene = true;
         final controller = await _controller(engine);
-        final before = controller.sharedNetwork.endpointIpv4;
-        expect(before, isNot('192.0.2.10'));
+        final shared = controller.sharedNetwork;
+        final endpoints = controller.profiles
+            .map((profile) => profile.endpointIpv4)
+            .toList();
 
         expect(
           await controller.createProfileWithIdentity(
@@ -327,14 +352,66 @@ void main() {
 
         expect(engine.imports.single.kind, 'create');
         expect(controller.profiles.last.name, 'Imported');
-        expect(controller.sharedNetwork.endpointIpv4, '192.0.2.10');
-        // Every Consumer account shows the shared pair.
+        // No account's endpoint moved.
+        expect(controller.sharedNetwork.endpointIpv4, shared.endpointIpv4);
         expect(
-          controller.profiles.map((profile) => profile.endpointIpv4).toSet(),
-          <String>{'192.0.2.10'},
+          controller.profiles.take(endpoints.length).map((p) => p.endpointIpv4),
+          endpoints,
+        );
+        expect(
+          controller.lastNotice,
+          controller.strings
+              .get('cfg_scene_saved')
+              .replaceAll('{scene}', 'Imported · config.json'),
         );
       },
     );
+
+    test(
+      'no scene notice when the import saved none or scenes are off',
+      () async {
+        // A file without a custom pair saves no scene.
+        final engine = _ImportEngine(scenes: true);
+        final controller = await _controller(engine);
+        expect(
+          await controller.createProfileWithIdentity(
+            'Imported',
+            method: IdentityProvisioningMethod.importConfig,
+            configuration: _file(),
+          ),
+          isTrue,
+        );
+        expect(controller.lastNotice, isNull);
+
+        // An Engine without scenes is never asked about them.
+        final plain = _ImportEngine()..savesScene = true;
+        final withoutScenes = await _controller(plain);
+        expect(
+          await withoutScenes.createProfileWithIdentity(
+            'Imported',
+            method: IdentityProvisioningMethod.importConfig,
+            configuration: _file(),
+          ),
+          isTrue,
+        );
+        expect(withoutScenes.lastNotice, isNull);
+        expect(plain.sceneLists, 0);
+      },
+    );
+
+    test('a full scene library is reported before the import', () async {
+      final engine = _ImportEngine(scenes: true);
+      for (var index = 0; index < kMaxScenarios; index++) {
+        engine.sceneLibrary.add(engine.scene('scene-$index', 'Scene $index'));
+      }
+      final controller = await _controller(engine);
+      await controller.scenarios.refresh();
+      expect(controller.importSceneLibraryFull, isTrue);
+
+      engine.sceneLibrary.removeLast();
+      await controller.scenarios.refresh();
+      expect(controller.importSceneLibraryFull, isFalse);
+    });
 
     test(
       'a Zero Trust file carries the organization, never a callback',
@@ -358,12 +435,21 @@ void main() {
     );
 
     test(
-      'repairing an identity from a file refreshes the shared endpoint',
+      'repairing an identity from a file announces only its new scene',
       () async {
-        final engine = _ImportEngine()
-          ..importedShared = _importedNetwork()
+        final engine = _ImportEngine(scenes: true)
+          ..savesScene = true
           ..missingIdentities.add(UsqueProfile.defaultProfileId);
+        // A scene the account already had is not the one the import saved.
+        engine.sceneLibrary.add(
+          engine.scene(
+            'existing',
+            'Existing',
+            account: UsqueProfile.defaultProfileId,
+          ),
+        );
         final controller = await _controller(engine);
+        final shared = controller.sharedNetwork;
         expect(
           controller.identityState(UsqueProfile.defaultProfileId),
           ProfileIdentityState.missing,
@@ -383,8 +469,15 @@ void main() {
           controller.identityState(UsqueProfile.defaultProfileId),
           ProfileIdentityState.ready,
         );
-        expect(controller.sharedNetwork.endpointIpv4, '192.0.2.10');
-        expect(controller.activeProfile.endpointIpv4, '192.0.2.10');
+        expect(controller.sharedNetwork.endpointIpv4, shared.endpointIpv4);
+        expect(controller.activeProfile.endpointIpv4, shared.endpointIpv4);
+        final saved = engine.sceneLibrary.last['name']! as String;
+        expect(
+          controller.lastNotice,
+          controller.strings
+              .get('cfg_scene_saved')
+              .replaceAll('{scene}', saved),
+        );
       },
     );
 
@@ -417,6 +510,39 @@ void main() {
         // The message never echoes backend text.
         expect(controller.lastError, isNot(contains('secret detail')));
       }
+    });
+
+    test('only an import names the account type of a file', () async {
+      final controller = await _controller(_ImportEngine());
+      // The same refusal from any other path does not mention a file.
+      expect(
+        userFacingFailure(
+          controller.strings,
+          code: 'IDENTITY_PROVIDER_CHANGE_UNSUPPORTED',
+        ),
+        controller.strings.get('identity_provider_change_unsupported'),
+      );
+      expect(
+        userFacingFailure(controller.strings, code: 'IMPORT_PROVIDER_MISMATCH'),
+        controller.strings.get('cfg_err_provider_mismatch'),
+      );
+
+      // A repair import gets the file wording as well.
+      final failing = await _controller(
+        _FailingImportEngine('IDENTITY_PROVIDER_CHANGE_UNSUPPORTED'),
+      );
+      expect(
+        await failing.provisionProfileIdentity(
+          failing.activeProfile,
+          method: IdentityProvisioningMethod.importConfig,
+          configuration: _file(),
+        ),
+        isFalse,
+      );
+      expect(
+        failing.lastError,
+        failing.strings.get('cfg_err_provider_mismatch'),
+      );
     });
   });
 
@@ -464,12 +590,36 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // With scenes, accounts live on their own page.
+      if (find.text('Manage accounts').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Manage accounts'));
+        await tester.pumpAndSettle();
+      }
       await tester.tap(find.text('Add account'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Imported');
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
     }
+
+    testWidgets('warns before importing into a full scene library', (
+      tester,
+    ) async {
+      final engine = _ImportEngine(scenes: true);
+      for (var index = 0; index < kMaxScenarios; index++) {
+        engine.sceneLibrary.add(engine.scene('scene-$index', 'Scene $index'));
+      }
+      await openNewAccount(tester, engine);
+
+      await tester.tap(find.text('Import config.json'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('The scene library is full'), findsOneWidget);
+
+      // An organization file saves no scene, so the warning does not apply.
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('The scene library is full'), findsNothing);
+    });
 
     testWidgets('offers the import only when the Engine supports it', (
       tester,
@@ -482,9 +632,7 @@ void main() {
     testWidgets('chooses a file and creates a WARP account from it', (
       tester,
     ) async {
-      final engine = _ImportEngine()
-        ..importedShared = _importedNetwork()
-        ..nextPick = _file('{"id":"picked"}');
+      final engine = _ImportEngine()..nextPick = _file('{"id":"picked"}');
       await openNewAccount(tester, engine);
 
       await tester.tap(find.text('Import config.json'));
@@ -492,7 +640,7 @@ void main() {
       expect(find.text('No file chosen.'), findsOneWidget);
       // The endpoint consequence is always visible before choosing.
       expect(
-        find.textContaining('become the shared endpoint of all WARP accounts'),
+        find.textContaining('saved as a new scene bound to this account'),
         findsOneWidget,
       );
       await tester.tap(find.text('Create'));
@@ -664,7 +812,6 @@ void main() {
     ) async {
       final engine = _ImportEngine()
         ..missingIdentities.add(UsqueProfile.defaultProfileId)
-        ..importedShared = _importedNetwork()
         ..nextPick = _file();
       await openRepair(tester, engine, UsqueProfile.defaultProfileId);
 
@@ -743,6 +890,36 @@ void main() {
       expect(find.text('Sign in again'), findsNothing);
       expect(find.text('Cloudflare Zero Trust'), findsOneWidget);
     });
+
+    testWidgets(
+      'a Zero Trust account without its organization offers no import',
+      (tester) async {
+        final engine = _ImportEngine();
+        final id = UsqueProfile.defaultProfileId;
+        engine
+          ..missingIdentities.add(id)
+          ..storedIdentityStatuses = <String, ProfileIdentityStatus>{
+            id: const ProfileIdentityStatus(
+              state: ProfileIdentityState.missing,
+              licenseState: LicenseState.notApplicable,
+              accountType: 'Zero Trust',
+              provider: IdentityProvider.zeroTrust,
+            ),
+          };
+        await openRepair(tester, engine, id);
+
+        // An imported file could not be checked against the organization, so
+        // the dialog explains the missing record instead of offering a file.
+        expect(find.text('Import config.json'), findsNothing);
+        expect(find.text('Sign in again'), findsNothing);
+        expect(find.text('Cloudflare Zero Trust'), findsOneWidget);
+        expect(
+          find.textContaining('The saved organization details are incomplete'),
+          findsOneWidget,
+        );
+        expect(engine.pickCalls, 0);
+      },
+    );
   });
 
   group('export', () {
@@ -841,6 +1018,20 @@ void main() {
 
       expect(find.byKey(const ValueKey('config-export')), findsNothing);
     });
+
+    testWidgets('a Consumer account on an older Engine exports directly', (
+      tester,
+    ) async {
+      final engine = _ImportEngine(importCapability: false);
+      await openIdentity(tester, engine);
+
+      // That Engine writes its own secret file, which the config.json warning
+      // does not describe.
+      await tester.tap(find.byKey(const ValueKey('config-export')));
+      await tester.pumpAndSettle();
+      expect(find.text('Export config.json?'), findsNothing);
+      expect(engine.exported, const <String>[UsqueProfile.defaultProfileId]);
+    });
   });
 
   group('onboarding', () {
@@ -850,9 +1041,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       SharedPreferences.setMockInitialValues(<String, Object>{});
-      final engine = _ImportEngine()
-        ..importedShared = _importedNetwork()
-        ..nextPick = _file('{"id":"onboarding"}');
+      final engine = _ImportEngine()..nextPick = _file('{"id":"onboarding"}');
       await tester.pumpWidget(UsqueBootstrap(engine: engine));
       await tester.pumpAndSettle();
       await advanceToOnboardingIdentity(tester);
@@ -920,6 +1109,13 @@ class _FailingImportEngine extends _ImportEngine {
 
   @override
   Future<ProfileCatalog> createProfileFromConfiguration(
+    UsqueProfile profile, {
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) async => throw EngineException(code, 'secret detail from the backend');
+
+  @override
+  Future<void> provisionIdentityFromConfiguration(
     UsqueProfile profile, {
     required IdentityConfigurationFile file,
     String? teamName,

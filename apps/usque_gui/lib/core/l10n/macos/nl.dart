@@ -3,6 +3,10 @@ const kMacDesktopNl = <String, String>{
       "Maak verbinding om dit account in Sleutelhanger te ontgrendelen.",
   "macos_keychain_permission":
       "Toegang tot het account is nog niet verleend. Klik op ‘Verbinden’ om het opnieuw te proberen en geef Usque toestemming om het account uit je inlogsleutelhanger te lezen.",
+  "macos_keychain_unlock_title": "Toegang tot Sleutelhanger toestaan",
+  "macos_keychain_unlock_body":
+      "macOS vraagt om je toestemming voordat Usque je bewaarde accounts kan openen. Voer je inlogwachtwoord in en kies ‘Sta altijd toe’. Eén toestemming opent alle accounts tot de volgende update van Usque.",
+  "macos_keychain_unlock": "Toegang toestaan",
   "macos_service_title": "macOS-achtergrondvoorziening",
   "macos_service_admin_hint":
       "Voor het repareren van de voorziening, het herstellen van het netwerk en het verwijderen van de voorziening is toestemming van een beheerder nodig.",

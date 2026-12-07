@@ -3,6 +3,10 @@ const kMacDesktopTr = <String, String>{
       "Anahtar Zinciri’ndeki bu hesabın kilidini açmak için bağlanın.",
   "macos_keychain_permission":
       "Hesaba erişim izni bekleniyor. Yeniden denemek için “Bağlan”a tıklayın ve Usque’nin oturum açma anahtar zincirinizden hesabı okumasına izin verin.",
+  "macos_keychain_unlock_title": "Anahtar Zinciri erişimine izin ver",
+  "macos_keychain_unlock_body":
+      "Usque’nin kayıtlı hesaplarınızı açabilmesi için macOS onayınızı ister. Oturum açma parolanızı girin ve “Her Zaman İzin Ver”i seçin. Tek bir onay, bir sonraki Usque güncellemesine kadar tüm hesapları açar.",
+  "macos_keychain_unlock": "Erişime izin ver",
   "macos_service_title": "macOS arka plan servisi",
   "macos_service_admin_hint":
       "Servisi onarmak, ağı geri yüklemek veya servisi kaldırmak için yönetici onayı gerekir.",

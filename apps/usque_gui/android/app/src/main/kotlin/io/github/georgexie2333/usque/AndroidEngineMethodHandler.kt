@@ -2212,14 +2212,12 @@ internal class AndroidEngineMethodHandler(
 
     /**
      * What a recovered candidate commits: its stored endpoints, plus the tier its
-     * metadata recorded when it carries an imported Consumer pair, because the tier
-     * decides which subscription that pair releases.
+     * metadata recorded. The commit writes the tier with the binding, so a tier
+     * the candidate does not know clears any older one.
      */
     private fun recoveredCompletion(candidate: InitialIdentityCandidate): JSONObject {
         val completion = JSONObject(candidate.endpoints.toString())
-        if (completion.has("consumer_endpoint_ipv4") || completion.has("consumer_endpoint_ipv6")) {
-            consumerMetadataEntitlement(candidate.metadata)?.let { completion.put("entitlement", it) }
-        }
+        consumerMetadataEntitlement(candidate.metadata)?.let { completion.put("entitlement", it) }
         return completion
     }
 
@@ -2363,7 +2361,11 @@ internal class AndroidEngineMethodHandler(
                         if (configuration != null) {
                             val parsed = importUpstreamIdentity(configuration, team.orEmpty(), null)
                             imported = parsed
-                            plannedRequest.copy(method = parsed.journalMethod, organization = parsed.organization)
+                            plannedRequest.copy(
+                                method = parsed.journalMethod,
+                                organization = parsed.organization,
+                                imported = true,
+                            )
                         } else {
                             plannedRequest
                         }
@@ -2471,6 +2473,10 @@ internal class AndroidEngineMethodHandler(
                         ?: throw IllegalStateException("Registration returned no identity")
                     metadata = consumerIdentityMetadata(identity)
                 }
+            }
+            if (imported == null && request.method != "zeroTrust") {
+                // The commit writes the tier with the binding, as the desktop engine does.
+                consumerMetadataEntitlement(metadata)?.let { completion.put("entitlement", it) }
             }
             remoteRegistered = imported == null
             requireInitialIdentityFence(request, generation)
@@ -3115,7 +3121,7 @@ internal class AndroidEngineMethodHandler(
                 if (zeroTrust) {
                     commitCommand.put("organization", imported?.organization ?: team)
                 } else {
-                    // An imported file's pair is applied to the shared endpoint in this same commit.
+                    // An imported file's pair is saved as a scene for this account in this same commit.
                     imported?.putConsumerEndpointsInto(commitCommand)
                     consumerMetadataEntitlement(metadata)?.let { commitCommand.put("entitlement", it) }
                 }
@@ -3125,17 +3131,17 @@ internal class AndroidEngineMethodHandler(
                         commitCommand.toString(),
                     ) ?: throw IllegalStateException("Rust did not commit the profile")
                 committed = true
-                val responseObject = JSONObject(response)
-                appendIdentityStatuses(responseObject)
-                val catalog = jsonObjectToFlutterMap(responseObject)
+                // The account is saved from here on and is never rolled back: a
+                // remote registration or the user's imported device stays with it.
+                // Only the reply can still fail; read the catalog once more for it.
+                val catalog =
+                    runCatching { flutterCatalog(JSONObject(response)) }
+                        .recoverCatching { flutterCatalog(loadProfileCatalog()) }
+                        .getOrThrow()
                 mainScheduler.post { result.success(catalog) }
             } catch (error: Exception) {
-                if (committed) {
-                    rollbackCommittedProfile(profileId)
-                } else {
-                    if (stored) {
-                        runCatching { identityStore.deleteIdentity(profileId) }
-                    }
+                if (stored && !committed) {
+                    runCatching { identityStore.deleteIdentity(profileId) }
                 }
                 if (prepared && !committed) {
                     runCatching {
@@ -3152,6 +3158,12 @@ internal class AndroidEngineMethodHandler(
                     when {
                         error is ImportFailure -> {
                             error.code
+                        }
+
+                        // Saved, but its catalog could not be read back. Flutter
+                        // reloads the account list after this error.
+                        committed -> {
+                            "PROFILE_STORE_FAILED"
                         }
 
                         // A failed import is purely local: it registered nothing remotely.
@@ -3178,7 +3190,9 @@ internal class AndroidEngineMethodHandler(
                 mainScheduler.post {
                     result.error(
                         code,
-                        if (code == "PROFILE_STORE_FAILED") {
+                        if (committed) {
+                            "The account was saved, but the account list could not be read."
+                        } else if (code == "PROFILE_STORE_FAILED") {
                             "The profile and its identity could not be saved safely."
                         } else {
                             identityProvisioningErrorMessage(code)
@@ -3296,8 +3310,9 @@ internal class AndroidEngineMethodHandler(
      * Only [warpSecret] and [metadata] are secret; [close] wipes them.
      *
      * A Zero Trust file always carries its own required pair. A Consumer file's
-     * pair is optional and, when present, is applied to the shared endpoint in
-     * the same atomic commit that binds the identity.
+     * pair is optional and, when present, is saved as a scene bound to the
+     * account in the same atomic commit that binds the identity. The shared
+     * endpoint every Consumer account dials is not changed.
      */
     private class ImportedIdentity(
         val warpSecret: ByteArray,
@@ -3316,9 +3331,13 @@ internal class AndroidEngineMethodHandler(
             metadata.fill(0)
         }
 
-        /** The Consumer pair and the tier that decides which subscription it releases, for a commit command. */
+        /**
+         * The Consumer pair (if the file has one) and the verified tier, for a
+         * commit command. The tier is sent whether or not there is a pair: the
+         * commit replaces the account's tier, and an unverified one clears it.
+         */
         fun putConsumerEndpointsInto(command: JSONObject) {
-            if (zeroTrust || (endpointIpv4 == null && endpointIpv6 == null)) return
+            if (zeroTrust) return
             endpointIpv4?.let { command.put("consumer_endpoint_ipv4", it) }
             endpointIpv6?.let { command.put("consumer_endpoint_ipv6", it) }
             entitlement?.let { command.put("entitlement", it) }
@@ -3453,24 +3472,10 @@ internal class AndroidEngineMethodHandler(
 
     private fun loadProfile(profileId: String): JSONObject = profileFromCatalog(loadProfileCatalog(), profileId)
 
-    private fun rollbackCommittedProfile(profileId: String) {
-        runCatching {
-            engineBridge.applyProfileCommand(
-                profileConfigPath,
-                JSONObject()
-                    .put("command", "delete_profile")
-                    .put("profile_id", profileId)
-                    .toString(),
-            ) ?: throw IllegalStateException("Rust did not mark the profile for rollback")
-            identityStore.deleteIdentity(profileId)
-            engineBridge.applyProfileCommand(
-                profileConfigPath,
-                JSONObject()
-                    .put("command", "complete_identity_deletions")
-                    .put("profile_ids", JSONArray().put(profileId))
-                    .toString(),
-            ) ?: throw IllegalStateException("Rust did not complete the profile rollback")
-        }
+    /** A profile catalog with each account's identity status, as Flutter reads it. */
+    private fun flutterCatalog(catalog: JSONObject): Map<String, Any?> {
+        appendIdentityStatuses(catalog)
+        return jsonObjectToFlutterMap(catalog)
     }
 
     private fun zeroTrustErrorCode(

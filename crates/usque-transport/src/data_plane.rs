@@ -1641,6 +1641,52 @@ impl TunPacketIo {
             }
         }
     }
+    /// Retains every packet of one ready TUN batch in a single owned send.
+    /// Packets keep device order and the per-packet admission, validation and
+    /// cancellation of [`Self::start_send_mut_packet`]; the first failure ends
+    /// the batch and drops its unsent tail with the future.
+    pub fn start_send_mut_batch(
+        &self,
+        packets: Vec<BytesMut>,
+    ) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + use<> {
+        enum BackendSend<C, L> {
+            ConnectIp(C),
+            L4(L),
+        }
+        let send = match &self.inner {
+            TunIoInner::ConnectIp(io) => BackendSend::ConnectIp(io.start_send_batch(packets)),
+            TunIoInner::L4(io) => BackendSend::L4(
+                io.start_send_owned_batch(packets.into_iter().map(BytesMut::freeze).collect()),
+            ),
+        };
+        async move {
+            match send {
+                BackendSend::ConnectIp(send) => send.await,
+                BackendSend::L4(send) => send.await,
+            }
+        }
+    }
+    /// Shared-buffer form of [`Self::start_send_mut_batch`] for pumps whose
+    /// packets are already immutable.
+    pub fn start_send_owned_batch(
+        &self,
+        packets: Vec<Bytes>,
+    ) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + use<> {
+        enum BackendSend<C, L> {
+            ConnectIp(C),
+            L4(L),
+        }
+        let send = match &self.inner {
+            TunIoInner::ConnectIp(io) => BackendSend::ConnectIp(io.start_send_batch(packets)),
+            TunIoInner::L4(io) => BackendSend::L4(io.start_send_owned_batch(packets)),
+        };
+        async move {
+            match send {
+                BackendSend::ConnectIp(send) => send.await,
+                BackendSend::L4(send) => send.await,
+            }
+        }
+    }
     /// Present only for a data plane that supports stream performance sampling.
     pub fn write_observer(&self) -> Option<crate::TunWriteObserver> {
         match &self.inner {
@@ -1794,7 +1840,7 @@ mod tests {
         assert_eq!(final_profile.dns_servers, network.dns_servers);
     }
 
-    fn slab_udp(slab: &mut crate::android_tun_read_slab::TunReadSlab, mtu: usize) -> BytesMut {
+    fn slab_udp(slab: &mut crate::tun_pump::TunReadSlab, mtu: usize) -> BytesMut {
         let packet = [
             0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0, 172, 16, 0, 2, 198, 51, 100, 1, 0xc3, 0x50,
             1, 0xbb, 0, 8, 0, 0,
@@ -1807,7 +1853,7 @@ mod tests {
     #[tokio::test]
     async fn mutable_tun_api_rejects_the_old_attachment_and_preserves_external_ttl() {
         let (mut runtime, mut channels) = memory_warp().await;
-        let mut slab = crate::android_tun_read_slab::TunReadSlab::new();
+        let mut slab = crate::tun_pump::TunReadSlab::new();
         let old = runtime.attach_tun().unwrap();
         let old_send = old.start_send_mut_packet(slab_udp(&mut slab, 1280));
         runtime.detach_tun();
@@ -1842,7 +1888,7 @@ mod tests {
         let io = TunPacketIo {
             inner: TunIoInner::L4(l4),
         };
-        let mut slab = crate::android_tun_read_slab::TunReadSlab::new();
+        let mut slab = crate::tun_pump::TunReadSlab::new();
         let packet = slab_udp(&mut slab, 1280);
         let pointer = packet.as_ptr() as usize;
         let sibling = slab_udp(&mut slab, 1280);
@@ -1866,6 +1912,35 @@ mod tests {
         drop(io);
         assert!(matches!(waiting.await, Err(TransportError::TunnelClosed)));
         assert!(outgoing.recv().await.is_some());
+        assert!(outgoing.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn ready_tun_batches_keep_l4_order_pointers_and_unsupported_packet_policy() {
+        let (l4, mut outgoing) = L4TunIo::memory_test_io();
+        let io = TunPacketIo {
+            inner: TunIoInner::L4(l4),
+        };
+        let mut slab = crate::tun_pump::TunReadSlab::new();
+        let first = slab_udp(&mut slab, 1280);
+        let pointer = first.as_ptr() as usize;
+        let mut oversized = BytesMut::zeroed(1281);
+        oversized[0] = 0x45;
+        oversized[2..4].copy_from_slice(&1281_u16.to_be_bytes());
+        let mut last = slab_udp(&mut slab, 1280);
+        last[20] = 0x7f;
+        let mut send = Box::pin(io.start_send_mut_batch(vec![first, oversized, last]));
+        // The memory channel holds one packet: the batch waits after the first.
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(send.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        let delivered = outgoing.recv().await.unwrap().into_bytes();
+        assert_eq!(delivered.as_ptr() as usize, pointer);
+        send.await.unwrap();
+        // The oversized middle packet is counted as unsupported, not delivered.
+        assert_eq!(outgoing.recv().await.unwrap().into_bytes()[20], 0x7f);
         assert!(outgoing.try_recv().is_err());
     }
 

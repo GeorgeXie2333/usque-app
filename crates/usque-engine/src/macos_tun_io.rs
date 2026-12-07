@@ -1,33 +1,14 @@
-//! A bounded Darwin packet bridge; one upload and one download may wait.
-use bytes::Bytes;
-use std::{
-    io,
-    os::fd::{AsRawFd, OwnedFd},
-};
+//! A bounded Darwin packet bridge built on the shared Unix TUN pump.
+use std::{io, os::fd::OwnedFd};
 use tokio::{
     io::unix::AsyncFd,
     sync::{oneshot, watch},
 };
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
-use usque_platform::darwin_packet;
-use usque_transport::{TransportError, TunPacketIo};
+use usque_transport::TunPacketIo;
 
-type Upload =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), TransportError>> + Send>>;
-trait PacketTransport: Send + 'static {
-    fn send(&self, packet: Bytes) -> Upload;
-    fn receive(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<Bytes, TransportError>> + Send;
-}
-impl PacketTransport for TunPacketIo {
-    fn send(&self, packet: Bytes) -> Upload {
-        Box::pin(self.start_send_owned_packet(packet))
-    }
-    async fn receive(&mut self) -> Result<Bytes, TransportError> {
-        self.receive_packet().await
-    }
-}
+use crate::unix_tun_pump::{DarwinFraming, PumpTransport, run_pump};
+
 pub async fn spawn(
     transport: TunPacketIo,
     descriptor: OwnedFd,
@@ -37,7 +18,7 @@ pub async fn spawn(
     spawn_with(transport, descriptor, cancel, failure).await
 }
 async fn spawn_with(
-    mut transport: impl PacketTransport,
+    transport: impl PumpTransport,
     descriptor: OwnedFd,
     cancel: CancellationToken,
     failure: watch::Sender<Option<String>>,
@@ -47,22 +28,10 @@ async fn spawn_with(
     let device = unsafe { AsyncFd::register(descriptor) }.map_err(io::Error::from)?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let task = AbortOnDropHandle::new(tokio::spawn(async move {
-        let mut inbound = vec![0; darwin_packet::MAX_IP_PACKET + darwin_packet::HEADER_BYTES];
-        let mut outbound: Option<Vec<u8>> = None;
-        let mut upload: Option<Upload> = None;
         if ready_tx.send(()).is_err() {
             return;
         }
-        let result = async { loop {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Ok::<(), io::Error>(()),
-                result = async { match upload.as_mut() { Some(send) => send.await, None => std::future::pending().await } }, if upload.is_some() => { result.map_err(io::Error::other)?; upload = None; },
-                result = read_packet(&device, &mut inbound), if upload.is_none() => { let size = result?; let packet = darwin_packet::decode(&inbound[..size])?; upload = Some(transport.send(Bytes::copy_from_slice(packet))); },
-                result = transport.receive(), if outbound.is_none() => { outbound = Some(darwin_packet::encode(&result.map_err(io::Error::other)?)?); },
-                result = async { match outbound.as_ref() { Some(packet) => write_packet(&device, packet).await, None => std::future::pending().await } }, if outbound.is_some() => { result?; outbound = None; },
-            }
-        }}.await;
+        let result = run_pump(transport, &device, DarwinFraming, &cancel).await;
         if let Err(error) = result
             && !cancel.is_cancelled()
         {
@@ -76,119 +45,49 @@ async fn spawn_with(
     ready_rx.await.map_err(io::Error::other)?;
     Ok(task)
 }
-async fn read_packet(device: &AsyncFd<OwnedFd>, buffer: &mut [u8]) -> io::Result<usize> {
-    loop {
-        let mut ready = device.readable().await?;
-        match ready.try_io(|descriptor| {
-            // SAFETY: the owned FD stays alive and the buffer is valid and exclusive.
-            let size = unsafe {
-                libc::read(
-                    descriptor.get_ref().as_raw_fd(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                )
-            };
-            if size < 0 {
-                Err(io::Error::last_os_error())
-            } else if size == 0 {
-                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "utun closed"))
-            } else {
-                Ok(size as usize)
-            }
-        }) {
-            Ok(value) => return value,
-            Err(_) => continue,
-        }
-    }
-}
-async fn write_packet(device: &AsyncFd<OwnedFd>, packet: &[u8]) -> io::Result<()> {
-    loop {
-        let mut ready = device.writable().await?;
-        match ready.try_io(|descriptor| {
-            // SAFETY: the descriptor and packet slice outlive the synchronous write.
-            let size = unsafe {
-                libc::write(
-                    descriptor.get_ref().as_raw_fd(),
-                    packet.as_ptr().cast(),
-                    packet.len(),
-                )
-            };
-            if size < 0 {
-                Err(io::Error::last_os_error())
-            } else if size as usize != packet.len() {
-                Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "partial utun packet write",
-                ))
-            } else {
-                Ok(())
-            }
-        }) {
-            Ok(Err(error)) if error.raw_os_error() == Some(libc::ENOBUFS) => {
-                // Darwin datagram queues may report ENOBUFS while kqueue
-                // remains writable. Bound retries without spinning; dropping
-                // this future on cancellation still closes the owned pump.
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-            Ok(value) => return value,
-            Err(_) => continue,
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bytes::Bytes;
     use std::{os::unix::net::UnixDatagram, time::Duration};
-    #[tokio::test]
-    async fn packet_adapter_preserves_family_header_and_yields_under_backpressure() {
-        let (fd, peer) = UnixDatagram::pair().unwrap();
-        fd.set_nonblocking(true).unwrap();
-        peer.set_nonblocking(true).unwrap();
-        // SAFETY: uniquely owned nonblocking test socket.
-        let device = unsafe { AsyncFd::register(OwnedFd::from(fd)) }.unwrap();
-        let mut packet = vec![0u8; 20];
-        packet[0] = 0x45;
-        packet[3] = 20;
-        let wire = darwin_packet::encode(&packet).unwrap();
-        peer.send(&wire).unwrap();
-        let mut buffer = [0u8; 128];
-        let size = read_packet(&device, &mut buffer).await.unwrap();
-        assert_eq!(darwin_packet::decode(&buffer[..size]).unwrap(), packet);
-        write_packet(&device, &wire).await.unwrap();
-        assert_eq!(peer.recv(&mut buffer).unwrap(), wire.len());
-        assert_eq!(&buffer[..wire.len()], wire);
-        // Fill the outbound datagram queue. A blocked write must yield and be
-        // safely cancellable; it must not accumulate another packet internally.
-        let stopped = tokio::time::timeout(Duration::from_millis(40), async {
-            loop {
-                write_packet(&device, &wire).await.unwrap();
-            }
-        })
-        .await;
-        assert!(stopped.is_err());
-        drop(device);
-        assert!(peer.send(&wire).is_err());
-    }
+    use usque_platform::darwin_packet;
+    use usque_transport::TransportError;
     struct Queue {
         upload: tokio::sync::mpsc::Sender<Bytes>,
         download: tokio::sync::mpsc::Receiver<Bytes>,
     }
-    impl PacketTransport for Queue {
-        fn send(&self, packet: Bytes) -> Upload {
+    impl PumpTransport for Queue {
+        fn start_send_batch(
+            &self,
+            packets: Vec<Bytes>,
+        ) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + 'static + use<>
+        {
             let sender = self.upload.clone();
-            Box::pin(async move {
-                sender
-                    .send(packet)
-                    .await
-                    .map_err(|_| TransportError::TunnelClosed)
-            })
+            async move {
+                for packet in packets {
+                    sender
+                        .send(packet)
+                        .await
+                        .map_err(|_| TransportError::TunnelClosed)?;
+                }
+                Ok(())
+            }
         }
         async fn receive(&mut self) -> Result<Bytes, TransportError> {
             self.download
                 .recv()
                 .await
                 .ok_or(TransportError::TunnelClosed)
+        }
+        fn try_receive(&mut self) -> Result<Option<Bytes>, TransportError> {
+            match self.download.try_recv() {
+                Ok(packet) => Ok(Some(packet)),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => Ok(None),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    Err(TransportError::TunnelClosed)
+                }
+            }
         }
     }
     #[tokio::test]

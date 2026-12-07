@@ -116,7 +116,10 @@ String userFacingFailure(
     'IMPORT_FILE_READ_FAILED' => 'cfg_err_read_failed',
     'IMPORT_FILE_REQUIRED' => 'cfg_err_file_required',
     'ZERO_TRUST_TEAM_INVALID' => 'zero_trust_team_invalid',
-    'IDENTITY_PROVIDER_CHANGE_UNSUPPORTED' => 'cfg_err_provider_mismatch',
+    'IDENTITY_PROVIDER_CHANGE_UNSUPPORTED' =>
+      'identity_provider_change_unsupported',
+    // The same refusal from a config.json import, named by the controller.
+    'IMPORT_PROVIDER_MISMATCH' => 'cfg_err_provider_mismatch',
     'L4_UNSUPPORTED' => 'l4_unsupported',
     'AUTOMATIC_ENDPOINTS_UNSUPPORTED' => 'endpoint_unsupported',
     'ENDPOINT_PRESETS_UNSUPPORTED' => 'endpoint_preset_unsupported',

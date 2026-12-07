@@ -31,9 +31,9 @@ impl Drop for FakeIo {
 }
 
 impl PacketTransport for FakeIo {
-    fn start_send(
+    fn start_send_batch(
         &self,
-        packet: Bytes,
+        packets: Vec<Bytes>,
     ) -> impl Future<Output = Result<(), TransportError>> + Send + 'static + use<> {
         let outgoing = self.outgoing.clone();
         self.stats.started.fetch_add(1, Ordering::SeqCst);
@@ -41,10 +41,13 @@ impl PacketTransport for FakeIo {
         let pending = PendingSend(Arc::clone(&self.stats));
         async move {
             let _pending = pending;
-            outgoing
-                .send(packet)
-                .await
-                .map_err(|_| TransportError::TunnelClosed)
+            for packet in packets {
+                outgoing
+                    .send(packet)
+                    .await
+                    .map_err(|_| TransportError::TunnelClosed)?;
+            }
+            Ok(())
         }
     }
 
@@ -209,7 +212,7 @@ async fn next_download(mapping: &PacketSessionMapping) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn blocked_upload_keeps_downloading_and_retains_only_one_pending_packet() {
+async fn blocked_upload_keeps_downloading_and_retains_only_one_pending_batch() {
     let mapping = mapping();
     let FakeChannels {
         io,
@@ -220,8 +223,16 @@ async fn blocked_upload_keeps_downloading_and_retains_only_one_pending_packet() 
     io.outgoing
         .try_send(Bytes::from_static(b"occupied"))
         .unwrap();
-    upload(&mapping, b"first upload");
-    upload(&mapping, b"second upload");
+    let uploads: Vec<Vec<u8>> = (0..40_u8).map(|id| vec![id; 32]).collect();
+    for packet in &uploads {
+        assert!(
+            mapping
+                .ring()
+                .try_push_preserving(PacketDirection::AgentToEngine, packet)
+                .unwrap()
+        );
+    }
+    signal_upload(&mapping);
     let mut pump = PumpFixture::start(io, mapping);
     wait_until(|| stats.pending.load(Ordering::SeqCst) == 1).await;
     incoming
@@ -235,14 +246,50 @@ async fn blocked_upload_keeps_downloading_and_retains_only_one_pending_packet() 
     assert_eq!(stats.dropped.load(Ordering::SeqCst), 1);
     assert!(pump.failure.borrow().is_none());
     // Consumer ownership transfers back only after the real pump has joined.
-    assert_eq!(
-        pump.mapping
-            .ring()
-            .try_pop(PacketDirection::AgentToEngine)
+    // The pending batch took at most one ready budget; the rest stays queued
+    // in order behind it.
+    let mut remaining = Vec::new();
+    while let Some(packet) = pump
+        .mapping
+        .ring()
+        .try_pop(PacketDirection::AgentToEngine)
+        .unwrap()
+    {
+        remaining.push(packet);
+    }
+    assert!(remaining.len() >= uploads.len() - 16);
+    assert_eq!(remaining[..], uploads[uploads.len() - remaining.len()..]);
+}
+
+#[tokio::test]
+async fn ready_ring_uploads_share_one_ordered_batch_send() {
+    let mapping = mapping();
+    let FakeChannels {
+        io,
+        mut sent,
+        incoming: _incoming,
+        stats,
+    } = fake_io();
+    for id in 0..5_u8 {
+        assert!(
+            mapping
+                .ring()
+                .try_push_preserving(PacketDirection::AgentToEngine, &[id; 32])
+                .unwrap()
+        );
+    }
+    signal_upload(&mapping);
+    let mut pump = PumpFixture::start(io, mapping);
+    for id in 0..5_u8 {
+        let packet = timeout(Duration::from_secs(3), sent.recv())
+            .await
             .unwrap()
-            .unwrap(),
-        b"second upload"
-    );
+            .unwrap();
+        assert_eq!(packet[..], [id; 32]);
+    }
+    assert_eq!(stats.started.load(Ordering::SeqCst), 1);
+    pump.stop().await;
+    assert!(pump.failure.borrow().is_none());
 }
 
 #[tokio::test]
