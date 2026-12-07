@@ -80,18 +80,19 @@ pub(super) fn try_send_batch(
     // The enclosing UdpBatchIo try_io owns readiness for the whole batch.
     // Its callback must use raw I/O, without another Tokio cached-ready check.
     let raw_socket = socket2::SockRef::from(socket);
+    // Connection state cannot change inside this synchronous callback. Query
+    // it once per batch instead of adding a getpeername call per datagram.
+    #[cfg(target_os = "macos")]
+    let peer = PeerRoute::from_peer(socket.peer_addr());
     let mut sent = 0;
     for datagram in batch.iter().take(UDP_ACTOR_DRAIN_LIMIT) {
         #[cfg(target_os = "macos")]
-        let result = match socket.peer_addr() {
-            Ok(peer) if crate::socket::connected_peer_matches(peer, datagram.destination) => {
-                raw_socket.send(datagram.payload)
+        let result = match peer.mode(datagram.destination) {
+            Ok(PeerSendMode::Connected) => raw_socket.send(datagram.payload),
+            Ok(PeerSendMode::SendTo) => {
+                raw_socket.send_to(datagram.payload, &datagram.destination.into())
             }
-            Ok(_) => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "physical UDP peer mismatch",
-            )),
-            Err(_) => raw_socket.send_to(datagram.payload, &datagram.destination.into()),
+            Err(error) => Err(error),
         };
         #[cfg(not(target_os = "macos"))]
         let result = raw_socket.send_to(datagram.payload, &datagram.destination.into());
@@ -119,4 +120,63 @@ pub(super) fn try_send_batch(
         }
     }
     Ok(sent)
+}
+
+/// macOS physical sockets may be connected before handoff. A connected socket
+/// must use `send` and only for its exact peer; otherwise use `send_to`.
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeerRoute {
+    Connected(SocketAddr),
+    Unconnected,
+}
+
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeerSendMode {
+    Connected,
+    SendTo,
+}
+
+#[cfg(any(test, target_os = "macos"))]
+impl PeerRoute {
+    fn from_peer(peer: io::Result<SocketAddr>) -> Self {
+        match peer {
+            Ok(peer) => Self::Connected(peer),
+            Err(_) => Self::Unconnected,
+        }
+    }
+
+    fn mode(self, destination: SocketAddr) -> io::Result<PeerSendMode> {
+        match self {
+            Self::Connected(peer) if crate::socket::connected_peer_matches(peer, destination) => {
+                Ok(PeerSendMode::Connected)
+            }
+            Self::Connected(_) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "physical UDP peer mismatch",
+            )),
+            Self::Unconnected => Ok(PeerSendMode::SendTo),
+        }
+    }
+}
+
+#[cfg(test)]
+mod peer_route_tests {
+    use super::*;
+
+    #[test]
+    fn one_peer_lookup_preserves_per_datagram_send_decisions() {
+        let peer: SocketAddr = "192.0.2.1:443".parse().unwrap();
+        let other: SocketAddr = "192.0.2.2:443".parse().unwrap();
+        let connected = PeerRoute::from_peer(Ok(peer));
+        assert_eq!(connected.mode(peer).unwrap(), PeerSendMode::Connected);
+        assert_eq!(
+            connected.mode(other).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let unconnected = PeerRoute::from_peer(Err(io::ErrorKind::NotConnected.into()));
+        assert_eq!(unconnected, PeerRoute::Unconnected);
+        assert_eq!(unconnected.mode(other).unwrap(), PeerSendMode::SendTo);
+    }
 }
