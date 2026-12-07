@@ -2720,13 +2720,14 @@ mod tests {
 
     #[test]
     fn every_feature_combination_preserves_explicit_h2_window_rollback() {
-        for bits in 0..32 {
+        for bits in 0..64 {
             let features = crate::NetworkFeatureFlags {
                 h2_tuned_flow_control: bits & 1 != 0,
                 network_quality_metrics: bits & 2 != 0,
                 udp_batch_io: bits & 4 != 0,
                 automatic_pmtu: bits & 8 != 0,
                 quic_migration: bits & 16 != 0,
+                udp_segmentation_offload: bits & 32 != 0,
             };
             let config = H2FlowControlConfig::for_features(features);
             assert_eq!(
