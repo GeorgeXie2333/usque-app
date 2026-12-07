@@ -1487,7 +1487,7 @@ jobs:
             --output "$RUNNER_TEMP/release-notes.md"
 
       - name: Publish GitHub release only after signing and supply-chain gates
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: ${{ env.RELEASE_TAG }}
           tag_name: ${{ env.RELEASE_TAG }}
