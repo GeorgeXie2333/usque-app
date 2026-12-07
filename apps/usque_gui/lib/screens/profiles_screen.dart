@@ -651,7 +651,13 @@ class _IdentityManagementDialogState extends State<_IdentityManagementDialog> {
               ),
             TextButton.icon(
               key: const ValueKey('config-export'),
-              onPressed: _busy ? null : _exportConfiguration,
+              // An Engine without config.json import still exports its own
+              // secret file, which the config.json warning does not describe.
+              onPressed: _busy
+                  ? null
+                  : widget.controller.supportsConfigImport
+                  ? _exportConfiguration
+                  : () => widget.controller.exportWarpSecret(widget.profile.id),
               icon: const Icon(LucideIcons.download),
               label: Text(widget.strings.get('export_warp_secret')),
             ),

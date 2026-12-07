@@ -190,6 +190,7 @@ mod tests {
 
     use serde_json::{Map, Value, json};
     use tracing::instrument::WithSubscriber;
+    use usque_core::scenarios::ConnectionScenario;
     use usque_core::{EndpointPresetRegion, EndpointPresetTier, EndpointSelection};
 
     use super::*;
@@ -304,6 +305,26 @@ mod tests {
         (endpoint.ipv4, endpoint.ipv6)
     }
 
+    /// The scenes an import saved for `account`.
+    fn imported_scenes(config: &AppConfig, account: Uuid) -> Vec<&ConnectionScenario> {
+        config
+            .scenarios
+            .iter()
+            .filter(|scene| scene.bound_account_id == Some(account))
+            .collect()
+    }
+
+    /// The one scene an import saved for `account`, and its endpoint pair.
+    fn imported_pair(config: &AppConfig, account: Uuid) -> (Ipv4Addr, Ipv6Addr) {
+        let scenes = imported_scenes(config, account);
+        assert_eq!(scenes.len(), 1, "exactly one imported scene");
+        let endpoint = &scenes[0].settings.endpoint;
+        assert_eq!(endpoint.selection, EndpointSelection::Custom);
+        assert_eq!(endpoint.preset_region, None);
+        assert_eq!(endpoint.subscription_id, None);
+        (endpoint.ipv4, endpoint.ipv6)
+    }
+
     fn code(error: &ControlServiceError) -> String {
         error.as_structured_error().code
     }
@@ -355,7 +376,7 @@ mod tests {
     // ---------------------------------------------------------------- repair
 
     #[tokio::test]
-    async fn a_consumer_file_repairs_a_missing_identity_and_applies_its_endpoints() {
+    async fn a_consumer_file_repairs_a_missing_identity_and_saves_its_endpoints_as_a_scene() {
         let fx = fixture().await;
         let (free, plus) = (Uuid::new_v4(), Uuid::new_v4());
         fx.service
@@ -370,6 +391,7 @@ mod tests {
             })
             .await
             .unwrap();
+        let shared = fx.service.config_snapshot().await.network;
         set_checked(&fx, CredentialCheck::Verified(ConsumerEntitlement::Free)).await;
         let (identity, file) =
             consumer_file(UpstreamEndpoints::consumer_custom(IMPORTED_V4, IMPORTED_V6));
@@ -386,16 +408,11 @@ mod tests {
         assert_eq!(stored.entitlement(), Some(ConsumerEntitlement::Free));
         assert!(stored.license().is_none());
         let config = fx.service.config_snapshot().await;
-        let endpoint = &config.network.endpoint;
-        assert_eq!((endpoint.ipv4, endpoint.ipv6), (IMPORTED_V4, IMPORTED_V6));
-        assert_eq!(endpoint.selection, EndpointSelection::Custom);
-        assert_eq!(endpoint.preset_region, None);
-        assert_eq!(endpoint.subscription_id, None);
-        // Only the imported account's tier loses its subscription.
-        assert_eq!(config.network.consumer_tier_subscriptions.free, None);
-        assert_eq!(config.network.consumer_tier_subscriptions.plus, Some(plus));
+        // The endpoint every Consumer account shares is left exactly as it was,
+        // subscriptions included; the file's pair is a scene for this account.
+        assert_eq!(config.network, shared);
         assert_eq!(
-            effective_pair(&config, fx.profile_id),
+            imported_pair(&config, fx.profile_id),
             (IMPORTED_V4, IMPORTED_V6)
         );
         assert_eq!(
@@ -413,32 +430,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_without_endpoints_or_with_one_family_keeps_the_rest_of_the_shared_endpoint() {
+    async fn a_file_without_a_custom_pair_saves_no_scene_and_one_family_keeps_the_shared_other() {
         let (identity, full) =
             consumer_file(UpstreamEndpoints::consumer_custom(IMPORTED_V4, IMPORTED_V6));
         let _ = identity;
+        let (_, defaults) = consumer_file(UpstreamEndpoints::consumer_default());
 
-        // A file from an older Usque export carries no endpoint keys at all.
-        let fx = fixture().await;
-        let before = fx.service.config_snapshot().await;
+        // A file from an older Usque export carries no endpoint keys at all, and
+        // one written by `usque register` carries only the upstream defaults.
         let bare = edited(&full, |document| {
             document.remove("endpoint_v4");
             document.remove("endpoint_v6");
         });
-        fx.service
-            .provision_identity(import_request(fx.profile_id, bare, None))
-            .await
-            .unwrap();
-        let after = fx.service.config_snapshot().await;
-        assert_eq!(after.network.endpoint, before.network.endpoint);
-        assert_eq!(
-            after.network.consumer_tier_subscriptions,
-            before.network.consumer_tier_subscriptions
-        );
+        for file in [bare, defaults] {
+            let fx = fixture().await;
+            let before = fx.service.config_snapshot().await;
+            fx.service
+                .provision_identity(import_request(fx.profile_id, file, None))
+                .await
+                .unwrap();
+            let after = fx.service.config_snapshot().await;
+            assert_eq!(after.network, before.network);
+            assert_eq!(after.scenarios, before.scenarios);
+        }
 
-        // One family: the other keeps the current value.
+        // One family: the scene keeps the shared value of the other.
         let fx = fixture().await;
-        let before = fx.service.config_snapshot().await.network.endpoint;
+        let before = fx.service.config_snapshot().await.network;
         let only_v4 = edited(&full, |document| {
             document.remove("endpoint_v6");
         });
@@ -446,13 +464,15 @@ mod tests {
             .provision_identity(import_request(fx.profile_id, only_v4, None))
             .await
             .unwrap();
-        let endpoint = fx.service.config_snapshot().await.network.endpoint;
-        assert_eq!(endpoint.ipv4, IMPORTED_V4);
-        assert_eq!(endpoint.ipv6, before.ipv6);
-        assert_eq!(endpoint.selection, EndpointSelection::Custom);
+        let config = fx.service.config_snapshot().await;
+        assert_eq!(config.network, before);
+        assert_eq!(
+            imported_pair(&config, fx.profile_id),
+            (IMPORTED_V4, before.endpoint.ipv6)
+        );
 
         let fx = fixture().await;
-        let before = fx.service.config_snapshot().await.network.endpoint;
+        let before = fx.service.config_snapshot().await.network;
         let only_v6 = edited(&full, |document| {
             document.remove("endpoint_v4");
         });
@@ -460,10 +480,12 @@ mod tests {
             .provision_identity(import_request(fx.profile_id, only_v6, None))
             .await
             .unwrap();
-        let endpoint = fx.service.config_snapshot().await.network.endpoint;
-        assert_eq!(endpoint.ipv4, before.ipv4);
-        assert_eq!(endpoint.ipv6, IMPORTED_V6);
-        assert_eq!(endpoint.selection, EndpointSelection::Custom);
+        let config = fx.service.config_snapshot().await;
+        assert_eq!(config.network, before);
+        assert_eq!(
+            imported_pair(&config, fx.profile_id),
+            (before.endpoint.ipv4, IMPORTED_V6)
+        );
     }
 
     #[tokio::test]
@@ -763,6 +785,26 @@ mod tests {
         let error = fx.service.provision_identity(request).await.unwrap_err();
         assert_eq!(code(&error), "INVALID_ARGUMENT");
         assert!(fx.service.load_warp_identity(fx.profile_id).await.is_err());
+
+        // First run refuses a License Key before it reserves a journal.
+        let before = std::fs::read(&fx.path).unwrap();
+        let (_, file) = consumer_file(UpstreamEndpoints::consumer_custom(IMPORTED_V4, IMPORTED_V6));
+        let mut provisioning = provisioning(file, None);
+        provisioning.license_key = b"AAAAAAAA-BBBBBBBB-CCCCCCCC".to_vec();
+        let error = fx
+            .service
+            .initial_identity(onboarding_request(fx.profile_id, provisioning))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&error), "INVALID_ARGUMENT");
+        assert!(
+            fx.service
+                .config_snapshot()
+                .await
+                .initial_identity_operation
+                .is_none()
+        );
+        assert_eq!(std::fs::read(&fx.path).unwrap(), before);
     }
 
     // ------------------------------------------------------- never replaces
@@ -853,10 +895,12 @@ mod tests {
     // ------------------------------------------------- new account / first run
 
     #[tokio::test]
-    async fn a_new_account_from_a_consumer_file_applies_the_endpoint_to_every_consumer_account() {
+    async fn a_new_account_from_a_consumer_file_gets_a_bound_scene_and_spares_the_others() {
         let fx = fixture().await;
         give_consumer_identity(&fx, ConsumerEntitlement::Free).await;
-        let before_default = effective_pair(&fx.service.config_snapshot().await, fx.profile_id);
+        let before = fx.service.config_snapshot().await;
+        let shared = before.network.clone();
+        let before_default = effective_pair(&before, fx.profile_id);
         assert_ne!(before_default, (IMPORTED_V4, IMPORTED_V6));
         let (identity, file) =
             consumer_file(UpstreamEndpoints::consumer_custom(IMPORTED_V4, IMPORTED_V6));
@@ -879,13 +923,14 @@ mod tests {
         assert!(stored.license().is_none());
         let config = fx.service.config_snapshot().await;
         assert!(config.pending_identity_creations.is_empty());
+        assert_eq!(config.network, shared, "no account's endpoint changed");
         for id in [fx.profile_id, new_id] {
-            assert_eq!(effective_pair(&config, id), (IMPORTED_V4, IMPORTED_V6));
-            assert_eq!(
-                config.runtime_profile(id).unwrap().endpoint.selection,
-                EndpointSelection::Custom
-            );
+            assert_eq!(effective_pair(&config, id), before_default);
         }
+        assert_eq!(imported_pair(&config, new_id), (IMPORTED_V4, IMPORTED_V6));
+        assert!(imported_scenes(&config, fx.profile_id).is_empty());
+        assert_eq!(config.scenarios.len(), 1);
+        assert_eq!(config.scenarios[0].name, "Imported · config.json");
         config.validate().unwrap();
     }
 
@@ -976,6 +1021,7 @@ mod tests {
         .await;
         let (identity, file) =
             consumer_file(UpstreamEndpoints::consumer_custom(IMPORTED_V4, IMPORTED_V6));
+        let before_network = fx.service.config_snapshot().await.network.clone();
         let state = fx
             .service
             .initial_identity(onboarding_request(fx.profile_id, provisioning(file, None)))
@@ -990,7 +1036,11 @@ mod tests {
         );
         assert_eq!(operation.phase, usque_core::InitialIdentityPhase::Completed);
         assert_eq!(
-            effective_pair(&config, fx.profile_id),
+            config.network, before_network,
+            "first run only adds a scene"
+        );
+        assert_eq!(
+            imported_pair(&config, fx.profile_id),
             (IMPORTED_V4, IMPORTED_V6)
         );
         let stored = fx.service.load_warp_identity(fx.profile_id).await.unwrap();
@@ -1130,7 +1180,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_verified_tier_is_recorded_and_clears_only_that_tiers_subscription() {
+    async fn a_verified_tier_is_recorded_and_the_tier_subscriptions_stay() {
         let fx = fixture().await;
         let (free, plus) = (Uuid::new_v4(), Uuid::new_v4());
         fx.service
@@ -1158,8 +1208,13 @@ mod tests {
             config.account_tier(fx.profile_id),
             Some(EndpointPresetTier::Plus)
         );
-        assert_eq!(config.network.consumer_tier_subscriptions.plus, None);
+        // The file's pair went into a scene, so no subscription is released.
+        assert_eq!(config.network.consumer_tier_subscriptions.plus, Some(plus));
         assert_eq!(config.network.consumer_tier_subscriptions.free, Some(free));
+        assert_eq!(
+            imported_pair(&config, fx.profile_id),
+            (IMPORTED_V4, IMPORTED_V6)
+        );
         let status = fx.service.profile_catalog().await.identity_statuses[0].clone();
         assert_eq!(status.license_state, v1::LicenseState::WarpPlus as i32);
     }
@@ -1179,9 +1234,19 @@ mod tests {
     // ------------------------------------------------------ failure cleanup
 
     #[tokio::test]
-    async fn a_failed_final_commit_restores_identity_endpoints_and_accounts_together() {
+    async fn a_failed_final_commit_restores_identity_scenes_and_accounts_together() {
         let fx = fixture().await;
         give_consumer_identity(&fx, ConsumerEntitlement::Free).await;
+        // The registered address doubles as a DNS server. The account only
+        // resolves to that pair once it is bound to Zero Trust, so the final
+        // write fails after the identity was already swapped.
+        fx.service
+            .update_config(|latest| {
+                latest.network.dns_servers = vec![std::net::IpAddr::V4(FOREIGN_V4)];
+                Ok(())
+            })
+            .await
+            .unwrap();
         let token = fx
             .service
             .load_warp_identity(fx.profile_id)
@@ -1190,8 +1255,6 @@ mod tests {
             .access_token()
             .to_owned();
         let before = fx.service.config_snapshot().await;
-        // A Zero Trust account cannot take a shared Consumer endpoint, which
-        // makes the final write fail after the identity was already swapped.
         let effects = IdentityCommitEffects {
             managed_endpoint_ips: Some(ManagedEndpointIps {
                 ipv4: FOREIGN_V4,
@@ -1229,6 +1292,7 @@ mod tests {
             after.network, before.network,
             "the shared endpoint did not move"
         );
+        assert!(after.scenarios.is_empty(), "no scene outlives the failure");
         assert_eq!(after.identity_bindings, before.identity_bindings);
         assert_eq!(after.account(fx.profile_id), before.account(fx.profile_id));
         assert!(after.pending_identity_replacements.is_empty());
@@ -1368,7 +1432,7 @@ mod tests {
             .unwrap();
         assert_eq!(imported.device_id(), exported_id);
         assert_eq!(
-            effective_pair(&other.service.config_snapshot().await, other.profile_id),
+            imported_pair(&other.service.config_snapshot().await, other.profile_id),
             (IMPORTED_V4, IMPORTED_V6)
         );
 
@@ -1477,7 +1541,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn export_still_needs_confirmation_and_never_overwrites_a_file() {
+    async fn export_still_needs_confirmation_and_replaces_a_chosen_file() {
         let fx = fixture().await;
         give_consumer_identity(&fx, ConsumerEntitlement::Free).await;
         let destination = fx._directory.path().join("exported.json");
@@ -1493,9 +1557,16 @@ mod tests {
             .unwrap_err();
         assert_eq!(code(&error), "CONFIRMATION_REQUIRED");
         assert!(!destination.exists());
+
+        // The save dialog already confirmed a replacement, so an existing
+        // file is replaced whole; an unconfirmed request still writes nothing.
+        std::fs::write(&destination, b"an older export").unwrap();
+        assert!(fx.service.export_warp_secret(request(false)).await.is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"an older export");
         fx.service.export_warp_secret(request(true)).await.unwrap();
         let first = std::fs::read(&destination).unwrap();
-        assert!(fx.service.export_warp_secret(request(true)).await.is_err());
+        assert!(keys(&first).contains(&"private_key".to_owned()));
+        fx.service.export_warp_secret(request(true)).await.unwrap();
         assert_eq!(std::fs::read(&destination).unwrap(), first);
     }
 

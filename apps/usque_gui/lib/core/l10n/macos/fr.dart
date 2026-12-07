@@ -3,6 +3,10 @@ const kMacDesktopFr = <String, String>{
       "Connectez-vous pour déverrouiller ce compte dans le trousseau.",
   "macos_keychain_permission":
       "L’accès au compte est en attente. Cliquez sur « Connecter » pour réessayer et autorisez Usque à lire le compte dans votre trousseau de session.",
+  "macos_keychain_unlock_title": "Autoriser l’accès au trousseau",
+  "macos_keychain_unlock_body":
+      "macOS demande votre accord avant qu’Usque puisse ouvrir vos comptes enregistrés. Saisissez votre mot de passe de session et choisissez « Toujours autoriser ». Une seule autorisation ouvre tous les comptes jusqu’à la prochaine mise à jour d’Usque.",
+  "macos_keychain_unlock": "Autoriser l’accès",
   "macos_service_title": "Service d’arrière-plan de macOS",
   "macos_service_admin_hint":
       "La réparation du service, la restauration du réseau et la désinstallation du service nécessitent une autorisation administrateur.",

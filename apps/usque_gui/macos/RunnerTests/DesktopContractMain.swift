@@ -260,6 +260,14 @@ enum DesktopContractMain {
     try require(DesktopConfigurationFiles.readWarpConfiguration(folder).error == "IMPORT_FILE_READ_FAILED", "directory accepted as account configuration")
     try Data().write(to: account)
     try require(DesktopConfigurationFiles.readWarpConfiguration(account).error == "IMPORT_FILE_READ_FAILED", "empty account configuration accepted")
+
+    // The export panel starts with one of the two names the app suggests.
+    try require(DesktopConfigurationFiles.warpSecretExportName("config.json") == "config.json", "upstream export name lost")
+    try require(DesktopConfigurationFiles.warpSecretExportName("usque-warp-secret.json") == "usque-warp-secret.json", "legacy export name lost")
+    let otherNames: [Any?] = [nil, "../config.json", "secret.txt", 7]
+    for other in otherNames {
+      try require(DesktopConfigurationFiles.warpSecretExportName(other) == "config.json", "unexpected export name accepted")
+    }
   }
 
   private static func restoredWindow() throws {

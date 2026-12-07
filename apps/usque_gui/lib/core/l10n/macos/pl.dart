@@ -2,6 +2,10 @@ const kMacDesktopPl = <String, String>{
   "macos_keychain_locked": "Połącz się, aby odblokować to konto w pęku kluczy.",
   "macos_keychain_permission":
       "Dostęp do konta wymaga zgody. Kliknij ponownie „Połącz” i pozwól Usque odczytać konto z pęku kluczy logowania.",
+  "macos_keychain_unlock_title": "Zezwól na dostęp do pęku kluczy",
+  "macos_keychain_unlock_body":
+      "macOS prosi o zgodę, zanim Usque otworzy zapisane konta. Wpisz hasło logowania i wybierz „Zawsze pozwalaj”. Jedna zgoda otwiera wszystkie konta do następnej aktualizacji Usque.",
+  "macos_keychain_unlock": "Zezwól na dostęp",
   "macos_service_title": "Usługa macOS działająca w tle",
   "macos_service_admin_hint":
       "Naprawa lub odinstalowanie usługi oraz przywracanie sieci wymagają zgody administratora.",

@@ -1088,6 +1088,119 @@ This change reintroduces the sender change withdrawn with `197b1f2`. The
 device comparison that the baseline-restoration record requires for a
 reintroduction is `not_run`; the Windows SOCKS pairs above do not replace it.
 
+
+## Uplink batching and segmentation offload candidates (2026-12-08)
+
+Base: `8807ced1ae0b` (parent of the first candidate). A source review found
+that every TUN pump and the packet mux moved uplink packets one select round
+at a time, while downlink was already batched; the user reports that Android
+TUN upload is clearly slower than on other platforms. The review also found
+that quiche's legacy Cubic/Reno recovery never paces and keeps a constant
+ten-packet `send_quantum`, and that no platform used UDP segmentation offload.
+Each candidate is a separate commit so it can be compared on its own:
+
+| Commit | Candidate |
+| --- | --- |
+| `99f6fa50` | macOS portable send queries the connected peer once per batch instead of once per datagram |
+| `9bd481c4` | Android pump reads already-queued TUN packets (16 packets / 64 KiB / 200 µs) into one owned, ordered send; shared `usque_transport::tun_pump` helpers and `TunPacketIo` batch send APIs |
+| `054e467e` | Packet mux routes already-queued TUN packets (one packet batch) behind one admission |
+| `b1aa57b8` | Packet mux does the same for SOCKS/HTTP userspace-stack packets |
+| `11b18805` | Windows ring pump and the shared Linux/macOS pump batch ready uploads; Linux/macOS downloads drain ready packets |
+| `248c2125` | Unpaced Cubic/Reno H3 rounds may fill the 64-datagram wire queue; BBRv2/BBRv3 keep their pacing quantum |
+| `515b5d5d` | Linux/Android H3 sends equal-size runs with `UDP_SEGMENT` |
+| `7dad22eb` | Windows H3 sends equal-size runs with `WSASendMsg` and `UDP_SEND_MSG_SIZE` |
+
+### Behaviour retained and changed
+
+- Packets keep device order. Admission remains per packet through the same
+  validated, cancellable tracked queues; queue wait timing and drop counters
+  are unchanged (no try-send that would count a full queue as a drop).
+- Each direction still holds one waiting unit, so a blocked upload cannot stop
+  downloads. The unit is now an upload batch of at most one ready budget, so a
+  TUN reattach or reconfiguration discards at most that batch instead of one
+  packet. TCP retransmission recovers these packets as before.
+- In the mux, a packet that needs a DIRECT decision ends the drain; later
+  packets stay queued until the router returns, so order across DIRECT fallback
+  and attachment cancellation is unchanged. Flow maintenance still pauses
+  while an admission is outstanding.
+- TUN read errors and EOF are not consumed by the ready-read loop; the
+  ordinary awaited read reports them with existing handling. An invalid Darwin
+  frame stays fatal and is never forwarded; Darwin `ENOBUFS` keeps its delayed
+  retry. Desktop pumps copy frames into exact-size packets because they do
+  not know the TUN MTU.
+- Cubic/Reno: quiche still applies the congestion window, flow control and
+  amplification limit to every packet, so the unpaced flight on the wire is
+  unchanged; only the number of actor rounds and UDP batches per flight drops.
+- Segmentation offload groups only consecutive datagrams to one destination
+  with exactly the same size (at most 64 segments and 65,000 bytes). A PMTU
+  probe has a unique size, so it is always an ordinary send and its
+  `EMSGSIZE` still identifies exactly that datagram. If the kernel refuses an
+  offloaded send before transmitting it, the tail is resent without offload:
+  `EINVAL`/`EMSGSIZE` (Linux) and `WSAEMSGSIZE` (Windows) affect only that send;
+  `EIO`/`EOPNOTSUPP`/`ENOPROTOOPT`/`ESOCKTNOSUPPORT` (Linux) and
+  `WSAEINVAL`/`WSAEOPNOTSUPP`/`WSAENOPROTOOPT` (Windows) disable offload for the
+  socket with one log line. The `udp_segmentation_offload` feature flag is the
+  build-time rollback. Receive coalescing (GRO/URO) is not enabled.
+- The workspace `windows-sys` dependency gains the `Win32_System_IO` feature,
+  which gates `WSASendMsg`; `Cargo.lock` is unchanged. Darwin utun framing in
+  `usque-platform` now also compiles on Linux so the shared pump tests cover it.
+- No protobuf field, diagnostics schema, GUI allowlist, vendored quiche/smoltcp
+  source, MTU, window, queue capacity or congestion algorithm changes.
+
+Regression tests were checked against the previous behaviour where possible:
+the mux drain tests fail with a one-packet batch, and the Cubic round test
+fails with the old quantum. GSO loopback tests verify boundaries, order and a
+single `sendmmsg` for 49 mixed datagrams, plus an `EINVAL` fallback forced with
+`SO_NO_CHECK`. The Windows offload test accepts either an offloaded or refused
+send but requires every datagram once, in order.
+
+### Validation
+
+Linux/WSL x86-64, pinned Rust 1.97.1:
+
+| Command | Result |
+| --- | --- |
+| `bash tool/dev.sh check rust` (`cargo fmt --all --check`, workspace Clippy and tests, `--locked`) | exit 0; 2,424 passed, 4 ignored, 0 failed (before the final test-helper `cfg` narrowing; `usque-transport` Clippy rerun afterwards, exit 0) |
+| `pwsh -NoProfile -File tool/build_android_rust.ps1 -AbiFilter arm64-v8a -CargoAction clippy` | exit 0 |
+| Temporary Linux compile of `macos_tun_io.rs` with a stub logger (scaffold removed) | 3 macOS pump tests passed |
+Windows x64 through the supported helper, from a temporary copy of the same
+source (user-authorized for this task; removed afterwards):
+
+| Command | Result |
+| --- | --- |
+| `& .\tool\build_windows_rust_release.ps1 -Variant x64-v2 -CargoAction clippy` | first run exit 1 (a Linux-only test helper unused on Windows); exit 0 after the fix in `7dad22eb` |
+| `& .\tool\build_windows_rust_release.ps1 -Variant x64-v2 -CargoAction test` | exit 0; 2,582 passed, 13 ignored, 0 failed |
+
+Whether the Windows loopback test exercised an offloaded send or the
+individual-send fallback was not recorded; both paths satisfy that test.
+
+`not_run`: macOS compilation and tests (no macOS toolchain on this host; CI
+builds the macOS packages); Android armv7/x86-64 Clippy (the helper's Clippy
+mode is arm64-only); Windows release compilation; Kotlin/Flutter checks
+(no Kotlin, Dart or protobuf change); every device, VPN/TUN lifecycle,
+isolated leak and controlled performance-lab test. No throughput, CPU or
+latency improvement is claimed from these checks.
+
+### Device comparison
+
+Compare each candidate with its predecessor on the same phone, network, node,
+account, endpoint, MTU, routing and protocol, alternating order, starting with
+three pairs and confirming with seven. Export diagnostics before disconnect
+and compare the deltas of `h3_batch_sizes`, `quantum_limited`,
+`datagram_queue_full`, `udp_would_block` and `send_syscalls`/`sent_datagrams`.
+Count a speedup only when the paired upload median improvement exceeds the
+observed variability; revert a candidate with a stable regression.
+
+### Deferred: receive coalescing (GRO/URO)
+
+Receive coalescing needs a different receive pool: today 192 slots of 2,049
+bytes cover active, candidate and retiring sockets. A coalesced read can return
+up to 64 KiB, which must be split by the reported segment size (`UDP_GRO` on
+Linux/Android, `UDP_COALESCED_INFO` on Windows) into per-datagram views for the
+H3 actor without exceeding today's total byte budget or losing per-datagram
+truncation accounting. Evaluate it only after the send-side candidates have
+device results.
+
 ---
 
 WARP is a trademark and/or registered trademark of Cloudflare, Inc. in the United States and other jurisdictions.

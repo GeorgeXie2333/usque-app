@@ -11,6 +11,7 @@ import '../core/app_strings.dart';
 import '../core/user_facing_errors.dart';
 import '../models/app_models.dart';
 import '../models/endpoint_subscriptions.dart';
+import '../models/scenarios.dart';
 import '../services/engine_client.dart';
 import '../services/gui_startup_observation.dart';
 import '../services/linux_preferences_store.dart';
@@ -1595,8 +1596,7 @@ class AppController extends ChangeNotifier {
               _acceptInitialIdentityState(confirmed, profileId);
               if (onboardingPhase != OnboardingPhase.ready) return;
             }
-            // A completed import may have set the shared endpoint.
-            await _refreshProfileCatalog(syncSharedNetwork: true);
+            await _refreshProfileCatalog();
             if (_disposed || generation != _dataGeneration || _clearing) return;
             final saved = await _writeOnboardingPreference(
               (preferences) =>
@@ -1782,7 +1782,7 @@ class AppController extends ChangeNotifier {
       if (_disposed || generation != _dataGeneration || _clearing) return;
       _acceptInitialIdentityState(resumed, profile.id);
       if (resumed.phase == InitialIdentityPhase.completed) {
-        await _refreshProfileCatalog(syncSharedNetwork: true);
+        await _refreshProfileCatalog();
       }
     }, affectsConnection: false);
   }
@@ -1811,7 +1811,7 @@ class AppController extends ChangeNotifier {
       if (_disposed || generation != _dataGeneration || _clearing) return false;
       _acceptInitialIdentityState(state, profileId);
       if (state.phase == InitialIdentityPhase.completed) {
-        await _refreshProfileCatalog(syncSharedNetwork: true);
+        await _refreshProfileCatalog();
         if (_disposed || generation != _dataGeneration || _clearing) {
           return false;
         }
@@ -2371,9 +2371,8 @@ class AppController extends ChangeNotifier {
 
   Future<void> _mutateIdentity(
     String profileId,
-    Future<void> Function() mutation, {
-    bool importedConfiguration = false,
-  }) async {
+    Future<void> Function() mutation,
+  ) async {
     final intent = _connectionIntent;
     final reconnect = profileId == activeProfileId && snapshot.isConnected;
     var committed = false;
@@ -2388,10 +2387,7 @@ class AppController extends ChangeNotifier {
       try {
         await mutation();
         committed = true;
-        await _refreshProfileCatalog(syncSharedNetwork: importedConfiguration);
-        // The file's endpoints are already stored; adopt them before any
-        // reconnect so the session and the settings page agree.
-        if (importedConfiguration) await networkSettings.refresh();
+        await _refreshProfileCatalog();
         refreshed = true;
       } finally {
         if (reconnect &&
@@ -2445,10 +2441,9 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// Re-reads the catalog. [syncSharedNetwork] also adopts the Engine's shared
-  /// network: a configuration import can change the shared endpoint, which no
-  /// network-settings notification announces.
-  Future<void> _refreshProfileCatalog({bool syncSharedNetwork = false}) async {
+  /// Re-reads the catalog. An import never changes the shared network: the
+  /// endpoint pair of a Consumer `config.json` is saved as a scene.
+  Future<void> _refreshProfileCatalog() async {
     if (_clearing) return;
     final generation = _dataGeneration;
     final catalog = await _engine.importLegacyProfiles(
@@ -2461,9 +2456,6 @@ class AppController extends ChangeNotifier {
     activeProfileId = catalog.activeProfileId;
     profileIdentityStates = catalog.identityStates;
     profileIdentityStatuses = catalog.identityStatuses;
-    if (syncSharedNetwork) {
-      sharedNetwork = catalog.sharedNetwork ?? sharedNetwork;
-    }
     _rememberManagedAccounts();
     for (final apply in _pendingAccountViews) {
       apply();
@@ -2480,6 +2472,62 @@ class AppController extends ChangeNotifier {
           .where((entry) => entry.value.provider == IdentityProvider.zeroTrust)
           .map((entry) => entry.key),
     );
+  }
+
+  /// Whether the scene library has no room for the scene a Consumer
+  /// `config.json` import would save. The import still succeeds without it.
+  bool get importSceneLibraryFull =>
+      scenarios.supported &&
+      (scenarios.catalog?.scenarios.length ?? 0) >= kMaxScenarios;
+
+  /// A config.json import refuses a file of the other account type with the
+  /// general provider-change code. Name it as the import's own failure.
+  Future<T> _importing<T>(Future<T> Function() import) async {
+    try {
+      return await import();
+    } on EngineException catch (error) {
+      if (error.code != 'IDENTITY_PROVIDER_CHANGE_UNSUPPORTED') rethrow;
+      throw EngineException(
+        'IMPORT_PROVIDER_MISMATCH',
+        error.message,
+        retryable: error.retryable,
+      );
+    }
+  }
+
+  /// The scenes already bound to [accountId], read before an import so a new
+  /// one can be told apart afterwards. Null when scenes cannot be read.
+  Future<Set<String>?> _scenesBoundTo(String accountId) async {
+    if (!scenarios.supported) return null;
+    await scenarios.refresh();
+    final catalog = scenarios.catalog;
+    if (catalog == null || scenarios.queryUnconfirmed) return null;
+    return {
+      for (final scene in catalog.scenarios)
+        if (scene.boundAccountId == accountId) scene.id,
+    };
+  }
+
+  /// Names the scene a Consumer import saved for [accountId], if it saved one.
+  /// [before] are the scenes bound to it before the import.
+  Future<void> _announceImportedScene(
+    String accountId,
+    Set<String>? before,
+  ) async {
+    if (before == null || !scenarios.supported || _disposed) return;
+    await scenarios.refreshAfterChange();
+    if (_disposed) return;
+    final added = scenarios.catalog?.scenarios
+        .where(
+          (scene) =>
+              scene.boundAccountId == accountId && !before.contains(scene.id),
+        )
+        .firstOrNull;
+    if (added == null) return;
+    lastNotice = strings
+        .get('cfg_scene_saved')
+        .replaceAll('{scene}', added.name);
+    _notifyListeners();
   }
 
   Future<void> checkForUpdates() async {
@@ -3469,6 +3517,40 @@ class AppController extends ChangeNotifier {
   ProfileIdentityState identityState(String profileId) =>
       profileIdentityStates[profileId] ?? ProfileIdentityState.missing;
 
+  /// macOS asks once per Usque build before the Engine may open saved
+  /// accounts. One approval opens every account, so the request can come from
+  /// an explained action instead of from the middle of a connection attempt.
+  bool get keychainAccessPending =>
+      defaultTargetPlatform == TargetPlatform.macOS &&
+      _engine is MacosKeychainClient &&
+      !profileIdentitiesLoading &&
+      profiles.any(
+        (profile) => identityState(profile.id) == ProfileIdentityState.locked,
+      );
+
+  /// A read-only identity check that may show the single Keychain dialog.
+  Future<bool> allowKeychainAccess() async {
+    final engine = _engine;
+    if (busy || !keychainAccessPending || engine is! MacosKeychainClient) {
+      return false;
+    }
+    final target = identityState(activeProfileId) == ProfileIdentityState.locked
+        ? activeProfileId
+        : profiles
+              .firstWhere(
+                (profile) =>
+                    identityState(profile.id) == ProfileIdentityState.locked,
+              )
+              .id;
+    return _run(() async {
+      await (engine as MacosKeychainClient).getInitialIdentityState(
+        target,
+        allowKeychainInteraction: true,
+      );
+      await _refreshProfileCatalog();
+    }, affectsConnection: false);
+  }
+
   ProfileIdentityStatus identityStatus(String profileId) =>
       profileIdentityStatuses[profileId] ??
       ProfileIdentityStatus(state: identityState(profileId));
@@ -3488,37 +3570,50 @@ class AppController extends ChangeNotifier {
     final imported = method == IdentityProvisioningMethod.importConfig;
     ProfileCatalog? catalog;
     final success = await _run(() async {
-      catalog = imported
-          ? await _configurationClient(
-              configuration,
-            ).createProfileFromConfiguration(
-              profile,
-              file: configuration!,
-              teamName: teamName,
-            )
-          : await _engine.createProfileWithIdentity(
-              profile,
-              method: method,
-              licenseKey: licenseKey,
-              teamName: teamName,
-              callbackUri: callbackUri,
-            );
+      try {
+        catalog = imported
+            ? await _importing(
+                () => _configurationClient(configuration)
+                    .createProfileFromConfiguration(
+                      profile,
+                      file: configuration!,
+                      teamName: teamName,
+                    ),
+              )
+            : await _engine.createProfileWithIdentity(
+                profile,
+                method: method,
+                licenseKey: licenseKey,
+                teamName: teamName,
+                callbackUri: callbackUri,
+              );
+      } on Object {
+        // The account can be saved even though its reply was lost; Android
+        // never rolls back a committed account. Show it if it is there.
+        if (!_disposed && generation == _dataGeneration && !_clearing) {
+          try {
+            await _refreshProfileCatalog();
+          } on Object {
+            // Report the original failure.
+          }
+        }
+        rethrow;
+      }
       if (_disposed || generation != _dataGeneration || _clearing) return;
       _profilesLoaded = true;
       profiles = catalog!.profiles;
       activeProfileId = catalog!.activeProfileId;
       profileIdentityStates = catalog!.identityStates;
       profileIdentityStatuses = catalog!.identityStatuses;
-      if (imported) {
-        // The file's Consumer endpoints replace the shared endpoint.
-        sharedNetwork = catalog!.sharedNetwork ?? sharedNetwork;
-      }
       _rememberManagedAccounts();
       for (final apply in _pendingAccountViews) {
         apply();
       }
-      if (imported) await networkSettings.refresh();
     }, affectsConnection: false);
+    // A new account has no scenes yet, so any scene bound to it is new.
+    if (success && imported) {
+      await _announceImportedScene(profile.id, const <String>{});
+    }
     return success;
   }
 
@@ -3531,16 +3626,19 @@ class AppController extends ChangeNotifier {
     IdentityConfigurationFile? configuration,
   }) async {
     final imported = method == IdentityProvisioningMethod.importConfig;
-    return _run(
+    // A repaired account can already have scenes of its own.
+    final before = imported ? await _scenesBoundTo(profile.id) : null;
+    final success = await _run(
       () => _mutateIdentity(
         profile.id,
         () => imported
-            ? _configurationClient(
-                configuration,
-              ).provisionIdentityFromConfiguration(
-                profile,
-                file: configuration!,
-                teamName: teamName,
+            ? _importing(
+                () => _configurationClient(configuration)
+                    .provisionIdentityFromConfiguration(
+                      profile,
+                      file: configuration!,
+                      teamName: teamName,
+                    ),
               )
             : _engine.provisionIdentity(
                 profile,
@@ -3549,11 +3647,12 @@ class AppController extends ChangeNotifier {
                 teamName: teamName,
                 callbackUri: callbackUri,
               ),
-        importedConfiguration: imported,
       ),
       affectsConnection: false,
       connectionIntent: _connectionIntent,
     );
+    if (success && imported) await _announceImportedScene(profile.id, before);
+    return success;
   }
 
   Object createZeroTrustLoginOwner() {

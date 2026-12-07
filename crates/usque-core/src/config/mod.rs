@@ -19,8 +19,6 @@ mod bypass_tests;
 mod congestion;
 mod data_plane;
 mod endpoint_preset;
-#[cfg(test)]
-mod imported_endpoint_tests;
 mod initial_identity;
 #[cfg(test)]
 mod masque_connections;
@@ -361,55 +359,6 @@ impl AppConfig {
             .ok_or(ConfigError::MissingActiveProfile(id))?;
         profile.validate()?;
         Ok(profile)
-    }
-
-    /// Applies the endpoint pair of an imported upstream `config.json` to the
-    /// device-wide Consumer endpoint, exactly as a manual address edit would.
-    ///
-    /// The shared endpoint becomes `Custom` with no preset region, and the
-    /// endpoint subscription bound to the account's tier is released so the
-    /// imported address is the one the account actually dials. A tier that is
-    /// not known yet (offline import) releases both tiers, because the account
-    /// could otherwise inherit a subscription once its entitlement is learned.
-    /// A family the file did not carry keeps its current shared value, and a
-    /// file without any endpoint leaves the settings untouched.
-    ///
-    /// Zero Trust accounts own their endpoint pair; use
-    /// [`Self::set_managed_endpoint_ips`] for those.
-    pub fn apply_imported_consumer_endpoint(
-        &mut self,
-        id: Uuid,
-        ipv4: Option<Ipv4Addr>,
-        ipv6: Option<Ipv6Addr>,
-    ) -> Result<(), ConfigError> {
-        if self.account(id).is_none() {
-            return Err(ConfigError::MissingActiveProfile(id));
-        }
-        let tier = self.account_tier(id);
-        if tier == Some(EndpointPresetTier::ZeroTrust) {
-            return Err(ConfigError::ImportedEndpointRequiresConsumerAccount(id));
-        }
-        if ipv4.is_none() && ipv6.is_none() {
-            return Ok(());
-        }
-        let endpoint = &mut self.network.endpoint;
-        if let Some(ipv4) = ipv4 {
-            endpoint.ipv4 = ipv4;
-        }
-        if let Some(ipv6) = ipv6 {
-            endpoint.ipv6 = ipv6;
-        }
-        endpoint.selection = EndpointSelection::Custom;
-        endpoint.preset_region = None;
-        endpoint.subscription_id = None;
-        match tier {
-            Some(tier) => self
-                .network
-                .consumer_tier_subscriptions
-                .set_for_tier(tier, None),
-            None => self.network.consumer_tier_subscriptions = ConsumerTierSubscriptions::default(),
-        }
-        self.network.endpoint.validate()
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -1759,8 +1708,6 @@ pub enum ConfigError {
     InvalidEndpointSubscription,
     #[error("verify your account before selecting an endpoint subscription")]
     EndpointSubscriptionRequiresVerifiedAccount,
-    #[error("an imported Consumer endpoint cannot be applied to Zero Trust account {0}")]
-    ImportedEndpointRequiresConsumerAccount(Uuid),
     #[error("ROUTING_RULE_INVALID:{0}")]
     InvalidRoutingRule(Uuid),
     #[error("ROUTING_RULE_CONFLICT:{0}:{1}")]

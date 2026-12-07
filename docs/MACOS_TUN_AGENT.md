@@ -4,7 +4,8 @@ The ordinary-user Engine + root LaunchDaemon Agent + Darwin utun implementation
 is integrated on `dev`. It targets macOS 13+, arm64 and x86_64, using
 ad-hoc signatures and manual user trust. It requires administrator authorization
 for installation, replacement and removal, without an Apple Developer
-subscription or disabling SIP. Account credentials remain in the user's Keychain.
+subscription or disabling SIP. Account credentials stay with the user, sealed
+under a key in the user's login Keychain.
 
 **Production TUN is release-gated.** Manual hosted tests exercise selected
 network failures on disposable Macs. Record the runner OS, architecture and

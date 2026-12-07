@@ -2,17 +2,26 @@ use std::io;
 
 use bytes::BytesMut;
 
-const ANDROID_TUN_SLAB_PACKETS: usize = 8;
+/// Packets carved from one owned allocation before a new slab is allocated.
+const TUN_SLAB_PACKETS: usize = 8;
 
-pub(crate) struct TunReadSlab {
+/// Owned TUN read storage. Each packet is a disjoint, mutable slab view, so
+/// header rewrites never alias another packet and no per-packet copy is made.
+pub struct TunReadSlab {
     storage: BytesMut,
     slot_size: usize,
     #[cfg(test)]
     fresh_allocations: u64,
 }
 
+impl Default for TunReadSlab {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TunReadSlab {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             storage: BytesMut::new(),
             slot_size: 0,
@@ -21,9 +30,9 @@ impl TunReadSlab {
         }
     }
 
-    pub(crate) fn prepare(&mut self, slot_size: usize) -> io::Result<bool> {
+    pub fn prepare(&mut self, slot_size: usize) -> io::Result<bool> {
         let slab_bytes = slot_size
-            .checked_mul(ANDROID_TUN_SLAB_PACKETS)
+            .checked_mul(TUN_SLAB_PACKETS)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "TUN MTU is too large"))?;
         if slot_size == 0 {
             return Err(io::Error::new(
@@ -45,11 +54,11 @@ impl TunReadSlab {
         Ok(allocated)
     }
 
-    pub(crate) fn read_buffer(&mut self) -> &mut [u8] {
+    pub fn read_buffer(&mut self) -> &mut [u8] {
         &mut self.storage[..self.slot_size]
     }
 
-    pub(crate) fn take_packet(&mut self, length: usize) -> io::Result<BytesMut> {
+    pub fn take_packet(&mut self, length: usize) -> io::Result<BytesMut> {
         if length == 0 || length > self.slot_size || self.storage.len() < self.slot_size {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

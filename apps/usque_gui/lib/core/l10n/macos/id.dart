@@ -3,6 +3,10 @@ const kMacDesktopId = <String, String>{
       "Hubungkan untuk membuka kunci akun ini di Rantai Kunci.",
   "macos_keychain_permission":
       "Akses ke akun masih menunggu izin. Klik “Hubungkan” untuk mencoba lagi dan izinkan Usque membaca akun dari rantai kunci masuk Anda.",
+  "macos_keychain_unlock_title": "Izinkan akses Rantai Kunci",
+  "macos_keychain_unlock_body":
+      "macOS meminta persetujuan Anda sebelum Usque dapat membuka akun yang tersimpan. Masukkan kata sandi masuk dan pilih “Selalu Izinkan”. Satu persetujuan membuka semua akun hingga pembaruan Usque berikutnya.",
+  "macos_keychain_unlock": "Izinkan akses",
   "macos_service_title": "Layanan latar belakang macOS",
   "macos_service_admin_hint":
       "Memperbaiki layanan, memulihkan jaringan, atau menghapus layanan memerlukan persetujuan administrator.",

@@ -1,11 +1,19 @@
 //! Current-user macOS Keychain storage with bounded, zeroizing Engine-session
 //! caching. Successfully unlocked records do not need another Keychain read on
 //! every connect/disconnect. Writes and deletes invalidate before native access.
+//!
+//! The login Keychain holds one vault key; every record is sealed with it in a
+//! local file (see `sealed`). Ad-hoc and self-signed builds get a new Keychain
+//! partition per build, so each update costs one approval instead of one per
+//! account and shared record.
 
 mod account;
+mod sealed;
 
 use async_trait::async_trait;
+#[cfg(target_os = "macos")]
 use security_framework::os::macos::keychain::SecKeychain;
+#[cfg(target_os = "macos")]
 use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
 };
@@ -20,6 +28,8 @@ use crate::{SecretRecord, SecretVault, VaultError};
 
 const MAX_SECRET_BYTES: usize = 5 * 512;
 const KEYCHAIN_SERVICE: &str = "io.github.georgexie2333.usque.identity";
+#[cfg(target_os = "macos")]
+const KEYCHAIN_LABEL: &str = "Usque";
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25_300;
 const MAX_CACHED_RECORDS: usize = 256;
 
@@ -41,12 +51,16 @@ pub async fn without_interaction<F: Future>(future: F) -> F::Output {
 pub struct MacOsKeychainVault {
     state: Arc<Mutex<State>>,
 }
+#[cfg(target_os = "macos")]
 impl Default for MacOsKeychainVault {
     fn default() -> Self {
         let directory =
             std::env::home_dir().map(|home| home.join("Library/Application Support/Usque"));
         Self::with_store(Box::new(account::AccountKeychain::new(
-            Box::new(SystemKeychain),
+            Box::new(sealed::SealedKeychain::new(
+                Box::new(SystemKeychain),
+                directory.clone(),
+            )),
             directory,
         )))
     }
@@ -75,6 +89,14 @@ trait KeychainStore: Send {
     fn get(&mut self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError>;
     fn delete(&mut self, account: &str) -> Result<(), VaultError>;
 
+    /// Create a new item and fail if one already exists. Only the vault key
+    /// uses this; an upsert could silently replace the key of sealed data.
+    fn add(&mut self, _account: &str, _value: &[u8]) -> Result<(), VaultError> {
+        Err(VaultError::Platform(
+            "add-only Keychain writes are unavailable".into(),
+        ))
+    }
+
     fn delete_identity(&mut self, id: Uuid) -> Result<(), VaultError> {
         for field in account::FIELDS {
             self.delete(&account_name(id, field))?;
@@ -100,6 +122,7 @@ trait KeychainStore: Send {
 }
 // SecKeychainSetUserInteractionAllowed changes process-wide state. Hold this
 // lock across each native call and restore the previous setting before release.
+#[cfg(target_os = "macos")]
 fn native_operation<T>(operation: impl FnOnce() -> Result<T, VaultError>) -> Result<T, VaultError> {
     static NATIVE: Mutex<()> = Mutex::new(());
     let interactive = interaction_allowed();
@@ -120,7 +143,9 @@ fn native_operation<T>(operation: impl FnOnce() -> Result<T, VaultError>) -> Res
         };
     operation()
 }
+#[cfg(target_os = "macos")]
 struct SystemKeychain;
+#[cfg(target_os = "macos")]
 impl KeychainStore for SystemKeychain {
     fn put(&mut self, account: &str, value: &[u8]) -> Result<(), VaultError> {
         native_operation(|| {
@@ -142,6 +167,21 @@ impl KeychainStore for SystemKeychain {
                 Err(error) => Err(platform_error(error)),
             },
         )
+    }
+    fn add(&mut self, account: &str, value: &[u8]) -> Result<(), VaultError> {
+        use core_foundation::data::CFData;
+        use security_framework::item::{ItemAddOptions, ItemAddValue, ItemClass};
+        native_operation(|| {
+            let mut item = ItemAddOptions::new(ItemAddValue::Data {
+                class: ItemClass::generic_password(),
+                data: CFData::from_buffer(value),
+            });
+            // The label is the name macOS shows in its access dialog.
+            item.set_service(KEYCHAIN_SERVICE)
+                .set_account_name(account)
+                .set_label(KEYCHAIN_LABEL);
+            item.add().map_err(platform_error)
+        })
     }
 }
 impl MacOsKeychainVault {
@@ -267,6 +307,7 @@ fn account_name(profile_id: Uuid, record: SecretRecord) -> String {
     format!("{profile_id}/{}", record.key())
 }
 
+#[cfg(target_os = "macos")]
 fn platform_error(error: security_framework::base::Error) -> VaultError {
     match error.code() {
         // userCanceledErr, errSecAuthFailed, errSecInteractionNotAllowed, errSecInteractionRequired.
@@ -440,6 +481,7 @@ mod tests {
         assert!(state.records.contains_key(&format!("{id}/identity-v1")));
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn quiet_native_operation_restores_the_system_ui_policy_without_opening_a_keychain() {
         let allowed = || SecKeychain::user_interaction_allowed().map_err(platform_error);
@@ -716,5 +758,329 @@ mod tests {
                 .await,
             Err(VaultError::InvalidSecretSize)
         ));
+    }
+
+    /// The login Keychain as ad-hoc and self-signed builds see it: every build
+    /// is its own partition, an approval ("Always Allow") lasts for that build,
+    /// and a build reads the items it wrote without a dialog.
+    #[derive(Default)]
+    struct BuildKeychainState {
+        build: u32,
+        items: BTreeMap<String, (Zeroizing<Vec<u8>>, std::collections::BTreeSet<u32>)>,
+        prompts: usize,
+        deny: bool,
+    }
+    struct BuildKeychain(Arc<Mutex<BuildKeychainState>>);
+    fn authorize(state: &mut BuildKeychainState, account: &str) -> Result<(), VaultError> {
+        let build = state.build;
+        let deny = state.deny;
+        let Some((_, allowed)) = state.items.get_mut(account) else {
+            return Ok(());
+        };
+        if allowed.contains(&build) {
+            return Ok(());
+        }
+        if !interaction_allowed() || deny {
+            return Err(VaultError::InteractionRequired);
+        }
+        state.prompts += 1;
+        allowed.insert(build);
+        Ok(())
+    }
+    impl KeychainStore for BuildKeychain {
+        fn get(&mut self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
+            let mut state = self.0.lock().unwrap();
+            authorize(&mut state, account)?;
+            Ok(state.items.get(account).map(|(value, _)| value.clone()))
+        }
+        fn put(&mut self, account: &str, value: &[u8]) -> Result<(), VaultError> {
+            let mut state = self.0.lock().unwrap();
+            authorize(&mut state, account)?;
+            let build = state.build;
+            state
+                .items
+                .entry(account.into())
+                .or_insert_with(|| (Zeroizing::new(Vec::new()), [build].into()))
+                .0 = Zeroizing::new(value.to_vec());
+            Ok(())
+        }
+        fn add(&mut self, account: &str, value: &[u8]) -> Result<(), VaultError> {
+            let mut state = self.0.lock().unwrap();
+            if state.items.contains_key(account) {
+                return Err(VaultError::Platform("duplicate item".into()));
+            }
+            let build = state.build;
+            state.items.insert(
+                account.into(),
+                (Zeroizing::new(value.to_vec()), [build].into()),
+            );
+            Ok(())
+        }
+        fn delete(&mut self, account: &str) -> Result<(), VaultError> {
+            let mut state = self.0.lock().unwrap();
+            authorize(&mut state, account)?;
+            state.items.remove(account);
+            Ok(())
+        }
+    }
+
+    fn sealed_vault(
+        raw: &Arc<Mutex<BuildKeychainState>>,
+        directory: &std::path::Path,
+    ) -> MacOsKeychainVault {
+        let directory = Some(directory.to_path_buf());
+        MacOsKeychainVault::with_store(Box::new(account::AccountKeychain::new(
+            Box::new(sealed::SealedKeychain::new(
+                Box::new(BuildKeychain(raw.clone())),
+                directory.clone(),
+            )),
+            directory,
+        )))
+    }
+
+    /// The layout written by builds before the sealed vault.
+    fn item_per_record_vault(
+        raw: &Arc<Mutex<BuildKeychainState>>,
+        directory: &std::path::Path,
+    ) -> MacOsKeychainVault {
+        MacOsKeychainVault::with_store(Box::new(account::AccountKeychain::new(
+            Box::new(BuildKeychain(raw.clone())),
+            Some(directory.to_path_buf()),
+        )))
+    }
+
+    fn update_engine(raw: &Arc<Mutex<BuildKeychainState>>) {
+        raw.lock().unwrap().build += 1;
+    }
+
+    fn prompts(raw: &Arc<Mutex<BuildKeychainState>>) -> usize {
+        raw.lock().unwrap().prompts
+    }
+
+    fn keychain_items(raw: &Arc<Mutex<BuildKeychainState>>) -> Vec<String> {
+        raw.lock().unwrap().items.keys().cloned().collect()
+    }
+
+    fn identity(n: u8) -> Vec<(SecretRecord, Zeroizing<Vec<u8>>)> {
+        vec![
+            (SecretRecord::MasquePrivateKey, Zeroizing::new(vec![n; 32])),
+            (SecretRecord::AccessToken, Zeroizing::new(vec![n; 8])),
+            (SecretRecord::EndpointPin, Zeroizing::new(vec![n; 4])),
+        ]
+    }
+
+    async fn store_everything(vault: &MacOsKeychainVault, ids: &[Uuid], shared: Uuid) {
+        for (n, id) in ids.iter().enumerate() {
+            vault
+                .replace_identity(*id, identity(n as u8 + 1))
+                .await
+                .unwrap();
+        }
+        vault
+            .put(shared, SecretRecord::ProxyPassword, b"synthetic-proxy")
+            .await
+            .unwrap();
+        vault
+            .put(shared, SecretRecord::ChainEncryptionKey, &[9; 32])
+            .await
+            .unwrap();
+    }
+
+    async fn read_everything(vault: &MacOsKeychainVault, ids: &[Uuid], shared: Uuid) {
+        for (n, id) in ids.iter().enumerate() {
+            for (record, value) in identity(n as u8 + 1) {
+                assert_eq!(vault.get(*id, record).await.unwrap(), Some(value));
+            }
+            assert!(
+                vault
+                    .get(*id, SecretRecord::License)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            vault
+                .get(shared, SecretRecord::ProxyPassword)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_slice(),
+            b"synthetic-proxy"
+        );
+        assert_eq!(
+            vault
+                .get(shared, SecretRecord::ChainEncryptionKey)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_slice(),
+            &[9; 32]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_engine_update_needs_one_keychain_approval_for_every_record() {
+        let raw = Arc::new(Mutex::new(BuildKeychainState::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let shared = Uuid::new_v4();
+        store_everything(&sealed_vault(&raw, dir.path()), &ids, shared).await;
+        // A new user's setup asks nothing and leaves one Keychain item.
+        assert_eq!(prompts(&raw), 0);
+        assert_eq!(keychain_items(&raw), [sealed::KEY_ACCOUNT]);
+        let sealed = std::fs::read(dir.path().join(sealed::FILE_NAME)).unwrap();
+        assert!(!sealed.windows(15).any(|w| w == b"synthetic-proxy"));
+
+        // The pinned copy of the same Engine (after service installation)
+        // and a second concurrent Engine open the vault without a dialog.
+        let pinned = sealed_vault(&raw, dir.path());
+        read_everything(&pinned, &ids, shared).await;
+        assert_eq!(prompts(&raw), 0);
+
+        update_engine(&raw);
+        read_everything(&sealed_vault(&raw, dir.path()), &ids, shared).await;
+        assert_eq!(prompts(&raw), 1);
+        // The approval lasts for this build across Engine restarts.
+        read_everything(&sealed_vault(&raw, dir.path()), &ids, shared).await;
+        assert_eq!(prompts(&raw), 1);
+    }
+
+    #[tokio::test]
+    async fn after_an_update_background_reads_wait_for_one_manual_unlock() {
+        let raw = Arc::new(Mutex::new(BuildKeychainState::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let shared = Uuid::new_v4();
+        store_everything(&sealed_vault(&raw, dir.path()), &ids, shared).await;
+        update_engine(&raw);
+        let vault = sealed_vault(&raw, dir.path());
+        for id in ids {
+            assert!(matches!(
+                without_interaction(vault.get(id, SecretRecord::AccessToken)).await,
+                Err(VaultError::InteractionRequired)
+            ));
+        }
+        // Denying the dialog changes nothing; the user can retry.
+        raw.lock().unwrap().deny = true;
+        assert!(matches!(
+            vault.get(ids[0], SecretRecord::AccessToken).await,
+            Err(VaultError::InteractionRequired)
+        ));
+        raw.lock().unwrap().deny = false;
+        assert_eq!(prompts(&raw), 0);
+        vault.get(ids[0], SecretRecord::AccessToken).await.unwrap();
+        assert_eq!(prompts(&raw), 1);
+        // Every other account and shared record opens in the background now.
+        let quiet = async {
+            for id in ids {
+                vault.get(id, SecretRecord::MasquePrivateKey).await.unwrap();
+            }
+            vault
+                .get(shared, SecretRecord::ProxyPassword)
+                .await
+                .unwrap();
+        };
+        without_interaction(quiet).await;
+        assert_eq!(prompts(&raw), 1);
+    }
+
+    #[tokio::test]
+    async fn records_from_older_builds_are_adopted_once_and_their_items_retired() {
+        let raw = Arc::new(Mutex::new(BuildKeychainState::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let shared = Uuid::new_v4();
+        store_everything(&item_per_record_vault(&raw, dir.path()), &ids, shared).await;
+        assert_eq!(keychain_items(&raw).len(), 4);
+
+        update_engine(&raw);
+        let migrated = sealed_vault(&raw, dir.path());
+        // Background access never prompts for an old item either.
+        assert!(matches!(
+            without_interaction(migrated.get(ids[0], SecretRecord::AccessToken)).await,
+            Err(VaultError::InteractionRequired)
+        ));
+        read_everything(&migrated, &ids, shared).await;
+        // The migration costs one approval per old item, once.
+        assert_eq!(prompts(&raw), 4);
+        assert_eq!(keychain_items(&raw), [sealed::KEY_ACCOUNT]);
+        drop(migrated);
+
+        update_engine(&raw);
+        read_everything(&sealed_vault(&raw, dir.path()), &ids, shared).await;
+        assert_eq!(prompts(&raw), 5);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_account_whose_old_item_remains_never_reappears() {
+        let raw = Arc::new(Mutex::new(BuildKeychainState::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        item_per_record_vault(&raw, dir.path())
+            .replace_identity(id, identity(1))
+            .await
+            .unwrap();
+        update_engine(&raw);
+        let vault = sealed_vault(&raw, dir.path());
+        // Background cleanup cannot remove another build's item silently.
+        assert!(
+            without_interaction(vault.delete_identity(id))
+                .await
+                .is_err()
+        );
+        assert!(
+            vault
+                .get(id, SecretRecord::AccessToken)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(prompts(&raw), 0);
+        // An explicit retry removes the item; nothing remains afterwards.
+        vault.delete_identity(id).await.unwrap();
+        assert_eq!(prompts(&raw), 1);
+        assert_eq!(keychain_items(&raw), [sealed::KEY_ACCOUNT]);
+        assert!(!dir.path().join(sealed::FILE_NAME).exists());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_vault_fails_closed_and_a_lost_key_keeps_the_file_aside() {
+        let raw = Arc::new(Mutex::new(BuildKeychainState::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        sealed_vault(&raw, dir.path())
+            .replace_identity(id, identity(1))
+            .await
+            .unwrap();
+        let path = dir.path().join(sealed::FILE_NAME);
+        let original = std::fs::read(&path).unwrap();
+        let mut damaged = original.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &damaged).unwrap();
+        assert!(
+            sealed_vault(&raw, dir.path())
+                .get(id, SecretRecord::AccessToken)
+                .await
+                .is_err()
+        );
+
+        // A Keychain reset removes the key; the data can never be opened.
+        std::fs::write(&path, &original).unwrap();
+        raw.lock().unwrap().items.clear();
+        let vault = sealed_vault(&raw, dir.path());
+        assert!(vault.get(id, SecretRecord::AccessToken).await.is_err());
+        // Repairing the account starts a new vault and keeps the old file.
+        vault.replace_identity(id, identity(2)).await.unwrap();
+        assert_eq!(
+            vault.get(id, SecretRecord::AccessToken).await.unwrap(),
+            Some(Zeroizing::new(vec![2; 8]))
+        );
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.starts_with("secure-vault-v1.sealed.orphaned-"))
+            .count();
+        assert_eq!(kept, 1);
     }
 }

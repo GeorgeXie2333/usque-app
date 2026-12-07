@@ -235,7 +235,9 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
     case "selectDiagnosticsDestination":
       selectDestination(name: "usque-diagnostics.zip", title: "Export diagnostics", type: .zip, result: result)
     case "selectWarpSecretDestination":
-      selectDestination(name: "config.json", title: "Export WARP credentials", type: .json, result: result)
+      selectDestination(
+        name: DesktopConfigurationFiles.warpSecretExportName(values?["suggested_name"]),
+        title: "Export WARP credentials", type: .json, result: result)
     case "beginZeroTrustLogin":
       guard let team = values?["team_name"] as? String else { invalid(result); return }
       beginZeroTrustLogin(team, result: result)

@@ -2,6 +2,10 @@ const kMacDesktopAr = <String, String>{
   "macos_keychain_locked": "اتصل لفتح قفل هذا الحساب في سلسلة المفاتيح.",
   "macos_keychain_permission":
       "بانتظار الإذن بالوصول إلى الحساب. انقر على «اتصال» للمحاولة مجددًا واسمح لـ Usque بقراءة الحساب من سلسلة مفاتيح تسجيل الدخول.",
+  "macos_keychain_unlock_title": "السماح بالوصول إلى سلسلة المفاتيح",
+  "macos_keychain_unlock_body":
+      "يطلب macOS موافقتك قبل أن يتمكن Usque من فتح حساباتك المحفوظة. أدخل كلمة سر تسجيل الدخول واختر «السماح دائمًا». موافقة واحدة تفتح جميع الحسابات حتى التحديث التالي لـ Usque.",
+  "macos_keychain_unlock": "السماح بالوصول",
   "macos_service_title": "خدمة macOS في الخلفية",
   "macos_service_admin_hint":
       "يتطلب إصلاح الخدمة أو استعادة الشبكة أو إزالة الخدمة موافقة مسؤول النظام.",

@@ -1,7 +1,7 @@
 use super::*;
-use crate::android_tun_read_slab::TunReadSlab;
 use crate::masque_runtime::MasqueRuntime;
 use crate::packet_mux::{PacketMuxTable, PacketOrigin};
+use crate::tun_pump::TunReadSlab;
 
 fn udp_packet(ipv6: bool, sequence: u16) -> Vec<u8> {
     let offset = if ipv6 { 40 } else { 20 };

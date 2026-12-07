@@ -77,7 +77,7 @@ class DesktopEngineTransport {
     bool supportsSnapshotEvents = false,
     String Function()? requestIdFactory,
     Future<String?> Function()? selectDiagnosticsDestination,
-    Future<String?> Function()? selectWarpSecretDestination,
+    Future<String?> Function(String suggestedName)? selectWarpSecretDestination,
   }) : _testExchange = exchange,
        _testEnsureStarted = ensureStarted,
        _testRawEvents = rawEventFrames,
@@ -101,7 +101,7 @@ class DesktopEngineTransport {
   final bool? _testSupportsSnapshotEvents;
   final String Function()? _testRequestIdFactory;
   final Future<String?> Function()? _testSelectDiagnostics;
-  final Future<String?> Function()? _testSelectWarpSecret;
+  final Future<String?> Function(String suggestedName)? _testSelectWarpSecret;
   final bool _isTestTransport;
 
   final String _endpoint;
@@ -349,10 +349,18 @@ class DesktopEngineTransport {
     }
   }
 
-  Future<String?> selectWarpSecretDestination() async {
+  /// Asks the native save dialog for a destination, starting with
+  /// [suggestedName]. The runners accept only `config.json` and
+  /// `usque-warp-secret.json`; anything else starts as `config.json`.
+  Future<String?> selectWarpSecretDestination({
+    required String suggestedName,
+  }) async {
     final testSelect = _testSelectWarpSecret;
-    if (testSelect != null) return testSelect();
-    return _nativeTransport.invokeMethod<String>('selectWarpSecretDestination');
+    if (testSelect != null) return testSelect(suggestedName);
+    return _nativeTransport.invokeMethod<String>(
+      'selectWarpSecretDestination',
+      <String, Object?>{'suggested_name': suggestedName},
+    );
   }
 
   Future<T?> invokePlatformMethod<T>(

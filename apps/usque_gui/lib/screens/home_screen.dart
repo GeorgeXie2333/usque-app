@@ -61,7 +61,7 @@ class HomeScreen extends StatelessWidget {
     );
     final diagnose =
         onOpenDiagnostics ?? () => openDiagnostics(context, controller);
-    final notice = _ZeroTrustEndpointRiskNotice(controller: controller);
+    final notice = _HomeAdvisoryNotices(controller: controller);
     final errorSlot = _ErrorSlot(
       controller: controller,
       strings: strings,
@@ -259,19 +259,25 @@ class _DesktopHome extends StatelessWidget {
   );
 }
 
-class _ZeroTrustEndpointRiskNotice extends StatelessWidget {
-  const _ZeroTrustEndpointRiskNotice({required this.controller});
+class _HomeAdvisoryNotices extends StatelessWidget {
+  const _HomeAdvisoryNotices({required this.controller});
 
   final AppController controller;
 
   @override
-  Widget build(BuildContext context) => ControllerSelector<(bool, bool)>(
+  Widget build(
+    BuildContext context,
+  ) => ControllerSelector<(bool, bool, bool, bool)>(
     controller: controller,
     active: (app) => app.section == AppSection.home,
     selector: (app) => (
       app.hasCustomZeroTrustEndpointRisk,
       app.snapshot.isConnected &&
           app.snapshot.endpointSource == 'manual_ipv4_fallback',
+      // Explain the Keychain dialog before Connect would raise it.
+      app.keychainAccessPending &&
+          app.identityState(app.activeProfileId) == ProfileIdentityState.locked,
+      app.busy,
     ),
     builder: (context, state) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -282,6 +288,21 @@ class _ZeroTrustEndpointRiskNotice extends StatelessWidget {
             child: HintText(
               controller.strings.get('endpoint_preset_fallback_active'),
               key: const ValueKey('home-endpoint-preset-fallback'),
+            ),
+          ),
+        if (state.$3)
+          Padding(
+            padding: const EdgeInsets.only(bottom: UsqueSpace.m),
+            child: WarningBanner(
+              key: const ValueKey('home-macos-keychain-access'),
+              title: controller.strings.get('macos_keychain_unlock_title'),
+              message: controller.strings.get('macos_keychain_unlock_body'),
+              action: TextButton.icon(
+                key: const ValueKey('home-macos-keychain-allow'),
+                onPressed: state.$4 ? null : controller.allowKeychainAccess,
+                icon: const Icon(LucideIcons.keyRound, size: 18),
+                label: Text(controller.strings.get('macos_keychain_unlock')),
+              ),
             ),
           ),
         if (state.$1)

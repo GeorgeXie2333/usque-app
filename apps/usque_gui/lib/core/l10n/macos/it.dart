@@ -3,6 +3,10 @@ const kMacDesktopIt = <String, String>{
       "Connettiti per sbloccare questo account nel portachiavi.",
   "macos_keychain_permission":
       "L’accesso all’account è in attesa di autorizzazione. Fai clic su «Connetti» per riprovare e consenti a Usque di leggere l’account dal portachiavi di login.",
+  "macos_keychain_unlock_title": "Consenti l’accesso al portachiavi",
+  "macos_keychain_unlock_body":
+      "macOS chiede la tua approvazione prima che Usque possa aprire gli account salvati. Inserisci la password di login e scegli «Consenti sempre». Una sola approvazione apre tutti gli account fino al prossimo aggiornamento di Usque.",
+  "macos_keychain_unlock": "Consenti l’accesso",
   "macos_service_title": "Servizio in background di macOS",
   "macos_service_admin_hint":
       "Per riparare o disinstallare il servizio oppure ripristinare la rete serve l’autorizzazione di un amministratore.",

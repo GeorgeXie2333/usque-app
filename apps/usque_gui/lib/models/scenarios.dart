@@ -4,6 +4,10 @@ import 'package:flutter/foundation.dart';
 
 import 'app_models.dart';
 
+/// The most scenes a library holds (`usque_core::scenarios::MAX_SCENARIOS`).
+/// The Engine enforces it; the GUI uses it only to warn ahead of time.
+const kMaxScenarios = 32;
+
 Map<String, Object?> scenarioMap(Object? value) =>
     value is Map ? Map<String, Object?>.from(value) : <String, Object?>{};
 
