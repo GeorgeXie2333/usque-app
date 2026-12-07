@@ -175,6 +175,31 @@ class InitialIdentityCoordinatorTest {
         }
     }
 
+    @Test
+    fun aFailedImportIsJournaledAsALocalCommitFailureAndKeepsItsOwnCode() {
+        for ((imported, journalCode) in listOf(
+            true to "INITIAL_IDENTITY_COMMIT_FAILED",
+            false to "REGISTRATION_FAILED",
+        )) {
+            val fixture = Fixture()
+            val request = fixture.request.copy(imported = imported)
+            val state =
+                fixture.coordinator.initialize(request) {
+                    throw InitialIdentityCoordinator.Failure("IDENTITY_INVALID")
+                }
+            // The caller still sees the specific failure.
+            assertEquals("failed", state["phase"])
+            assertEquals("IDENTITY_INVALID", state["error_code"])
+            val failed =
+                fixture.sent.single {
+                    it.getString("command") == "finish_initial_identity" && it.getString("phase") == "failed"
+                }
+            assertEquals(journalCode, failed.getString("error_code"))
+            // The flag never reaches the persisted journal.
+            assertTrue(fixture.sent.none { it.has("imported") })
+        }
+    }
+
     private class Fixture {
         val sent = mutableListOf<JSONObject>()
         val request =

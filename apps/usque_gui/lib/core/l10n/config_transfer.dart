@@ -1,5 +1,7 @@
 // Importing and exporting an upstream usque config.json. Error messages are
-// fixed text; never interpolate file contents or backend diagnostics.
+// fixed text; never interpolate file contents or backend diagnostics. The only
+// placeholder, {scene}, is the name of the scene an import saved, which comes
+// from the account name rather than from the file.
 const kConfigTransferCatalogs = <String, Map<String, String>>{
   'en': {
     'cfg_import_title': "Import config.json",
@@ -14,7 +16,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Files from upstream usque do not say whether the account belongs to an organization. Files exported by this app do.",
     'cfg_note_consumer':
-        "The endpoint addresses in the file are applied and become the shared endpoint of all WARP accounts. You can return to Automatic in advanced network settings. Only import a file from a source you trust.",
+        "Custom endpoint addresses in the file are saved as a new scene bound to this account. The endpoint settings of your accounts do not change. Only import a file from a source you trust.",
     'cfg_note_zero_trust':
         "The endpoint addresses in the file are applied to this organization account only, without checking that they belong to Cloudflare. Only import a file from a source you trust.",
     'cfg_export_title': "Export config.json?",
@@ -40,6 +42,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Choose a config.json first.",
     'cfg_err_provider_mismatch':
         "The file's account type does not match this account. A WARP account and an organization account cannot replace each other.",
+    'cfg_scene_library_full':
+        "The scene library is full, so the file's endpoint addresses will not be saved as a scene. The account is still imported.",
+    'cfg_scene_saved':
+        "The file's endpoint addresses were saved as the scene “{scene}”.",
+    'identity_provider_change_unsupported':
+        "An account's type cannot be changed. A WARP account and an organization account cannot replace each other.",
   },
   'zh_CN': {
     'cfg_import_title': "导入 config.json",
@@ -51,8 +59,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_file_none': "尚未选择文件。",
     'cfg_zero_trust_switch': "这是组织（Zero Trust）账号",
     'cfg_zero_trust_switch_hint': "上游 usque 生成的文件不会标明账号是否属于组织；本应用导出的文件会标明。",
-    'cfg_note_consumer':
-        "文件中的端点地址会被应用，并成为所有 WARP 账号共用的端点。可在高级网络设置中改回自动。请只导入来源可信的文件。",
+    'cfg_note_consumer': "文件中的自定义端点地址会保存为绑定此账号的新场景，各账号的端点设置不会改变。请只导入来源可信的文件。",
     'cfg_note_zero_trust':
         "文件中的端点地址只应用于此组织账号，且不会检查它们是否属于 Cloudflare。请只导入来源可信的文件。",
     'cfg_export_title': "导出 config.json？",
@@ -73,6 +80,9 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_read_failed': "无法读取该文件。",
     'cfg_err_file_required': "请先选择 config.json。",
     'cfg_err_provider_mismatch': "文件的账号类型与此账号不一致。WARP 账号与组织账号不能互相替换。",
+    'cfg_scene_library_full': "场景库已满，文件中的端点地址不会保存为场景，账号仍会照常导入。",
+    'cfg_scene_saved': "文件中的端点地址已保存为场景“{scene}”。",
+    'identity_provider_change_unsupported': "账号类型无法更改。WARP 账号与组织账号不能互相替换。",
   },
   'zh_TW': {
     'cfg_import_title': "匯入 config.json",
@@ -84,8 +94,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_file_none': "尚未選擇檔案。",
     'cfg_zero_trust_switch': "這是組織（Zero Trust）帳號",
     'cfg_zero_trust_switch_hint': "上游 usque 產生的檔案不會標明帳號是否屬於組織；本應用程式匯出的檔案會標明。",
-    'cfg_note_consumer':
-        "檔案中的端點位址會被套用，並成為所有 WARP 帳號共用的端點。可在進階網路設定中改回自動。請只匯入來源可信的檔案。",
+    'cfg_note_consumer': "檔案中的自訂端點位址會儲存為綁定此帳號的新情境，各帳號的端點設定不會改變。請只匯入來源可信的檔案。",
     'cfg_note_zero_trust':
         "檔案中的端點位址只會套用於此組織帳號，且不會檢查它們是否屬於 Cloudflare。請只匯入來源可信的檔案。",
     'cfg_export_title': "匯出 config.json？",
@@ -107,6 +116,9 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_read_failed': "無法讀取該檔案。",
     'cfg_err_file_required': "請先選擇 config.json。",
     'cfg_err_provider_mismatch': "檔案的帳號類型與此帳號不一致。WARP 帳號與組織帳號無法互相取代。",
+    'cfg_scene_library_full': "情境庫已滿，檔案中的端點位址不會儲存為情境，帳號仍會照常匯入。",
+    'cfg_scene_saved': "檔案中的端點位址已儲存為情境「{scene}」。",
+    'identity_provider_change_unsupported': "帳號類型無法變更。WARP 帳號與組織帳號無法互相取代。",
   },
   'zh_HK': {
     'cfg_import_title': "匯入 config.json",
@@ -118,8 +130,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_file_none': "尚未選擇檔案。",
     'cfg_zero_trust_switch': "這是組織（Zero Trust）帳戶",
     'cfg_zero_trust_switch_hint': "上游 usque 產生的檔案不會註明帳戶是否屬於組織；本應用程式匯出的檔案會註明。",
-    'cfg_note_consumer':
-        "檔案中的端點位址會被套用，並成為所有 WARP 帳戶共用的端點。可在進階網絡設定中改回自動。請只匯入來源可信的檔案。",
+    'cfg_note_consumer': "檔案中的自訂端點位址會儲存為綁定此帳戶的新情境，各帳戶的端點設定不會改變。請只匯入來源可信的檔案。",
     'cfg_note_zero_trust':
         "檔案中的端點位址只會套用於此組織帳戶，亦不會檢查它們是否屬於 Cloudflare。請只匯入來源可信的檔案。",
     'cfg_export_title': "匯出 config.json？",
@@ -141,6 +152,9 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_read_failed': "無法讀取該檔案。",
     'cfg_err_file_required': "請先選擇 config.json。",
     'cfg_err_provider_mismatch': "檔案的帳戶類型與此帳戶不一致。WARP 帳戶與組織帳戶無法互相取代。",
+    'cfg_scene_library_full': "情境庫已滿，檔案中的端點位址不會儲存為情境，帳戶仍會照常匯入。",
+    'cfg_scene_saved': "檔案中的端點位址已儲存為情境「{scene}」。",
+    'identity_provider_change_unsupported': "帳戶類型無法變更。WARP 帳戶與組織帳戶無法互相取代。",
   },
   'ja': {
     'cfg_import_title': "config.json をインポート",
@@ -154,7 +168,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "上流の usque が作成したファイルには、組織のアカウントかどうかが記録されません。このアプリが書き出したファイルには記録されます。",
     'cfg_note_consumer':
-        "ファイル内のエンドポイントアドレスが適用され、すべての WARP アカウントで共有されるエンドポイントになります。詳細ネットワーク設定で自動に戻せます。信頼できる提供元のファイルだけをインポートしてください。",
+        "ファイル内のカスタムエンドポイントアドレスは、このアカウントに紐付いた新しいシーンとして保存されます。各アカウントのエンドポイント設定は変わりません。信頼できる提供元のファイルだけをインポートしてください。",
     'cfg_note_zero_trust':
         "ファイル内のエンドポイントアドレスは、Cloudflare のものか確認せずに、この組織アカウントにだけ適用されます。信頼できる提供元のファイルだけをインポートしてください。",
     'cfg_export_title': "config.json をエクスポートしますか？",
@@ -178,6 +192,11 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "先に config.json を選択してください。",
     'cfg_err_provider_mismatch':
         "ファイルのアカウント種別がこのアカウントと一致しません。WARP アカウントと組織アカウントは互いに置き換えられません。",
+    'cfg_scene_library_full':
+        "シーンライブラリがいっぱいのため、ファイルのエンドポイントアドレスはシーンとして保存されません。アカウントは通常どおりインポートされます。",
+    'cfg_scene_saved': "ファイルのエンドポイントアドレスをシーン「{scene}」として保存しました。",
+    'identity_provider_change_unsupported':
+        "アカウントの種別は変更できません。WARP アカウントと組織アカウントは互いに置き換えられません。",
   },
   'ko': {
     'cfg_import_title': "config.json 가져오기",
@@ -191,7 +210,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "업스트림 usque가 만든 파일에는 조직 계정인지 여부가 기록되지 않습니다. 이 앱에서 내보낸 파일에는 기록됩니다.",
     'cfg_note_consumer':
-        "파일의 엔드포인트 주소가 적용되어 모든 WARP 계정이 공유하는 엔드포인트가 됩니다. 고급 네트워크 설정에서 자동으로 되돌릴 수 있습니다. 신뢰할 수 있는 출처의 파일만 가져오세요.",
+        "파일의 사용자 지정 엔드포인트 주소는 이 계정에 연결된 새 시나리오로 저장됩니다. 계정의 엔드포인트 설정은 바뀌지 않습니다. 신뢰할 수 있는 출처의 파일만 가져오세요.",
     'cfg_note_zero_trust':
         "파일의 엔드포인트 주소는 Cloudflare 소유인지 확인하지 않고 이 조직 계정에만 적용됩니다. 신뢰할 수 있는 출처의 파일만 가져오세요.",
     'cfg_export_title': "config.json을 내보낼까요?",
@@ -215,6 +234,11 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "먼저 config.json을 선택하세요.",
     'cfg_err_provider_mismatch':
         "파일의 계정 유형이 이 계정과 일치하지 않습니다. WARP 계정과 조직 계정은 서로 바꿀 수 없습니다.",
+    'cfg_scene_library_full':
+        "시나리오 라이브러리가 가득 차서 파일의 엔드포인트 주소는 시나리오로 저장되지 않습니다. 계정은 그대로 가져옵니다.",
+    'cfg_scene_saved': "파일의 엔드포인트 주소를 시나리오 “{scene}”(으)로 저장했습니다.",
+    'identity_provider_change_unsupported':
+        "계정 유형은 변경할 수 없습니다. WARP 계정과 조직 계정은 서로 바꿀 수 없습니다.",
   },
   'es': {
     'cfg_import_title': "Importar config.json",
@@ -229,7 +253,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Los archivos del usque original no indican si la cuenta pertenece a una organización. Los exportados por esta app sí.",
     'cfg_note_consumer':
-        "Se aplican las direcciones de endpoint del archivo y pasan a ser el endpoint compartido de todas las cuentas WARP. Puedes volver a Automático en los ajustes avanzados de red. Importa solo archivos de una fuente de confianza.",
+        "Las direcciones de endpoint personalizadas del archivo se guardan como un escenario nuevo vinculado a esta cuenta. La configuración de endpoint de tus cuentas no cambia. Importa solo archivos de una fuente de confianza.",
     'cfg_note_zero_trust':
         "Las direcciones de endpoint del archivo se aplican solo a esta cuenta de organización, sin comprobar que pertenezcan a Cloudflare. Importa solo archivos de una fuente de confianza.",
     'cfg_export_title': "¿Exportar config.json?",
@@ -257,6 +281,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Elige primero un config.json.",
     'cfg_err_provider_mismatch':
         "El tipo de cuenta del archivo no coincide con esta cuenta. Una cuenta WARP y una de organización no pueden sustituirse entre sí.",
+    'cfg_scene_library_full':
+        "La biblioteca de escenarios está llena, así que las direcciones de endpoint del archivo no se guardarán como escenario. La cuenta se importa igualmente.",
+    'cfg_scene_saved':
+        "Las direcciones de endpoint del archivo se guardaron como el escenario «{scene}».",
+    'identity_provider_change_unsupported':
+        "No se puede cambiar el tipo de una cuenta. Una cuenta WARP y una de organización no pueden sustituirse entre sí.",
   },
   'pt': {
     'cfg_import_title': "Importar config.json",
@@ -271,7 +301,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Os arquivos do usque original não indicam se a conta pertence a uma organização. Os exportados por este app indicam.",
     'cfg_note_consumer':
-        "Os endereços de endpoint do arquivo são aplicados e passam a ser o endpoint compartilhado de todas as contas WARP. Você pode voltar ao modo Automático nas configurações avançadas de rede. Importe apenas arquivos de uma fonte confiável.",
+        "Os endereços de endpoint personalizados do arquivo são salvos como um novo cenário vinculado a esta conta. As configurações de endpoint das suas contas não mudam. Importe apenas arquivos de uma fonte confiável.",
     'cfg_note_zero_trust':
         "Os endereços de endpoint do arquivo são aplicados só a esta conta de organização, sem verificar se pertencem à Cloudflare. Importe apenas arquivos de uma fonte confiável.",
     'cfg_export_title': "Exportar config.json?",
@@ -299,6 +329,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Escolha primeiro um config.json.",
     'cfg_err_provider_mismatch':
         "O tipo de conta do arquivo não corresponde a esta conta. Uma conta WARP e uma conta de organização não podem substituir uma à outra.",
+    'cfg_scene_library_full':
+        "A biblioteca de cenários está cheia, então os endereços de endpoint do arquivo não serão salvos como cenário. A conta é importada normalmente.",
+    'cfg_scene_saved':
+        "Os endereços de endpoint do arquivo foram salvos como o cenário “{scene}”.",
+    'identity_provider_change_unsupported':
+        "Não é possível alterar o tipo de uma conta. Uma conta WARP e uma conta de organização não podem substituir uma à outra.",
   },
   'fr': {
     'cfg_import_title': "Importer config.json",
@@ -314,7 +350,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Les fichiers de l’usque d’origine n’indiquent pas si le compte appartient à une organisation. Ceux exportés par cette application le font.",
     'cfg_note_consumer':
-        "Les adresses de point de terminaison du fichier sont appliquées et deviennent le point de terminaison partagé de tous les comptes WARP. Vous pouvez revenir à Automatique dans les paramètres réseau avancés. N’importez que des fichiers provenant d’une source fiable.",
+        "Les adresses de point de terminaison personnalisées du fichier sont enregistrées comme un nouveau scénario lié à ce compte. Les paramètres de point de terminaison de vos comptes ne changent pas. N’importez que des fichiers provenant d’une source fiable.",
     'cfg_note_zero_trust':
         "Les adresses de point de terminaison du fichier sont appliquées à ce seul compte d’organisation, sans vérifier qu’elles appartiennent à Cloudflare. N’importez que des fichiers provenant d’une source fiable.",
     'cfg_export_title': "Exporter config.json ?",
@@ -342,6 +378,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Choisissez d’abord un config.json.",
     'cfg_err_provider_mismatch':
         "Le type de compte du fichier ne correspond pas à ce compte. Un compte WARP et un compte d’organisation ne peuvent pas se remplacer.",
+    'cfg_scene_library_full':
+        "La bibliothèque de scénarios est pleine : les adresses de point de terminaison du fichier ne seront pas enregistrées comme scénario. Le compte est tout de même importé.",
+    'cfg_scene_saved':
+        "Les adresses de point de terminaison du fichier ont été enregistrées dans le scénario « {scene} ».",
+    'identity_provider_change_unsupported':
+        "Le type d’un compte ne peut pas être modifié. Un compte WARP et un compte d’organisation ne peuvent pas se remplacer.",
   },
   'nl': {
     'cfg_import_title': "config.json importeren",
@@ -356,7 +398,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Bestanden van de oorspronkelijke usque geven niet aan of het account bij een organisatie hoort. Bestanden die deze app exporteert wel.",
     'cfg_note_consumer':
-        "De eindpuntadressen in het bestand worden toegepast en worden het gedeelde eindpunt van alle WARP-accounts. In de geavanceerde netwerkinstellingen kun je terug naar Automatisch. Importeer alleen bestanden uit een betrouwbare bron.",
+        "Aangepaste eindpuntadressen in het bestand worden opgeslagen als een nieuw scenario dat aan dit account is gekoppeld. De eindpuntinstellingen van je accounts veranderen niet. Importeer alleen bestanden uit een betrouwbare bron.",
     'cfg_note_zero_trust':
         "De eindpuntadressen in het bestand worden alleen op dit organisatieaccount toegepast, zonder te controleren of ze bij Cloudflare horen. Importeer alleen bestanden uit een betrouwbare bron.",
     'cfg_export_title': "config.json exporteren?",
@@ -383,6 +425,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Kies eerst een config.json.",
     'cfg_err_provider_mismatch':
         "Het accounttype in het bestand komt niet overeen met dit account. Een WARP-account en een organisatieaccount kunnen elkaar niet vervangen.",
+    'cfg_scene_library_full':
+        "De scenariobibliotheek is vol, dus de eindpuntadressen uit het bestand worden niet als scenario opgeslagen. Het account wordt wel geïmporteerd.",
+    'cfg_scene_saved':
+        "De eindpuntadressen uit het bestand zijn opgeslagen als scenario ‘{scene}’.",
+    'identity_provider_change_unsupported':
+        "Het type van een account kan niet worden gewijzigd. Een WARP-account en een organisatieaccount kunnen elkaar niet vervangen.",
   },
   'tr': {
     'cfg_import_title': "config.json içe aktar",
@@ -397,7 +445,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Orijinal usque dosyaları hesabın bir kuruluşa ait olup olmadığını belirtmez. Bu uygulamanın dışa aktardığı dosyalar belirtir.",
     'cfg_note_consumer':
-        "Dosyadaki uç nokta adresleri uygulanır ve tüm WARP hesaplarının ortak uç noktası olur. Gelişmiş ağ ayarlarından Otomatik’e dönebilirsiniz. Yalnızca güvendiğiniz kaynaklardan gelen dosyaları içe aktarın.",
+        "Dosyadaki özel uç nokta adresleri, bu hesaba bağlı yeni bir senaryo olarak kaydedilir. Hesaplarınızın uç nokta ayarları değişmez. Yalnızca güvendiğiniz kaynaklardan gelen dosyaları içe aktarın.",
     'cfg_note_zero_trust':
         "Dosyadaki uç nokta adresleri, Cloudflare’e ait olup olmadıkları denetlenmeden yalnızca bu kuruluş hesabına uygulanır. Yalnızca güvendiğiniz kaynaklardan gelen dosyaları içe aktarın.",
     'cfg_export_title': "config.json dışa aktarılsın mı?",
@@ -422,6 +470,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Önce bir config.json seçin.",
     'cfg_err_provider_mismatch':
         "Dosyadaki hesap türü bu hesapla eşleşmiyor. Bir WARP hesabı ile bir kuruluş hesabı birbirinin yerini alamaz.",
+    'cfg_scene_library_full':
+        "Senaryo kitaplığı dolu olduğundan dosyadaki uç nokta adresleri senaryo olarak kaydedilmeyecek. Hesap yine de içe aktarılır.",
+    'cfg_scene_saved':
+        "Dosyadaki uç nokta adresleri “{scene}” senaryosu olarak kaydedildi.",
+    'identity_provider_change_unsupported':
+        "Bir hesabın türü değiştirilemez. Bir WARP hesabı ile bir kuruluş hesabı birbirinin yerini alamaz.",
   },
   'ru': {
     'cfg_import_title': "Импорт config.json",
@@ -436,7 +490,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Файлы исходного usque не указывают, относится ли аккаунт к организации. Файлы, экспортированные этим приложением, указывают.",
     'cfg_note_consumer':
-        "Адреса конечных точек из файла применяются и становятся общей конечной точкой всех аккаунтов WARP. В расширенных сетевых настройках можно вернуть режим «Автоматически». Импортируйте только файлы из надёжного источника.",
+        "Пользовательские адреса конечных точек из файла сохраняются как новый сценарий, привязанный к этому аккаунту. Настройки конечных точек ваших аккаунтов не меняются. Импортируйте только файлы из надёжного источника.",
     'cfg_note_zero_trust':
         "Адреса конечных точек из файла применяются только к этому аккаунту организации, без проверки их принадлежности Cloudflare. Импортируйте только файлы из надёжного источника.",
     'cfg_export_title': "Экспортировать config.json?",
@@ -462,6 +516,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Сначала выберите config.json.",
     'cfg_err_provider_mismatch':
         "Тип аккаунта в файле не совпадает с этим аккаунтом. Аккаунт WARP и аккаунт организации нельзя заменять друг другом.",
+    'cfg_scene_library_full':
+        "Библиотека сценариев заполнена, поэтому адреса конечных точек из файла не будут сохранены как сценарий. Аккаунт всё равно будет импортирован.",
+    'cfg_scene_saved':
+        "Адреса конечных точек из файла сохранены как сценарий «{scene}».",
+    'identity_provider_change_unsupported':
+        "Тип аккаунта изменить нельзя. Аккаунт WARP и аккаунт организации нельзя заменять друг другом.",
   },
   'fa': {
     'cfg_import_title': "درون‌ریزی config.json",
@@ -476,7 +536,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "فایل‌های usque اصلی مشخص نمی‌کنند که حساب سازمانی است یا نه. فایل‌های صادرشده از این برنامه مشخص می‌کنند.",
     'cfg_note_consumer':
-        "نشانی‌های نقطهٔ پایانی داخل فایل اعمال می‌شوند و نقطهٔ پایانی مشترک همهٔ حساب‌های WARP می‌شوند. می‌توانید در تنظیمات پیشرفتهٔ شبکه به حالت خودکار برگردید. فقط فایل‌های منبع مطمئن را درون‌ریزی کنید.",
+        "نشانی‌های سفارشی نقطهٔ پایانی داخل فایل به‌صورت سناریوی تازه‌ای که به این حساب پیوند خورده ذخیره می‌شوند. تنظیمات نقطهٔ پایانی حساب‌های شما تغییر نمی‌کند. فقط فایل‌های منبع مطمئن را درون‌ریزی کنید.",
     'cfg_note_zero_trust':
         "نشانی‌های نقطهٔ پایانی داخل فایل، بدون بررسی تعلق آن‌ها به Cloudflare، فقط برای این حساب سازمانی اعمال می‌شوند. فقط فایل‌های منبع مطمئن را درون‌ریزی کنید.",
     'cfg_export_title': "config.json صادر شود؟",
@@ -502,6 +562,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "ابتدا یک config.json انتخاب کنید.",
     'cfg_err_provider_mismatch':
         "نوع حساب در فایل با این حساب مطابقت ندارد. حساب WARP و حساب سازمانی جایگزین یکدیگر نمی‌شوند.",
+    'cfg_scene_library_full':
+        "کتابخانهٔ سناریوها پر است، بنابراین نشانی‌های نقطهٔ پایانی فایل به‌صورت سناریو ذخیره نمی‌شوند. حساب همچنان درون‌ریزی می‌شود.",
+    'cfg_scene_saved':
+        "نشانی‌های نقطهٔ پایانی فایل به‌صورت سناریوی «{scene}» ذخیره شد.",
+    'identity_provider_change_unsupported':
+        "نوع حساب قابل تغییر نیست. حساب WARP و حساب سازمانی جایگزین یکدیگر نمی‌شوند.",
   },
   'ar': {
     'cfg_import_title': "استيراد config.json",
@@ -515,7 +581,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "لا تحدد ملفات usque الأصلية ما إذا كان الحساب تابعًا لمؤسسة، بينما تحدد ذلك الملفات التي يصدّرها هذا التطبيق.",
     'cfg_note_consumer':
-        "تُطبَّق عناوين نقطة النهاية الموجودة في الملف وتصبح نقطة النهاية المشتركة لجميع حسابات WARP. يمكنك العودة إلى الوضع التلقائي من إعدادات الشبكة المتقدمة. استورد الملفات من مصدر موثوق فقط.",
+        "تُحفَظ عناوين نقطة النهاية المخصصة الموجودة في الملف كمشهد جديد مرتبط بهذا الحساب. لا تتغير إعدادات نقطة النهاية لحساباتك. استورد الملفات من مصدر موثوق فقط.",
     'cfg_note_zero_trust':
         "تُطبَّق عناوين نقطة النهاية الموجودة في الملف على هذا الحساب المؤسسي فقط، دون التحقق من انتمائها إلى Cloudflare. استورد الملفات من مصدر موثوق فقط.",
     'cfg_export_title': "تصدير config.json؟",
@@ -541,6 +607,11 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "اختر ملف config.json أولًا.",
     'cfg_err_provider_mismatch':
         "نوع الحساب في الملف لا يطابق هذا الحساب. لا يمكن لحساب WARP وحساب مؤسسي أن يحل أحدهما محل الآخر.",
+    'cfg_scene_library_full':
+        "مكتبة المشاهد ممتلئة، لذا لن تُحفَظ عناوين نقطة النهاية من الملف كمشهد. سيُستورَد الحساب كالمعتاد.",
+    'cfg_scene_saved': "حُفظت عناوين نقطة النهاية من الملف كمشهد «{scene}».",
+    'identity_provider_change_unsupported':
+        "لا يمكن تغيير نوع الحساب. لا يمكن لحساب WARP وحساب مؤسسي أن يحل أحدهما محل الآخر.",
   },
   'de': {
     'cfg_import_title': "config.json importieren",
@@ -555,7 +626,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Dateien des ursprünglichen usque geben nicht an, ob das Konto zu einer Organisation gehört. Von dieser App exportierte Dateien tun das.",
     'cfg_note_consumer':
-        "Die Endpunktadressen der Datei werden übernommen und zum gemeinsamen Endpunkt aller WARP-Konten. In den erweiterten Netzwerkeinstellungen lässt sich wieder auf Automatisch zurückstellen. Importiere nur Dateien aus einer vertrauenswürdigen Quelle.",
+        "Benutzerdefinierte Endpunktadressen der Datei werden als neues Szenario gespeichert, das an dieses Konto gebunden ist. Die Endpunkteinstellungen deiner Konten ändern sich nicht. Importiere nur Dateien aus einer vertrauenswürdigen Quelle.",
     'cfg_note_zero_trust':
         "Die Endpunktadressen der Datei werden nur für dieses Organisationskonto übernommen, ohne zu prüfen, ob sie zu Cloudflare gehören. Importiere nur Dateien aus einer vertrauenswürdigen Quelle.",
     'cfg_export_title': "config.json exportieren?",
@@ -583,6 +654,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Wähle zuerst eine config.json aus.",
     'cfg_err_provider_mismatch':
         "Der Kontotyp der Datei passt nicht zu diesem Konto. Ein WARP-Konto und ein Organisationskonto können einander nicht ersetzen.",
+    'cfg_scene_library_full':
+        "Die Szenariobibliothek ist voll, daher werden die Endpunktadressen der Datei nicht als Szenario gespeichert. Das Konto wird trotzdem importiert.",
+    'cfg_scene_saved':
+        "Die Endpunktadressen der Datei wurden als Szenario „{scene}“ gespeichert.",
+    'identity_provider_change_unsupported':
+        "Der Typ eines Kontos lässt sich nicht ändern. Ein WARP-Konto und ein Organisationskonto können einander nicht ersetzen.",
   },
   'id': {
     'cfg_import_title': "Impor config.json",
@@ -597,7 +674,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Berkas dari usque asli tidak menyebutkan apakah akun milik organisasi. Berkas yang diekspor aplikasi ini menyebutkannya.",
     'cfg_note_consumer':
-        "Alamat endpoint di dalam berkas diterapkan dan menjadi endpoint bersama semua akun WARP. Anda dapat kembali ke Otomatis di pengaturan jaringan lanjutan. Impor hanya berkas dari sumber tepercaya.",
+        "Alamat endpoint kustom di dalam berkas disimpan sebagai skenario baru yang terikat ke akun ini. Pengaturan endpoint akun Anda tidak berubah. Impor hanya berkas dari sumber tepercaya.",
     'cfg_note_zero_trust':
         "Alamat endpoint di dalam berkas hanya diterapkan pada akun organisasi ini, tanpa memeriksa apakah milik Cloudflare. Impor hanya berkas dari sumber tepercaya.",
     'cfg_export_title': "Ekspor config.json?",
@@ -623,6 +700,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Pilih config.json terlebih dahulu.",
     'cfg_err_provider_mismatch':
         "Jenis akun di berkas tidak cocok dengan akun ini. Akun WARP dan akun organisasi tidak dapat saling menggantikan.",
+    'cfg_scene_library_full':
+        "Pustaka skenario sudah penuh, jadi alamat endpoint dari berkas tidak akan disimpan sebagai skenario. Akun tetap diimpor.",
+    'cfg_scene_saved':
+        "Alamat endpoint dari berkas disimpan sebagai skenario “{scene}”.",
+    'identity_provider_change_unsupported':
+        "Jenis akun tidak dapat diubah. Akun WARP dan akun organisasi tidak dapat saling menggantikan.",
   },
   'it': {
     'cfg_import_title': "Importa config.json",
@@ -637,7 +720,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "I file dell’usque originale non indicano se l’account appartiene a un’organizzazione. Quelli esportati da questa app sì.",
     'cfg_note_consumer':
-        "Gli indirizzi endpoint del file vengono applicati e diventano l’endpoint condiviso di tutti gli account WARP. Puoi tornare ad Automatico nelle impostazioni di rete avanzate. Importa solo file da una fonte attendibile.",
+        "Gli indirizzi endpoint personalizzati del file vengono salvati come nuovo scenario associato a questo account. Le impostazioni endpoint dei tuoi account non cambiano. Importa solo file da una fonte attendibile.",
     'cfg_note_zero_trust':
         "Gli indirizzi endpoint del file vengono applicati solo a questo account dell’organizzazione, senza verificare che appartengano a Cloudflare. Importa solo file da una fonte attendibile.",
     'cfg_export_title': "Esportare config.json?",
@@ -664,6 +747,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Scegli prima un config.json.",
     'cfg_err_provider_mismatch':
         "Il tipo di account nel file non corrisponde a questo account. Un account WARP e un account dell’organizzazione non possono sostituirsi a vicenda.",
+    'cfg_scene_library_full':
+        "La libreria degli scenari è piena, quindi gli indirizzi endpoint del file non verranno salvati come scenario. L’account viene comunque importato.",
+    'cfg_scene_saved':
+        "Gli indirizzi endpoint del file sono stati salvati come scenario «{scene}».",
+    'identity_provider_change_unsupported':
+        "Il tipo di un account non può essere modificato. Un account WARP e un account dell’organizzazione non possono sostituirsi a vicenda.",
   },
   'pl': {
     'cfg_import_title': "Importuj config.json",
@@ -678,7 +767,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Pliki z oryginalnego usque nie wskazują, czy konto należy do organizacji. Pliki wyeksportowane przez tę aplikację to wskazują.",
     'cfg_note_consumer':
-        "Adresy punktów końcowych z pliku zostaną zastosowane i staną się wspólnym punktem końcowym wszystkich kont WARP. W zaawansowanych ustawieniach sieci możesz wrócić do trybu Automatycznie. Importuj tylko pliki z zaufanego źródła.",
+        "Niestandardowe adresy punktów końcowych z pliku zostaną zapisane jako nowy scenariusz powiązany z tym kontem. Ustawienia punktów końcowych Twoich kont się nie zmienią. Importuj tylko pliki z zaufanego źródła.",
     'cfg_note_zero_trust':
         "Adresy punktów końcowych z pliku zostaną zastosowane tylko do tego konta organizacji, bez sprawdzania, czy należą do Cloudflare. Importuj tylko pliki z zaufanego źródła.",
     'cfg_export_title': "Wyeksportować config.json?",
@@ -704,6 +793,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Najpierw wybierz plik config.json.",
     'cfg_err_provider_mismatch':
         "Typ konta w pliku nie pasuje do tego konta. Konto WARP i konto organizacji nie mogą się nawzajem zastępować.",
+    'cfg_scene_library_full':
+        "Biblioteka scenariuszy jest pełna, więc adresy punktów końcowych z pliku nie zostaną zapisane jako scenariusz. Konto zostanie zaimportowane mimo to.",
+    'cfg_scene_saved':
+        "Adresy punktów końcowych z pliku zapisano jako scenariusz „{scene}”.",
+    'identity_provider_change_unsupported':
+        "Typu konta nie można zmienić. Konto WARP i konto organizacji nie mogą się nawzajem zastępować.",
   },
   'th': {
     'cfg_import_title': "นำเข้า config.json",
@@ -717,7 +812,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "ไฟล์จาก usque ต้นฉบับไม่ได้ระบุว่าบัญชีเป็นขององค์กรหรือไม่ แต่ไฟล์ที่ส่งออกจากแอปนี้ระบุไว้",
     'cfg_note_consumer':
-        "ที่อยู่ปลายทางในไฟล์จะถูกนำไปใช้ และกลายเป็นปลายทางที่ใช้ร่วมกันของบัญชี WARP ทั้งหมด คุณกลับไปใช้โหมดอัตโนมัติได้ในการตั้งค่าเครือข่ายขั้นสูง นำเข้าเฉพาะไฟล์จากแหล่งที่เชื่อถือได้",
+        "ที่อยู่ปลายทางแบบกำหนดเองในไฟล์จะถูกบันทึกเป็นสถานการณ์ใหม่ที่ผูกกับบัญชีนี้ การตั้งค่าปลายทางของบัญชีต่าง ๆ จะไม่เปลี่ยนแปลง นำเข้าเฉพาะไฟล์จากแหล่งที่เชื่อถือได้",
     'cfg_note_zero_trust':
         "ที่อยู่ปลายทางในไฟล์จะถูกนำไปใช้กับบัญชีองค์กรนี้เท่านั้น โดยไม่ตรวจสอบว่าเป็นของ Cloudflare หรือไม่ นำเข้าเฉพาะไฟล์จากแหล่งที่เชื่อถือได้",
     'cfg_export_title': "ส่งออก config.json หรือไม่",
@@ -742,6 +837,11 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "โปรดเลือก config.json ก่อน",
     'cfg_err_provider_mismatch':
         "ประเภทบัญชีในไฟล์ไม่ตรงกับบัญชีนี้ บัญชี WARP และบัญชีองค์กรไม่สามารถแทนที่กันได้",
+    'cfg_scene_library_full':
+        "คลังสถานการณ์เต็มแล้ว ที่อยู่ปลายทางในไฟล์จึงจะไม่ถูกบันทึกเป็นสถานการณ์ แต่บัญชียังคงถูกนำเข้าตามปกติ",
+    'cfg_scene_saved': "บันทึกที่อยู่ปลายทางในไฟล์เป็นสถานการณ์ “{scene}” แล้ว",
+    'identity_provider_change_unsupported':
+        "ไม่สามารถเปลี่ยนประเภทบัญชีได้ บัญชี WARP และบัญชีองค์กรไม่สามารถแทนที่กันได้",
   },
   'uk': {
     'cfg_import_title': "Імпорт config.json",
@@ -756,7 +856,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Файли вихідного usque не вказують, чи належить обліковий запис організації. Файли, експортовані цим застосунком, вказують.",
     'cfg_note_consumer':
-        "Адреси кінцевих точок із файлу застосовуються й стають спільною кінцевою точкою всіх облікових записів WARP. У розширених налаштуваннях мережі можна повернути режим «Автоматично». Імпортуйте лише файли з надійного джерела.",
+        "Власні адреси кінцевих точок із файлу зберігаються як новий сценарій, прив’язаний до цього облікового запису. Налаштування кінцевих точок ваших облікових записів не змінюються. Імпортуйте лише файли з надійного джерела.",
     'cfg_note_zero_trust':
         "Адреси кінцевих точок із файлу застосовуються лише до цього облікового запису організації, без перевірки їхньої належності Cloudflare. Імпортуйте лише файли з надійного джерела.",
     'cfg_export_title': "Експортувати config.json?",
@@ -782,6 +882,12 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Спершу виберіть config.json.",
     'cfg_err_provider_mismatch':
         "Тип облікового запису у файлі не збігається з цим обліковим записом. Обліковий запис WARP і обліковий запис організації не можуть замінювати один одного.",
+    'cfg_scene_library_full':
+        "Бібліотека сценаріїв заповнена, тому адреси кінцевих точок із файлу не буде збережено як сценарій. Обліковий запис усе одно буде імпортовано.",
+    'cfg_scene_saved':
+        "Адреси кінцевих точок із файлу збережено як сценарій «{scene}».",
+    'identity_provider_change_unsupported':
+        "Тип облікового запису змінити не можна. Обліковий запис WARP і обліковий запис організації не можуть замінювати один одного.",
   },
   'vi': {
     'cfg_import_title': "Nhập config.json",
@@ -796,7 +902,7 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_zero_trust_switch_hint':
         "Tệp từ usque gốc không cho biết tài khoản có thuộc tổ chức hay không. Tệp do ứng dụng này xuất thì có.",
     'cfg_note_consumer':
-        "Các địa chỉ điểm cuối trong tệp sẽ được áp dụng và trở thành điểm cuối dùng chung của mọi tài khoản WARP. Bạn có thể quay lại chế độ Tự động trong cài đặt mạng nâng cao. Chỉ nhập tệp từ nguồn đáng tin cậy.",
+        "Các địa chỉ điểm cuối tùy chỉnh trong tệp được lưu thành một kịch bản mới gắn với tài khoản này. Cài đặt điểm cuối của các tài khoản không thay đổi. Chỉ nhập tệp từ nguồn đáng tin cậy.",
     'cfg_note_zero_trust':
         "Các địa chỉ điểm cuối trong tệp chỉ được áp dụng cho tài khoản tổ chức này, không kiểm tra xem chúng có thuộc Cloudflare hay không. Chỉ nhập tệp từ nguồn đáng tin cậy.",
     'cfg_export_title': "Xuất config.json?",
@@ -821,5 +927,11 @@ const kConfigTransferCatalogs = <String, Map<String, String>>{
     'cfg_err_file_required': "Hãy chọn config.json trước.",
     'cfg_err_provider_mismatch':
         "Loại tài khoản trong tệp không khớp với tài khoản này. Tài khoản WARP và tài khoản tổ chức không thể thay thế nhau.",
+    'cfg_scene_library_full':
+        "Thư viện kịch bản đã đầy nên các địa chỉ điểm cuối trong tệp sẽ không được lưu thành kịch bản. Tài khoản vẫn được nhập như thường.",
+    'cfg_scene_saved':
+        "Đã lưu các địa chỉ điểm cuối trong tệp thành kịch bản “{scene}”.",
+    'identity_provider_change_unsupported':
+        "Không thể thay đổi loại tài khoản. Tài khoản WARP và tài khoản tổ chức không thể thay thế nhau.",
   },
 };

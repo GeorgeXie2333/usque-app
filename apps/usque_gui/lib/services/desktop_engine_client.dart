@@ -820,7 +820,14 @@ class DesktopEngineClient
 
   @override
   Future<String?> exportWarpSecret(String profileId) async {
-    final destination = await _transport.selectWarpSecretDestination();
+    // An Engine without config.json import writes its own secret format, so
+    // the save dialog must not suggest the upstream file name for it.
+    final capabilities = await getCapabilities();
+    final destination = await _transport.selectWarpSecretDestination(
+      suggestedName: (capabilities?.warpConfigImport ?? false)
+          ? 'config.json'
+          : 'usque-warp-secret.json',
+    );
     if (destination == null || destination.isEmpty) return null;
     final payload = ControlPayloadWriter()
       ..string(1, profileId)

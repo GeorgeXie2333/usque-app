@@ -64,12 +64,13 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
       _isZeroTrustRepair &&
       (_existingStatus?.organization.trim().isEmpty ?? true);
 
-  /// Signing in again needs the organization the account is bound to. Importing
-  /// a file does not, so it stays available when that record is missing.
-  bool get _methodBlocked =>
-      _zeroTrustRepairUnavailable &&
-      _method == IdentityProvisioningMethod.zeroTrust;
-  bool get _importAvailable => widget.controller.supportsConfigImport;
+  /// Repairing a Zero Trust account needs the organization it is bound to,
+  /// whichever way the identity comes: an imported file must belong to that
+  /// organization too. Without the record the dialog offers neither and
+  /// explains why it cannot continue.
+  bool get _methodBlocked => _zeroTrustRepairUnavailable;
+  bool get _importAvailable =>
+      widget.controller.supportsConfigImport && !_zeroTrustRepairUnavailable;
 
   @override
   void initState() {

@@ -291,7 +291,9 @@ fn should_unbind_remote_license(identity: &WarpIdentity) -> bool {
 }
 
 /// The endpoint pair an imported Consumer `config.json` carried. Either family
-/// may be absent, and a file without any endpoint leaves the settings alone.
+/// may be absent. It is saved as a scene bound to the account, never applied
+/// to the endpoint every Consumer account shares; see
+/// [`usque_core::scenarios::add_imported_endpoint_scene`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ImportedConsumerEndpoint {
     ipv4: Option<Ipv4Addr>,
@@ -303,7 +305,7 @@ struct ImportedConsumerEndpoint {
 struct IdentityCommitEffects {
     /// Zero Trust registered address pair, stored with the account.
     managed_endpoint_ips: Option<ManagedEndpointIps>,
-    /// Imported Consumer address pair, applied to the shared endpoint.
+    /// Imported Consumer address pair, saved as a scene bound to the account.
     consumer_endpoint: Option<ImportedConsumerEndpoint>,
 }
 
@@ -4263,7 +4265,10 @@ impl ControlService {
             self.ensure_identity_importable(profile_id).await?;
         }
         let options = registration_options(request.device_name, request.locale);
-        let client = ConsumerRegistrationClient::new()?;
+        // Built only by the registration arms: an import contacts no
+        // registration endpoint, and its credential check degrades to
+        // "unverified" on its own when no client can be built.
+        let client = ConsumerRegistrationClient::new;
         let provisioned = match method {
             v1::IdentityProvisioningMethod::Register => {
                 if !license_key.is_empty() {
@@ -4274,7 +4279,7 @@ impl ControlService {
                 if !existing_boundary.permits_consumer() {
                     return Err(ControlServiceError::IdentityProviderChangeUnsupported);
                 }
-                ProvisionedIdentity::consumer(client.register(&options).await?)
+                ProvisionedIdentity::consumer(client()?.register(&options).await?)
             }
             v1::IdentityProvisioningMethod::RegisterWithLicense => {
                 if !existing_boundary.permits_consumer() {
@@ -4283,7 +4288,7 @@ impl ControlService {
                 let license = std::str::from_utf8(&license_key)
                     .map_err(|_| ControlServiceError::InvalidLicenseEncoding)?;
                 ProvisionedIdentity::consumer(
-                    client.register_with_license(&options, license).await?,
+                    client()?.register_with_license(&options, license).await?,
                 )
             }
             v1::IdentityProvisioningMethod::RegisterZeroTrust => {
@@ -4302,7 +4307,7 @@ impl ControlService {
                 let callback = Zeroizing::new(enrollment.callback_uri);
                 let callback = std::str::from_utf8(&callback)
                     .map_err(|_| RegistrationError::InvalidZeroTrustCallback)?;
-                let result = client
+                let result = client()?
                     .register_zero_trust(&options, &team, callback)
                     .await?;
                 ProvisionedIdentity::zero_trust(result.identity, &result.endpoint)
@@ -4322,12 +4327,12 @@ impl ControlService {
                     return Err(ControlServiceError::IdentityProviderChangeUnsupported);
                 }
                 if license_key.is_empty() {
-                    ProvisionedIdentity::consumer(client.register(&options).await?)
+                    ProvisionedIdentity::consumer(client()?.register(&options).await?)
                 } else {
                     let license = std::str::from_utf8(&license_key)
                         .map_err(|_| ControlServiceError::InvalidLicenseEncoding)?;
                     ProvisionedIdentity::consumer(
-                        client.register_with_license(&options, license).await?,
+                        client()?.register_with_license(&options, license).await?,
                     )
                 }
             }
@@ -4477,7 +4482,7 @@ impl ControlService {
         }
         committed.set_consumer_entitlement(profile.id, entitlement);
         if let Err(error) = self
-            .persist_with_imported_endpoint(committed, profile_id, effects.consumer_endpoint)
+            .persist_with_imported_scene(committed, profile_id, effects.consumer_endpoint)
             .await
         {
             let _ = self.vault.delete_identity(profile_id).await;
@@ -4758,7 +4763,7 @@ impl ControlService {
         let secret = identity.to_upstream_config_json(&endpoints)?;
         let destination = std::path::PathBuf::from(request.destination);
         tokio::task::spawn_blocking(move || {
-            sensitive_output::export_secret_noclobber(&destination, &secret)
+            sensitive_output::export_secret_atomic(&destination, &secret)
         })
         .await
         .map_err(|error| ControlServiceError::SensitiveOutputWorker(error.to_string()))?
@@ -5064,11 +5069,11 @@ impl ControlService {
         if let Some(cleanup_id) = cleanup_id {
             next.pending_identity_deletions.push(cleanup_id);
         }
-        // Only this final write carries the shared-endpoint change. The staged
-        // journal written first does not, so an interrupted commit restores the
-        // identity and the endpoint together.
+        // Only this final write carries the imported scene. The staged journal
+        // written first does not, so an interrupted commit restores the
+        // identity and leaves no scene for it.
         if let Err(error) = self
-            .persist_with_imported_endpoint(next, profile_id, consumer_endpoint)
+            .persist_with_imported_scene(next, profile_id, consumer_endpoint)
             .await
         {
             if new_identity.license().is_some() {
@@ -5572,15 +5577,17 @@ impl ControlService {
     /// Account operations are serialized by the lifecycle lock, but settings
     /// saves are independent. Never copy their older network snapshot back.
     async fn persist(&self, next: AppConfig) -> Result<(), ControlServiceError> {
-        self.persist_with_imported_endpoint(next, Uuid::nil(), None)
+        self.persist_with_imported_scene(next, Uuid::nil(), None)
             .await
     }
 
-    /// [`Self::persist`], plus an imported Consumer endpoint applied to the
-    /// newest stored shared network settings inside the same write. A change
-    /// made to the caller's snapshot would be discarded by the network copy
-    /// above, so it must be made here.
-    async fn persist_with_imported_endpoint(
+    /// [`Self::persist`], plus the pair of an imported Consumer `config.json`
+    /// saved as a scene bound to `profile_id`, inside the same write. The scene
+    /// is added to the newest stored library: template saves do not take the
+    /// lifecycle lock, so the caller's snapshot may predate one. A file the
+    /// library cannot take (full, or upstream defaults only) adds nothing and
+    /// does not fail the identity commit.
+    async fn persist_with_imported_scene(
         &self,
         mut next: AppConfig,
         profile_id: Uuid,
@@ -5590,8 +5597,17 @@ impl ControlService {
             next.network = latest.network.clone();
             next.initial_identity_operation = latest.initial_identity_operation.clone();
             if let Some(endpoint) = endpoint {
-                next.apply_imported_consumer_endpoint(profile_id, endpoint.ipv4, endpoint.ipv6)
-                    .map_err(ControlServiceError::configuration)?;
+                next.scenarios = latest.scenarios.clone();
+                if usque_core::scenarios::add_imported_endpoint_scene(
+                    &mut next,
+                    profile_id,
+                    endpoint.ipv4,
+                    endpoint.ipv6,
+                )
+                .is_none()
+                {
+                    tracing::info!("the imported endpoint pair was not saved as a scene");
+                }
             }
             *latest = next;
             Ok(())

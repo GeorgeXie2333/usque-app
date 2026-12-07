@@ -1275,8 +1275,9 @@ message UnbindLicenseKeyRequest {
 }
 
 // Writes the account as an upstream usque config.json (Consumer and Zero
-// Trust). The file holds the device credentials; the destination is created
-// with owner-only permissions and an existing file is never overwritten.
+// Trust). The file holds the device credentials. It is written to a private
+// temporary file beside the destination and renamed into place, so an
+// existing file the user chose in the save dialog is replaced whole.
 message ExportWarpSecretRequest {
   string profile_id = 1;
   string destination = 2;

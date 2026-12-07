@@ -42,7 +42,9 @@ struct Shell {
   bool tray_available = false;
   bool watcher_present = false;
   bool close_to_tray = false;
-  bool configuration_picker_busy = false;
+  // One open-file dialog at a time, as on Windows: chain files and config.json
+  // share it, and each reports its own busy code.
+  bool file_picker_busy = false;
 };
 Shell* shell = nullptr;
 
@@ -482,6 +484,11 @@ void watcher_signal(GDBusConnection*, const gchar*, const gchar*, const gchar*,
 }
 
 void pick_files(Shell* self, FlMethodCall* call) {
+  if (self->file_picker_busy) {
+    fail(call, "CHAIN_FILE_BUSY", "A file dialog is already open.");
+    return;
+  }
+  self->file_picker_busy = true;
   GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,
       GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
   gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), TRUE);
@@ -491,6 +498,7 @@ void pick_files(Shell* self, FlMethodCall* call) {
     if (g_slist_length(paths) > 128) {
       g_slist_free_full(paths, g_free);
       g_object_unref(dialog);
+      self->file_picker_busy = false;
       fail(call, "CHAIN_FILE_COUNT_LIMIT", "Select at most 128 files.");
       return;
     }
@@ -524,6 +532,7 @@ void pick_files(Shell* self, FlMethodCall* call) {
     g_slist_free_full(paths, g_free);
   }
   g_object_unref(dialog);
+  self->file_picker_busy = false;
   success(call, files);
 }
 
@@ -539,11 +548,11 @@ void wipe_bytes(guint8* bytes, size_t size) {
 // cancelled dialog replies null. The copies made here are overwritten once
 // the reply has been serialized.
 void pick_configuration(Shell* self, FlMethodCall* call) {
-  if (self->configuration_picker_busy) {
+  if (self->file_picker_busy) {
     fail(call, "IMPORT_FILE_BUSY", "A file dialog is already open.");
     return;
   }
-  self->configuration_picker_busy = true;
+  self->file_picker_busy = true;
   GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,
       GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
   gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), FALSE);
@@ -560,7 +569,13 @@ void pick_configuration(Shell* self, FlMethodCall* call) {
   size_t length = 0;
   if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
     g_autofree gchar* path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
-    if (path != nullptr) {
+    if (path == nullptr) {
+      // An accepted choice without a local path (such as a remote location)
+      // cannot be read; as on Windows, say so instead of looking cancelled.
+      reply = fl_value_new_map();
+      put(reply, "name", fl_value_new_string(""));
+      put(reply, "error", fl_value_new_string("IMPORT_FILE_READ_FAILED"));
+    } else {
       reply = fl_value_new_map();
       g_autofree gchar* name = g_path_get_basename(path);
       put(reply, "name", fl_value_new_string(name));
@@ -586,7 +601,7 @@ void pick_configuration(Shell* self, FlMethodCall* call) {
     }
   }
   g_object_unref(dialog);
-  self->configuration_picker_busy = false;
+  self->file_picker_busy = false;
   success(call, reply);
   if (bytes != nullptr) {
     wipe_bytes(bytes, length);
@@ -771,8 +786,13 @@ void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,
         GTK_FILE_CHOOSER_ACTION_SAVE, nullptr, nullptr);
     gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
+    // Only the two names the app suggests for an export: an upstream
+    // config.json, or the secret file of an Engine that cannot import one.
+    const char* export_name =
+        strcmp(string(args, "suggested_name"), "usque-warp-secret.json") == 0
+            ? "usque-warp-secret.json" : "config.json";
     gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog),
-        strcmp(method, "selectDiagnosticsDestination") == 0 ? "usque-diagnostics.zip" : "config.json");
+        strcmp(method, "selectDiagnosticsDestination") == 0 ? "usque-diagnostics.zip" : export_name);
     g_autoptr(FlValue) value = nullptr;
     if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
       g_autofree gchar* path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));

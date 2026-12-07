@@ -16,12 +16,18 @@ internal class InitialIdentityCoordinator(
     private val hasMaterial: (String) -> Boolean,
     private val recover: (Request, JSONObject, (JSONObject) -> Unit) -> Boolean = { _, _, _ -> false },
 ) {
+    /**
+     * [imported] marks a `config.json` import. It stays in Kotlin: the journal
+     * keeps the account type's label, and an import's failure is recorded as a
+     * local commit failure because nothing was registered.
+     */
     data class Request(
         val operationId: String,
         val profileId: String,
         val method: String,
         val organization: String?,
         val resumeOnly: Boolean = false,
+        val imported: Boolean = false,
     ) {
         fun json(command: String): JSONObject =
             JSONObject()
@@ -154,13 +160,12 @@ internal class InitialIdentityCoordinator(
                 val code =
                     (error as? Failure)?.code
                         ?: "REGISTRATION_FAILED"
+                // The journal keeps to codes older versions can read.
                 val journalCode =
-                    if (code in
-                        setOf("INITIAL_IDENTITY_REPAIR_REQUIRED", "INITIAL_IDENTITY_COMMIT_FAILED")
-                    ) {
-                        code
-                    } else {
-                        "REGISTRATION_FAILED"
+                    when {
+                        code in setOf("INITIAL_IDENTITY_REPAIR_REQUIRED", "INITIAL_IDENTITY_COMMIT_FAILED") -> code
+                        request.imported -> "INITIAL_IDENTITY_COMMIT_FAILED"
+                        else -> "REGISTRATION_FAILED"
                     }
                 runCatching {
                     val current = read(request.profileId).optJSONObject("initial_identity_operation")
@@ -230,8 +235,9 @@ internal class InitialIdentityCoordinator(
         /**
          * What a registration or import may add to the completing command.
          * `endpoint_*` is a Zero Trust account's registered pair;
-         * `consumer_endpoint_*` and `entitlement` are the pair of an imported
-         * Consumer `config.json` and the tier its credential check verified.
+         * `consumer_endpoint_*` is the pair of an imported Consumer
+         * `config.json`, saved as a scene; `entitlement` is a Consumer
+         * identity's known tier.
          */
         private val COMPLETION_KEYS =
             listOf(

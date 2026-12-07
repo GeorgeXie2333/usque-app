@@ -1983,11 +1983,13 @@ fn validate_android_routing_client(
     Ok(())
 }
 
-/// Applies the endpoint pair of an imported Consumer `config.json` to the
-/// device-wide endpoint, exactly as a manual address edit would. Both fields
-/// absent is the ordinary case and changes nothing; a pair for any other kind
-/// of account is a malformed command.
-fn apply_imported_consumer_endpoint(
+/// Saves the endpoint pair of an imported Consumer `config.json` as a new
+/// scene bound to `profile_id`. The shared endpoint every Consumer account
+/// dials is left alone. Both fields absent is the ordinary case and changes
+/// nothing; a pair for any other kind of account, or a malformed address, is a
+/// malformed command. A pair the library cannot take (upstream defaults only,
+/// or a full scene library) is not an error: the import still commits.
+fn add_imported_consumer_scene(
     config: &mut AppConfig,
     profile_id: uuid::Uuid,
     binding: Option<&IdentityProvider>,
@@ -2008,9 +2010,8 @@ fn apply_imported_consumer_endpoint(
         .as_deref()
         .map(|value| parse_value(value, "imported endpoint IPv6"))
         .transpose()?;
-    config
-        .apply_imported_consumer_endpoint(profile_id, ipv4, ipv6)
-        .map_err(|error| error.to_string())
+    usque_core::scenarios::add_imported_endpoint_scene(config, profile_id, ipv4, ipv6);
+    Ok(())
 }
 
 fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String, String> {
@@ -2161,15 +2162,15 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                     if endpoint_ipv4.is_some() || endpoint_ipv6.is_some() {
                         return Err("Consumer initial identity has managed endpoints".into());
                     }
-                    if let Some(ent) = entitlement {
-                        config.set_consumer_entitlement(profile_id, Some(ent));
-                    }
+                    // The new identity's tier, or none when it is unknown: a
+                    // tier left from an earlier identity never carries over.
+                    config.set_consumer_entitlement(profile_id, entitlement);
                     usque_core::IdentityProvider::Consumer
                 };
                 config
                     .identity_bindings
                     .insert(profile_id, provider.clone());
-                apply_imported_consumer_endpoint(
+                add_imported_consumer_scene(
                     &mut config,
                     profile_id,
                     Some(&provider),
@@ -2416,18 +2417,21 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                 .insert_account(profile.id, profile.name, managed_endpoint_ips)
                 .map_err(|error| error.to_string())?;
             if let Some(binding) = binding.clone() {
-                if matches!(binding, IdentityProvider::ZeroTrust { .. }) {
-                    config.set_consumer_entitlement(committed_profile_id, None);
-                } else if let Some(ent) = entitlement {
-                    config.set_consumer_entitlement(committed_profile_id, Some(ent));
-                }
+                // A Zero Trust account has no tier. A Consumer one takes the new
+                // identity's tier, or none when it is unknown.
+                config.set_consumer_entitlement(
+                    committed_profile_id,
+                    matches!(binding, IdentityProvider::Consumer)
+                        .then_some(entitlement)
+                        .flatten(),
+                );
                 config
                     .identity_bindings
                     .insert(committed_profile_id, binding);
             } else if let Some(ent) = entitlement {
                 config.set_consumer_entitlement(committed_profile_id, Some(ent));
             }
-            apply_imported_consumer_endpoint(
+            add_imported_consumer_scene(
                 &mut config,
                 committed_profile_id,
                 binding.as_ref(),
@@ -2512,11 +2516,14 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                 return Err("profile identity provider cannot be changed".to_owned());
             }
             if let Some(binding) = binding.clone() {
-                if matches!(binding, IdentityProvider::ZeroTrust { .. }) {
-                    config.set_consumer_entitlement(profile_id, None);
-                } else if let Some(ent) = entitlement {
-                    config.set_consumer_entitlement(profile_id, Some(ent));
-                }
+                // A replaced identity's tier never carries over: a Consumer
+                // account takes the new one's, or none when it is unknown.
+                config.set_consumer_entitlement(
+                    profile_id,
+                    matches!(binding, IdentityProvider::Consumer)
+                        .then_some(entitlement)
+                        .flatten(),
+                );
                 config.identity_bindings.insert(profile_id, binding);
             } else if let Some(ent) = entitlement {
                 config.set_consumer_entitlement(profile_id, Some(ent));
@@ -2534,9 +2541,9 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                     .upsert_runtime_profile(profile)
                     .map_err(|error| error.to_string())?;
             }
-            // After the upsert: it rewrites the shared settings from the
-            // profile Kotlin sent, and the file's pair must win.
-            apply_imported_consumer_endpoint(
+            // The scene copies the shared settings as they stand after the
+            // binding and any upsert above; the shared endpoint stays as is.
+            add_imported_consumer_scene(
                 &mut config,
                 profile_id,
                 binding.as_ref(),
@@ -5237,8 +5244,21 @@ mod tests {
         ConfigStore::new(path).load().unwrap().network.endpoint
     }
 
+    /// The one scene an import saved for `account`, as (IPv4, IPv6).
+    fn imported_scene_pair(path: &std::path::Path, account: uuid::Uuid) -> (String, String) {
+        let config = ConfigStore::new(path).load().unwrap();
+        assert_eq!(config.scenarios.len(), 1, "exactly one imported scene");
+        let scene = &config.scenarios[0];
+        assert_eq!(scene.bound_account_id, Some(account));
+        let endpoint = &scene.settings.endpoint;
+        assert_eq!(endpoint.selection, usque_core::EndpointSelection::Custom);
+        assert!(endpoint.preset_region.is_none());
+        assert!(endpoint.subscription_id.is_none());
+        (endpoint.ipv4.to_string(), endpoint.ipv6.to_string())
+    }
+
     #[test]
-    fn a_first_run_consumer_import_applies_the_files_pair_to_the_shared_endpoint() {
+    fn a_first_run_consumer_import_saves_the_files_pair_as_a_bound_scene() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("profiles-v2.json");
         let path = file.to_str().unwrap();
@@ -5252,10 +5272,8 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        assert_eq!(
-            endpoint_of(&file).selection,
-            usque_core::EndpointSelection::Automatic
-        );
+        let before = endpoint_of(&file);
+        assert_eq!(before.selection, usque_core::EndpointSelection::Automatic);
 
         apply_profile_command(
             path,
@@ -5266,11 +5284,11 @@ mod tests {
         )
         .unwrap();
 
-        let endpoint = endpoint_of(&file);
-        assert_eq!(endpoint.selection, usque_core::EndpointSelection::Custom);
-        assert_eq!(endpoint.ipv4.to_string(), IMPORTED_V4);
-        assert_eq!(endpoint.ipv6.to_string(), IMPORTED_V6);
-        assert!(endpoint.preset_region.is_none());
+        assert_eq!(endpoint_of(&file), before, "the shared endpoint stays");
+        assert_eq!(
+            imported_scene_pair(&file, usque_core::DEFAULT_PROFILE_ID),
+            (IMPORTED_V4.to_owned(), IMPORTED_V6.to_owned())
+        );
     }
 
     #[test]
@@ -5293,12 +5311,16 @@ mod tests {
         apply_profile_command(
             path,
             &serde_json::json!({"command":"finish_initial_identity", "operation_id":operation,
-                "profile_id":profile, "phase":"completed"})
+                "profile_id":profile, "phase":"completed",
+                // Upstream defaults are not a custom pair either.
+                "consumer_endpoint_ipv4":"162.159.198.1",
+                "consumer_endpoint_ipv6":"2606:4700:103::"})
             .to_string(),
         )
         .unwrap();
 
         assert_eq!(endpoint_of(&file), before);
+        assert!(ConfigStore::new(&file).load().unwrap().scenarios.is_empty());
     }
 
     #[test]
@@ -5337,7 +5359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_consumer_account_import_sets_the_pair_and_releases_only_its_tiers_subscription() {
+    fn a_new_consumer_account_import_adds_a_scene_and_keeps_every_subscription() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("profiles-v2.json");
         let path = file.to_str().unwrap();
@@ -5375,19 +5397,21 @@ mod tests {
         .unwrap();
 
         let stored = store.load().unwrap();
-        let endpoint = &stored.network.endpoint;
-        assert_eq!(endpoint.selection, usque_core::EndpointSelection::Custom);
-        assert_eq!(endpoint.ipv4.to_string(), IMPORTED_V4);
-        assert_eq!(endpoint.ipv6.to_string(), IMPORTED_V6);
-        assert_eq!(stored.network.consumer_tier_subscriptions.free, None);
+        assert_eq!(
+            stored.network, config.network,
+            "no account's endpoint moved"
+        );
+        assert_eq!(stored.network.consumer_tier_subscriptions.free, Some(free));
         assert_eq!(stored.network.consumer_tier_subscriptions.plus, Some(plus));
-        // Every Consumer account dials the imported pair.
-        let hydrated = stored.runtime_profile(profile.id).unwrap();
-        assert_eq!(hydrated.endpoint.ipv4.to_string(), IMPORTED_V4);
+        assert_eq!(
+            imported_scene_pair(&file, profile.id),
+            (IMPORTED_V4.to_owned(), IMPORTED_V6.to_owned())
+        );
+        assert_eq!(stored.scenarios[0].name, "Imported · config.json");
     }
 
     #[test]
-    fn a_consumer_repair_import_lets_the_files_pair_win_over_the_profile_kotlin_sent() {
+    fn a_consumer_repair_import_adds_a_scene_and_keeps_the_profile_kotlin_sent() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("profiles-v2.json");
         let path = file.to_str().unwrap();
@@ -5409,7 +5433,8 @@ mod tests {
         .unwrap();
         let profile = armed["profiles"][0].clone();
 
-        // Only the IPv4 half is in the file: IPv6 keeps what the profile had.
+        let before = endpoint_of(&file);
+        // Only the IPv4 half is in the file: the scene keeps the shared IPv6.
         let committed: serde_json::Value = serde_json::from_str(
             &apply_profile_command(
                 path,
@@ -5425,14 +5450,18 @@ mod tests {
         )
         .unwrap();
 
-        let endpoint = endpoint_of(&file);
-        assert_eq!(endpoint.selection, usque_core::EndpointSelection::Custom);
-        assert_eq!(endpoint.ipv4.to_string(), IMPORTED_V4);
+        assert_eq!(endpoint_of(&file), before);
         assert_eq!(
-            endpoint.ipv6.to_string(),
-            profile["endpoint_v6"].as_str().unwrap()
+            imported_scene_pair(&file, profile_id.parse().unwrap()),
+            (
+                IMPORTED_V4.to_owned(),
+                profile["endpoint_v6"].as_str().unwrap().to_owned()
+            )
         );
-        assert_eq!(committed["profiles"][0]["endpoint_v4"], IMPORTED_V4);
+        assert_eq!(
+            committed["profiles"][0]["endpoint_v4"],
+            profile["endpoint_v4"]
+        );
         assert!(
             committed["pending_identity_replacements"]
                 .as_array()
@@ -5517,6 +5546,84 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[test]
+    fn a_consumer_commit_without_a_verified_tier_clears_the_old_one() {
+        use usque_core::ConsumerEntitlement::WarpPlus;
+
+        // Repair of an account whose earlier identity was WARP+.
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let store = ConfigStore::new(&file);
+        let id = usque_core::DEFAULT_PROFILE_ID;
+        let mut config = AppConfig::default();
+        config
+            .identity_bindings
+            .insert(id, IdentityProvider::Consumer);
+        config.set_consumer_entitlement(id, Some(WarpPlus));
+        store.save(&config).unwrap();
+        for command in ["begin_identity_replacement", "arm_identity_replacement"] {
+            apply_profile_command(
+                path,
+                &serde_json::json!({"command": command, "profile_id": id}).to_string(),
+            )
+            .unwrap();
+        }
+        let catalog: serde_json::Value = serde_json::from_str(
+            &apply_profile_command(
+                path,
+                &serde_json::json!({"command": "list_profiles"}).to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        apply_profile_command(
+            path,
+            &serde_json::json!({
+                "command": "commit_identity_replacement",
+                "profile": catalog["profiles"][0].clone(),
+                "identity_provider": "consumer",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let stored = store.load().unwrap();
+        assert!(!stored.consumer_entitlements.contains_key(&id));
+        assert_eq!(stored.account_tier(id), None);
+
+        // First run of an account that still carries a stale tier.
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("profiles-v2.json");
+        let path = file.to_str().unwrap();
+        let store = ConfigStore::new(&file);
+        let mut config = AppConfig::default();
+        config.set_consumer_entitlement(id, Some(WarpPlus));
+        store.save(&config).unwrap();
+        let operation = uuid::Uuid::new_v4().to_string();
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command":"begin_initial_identity", "operation_id":operation,
+                "profile_id":id, "method":"register", "organization":null,
+                "owner_epoch":uuid::Uuid::new_v4().to_string()})
+            .to_string(),
+        )
+        .unwrap();
+        apply_profile_command(
+            path,
+            &serde_json::json!({"command":"finish_initial_identity", "operation_id":operation,
+                "profile_id":id, "phase":"completed"})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            !store
+                .load()
+                .unwrap()
+                .consumer_entitlements
+                .contains_key(&id)
+        );
     }
 
     #[test]

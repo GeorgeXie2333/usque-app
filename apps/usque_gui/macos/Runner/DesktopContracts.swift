@@ -252,6 +252,13 @@ enum DesktopConfigurationFiles {
     read(url, limit: maximumBytes, tooLarge: "CHAIN_FILE_TOO_LARGE", readFailed: "CHAIN_FILE_READ_FAILED")
   }
 
+  /// The file name the export save panel starts with. Only the two names the
+  /// app suggests are taken: an upstream config.json, or the secret file of an
+  /// Engine that cannot import one. Anything else falls back to config.json.
+  static func warpSecretExportName(_ suggested: Any?) -> String {
+    (suggested as? String) == "usque-warp-secret.json" ? "usque-warp-secret.json" : "config.json"
+  }
+
   /// The one config.json chosen for an account import, with its own limit and
   /// error codes.
   static func readWarpConfiguration(_ url: URL) -> (name: String, bytes: Data?, error: String?) {

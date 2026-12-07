@@ -8,6 +8,7 @@ import '../core/user_facing_errors.dart';
 import '../services/engine_client.dart';
 import '../services/zero_trust_callback.dart';
 import '../state/app_controller.dart';
+import 'common.dart';
 import 'tv_text_input.dart';
 import 'usque_dialog.dart';
 
@@ -303,6 +304,20 @@ class IdentityImportEditorState extends State<IdentityImportEditor> {
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
+          // A Consumer file's pair needs a free place in the scene library.
+          if (!_zeroTrustAccount)
+            ListenableBuilder(
+              listenable: widget.controller.scenarios,
+              builder: (context, _) => widget.controller.importSceneLibraryFull
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: WarningBanner(
+                        title: null,
+                        message: _strings.get('cfg_scene_library_full'),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
         ],
       ),
     );

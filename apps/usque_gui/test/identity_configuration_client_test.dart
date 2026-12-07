@@ -248,6 +248,47 @@ void main() {
       );
       expect((await older.getCapabilities())!.warpConfigImport, isFalse);
     });
+
+    test(
+      'the save dialog suggests the name of what the Engine writes',
+      () async {
+        for (final (importing, expected) in [
+          (true, 'config.json'),
+          (false, 'usque-warp-secret.json'),
+        ]) {
+          final frames = <Uint8List>[];
+          final suggested = <String>[];
+          final client = DesktopEngineClient.forTest(
+            transport: DesktopEngineTransport.forTest(
+              exchange: (frame) async {
+                frames.add(Uint8List.fromList(frame));
+                return codec.frame(
+                  (ControlPayloadWriter()
+                        ..string(1, 'r1')
+                        ..message(
+                          15,
+                          (ControlPayloadWriter()..boolean(64, importing))
+                              .takeBytes(),
+                        ))
+                      .takeBytes(),
+                );
+              },
+              requestIdFactory: () => 'r1',
+              selectWarpSecretDestination: (name) async {
+                suggested.add(name);
+                return '/tmp/chosen.json';
+              },
+            ),
+          );
+          addTearDown(client.dispose);
+
+          expect(await client.exportWarpSecret('profile'), '/tmp/chosen.json');
+          expect(suggested, <String>[expected]);
+          // The capability query, then the export itself.
+          expect(frames, hasLength(2));
+        }
+      },
+    );
   });
 
   group('native picker bridge', () {

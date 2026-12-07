@@ -199,14 +199,15 @@ existing controlled cold reconnect when the active session can apply the change.
 
 ## Endpoints from an imported config.json / 导入 config.json 的端点
 
-Importing a [config.json](CONFIG_IMPORT_EXPORT.md) applies its `endpoint_v4` and
-`endpoint_v6`:
+Importing a [config.json](CONFIG_IMPORT_EXPORT.md) uses its `endpoint_v4` and
+`endpoint_v6` as follows:
 
-- A Consumer file sets the shared endpoint to that pair as **Custom**, in the
-  same save as the identity, so it changes every Consumer account. A selected
-  built-in preset or endpoint subscription is released. A family missing from the
-  file keeps its current value, and a file with neither changes nothing. Choose
-  Automatic again under **Endpoint** whenever you want to leave the pair.
+- A Consumer file never changes the shared endpoint. A custom pair is saved, in
+  the same save as the identity, as a new [scene](SCENARIOS.md) bound to the
+  imported account, with the endpoint set to **Custom**; a family missing from
+  the file keeps the shared value. The scene is added but not used. No scene is
+  created for a file with neither address, for one with only the upstream
+  default addresses, or when the scene library is full.
 - A Zero Trust file stores the pair as that account's registered pair, without
   checking that it belongs to Cloudflare, and clears any custom override and
   subscription for the account. Other accounts and the shared Consumer endpoint
@@ -215,9 +216,10 @@ Importing a [config.json](CONFIG_IMPORT_EXPORT.md) applies its `endpoint_v4` and
   appear.
 - `endpoint_h2_*` is ignored: Custom mode uses one pair for HTTP/3 and HTTP/2.
 
-导入 config.json 时会应用其中的 `endpoint_v4`／`endpoint_v6`：个人版文件在保存身份的
-同一次提交中把共享端点设为该地址对（自定义），影响所有个人版账号，并解除已选的
-内置预设或端点订阅；缺少的地址族保持原值，两族都缺则不改。Zero Trust 文件只作为该
+导入 config.json 时按以下方式使用其中的 `endpoint_v4`／`endpoint_v6`：个人版文件
+不会修改共享端点，自定义地址对在保存身份的同一次提交中另存为绑定该账号的新场景
+（端点为自定义），缺少的地址族沿用共享值；场景只加入场景库，不会被使用。文件中
+两族都缺、只有上游默认地址或场景库已满时不生成场景。Zero Trust 文件只作为该
 账号的登记地址保存，不检查地址范围，并清除该账号的自定义覆盖与订阅，其他账号不受
 影响；该地址对按登记地址保存，因此首页不会显示手动地址的风险提示。文件中的
 `endpoint_h2_*` 不会被应用。

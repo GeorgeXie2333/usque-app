@@ -1295,5 +1295,78 @@ pub fn retained_vpn_gate_selections(config: &AppConfig) -> Vec<Selection> {
     selections
 }
 
+/// The suffix that names a scene created from an imported `config.json`.
+const IMPORTED_SCENE_SUFFIX: &str = " · config.json";
+
+/// Saves the endpoint pair of an imported Consumer `config.json` as a new
+/// scene bound to `account_id`, and returns its identifier.
+///
+/// An import never edits the shared endpoint: it is shared by every Consumer
+/// account. The scene keeps the file's pair as a **Custom** endpoint so the
+/// user can switch to it. Its other settings are the current shared ones, as
+/// for **New scene**, and a family the file did not carry keeps the shared
+/// address.
+///
+/// Nothing is saved, and `None` is returned, when the file has no pair, when
+/// every family it has is the upstream default (upstream `usque register`
+/// writes those, so they are no choice of the user), when the account is
+/// missing or bound to an organization, or when the library is full. The
+/// import itself still succeeds in each of these cases.
+pub fn add_imported_endpoint_scene(
+    config: &mut AppConfig,
+    account_id: Uuid,
+    ipv4: Option<std::net::Ipv4Addr>,
+    ipv6: Option<std::net::Ipv6Addr>,
+) -> Option<Uuid> {
+    use crate::upstream_config::{UPSTREAM_DEFAULT_ENDPOINT_V4, UPSTREAM_DEFAULT_ENDPOINT_V6};
+
+    let custom = ipv4.is_some_and(|value| value != UPSTREAM_DEFAULT_ENDPOINT_V4)
+        || ipv6.is_some_and(|value| value != UPSTREAM_DEFAULT_ENDPOINT_V6);
+    if !custom
+        || config.account_tier(account_id) == Some(crate::EndpointPresetTier::ZeroTrust)
+        || config.scenarios.len() >= MAX_SCENARIOS
+    {
+        return None;
+    }
+    let account_name = config.account(account_id)?.name.trim();
+    let name = if account_name.is_empty() {
+        IMPORTED_SCENE_SUFFIX.trim_start_matches(" · ").to_owned()
+    } else {
+        let room = 64 - IMPORTED_SCENE_SUFFIX.chars().count();
+        let shortened: String = account_name.chars().take(room).collect();
+        format!("{}{IMPORTED_SCENE_SUFFIX}", shortened.trim_end())
+    };
+    validate_name(&name).ok()?;
+
+    let mut settings = ScenarioSettings::from_network(&config.network);
+    let endpoint = &mut settings.endpoint;
+    if let Some(ipv4) = ipv4 {
+        endpoint.ipv4 = ipv4;
+    }
+    if let Some(ipv6) = ipv6 {
+        endpoint.ipv6 = ipv6;
+    }
+    endpoint.selection = crate::EndpointSelection::Custom;
+    endpoint.preset_region = None;
+    endpoint.subscription_id = None;
+    let settings = settings.normalized().ok()?;
+
+    let id = Uuid::new_v4();
+    config.scenarios.push(ConnectionScenario {
+        id,
+        name,
+        revision: Uuid::new_v4(),
+        bound_account_id: Some(account_id),
+        settings,
+    });
+    if validate_config(config).is_err() {
+        config.scenarios.pop();
+        return None;
+    }
+    Some(id)
+}
+
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod tests;

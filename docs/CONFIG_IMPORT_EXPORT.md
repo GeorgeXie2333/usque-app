@@ -23,10 +23,17 @@ from a source you trust.
 - **Export:** open **Manage accounts → Accounts**, open the account, and choose
   **Export config.json**. Confirm the warning, then choose where to save. The
   suggested name is `config.json`, so the file can be passed directly to
-  `usque -c`.
+  `usque -c`. An older Engine that cannot import config.json still writes the
+  earlier "WARP login information" format; for it the GUI exports without the
+  new confirmation and suggests `usque-warp-secret.json`.
 
-Desktop exports are written atomically and never overwrite an existing file.
-On Android the system document picker decides where the file goes.
+Desktop exports are written to a private temporary file in the chosen folder,
+flushed, and then renamed over the destination, so no reader ever sees a
+partly written file. Choosing an existing file replaces it after the save
+dialog asks for confirmation; if the destination is a symbolic link, the link
+itself is replaced and its target is left alone. On Unix the file is readable
+only by its owner. On Android the system document picker decides where the
+file goes.
 
 ## File format / 文件格式
 
@@ -61,7 +68,9 @@ repaired is already bound to an organization. Otherwise it is a Consumer
 account. Upstream files do not say which kind they are, and the endpoint
 address is never used to guess. Contradictions are rejected instead of
 resolved silently: two different team names, or a Zero Trust file for a
-Consumer account and the reverse.
+Consumer account and the reverse. A Zero Trust account whose organization
+record is missing cannot be repaired by import: the dialog offers no
+**Import config.json** and explains that the account cannot be repaired.
 
 **Never replaces working sign-in information.** Import creates an account or
 repairs one whose credentials are missing or unusable. If the account already
@@ -70,15 +79,22 @@ new account instead.
 
 **Endpoints.**
 
-- **Consumer:** the file's `endpoint_v4` and `endpoint_v6` are applied to the
-  shared endpoint, as **Custom**, in the same atomic save as the identity.
-  Endpoint settings are shared by every Consumer account, so this changes them
-  all. A built-in region preset or an endpoint subscription that was selected
-  is released, as it is when you type an address by hand. A family missing from
-  the file keeps its current value, and a file with neither (an export from an
-  older Usque) changes nothing. A file that holds the upstream default
-  addresses is still applied; return to Automatic in **Settings → Advanced
-  network settings → Endpoint**.
+- **Consumer:** the shared endpoint is never changed. When the file holds a
+  custom `endpoint_v4` or `endpoint_v6`, the pair is saved, in the same atomic
+  save as the identity, as a new [scene](SCENARIOS.md) bound to the account and
+  named `<account name> · config.json` (the account name is shortened so the
+  scene name stays within 64 characters). The scene starts from the current
+  shared network settings and sets its endpoint to **Custom** with the file's
+  pair; a family missing from the file keeps the shared value. The scene is
+  only added to the library: nothing is selected or applied, and a running
+  connection is unaffected. Use the scene from **Profiles** to connect through
+  the file's pair. No scene is created when the file has neither address (an
+  export from an older Usque) or only the upstream defaults `162.159.198.1` and
+  `2606:4700:103::`. When the library already holds 32 scenes, or the new scene
+  would exceed the library's size limit, the account is still imported, only
+  without a scene; the import editor warns about a full library before you pick
+  a file. After adding an account or repairing one, a notice names the saved
+  scene. First-run setup creates the scene the same way but shows no notice.
 - **Zero Trust:** both `endpoint_v4` and `endpoint_v6` are required
   (`IMPORT_ZERO_TRUST_ENDPOINT_REQUIRED`) and must be an IPv4 and an IPv6
   address. They become this account's registered pair, and any custom override
@@ -96,7 +112,8 @@ new account instead.
 request (15 s limit). Only a 401, 403 or 404 reply rejects the file
 (`IMPORT_CREDENTIALS_REJECTED`); being offline, a timeout or any other reply
 still saves it, and a successful reply records the account's tier. Without a
-reply the tier stays unknown. A Zero Trust file is never checked over the
+reply the tier is unknown, and a tier recorded earlier for a repaired account
+is cleared rather than carried over to the new credentials. A Zero Trust file is never checked over the
 network, because no undocumented organization API may be probed.
 
 **Trust model.** The endpoint public key and the endpoint addresses come from
@@ -146,8 +163,12 @@ Messages are fixed text. They never repeat file contents or backend details.
   its `warp_secret` field, which now carry the file (at most 32 KiB). The
   capability `warp_config_import` (field 64) advertises support.
 - The persisted first-run journal keeps its existing method labels: a Consumer
-  import is recorded as `register` and a Zero Trust import as `zeroTrust`. No
-  configuration schema change was needed.
+  import is recorded as `register` and a Zero Trust import as `zeroTrust`. A
+  failed import is journaled as `INITIAL_IDENTITY_COMMIT_FAILED`, never as a
+  registration failure, because nothing was registered. A first-run import
+  that carries a License Key is rejected before anything is journaled. No
+  configuration schema change was needed; an imported endpoint is an ordinary
+  scene.
 - An imported identity is not registered by Usque, so a local failure never
   unbinds or deregisters anything remotely. That is why `license` is dropped.
 - Android keeps the secret in the Keystore-backed vault. The Rust library
