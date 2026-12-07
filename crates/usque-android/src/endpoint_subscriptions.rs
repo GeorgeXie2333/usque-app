@@ -157,7 +157,31 @@ fn unix_ms_now() -> u64 {
         .as_millis() as u64
 }
 
+/// Tests run in parallel against the process-wide download generation, store
+/// epoch and in-flight count. Advancing them takes this lock shared, so the
+/// advances never wait on each other. A test that needs all three to hold
+/// still for its whole run takes it exclusively through
+/// [`hold_download_globals`].
+#[cfg(test)]
+static DOWNLOAD_GLOBALS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(test)]
+fn share_download_globals() -> std::sync::RwLockReadGuard<'static, ()> {
+    DOWNLOAD_GLOBALS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+fn hold_download_globals() -> std::sync::RwLockWriteGuard<'static, ()> {
+    DOWNLOAD_GLOBALS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(crate) fn signal_cancel() {
+    #[cfg(test)]
+    let _shared = share_download_globals();
     if let Ok(mut registry) = refresh_cancels().lock() {
         registry.generation = registry.generation.wrapping_add(1);
         for (_, token) in registry.entries.values() {
@@ -175,6 +199,8 @@ pub(crate) fn cancel_all_and_clear(dir: &Path) -> Result<(), String> {
     signal_cancel();
     // Join cancelled downloads first; their commits are also epoch-checked.
     join_in_flight_downloads();
+    #[cfg(test)]
+    let _shared = share_download_globals();
     let mut epoch = STORE_EPOCH
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1605,6 +1631,7 @@ mod tests {
 
     #[test]
     fn a_finishing_download_retires_only_its_own_registration() {
+        let _globals = hold_download_globals();
         let id = Uuid::new_v4();
         let generation = download_generation();
         let (first, first_token) = register_refresh(id, generation);
@@ -1619,14 +1646,22 @@ mod tests {
 
     #[test]
     fn clearing_waits_for_every_concurrent_download() {
+        let _globals = hold_download_globals();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // Each download counts itself while it still holds its in-flight
+        // guard. The join only promises that every guard has dropped; the
+        // thread may still be exiting afterwards, so `is_finished` would race.
+        let returned = std::sync::Arc::new(AtomicUsize::new(0));
         let downloads: Vec<_> = [40, 120, 200]
             .into_iter()
             .map(|millis| {
                 let started = std::sync::mpsc::channel::<()>();
+                let returned = std::sync::Arc::clone(&returned);
                 let handle = std::thread::spawn(move || {
                     let _in_flight = InFlightDownload::begin();
                     let _ = started.0.send(());
                     std::thread::sleep(Duration::from_millis(millis));
+                    returned.fetch_add(1, Ordering::SeqCst);
                 });
                 started.1.recv().unwrap();
                 handle
@@ -1634,17 +1669,18 @@ mod tests {
             .collect();
         let began = std::time::Instant::now();
         join_in_flight_downloads();
+        assert_eq!(returned.load(Ordering::SeqCst), 3);
         assert_eq!(in_flight_downloads(), 0);
         // The join returned only after the slowest download finished.
         assert!(began.elapsed() >= Duration::from_millis(150));
         for download in downloads {
-            assert!(download.is_finished());
             download.join().unwrap();
         }
     }
 
     #[test]
     fn clearing_joins_downloads_that_are_still_returning() {
+        let _globals = hold_download_globals();
         let download = std::thread::spawn(|| {
             let _in_flight = InFlightDownload::begin();
             std::thread::sleep(Duration::from_millis(150));
@@ -1691,6 +1727,7 @@ mod tests {
 
     #[test]
     fn background_refresh_rechecks_each_subscription_and_rejects_results_for_an_edited_url() {
+        let _globals = hold_download_globals();
         let dir = tempfile::tempdir().unwrap();
         let first = seed_sub(dir.path(), EndpointPresetTier::Free);
         let second = seed_sub(dir.path(), EndpointPresetTier::Free);
