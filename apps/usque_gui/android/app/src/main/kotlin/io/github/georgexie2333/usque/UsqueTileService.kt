@@ -194,7 +194,7 @@ class UsqueTileService : TileService() {
         if (activeConnection !== connection) return
         activeTimeout?.let(mainHandler::removeCallbacks)
         activeTimeout = null
-        runCatching { unbindService(connection) }
+        val _ = runCatching { unbindService(connection) }
         activeConnection = null
         activeReplyMessenger = null
     }

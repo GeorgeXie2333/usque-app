@@ -222,7 +222,7 @@ internal class AndroidDiagnosticsCoordinator(
                         it
                 }
             }
-        runCatching { publishSession(terminal) }
+        val _ = runCatching { publishSession(terminal) }
     }
 
     private fun failRunner(
@@ -263,7 +263,7 @@ internal class AndroidDiagnosticsCoordinator(
                         it
                 }
             }
-        runCatching { publishSession(terminal) }
+        val _ = runCatching { publishSession(terminal) }
     }
 
     fun matchesSession(sessionId: String?): Boolean =
@@ -784,7 +784,7 @@ internal class AndroidDiagnosticsCoordinator(
 
     private fun publishSession(value: Map<String, Any?>) {
         // Delivery is supplemental; GetDiagnostics remains the authoritative snapshot.
-        runCatching { publish(mapOf("diagnostic_session" to value)) }
+        val _ = runCatching { publish(mapOf("diagnostic_session" to value)) }
     }
 
     private fun summaryKey(

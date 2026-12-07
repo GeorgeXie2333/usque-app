@@ -379,7 +379,7 @@ class UsqueVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         // Credential storage is unavailable before unlock; the next start sweeps.
-        settingsExecutor.execute { runCatching { LargeIpcPayload.sweep(handoffDirectory) } }
+        settingsExecutor.execute { val _ = runCatching { LargeIpcPayload.sweep(handoffDirectory) } }
         logStore.resume()
         recordLog(AndroidLogStore.Event.SERVICE_CREATED)
         notifications.createChannel()
@@ -404,14 +404,15 @@ class UsqueVpnService : VpnService() {
         if (clearAllRequested.get() || phase !in setOf("disconnected", "connected", "degraded")) return
         // JNI admits the current download route again and runs the due work
         // outside the status executor. A UI client need not be bound.
-        runCatching {
-            val envelope =
-                JSONObject()
-                    .put("request", JSONObject().put("action", "refresh_due"))
-                    .put("phase", phase)
-                    .put("allow_physical", cataloguePhysicalAllowed())
-            NativeEngine.endpointSubscriptionCommand(settingsPath, envelope.toString(), ByteArray(0), this)
-        }
+        val _ =
+            runCatching {
+                val envelope =
+                    JSONObject()
+                        .put("request", JSONObject().put("action", "refresh_due"))
+                        .put("phase", phase)
+                        .put("allow_physical", cataloguePhysicalAllowed())
+                NativeEngine.endpointSubscriptionCommand(settingsPath, envelope.toString(), ByteArray(0), this)
+            }
     }
 
     @Keep
@@ -477,7 +478,7 @@ class UsqueVpnService : VpnService() {
                             putString("vpn_gate_error", errorCode)
                         }
                 }
-            mainHandler.post { runCatching { request.replyTo?.send(reply) } }
+            mainHandler.post { val _ = runCatching { request.replyTo?.send(reply) } }
         }
     }
 
@@ -785,17 +786,18 @@ class UsqueVpnService : VpnService() {
             settingsApplication.migrateSession(settingsToken, previousGeneration, generation)
         ) {
             settingsExecutor.execute {
-                runCatching {
-                    NativeEngine.networkSettings(
-                        settingsPath,
-                        JSONObject()
-                            .put("command", "observe")
-                            .put("profile", JSONObject.NULL)
-                            .put("session_id", generation.toString())
-                            .put("applying", true)
-                            .toString(),
-                    )
-                }
+                val _ =
+                    runCatching {
+                        NativeEngine.networkSettings(
+                            settingsPath,
+                            JSONObject()
+                                .put("command", "observe")
+                                .put("profile", JSONObject.NULL)
+                                .put("session_id", generation.toString())
+                                .put("applying", true)
+                                .toString(),
+                        )
+                    }
             }
         } else {
             settingsApplication.cancel()
