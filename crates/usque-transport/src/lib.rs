@@ -39,15 +39,6 @@ mod migration_barrier;
 mod netstack;
 mod network_quality;
 mod outbound_packet;
-mod tls_fingerprint;
-#[cfg(feature = "wireguard")]
-pub mod warp_wireguard;
-#[cfg(feature = "wireguard")]
-mod wireguard;
-// Compile the actual Android slab producer in memory-only transport tests.
-#[cfg(test)]
-#[path = "../../usque-android/src/tun_read_slab.rs"]
-mod android_tun_read_slab;
 mod packet_batch;
 mod packet_mux;
 mod packet_pipe;
@@ -73,8 +64,14 @@ mod tcp;
 mod tcp_candidates;
 mod tcp_packet_budget;
 mod telemetry;
+mod tls_fingerprint;
 mod transport_performance;
+pub mod tun_pump;
 mod tunnel;
+#[cfg(feature = "wireguard")]
+pub mod warp_wireguard;
+#[cfg(feature = "wireguard")]
+mod wireguard;
 pub use system_proxy::{
     SystemFlowAuthorizer, SystemFlowIntent, SystemFlowProtocol, SystemProxyRuntime,
 };

@@ -3,13 +3,13 @@ use bytes::Bytes;
 use std::io;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReadyWriteEvent {
+pub enum ReadyWriteEvent {
     Started,
     Finished,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReadyDrainStop {
+pub enum ReadyDrainStop {
     Idle,
     Budget,
     WouldBlock,
@@ -17,14 +17,14 @@ pub(crate) enum ReadyDrainStop {
 }
 
 #[derive(Debug)]
-pub(crate) enum ReadyDrainError<E> {
+pub enum ReadyDrainError<E> {
     Receive(E),
     Write(io::Error),
 }
 
 /// Drain only ready packets through one pending slot. Every write is one IP
 /// packet; WouldBlock and budget exhaustion retain exactly that pending packet.
-pub(crate) fn drain_ready_packets<E>(
+pub fn drain_ready_packets<E>(
     pending: &mut Option<Bytes>,
     batch: &mut ReadyBatch,
     cancelled: impl Fn() -> bool,

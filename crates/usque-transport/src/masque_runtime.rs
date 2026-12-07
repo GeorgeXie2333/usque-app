@@ -51,6 +51,26 @@ struct TunOutbound {
     attachment: CancellationToken,
 }
 
+async fn send_tun_outbound(
+    outgoing: &TrackedSender<TunOutbound>,
+    cancellation: &CancellationToken,
+    packet: OutboundPacket,
+) -> Result<(), TransportError> {
+    crate::h2::validate_ip_packet(&packet)?;
+    let bytes = packet.len();
+    outgoing
+        .send_cancellable(
+            TunOutbound {
+                packet,
+                attachment: cancellation.clone(),
+            },
+            bytes,
+            cancellation,
+        )
+        .await
+        .map_err(|_| TransportError::TunnelClosed)
+}
+
 impl MasqueTunIo {
     /// Own the send state so platform packet pumps can continue receiving and
     /// handling control events while this bounded enqueue waits for capacity.
@@ -74,20 +94,26 @@ impl MasqueTunIo {
     ) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + use<> {
         let outgoing = self.outgoing.clone();
         let cancellation = self.cancellation.clone();
+        async move { send_tun_outbound(&outgoing, &cancellation, packet).await }
+    }
+
+    /// Own one ready TUN batch in a single pending send. Packets are admitted
+    /// in order through the same validated, cancellable per-packet queue as
+    /// [`Self::start_send_packet`]; the first failure ends the batch.
+    pub(crate) fn start_send_batch<P>(
+        &self,
+        packets: Vec<P>,
+    ) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + use<P>
+    where
+        P: Into<OutboundPacket> + Send + 'static,
+    {
+        let outgoing = self.outgoing.clone();
+        let cancellation = self.cancellation.clone();
         async move {
-            crate::h2::validate_ip_packet(&packet)?;
-            let bytes = packet.len();
-            outgoing
-                .send_cancellable(
-                    TunOutbound {
-                        packet,
-                        attachment: cancellation.clone(),
-                    },
-                    bytes,
-                    &cancellation,
-                )
-                .await
-                .map_err(|_| TransportError::TunnelClosed)
+            for packet in packets {
+                send_tun_outbound(&outgoing, &cancellation, packet.into()).await?;
+            }
+            Ok(())
         }
     }
 
@@ -2008,6 +2034,80 @@ mod tests {
         Bytes::from(packet)
     }
 
+    async fn poll_once<F: std::future::Future>(
+        future: std::pin::Pin<&mut F>,
+    ) -> std::task::Poll<F::Output> {
+        let mut future = Some(future);
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(future.take().expect("polled once").poll(cx))
+        })
+        .await
+    }
+
+    fn mutable_udp_packets(ports: std::ops::Range<u16>) -> Vec<BytesMut> {
+        ports
+            .map(|port| BytesMut::from(mux_udp_packet(port).as_ref()))
+            .collect()
+    }
+
+    fn source_port(packet: &[u8]) -> u16 {
+        u16::from_be_bytes([packet[20], packet[21]])
+    }
+
+    #[tokio::test]
+    async fn ready_tun_batch_is_admitted_in_order_through_bounded_capacity() {
+        let (tun_io, mut outgoing, _incoming) = test_tun_io(2, 1);
+        let mut send = std::pin::pin!(tun_io.start_send_batch(mutable_udp_packets(1000..1005)));
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        let mut ports = Vec::new();
+        let mut sent = false;
+        while ports.len() < 5 {
+            tokio::select! {
+                biased;
+                result = &mut send, if !sent => {
+                    result.unwrap();
+                    sent = true;
+                }
+                Some(packet) = outgoing.recv() => {
+                    assert!(!packet.attachment.is_cancelled());
+                    ports.push(source_port(&packet.packet));
+                }
+            }
+        }
+        assert_eq!(ports, [1000, 1001, 1002, 1003, 1004]);
+        if !sent {
+            send.await.unwrap();
+        }
+        assert!(outgoing.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn ready_tun_batch_stops_at_the_first_invalid_packet() {
+        let (tun_io, mut outgoing, _incoming) = test_tun_io(8, 1);
+        let mut packets = mutable_udp_packets(2000..2002);
+        packets.push(BytesMut::from(&[0x45, 0, 0][..]));
+        packets.extend(mutable_udp_packets(2002..2003));
+        assert!(tun_io.start_send_batch(packets).await.is_err());
+        assert_eq!(source_port(&outgoing.try_recv().unwrap().packet), 2000);
+        assert_eq!(source_port(&outgoing.try_recv().unwrap().packet), 2001);
+        assert!(
+            outgoing.try_recv().is_err(),
+            "the invalid packet ends the batch"
+        );
+    }
+
+    #[tokio::test]
+    async fn detaching_tun_cancels_a_batch_waiting_for_capacity() {
+        let (tun_io, mut outgoing, _incoming) = test_tun_io(1, 1);
+        let mut send = std::pin::pin!(tun_io.start_send_batch(mutable_udp_packets(3000..3004)));
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        tun_io.cancellation.cancel();
+        assert!(matches!(send.await, Err(TransportError::TunnelClosed)));
+        let admitted = outgoing.try_recv().unwrap();
+        assert!(admitted.attachment.is_cancelled());
+        assert!(outgoing.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn deferred_frontends_serve_protocol_and_direct_before_exit_and_reuse_ports() {
         struct LocalDirect;
@@ -2726,7 +2826,7 @@ mod tests {
     async fn mutable_slab_backpressure_cancellation_and_close_preserve_queue_capacity() {
         for ending in 0..3 {
             let (io, mut receiver, _incoming) = test_tun_io(1, 1);
-            let mut slab = crate::android_tun_read_slab::TunReadSlab::new();
+            let mut slab = crate::tun_pump::TunReadSlab::new();
             let mut take = |port| {
                 let original = mux_udp_packet(port);
                 slab.prepare(1280).unwrap();

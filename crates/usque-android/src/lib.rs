@@ -4040,8 +4040,6 @@ mod android_runtime;
 mod runtime_stop;
 #[cfg(any(test, target_os = "android"))]
 mod session_pump;
-#[cfg(any(test, target_os = "android"))]
-mod tun_read_slab;
 
 fn continuous_connection_requested(json: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(json)
