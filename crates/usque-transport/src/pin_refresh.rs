@@ -201,7 +201,7 @@ fn spawn_control_driver(
 fn endpoint_pin_tls_config() -> Result<ClientConfig, TransportError> {
     // Keep this path independent of Rustls' process-global provider inference:
     // dependency feature unification must never turn pin refresh into a panic.
-    endpoint_pin_tls_config_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    endpoint_pin_tls_config_with_provider(Arc::new(crate::rustls_provider::ring_provider()))
 }
 
 fn endpoint_pin_tls_config_with_provider(
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn endpoint_pin_tls_config_uses_the_explicit_crypto_provider() {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(crate::rustls_provider::ring_provider());
         let configuration = endpoint_pin_tls_config_with_provider(Arc::clone(&provider))
             .expect("ring supports the safe default TLS versions");
 

@@ -163,7 +163,7 @@ fn expired_credential_closes_gate_even_before_background_timer_runs() {
 fn server_config() -> Arc<rustls::ServerConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificates(ROOT_CA).unwrap().remove(0)).unwrap();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::rustls_provider::ring_provider());
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots),
         provider.clone(),

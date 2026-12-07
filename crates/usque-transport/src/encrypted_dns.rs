@@ -1555,7 +1555,7 @@ fn encrypted_tls_config(mode: ConfigMode) -> Result<ClientConfig, DirectDnsError
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut config =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        ClientConfig::builder_with_provider(Arc::new(crate::rustls_provider::ring_provider()))
             .with_safe_default_protocol_versions()
             .map_err(|_| DirectDnsError::Unsupported)?
             .with_root_certificates(roots)
