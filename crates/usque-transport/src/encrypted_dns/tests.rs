@@ -753,7 +753,7 @@ pub(crate) fn test_certificates(
     leaf.sign(&ca_key, MessageDigest::sha256()).unwrap();
     let leaf = CertificateDer::from(leaf.build().to_der().unwrap());
     let ca = CertificateDer::from(ca.to_der().unwrap());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::rustls_provider::ring_provider());
     let mut server = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
         .unwrap()

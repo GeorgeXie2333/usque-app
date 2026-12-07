@@ -61,7 +61,7 @@ async fn exchange_https(
     state.stage = "inner_tls";
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        crate::rustls_provider::ring_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|_| ())?

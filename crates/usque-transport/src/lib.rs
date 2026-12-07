@@ -54,6 +54,7 @@ mod queue_metrics;
 mod recovery_policy;
 mod relay;
 mod routing_reject;
+mod rustls_provider;
 mod socket;
 mod socks5;
 mod split_dns;

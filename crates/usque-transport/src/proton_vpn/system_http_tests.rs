@@ -61,7 +61,7 @@ fn certificates() -> (Arc<rustls::ServerConfig>, reqwest::Certificate) {
     let der = cert.build().to_der().unwrap();
     let root = reqwest::Certificate::from_der(&der).unwrap();
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        crate::rustls_provider::ring_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()
