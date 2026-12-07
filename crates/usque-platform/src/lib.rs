@@ -31,7 +31,10 @@ pub mod windows_authenticode;
 #[cfg(windows)]
 pub mod windows_vault;
 
-#[cfg(target_os = "macos")]
+// The storage layers above the native Keychain calls are also compiled for
+// Linux unit tests, so the one-approval contract runs on every CI host.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub mod macos_keychain;
 
 #[cfg(target_os = "macos")]

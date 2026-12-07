@@ -3202,6 +3202,7 @@ dependencies = [
  "core-foundation",
  "libc",
  "libloading 0.9.1",
+ "ring",
  "security-framework",
  "serde",
  "sha2",

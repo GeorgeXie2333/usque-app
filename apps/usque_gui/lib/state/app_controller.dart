@@ -3517,6 +3517,40 @@ class AppController extends ChangeNotifier {
   ProfileIdentityState identityState(String profileId) =>
       profileIdentityStates[profileId] ?? ProfileIdentityState.missing;
 
+  /// macOS asks once per Usque build before the Engine may open saved
+  /// accounts. One approval opens every account, so the request can come from
+  /// an explained action instead of from the middle of a connection attempt.
+  bool get keychainAccessPending =>
+      defaultTargetPlatform == TargetPlatform.macOS &&
+      _engine is MacosKeychainClient &&
+      !profileIdentitiesLoading &&
+      profiles.any(
+        (profile) => identityState(profile.id) == ProfileIdentityState.locked,
+      );
+
+  /// A read-only identity check that may show the single Keychain dialog.
+  Future<bool> allowKeychainAccess() async {
+    final engine = _engine;
+    if (busy || !keychainAccessPending || engine is! MacosKeychainClient) {
+      return false;
+    }
+    final target = identityState(activeProfileId) == ProfileIdentityState.locked
+        ? activeProfileId
+        : profiles
+              .firstWhere(
+                (profile) =>
+                    identityState(profile.id) == ProfileIdentityState.locked,
+              )
+              .id;
+    return _run(() async {
+      await (engine as MacosKeychainClient).getInitialIdentityState(
+        target,
+        allowKeychainInteraction: true,
+      );
+      await _refreshProfileCatalog();
+    }, affectsConnection: false);
+  }
+
   ProfileIdentityStatus identityStatus(String profileId) =>
       profileIdentityStatuses[profileId] ??
       ProfileIdentityStatus(state: identityState(profileId));

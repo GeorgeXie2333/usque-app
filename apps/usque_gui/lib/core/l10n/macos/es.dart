@@ -3,6 +3,10 @@ const kMacDesktopEs = <String, String>{
       "Conecta para desbloquear esta cuenta en el llavero.",
   "macos_keychain_permission":
       "El acceso a la cuenta está pendiente. Pulsa «Conectar» para volver a intentarlo y permite que Usque lea la cuenta de tu llavero de inicio de sesión.",
+  "macos_keychain_unlock_title": "Permitir acceso al llavero",
+  "macos_keychain_unlock_body":
+      "macOS pide tu aprobación antes de que Usque pueda abrir tus cuentas guardadas. Introduce tu contraseña de inicio de sesión y elige «Permitir siempre». Una sola aprobación abre todas las cuentas hasta la próxima actualización de Usque.",
+  "macos_keychain_unlock": "Permitir acceso",
   "macos_service_title": "Servicio en segundo plano de macOS",
   "macos_service_admin_hint":
       "Se necesita autorización de administrador para reparar el servicio, restaurar la red o desinstalar el servicio.",
