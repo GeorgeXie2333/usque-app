@@ -1188,19 +1188,30 @@ async fn run_packet_mux(
                 let Some(packet) = packet else {
                     break;
                 };
-                let queue_entry = proxy_outgoing.start_entry(packet.len());
-                let mut packet = packet
-                    .try_into_mut()
-                    .unwrap_or_else(|packet| bytes::BytesMut::from(packet.as_ref()));
-                if flows.route_outgoing(PacketOrigin::Proxy, &mut packet) {
-                    pending_send.set(Some(send_mux_batch(
-                        sender.clone(),
-                        vec![MuxOutbound {
+                // Userspace-stack packets have no DIRECT decision: route every
+                // already-queued packet, in order, into one admission.
+                let mut batch = Vec::new();
+                let mut batch_bytes = 0;
+                let mut next = Some(packet);
+                while let Some(packet) = next.take() {
+                    let queue_entry = proxy_outgoing.start_entry(packet.len());
+                    let mut packet = packet
+                        .try_into_mut()
+                        .unwrap_or_else(|packet| bytes::BytesMut::from(packet.as_ref()));
+                    if flows.route_outgoing(PacketOrigin::Proxy, &mut packet) {
+                        batch_bytes += packet.len();
+                        batch.push(MuxOutbound {
                             packet,
                             attachment: None,
                             entry: Some(queue_entry),
-                        }],
-                    )));
+                        });
+                    }
+                    if mux_batch_has_room(&batch, batch_bytes) && rx.rx_ready() {
+                        next = rx.try_recv();
+                    }
+                }
+                if !batch.is_empty() {
+                    pending_send.set(Some(send_mux_batch(sender.clone(), batch)));
                 }
                 // Rejected packets and cancelled admissions release accounting by RAII.
             }
@@ -2688,6 +2699,7 @@ mod tests {
 
     struct DrainHarness {
         tun_io: MasqueTunIo,
+        proxy: crate::packet_pipe::PacketSender,
         inner_rx: TrackedReceiver<OutboundPacket>,
         cancellation: CancellationToken,
         task: tokio::task::JoinHandle<()>,
@@ -2698,7 +2710,11 @@ mod tests {
             let (mut tunnel, inner_rx, managed_incoming) =
                 ManagedTunnelRuntime::packet_mux_test_channels(inner_capacity);
             let (tun_io, raw_rx, _incoming) = test_tun_io(raw_capacity, 1);
-            let (proxy_pipe, _proxy_client) = WakingPipe::bounded(4);
+            let (proxy_pipe, proxy_client) = WakingPipe::bounded(64);
+            let WakingPipe {
+                rx: proxy_responses,
+                tx: proxy,
+            } = proxy_client;
             let cancellation = CancellationToken::new();
             let (router, incoming) = DirectGatewayRouter::start(
                 &Profile::default(),
@@ -2714,7 +2730,7 @@ mod tests {
             let task_cancellation = cancellation.clone();
             let task = tokio::spawn(async move {
                 let _managed_incoming = managed_incoming;
-                let _proxy_client = _proxy_client;
+                let _proxy_responses = proxy_responses;
                 run_packet_mux(
                     &mut tunnel,
                     proxy_pipe,
@@ -2729,6 +2745,7 @@ mod tests {
             });
             Self {
                 tun_io,
+                proxy,
                 inner_rx,
                 cancellation,
                 task,
@@ -2790,6 +2807,29 @@ mod tests {
         .expect("ready TUN packets were not drained behind one admission");
         for id in 1..=40 {
             assert_eq!(flow_and_sequence(&harness.next_inner().await), (40_000, id));
+        }
+        assert!(harness.inner_rx.try_recv().is_err());
+        harness.stop().await;
+    }
+
+    #[tokio::test]
+    async fn packet_mux_drains_queued_proxy_packets_behind_one_admission_in_order() {
+        let mut harness = DrainHarness::start(1, 8).await;
+        for sequence in 0..40 {
+            harness
+                .proxy
+                .send_async(&mux_flow_packet(43_000, sequence))
+                .await;
+        }
+        timeout(Duration::from_secs(1), async {
+            while harness.proxy.capacity() != 64 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("ready proxy packets were not drained behind one admission");
+        for sequence in 0..40 {
+            assert_eq!(flow_and_sequence(&harness.next_inner().await).1, sequence);
         }
         assert!(harness.inner_rx.try_recv().is_err());
         harness.stop().await;
