@@ -1135,11 +1135,9 @@ async fn run_packet_mux(
                     && !attachment.is_cancelled()
                     && flows.route_inspected_outgoing(&mut packet, inspection)
                 {
-                    pending_send.set(Some(send_mux_packet(
+                    pending_send.set(Some(send_mux_batch(
                         sender.clone(),
-                        packet,
-                        Some(attachment),
-                        None,
+                        vec![MuxOutbound::tun(packet, attachment)],
                     )));
                 }
             }
@@ -1147,34 +1145,43 @@ async fn run_packet_mux(
                 let Some(packet) = packet else {
                     break;
                 };
-                let TunOutbound { packet, attachment } = packet;
-                if attachment.is_cancelled() {
-                    continue;
+                // Route every packet already queued behind this wakeup, in
+                // order, into one admission. A packet that needs a DIRECT
+                // decision ends the drain: later packets stay queued until
+                // that decision returns the router, exactly as before.
+                let mut batch = Vec::new();
+                let mut batch_bytes = 0;
+                let mut next = Some(packet);
+                while let Some(TunOutbound { packet, attachment }) = next.take() {
+                    if !attachment.is_cancelled() {
+                        let mut packet = packet.into_mut();
+                        let inspection = flows.inspect_outgoing(PacketOrigin::Tunnel, &packet);
+                        if !inspection.is_owned() {
+                            let router = direct_router
+                                .take()
+                                .expect("one owned direct route at a time");
+                            pending_direct_attachment = Some(attachment.clone());
+                            pending_direct.set(Some(route_mux_direct_packet(
+                                router,
+                                RoutedTunPacket {
+                                    packet,
+                                    attachment,
+                                    inspection,
+                                },
+                            )));
+                            break;
+                        }
+                        if flows.route_inspected_outgoing(&mut packet, inspection) {
+                            batch_bytes += packet.len();
+                            batch.push(MuxOutbound::tun(packet, attachment));
+                        }
+                    }
+                    if mux_batch_has_room(&batch, batch_bytes) {
+                        next = raw_outgoing.try_recv().ok();
+                    }
                 }
-                let mut packet = packet.into_mut();
-                let inspection = flows.inspect_outgoing(PacketOrigin::Tunnel, &packet);
-                if !inspection.is_owned() {
-                    let router = direct_router
-                        .take()
-                        .expect("one owned direct route at a time");
-                    pending_direct_attachment = Some(attachment.clone());
-                    pending_direct.set(Some(route_mux_direct_packet(
-                        router,
-                        RoutedTunPacket {
-                            packet,
-                            attachment,
-                            inspection,
-                        },
-                    )));
-                    continue;
-                }
-                if flows.route_inspected_outgoing(&mut packet, inspection) {
-                    pending_send.set(Some(send_mux_packet(
-                        sender.clone(),
-                        packet,
-                        Some(attachment),
-                        None,
-                    )));
+                if !batch.is_empty() {
+                    pending_send.set(Some(send_mux_batch(sender.clone(), batch)));
                 }
             }
             MuxEvent::Proxy(packet) => {
@@ -1186,11 +1193,13 @@ async fn run_packet_mux(
                     .try_into_mut()
                     .unwrap_or_else(|packet| bytes::BytesMut::from(packet.as_ref()));
                 if flows.route_outgoing(PacketOrigin::Proxy, &mut packet) {
-                    pending_send.set(Some(send_mux_packet(
+                    pending_send.set(Some(send_mux_batch(
                         sender.clone(),
-                        packet,
-                        None,
-                        Some(queue_entry),
+                        vec![MuxOutbound {
+                            packet,
+                            attachment: None,
+                            entry: Some(queue_entry),
+                        }],
                     )));
                 }
                 // Rejected packets and cancelled admissions release accounting by RAII.
@@ -1313,12 +1322,61 @@ async fn wait_mux_pending<F: std::future::Future>(
     }
 }
 
-async fn send_mux_packet(
-    sender: crate::netstack::ManagedTunnelSender,
+/// One routed packet owned by the mux's single pending transport admission.
+struct MuxOutbound {
     packet: BytesMut,
     attachment: Option<CancellationToken>,
     entry: Option<crate::queue_metrics::QueueEntry>,
+}
+
+impl MuxOutbound {
+    fn tun(packet: BytesMut, attachment: CancellationToken) -> Self {
+        Self {
+            packet,
+            attachment: Some(attachment),
+            entry: None,
+        }
+    }
+}
+
+/// Packets drained by one mux wakeup share a single pending admission. Each
+/// packet is still admitted in order, raced against its own TUN attachment,
+/// and completes its queue entry only after successful admission.
+const MUX_BATCH_PACKETS: usize = MAX_PACKET_BATCH_PACKETS;
+const MUX_BATCH_BYTES: usize = MAX_PACKET_BATCH_BYTES;
+
+fn mux_batch_has_room(batch: &[MuxOutbound], bytes: usize) -> bool {
+    batch.len() < MUX_BATCH_PACKETS && bytes + u16::MAX as usize <= MUX_BATCH_BYTES
+}
+
+async fn send_mux_batch(
+    sender: crate::netstack::ManagedTunnelSender,
+    batch: Vec<MuxOutbound>,
 ) -> Option<Result<(), TransportError>> {
+    for outbound in batch {
+        match send_mux_packet(&sender, outbound).await {
+            // A detached TUN attachment discards only its own packets.
+            None | Some(Ok(())) => {}
+            Some(Err(TransportError::TunnelClosed)) => {
+                return Some(Err(TransportError::TunnelClosed));
+            }
+            Some(Err(error)) => {
+                tracing::warn!(%error, "discarded a packet rejected by the MASQUE sender");
+            }
+        }
+    }
+    Some(Ok(()))
+}
+
+async fn send_mux_packet(
+    sender: &crate::netstack::ManagedTunnelSender,
+    outbound: MuxOutbound,
+) -> Option<Result<(), TransportError>> {
+    let MuxOutbound {
+        packet,
+        attachment,
+        entry,
+    } = outbound;
     let cancelled = async {
         match attachment {
             Some(token) => token.cancelled().await,
@@ -2626,6 +2684,191 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    struct DrainHarness {
+        tun_io: MasqueTunIo,
+        inner_rx: TrackedReceiver<OutboundPacket>,
+        cancellation: CancellationToken,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl DrainHarness {
+        async fn start(inner_capacity: usize, raw_capacity: usize) -> Self {
+            let (mut tunnel, inner_rx, managed_incoming) =
+                ManagedTunnelRuntime::packet_mux_test_channels(inner_capacity);
+            let (tun_io, raw_rx, _incoming) = test_tun_io(raw_capacity, 1);
+            let (proxy_pipe, _proxy_client) = WakingPipe::bounded(4);
+            let cancellation = CancellationToken::new();
+            let (router, incoming) = DirectGatewayRouter::start(
+                &Profile::default(),
+                Arc::new(GeoDirectPolicy::disabled()),
+                noop_socket_protector(),
+                Arc::new(crate::netstack::TrafficCounters::default()),
+                None,
+                &cancellation,
+            )
+            .await
+            .unwrap();
+            let (tun_sink, _tun_sink_rx) = watch::channel(None);
+            let task_cancellation = cancellation.clone();
+            let task = tokio::spawn(async move {
+                let _managed_incoming = managed_incoming;
+                let _proxy_client = _proxy_client;
+                run_packet_mux(
+                    &mut tunnel,
+                    proxy_pipe,
+                    raw_rx,
+                    DirectGatewayMux { router, incoming },
+                    tun_sink,
+                    &task_cancellation,
+                    NetworkQualityTelemetry::default(),
+                    Arc::default(),
+                )
+                .await;
+            });
+            Self {
+                tun_io,
+                inner_rx,
+                cancellation,
+                task,
+            }
+        }
+
+        async fn next_inner(&mut self) -> Bytes {
+            timeout(Duration::from_secs(1), self.inner_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .freeze()
+        }
+
+        async fn stop(self) {
+            self.cancellation.cancel();
+            timeout(Duration::from_secs(1), self.task)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    /// One UDP flow per source port; the IP identification orders its packets.
+    fn mux_flow_packet(source_port: u16, sequence: u16) -> BytesMut {
+        let mut packet = BytesMut::from(mux_udp_packet(source_port).as_ref());
+        packet[4..6].copy_from_slice(&sequence.to_be_bytes());
+        packet
+    }
+
+    fn flow_and_sequence(packet: &[u8]) -> (u16, u16) {
+        (
+            u16::from_be_bytes([packet[20], packet[21]]),
+            u16::from_be_bytes([packet[4], packet[5]]),
+        )
+    }
+
+    #[tokio::test]
+    async fn packet_mux_drains_queued_tun_packets_behind_one_admission_in_order() {
+        let mut harness = DrainHarness::start(1, 64).await;
+        // The first packet of a flow takes the DIRECT decision path.
+        harness
+            .tun_io
+            .start_send_batch(vec![mux_flow_packet(40_000, 0)])
+            .await
+            .unwrap();
+        assert_eq!(flow_and_sequence(&harness.next_inner().await), (40_000, 0));
+
+        let packets = (1..=40).map(|id| mux_flow_packet(40_000, id)).collect();
+        harness.tun_io.start_send_batch(packets).await.unwrap();
+        // The transport queue holds one packet. Every other ready packet has
+        // nevertheless left the TUN queue for the mux's single admission.
+        timeout(Duration::from_secs(1), async {
+            while harness.tun_io.outgoing.capacity() != harness.tun_io.outgoing.max_capacity() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("ready TUN packets were not drained behind one admission");
+        for id in 1..=40 {
+            assert_eq!(flow_and_sequence(&harness.next_inner().await), (40_000, id));
+        }
+        assert!(harness.inner_rx.try_recv().is_err());
+        harness.stop().await;
+    }
+
+    #[tokio::test]
+    async fn packet_mux_drain_stops_at_a_new_flow_and_preserves_order() {
+        let mut harness = DrainHarness::start(64, 64).await;
+        harness
+            .tun_io
+            .start_send_batch(vec![mux_flow_packet(41_000, 0)])
+            .await
+            .unwrap();
+        assert_eq!(flow_and_sequence(&harness.next_inner().await), (41_000, 0));
+
+        harness
+            .tun_io
+            .start_send_batch(vec![
+                mux_flow_packet(41_000, 1),
+                mux_flow_packet(41_000, 2),
+                mux_flow_packet(41_001, 0),
+                mux_flow_packet(41_000, 3),
+                mux_flow_packet(41_001, 1),
+            ])
+            .await
+            .unwrap();
+        let mut order = Vec::new();
+        for _ in 0..5 {
+            order.push(flow_and_sequence(&harness.next_inner().await));
+        }
+        assert_eq!(
+            order,
+            [
+                (41_000, 1),
+                (41_000, 2),
+                (41_001, 0),
+                (41_000, 3),
+                (41_001, 1)
+            ]
+        );
+        harness.stop().await;
+    }
+
+    #[tokio::test]
+    async fn packet_mux_drain_discards_only_packets_of_a_cancelled_attachment() {
+        let mut harness = DrainHarness::start(64, 64).await;
+        harness
+            .tun_io
+            .start_send_batch(vec![mux_flow_packet(42_000, 0)])
+            .await
+            .unwrap();
+        assert_eq!(flow_and_sequence(&harness.next_inner().await), (42_000, 0));
+        let old = CancellationToken::new();
+        for (sequence, attachment) in [
+            (1, CancellationToken::new()),
+            (2, old.clone()),
+            (3, CancellationToken::new()),
+        ] {
+            let packet = OutboundPacket::from(mux_flow_packet(42_000, sequence));
+            let length = packet.len();
+            harness
+                .tun_io
+                .outgoing
+                .send(TunOutbound { packet, attachment }, length)
+                .await
+                .unwrap();
+        }
+        old.cancel();
+        let mut order = Vec::new();
+        for _ in 0..2 {
+            order.push(flow_and_sequence(&harness.next_inner().await));
+        }
+        assert_eq!(order, [(42_000, 1), (42_000, 3)]);
+        assert!(
+            timeout(Duration::from_millis(50), harness.inner_rx.recv())
+                .await
+                .is_err()
+        );
+        harness.stop().await;
     }
 
     #[tokio::test]
