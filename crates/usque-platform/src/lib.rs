@@ -5,7 +5,9 @@ use zeroize::Zeroizing;
 
 pub mod packet_ring;
 
-#[cfg(target_os = "macos")]
+// Pure framing code; also compiled on Linux so the shared Unix TUN pump
+// exercises Darwin frames in Linux tests.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod darwin_packet;
 
 #[cfg(target_os = "macos")]

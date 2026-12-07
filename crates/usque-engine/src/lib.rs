@@ -131,6 +131,8 @@ mod linux_observation;
 mod linux_runtime;
 #[cfg(target_os = "linux")]
 mod linux_socket;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_tun_pump;
 
 #[cfg(windows)]
 pub mod windows_ipc;

@@ -2,24 +2,26 @@
 
 use super::*;
 use std::{future::Future, pin::Pin};
+use usque_transport::tun_pump::{ReadyBatch, ReadyRead, ReadyReadStop, collect_ready_packets};
 
 /// The production implementation transfers owned enqueue state; the receive
-/// half remains available while its packet waits for transport capacity.
+/// half remains available while its packets wait for transport capacity.
 trait PacketTransport: Send + 'static {
-    fn start_send(
+    /// Admit one ordered batch of uploaded packets through one owned send.
+    fn start_send_batch(
         &self,
-        packet: Bytes,
+        packets: Vec<Bytes>,
     ) -> impl Future<Output = Result<(), TransportError>> + Send + 'static + use<Self>;
     fn receive(&mut self) -> impl Future<Output = Result<Bytes, TransportError>> + Send;
     fn try_receive(&mut self) -> Result<Option<Bytes>, TransportError>;
 }
 
 impl PacketTransport for TunPacketIo {
-    fn start_send(
+    fn start_send_batch(
         &self,
-        packet: Bytes,
+        packets: Vec<Bytes>,
     ) -> impl Future<Output = Result<(), TransportError>> + Send + 'static + use<> {
-        self.start_send_owned_packet(packet)
+        self.start_send_owned_batch(packets)
     }
 
     async fn receive(&mut self) -> Result<Bytes, TransportError> {
@@ -119,11 +121,34 @@ async fn run_packet_pump<T, P>(
         if cancellation.is_cancelled() {
             break;
         }
-        // There is exactly one AgentToEngine consumer. Do not take a second
-        // packet from the ring while the first owned enqueue waits for space.
+        // There is exactly one AgentToEngine consumer. Take the packets that
+        // are already published, within one ready budget, and do not take more
+        // while that owned batch waits for transport space.
         if upload.as_ref().get_ref().is_none() && ring_readable {
             match mapping.ring().try_pop(PacketDirection::AgentToEngine) {
-                Ok(Some(packet)) => upload.set(Some(tun_io.start_send(Bytes::from(packet)))),
+                Ok(Some(packet)) => {
+                    let mut budget = ReadyBatch::new();
+                    budget.completed(packet.len());
+                    let mut packets = vec![Bytes::from(packet)];
+                    // Ring records are already bounded; only the packet count,
+                    // the current byte total and the soft time limit apply here.
+                    let stop = collect_ready_packets(
+                        &mut packets,
+                        &mut budget,
+                        0,
+                        || cancellation.is_cancelled(),
+                        || match mapping.ring().try_pop(PacketDirection::AgentToEngine) {
+                            Ok(Some(packet)) => ReadyRead::Packet(Bytes::from(packet)),
+                            Ok(None) => ReadyRead::WouldBlock,
+                            // The ordinary pop below reports a corrupt ring.
+                            Err(_) => ReadyRead::Deferred,
+                        },
+                    );
+                    if stop == ReadyReadStop::Idle {
+                        ring_readable = false;
+                    }
+                    upload.set(Some(tun_io.start_send_batch(packets)));
+                }
                 Ok(None) => ring_readable = false,
                 Err(error) => {
                     report_pump_failure(
