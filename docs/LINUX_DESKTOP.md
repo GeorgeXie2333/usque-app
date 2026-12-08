@@ -176,6 +176,12 @@ service**. Authorization or package-manager lock failures can be retried. A
 missing or incompatible deb/rpm installation requires reinstalling the same
 verified package format with its package manager.
 
+When the Agent refuses an Engine connection, `journalctl -u usque-agent` records
+a `Linux Agent connection rejected` warning. It contains the stage, a fixed
+`linux_agent_rejection` code such as `trusted_file_links` or
+`engine_executable`, and an OS error number when one applies. It never contains
+paths, process identifiers, environment values or mapping names.
+
 Linux network recovery has its own protected journal under `/var/lib/usque`.
 It records only Linux resources and ownership, independent of Windows
 HANDLE/SID/WFP state. Recovery attempts only owned changes. A failed restore

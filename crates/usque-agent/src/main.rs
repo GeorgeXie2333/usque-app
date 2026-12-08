@@ -80,8 +80,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let arguments = Arguments::parse();
+    // Without RUST_LOG, EnvFilter defaults to ERROR and would drop the
+    // sanitized warnings that explain rejected Engine connections.
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
         .init();
     if arguments.validate_only {
         return Ok(usque_agent::linux::server::validate_only()?);

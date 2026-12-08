@@ -31,7 +31,12 @@ impl InstallRecord {
         let architecture = match std::env::consts::ARCH {
             "x86_64" => "amd64",
             "aarch64" => "arm64",
-            _ => return Err(denied("unsupported Agent architecture")),
+            _ => {
+                return Err(denied(
+                    Rejection::InstallationRecord,
+                    "unsupported Agent architecture",
+                ));
+            }
         };
         if self.schema_version != 1
             || self.protocol_version != crate::AGENT_PROTOCOL_VERSION
@@ -45,6 +50,7 @@ impl InstallRecord {
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         {
             return Err(denied(
+                Rejection::InstallationRecord,
                 "incompatible or malformed Linux installation record",
             ));
         }
@@ -81,17 +87,21 @@ impl CallerPolicy {
     pub fn load() -> io::Result<Self> {
         let mut file = open_trusted_file(Path::new(INSTALL_RECORD_PATH))?;
         if file.metadata()?.len() > 16 * 1024 {
-            return Err(denied("installation record too large"));
+            return Err(denied(
+                Rejection::InstallationRecord,
+                "installation record too large",
+            ));
         }
         let mut bytes = Vec::new();
         file.by_ref().take(16 * 1024 + 1).read_to_end(&mut bytes)?;
-        let record: InstallRecord =
-            serde_json::from_slice(&bytes).map_err(|_| denied("invalid installation record"))?;
+        let record: InstallRecord = serde_json::from_slice(&bytes)
+            .map_err(|_| denied(Rejection::InstallationRecord, "invalid installation record"))?;
         record.validate()?;
         let mut engine = open_trusted_file(Path::new(ENGINE_PATH))?;
         let digest = hash_file(&mut engine)?;
         if digest != record.engine_sha256 {
             return Err(denied(
+                Rejection::InstallationRecord,
                 "installed Engine digest does not match installation",
             ));
         }
@@ -104,7 +114,10 @@ impl CallerPolicy {
 
     pub fn authenticate(&self, peer: PeerCredentials) -> io::Result<AuthenticatedPeer> {
         if peer.uid == 0 {
-            return Err(denied("the Engine must run as a regular user"));
+            return Err(denied(
+                Rejection::RootCaller,
+                "the Engine must run as a regular user",
+            ));
         }
         // A pidfd pins the process independently of PID reuse. It is not sent
         // over IPC or persisted as part of the recovery identity.
@@ -118,7 +131,12 @@ impl CallerPolicy {
         let start_time = process_start_time(peer.process_id)?;
         self.verified
             .lock()
-            .map_err(|_| denied("Engine mapping verification unavailable"))?
+            .map_err(|_| {
+                denied(
+                    Rejection::VerificationState,
+                    "Engine mapping verification unavailable",
+                )
+            })?
             .retain(|(pid, start), _| process_start_time(*pid).is_ok_and(|time| time == *start));
         let identity = AuthenticatedPeer {
             credentials: peer,
@@ -133,23 +151,34 @@ impl CallerPolicy {
         identity.ensure_alive()?;
         let pid = identity.credentials.process_id;
         if process_start_time(pid)? != identity.start_time {
-            return Err(denied("Engine process identity changed"));
+            return Err(denied(
+                Rejection::ProcessIdentity,
+                "Engine process identity changed",
+            ));
         }
         let executable = File::open(format!("/proc/{pid}/exe"))?.metadata()?;
         let installed = self.engine.metadata()?;
         if executable.dev() != installed.dev() || executable.ino() != installed.ino() {
-            return Err(denied("Agent caller is not the installed Engine"));
+            return Err(denied(
+                Rejection::EngineExecutable,
+                "Agent caller is not the installed Engine",
+            ));
         }
         let namespace = fs::metadata(format!("/proc/{pid}/ns/net"))?;
         let local = fs::metadata("/proc/self/ns/net")?;
         if namespace.ino() != local.ino() || namespace.dev() != local.dev() {
-            return Err(denied("Engine network namespace differs from Agent"));
+            return Err(denied(
+                Rejection::NetworkNamespace,
+                "Engine network namespace differs from Agent",
+            ));
         }
         {
-            let mut verified = self
-                .verified
-                .lock()
-                .map_err(|_| denied("Engine mapping verification unavailable"))?;
+            let mut verified = self.verified.lock().map_err(|_| {
+                denied(
+                    Rejection::VerificationState,
+                    "Engine mapping verification unavailable",
+                )
+            })?;
             let key = (pid, identity.start_time);
             let mut known = verified.get(&key).cloned().unwrap_or_default();
             verify_process_loading(pid, &mut known)?;
@@ -167,14 +196,22 @@ impl CallerPolicy {
         let ids = status
             .lines()
             .find_map(|line| line.strip_prefix("Uid:"))
-            .ok_or_else(|| denied("Engine process credentials unavailable"))?;
+            .ok_or_else(|| {
+                denied(
+                    Rejection::ProcessIdentity,
+                    "Engine process credentials unavailable",
+                )
+            })?;
         let ids = ids
             .split_whitespace()
             .map(str::parse::<u32>)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| denied("invalid process credentials"))?;
+            .map_err(|_| denied(Rejection::ProcessIdentity, "invalid process credentials"))?;
         if ids.len() != 4 || ids.iter().any(|uid| *uid != identity.credentials.uid) {
-            return Err(denied("Engine process user changed"));
+            return Err(denied(
+                Rejection::ProcessIdentity,
+                "Engine process user changed",
+            ));
         }
         Ok(())
     }
@@ -185,7 +222,10 @@ impl CallerPolicy {
 fn verify_process_loading(pid: u32, known: &mut HashSet<MappingIdentity>) -> io::Result<()> {
     let environment = fs::read(format!("/proc/{pid}/environ"))?;
     if environment.len() > 128 * 1024 {
-        return Err(denied("Engine environment exceeds limit"));
+        return Err(denied(
+            Rejection::LoaderEnvironment,
+            "Engine environment exceeds limit",
+        ));
     }
     for variable in environment.split(|byte| *byte == 0) {
         let key = variable
@@ -193,7 +233,10 @@ fn verify_process_loading(pid: u32, known: &mut HashSet<MappingIdentity>) -> io:
             .next()
             .unwrap_or_default();
         if unsafe_loader_variable(key) {
-            return Err(denied("Engine has an unsafe loader environment"));
+            return Err(denied(
+                Rejection::LoaderEnvironment,
+                "Engine has an unsafe loader environment",
+            ));
         }
     }
     // PR_SET_DUMPABLE=0 makes proc symlink ownership root even for a normal
@@ -202,6 +245,7 @@ fn verify_process_loading(pid: u32, known: &mut HashSet<MappingIdentity>) -> io:
     // this protected process's executable/maps.
     if fs::symlink_metadata(format!("/proc/{pid}/exe"))?.uid() != 0 {
         return Err(denied(
+            Rejection::DumpProtection,
             "Engine must disable ptrace and core dumps before Agent IPC",
         ));
     }
@@ -210,7 +254,10 @@ fn verify_process_loading(pid: u32, known: &mut HashSet<MappingIdentity>) -> io:
         .take(8 * 1024 * 1024 + 1)
         .read_to_string(&mut mappings)?;
     if mappings.len() > 8 * 1024 * 1024 {
-        return Err(denied("Engine memory mappings exceed limit"));
+        return Err(denied(
+            Rejection::ExecutableMapping,
+            "Engine memory mappings exceed limit",
+        ));
     }
     verify_mappings(
         &executable_mappings(&mappings)?,
@@ -230,13 +277,19 @@ fn verify_mappings(
     for line in mappings {
         let parts: Vec<_> = line.split_whitespace().collect();
         if parts.len() < 5 {
-            return Err(denied("invalid Engine memory mapping"));
+            return Err(denied(
+                Rejection::ExecutableMapping,
+                "invalid Engine memory mapping",
+            ));
         }
         if !parts[1].contains('x') {
             continue;
         }
         if parts[1].contains('w') {
-            return Err(denied("Engine has writable executable memory"));
+            return Err(denied(
+                Rejection::ExecutableMapping,
+                "Engine has writable executable memory",
+            ));
         }
         if parts
             .get(5)
@@ -247,21 +300,40 @@ fn verify_mappings(
         let (path, deleted) = match parts.as_slice() {
             [_, _, _, _, _, path] => (*path, false),
             [_, _, _, _, _, path, "(deleted)"] => (*path, true),
-            _ => return Err(denied("Engine has an untrusted executable mapping")),
+            _ => {
+                return Err(denied(
+                    Rejection::ExecutableMapping,
+                    "Engine has an untrusted executable mapping",
+                ));
+            }
         };
         if !path.starts_with('/') || parts[4] == "0" {
-            return Err(denied("Engine has an untrusted executable mapping"));
+            return Err(denied(
+                Rejection::ExecutableMapping,
+                "Engine has an untrusted executable mapping",
+            ));
         }
-        let (major, minor) = parts[3]
-            .split_once(':')
-            .ok_or_else(|| denied("invalid Engine mapping device"))?;
-        let major =
-            u32::from_str_radix(major, 16).map_err(|_| denied("invalid Engine mapping device"))?;
-        let minor =
-            u32::from_str_radix(minor, 16).map_err(|_| denied("invalid Engine mapping device"))?;
+        let (major, minor) = parts[3].split_once(':').ok_or_else(|| {
+            denied(
+                Rejection::ExecutableMapping,
+                "invalid Engine mapping device",
+            )
+        })?;
+        let major = u32::from_str_radix(major, 16).map_err(|_| {
+            denied(
+                Rejection::ExecutableMapping,
+                "invalid Engine mapping device",
+            )
+        })?;
+        let minor = u32::from_str_radix(minor, 16).map_err(|_| {
+            denied(
+                Rejection::ExecutableMapping,
+                "invalid Engine mapping device",
+            )
+        })?;
         let inode = parts[4]
             .parse::<u64>()
-            .map_err(|_| denied("invalid Engine mapping inode"))?;
+            .map_err(|_| denied(Rejection::ExecutableMapping, "invalid Engine mapping inode"))?;
         let identity = MappingIdentity {
             path: path.to_owned(),
             device: (major, minor),
@@ -272,12 +344,16 @@ fn verify_mappings(
         }
         if deleted {
             return Err(denied(
+                Rejection::ExecutableMapping,
                 "Engine maps a replaced file that was not verified before replacement",
             ));
         }
         trusted(Path::new(path), (major, minor), inode)?;
         if known.len() >= MAX_VERIFIED_MAPPINGS {
-            return Err(denied("Engine executable mappings exceed limit"));
+            return Err(denied(
+                Rejection::ExecutableMapping,
+                "Engine executable mappings exceed limit",
+            ));
         }
         known.insert(identity);
     }
@@ -297,6 +373,7 @@ fn file_has_identity(file: &File, device: (u32, u32), inode: u64) -> io::Result<
             || device == superblock_device(file)?);
     if !matches {
         return Err(denied(
+            Rejection::MappingIdentity,
             "Engine loaded executable code outside its trusted installation",
         ));
     }
@@ -311,19 +388,27 @@ fn superblock_device(file: &File) -> io::Result<(u32, u32)> {
         .lines()
         .find_map(|line| line.strip_prefix("mnt_id:"))
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .ok_or_else(|| denied("trusted file mount is unavailable"))?;
+        .ok_or_else(|| {
+            denied(
+                Rejection::TrustedFileMount,
+                "trusted file mount is unavailable",
+            )
+        })?;
     let mut mountinfo = String::new();
     File::open("/proc/self/mountinfo")?
         .take(4 * 1024 * 1024 + 1)
         .read_to_string(&mut mountinfo)?;
     if mountinfo.len() > 4 * 1024 * 1024 {
-        return Err(denied("mount table exceeds limit"));
+        return Err(denied(
+            Rejection::TrustedFileMount,
+            "mount table exceeds limit",
+        ));
     }
     mount_device(&mountinfo, mount_id)
 }
 
 fn mount_device(mountinfo: &str, mount_id: u64) -> io::Result<(u32, u32)> {
-    let invalid = || denied("invalid mount table");
+    let invalid = || denied(Rejection::TrustedFileMount, "invalid mount table");
     for line in mountinfo.lines() {
         let mut fields = line.split_whitespace();
         if fields.next().and_then(|id| id.parse::<u64>().ok()) != Some(mount_id) {
@@ -338,7 +423,10 @@ fn mount_device(mountinfo: &str, mount_id: u64) -> io::Result<(u32, u32)> {
             minor.parse().map_err(|_| invalid())?,
         ));
     }
-    Err(denied("trusted file mount is unavailable"))
+    Err(denied(
+        Rejection::TrustedFileMount,
+        "trusted file mount is unavailable",
+    ))
 }
 
 /// File-backed executable VMAs must still contain the installed file pages.
@@ -359,7 +447,10 @@ fn executable_mappings(smaps: &str) -> io::Result<Vec<&str>> {
                     .all(|byte| byte.is_ascii_hexdigit())
         }) {
             if executable && fields != 15 {
-                return Err(denied("incomplete Engine executable page accounting"));
+                return Err(denied(
+                    Rejection::ModifiedMapping,
+                    "incomplete Engine executable page accounting",
+                ));
             }
             executable = line
                 .split_whitespace()
@@ -370,9 +461,9 @@ fn executable_mappings(smaps: &str) -> io::Result<Vec<&str>> {
                 mappings.push(line);
             }
         } else if executable {
-            let (key, value) = line
-                .split_once(':')
-                .ok_or_else(|| denied("invalid Engine page accounting"))?;
+            let (key, value) = line.split_once(':').ok_or_else(|| {
+                denied(Rejection::ModifiedMapping, "invalid Engine page accounting")
+            })?;
             let flag = match key {
                 "Anonymous" => 1,
                 "Private_Dirty" => 2,
@@ -384,12 +475,18 @@ fn executable_mappings(smaps: &str) -> io::Result<Vec<&str>> {
                 .trim()
                 .strip_suffix(" kB")
                 .and_then(|value| value.parse::<u64>().ok())
-                .ok_or_else(|| denied("invalid Engine executable page accounting"))?;
+                .ok_or_else(|| {
+                    denied(
+                        Rejection::ModifiedMapping,
+                        "invalid Engine executable page accounting",
+                    )
+                })?;
             // Dirty file-cache pages also occur immediately after installing a
             // verified binary. Private text modifications are instead counted
             // as anonymous COW pages, including when swapped out.
             if fields & flag != 0 || (flag & (1 | 8) != 0 && amount != 0) {
                 return Err(denied(
+                    Rejection::ModifiedMapping,
                     "Engine executable mapping contains modified or anonymous pages",
                 ));
             }
@@ -397,7 +494,10 @@ fn executable_mappings(smaps: &str) -> io::Result<Vec<&str>> {
         }
     }
     if mappings.is_empty() || (executable && fields != 15) {
-        return Err(denied("Engine executable page accounting unavailable"));
+        return Err(denied(
+            Rejection::ModifiedMapping,
+            "Engine executable page accounting unavailable",
+        ));
     }
     Ok(mappings)
 }
@@ -435,7 +535,10 @@ impl AuthenticatedPeer {
             return Err(io::Error::last_os_error());
         }
         if descriptor.revents != 0 {
-            return Err(denied("Engine process has exited"));
+            return Err(denied(
+                Rejection::ProcessIdentity,
+                "Engine process has exited",
+            ));
         }
         Ok(())
     }
@@ -447,13 +550,13 @@ pub fn process_start_time(pid: u32) -> io::Result<u64> {
     // delimiter; field 22 is offset 19 from the state (field 3).
     let tail = stat
         .rsplit_once(')')
-        .ok_or_else(|| denied("invalid process stat"))?
+        .ok_or_else(|| denied(Rejection::ProcessIdentity, "invalid process stat"))?
         .1;
     tail.split_whitespace()
         .nth(19)
-        .ok_or_else(|| denied("missing process start time"))?
+        .ok_or_else(|| denied(Rejection::ProcessIdentity, "missing process start time"))?
         .parse()
-        .map_err(|_| denied("invalid process start time"))
+        .map_err(|_| denied(Rejection::ProcessIdentity, "invalid process start time"))
 }
 
 pub fn open_trusted_file(path: &Path) -> io::Result<File> {
@@ -463,14 +566,29 @@ pub fn open_trusted_file(path: &Path) -> io::Result<File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != 0
-        || metadata.mode() & 0o022 != 0
-        || metadata.nlink() != 1
-    {
-        return Err(denied("installation file is not exclusively root-owned"));
+    if let Some(reason) = trusted_file_rejection(
+        metadata.is_file(),
+        metadata.uid(),
+        metadata.mode(),
+        metadata.nlink(),
+    ) {
+        return Err(denied(
+            reason,
+            "installation file is not exclusively root-owned",
+        ));
     }
     Ok(file)
+}
+
+/// Ownership is checked before the link count so each failure has one reason.
+fn trusted_file_rejection(is_file: bool, uid: u32, mode: u32, links: u64) -> Option<Rejection> {
+    if !is_file || uid != 0 || mode & 0o022 != 0 {
+        Some(Rejection::TrustedFileOwner)
+    } else if links != 1 {
+        Some(Rejection::TrustedFileLinks)
+    } else {
+        None
+    }
 }
 
 /// Rejects writable/symlink parents before following a fixed system path.
@@ -482,13 +600,19 @@ pub fn verify_trusted_parents(path: &Path) -> io::Result<()> {
             .components()
             .any(|part| matches!(part, Component::CurDir | Component::ParentDir))
     {
-        return Err(denied("trusted path must be absolute and normalized"));
+        return Err(denied(
+            Rejection::TrustedPath,
+            "trusted path must be absolute and normalized",
+        ));
     }
     let mut parent = path.parent();
     while let Some(directory) = parent {
         let metadata = fs::symlink_metadata(directory)?;
         if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
-            return Err(denied("installation parent is not exclusively root-owned"));
+            return Err(denied(
+                Rejection::TrustedPath,
+                "installation parent is not exclusively root-owned",
+            ));
         }
         parent = directory.parent();
     }
@@ -512,8 +636,75 @@ fn hash_file(file: &mut File) -> io::Result<String> {
         .collect())
 }
 
-fn denied(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, message)
+/// Fixed reason for refusing an installation file or Engine caller. Only the
+/// code is logged: it never carries paths, identifiers, environment values or
+/// mapping names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    InstallationRecord,
+    TrustedPath,
+    TrustedFileOwner,
+    TrustedFileLinks,
+    TrustedFileMount,
+    RootCaller,
+    ProcessIdentity,
+    EngineExecutable,
+    NetworkNamespace,
+    LoaderEnvironment,
+    DumpProtection,
+    ExecutableMapping,
+    MappingIdentity,
+    ModifiedMapping,
+    VerificationState,
+}
+
+impl Rejection {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::InstallationRecord => "installation_record",
+            Self::TrustedPath => "trusted_path",
+            Self::TrustedFileOwner => "trusted_file_owner",
+            Self::TrustedFileLinks => "trusted_file_links",
+            Self::TrustedFileMount => "trusted_file_mount",
+            Self::RootCaller => "root_caller",
+            Self::ProcessIdentity => "process_identity",
+            Self::EngineExecutable => "engine_executable",
+            Self::NetworkNamespace => "network_namespace",
+            Self::LoaderEnvironment => "loader_environment",
+            Self::DumpProtection => "dump_protection",
+            Self::ExecutableMapping => "executable_mapping",
+            Self::MappingIdentity => "mapping_identity",
+            Self::ModifiedMapping => "modified_mapping",
+            Self::VerificationState => "verification_state",
+        }
+    }
+}
+
+/// Keeps the existing message as the error text while exposing the reason.
+#[derive(Debug)]
+struct Denied {
+    reason: Rejection,
+    message: &'static str,
+}
+
+impl std::fmt::Display for Denied {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message)
+    }
+}
+
+impl std::error::Error for Denied {}
+
+fn denied(reason: Rejection, message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, Denied { reason, message })
+}
+
+/// The fixed rejection reason, if this error came from an Agent trust check.
+pub fn rejection(error: &io::Error) -> Option<Rejection> {
+    error
+        .get_ref()?
+        .downcast_ref::<Denied>()
+        .map(|denied| denied.reason)
 }
 
 #[cfg(test)]
@@ -625,7 +816,11 @@ mod tests {
         }
         let mut fresh = HashSet::new();
         assert!(
-            verify_mappings(&[mapping], &mut fresh, |_, _, _| Err(denied("untrusted"))).is_err()
+            verify_mappings(&[mapping], &mut fresh, |_, _, _| Err(denied(
+                Rejection::MappingIdentity,
+                "untrusted"
+            )))
+            .is_err()
         );
         assert!(fresh.is_empty());
     }
@@ -659,6 +854,49 @@ mod tests {
     fn temporary_executable_cannot_be_a_trusted_installation() {
         let file = tempfile::NamedTempFile::new().unwrap();
         assert!(open_trusted_file(file.path()).is_err());
+    }
+
+    #[test]
+    fn trusted_file_rejections_separate_ownership_from_link_count() {
+        assert_eq!(trusted_file_rejection(true, 0, 0o100755, 1), None);
+        assert_eq!(
+            trusted_file_rejection(true, 0, 0o100755, 3),
+            Some(Rejection::TrustedFileLinks)
+        );
+        for (is_file, uid, mode) in [
+            (false, 0, 0o40755),
+            (true, 1000, 0o100755),
+            (true, 0, 0o100775),
+            (true, 0, 0o100757),
+        ] {
+            assert_eq!(
+                trusted_file_rejection(is_file, uid, mode, 3),
+                Some(Rejection::TrustedFileOwner)
+            );
+        }
+    }
+
+    #[test]
+    fn rejections_keep_their_message_and_expose_only_a_fixed_code() {
+        let error = denied(
+            Rejection::TrustedFileLinks,
+            "installation file is not exclusively root-owned",
+        );
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            error.to_string(),
+            "installation file is not exclusively root-owned"
+        );
+        assert_eq!(rejection(&error), Some(Rejection::TrustedFileLinks));
+        assert_eq!(Rejection::TrustedFileLinks.code(), "trusted_file_links");
+        assert_eq!(rejection(&io::Error::from_raw_os_error(libc::ENOENT)), None);
+        assert_eq!(
+            rejection(&io::Error::new(io::ErrorKind::PermissionDenied, "other")),
+            None
+        );
+        let temporary = tempfile::NamedTempFile::new().unwrap();
+        let error = open_trusted_file(temporary.path()).unwrap_err();
+        assert_eq!(rejection(&error), Some(Rejection::TrustedPath));
     }
 
     #[test]

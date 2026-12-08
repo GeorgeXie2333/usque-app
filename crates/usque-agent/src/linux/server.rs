@@ -326,8 +326,20 @@ fn log_connection_rejection(stage: &'static str, error: &io::Error) {
             .is_ok()
     {
         // No peer identifiers, paths, environment, error text or mapping names.
-        tracing::warn!(linux_agent_stage = stage, io_error_kind = ?error.kind(), os_errno = error.raw_os_error().filter(|n| (1..=4095).contains(n)), "Linux Agent connection rejected");
+        tracing::warn!(
+            linux_agent_stage = stage,
+            linux_agent_rejection = rejection_code(error),
+            io_error_kind = ?error.kind(),
+            os_errno = error.raw_os_error().filter(|n| (1..=4095).contains(n)),
+            "Linux Agent connection rejected"
+        );
     }
+}
+
+/// A fixed trust-check code, or `io` for an operating-system failure that the
+/// accompanying errno describes.
+fn rejection_code(error: &io::Error) -> &'static str {
+    super::auth::rejection(error).map_or("io", super::auth::Rejection::code)
 }
 
 fn serve_connection(
