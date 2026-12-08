@@ -26,6 +26,7 @@ class _EntryEngine extends GateEngine {
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) {
     reads++;
     expect(limit, 1);

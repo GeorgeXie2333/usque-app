@@ -3,10 +3,12 @@
 mod download;
 mod favorites;
 mod pool;
+mod probe;
 mod profile;
 mod transfer;
 pub use favorites::{FavoriteMetadata, NodeAction, NodeProgress, NodeRequest};
 pub use pool::{MAX_CONFIG_JSON_BYTES, MAX_INDEX_BYTES, PoolCatalogue, PoolIndex, PoolMetadata};
+pub use probe::{ListSort, VpnProbeResult, VpnProbeStatus};
 #[cfg(test)]
 mod pool_tests;
 #[cfg(test)]
@@ -210,6 +212,9 @@ pub struct ListQuery {
     pub favorites_only: bool,
     #[serde(default)]
     pub status_only: bool,
+    /// Ignored for favorites, which keep their saved order.
+    #[serde(default)]
+    pub sort: ListSort,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

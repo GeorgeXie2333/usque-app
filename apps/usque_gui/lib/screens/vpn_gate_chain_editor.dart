@@ -108,6 +108,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
   Timer? _hourly, _poll, _ageTick;
   String _country = 'ALL';
   bool _favoritesOnly = false;
+  VpnGateSort _sort = VpnGateSort.status;
   String? _nodeOperation, _nodeError;
   String _nodeEpoch = '';
   int _offset = 0, _query = 0;
@@ -265,6 +266,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
             : _country,
         unknownCountry: _country == 'UNKNOWN',
         offset: _offset,
+        sort: _sort,
       );
       if (!mounted ||
           !_foreground ||
@@ -856,6 +858,16 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
                       : (country) {
                           setState(() {
                             _country = country;
+                            _offset = 0;
+                          });
+                          unawaited(_load());
+                        },
+                  sort: _sort,
+                  onSortChanged: _saving
+                      ? null
+                      : (sort) {
+                          setState(() {
+                            _sort = sort;
                             _offset = 0;
                           });
                           unawaited(_load());

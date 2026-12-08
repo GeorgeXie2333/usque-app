@@ -15,6 +15,8 @@ class VpnGateFilters extends StatelessWidget {
     required this.countries,
     required this.onScopeChanged,
     required this.onCountryChanged,
+    this.sort = VpnGateSort.status,
+    this.onSortChanged,
     super.key,
   });
 
@@ -25,6 +27,10 @@ class VpnGateFilters extends StatelessWidget {
   final List<VpnGateCountry> countries;
   final ValueChanged<bool> onScopeChanged;
   final ValueChanged<String>? onCountryChanged;
+  final VpnGateSort sort;
+
+  /// Favorites keep their saved order, so the sort field is omitted there.
+  final ValueChanged<VpnGateSort>? onSortChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -58,56 +64,92 @@ class VpnGateFilters extends StatelessWidget {
           ),
       ],
     );
-    final field = Column(
-      key: const ValueKey('vpn-gate-country-field'),
+    Widget labelled(Key key, String label, Widget child) => Column(
+      key: key,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ExcludeSemantics(
           child: Text(
-            strings.get('gate_country'),
+            label,
             style: Theme.of(context).textTheme.labelMedium?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
         ),
         const SizedBox(height: 8),
-        Semantics(
-          label: strings.get('gate_country'),
-          child: DropdownButtonFormField<String>(
-            key: ValueKey('vpn-gate-country-$country'),
-            initialValue: country,
-            isExpanded: true,
-            style: FieldDropdown.valueStyle(context),
-            iconSize: FieldDropdown.iconSize,
-            decoration: FieldDropdown.decoration(context),
-            items: [
-              DropdownMenuItem(
-                value: 'ALL',
-                child: _countryLabel(null, strings.get('gate_all_countries')),
-              ),
-              for (final item in sortedCountries)
-                DropdownMenuItem(
-                  value: item.code ?? 'UNKNOWN',
-                  child: _countryLabel(
-                    item.code,
-                    '${item.code == null ? strings.get('gate_unknown_country') : strings.countryName(item.code, fallback: item.name)} (${item.count})',
-                  ),
-                ),
-              if (country != 'ALL' &&
-                  !countries.any((item) => (item.code ?? 'UNKNOWN') == country))
-                DropdownMenuItem(
-                  value: country,
-                  child: _countryLabel(country, strings.countryName(country)),
-                ),
-            ],
-            onChanged: onCountryChanged == null
-                ? null
-                : (value) {
-                    if (value != null) onCountryChanged!(value);
-                  },
-          ),
-        ),
+        Semantics(label: label, child: child),
       ],
+    );
+    final sortField = favoritesOnly
+        ? null
+        : labelled(
+            const ValueKey('vpn-gate-sort-field'),
+            strings.get('gate_sort'),
+            DropdownButtonFormField<VpnGateSort>(
+              key: ValueKey('vpn-gate-sort-${sort.name}'),
+              initialValue: sort,
+              isExpanded: true,
+              style: FieldDropdown.valueStyle(context),
+              iconSize: FieldDropdown.iconSize,
+              decoration: FieldDropdown.decoration(context),
+              items: [
+                for (final (value, key) in const [
+                  (VpnGateSort.status, 'gate_sort_status'),
+                  (VpnGateSort.latency, 'gate_sort_latency'),
+                  (VpnGateSort.score, 'gate_score'),
+                  (VpnGateSort.speed, 'gate_sort_speed'),
+                ])
+                  DropdownMenuItem(
+                    value: value,
+                    child: Text(
+                      strings.get(key),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: onSortChanged == null
+                  ? null
+                  : (value) {
+                      if (value != null) onSortChanged!(value);
+                    },
+            ),
+          );
+    final field = labelled(
+      const ValueKey('vpn-gate-country-field'),
+      strings.get('gate_country'),
+      DropdownButtonFormField<String>(
+        key: ValueKey('vpn-gate-country-$country'),
+        initialValue: country,
+        isExpanded: true,
+        style: FieldDropdown.valueStyle(context),
+        iconSize: FieldDropdown.iconSize,
+        decoration: FieldDropdown.decoration(context),
+        items: [
+          DropdownMenuItem(
+            value: 'ALL',
+            child: _countryLabel(null, strings.get('gate_all_countries')),
+          ),
+          for (final item in sortedCountries)
+            DropdownMenuItem(
+              value: item.code ?? 'UNKNOWN',
+              child: _countryLabel(
+                item.code,
+                '${item.code == null ? strings.get('gate_unknown_country') : strings.countryName(item.code, fallback: item.name)} (${item.count})',
+              ),
+            ),
+          if (country != 'ALL' &&
+              !countries.any((item) => (item.code ?? 'UNKNOWN') == country))
+            DropdownMenuItem(
+              value: country,
+              child: _countryLabel(country, strings.countryName(country)),
+            ),
+        ],
+        onChanged: onCountryChanged == null
+            ? null
+            : (value) {
+                if (value != null) onCountryChanged!(value);
+              },
+      ),
     );
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
@@ -119,7 +161,15 @@ class VpnGateFilters extends StatelessWidget {
               MediaQuery.textScalerOf(context).scale(14) > 21) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [scopes, const SizedBox(height: 16), field],
+              children: [
+                scopes,
+                const SizedBox(height: 16),
+                field,
+                if (sortField != null) ...[
+                  const SizedBox(height: 16),
+                  sortField,
+                ],
+              ],
             );
           }
           return Row(
@@ -136,6 +186,10 @@ class VpnGateFilters extends StatelessWidget {
               ),
               const SizedBox(width: 24),
               Expanded(child: field),
+              if (sortField != null) ...[
+                const SizedBox(width: 16),
+                SizedBox(width: 184, child: sortField),
+              ],
             ],
           );
         },

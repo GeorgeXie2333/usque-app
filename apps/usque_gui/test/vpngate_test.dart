@@ -82,6 +82,7 @@ class GateEngine extends FakeEngineClient implements VpnGateClient {
 
   int refreshes = 0, cancellations = 0, saves = 0;
   String? country;
+  final sorts = <VpnGateSort>[];
   List<String>? fields;
   Completer<VpnGateDirectory>? pending;
   bool failSave = false;
@@ -97,8 +98,10 @@ class GateEngine extends FakeEngineClient implements VpnGateClient {
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) async {
     country = countryCode;
+    if (!favoritesOnly) sorts.add(sort);
     return pending?.future ??
         VpnGateDirectory(
           servers: favoritesOnly
@@ -317,6 +320,36 @@ void main() {
     },
   );
 
+  testWidgets(
+    'the pool defaults to tested order and favorites omit the sort field',
+    (tester) async {
+      final engine = GateEngine();
+      await host(tester, engine);
+      expect(engine.sorts, isNotEmpty);
+      expect(engine.sorts.toSet(), {VpnGateSort.status});
+      final field = find.byKey(const ValueKey('vpn-gate-sort-status'));
+      await tester.ensureVisible(field);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rating').last);
+      await tester.pumpAndSettle();
+      expect(engine.sorts.last, VpnGateSort.score);
+      expect(find.byKey(const ValueKey('vpn-gate-sort-score')), findsOneWidget);
+      final tab = find.byKey(const ValueKey('vpn-gate-favorites'));
+      await tester.ensureVisible(tab);
+      await tester.tap(tab);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('vpn-gate-sort-field')), findsNothing);
+      final pool = find.byKey(const ValueKey('vpn-gate-pool'));
+      await tester.ensureVisible(pool);
+      await tester.tap(pool);
+      await tester.pumpAndSettle();
+      // The chosen order survives a scope change within the editor.
+      expect(engine.sorts.last, VpnGateSort.score);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('updating a favorite retains the exact pending configuration', (
     tester,
   ) async {
@@ -397,8 +430,26 @@ void main() {
           (ControlPayloadWriter()
                 ..string(2, '2026-09-13T00:00:00.000Z')
                 ..boolean(3, true)
-                ..string(4, 'unknown')
-                ..boolean(7, true))
+                // Retired TCP fields from an older Engine are skipped.
+                ..string(4, 'reachable')
+                ..string(5, '2026-09-13T00:00:00.000Z')
+                ..unsigned(6, 20)
+                ..boolean(7, true)
+                ..string(8, 'verified')
+                ..string(9, '2026-09-12T23:00:00.000Z')
+                ..unsigned(11, 1311)
+                ..message(
+                  13,
+                  (ControlPayloadWriter()
+                        ..string(1, 'verified')
+                        ..string(2, 'connected')
+                        ..string(3, '2026-09-12T23:30:00.000Z')
+                        ..string(4, '2026-09-12T23:00:00.000Z')
+                        ..unsigned(5, 640)
+                        ..unsigned(6, 10)
+                        ..unsigned(7, 3))
+                      .takeBytes(),
+                ))
               .takeBytes(),
         )
         ..message(
@@ -429,7 +480,23 @@ void main() {
       final result = codec.decodeResponse(frame, 'r').vpnGateDirectory!;
       expect(result.favoriteCount, 1);
       expect(result.servers.single.favorite!.configSha256, 'saved-hash');
-      expect(result.servers.single.pool!.tcpStatus, 'unknown');
+      final pool = result.servers.single.pool!;
+      expect(pool.vpnStatus, VpnGateProbeStatus.verified);
+      expect(pool.checkedAt, DateTime.utc(2026, 9, 12, 23));
+      expect(pool.httpsMs, 1311);
+      expect(pool.scheduled, isNull);
+      expect(
+        pool.sweep,
+        VpnGateProbeResult(
+          status: VpnGateProbeStatus.verified,
+          stage: 'connected',
+          checkedAt: DateTime.utc(2026, 9, 12, 23, 30),
+          lastSuccessAt: DateTime.utc(2026, 9, 12, 23),
+          httpsMs: 640,
+          attempts: 10,
+          successes: 3,
+        ),
+      );
       expect(result.nodeProgress.running, isTrue);
       expect(result.sourceFetchedAt, DateTime.utc(2026, 9, 13));
     },

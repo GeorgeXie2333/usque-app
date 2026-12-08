@@ -67,6 +67,7 @@ class _ManagementEngine extends SceneEngine
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) async => VpnGateDirectory(
     servers: [server],
     savedServer: server,

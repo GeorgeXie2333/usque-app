@@ -376,6 +376,7 @@ impl ControlService {
             include_unsupported: request.include_unsupported,
             favorites_only: request.favorites_only,
             status_only: request.status_only,
+            sort: ListSort::parse(&request.sort),
         };
         let store = CatalogueStore::new(&self.cache_dir);
         let selected = self.config.read().await.network.vpn_gate.selection.clone();
@@ -868,6 +869,17 @@ pub(crate) fn settings_to_proto(value: &VpnGateSettings) -> v1::VpnGateSettings 
             .unwrap_or_default(),
     }
 }
+fn probe_to_proto(probe: &VpnProbeResult) -> v1::VpnGateProbeResult {
+    v1::VpnGateProbeResult {
+        status: enum_name(probe.status),
+        stage: probe.stage.clone(),
+        checked_at: probe.checked_at.clone(),
+        last_success_at: probe.last_success_at.clone().unwrap_or_default(),
+        https_ms: probe.https_ms,
+        attempts: probe.attempts,
+        successes: probe.successes,
+    }
+}
 fn server_to_proto(server: &ServerSummary) -> v1::VpnGateServer {
     v1::VpnGateServer {
         id: server.id.clone(),
@@ -885,10 +897,14 @@ fn server_to_proto(server: &ServerSummary) -> v1::VpnGateServer {
             first_seen_at: p.first_seen_at.clone(),
             last_seen_at: p.last_seen_at.clone(),
             present_in_latest_source: p.present_in_latest_source,
-            tcp_status: p.tcp_status.clone(),
-            tcp_checked_at: p.tcp_checked_at.clone().unwrap_or_default(),
-            tcp_connect_ms: p.tcp_connect_ms,
             in_pool: p.in_pool,
+            vpn_status: enum_name(p.vpn_status),
+            vpn_checked_at: p.vpn_checked_at.clone().unwrap_or_default(),
+            vpn_last_success_at: p.vpn_last_success_at.clone().unwrap_or_default(),
+            vpn_https_ms: p.vpn_https_ms,
+            scheduled_probe: p.scheduled_probe.as_deref().map(probe_to_proto),
+            sweep_probe: p.sweep_probe.as_deref().map(probe_to_proto),
+            ..Default::default()
         }),
         favorite: server
             .favorite

@@ -447,6 +447,7 @@ class AppController extends ChangeNotifier {
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) {
     final engine = _engine;
     if (engine is VpnGateClient) {
@@ -457,6 +458,7 @@ class AppController extends ChangeNotifier {
         limit: limit,
         favoritesOnly: favoritesOnly,
         statusOnly: statusOnly,
+        sort: sort,
       );
     }
     return Future.error(

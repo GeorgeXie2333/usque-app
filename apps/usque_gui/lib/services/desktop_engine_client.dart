@@ -478,6 +478,7 @@ class DesktopEngineClient
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) => _serialized(() async {
     final request = ControlPayloadWriter()
       ..string(1, countryCode ?? '')
@@ -485,7 +486,8 @@ class DesktopEngineClient
       ..unsigned(3, offset)
       ..unsigned(4, limit)
       ..boolean(6, favoritesOnly)
-      ..boolean(7, statusOnly);
+      ..boolean(7, statusOnly)
+      ..string(8, sort.wireName);
     final response = await _request(43, request.takeBytes());
     return response.vpnGateDirectory ??
         (throw const EngineException(

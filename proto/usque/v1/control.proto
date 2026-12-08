@@ -370,10 +370,30 @@ message VpnGatePoolMetadata {
   string first_seen_at = 1;
   string last_seen_at = 2;
   bool present_in_latest_source = 3;
-  string tcp_status = 4;
-  string tcp_checked_at = 5;
-  optional uint64 tcp_connect_ms = 6;
+  // 4-6 carried the retired TCP connect observation; the Engine no longer sets them.
+  string tcp_status = 4 [deprecated = true];
+  string tcp_checked_at = 5 [deprecated = true];
+  optional uint64 tcp_connect_ms = 6 [deprecated = true];
   bool in_pool = 7;
+  // Combined tunnel test result: verified, failed, or unknown.
+  string vpn_status = 8;
+  // Time of the deciding result, or of the newest inconclusive check.
+  string vpn_checked_at = 9;
+  string vpn_last_success_at = 10;
+  optional uint64 vpn_https_ms = 11;
+  VpnGateProbeResult scheduled_probe = 12;
+  VpnGateProbeResult sweep_probe = 13;
+}
+
+// One mirror tunnel test bound to the node's current configuration.
+message VpnGateProbeResult {
+  string status = 1;
+  string stage = 2;
+  string checked_at = 3;
+  string last_success_at = 4;
+  optional uint64 https_ms = 5;
+  optional uint64 attempts = 6;
+  optional uint64 successes = 7;
 }
 
 message VpnGateFavoriteMetadata {
@@ -430,6 +450,8 @@ message ListVpnGateRequest {
   bool favorites_only = 6;
   // Query in-memory job status without reading directory/configuration files.
   bool status_only = 7;
+  // status (default), latency, score, or speed. Favorites keep their saved order.
+  string sort = 8;
 }
 
 message RefreshVpnGateRequest {

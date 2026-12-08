@@ -455,6 +455,7 @@ abstract interface class VpnGateClient {
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   });
   Future<void> refreshVpnGate({bool cancel = false});
   Future<void> vpnGateNode(VpnGateNodeRequest request);
@@ -831,6 +832,7 @@ class MethodChannelEngineClient
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) async {
     final result = await _invoke<Map<Object?, Object?>>('listVpnGate', {
       'country_code': countryCode,
@@ -839,6 +841,7 @@ class MethodChannelEngineClient
       'limit': limit,
       'favorites_only': favoritesOnly,
       'status_only': statusOnly,
+      'sort': sort.wireName,
     });
     if (result == null) {
       throw const EngineException(

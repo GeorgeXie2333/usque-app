@@ -129,7 +129,8 @@ at `cdn`, `fastly`, `gcore`, `testingcf` and `quantil.jsdelivr.net`, using
 The chosen index pins the complete data commit. Both `pool/servers.json` and
 `pool/countries.json` must match their byte lengths, SHA-256 and schema, and
 agree on countries, counts and source acquisition time before an atomic cache
-switch. Country filters derive from that node snapshot. Older indexes cannot
+switch. Compact and indented JSON parse identically; only the verified bytes
+matter. Country filters derive from that node snapshot. Older indexes cannot
 replace a newer valid cache. A corrupt downloadable cache can be repaired by
 a completely validated refresh without deleting favorites.
 
@@ -163,25 +164,37 @@ reference. The UI also checks account and connection intent before applying a
 completed preparation, so a late result cannot undo Disconnect.
 
 **All servers** and **Favorites** share the country filter and local flags.
-All servers uses the cumulative pool with source score ordering; favorites use
-descending saved time. The controls share a row when the content area is wide
-enough and stack with explicit spacing at narrow widths or large text sizes.
-Source scores, ping and speed come from VPN Gate, not from your device.
-Worker TCP checks show when they ran; a reachable TCP port does not mean
-OpenVPN will connect. Missing or untested nodes are not marked offline. The
-page marks observations older than twelve hours and source data older than
-three or twenty-four hours. It shows when your device fetched the list and when
-the mirror fetched it from VPN Gate, which can lag behind even with hourly
-refreshes.
+All servers adds **Sort by**. **Test result**, the default, lists nodes whose
+current configuration passed a tunnel test first, newest success first, then
+untested or inconclusive nodes, then confirmed failures; the last two groups
+follow the source rating. **Tested latency** orders passing nodes by measured
+HTTPS time. **Rating** and **Speed** use the VPN Gate values. Favorites keep
+descending saved time and omit the field. The controls share a row when the
+content area is wide enough and stack with explicit spacing at narrow widths or
+large text sizes.
+
+Source ratings, ping and speed come from VPN Gate, not from your device. Tunnel
+tests also run remotely: the mirror's scheduled test (`vpn_probe`) and batch
+scan (`local_vpn_probe`) open an OpenVPN tunnel through WARP and complete a
+certificate-validated HTTPS request. A pass does not mean OpenVPN will connect
+from your device. The newest decisive result wins, so a newer confirmed failure
+outranks an older success. Untested and inconclusive nodes are shown as unknown,
+not offline. The client no longer reads the mirror's historical `tcp_probe`.
+A test result is display-only: one that is malformed, from another source, for
+another configuration or transport is dropped for that node without rejecting
+the directory. The page marks test results older than twenty-four hours (two
+twelve-hour test rounds) and source data older than three or twenty-four hours. It shows when your device fetched the list and when the mirror fetched it
+from VPN Gate, which can lag behind even with hourly refreshes.
 
 Server rows show relative observation times, updated once a minute while the
 page is active. Absence from the latest source list has no separate label;
 favorites removed from the server pool retain their listing-status label.
-**Details** exposes
-the first/last source appearance and TCP observation with full local timestamps;
-hover hints are optional shortcuts, not the only way to read them. Summaries
-wrap at narrow widths and large text sizes. Historical TCP success uses a
-neutral style, and observations older than twelve hours are marked expired.
+**Details** exposes the first/last source appearance, the deciding tunnel test,
+the last success and each test's status, failure stage, HTTPS time and scan pass
+count with full local timestamps; hover hints are optional shortcuts, not the
+only way to read them. Summaries wrap at narrow widths and large text sizes.
+A passing, failing or unknown mark repeats the status text, and test results
+older than twenty-four hours are marked expired.
 Details and favorite actions remain available when server selection is disabled
 and do not change the pending selection.
 

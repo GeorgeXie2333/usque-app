@@ -620,8 +620,7 @@ impl CatalogueStore {
                     .then(a.id.cmp(&b.id))
             });
         } else {
-            list.servers
-                .sort_by(|a, b| b.score.cmp(&a.score).then(a.id.cmp(&b.id)));
+            list.servers.sort_by(|a, b| query.sort.compare(a, b));
         }
         list.servers
             .retain(|s| query.include_unsupported || s.unsupported_reason.is_none());
