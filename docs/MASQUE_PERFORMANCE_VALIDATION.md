@@ -1201,6 +1201,102 @@ H3 actor without exceeding today's total byte budget or losing per-datagram
 truncation accounting. Evaluate it only after the send-side candidates have
 device results.
 
+## Android uplink review and send-buffer candidate (2026-12-08)
+
+Base: `efc16989`, which contains the batching and offload candidates above.
+The user reports that HEAD on Android peaks at about 480 Mbps H3/Cubic upload
+on symmetric 2.5 Gbit/s Wi-Fi, against 346–380 Mbps earlier. That is still
+below the official WARP iOS client on the same Wi-Fi. These are single device
+observations, not a controlled comparison.
+
+### Local loopback measurements
+
+A temporary ignored test ran a quiche CONNECT-IP sink on its own thread. The
+client ran on a two-worker Tokio runtime with the feeder on the `block_on`
+thread, matching the Android pump. The socket protector refused every
+non-loopback target. Each run used an unprivileged user and network namespace
+(`unshare -rn`) with its own loopback; the host network was not changed and no
+WARP endpoint was contacted. The harness is not retained in the repository.
+Release build, i7-13620H, 1280-byte IPv4/UDP inner packets, Cubic, five
+measured seconds after one second of warm-up.
+
+| Client path | Sink replies | Client CPU µs/packet | Loopback Gbit/s |
+| --- | --- | ---: | ---: |
+| H3 send half, 64-packet batches | QUIC ACK per receive burst | 2.18–2.19 | 5.3 |
+| + supervisor | same | 3.07–3.09 | 4.9 |
+| + packet mux and TUN I/O, 16-packet batches | same | 4.16 | 5.0–5.1 |
+| H3 send half | ACK + 52-byte inner reply every 4 / 8 packets | 3.65 / 2.62 | sink-limited |
+| + supervisor | same | 3.68 / 3.76 | sink-limited |
+| + packet mux and TUN I/O | same | 4.56 / 4.57 | 4.7 |
+
+With a reply every two packets the sink used a whole core, so those runs only
+bound the sink. Two conclusions follow. First, handing packets from the pump to
+the mux, supervisor and H3 actor accounts for nearly half of the client's
+uplink CPU. Second, the desktop rate is about ten times the device rate, so CPU
+on a performance core is an unlikely cause of the 480 Mbps ceiling. Placement
+on efficiency cores was not measured. One raw-H3 harness run closed the tunnel
+during warm-up; eight reruns did not reproduce it.
+
+A netem delay on the namespace loopback did not exercise the send buffer.
+`udp_would_block` stayed zero at a 2 ms delay with the default and with 1–4 MiB
+requests, because netem orphans UDP buffers on enqueue. The loopback runs
+neither support nor refute the explanation below.
+
+### Findings
+
+1. **Send buffer (candidate).** H3/L4 sockets enlarged only `SO_RCVBUF`. The
+   2026-09-10 Android diagnostic reported a 229376-byte send buffer, which holds
+   about 130 KB of QUIC payload as separate datagrams or about 190 KB as
+   segmentation-offloaded sends. A UDP socket stays charged until the Wi-Fi
+   driver completes transmission, so upload is capped near buffer ÷ completion
+   latency. At about 3 ms completion latency this predicts the earlier ~350 Mbps
+   and the current ~480 Mbps. The ratio between the two matches the reduced
+   accounting overhead of offloaded sends. The fit is consistent but not proof.
+   It also matches the earlier report that all four congestion controllers gave
+   similar upload, that H2 upload (kernel TCP buffers) was higher, and that the
+   receive-buffer increase raised download. quic-go, used by mihomo, requests
+   7 MiB for both buffers. The candidate requests 2 MiB on Windows and Android
+   under the [socket-buffer policy](UDP_RECEIVE_BUFFER.md#send-buffer).
+2. **Handoff cost (measured above).** Each uplink packet crosses three channels
+   and four tasks; reducing hops is a larger, separate change.
+3. **Unpaced Cubic bursts (not measured).** Legacy Cubic/Reno never pace, and
+   since `248c2125` a round can send 64 datagrams (about 85 KB) at once. That
+   suits Wi-Fi aggregation, but can cost loss on policed paths; watch QUIC loss
+   in device diagnostics.
+4. **Thread placement (not measured).** The data plane runs on two unpinned
+   default-priority workers plus the pump thread.
+
+### Device check
+
+With HEAD, export diagnostics right after an upload test and compare the deltas
+of `transport_performance.h3.udp_would_block`, `udp_io.send_syscalls`,
+`udp_io.sent_datagrams` and QUIC lost packets, plus
+`udp_socket_receive.send_buffer_bytes`. A 229376-byte buffer with
+`udp_would_block` rising by thousands per test confirms the send-buffer limit.
+Then alternate HEAD and the candidate on the same network and node. The
+candidate should report a larger `send_buffer_bytes`: 4194304 when the kernel
+permits the full request, since Android reports the doubled value.
+`udp_would_block` should then stay near zero. Per-thread CPU during the test
+(`top -H`) shows whether a worker is saturated.
+
+### Validation
+
+Linux/WSL x86-64, pinned Rust 1.97.1, on the candidate source:
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | exit 0 |
+| `cargo test --workspace --all-targets --locked` | exit 0; 2,461 passed, 4 ignored, 0 failed |
+| `pwsh -NoProfile -File tool/build_android_rust.ps1 -AbiFilter arm64-v8a -CargoAction clippy` | exit 0 |
+| `python3 tool/check_repository_policy.py` | exit 0 |
+| `git diff --check` | exit 0 |
+
+`not_run`: Windows Clippy, tests and release build (no Windows authorization
+for this task); macOS; Android armv7/x86-64 Clippy; Kotlin and Flutter checks
+(unchanged); every device, VPN/TUN, isolated lifecycle and performance-lab
+test. No throughput improvement is claimed for the candidate.
+
 ---
 
 WARP is a trademark and/or registered trademark of Cloudflare, Inc. in the United States and other jurisdictions.
