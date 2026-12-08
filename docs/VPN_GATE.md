@@ -24,7 +24,9 @@ see the [macOS follow-up and validation limits](MACOS_VPN_GATE_TUN_FOLLOWUP.md).
 
 1. Open **Proxy → Chain proxy**, select **VPN Gate**, and turn on the shared **Enable chain proxy**
    switch. It is off by default.
-2. Use **Refresh list** beside the available-server heading, filter by country and select a TCP server.
+2. Use **Refresh list** beside the available-server heading, filter by country and select a server.
+   Each row names its OpenVPN transport, TCP or UDP. With the L4 data plane, UDP
+   nodes remain listed but cannot be selected, and their rows say why.
 3. Use **Apply changes** or **Apply and reconnect** in the shared bottom bar. Selecting a row alone only
    edits a draft; it does not reconnect.
 4. Check the live connection status to see which server is actually in use.
@@ -72,18 +74,27 @@ control. Opening either shortcut does not save a selection or change the connect
 flowchart LR
     F["System TUN / SOCKS5 / HTTP"] --> R["Existing direct rules"]
     R -->|Proxy| O["OpenVPN memory TUN + final IP stack"]
-    O --> W["Private WARP TCP dialer"]
-    W --> G["Selected VPN Gate TCP remote"]
+    O --> W["Private WARP TCP dialer or UDP socket"]
+    W --> G["Selected VPN Gate TCP or UDP remote"]
     G --> I["Internet"]
     R -->|Explicit direct exception| D["Existing direct network"]
 ```
 
 OpenVPN is an additional exit setting. WARP CONNECT-IP/L4 and HTTP/3/HTTP/2
-remain independent choices. The selected OpenVPN TCP connection always uses
-the WARP internal dialer, without Geo matching. There is no second OS VPN
-interface, OpenVPN process, physical OpenVPN socket or public bootstrap proxy.
-Business UDP uses IP packets inside OpenVPN TCP; HTTP retains its existing
+remain independent choices, except that a UDP node needs CONNECT-IP. The
+selected node's OpenVPN connection always runs inside WARP, without Geo
+matching: a TCP node uses the WARP internal TCP dialer, and a UDP node uses a
+WARP internal UDP socket with the same inner TCP MSS budget as an imported
+OpenVPN UDP configuration. There is no second OS VPN interface, OpenVPN
+process, physical OpenVPN socket or public bootstrap proxy. Business UDP uses
+IP packets inside the OpenVPN connection; HTTP retains its existing
 HTTP/CONNECT semantics. TCP encapsulation can increase latency under loss.
+
+L4 has no UDP chain transport. Every platform refuses to start an enabled UDP
+node with L4 before any connection attempt, and the desktop Engine also refuses
+to save that combination, as it does for imported UDP configurations. The
+editor shows such nodes as unavailable in L4 mode. TCP nodes work with both
+data planes.
 
 The final IP addresses, DNS and MTU come from OpenVPN. WARP assignments stay
 inside the underlay. Unsupported proxy address families are refused in the
@@ -155,8 +166,10 @@ per decoded OpenVPN configuration.
 Configuration is fetched only for explicit save, favorite or favorite-update
 operations. The configuration JSON and its decoded original Base64 content
 have separate byte lengths and hashes. Both are checked before applying the
-existing OpenVPN profile allowlist. A metadata TCP candidate is not a promise
-of native compatibility or a successful VPN connection. Node jobs acknowledge
+existing OpenVPN profile allowlist. The pool's TCP or UDP classification only
+labels the list; the fetched configuration's `proto` decides the transport, and
+favorites store it with the node. Neither is a promise of native compatibility
+or a successful VPN connection. Node jobs acknowledge
 immediately and query in-memory progress without repeatedly parsing the pool;
 neither IPC nor Kotlin sends
 configuration bodies to Flutter. Saving settings only pins a prepared local
@@ -249,8 +262,9 @@ process monitor uses cancellable 100-millisecond waits and closes its process
 handle when another shutdown trigger wins. These limits do not bypass Agent
 cleanup or turn an incomplete recovery journal into Clean.
 
-The profile allowlist permits only numeric TCP remotes matching the directory
-IP and preserves the advertised port. UDP profiles are not rewritten. Scripts,
+The profile allowlist permits only numeric TCP or UDP remotes matching the
+directory IP and preserves the advertised port and transport; neither is
+rewritten into the other. Scripts,
 plugins, external file references, nested proxies, compression and peer
 verification bypasses are rejected. The minimum TLS version is 1.2. CBC/SHA1
 refers to the data channel; it does not disable TLS certificate verification.
@@ -285,8 +299,8 @@ for an in-place retry.
 
 During connection setup, OpenVPN `AUTH_FAILED` gets one immediate internal
 retry (two attempts total) against the same saved node and configuration.
-The existing WARP session is reused. Each rejected OpenVPN worker and its TCP
-stream must finish stopping before the next attempt starts; a pending worker
+The existing WARP session is reused. Each rejected OpenVPN worker and its WARP
+stream or socket must finish stopping before the next attempt starts; a pending worker
 prevents a retry. The UI keeps showing connection setup without an intermediate
 authentication error, retry indicator or reconnect count. Cancelling setup
 also cancels these attempts. A second authentication failure, any certificate or

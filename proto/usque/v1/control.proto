@@ -364,6 +364,8 @@ message VpnGateServer {
   string unsupported_reason = 11;
   VpnGatePoolMetadata pool = 12;
   VpnGateFavoriteMetadata favorite = 13;
+  // OpenVPN transport: tcp, udp, or empty when unknown.
+  string protocol = 14;
 }
 
 message VpnGatePoolMetadata {

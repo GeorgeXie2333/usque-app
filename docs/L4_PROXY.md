@@ -22,7 +22,8 @@ traffic requirements. With L4 alone:
 An enabled OpenVPN-over-TCP chain exit, either a custom **OpenVPN** TCP
 configuration or a [VPN Gate](VPN_GATE.md) node, can carry application UDP inside
 its additional OpenVPN TCP connection. That does not make the L4 transport itself
-UDP-capable. Chain exits that require UDP cannot be enabled with L4; see
+UDP-capable. Chain exits that require UDP, including VPN Gate UDP nodes, cannot
+be enabled with L4; see
 [chain proxy compatibility](CHAIN_PROXY.md#compatibility--兼容范围). Existing
 explicit direct and platform bypass rules retain their scope.
 

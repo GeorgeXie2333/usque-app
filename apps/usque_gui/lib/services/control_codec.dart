@@ -637,6 +637,7 @@ Map<String, Object?> _decodeVpnGate(_ProtoReader reader, String kind) {
       11: ('unsupported_reason', 's'),
       12: ('pool', 'pool'),
       13: ('favorite', 'favorite'),
+      14: ('protocol', 's'),
     },
     'pool': {
       1: ('first_seen_at', 's'),

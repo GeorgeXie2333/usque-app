@@ -170,13 +170,20 @@ impl ControlService {
         &self,
         profile: &usque_core::Profile,
     ) -> Result<(), ControlServiceError> {
-        Self::validate_chain_selection_at(&self.profile_dir, profile, self.chain_cipher.as_deref())
+        Self::validate_chain_selection_at(
+            &self.profile_dir,
+            &self.cache_dir,
+            profile,
+            self.chain_cipher.as_deref(),
+        )
     }
     pub(crate) fn validate_chain_selection_at(
         parent: &std::path::Path,
+        cache: &std::path::Path,
         profile: &usque_core::Profile,
         cipher: Option<&dyn usque_core::chain_exit::store::ProfileCipher>,
     ) -> Result<(), ControlServiceError> {
+        crate::vpngate::validate_gate_data_plane_at(cache, profile)?;
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let _ = (parent, cipher);
         if profile

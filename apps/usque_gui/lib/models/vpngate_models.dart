@@ -53,11 +53,15 @@ class VpnGateServer {
     this.speedBps,
     this.sessions,
     this.unsupportedReason,
+    this.protocol,
     this.pool,
     this.favorite,
   });
   final String id, ip, hostname, configSha256;
   final String? countryCode, countryName, unsupportedReason;
+
+  /// OpenVPN transport, `tcp` or `udp`; null when the Engine did not report it.
+  final String? protocol;
   final int? score, pingMs, speedBps, sessions;
   final VpnGatePoolMetadata? pool;
   final VpnGateFavoriteMetadata? favorite;
@@ -73,6 +77,10 @@ class VpnGateServer {
     speedBps: (map['speed_bps'] as num?)?.toInt(),
     sessions: (map['num_vpn_sessions'] as num?)?.toInt(),
     unsupportedReason: _text(map['unsupported_reason']),
+    protocol: switch (map['protocol']) {
+      final String value when value == 'tcp' || value == 'udp' => value,
+      _ => null,
+    },
     pool: map['pool'] is Map
         ? VpnGatePoolMetadata.fromMap(map['pool'] as Map)
         : null,
@@ -82,6 +90,9 @@ class VpnGateServer {
   );
   bool matches(VpnGateSettings settings) =>
       id == settings.serverId && configSha256 == settings.configSha256;
+
+  /// UDP nodes need a UDP chain transport, which L4 mode does not provide.
+  bool get requiresUdp => protocol == 'udp';
   @override
   bool operator ==(Object other) =>
       other is VpnGateServer &&
@@ -96,6 +107,7 @@ class VpnGateServer {
       speedBps == other.speedBps &&
       sessions == other.sessions &&
       unsupportedReason == other.unsupportedReason &&
+      protocol == other.protocol &&
       pool == other.pool &&
       favorite == other.favorite;
   @override
@@ -111,6 +123,7 @@ class VpnGateServer {
     speedBps,
     sessions,
     unsupportedReason,
+    protocol,
     pool,
     favorite,
   );

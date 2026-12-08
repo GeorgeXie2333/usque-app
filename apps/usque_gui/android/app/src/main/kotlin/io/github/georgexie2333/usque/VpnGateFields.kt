@@ -31,6 +31,7 @@ internal object VpnGateFields {
             "num_vpn_sessions",
             "config_sha256",
             "unsupported_reason",
+            "protocol",
         )
 
     private val poolKeys =

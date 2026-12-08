@@ -10,6 +10,8 @@ pub const MAX_CONFIG_BYTES: usize = 128 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnsupportedReason {
+    /// No longer produced: UDP nodes are supported. Retained so stored
+    /// favorites and selections written by older versions still deserialize.
     UdpTransport,
     InvalidEndpoint,
     UnsupportedDirective,
@@ -19,6 +21,8 @@ pub enum UnsupportedReason {
 #[derive(Clone)]
 pub struct PreparedProfile {
     pub remote: SocketAddr,
+    /// Transport used to reach `remote` through WARP.
+    pub protocol: crate::chain_exit::ChainProtocol,
     content: Zeroizing<String>,
     pub custom: Option<Box<crate::chain_exit::ValidatedProfile>>,
     pub summary: Option<Box<crate::chain_exit::ChainProfileSummary>>,
@@ -54,6 +58,7 @@ impl PreparedProfile {
         };
         Self {
             remote,
+            protocol: summary.protocol,
             content,
             custom: Some(Box::new(custom)),
             summary: Some(Box::new(summary)),
@@ -67,13 +72,17 @@ impl PreparedProfile {
     pub fn content(&self) -> &str {
         &self.content
     }
+    /// L4 proxy mode carries no UDP chain transport.
+    pub fn supports_data_plane(&self, mode: crate::DataPlaneMode) -> bool {
+        !(mode == crate::DataPlaneMode::L4Proxy && self.protocol.requires_udp())
+    }
 }
 
 pub fn prepare_profile(
     content: &str,
     node_ip: IpAddr,
 ) -> Result<PreparedProfile, UnsupportedReason> {
-    use UnsupportedReason::{InvalidEndpoint, InvalidProfile, UdpTransport, UnsupportedDirective};
+    use UnsupportedReason::{InvalidEndpoint, InvalidProfile, UnsupportedDirective};
     if content.is_empty()
         || content.len() > MAX_CONFIG_BYTES
         || content
@@ -188,9 +197,6 @@ pub fn prepare_profile(
     {
         return Err(InvalidProfile);
     }
-    if udp {
-        return Err(UdpTransport);
-    }
     if !directives.contains("tls-version-min") {
         normalized.push_str("tls-version-min 1.2\n");
     }
@@ -203,6 +209,11 @@ pub fn prepare_profile(
     }
     Ok(PreparedProfile {
         remote: remote.ok_or(InvalidEndpoint)?,
+        protocol: if udp {
+            crate::chain_exit::ChainProtocol::OpenvpnUdp
+        } else {
+            crate::chain_exit::ChainProtocol::OpenvpnTcp
+        },
         content: normalized,
         custom: None,
         summary: None,
@@ -285,12 +296,22 @@ mod tests {
         assert!(prepare_profile(&fixture(""), "1.1.1.1".parse().unwrap()).is_err());
     }
     #[test]
-    fn never_converts_udp_and_rejects_malformed_blocks() {
-        let text = fixture("").replace("proto tcp", "proto udp");
-        assert!(matches!(
-            prepare_profile(&text, "8.8.4.4".parse().unwrap()),
-            Err(UnsupportedReason::UdpTransport)
-        ));
+    fn accepts_udp_without_rewriting_and_rejects_malformed_blocks() {
+        use crate::chain_exit::ChainProtocol;
+        let tcp = prepare_profile(&fixture(""), "8.8.4.4".parse().unwrap()).unwrap();
+        assert_eq!(tcp.protocol, ChainProtocol::OpenvpnTcp);
+        for proto in ["udp", "udp4", "udp6"] {
+            let text = fixture("").replace("proto tcp", &format!("proto {proto}"));
+            let prepared = prepare_profile(&text, "8.8.4.4".parse().unwrap()).unwrap();
+            assert_eq!(prepared.protocol, ChainProtocol::OpenvpnUdp, "{proto}");
+            assert_eq!(prepared.remote.to_string(), "8.8.4.4:443");
+            assert!(prepared.content().contains(&format!("proto {proto}\n")));
+            // UDP keeps the same endpoint restrictions as TCP.
+            assert!(matches!(
+                prepare_profile(&text, "1.1.1.1".parse().unwrap()),
+                Err(UnsupportedReason::InvalidEndpoint)
+            ));
+        }
         for text in [
             fixture("").replace("</ca>", ""),
             fixture("").replace("TEST", "<key>"),

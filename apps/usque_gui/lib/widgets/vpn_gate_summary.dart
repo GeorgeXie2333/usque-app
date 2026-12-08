@@ -46,6 +46,7 @@ class VpnGateSelectionBar extends StatelessWidget {
     this.nodeError,
     this.statusLabel,
     this.saveLabel,
+    this.blockedReason,
     this.onRefresh,
     this.refreshing = false,
     super.key,
@@ -57,6 +58,9 @@ class VpnGateSelectionBar extends StatelessWidget {
   final String? saveError, nodeError;
   final String? statusLabel;
   final String? saveLabel;
+
+  /// Why the enabled draft cannot be applied in the current mode.
+  final String? blockedReason;
   final VoidCallback? onApply;
   final VoidCallback? onRefresh;
   final bool refreshing;
@@ -83,9 +87,11 @@ class VpnGateSelectionBar extends StatelessWidget {
       onRefresh: onRefresh,
       refreshing: refreshing,
       error: error,
-      validationError: dirty && draft.enabled && !draft.hasSelection
+      validationError: !dirty || !draft.enabled
+          ? null
+          : !draft.hasSelection
           ? strings.get('gate_not_selected')
-          : null,
+          : blockedReason,
       statusLabel: error == null && !preparing ? statusLabel : null,
       saveLabel:
           saveLabel ??

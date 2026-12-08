@@ -371,7 +371,8 @@ HTTP 出口未使用到代理服务器的 TLS；HTTP Basic 和 SOCKS5 认证在 
 | OpenVPN, UDP | Supported | Cannot enable |
 | WireGuard, UDP | Supported | Cannot enable |
 | WARP via WireGuard, UDP | Supported | Cannot enable |
-| VPN Gate, directory TCP | Supported | Supported |
+| VPN Gate, TCP node | Supported | Supported |
+| VPN Gate, UDP node | Supported | Cannot select |
 | HTTP CONNECT | TCP | TCP |
 | SOCKS5 | TCP; UDP when accepted by server, except proxied UDP/443 | TCP |
 

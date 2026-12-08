@@ -183,10 +183,12 @@ impl PoolServer {
             return Err(DirectoryError::InvalidDirectory);
         }
         self.config.file.validate(MAX_CONFIG_JSON_BYTES)?;
-        let unsupported = match self.probe_reason.as_str() {
-            "tcp" if !self.probe_targets.is_empty() => None,
-            "udp" => Some(UnsupportedReason::UdpTransport),
-            _ => Some(UnsupportedReason::InvalidEndpoint),
+        // UDP nodes publish no probe targets; their endpoint is validated
+        // against the node address once the configuration is fetched.
+        let (protocol, unsupported) = match self.probe_reason.as_str() {
+            "tcp" if !self.probe_targets.is_empty() => (Some(NodeProtocol::Tcp), None),
+            "udp" => (Some(NodeProtocol::Udp), None),
+            _ => (None, Some(UnsupportedReason::InvalidEndpoint)),
         };
         let observation = |probe: &Option<WireVpnProbe>, source| {
             probe.as_ref().and_then(|p| {
@@ -197,6 +199,7 @@ impl PoolServer {
         let sweep_probe = observation(&self.local_vpn_probe, probe::SWEEP_SOURCE);
         let verdict = probe::verdict(&[scheduled_probe.as_ref(), sweep_probe.as_ref()]);
         let mut summary = server_summary(&self.wire, ip, unsupported);
+        summary.protocol = protocol;
         summary.pool = Some(PoolMetadata {
             first_seen_at: self.first_seen_at.clone(),
             last_seen_at: self.last_seen_at.clone(),
@@ -235,6 +238,8 @@ impl PoolServer {
         }
         let mut summary = self.summary()?;
         summary.unsupported_reason = None;
+        // The fetched configuration, not the pool classification, decides the transport.
+        summary.protocol = validated.protocol;
         Ok((summary, wire))
     }
 }

@@ -68,13 +68,15 @@ pub(super) fn fixture() -> Vec<u8> {
 fn compatible_filter_score_country_counts_and_nullable_metrics_share_one_snapshot() {
     let catalogue = Catalogue::parse(&fixture()).unwrap();
     let list = catalogue.list(&ListQuery::default());
-    assert_eq!((list.total, list.source_server_count), (2, 3));
-    assert_eq!(list.servers[0].hostname, "second");
+    assert_eq!((list.total, list.source_server_count), (3, 3));
+    assert_eq!(list.servers[0].hostname, "third");
+    assert_eq!(list.servers[0].protocol, Some(NodeProtocol::Udp));
+    assert_eq!(list.servers[1].protocol, Some(NodeProtocol::Tcp));
     assert_eq!(list.servers[0].ping_ms, None);
     assert_eq!(list.servers[0].speed_bps, Some(0));
     assert_eq!(
         list.countries.iter().map(|c| c.server_count).sum::<usize>(),
-        2
+        3
     );
     let japan = catalogue.list(&ListQuery {
         country_code: Some("JP".into()),
@@ -93,10 +95,7 @@ fn compatible_filter_score_country_counts_and_nullable_metrics_share_one_snapsho
         ..Default::default()
     });
     assert_eq!(all.total, 3);
-    assert_eq!(
-        all.servers[0].unsupported_reason,
-        Some(UnsupportedReason::UdpTransport)
-    );
+    assert_eq!(all.servers[0].unsupported_reason, None);
     assert!(
         catalogue
             .list(&ListQuery {
@@ -134,8 +133,11 @@ fn special_use_remotes_are_unselectable_even_with_valid_directory_hashes() {
         };
         let catalogue = Catalogue::parse(&serde_json::to_vec(&directory).unwrap()).unwrap();
         let compatible = catalogue.list(&ListQuery::default());
-        assert_eq!(compatible.total, 1, "{address}");
-        assert_eq!(compatible.servers[0].hostname, "second");
+        assert_eq!(compatible.total, 2, "{address}");
+        assert!(
+            compatible.servers.iter().all(|s| s.hostname != "first"),
+            "{address}"
+        );
         let all = catalogue.list(&ListQuery {
             include_unsupported: true,
             ..Default::default()

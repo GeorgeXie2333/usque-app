@@ -35,7 +35,8 @@ class VpnGateFieldsTest {
                 .put(
                     "id",
                     "node",
-                ).put(
+                ).put("protocol", "udp")
+                .put(
                     "pool",
                     JSONObject()
                         .put("vpn_status", "verified")
@@ -62,6 +63,7 @@ class VpnGateFieldsTest {
                     ).toString(),
             )
         val server = (wire["servers"] as List<*>).single() as Map<*, *>
+        assertEquals("udp", server["protocol"])
         assertEquals(
             mapOf(
                 "vpn_status" to "verified",

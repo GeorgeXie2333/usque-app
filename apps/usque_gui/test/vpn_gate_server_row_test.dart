@@ -33,6 +33,7 @@ VpnGateServer observationServer({
     score: 3760628,
     pingMs: 212,
     speedBps: 80200000,
+    protocol: 'tcp',
     pool: VpnGatePoolMetadata(
       firstSeenAt: observationNow.subtract(const Duration(days: 2)),
       lastSeenAt: observationNow.subtract(const Duration(minutes: 22)),

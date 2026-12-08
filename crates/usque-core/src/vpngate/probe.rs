@@ -349,6 +349,7 @@ mod tests {
             num_vpn_sessions: None,
             config_sha256: String::new(),
             unsupported_reason: None,
+            protocol: None,
             pool: Some(PoolMetadata {
                 first_seen_at: EARLY.into(),
                 last_seen_at: EARLY.into(),

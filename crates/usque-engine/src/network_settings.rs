@@ -166,6 +166,7 @@ impl ControlService {
         let store = self.store.clone();
         let edit = patch.clone();
         let chain_parent = self.profile_dir.clone();
+        let gate_cache = self.cache_dir.clone();
         let chain_cipher = self.chain_cipher.clone();
         let sub_store = self.endpoint_subscriptions.store().clone();
         let commit = tokio::task::spawn_blocking(move || {
@@ -176,6 +177,7 @@ impl ControlService {
                 // by old clients, while holding the configuration transaction.
                 ControlService::validate_chain_selection_at(
                     &chain_parent,
+                    &gate_cache,
                     &merged,
                     chain_cipher.as_deref(),
                 )

@@ -69,7 +69,7 @@ impl ControlService {
         profile: &Profile,
         tier: Option<usque_core::EndpointPresetTier>,
     ) -> Result<String, ControlServiceError> {
-        Self::validate_chain_selection_at(parent, profile, cipher).map_err(|_| {
+        Self::validate_chain_selection_at(parent, cache, profile, cipher).map_err(|_| {
             ControlServiceError::ScenarioUnavailable("SCENARIO_DEPENDENCY_UNAVAILABLE")
         })?;
         let policy = crate::load_geo_direct_policy(profile, cache)

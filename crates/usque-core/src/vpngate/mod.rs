@@ -184,10 +184,36 @@ pub struct ServerSummary {
     pub num_vpn_sessions: Option<u64>,
     pub config_sha256: String,
     pub unsupported_reason: Option<UnsupportedReason>,
+    /// OpenVPN transport, when known. Stored summaries written before UDP
+    /// support omit it.
+    #[serde(default)]
+    pub protocol: Option<NodeProtocol>,
     #[serde(default)]
     pub pool: Option<PoolMetadata>,
     #[serde(default)]
     pub favorite: Option<FavoriteMetadata>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeProtocol {
+    Tcp,
+    Udp,
+}
+impl NodeProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
+        }
+    }
+    pub(crate) fn of(protocol: crate::chain_exit::ChainProtocol) -> Option<Self> {
+        match protocol {
+            crate::chain_exit::ChainProtocol::OpenvpnTcp => Some(Self::Tcp),
+            crate::chain_exit::ChainProtocol::OpenvpnUdp => Some(Self::Udp),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -410,8 +436,13 @@ fn validate_server(
             .map_err(|_| invalid.clone())?
             .to_owned(),
     );
-    let unsupported_reason = prepare_profile(&content, ip).err();
-    Ok((server_summary(server, ip, unsupported_reason), content))
+    let (protocol, unsupported_reason) = match prepare_profile(&content, ip) {
+        Ok(prepared) => (NodeProtocol::of(prepared.protocol), None),
+        Err(reason) => (None, Some(reason)),
+    };
+    let mut summary = server_summary(server, ip, unsupported_reason);
+    summary.protocol = protocol;
+    Ok((summary, content))
 }
 
 fn validate_server_metadata(server: &WireServer) -> Result<IpAddr, DirectoryError> {
@@ -497,6 +528,7 @@ fn server_summary(
         num_vpn_sessions: server.num_vpn_sessions,
         config_sha256: server.openvpn_config_sha256.clone(),
         unsupported_reason,
+        protocol: None,
         pool: None,
         favorite: None,
     }

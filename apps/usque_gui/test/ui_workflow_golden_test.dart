@@ -665,6 +665,7 @@ void main() {
             configSha256: 'saved-configuration',
             countryCode: 'JP',
             countryName: 'Japan',
+            protocol: 'tcp',
             favorite: VpnGateFavoriteMetadata(
               configSha256: 'saved-configuration',
               savedAt: DateTime(2020),

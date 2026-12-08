@@ -705,6 +705,7 @@ impl DataPlaneRuntime {
                     selection.server_id == server.id
                         && selection.config_sha256 == server.config_sha256
                 })
+                && prepared.supports_data_plane(profile.data_plane)
         };
         if !matches {
             return Err(TransportError::VpnGate(GateFailure::Configuration));
