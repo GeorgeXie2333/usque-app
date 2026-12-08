@@ -397,6 +397,13 @@ impl UdpBatchIo {
         pool: UdpReceivePool,
     ) -> io::Result<Self> {
         let local_address = socket.local_addr()?;
+        let send_buffer = receive_observation::apply_send_buffer_target(
+            &socket,
+            receive_observation::production_send_target(),
+        );
+        if send_buffer == "rejected" {
+            tracing::debug!("QUIC UDP send-buffer request was rejected; keeping the OS default");
+        }
         let receive_observation = receive_observation::production_target()
             .map(|target| receive_observation::ReceiveObservation::attach(&socket, Some(target)));
         let mode = if quality.features().udp_batch_io {
@@ -1034,7 +1041,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ordinary_quic_sockets_request_receive_capacity_without_changing_send() {
+    async fn ordinary_quic_sockets_request_receive_and_platform_scoped_send_capacity() {
         for l4 in [false, true] {
             let quality = NetworkQualityTelemetry::default();
             if l4 {
@@ -1050,7 +1057,13 @@ mod tests {
                 Some(source) => assert_eq!(source.snapshot().buffer_target_bytes, target),
                 None => assert!(target.is_none()),
             }
-            assert_eq!(io.socket_buffer_sizes().1, Some(previous_send));
+            let send = io.socket_buffer_sizes().1.unwrap();
+            if receive_observation::production_send_target().is_some() {
+                // Best effort: an OS clamp may keep the default, never shrink it.
+                assert!(send >= previous_send);
+            } else {
+                assert_eq!(send, previous_send);
+            }
             assert!(io.socket_buffer_sizes().0.unwrap() >= previous_receive);
             assert_eq!(io.mode(), default_batch_mode());
         }

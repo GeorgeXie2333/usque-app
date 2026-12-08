@@ -19,6 +19,38 @@ pub(crate) const fn production_target() -> Option<usize> {
     }
 }
 
+/// Outer QUIC send-buffer target, on the same platforms as the receive target.
+///
+/// A UDP socket keeps every queued datagram charged to `SO_SNDBUF` until the
+/// device reports transmit completion. Wi-Fi drivers hold aggregated frames
+/// for milliseconds, so the OS default (229,376 bytes of skb accounting on an
+/// observed Android device, roughly 130–190 KB of QUIC payload) caps upload
+/// near default ÷ completion latency, whatever the congestion controller. The
+/// request is best effort like the receive policy: never shrink, no force
+/// option, and the existing `send_buffer_bytes` readback shows the result.
+pub(crate) const SEND_BUFFER_TARGET: usize = 2 * 1024 * 1024;
+
+pub(crate) const fn production_send_target() -> Option<usize> {
+    if cfg!(any(target_os = "windows", target_os = "android")) {
+        Some(SEND_BUFFER_TARGET)
+    } else {
+        None
+    }
+}
+
+/// Applies [`production_send_target`]-style policy to one socket. Rejection
+/// does not fail the connection; the returned status is for tests and logs.
+pub(crate) fn apply_send_buffer_target(socket: &UdpSocket, target: Option<usize>) -> &'static str {
+    let current = socket2::SockRef::from(socket).send_buffer_size().ok();
+    apply_buffer_target(
+        target,
+        current,
+        cfg!(any(target_os = "android", target_os = "linux")),
+        |bytes| socket2::SockRef::from(socket).set_send_buffer_size(bytes),
+    )
+    .1
+}
+
 static NEXT_SOCKET: AtomicU64 = AtomicU64::new(1);
 const UNKNOWN_DROPS: u64 = u64::MAX;
 
@@ -308,6 +340,37 @@ mod tests {
             None
         };
         assert_eq!(production_target(), expected);
+    }
+    #[test]
+    fn production_send_target_matches_the_receive_platforms() {
+        assert_eq!(
+            production_send_target(),
+            production_target().map(|_| SEND_BUFFER_TARGET)
+        );
+        assert_eq!(SEND_BUFFER_TARGET, 2 << 20);
+    }
+    #[tokio::test]
+    async fn send_target_grows_only_the_send_buffer_and_never_shrinks_it() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let socket_ref = socket2::SockRef::from(&socket);
+        let receive = socket_ref.recv_buffer_size().unwrap();
+        let send = socket_ref.send_buffer_size().unwrap();
+        assert_eq!(apply_send_buffer_target(&socket, None), "not_requested");
+        assert_eq!(socket_ref.send_buffer_size().unwrap(), send);
+        let status = apply_send_buffer_target(&socket, Some(SEND_BUFFER_TARGET));
+        assert!(
+            matches!(status, "accepted" | "already_sufficient"),
+            "{status}"
+        );
+        let grown = socket_ref.send_buffer_size().unwrap();
+        assert!(grown >= send);
+        assert_eq!(socket_ref.recv_buffer_size().unwrap(), receive);
+        // A smaller later target is already satisfied and must not shrink it.
+        assert_eq!(
+            apply_send_buffer_target(&socket, Some(send / 4)),
+            "already_sufficient"
+        );
+        assert_eq!(socket_ref.send_buffer_size().unwrap(), grown);
     }
     #[test]
     fn larger_buffers_are_preserved_and_request_failure_is_observable() {
