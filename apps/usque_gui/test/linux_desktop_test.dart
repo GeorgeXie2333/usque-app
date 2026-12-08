@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:usque/core/app_strings.dart';
 import 'package:usque/core/l10n/linux_desktop.dart';
+import 'package:usque/core/user_facing_errors.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/services/desktop_engine_client.dart';
@@ -200,13 +202,22 @@ void main() {
       linuxConfigPath({'XDG_CONFIG_HOME': '../config', 'HOME': '/home/user'}),
       '/home/user/.config/usque/config.json',
     );
-    for (final environment in <Map<String, String>>[
-      {},
-      {'XDG_RUNTIME_DIR': 'tmp'},
+    for (final (environment, uid) in <(Map<String, String>, int?)>[
+      ({}, 1000),
+      ({'XDG_RUNTIME_DIR': 'tmp'}, null),
+      // `sudo -E` and root logins keep a runtime directory; the Agent would
+      // still reject a root Engine.
+      ({'XDG_RUNTIME_DIR': '/run/user/0'}, 0),
     ]) {
       expect(
-        () => linuxSocketPath(environment),
-        throwsA(isA<EngineException>()),
+        () => linuxSocketPath(environment, effectiveUid: uid),
+        throwsA(
+          isA<EngineException>().having(
+            (error) => error.code,
+            'code',
+            'LINUX_USER_SESSION_REQUIRED',
+          ),
+        ),
       );
     }
     expect(
@@ -214,9 +225,48 @@ void main() {
       '/run/user/1000/usque/engine-v1.sock',
     );
     expect(
+      linuxSocketPath({
+        'XDG_RUNTIME_DIR': '/run/user/1000',
+      }, effectiveUid: 1000),
+      '/run/user/1000/usque/engine-v1.sock',
+    );
+    expect(
       () => linuxSocketPath({'XDG_RUNTIME_DIR': '/${'x' * 100}'}),
       throwsA(isA<EngineException>()),
     );
+  });
+
+  test('Linux effective UID is read from the second procfs Uid field', () {
+    final directory = Directory.systemTemp.createTempSync('usque-uid-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final status = File('${directory.path}/status');
+    status.writeAsStringSync('Name:\tusque\nUid:\t1000\t0\t0\t0\n');
+    expect(linuxEffectiveUid(status.path), 0);
+    status.writeAsStringSync('Uid:\t0\t1000\t1000\t1000\n');
+    expect(linuxEffectiveUid(status.path), 1000);
+    status.writeAsStringSync('Uid:\t1000\n');
+    expect(linuxEffectiveUid(status.path), isNull);
+    expect(linuxEffectiveUid('${directory.path}/missing'), isNull);
+  });
+
+  test('a root or sessionless Linux launch has a localized explanation', () {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    for (final locale in [
+      LocalePreference.english,
+      LocalePreference.simplifiedChinese,
+    ]) {
+      final strings = AppStrings(locale);
+      final message = userFacingError(
+        strings,
+        const EngineException(
+          'LINUX_USER_SESSION_REQUIRED',
+          'Usque cannot run as root.',
+        ),
+      );
+      expect(message, strings.get('linux_user_session_required'));
+      expect(message, contains('sudo'));
+    }
   });
 
   test('all 21 Linux catalogs contain complete localized service copy', () {

@@ -62,10 +62,10 @@ class DesktopEngineTransport {
       _testSelectDiagnostics = null,
       _testSelectWarpSecret = null,
       _isTestTransport = false,
-      _endpoint = Platform.isWindows
+      _fixedEndpoint = Platform.isWindows
           ? '$_pipePrefix$pid-${DateTime.now().microsecondsSinceEpoch}'
           : Platform.isLinux
-          ? linuxSocketPath(Platform.environment)
+          ? null
           : _macSocketPath();
 
   /// Fully controlled transport for unit tests (no process spawn).
@@ -86,7 +86,7 @@ class DesktopEngineTransport {
        _testSelectDiagnostics = selectDiagnosticsDestination,
        _testSelectWarpSecret = selectWarpSecretDestination,
        _isTestTransport = true,
-       _endpoint = 'test-endpoint';
+       _fixedEndpoint = 'test-endpoint';
 
   static const MethodChannel _nativeTransport = MethodChannel(
     'io.github.georgexie2333.usque/engine',
@@ -104,7 +104,14 @@ class DesktopEngineTransport {
   final Future<String?> Function(String suggestedName)? _testSelectWarpSecret;
   final bool _isTestTransport;
 
-  final String _endpoint;
+  final String? _fixedEndpoint;
+
+  /// Linux resolves its socket on first use, so a root launch or a missing
+  /// user session becomes a startup error instead of failing in the first
+  /// frame and leaving an empty window.
+  late final String _endpoint =
+      _fixedEndpoint ??
+      linuxSocketPath(Platform.environment, effectiveUid: linuxEffectiveUid());
 
   Process? _process;
   Future<void>? _starting;
@@ -765,13 +772,20 @@ String linuxConfigPath(Map<String, String> environment) {
   return '$home/.config/usque/config.json';
 }
 
-/// The Engine creates and verifies its private 0700 runtime directory.
+/// The Engine creates and verifies its private 0700 runtime directory. The
+/// privileged Agent rejects a root Engine, so root is refused before startup.
 @visibleForTesting
-String linuxSocketPath(Map<String, String> environment) {
+String linuxSocketPath(Map<String, String> environment, {int? effectiveUid}) {
+  if (effectiveUid == 0) {
+    throw const EngineException(
+      'LINUX_USER_SESSION_REQUIRED',
+      'Usque cannot run as root.',
+    );
+  }
   final runtime = environment['XDG_RUNTIME_DIR'];
   if (runtime == null || !runtime.startsWith('/')) {
     throw const EngineException(
-      'APP_DATA_UNAVAILABLE',
+      'LINUX_USER_SESSION_REQUIRED',
       'The user session has no absolute XDG_RUNTIME_DIR.',
     );
   }
@@ -783,6 +797,23 @@ String linuxSocketPath(Map<String, String> environment) {
     );
   }
   return path;
+}
+
+/// Effective UID of this process from procfs, or null when unavailable.
+@visibleForTesting
+int? linuxEffectiveUid([String status = '/proc/self/status']) {
+  final List<String> lines;
+  try {
+    lines = File(status).readAsLinesSync();
+  } on FileSystemException {
+    return null;
+  }
+  for (final line in lines) {
+    if (!line.startsWith('Uid:')) continue;
+    final ids = line.substring(4).trim().split(RegExp(r'\s+'));
+    return ids.length == 4 ? int.tryParse(ids[1]) : null;
+  }
+  return null;
 }
 
 /// The installed Engine must load system libraries, not libraries inherited

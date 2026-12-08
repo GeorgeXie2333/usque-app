@@ -21,6 +21,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'This option is unavailable in the installed version of Usque for Linux.',
     'linux_tray_unavailable':
         'A desktop tray host is unavailable. Closing the window exits Usque.',
+    'linux_user_session_required':
+        'Start Usque as your regular user from your desktop session. Running it as root or with sudo is not supported.',
   },
   'zh_CN': {
     'diag_fail_LINUX_PLATFORM_FAILED': "Linux 网络初始化失败，请导出诊断查看失败阶段。",
@@ -38,6 +40,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         '请安装或解锁支持 Secret Service 的系统钥匙串，然后重试。凭据不会以明文保存。',
     'linux_output_unavailable': '当前安装的 Linux 版 Usque 不支持此选项。',
     'linux_tray_unavailable': '桌面托盘服务不可用。关闭窗口将退出 Usque。',
+    'linux_user_session_required':
+        '请在桌面会话中以普通用户身份启动 Usque。不支持以 root 或 sudo 运行。',
   },
   'zh_TW': {
     'diag_fail_LINUX_PLATFORM_FAILED': "Linux 網路初始化失敗，請匯出診斷套件以查看失敗階段。",
@@ -55,6 +59,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         '請安裝或解鎖支援 Secret Service 的系統鑰匙圈，然後重試。憑證不會以明文儲存。',
     'linux_output_unavailable': '目前安裝的 Linux 版 Usque 不支援此選項。',
     'linux_tray_unavailable': '桌面系統匣服務無法使用。關閉視窗將結束 Usque。',
+    'linux_user_session_required':
+        '請在桌面工作階段中以一般使用者身分啟動 Usque。不支援以 root 或 sudo 執行。',
   },
   'zh_HK': {
     'diag_fail_LINUX_PLATFORM_FAILED': "Linux 網絡初始化失敗，請匯出診斷套件以查看失敗階段。",
@@ -72,6 +78,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         '請安裝或解鎖支援 Secret Service 的系統鑰匙圈，然後重試。憑證不會以明文儲存。',
     'linux_output_unavailable': '目前安裝的 Linux 版 Usque 不支援此選項。',
     'linux_tray_unavailable': '桌面系統匣服務無法使用。關閉視窗將結束 Usque。',
+    'linux_user_session_required':
+        '請在桌面工作階段中以一般使用者身分啟動 Usque。不支援以 root 或 sudo 執行。',
   },
   'ja': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -92,6 +100,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Secret Service 対応のシステムキーリングをインストールするか、ロックを解除して再試行してください。認証情報は平文では保存されません。',
     'linux_output_unavailable': 'インストールされている Linux 版 Usque では、このオプションは利用できません。',
     'linux_tray_unavailable': 'デスクトップのトレイが利用できません。ウィンドウを閉じると Usque が終了します。',
+    'linux_user_session_required':
+        'デスクトップセッションから通常のユーザーとして Usque を起動してください。root または sudo での実行はサポートされていません。',
   },
   'ko': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -110,6 +120,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Secret Service를 지원하는 시스템 키링을 설치하거나 잠금 해제한 후 다시 시도하세요. 자격 증명은 일반 텍스트로 저장되지 않습니다.',
     'linux_output_unavailable': '설치된 Linux용 Usque 버전에서는 이 옵션을 사용할 수 없습니다.',
     'linux_tray_unavailable': '데스크톱 트레이를 사용할 수 없습니다. 창을 닫으면 Usque가 종료됩니다.',
+    'linux_user_session_required':
+        '데스크톱 세션에서 일반 사용자로 Usque를 시작하세요. root 또는 sudo로 실행하는 것은 지원되지 않습니다.',
   },
   'es': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -133,6 +145,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Esta opción no está disponible en la versión de Usque para Linux instalada.',
     'linux_tray_unavailable':
         'La bandeja del sistema no está disponible. Cerrar la ventana sale de Usque.',
+    'linux_user_session_required':
+        'Inicia Usque con tu usuario habitual desde la sesión de escritorio. No se admite ejecutarlo como root ni con sudo.',
   },
   'pt': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -156,6 +170,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Esta opção não está disponível na versão do Usque para Linux instalada.',
     'linux_tray_unavailable':
         'A bandeja do sistema não está disponível. Fechar a janela encerra o Usque.',
+    'linux_user_session_required':
+        'Inicie o Usque com seu usuário comum a partir da sessão da área de trabalho. Não há suporte para executá-lo como root ou com sudo.',
   },
   'fr': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -179,6 +195,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Cette option est indisponible dans la version d’Usque installée pour Linux.',
     'linux_tray_unavailable':
         'La zone de notification est indisponible. Fermer la fenêtre quitte Usque.',
+    'linux_user_session_required':
+        'Lancez Usque avec votre utilisateur habituel depuis votre session de bureau. L’exécution en tant que root ou avec sudo n’est pas prise en charge.',
   },
   'nl': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -202,6 +220,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Deze optie is niet beschikbaar in de geïnstalleerde versie van Usque voor Linux.',
     'linux_tray_unavailable':
         'Het systeemvak is niet beschikbaar. Het sluiten van het venster beëindigt Usque.',
+    'linux_user_session_required':
+        'Start Usque als je gewone gebruiker vanuit je bureaubladsessie. Uitvoeren als root of met sudo wordt niet ondersteund.',
   },
   'tr': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -225,6 +245,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Bu seçenek, Linux için kurulu Usque sürümünde kullanılamıyor.',
     'linux_tray_unavailable':
         'Sistem tepsisi kullanılamıyor. Pencereyi kapatmak Usque uygulamasından çıkar.',
+    'linux_user_session_required':
+        "Usque'yu masaüstü oturumunuzdan normal kullanıcınızla başlatın. root olarak veya sudo ile çalıştırma desteklenmez.",
   },
   'ru': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -248,6 +270,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Этот параметр недоступен в установленной версии Usque для Linux.',
     'linux_tray_unavailable':
         'Системный трей недоступен. Закрытие окна завершит Usque.',
+    'linux_user_session_required':
+        'Запустите Usque от имени обычного пользователя в сеансе рабочего стола. Запуск от root или через sudo не поддерживается.',
   },
   'fa': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -271,6 +295,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'این گزینه در نسخهٔ نصب‌شدهٔ Usque برای Linux در دسترس نیست.',
     'linux_tray_unavailable':
         'سینی سیستم در دسترس نیست. بستن پنجره، Usque را می‌بندد.',
+    'linux_user_session_required':
+        'Usque را با کاربر عادی خود از نشست دسکتاپ اجرا کنید. اجرای آن به‌عنوان root یا با sudo پشتیبانی نمی‌شود.',
   },
   'ar': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -294,6 +320,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'هذا الخيار غير متاح في إصدار Usque المثبّت لنظام Linux.',
     'linux_tray_unavailable':
         'علبة النظام غير متاحة. إغلاق النافذة ينهي Usque.',
+    'linux_user_session_required':
+        'شغّل Usque باستخدام حسابك العادي من جلسة سطح المكتب. التشغيل بصلاحيات root أو باستخدام sudo غير مدعوم.',
   },
   'de': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -317,6 +345,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Diese Option ist in der installierten Version von Usque für Linux nicht verfügbar.',
     'linux_tray_unavailable':
         'Die Systemleiste ist nicht verfügbar. Das Schließen des Fensters beendet Usque.',
+    'linux_user_session_required':
+        'Starte Usque als dein normaler Benutzer aus deiner Desktop-Sitzung. Die Ausführung als root oder mit sudo wird nicht unterstützt.',
   },
   'id': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -340,6 +370,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Opsi ini tidak tersedia di versi Usque untuk Linux yang terpasang.',
     'linux_tray_unavailable':
         'Baki sistem tidak tersedia. Menutup jendela akan keluar dari Usque.',
+    'linux_user_session_required':
+        'Jalankan Usque sebagai pengguna biasa dari sesi desktop Anda. Menjalankannya sebagai root atau dengan sudo tidak didukung.',
   },
   'it': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -363,6 +395,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Questa opzione non è disponibile nella versione di Usque installata per Linux.',
     'linux_tray_unavailable':
         'Il vassoio di sistema non è disponibile. Chiudere la finestra termina Usque.',
+    'linux_user_session_required':
+        "Avvia Usque con il tuo utente abituale dalla sessione desktop. L'esecuzione come root o con sudo non è supportata.",
   },
   'pl': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -386,6 +420,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Ta opcja jest niedostępna w zainstalowanej wersji Usque dla systemu Linux.',
     'linux_tray_unavailable':
         'Zasobnik systemowy jest niedostępny. Zamknięcie okna zakończy Usque.',
+    'linux_user_session_required':
+        'Uruchom Usque jako zwykły użytkownik z sesji pulpitu. Uruchamianie jako root lub przez sudo nie jest obsługiwane.',
   },
   'th': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -409,6 +445,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'ตัวเลือกนี้ไม่พร้อมใช้งานใน Usque สำหรับ Linux เวอร์ชันที่ติดตั้ง',
     'linux_tray_unavailable':
         'ถาดระบบไม่พร้อมใช้งาน การปิดหน้าต่างจะออกจาก Usque',
+    'linux_user_session_required':
+        'เปิด Usque ด้วยผู้ใช้ปกติจากเซสชันเดสก์ท็อปของคุณ ไม่รองรับการเรียกใช้ในฐานะ root หรือผ่าน sudo',
   },
   'uk': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -432,6 +470,8 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Цей параметр недоступний у встановленій версії Usque для Linux.',
     'linux_tray_unavailable':
         'Системний трей недоступний. Закриття вікна завершить Usque.',
+    'linux_user_session_required':
+        'Запустіть Usque від імені звичайного користувача в сеансі робочого столу. Запуск від root або через sudo не підтримується.',
   },
   'vi': {
     'diag_fail_LINUX_PLATFORM_FAILED':
@@ -455,5 +495,7 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
         'Tùy chọn này không khả dụng trong phiên bản Usque cho Linux đã cài đặt.',
     'linux_tray_unavailable':
         'Khay hệ thống không khả dụng. Đóng cửa sổ sẽ thoát Usque.',
+    'linux_user_session_required':
+        'Hãy khởi động Usque bằng người dùng thông thường từ phiên màn hình nền. Không hỗ trợ chạy bằng root hoặc sudo.',
   },
 };

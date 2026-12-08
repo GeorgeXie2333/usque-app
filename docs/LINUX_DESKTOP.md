@@ -124,6 +124,10 @@ Engine communicate in a private `0700` directory below `XDG_RUNTIME_DIR`, with
 control channel. Login autostart is a current-user desktop entry; auto-connect
 occurs only after the application starts and credentials are available.
 
+Start Usque as the desktop user, not as root or with `sudo`. The Agent rejects
+an Engine running as root, so the window reports this, or a session without an
+absolute `XDG_RUNTIME_DIR`, instead of starting the Engine.
+
 The tray uses StatusNotifierItem. If no compatible tray host is available, or
 the host disappears, the window remains visible and close-to-tray is disabled.
 Window size and maximization are saved; Wayland placement belongs to the

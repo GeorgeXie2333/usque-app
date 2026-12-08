@@ -78,6 +78,7 @@ String userFacingFailure(
     'TRAY_UNAVAILABLE' => 'linux_tray_unavailable',
     'LINUX_PLATFORM_FAILED' => 'linux_platform_failed',
     'LINUX_SERVICE_DEPENDENCIES_MISSING' => 'linux_service_dependencies',
+    'LINUX_USER_SESSION_REQUIRED' => 'linux_user_session_required',
     'ENGINE_UNAVAILABLE' ||
     'ENGINE_IPC_UNAVAILABLE' ||
     'ENGINE_IPC_INVALID_RESPONSE' ||
