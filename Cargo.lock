@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "usque-agent"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3048,7 +3048,7 @@ dependencies = [
 
 [[package]]
 name = "usque-android"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3071,7 +3071,7 @@ dependencies = [
 
 [[package]]
 name = "usque-core"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3101,7 +3101,7 @@ dependencies = [
 
 [[package]]
 name = "usque-engine"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "usque-geo"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "futures",
@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "usque-ipc"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "libc",
@@ -3165,7 +3165,7 @@ dependencies = [
 
 [[package]]
 name = "usque-macos-runtime"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3185,7 +3185,7 @@ dependencies = [
 
 [[package]]
 name = "usque-openvpn"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "cmake",
@@ -3196,7 +3196,7 @@ dependencies = [
 
 [[package]]
 name = "usque-platform"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "core-foundation",
@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "usque-protocol"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "proptest",
@@ -3227,7 +3227,7 @@ dependencies = [
 
 [[package]]
 name = "usque-transport"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3278,7 +3278,7 @@ dependencies = [
 
 [[package]]
 name = "usque-uninstall"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "thiserror",
@@ -3289,7 +3289,7 @@ dependencies = [
 
 [[package]]
 name = "usque-update"
-version = "0.3.6-beta.1"
+version = "0.4.0"
 dependencies = [
  "clap",
  "libc",

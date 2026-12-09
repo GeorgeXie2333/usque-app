@@ -2,10 +2,10 @@
 
 Target: macOS 13 or later, separate native arm64 and x86_64 packages. Maintainer
 live testing has been completed across macOS desktop features, proxies, chain
-exits, account flows, and opt-in TUN builds prior to release. Release DMGs
-currently expose local HTTP/SOCKS5 proxy mode by default, while production
-system-wide TUN remains behind `RELEASE_APPROVED = false` until enabled in a
-future release.
+exits, account flows, and TUN builds prior to release. Starting in v0.4.0,
+release DMGs enable production system-wide TUN (`RELEASE_APPROVED = true`) and
+system proxy once the bundled macOS background service is installed, while
+continuing to provide local HTTP/SOCKS5 proxies out of the box.
 
 Non-interactive workstation checks (compile-only builds and synthetic contract
 fixtures) avoid launching GUI windows, browsers, file dialogs, notifications, or
@@ -22,7 +22,7 @@ hardware. None of the isolated results establishes physical-egress safety.
 | --- | --- | --- |
 | MASQUE proxy, HTTP/SOCKS TCP/UDP | Existing shared runtime, with ordinary-user Engine as proxy-only owner | Shared Rust regressions and maintainer live testing completed |
 | Proxy-mode network changes | Read-only route, interface and selected DNS snapshots advance the network generation when source IPs stay the same | Constructed Core Foundation fixtures and maintainer live testing completed |
-| Full-system VPN | Agent/utun path in opt-in TUN test builds (historical Packet Tunnel prototype retained separately) | Automated macOS 15 runner and maintainer live testing completed; release DMGs still keep `RELEASE_APPROVED = false` |
+| Full-system VPN | Agent/utun path enabled in release DMGs starting in v0.4.0 (`RELEASE_APPROVED = true`, historical Packet Tunnel prototype retained separately) | Automated macOS 15 runner and maintainer live testing completed; requires installing the bundled macOS background service |
 | Country/custom rules, DIRECT/REJECT/PROXY, advertising rules | Shared Rust immutable policy snapshots | Rule/epoch contracts and maintainer live testing completed |
 | IPv4/IPv6 and encrypted DNS | Shared runtime and encrypted DNS resolvers; encrypted-upstream errors do not request plaintext fallback | Loopback/policy contracts and maintainer live testing completed |
 | Kill Switch and reconnect | Independent PF/Agent protection before tunnel admission, credential-less restart blocked; Engine loss is not Stop | Isolated lifecycle/fault contracts and maintainer live testing completed in TUN builds |
@@ -481,6 +481,6 @@ The [macOS test checklist](MACOS_QA_CHECKLIST.md) tracks the VPN/proxy/chain,
 UI, window and account checks alongside the historical headless Windows/macOS
 renders and historical CEF records (macOS no longer ships CEF). Maintainer
 live testing has been completed prior to release across proxy mode, system
-proxy, chain exits, account sign-in, Zero Trust, desktop UI, and opt-in TUN
-test builds. Release DMGs continue to gate system-wide TUN behind
-`RELEASE_APPROVED = false` until explicitly enabled in a future release.
+proxy, chain exits, account sign-in, Zero Trust, desktop UI, and TUN builds.
+Starting in `v0.4.0`, both macOS release DMGs set `RELEASE_APPROVED = true` so
+system-wide TUN is available after installing the bundled background service.

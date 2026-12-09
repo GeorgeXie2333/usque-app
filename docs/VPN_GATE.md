@@ -9,15 +9,17 @@ available in that editor.
 VPN Gate lets you choose a volunteer server as the final Internet exit on
 Windows, Linux, macOS, Android and Android TV. Usque reaches that server through the WARP tunnel.
 
-On macOS, release DMGs support VPN Gate in local proxy mode. Use **Refresh list**
-directly: Usque reuses connected WARP or opens a temporary WARP connection with
-the active account. The temporary connection has no proxy listeners and keeps
-your saved chain settings. List and profile requests, including their DNS, stay
-inside WARP; failure never falls back to the physical network. Retained VPN
-protection or unfinished proxy cleanup must be disconnected/recovered before a
-new temporary connection can start. Cached lists, preparation and favorites
-remain available offline. System TUN remains unavailable in release DMGs;
-see the [macOS follow-up and validation limits](MACOS_VPN_GATE_TUN_FOLLOWUP.md).
+On macOS, release DMGs support VPN Gate in both local proxy mode and (starting
+in v0.4.0, after installing the bundled background service) system-wide TUN
+mode. Use **Refresh list** directly: Usque reuses connected WARP or opens a
+temporary WARP connection with the active account. The temporary connection has
+no proxy listeners and keeps your saved chain settings. List and profile
+requests, including their DNS, stay inside WARP; failure never falls back to the
+physical network. Retained VPN protection or unfinished proxy cleanup must be
+disconnected/recovered before a new temporary connection can start. Cached
+lists, preparation and favorites remain available offline. See
+[macOS TUN Agent](MACOS_TUN_AGENT.md) and the
+[macOS follow-up notes](MACOS_VPN_GATE_TUN_FOLLOWUP.md).
 
 ## Set up an exit
 

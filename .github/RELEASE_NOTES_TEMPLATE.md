@@ -4,25 +4,31 @@ Keep it short: one line per item, English first, then Simplified Chinese.
 Rendering is not approval.
 -->
 
-## Usque {{release_tag}} pre-release / Usque {{release_tag}} 预发布
+## Usque {{release_tag}} official release / Usque {{release_tag}} 正式版发布
 
-Usque {{release_tag}} introduces endpoint subscriptions, gives Android users more control over which apps use the VPN, and makes larger routing lists easier to manage.
+Usque {{release_tag}} enables system-wide VPN (TUN) on macOS, adds WARP endpoint subscriptions and `config.json` import/export, improves Android per-app VPN and routing capacity, expands VPN Gate with UDP nodes and tunnel-test ranking, and boosts uplink throughput.
 
-Usque {{release_tag}} 新增端点订阅，让 Android 用户更灵活地选择哪些应用使用 VPN，也让较长的分流规则列表更容易管理。
+Usque {{release_tag}} 在 macOS 开放系统级 VPN（TUN），新增 WARP 端点订阅与 `config.json` 导入导出，改进 Android 分应用 VPN 与自定义分流容量，为 VPN Gate 增加 UDP 节点与隧道测试排序，并全面提升上行传输性能。
 
 ## Highlights / 更新亮点 ✨
 
-- **Endpoint subscriptions** — Import a list for your WARP account type, save favorites, check connection latency, and switch endpoints from Home.
-  <br>**端点订阅** — 按 WARP 账号类型导入列表，收藏常用端点、查看连接延迟，并在首页快速切换。
+- **System-wide VPN on macOS** — Install the macOS background service in setup or Settings to enable system-wide TUN/VPN and system proxy alongside local proxies; Keychain records now share one vault key so updates ask for approval once instead of per item.
+  <br>**macOS 系统级 VPN** — 在引导页或设置中安装 macOS 后台服务即可启用系统级 TUN/VPN 与系统代理（可与本地代理同时运行）；钥匙串记录改用单一保险库密钥，更新后无需逐项重复授权。
 
-- **Per-app VPN on Android** — Send only selected apps through the VPN, or let selected apps bypass it. Each mode remembers its own list.
-  <br>**Android 按应用设置 VPN** — 可以只让选中的应用使用 VPN，也可以让选中的应用直连。两种模式各自记住应用列表。
+- **Endpoint subscriptions** — Import HTTPS endpoint lists matched to your WARP account tier, save favorites, measure real handshake latency, bind subscriptions to scenes, and switch endpoints from Home.
+  <br>**端点订阅** — 按 WARP 账号类型导入 HTTPS 端点列表，支持收藏、真实握手测速、绑定场景，以及在首页快速切换端点。
 
-- **More room for routing rules** — Add up to 4,096 custom rules per type and search longer lists to find the rules you want to change.
-  <br>**更多自定义分流规则** — 每类最多可添加 4,096 条自定义规则，并可在较长的列表中搜索要修改的条目。
+- **config.json import and export** — Move Consumer WARP and experimental Zero Trust accounts between Usque and the upstream `usque` CLI; Consumer custom endpoints import as a bound scene without overwriting shared endpoints.
+  <br>**导入与导出 config.json** — 与上游 `usque` 命令行互通个人版 WARP 与实验性 Zero Trust 账号；个人版自定义端点另存为绑定场景，不覆盖共享端点。
 
-- **Connection recovery** — Improved reconnection after interruptions and when changing chain exits.
-  <br>**连接恢复** — 改进连接中断及切换链式出口后的重新连接体验。
+- **Per-app VPN on Android & 4,096 routing rules** — Send only selected apps through the VPN or let selected apps bypass it (each mode keeps its own list); add up to 4,096 custom routing rules per type and search longer lists.
+  <br>**Android 分应用 VPN 与 4,096 条分流规则** — 支持“仅代理选中的应用”和“绕过选中的应用”且各自记住列表；每类自定义分流规则上限提升至 4,096 条并支持列表搜索。
+
+- **VPN Gate UDP nodes & tunnel-test sorting** — Connect to VPN Gate OpenVPN UDP nodes alongside TCP, and sort the server directory by remote OpenVPN tunnel-test results, tested latency, rating or speed.
+  <br>**VPN Gate UDP 节点与隧道测试排序** — 除 TCP 外新增支持 VPN Gate OpenVPN UDP 节点，并可按远端 OpenVPN 隧道测试结果、实测延迟、评分或速度排序。
+
+- **Higher uplink throughput & platform fixes** — Adds UDP segmentation offload (Linux/Android GSO and Windows send offload), 2 MiB QUIC send buffers on Windows and Android, batched TUN/proxy uploads, tiered DIRECT TCP buffers, Linux Cinnamon/DDE/overlayfs/tray fixes, smoother Windows uninstalls, and proxy-only diagnostics fixes.
+  <br>**上行吞吐优化与多平台修复** — 新增 UDP 分段卸载（Linux/Android GSO 与 Windows 发送卸载）、Windows/Android 2 MiB QUIC 发送缓冲、TUN/代理批量上传与 DIRECT TCP 分级缓冲，并修复 Linux 桌面/托盘/发行版兼容、Windows 卸载阻断与纯代理诊断误报。
 
 ## Download / 下载 📥
 
@@ -38,19 +44,22 @@ Usque {{release_tag}} 新增端点订阅，让 Android 用户更灵活地选择�
 >
 > 请仅从此 Release 下载。不确定选哪个 APK 时请用 **Universal**。Windows 请安装 EXE，MSI 文件仅供应用内更新。
 
-Install this beta manually and back up your settings before upgrading.
+Back up your settings before upgrading. Upgrading from v0.3.5 migrates settings one way to schema 30; v0.3.5 and older versions cannot read settings saved by {{release_tag}}.
 
-此 Beta 版需要手动安装。升级前请先备份设置。
+升级前请先备份设置。从 v0.3.5 升级会单向将配置迁移至 schema 30，v0.3.5 及更早版本无法读取 {{release_tag}} 保存的设置。
 
-macOS provides local proxy mode in this release. System-wide VPN is not available. The app uses a project signature and is not Apple-notarized, so macOS may ask you to allow it in System Settings.
+macOS release DMGs now support system-wide VPN (TUN) and system proxy after installing the macOS background service in setup or Settings, alongside local HTTP/SOCKS5 proxies. The app uses a project signature and is not Apple-notarized, so macOS may ask you to allow it in System Settings.
 
-此版本的 macOS 版提供本地代理模式，暂不支持系统级 VPN。应用使用项目签名，尚未经过 Apple 公证；首次打开时，macOS 可能要求你在系统设置中允许。
+macOS 正式 DMG 现已支持在引导页或设置中安装后台服务后启用系统级 VPN（TUN）和系统代理，同时保留本地 HTTP/SOCKS5 代理。应用使用项目签名，尚未经过 Apple 公证；首次打开时，macOS 可能要求你在系统设置中允许。
 
 <details>
 <summary>Usage and privacy / 使用与隐私</summary>
 
-- **Returning to v0.3.5** — Restore your backup if you go back to v0.3.5. That version cannot open settings saved by this beta. [Upgrade guide](https://github.com/{{repository}}/blob/{{release_tag}}/docs/INSTALLATION.md#configuration-compatibility-when-upgrading)
-  <br>**返回 v0.3.5** — 如需返回 v0.3.5，请恢复备份。v0.3.5 无法直接读取此 Beta 保存的设置。[升级指南](https://github.com/{{repository}}/blob/{{release_tag}}/docs/INSTALLATION.md#configuration-compatibility-when-upgrading)
+- **Returning to v0.3.5** — Restore your backup if you go back to v0.3.5. That version cannot open settings saved by {{release_tag}}. [Upgrade guide](https://github.com/{{repository}}/blob/{{release_tag}}/docs/INSTALLATION.md#configuration-compatibility-when-upgrading)
+  <br>**返回 v0.3.5** — 如需返回 v0.3.5，请恢复备份。v0.3.5 无法直接读取 {{release_tag}} 保存的设置。[升级指南](https://github.com/{{repository}}/blob/{{release_tag}}/docs/INSTALLATION.md#configuration-compatibility-when-upgrading)
+
+- **config.json export** — Exported `config.json` files store the account's private key and access token in plain text. Keep them private and import only files from trusted sources. [config.json guide](https://github.com/{{repository}}/blob/{{release_tag}}/docs/CONFIG_IMPORT_EXPORT.md)
+  <br>**导出 config.json** — 导出的 `config.json` 以明文保存账号私钥与访问令牌，请妥善保管并仅导入可信来源的文件。[config.json 指南](https://github.com/{{repository}}/blob/{{release_tag}}/docs/CONFIG_IMPORT_EXPORT.md)
 
 - **Scenes** — Open **Profiles** to create or use a scene and review its changes before switching. [Scenes guide](https://github.com/{{repository}}/blob/{{release_tag}}/docs/SCENARIOS.md)
   <br>**场景** — 打开“配置”创建或使用场景，切换前可查看变化。[场景指南](https://github.com/{{repository}}/blob/{{release_tag}}/docs/SCENARIOS.md)

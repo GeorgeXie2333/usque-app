@@ -26,7 +26,7 @@ pub const SOCKET_PATH: &str = "/Library/PrivilegedHelperTools/com.usque.agent/co
 pub const ENGINE_PATH: &str = "/Library/PrivilegedHelperTools/com.usque.agent/usque-engine";
 pub(super) const INSTALL_DIRECTORY: &str = "/Library/PrivilegedHelperTools/com.usque.agent";
 pub const PROTOCOL_VERSION: u32 = 1;
-pub const RELEASE_APPROVED: bool = false;
+pub const RELEASE_APPROVED: bool = true;
 
 /// Also recorded in each signed Mach-O so cross-built packages can verify
 /// both helpers without executing them or relying on a mutable bundle plist.
@@ -1070,8 +1070,8 @@ mod tests {
         );
     }
     #[test]
-    fn an_installed_agent_cannot_override_release_acceptance() {
-        let status = p::MacosPlatformStatus {
+    fn release_approved_tun_requires_matching_approved_and_healthy_agent() {
+        let mut status = p::MacosPlatformStatus {
             release_approved: true,
             preflight_passed: true,
             protocol_version: PROTOCOL_VERSION,
@@ -1079,6 +1079,20 @@ mod tests {
             architecture: std::env::consts::ARCH.into(),
             ..Default::default()
         };
+        assert!(capability(&status));
+        status.release_approved = false;
+        assert!(!capability(&status));
+        status.release_approved = true;
+        status.preflight_passed = false;
+        assert!(!capability(&status));
+        status.preflight_passed = true;
+        status.recovery_pending = true;
+        assert!(!capability(&status));
+        status.recovery_pending = false;
+        status.system_proxy_recovery_pending = true;
+        assert!(!capability(&status));
+        status.system_proxy_recovery_pending = false;
+        status.protocol_version += 1;
         assert!(!capability(&status));
     }
     #[test]

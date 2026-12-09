@@ -69,7 +69,7 @@
 
 ## 개요
 
-- **성능** — Rust로 구현한 MASQUE 엔진이 HTTP/3을 사용하고 HTTP/2로 자동 폴백합니다. Android와 Linux에서는 UDP를 일괄 송수신하고, Windows와 Android에서는 더 큰 UDP 송수신 버퍼를 요청하며, 혼잡 제어로 BBRv2와 실험적 BBRv3도 선택할 수 있습니다.
+- **성능** — Rust로 구현한 MASQUE 엔진이 HTTP/3을 사용하고 HTTP/2로 자동 폴백합니다. Android와 Linux의 UDP 일괄 송수신 및 UDP 세그멘테이션 오프로드(Linux/Android GSO, Windows 송신 오프로드), Windows와 Android의 더 큰 UDP 송수신 버퍼를 제공하며, 혼잡 제어로 BBRv2와 실험적 BBRv3도 선택할 수 있습니다.
 - **VPN과 로컬 프록시** — 시스템 VPN(가상 네트워크 어댑터), SOCKS5, HTTP 프록시가 하나의 WARP 연결을 공유하며 동시에 사용할 수 있습니다.
 - **체인 프록시** — WARP 뒤에 OpenVPN, WireGuard, Proton VPN, VPN Gate, HTTP 또는 SOCKS5 출구를 연결합니다.
 - **라우팅과 광고 차단** — 도메인과 CIDR에 대한 DIRECT/REJECT/PROXY 규칙, Ads, 국가별 직접 연결 라우팅.
@@ -144,9 +144,7 @@ flowchart LR
 
 ## 다운로드
 
-사전 릴리스 **v0.3.6-beta.1**에는 WARP 엔드포인트 구독, Android 앱별 VPN 선택, 사용자 지정 라우팅 규칙 검색이 추가되었습니다. 직접 설치하고 업데이트 전에 설정을 백업하세요.
-
-**v0.3.5**는 macOS 데스크톱 앱과 병렬 연결 설정을 추가하고 연결 시나리오 전환을 간소화합니다. 설치한 버전의 릴리스 노트와 해당 태그 문서를 확인하세요.
+**v0.4.0**은 macOS에서 시스템 전체 VPN(TUN)을 활성화하고 WARP 엔드포인트 구독 및 `config.json` 가져오기/내보내기를 추가하며, Android 앱별 VPN과 검색 가능한 사용자 지정 라우팅(유형당 최대 4,096개), VPN Gate UDP 노드 및 터널 테스트 정렬, 업로드 처리량 개선을 포함합니다. 설치한 버전의 릴리스 노트와 해당 태그 문서를 확인하세요.
 
 | 플랫폼 | 최소 OS | 패키지 |
 | --- | --- | --- |
@@ -164,7 +162,7 @@ Windows x64에는 **x86-64-v2**를 지원하는 CPU가 필요하며, ARM64 Windo
 >
 > **경고를 우회하지 마세요.** 1.0 이전 Windows, macOS, Android 패키지는 프로젝트에서 관리하는 고정된 자체 서명 인증서를 사용합니다. Windows에는 알 수 없는 게시자 경고가 나타날 수 있고, macOS DMG는 Apple 공증을 받지 않았으며, Android 패키지는 Google Play 밖에서 설치합니다. 경고를 우회하려고 백신, Gatekeeper 또는 방화벽을 끄거나 비공식 패키지에 포함된 인증서를 가져오지 마세요.
 
-- **업그레이드 시 구성은 한 방향으로만 마이그레이션됩니다.** v0.3.2와 v0.3.3은 구성 스키마 26을 사용하며(v0.3.1의 스키마 24에서 마이그레이션), v0.3.4는 스키마 27로, v0.3.5는 스키마 28로, v0.3.6-beta.1은 스키마 29를 거쳐 스키마 30으로 마이그레이션되어 v0.3.5 이하에서는 읽을 수 없습니다. 이전 버전을 다시 설치해도 마이그레이션은 되돌려지지 않으므로, 업그레이드 전에 [구성 호환성](docs/INSTALLATION.md#configuration-compatibility-when-upgrading)을 확인하고 설정을 백업하세요.
+- **업그레이드 시 구성은 한 방향으로만 마이그레이션됩니다.** v0.3.2와 v0.3.3은 구성 스키마 26을 사용하며(v0.3.1의 스키마 24에서 마이그레이션), v0.3.4는 스키마 27로, v0.3.5는 스키마 28로, v0.3.6-beta.1 / v0.4.0은 스키마 29를 거쳐 스키마 30으로 마이그레이션되어 v0.3.5 이하에서는 읽을 수 없습니다. 이전 버전을 다시 설치해도 마이그레이션은 되돌려지지 않으므로, 업그레이드 전에 [구성 호환성](docs/INSTALLATION.md#configuration-compatibility-when-upgrading)을 확인하고 설정을 백업하세요.
 - **Linux:** AppImage에서 처음 VPN을 설정할 때 관리자 승인으로 백그라운드 서비스를 설치합니다. 인증 정보에는 잠금 해제된 Secret Service 키링이 필요합니다. GNOME/KDE, X11/Wayland, 복구 및 테스트 범위는 [Linux 데스크톱 가이드](docs/LINUX_DESKTOP.md)를 참고하세요.
 - **업데이트**는 다운로드 전에 확인이 필요하며, 플랫폼 설치 프로그램으로 설치합니다. 사용자 확인 없이 자동으로 설치하지 않습니다.
 - 업그레이드, 제거, 복구, Android 개발자 인증에 관한 설명은 [설치 및 제거](docs/INSTALLATION.md)를, 공식 서명에 사용하는 인증서 정보는 [코드 서명](docs/CODE_SIGNING.md)을 참고하세요.
@@ -173,24 +171,24 @@ Windows x64에는 **x86-64-v2**를 지원하는 CPU가 필요하며, ARM64 Windo
 
 1. [검증된 공식 패키지](docs/INSTALLATION.md#verify-before-installing)를 설치하고 Usque를 엽니다.
 2. 첫 실행의 권한 및 약관 단계를 완료한 뒤 개인용 WARP® 계정을 등록하거나(필요하면 WARP 라이선스 키 입력), usque 또는 다른 Usque 앱이 만든 `config.json`을 가져옵니다. 설정이 중단되었다면 다시 등록하거나 가져오기 전에 저장된 결과를 확인하세요.
-3. **프록시**를 엽니다. Windows, Linux, Android에서는 필요에 따라 **이 기기의 트래픽**에서 **가상 네트워크 어댑터**(Android는 **VPN**)를 켜고, **SOCKS5 프록시**·**HTTP 프록시**는 각 섹션 맨 위의 스위치로 켠 다음(macOS 정식 DMG는 로컬 프록시만 사용합니다) **홈**에서 연결합니다.
+3. **프록시**를 엽니다. 필요에 따라 **이 기기의 트래픽**에서 **가상 네트워크 어댑터**(Android는 **VPN**, macOS는 초기 설정이나 **설정**에서 백그라운드 서비스 설치 후)를 켜고, **SOCKS5 프록시**·**HTTP 프록시**는 각 섹션 맨 위의 스위치로 켠 다음 **홈**에서 연결합니다.
 
 Android 설정에서는 선택 사항인 알림 권한만 요청합니다. VPN 출력으로 연결할 때 VPN 권한을 요청하며 다른 VPN이 끊길 수 있습니다. 프록시 전용 연결은 요청하지 않습니다. 이 스위치들은 즉시 적용됩니다. 수신 대기 주소나 포트를 수정했다면 **변경 적용**이 필요합니다.
 
 | 연결 방식 | 용도 |
 | --- | --- |
-| VPN/TUN | Windows, Linux, Android에서 우회 규칙과 Android 앱별 설정에 따라 시스템 트래픽을 터널로 보냅니다. |
+| VPN/TUN | Windows, macOS(백그라운드 서비스 설치 시), Linux, Android에서 우회 규칙과 Android 앱별 설정에 따라 시스템 트래픽을 터널로 보냅니다. |
 | SOCKS5 | 지원하는 앱에 로컬 TCP/UDP 프록시를 제공합니다. 기본적으로 원격 DNS 조회를 사용합니다. |
 | HTTP 프록시 | 지원하는 앱에 로컬 HTTP 프록시를 제공하며, CONNECT를 통한 HTTPS도 지원합니다. |
-| 시스템 프록시(Windows/Linux, macOS는 백그라운드 Agent 설치 시) | Windows, GNOME/KDE/Cinnamon/DDE 또는 macOS(선택적 백그라운드 Agent 설치 시) 프록시 설정을 Usque의 HTTP 프록시로 지정합니다. HTTP 연결 방식이 켜져 있어야 합니다. |
+| 시스템 프록시(Windows/Linux, macOS는 백그라운드 서비스 설치 시) | Windows, GNOME/KDE/Cinnamon/DDE 또는 macOS(백그라운드 서비스 설치 시) 프록시 설정을 Usque의 HTTP 프록시로 지정합니다. HTTP 연결 방식이 켜져 있어야 합니다. |
 
-VPN/TUN(Windows, Linux, Android), SOCKS5, HTTP는 기본적으로 켜져 있고, 시스템 프록시는 꺼져 있으며, macOS 정식 DMG에서는 TUN이 비활성화되어 있습니다. 켜진 출력들은 하나의 WARP 연결을 공유하며 동시에 사용할 수 있습니다. 모두 끄면 WARP 연결은 유지되지만 앱 트래픽은 이 연결을 사용하지 않습니다. 인증 정보는 계정별로 저장하며, 한 번에 하나의 계정만 연결할 수 있습니다. 네트워크 설정은 모든 계정이 공유합니다.
+VPN/TUN(Windows, Linux, Android 및 백그라운드 서비스가 설치된 macOS), SOCKS5, HTTP는 기본적으로 켜져 있고, 시스템 프록시는 꺼져 있습니다. 켜진 출력들은 하나의 WARP 연결을 공유하며 동시에 사용할 수 있습니다. 모두 끄면 WARP 연결은 유지되지만 앱 트래픽은 이 연결을 사용하지 않습니다. 인증 정보는 계정별로 저장하며, 한 번에 하나의 계정만 연결할 수 있습니다. 네트워크 설정은 모든 계정이 공유합니다.
 
 ## 기능 상세
 
 ### 성능과 전송
 
-- **처리량:** 엔진은 Android와 Linux에서 UDP를 일괄 송수신(`sendmmsg`/`recvmmsg`)하고, Windows와 Android에서는 더 큰 [UDP 송수신 버퍼](docs/UDP_RECEIVE_BUFFER.md)를 요청합니다. [HTTP/3 혼잡 제어](docs/congestion-control.md)는 기본값 Cubic 외에 BBRv2, 실험적 BBRv3, Reno를 선택할 수 있습니다.
+- **처리량:** 엔진은 Android와 Linux에서 UDP를 일괄 송수신(`sendmmsg`/`recvmmsg`)하고 UDP 세그멘테이션 오프로드(Linux/Android `UDP_SEGMENT`, Windows `UDP_SEND_MSG_SIZE`) 및 TUN/프록시 업로드 배치 처리를 사용하며, Windows와 Android에서는 더 큰 [UDP 송수신 버퍼](docs/UDP_RECEIVE_BUFFER.md)를 요청합니다. [HTTP/3 혼잡 제어](docs/congestion-control.md)는 기본값 Cubic 외에 BBRv2, 실험적 BBRv3, Reno를 선택할 수 있습니다.
 - **자동 전송:** HTTP/3 자동 연결과 실패 시 HTTP/2 폴백. IPv4와 IPv6 연결 시도로 접근 가능한 엔드포인트를 찾으며, 지원되는 네트워크 변경에서는 H3 연결을 이동할 수 있습니다. [경로 동작](docs/h3-path-infrastructure.md)을 참고하세요.
 - **[실험적 L4 모드](docs/L4_PROXY.md)**(직접 켜서 사용)는 HTTP/3을 통해 TCP를 프록시합니다. OpenVPN TCP 체인 출구가 없으면 일반 UDP를 전달하지 않으므로, UDP가 필요한 앱은 작동하지 않을 수 있습니다. 자동 모드는 L4를 선택하지 않습니다.
 
@@ -252,8 +250,8 @@ iOS, 앱 스토어 배포, 공개 CLI는 이번 릴리스 범위에 포함되지
 
 공식 macOS 패키지(macOS 13 이상용 Apple Silicon `arm64` 및 Intel `x86_64` DMG)는 프로젝트 자체 서명 인증서로 서명되어 [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases)에 배포됩니다(Apple 공증 미적용).
 
-- **정식 DMG는 로컬 프록시만 활성화:** 로컬 HTTP 및 SOCKS5 프록시를 바로 사용할 수 있으며, 시스템 전체 TUN/VPN은 현재 정식 DMG에서는 비활성화되어 있습니다(선택적 백그라운드 Agent/utun 경로는 TUN 테스트 빌드에서 사용할 수 있습니다).
-- **시스템 프록시:** 선택적 백그라운드 Agent를 설치한 경우에만 사용할 수 있습니다. 설치하지 않은 경우에는 각 앱에서 Usque의 로컬 HTTP 또는 SOCKS5 프록시를 직접 지정하세요.
+- **시스템 전체 TUN/VPN 및 시스템 프록시(v0.4.0부터):** 초기 설정이나 **설정**에서 macOS 백그라운드 서비스를 설치하면 시스템 전체 TUN/VPN(PF 보호 및 DNS/라우트 복구 포함)과 시스템 프록시를 사용할 수 있습니다. 백그라운드 서비스를 설치하지 않아도 로컬 HTTP 및 SOCKS5 프록시를 바로 사용할 수 있습니다.
+- **단일 키체인 승인:** 계정과 공유 비밀 값은 단일 키체인 보관함 키로 암호화되어 저장되므로, 앱 업데이트 후 항목별로 묻지 않고 한 번만 승인을 요청합니다.
 - **Proton VPN:** 일반 계정 로그인, 인증기 코드 및 저장된 계정 관리를 지원하지만, macOS에는 게스트 등록과 내장 인증 브라우저가 포함되지 않습니다. 브라우저 인증이 필요한 경우 Proton WireGuard 구성을 가져와 사용하세요.
 - **기능 현황:** 플랫폼 세부 비교와 실기기 테스트 현황은 [macOS 기능 비교표](docs/MACOS_WINDOWS_PARITY.md), [설치 안내](docs/INSTALLATION.md#choose-a-package), [macOS 테스트 체크리스트](docs/MACOS_QA_CHECKLIST.md)를 참고하세요.
 

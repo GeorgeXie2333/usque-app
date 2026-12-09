@@ -77,7 +77,8 @@ def create_image(
         (volume / "READ ME.txt").write_text(
             "Usque for macOS. This package is project-signed and has no Apple "
             "notarization ticket. Verify the DMG fingerprint and GitHub build provenance "
-            "using the release notes. System-wide TUN is disabled in this build.\n",
+            "using the release notes. System-wide TUN and system proxy are available "
+            "after installing the macOS background service in setup or Settings.\n",
             encoding="utf-8",
         )
         image = work / name

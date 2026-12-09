@@ -7,22 +7,22 @@ for installation, replacement and removal, without an Apple Developer
 subscription or disabling SIP. Account credentials stay with the user, sealed
 under a key in the user's login Keychain.
 
-**Production TUN is release-gated.** Manual hosted tests exercise selected
-network failures on disposable Macs. Record the runner OS, architecture and
-individual assertions when updating the acceptance matrix. To build the opt-in TUN test DMGs, run
-`python3 tool/macos_package.py build --arch arm64 --test-tun` or use
-`--arch x86_64`. Packages are written under `build/macos-tun-test/<arch>/`
-with a `-tun-test.dmg` suffix. Install the background service on the setup
-wizard's permissions page or later in Settings.
-Usque reopens automatically after the first installation. Reopen it manually
-after a service update. A matching Engine and Agent, network preflight and
-clean recovery state enable the TUN switch in Home and Proxy. Both helpers embed
-the test flag at compile time. Ordinary builds omit the opt-in.
+**Production TUN is enabled starting in `v0.4.0`** (`RELEASE_APPROVED = true` in
+both Engine and Agent) after automated macOS 15 arm64/x86_64 runner acceptance
+and maintainer live testing across macOS hardware. Install the background
+service on the setup wizard's permissions page or later in **Settings**. Usque
+reopens automatically after the first installation; reopen it manually after a
+service update. A matching Engine and Agent, network preflight and clean
+recovery state enable the TUN switch in Home and Proxy.
 
-Both Engine and Agent retain `RELEASE_APPROVED = false`. Ordinary
-proxy mode and service inspection remain available. The independent
-[Network Extension experiment](MACOS_NETWORK_PROTOTYPE.md) is preserved and is
-not built or installed by the default Agent package.
+Manual hosted tests exercise selected network failures on disposable Macs.
+Opt-in TUN test DMGs (`python3 tool/macos_package.py build --arch arm64 --test-tun`
+or `--arch x86_64`, written under `build/macos-tun-test/<arch>/` with a
+`-tun-test.dmg` suffix) remain available for isolated feature testing; ordinary
+builds omit the compile-time test flag. Ordinary proxy mode and service
+inspection remain available without installing the background service. The
+independent [Network Extension experiment](MACOS_NETWORK_PROTOTYPE.md) is
+preserved and is not built or installed by the default Agent package.
 
 ## Implemented components
 
@@ -207,8 +207,9 @@ and reinstall the service from Settings. Uninstall first recovers Agent-owned
 network settings and preserves user accounts. If recovery fails, keep the
 service and recovery records for diagnosis. An inaccessible pre-existing
 `/Library/PrivilegedHelperTools` parent requires administrator inspection;
-repair does not change permissions on existing system directories. Production
-TUN stays disabled in these development packages after service installation.
+repair does not change permissions on existing system directories. Starting in
+v0.4.0, a compatible installed service with passing preflight and clean recovery
+state enables both system-wide TUN and system proxy.
 
 Root-owned locations:
 
@@ -255,12 +256,11 @@ MACOSX_DEPLOYMENT_TARGET=13.0 cargo check --workspace --all-targets --target x86
 python3 tool/test_macos_package.py
 ```
 
-Production TUN in both macOS DMGs remains gated behind `RELEASE_APPROVED = false`
-in the Engine and Agent (including in `v0.3.6-beta.1`). Before opening those
-release constants for a future stable release, complete the real-network
-matrix on the release candidate using reversible test systems and an
-independent network observer. Record the candidate commit, OS, architecture
-and observed results for each case.
+Starting in `v0.4.0`, both the Engine and Agent set `RELEASE_APPROVED = true`,
+enabling production system-wide TUN in both macOS release DMGs (arm64 and
+x86_64) once the bundled background service is installed, matches the running
+Engine, passes network preflight, and has a clean recovery journal. Earlier
+releases (`v0.3.5` and `v0.3.6-beta.1`) kept `RELEASE_APPROVED = false`.
 
 On November 18, 2026, `dev` commit `bedcdcb295d577e20907c3538daeaae962d77eb2`
 passed the following checks on GitHub-hosted macOS 15 runners for arm64 and
@@ -276,9 +276,8 @@ x86_64.
 - Live WARP acceptance verified WARP Consumer registration, TUN traffic and
   disconnect. [GitHub Actions run](https://github.com/GeorgeXie2333/usque-app/actions/runs/44214223883)
 
-Maintainer live testing of the opt-in TUN build has also been completed across
-macOS hardware; production TUN in release DMGs remains gated behind
-`RELEASE_APPROVED = false` until enabled in a future release. Automated
+Maintainer live testing of the TUN build has also been completed across macOS
+hardware prior to opening `RELEASE_APPROVED = true` for `v0.4.0`. Automated
 protected-runner device matrix jobs and Intel golden baselines remain optional
 and `not_run` in public CI workflows (the scenario matrix covers IPv4/IPv6
 TCP/UDP, utun/FD handoff, bound egress without loops, same-IP domain decisions,

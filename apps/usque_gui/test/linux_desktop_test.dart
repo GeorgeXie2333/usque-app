@@ -82,11 +82,11 @@ void main() {
         final controller = AppController(engine, updateDownloader: downloader);
         addTearDown(controller.dispose);
         await controller.initialize();
-        final name = 'usque-v0.3.6-linux-amd64.$format';
+        final name = 'usque-v0.4.1-linux-amd64.$format';
         final path = 'test-update-cache/$name';
         controller.updateResult = UpdateCheckResult(
           available: true,
-          version: 'v0.3.6',
+          version: 'v0.4.1',
           package: UpdatePackage(
             name: name,
             downloadUrl: 'https://example.invalid/$name',

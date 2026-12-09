@@ -1,4 +1,4 @@
-Usque は Android / Android TV 向けの Cloudflare® WARP® サービスと互換性のある非公式クライアントです（Windows 版もあり）。システム VPN、SOCKS5、HTTP プロキシをネイティブの Flutter インターフェースにまとめ、Rust 製 MASQUE エンジンで通信を処理します。Android 8.0（API 26）以降が必要です。
+Usque は Android / Android TV 向けの Cloudflare® WARP® サービスと互換性のある非公式クライアントです（Windows、macOS、Linux 版もあり）。システム VPN、SOCKS5、HTTP プロキシをネイティブの Flutter インターフェースにまとめ、Rust 製 MASQUE エンジンで通信を処理します。Android 8.0（API 26）以降が必要です。
 
 <strong>接続方式（1 つの WARP 接続を共有、同時利用可）</strong>
 <ul>
@@ -10,14 +10,15 @@ Usque は Android / Android TV 向けの Cloudflare® WARP® サービスと互�
 <strong>主な機能</strong>
 <ul>
 <li>フルトンネル VPN、トンネル内 DNS、Kill Switch、LAN アクセス</li>
-<li>DIRECT／REJECT／PROXY ルールと広告ブロック。広告ルールはアプリ実行中に自動更新</li>
-<li>任意のチェーンプロキシ：OpenVPN、WireGuard、WARP via WireGuard、VPN Gate、HTTP、SOCKS5</li>
-<li>HTTP/3 自動接続と HTTP/2 フォールバック。IPv4 と IPv6 で到達可能なエンドポイントを探索</li>
+<li>DIRECT／REJECT／PROXY ルール（各種最大 4,096 件の検索可能なカスタムルール）と広告ブロック。広告ルールはアプリ実行中に自動更新</li>
+<li>任意のチェーンプロキシ：OpenVPN、WireGuard、WARP via WireGuard、Proton VPN、VPN Gate（TCP/UDP とトンネルテスト順並べ替えに対応）、HTTP、SOCKS5</li>
+<li>ローカル接続シーン、ハンドシェイク遅延測定付き WARP エンドポイントサブスクリプション、上流 usque 互換の config.json 入出力</li>
+<li>HTTP/3 自動接続と HTTP/2 フォールバック。IPv4/IPv6 エンドポイント探索、UDP 一括送受信および UDP セグメンテーションオフロード</li>
 <li>カスタム WARP 出口 DNS：通常の DNS、DoH、DoT</li>
 <li>任意の国別直結ルーティング。GeoIP と GeoSite のデータは個別にダウンロード</li>
 <li>ローカルネットワーク診断と品質ページ：遅延、パケットロス、キュー、直近 60 秒の推移</li>
 <li>Android のクイック設定タイル、ランチャーショートカット、再起動後の復帰、TV リモコン操作</li>
-<li>アプリごとのプロキシ。未選択アプリはバイパスではなくブロックすることも可能</li>
+<li>アプリ別 VPN：すべて VPN／選択アプリのみプロキシ／選択アプリを除外（各モードでリストを保持）。システムブロック有効時は VPN 対象外アプリを遮断</li>
 <li>21 言語、ライト／ダークテーマ</li>
 </ul>
 
@@ -32,6 +33,6 @@ Usque は Android / Android TV 向けの Cloudflare® WARP® サービスと互�
 
 Usque は独立したプロジェクトで、Cloudflare, Inc. との提携関係はなく、同社からの支援や推奨も受けていません。Cloudflare と WARP は米国およびその他の法域における Cloudflare, Inc. の商標または登録商標です。個人向け WARP サービスの利用には Cloudflare の利用規約とプライバシーポリシーが適用されます。
 
-接続には無料の個人向け WARP アカウントの登録（任意で WARP ライセンスキー）が必要です。新しい WARP Secret のインポートには対応していません。正式なパッケージは GitHub Releases のみで配布されます。
+接続には無料の個人向け WARP アカウントの登録（任意で WARP ライセンスキー）、または上流 usque や他の Usque アプリで作成した config.json のインポートが必要です。正式なパッケージは GitHub Releases のみで配布されます。
 
 Usque 自体のソースコードは MIT ライセンスです。サードパーティコンポーネントは各自のライセンスを維持します（OpenVPN 3 Core MPL-2.0、Mbed TLS Apache-2.0、BoringTun BSD-3-Clause）。

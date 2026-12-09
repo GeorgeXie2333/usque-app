@@ -1,0 +1,1 @@
+v0.4.0：新增 WARP 端点订阅与首页快速切换、与上游 usque 互通的 config.json 导入导出、Android 分应用代理与绕过模式、每类 4,096 条可搜索分流规则、VPN Gate UDP 节点与隧道测试排序，以及 UDP 分段卸载与 2 MiB QUIC 发送缓冲等上行优化。配置迁移至 schema 30，v0.3.5 及更早版本无法读取。

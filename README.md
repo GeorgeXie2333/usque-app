@@ -69,7 +69,7 @@
 
 ## Overview
 
-- **Performance** — a Rust MASQUE engine over HTTP/3 with automatic HTTP/2 fallback, batched UDP I/O on Android and Linux, larger UDP send and receive buffers on Windows and Android, and selectable congestion control including BBRv2 and experimental BBRv3.
+- **Performance** — a Rust MASQUE engine over HTTP/3 with automatic HTTP/2 fallback, batched UDP I/O and segmentation offload (Linux/Android GSO, Windows send offload), larger UDP send and receive buffers on Windows and Android, and selectable congestion control including BBRv2 and experimental BBRv3.
 - **VPN and local proxies** — system VPN (TUN), SOCKS5 and HTTP proxy share one WARP connection and can run together.
 - **Chain proxy** — leave WARP through OpenVPN, WireGuard, Proton VPN, VPN Gate, HTTP or SOCKS5.
 - **Routing and ad blocking** — DIRECT / REJECT / PROXY rules for domains and CIDRs, Ads rules and country-based direct routing.
@@ -144,9 +144,7 @@ flowchart LR
 
 ## Download
 
-The **v0.3.6-beta.1** pre-release adds WARP endpoint subscriptions, Android per-app VPN choices and searchable custom routing lists. Install it manually and back up settings before upgrading.
-
-Version **v0.3.5** adds macOS desktop support and configurable parallel connections, and makes scenes easier to switch. For an installed version, follow its release notes and the documentation at its tag.
+Version **v0.4.0** enables system-wide VPN (TUN) on macOS, adds WARP endpoint subscriptions and `config.json` import/export, expands Android per-app VPN and searchable routing lists (up to 4,096 rules per kind), adds VPN Gate UDP nodes and tunnel-test sorting, and improves uplink throughput. For an installed version, follow its release notes and the documentation at its tag.
 
 | Platform | Minimum system | Package |
 | --- | --- | --- |
@@ -164,7 +162,7 @@ Windows x64 requires a CPU supporting **x86-64-v2**; ARM64 Windows uses the nati
 >
 > **Never bypass a warning.** Pre-1.0 Windows, macOS and Android packages use fixed, project-controlled self-signed certificates: Windows may show an unknown-publisher warning, macOS DMGs are not notarized by Apple, and Android packages are installed outside Google Play. Do not disable antivirus, Gatekeeper or the firewall, or import certificates from unofficial packages, to bypass a warning.
 
-- **Upgrades migrate configuration one way.** v0.3.2 and v0.3.3 use configuration schema 26 (migrated from schema 24 in v0.3.1), v0.3.4 migrates to schema 27, v0.3.5 migrates to schema 28, and v0.3.6-beta.1 migrates through schema 29 to schema 30 (which v0.3.5 and older clients cannot read). Reinstalling an older package does not reverse a migration, so review [configuration compatibility](docs/INSTALLATION.md#configuration-compatibility-when-upgrading) and back up your settings before upgrading.
+- **Upgrades migrate configuration one way.** v0.3.2 and v0.3.3 use configuration schema 26 (migrated from schema 24 in v0.3.1), v0.3.4 migrates to schema 27, v0.3.5 migrates to schema 28, and v0.3.6-beta.1 / v0.4.0 migrate through schema 29 to schema 30 (which v0.3.5 and older clients cannot read). Reinstalling an older package does not reverse a migration, so review [configuration compatibility](docs/INSTALLATION.md#configuration-compatibility-when-upgrading) and back up your settings before upgrading.
 - **Linux:** the first AppImage VPN setup installs a background service with administrator authorization, and credentials require an unlocked Secret Service keyring. The [Linux desktop guide](docs/LINUX_DESKTOP.md) covers GNOME/KDE, X11/Wayland, recovery and the tested coverage.
 - **Updates** require confirmation before downloading and use the platform installer; there is no unattended installation.
 - [Installation and removal](docs/INSTALLATION.md) covers upgrades, uninstall, recovery and Android developer verification; [Code signing](docs/CODE_SIGNING.md) lists the official identities.
@@ -173,24 +171,24 @@ Windows x64 requires a CPU supporting **x86-64-v2**; ARM64 Windows uses the nati
 
 1. Install a [verified official package](docs/INSTALLATION.md#verify-before-installing) and open Usque.
 2. Complete the first-run permissions and terms steps, then register a Consumer WARP® account, optionally with a WARP License Key, or import a `config.json` made by usque or another Usque app. If setup was interrupted, check the saved result before registering or importing again.
-3. Open **Proxy**. On Windows, Linux and Android, turn on **TUN** (or **VPN** on Android) under **Device traffic** as needed; turn on **SOCKS5 proxy** or **HTTP proxy** at the top of its section (macOS release DMGs use local proxies only), then connect from **Home**.
+3. Open **Proxy**. Turn on **TUN** (or **VPN** on Android; on macOS, install the background service in setup or Settings first) under **Device traffic** as needed; turn on **SOCKS5 proxy** or **HTTP proxy** at the top of its section, then connect from **Home**.
 
 Android setup requests only optional notifications. VPN authorization is requested when connecting with VPN output and may disconnect another VPN; proxy-only connections do not request it. These switches take effect immediately; listener address and port edits require **Apply changes**.
 
 | Connection option | When to use it |
 | --- | --- |
-| VPN/TUN | Route system traffic through the tunnel on Windows, Linux and Android, with your bypass and Android per-app rules. |
+| VPN/TUN | Route system traffic through the tunnel on Windows, macOS (with background service), Linux and Android, with your bypass and Android per-app rules. |
 | SOCKS5 | Give compatible applications a local TCP/UDP proxy; remote DNS is the default. |
 | HTTP proxy | Give compatible applications a local HTTP proxy, including HTTPS through CONNECT. |
-| System proxy (Windows/Linux; macOS with background Agent) | Point Windows, GNOME/KDE/Cinnamon/DDE or macOS (when the optional background Agent is installed) proxy settings at Usque's HTTP proxy; HTTP output must be enabled. |
+| System proxy (Windows/Linux; macOS with background service) | Point Windows, GNOME/KDE/Cinnamon/DDE or macOS (when the background service is installed) proxy settings at Usque's HTTP proxy; HTTP output must be enabled. |
 
-VPN/TUN (on Windows, Linux and Android), SOCKS5 and HTTP are enabled by default; system proxy is off, and release macOS DMGs keep TUN disabled. Enabled outputs share one WARP connection and can run together. Turning off every output keeps the WARP connection open, but no app traffic uses it. Each account stores its own credentials; only one account connects at a time. Network settings are shared by all accounts.
+VPN/TUN (on Windows, Linux, Android, and macOS once its background service is installed), SOCKS5 and HTTP are enabled by default; system proxy is off. Enabled outputs share one WARP connection and can run together. Turning off every output keeps the WARP connection open, but no app traffic uses it. Each account stores its own credentials; only one account connects at a time. Network settings are shared by all accounts.
 
 ## Features
 
 ### Performance and transport
 
-- **Throughput:** the engine batches UDP sends and receives (`sendmmsg`/`recvmmsg`) on Android and Linux, requests larger [UDP send and receive buffers](docs/UDP_RECEIVE_BUFFER.md) on Windows and Android, and offers [selectable HTTP/3 congestion control](docs/congestion-control.md): Cubic by default, BBRv2, experimental BBRv3 and Reno.
+- **Throughput:** the engine batches UDP sends and receives (`sendmmsg`/`recvmmsg`) on Android and Linux, uses UDP segmentation offload (`UDP_SEGMENT` on Linux/Android and `UDP_SEND_MSG_SIZE` on Windows), batches ready TUN/proxy uploads, requests larger [UDP send and receive buffers](docs/UDP_RECEIVE_BUFFER.md) on Windows and Android, and offers [selectable HTTP/3 congestion control](docs/congestion-control.md): Cubic by default, BBRv2, experimental BBRv3 and Reno.
 - **Automatic transport:** HTTP/3 with HTTP/2 fallback. IPv4 and IPv6 connection attempts help find a reachable endpoint, and supported H3 network changes can migrate the connection. See [path behavior](docs/h3-path-infrastructure.md).
 - **[Experimental L4 mode](docs/L4_PROXY.md)** (opt-in) proxies TCP over HTTP/3. Without an OpenVPN TCP chain, it does not forward ordinary UDP, so applications that need UDP may not work. Auto does not select L4.
 
@@ -254,8 +252,8 @@ are outside this release's scope.
 
 Official macOS packages (Apple Silicon `arm64` and Intel `x86_64` DMGs on macOS 13 and later) are published on [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) with project self-signing (not notarized by Apple).
 
-- **Local proxies in release DMGs:** HTTP and SOCKS5 proxies are enabled out of the box; system-wide TUN/VPN remains disabled in release DMGs for now (the optional background Agent/utun path is available in opt-in TUN test builds).
-- **System proxy:** available on macOS only when the optional background Agent is installed; otherwise configure applications to use Usque's local HTTP or SOCKS5 proxy directly.
+- **System-wide TUN/VPN and system proxy (since v0.4.0):** install the macOS background service during first-run setup or in **Settings** to enable system-wide TUN/VPN (with PF protection and DNS/route recovery) and system proxy. Local HTTP and SOCKS5 proxies work out of the box without installing the background service.
+- **Single Keychain approval:** accounts and shared secrets are sealed under one Keychain vault key, so app updates ask for approval once instead of per item.
 - **Proton VPN:** account sign-in, authenticator codes and saved-account management are supported, while guest registration and the embedded verification browser are not included on macOS; import a Proton WireGuard configuration if browser verification is required.
 - **Feature status:** see the [macOS feature matrix](docs/MACOS_WINDOWS_PARITY.md), [installation guide](docs/INSTALLATION.md#choose-a-package) and [macOS test checklist](docs/MACOS_QA_CHECKLIST.md) for platform details and live-test notes.
 

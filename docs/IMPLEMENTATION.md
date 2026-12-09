@@ -1,8 +1,8 @@
 # Usque implementation progress
 
 This checklist covers the source for Windows, macOS, Linux and Android / Android TV.
-The current pre-release target is `v0.3.6-beta.1` (building on stable `v0.3.5`,
-which introduced the macOS app). For published packages, consult the release
+The current release target is `v0.4.0` (building on stable `v0.3.5` and
+prerelease `v0.3.6-beta.1`). For published packages, consult the release
 notes for the installed version.
 
 - A checked implementation item means code or test infrastructure is in the
@@ -17,17 +17,40 @@ The [documentation index](README.md) separates current contracts from historical
 records. [Reliability testing](RELIABILITY_TESTING.md) defines environments and
 evidence requirements; [Release process](RELEASE.md) defines publication.
 
-## v0.3.6-beta.1 changes since v0.3.5
+## v0.4.0 changes since v0.3.5 (including v0.3.6-beta.1)
 
+- [macOS TUN Agent](MACOS_TUN_AGENT.md): enable production system-wide TUN in
+  release DMGs (`RELEASE_APPROVED = true` in both Engine and Agent) after
+  installing the macOS background service, and seal macOS Keychain records under
+  one vault key (`secure-vault-v1.sealed`) so app updates request a single
+  approval instead of per-item prompts.
 - [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md): import HTTPS plain-text
   MASQUE endpoint lists per WARP tier, probe real handshake latency, switch
   endpoints in Profiles and Home, and bind subscriptions to scenes (schema 30).
+- [Import and export config.json](CONFIG_IMPORT_EXPORT.md): full upstream
+  `usque` `config.json` interoperability for Consumer WARP and experimental Zero
+  Trust across Windows, macOS, Linux and Android; Consumer custom endpoints save
+  as an unselected bound scene without overwriting shared endpoints.
 - [Routing and Ads](ROUTING.md): raise custom routing limits to 4,096 rules per
-  kind / 384 KiB total with searchable lists (schema 29), and add Android
-  per-app proxy modes (**All apps**, **Proxy only selected apps**, **Bypass
-  selected apps**).
-- Windows recovery journal advances to schema 7; UDP socket policy requests a
-  2 MiB `SO_SNDBUF` alongside `SO_RCVBUF` on Windows and Android.
+  kind / 384 KiB total with suffix/prefix-length indexing and searchable lists
+  (schema 29), and add Android per-app proxy modes (**All apps**, **Proxy only
+  selected apps**, **Bypass selected apps**).
+- [VPN Gate](VPN_GATE.md): add OpenVPN UDP node support (in CONNECT-IP mode) and
+  rank servers by remote OpenVPN tunnel tests (`vpn_probe` / `local_vpn_probe`)
+  with selectable sort orders (**Test result**, **Tested latency**, **Rating**,
+  **Speed**).
+- Uplink and transport throughput: UDP segmentation offload (`UDP_SEGMENT` on
+  Linux/Android and `UDP_SEND_MSG_SIZE` on Windows), 2 MiB QUIC `SO_SNDBUF`
+  alongside `SO_RCVBUF` on Windows and Android, batched TUN/proxy uploads across
+  all platforms, unpaced Cubic/Reno wire-queue filling, and tiered DIRECT TCP
+  socket buffers raising concurrent flow capacity.
+- Platform, chain and diagnostics fixes: Windows recovery journal schema 7,
+  uninstall/upgrade finishing unless WFP cleanup fails, mixed-DPI default window
+  sizing; Linux overlay/hardlinked `/usr` and merged `/usr/sbin` (`nft`)
+  support, Cinnamon/DDE system proxy, close-to-tray recovery after tray-host
+  restart, root/sessionless startup error screen, and fixed Agent rejection
+  reason logging; HTTP/SOCKS5 chain hostname passthrough with 4 s DoH budget;
+  and proxy-only Network Doctor false-alarm fixes.
 
 ## v0.3.5 changes since v0.3.4
 
@@ -243,7 +266,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] System proxy lease with a root-owned receipt and compare-and-restore cleanup.
 - [x] Separate [development DMGs](MACOS_DEVELOPMENT_PACKAGING.md) for Apple
   Silicon and Intel targeting macOS 13 and later.
-- [ ] Enable production TUN in release DMGs (`RELEASE_APPROVED = true`; maintainer live testing of opt-in TUN builds and the [network acceptance matrix](MACOS_TUN_AGENT.md#validation-and-release-gate) has been completed, while release DMGs currently keep TUN disabled).
+- [x] Enable production TUN in release DMGs (`RELEASE_APPROVED = true` in both Engine and Agent starting in v0.4.0, following automated macOS 15 runner and maintainer live testing of the [network acceptance matrix](MACOS_TUN_AGENT.md#validation-and-release-gate)).
 - [x] Protected tag jobs for both native DMGs, with [project self-signing](CODE_SIGNING.md#configure-and-verify-macos-release-signing), GitHub provenance and separate publication approval.
 
 ### Linux desktop
@@ -251,7 +274,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Unprivileged Engine with a private `XDG_RUNTIME_DIR` socket and peer-credential checks.
 - [x] Root Agent for TUN, routes, nftables guard, resolved/NetworkManager DNS and a Linux-only recovery journal.
 - [x] Secret Service storage for credentials and the chain-profile key, without plaintext fallback.
-- [x] GNOME/KDE system proxy, StatusNotifierItem tray and current-user login entry.
+- [x] GNOME/KDE/Cinnamon/DDE system proxy, StatusNotifierItem tray and current-user login entry.
 - [x] Ed25519 signed amd64/arm64 AppImage, deb and rpm packages with format-matched updates and removal.
 - [x] Install, upgrade, removal, TUN, DNS, and recovery validation (maintainer live-tested prior to release; automated `usque-linux-snapshot-vm` runs remain optional supplemental validation).
 

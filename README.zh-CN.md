@@ -69,7 +69,7 @@
 
 ## 概览
 
-- **性能** — Rust 编写的 MASQUE 引擎，基于 HTTP/3 并自动回退到 HTTP/2；Android 与 Linux 批量收发 UDP，Windows 与 Android 申请更大的 UDP 收发缓冲，拥塞控制可选 BBRv2 和实验性 BBRv3。
+- **性能** — Rust 编写的 MASQUE 引擎，基于 HTTP/3 并自动回退到 HTTP/2；支持 Android/Linux 批量收发与 UDP 分段卸载（Linux/Android GSO、Windows 发送卸载），Windows 与 Android 申请更大的 UDP 收发缓冲，拥塞控制可选 BBRv2 和实验性 BBRv3。
 - **VPN 与本地代理** — 系统 VPN（虚拟网卡）、SOCKS5 和 HTTP 代理共用一条 WARP 连接，可以同时使用。
 - **链式代理** — 在 WARP 之后经 OpenVPN、WireGuard、Proton VPN、VPN Gate、HTTP 或 SOCKS5 出口访问网络。
 - **分流与广告拦截** — 针对域名和 CIDR 的 DIRECT／REJECT／PROXY 规则、Ads 广告拦截和按国家直连。
@@ -144,9 +144,7 @@ flowchart LR
 
 ## 下载
 
-**v0.3.6-beta.1** 预发布新增 WARP 端点订阅、Android 按应用选择 VPN 和可搜索的自定义分流列表。请手动安装，并在升级前备份设置。
-
-**v0.3.5** 新增 macOS 桌面版和可配置的并行连接，并简化连接场景切换。安装的版本请以对应发布说明和标签下文档为准。
+**v0.4.0** 在 macOS 开放系统级 VPN（TUN），新增 WARP 端点订阅与 `config.json` 导入导出，扩展 Android 分应用 VPN 与可搜索的自定义分流列表（每类最多 4,096 条），新增 VPN Gate UDP 节点与隧道测试排序，并提升上行吞吐性能。安装的版本请以对应发布说明和标签下文档为准。
 
 | 平台 | 最低系统 | 安装包 |
 | --- | --- | --- |
@@ -164,7 +162,7 @@ Windows x64 需要支持 **x86-64-v2** 的 CPU；ARM64 Windows 使用原生 ARM6
 >
 > **不要绕过安全警告。** 1.0 之前的 Windows、macOS 和 Android 安装包均使用项目自行管理的固定自签名证书：Windows 可能显示“未知发布者”警告，macOS DMG 未经 Apple 公证，Android 安装包也不通过 Google Play 分发。请勿通过关闭杀毒软件、Gatekeeper、防火墙或导入非官方安装包证书来绕过警告。
 
-- **升级会单向迁移配置。** v0.3.2 和 v0.3.3 使用配置 schema 26（由 v0.3.1 的 schema 24 迁移而来），v0.3.4 迁移至 schema 27，v0.3.5 迁移至 schema 28，v0.3.6-beta.1 经 schema 29 迁移至 schema 30（v0.3.5 及更早客户端无法读取）。重新安装旧版不会逆转迁移，升级前请先查看[配置兼容性](docs/INSTALLATION.md#configuration-compatibility-when-upgrading)并备份设置。
+- **升级会单向迁移配置。** v0.3.2 和 v0.3.3 使用配置 schema 26（由 v0.3.1 的 schema 24 迁移而来），v0.3.4 迁移至 schema 27，v0.3.5 迁移至 schema 28，v0.3.6-beta.1 / v0.4.0 经 schema 29 迁移至 schema 30（v0.3.5 及更早客户端无法读取）。重新安装旧版不会逆转迁移，升级前请先查看[配置兼容性](docs/INSTALLATION.md#configuration-compatibility-when-upgrading)并备份设置。
 - **Linux：** AppImage 首次使用 VPN 时需要管理员授权安装后台服务；凭据依赖已解锁的 Secret Service 钥匙串。[Linux 桌面指南](docs/LINUX_DESKTOP.md) 说明 GNOME/KDE、X11/Wayland、恢复流程与已测试范围。
 - **更新**下载需要用户确认，安装通过平台安装程序完成，不会未经确认自动安装。
 - 升级、卸载、恢复及 Android 开发者验证说明见[安装指南](docs/INSTALLATION.md)，官方签名身份见[代码签名策略](docs/CODE_SIGNING.md)。
@@ -173,24 +171,24 @@ Windows x64 需要支持 **x86-64-v2** 的 CPU；ARM64 Windows 使用原生 ARM6
 
 1. 按[安装指南](docs/INSTALLATION.md#verify-before-installing)核验正式安装包，安装后打开 Usque。
 2. 完成首次启动的权限与条款步骤，然后注册个人版 WARP® 账号（也可以填写 WARP 许可证密钥），或导入 usque 及其他 Usque 应用生成的 `config.json`。若设置中断，先检查已保存结果再重新注册或导入。
-3. 打开 **代理**。在 Windows、Linux 和 Android 上可按需在 **本机流量** 中开启 **虚拟网卡**（Android 为 **VPN**），并在各自分组顶部开启 **SOCKS5 代理** 或 **HTTP 代理**（macOS 正式 DMG 仅使用本地代理），然后在 **首页** 连接。
+3. 打开 **代理**。按需在 **本机流量** 中开启 **虚拟网卡**（Android 为 **VPN**；macOS 需先在引导页或设置中安装后台服务），并在各自分组顶部开启 **SOCKS5 代理** 或 **HTTP 代理**，然后在 **首页** 连接。
 
 Android 引导只申请可选通知权限，连接需要 VPN 输出时才申请系统授权，授权可能断开其他 VPN；仅本地代理连接不申请。这些开关立即生效，监听地址和端口的修改需要点击 **应用修改**。
 
 | 联网方式 | 用途 |
 | --- | --- |
-| VPN/TUN | 在 Windows、Linux 和 Android 上让系统流量经过隧道，并遵循直连规则和 Android 分应用设置。 |
+| VPN/TUN | 在 Windows、macOS（安装后台服务后）、Linux 和 Android 上让系统流量经过隧道，并遵循直连规则和 Android 分应用设置。 |
 | SOCKS5 | 为支持它的应用提供本地 TCP/UDP 代理，默认通过远程 DNS 查询域名。 |
 | HTTP 代理 | 为支持它的应用提供本地 HTTP 代理，也支持通过 CONNECT 访问 HTTPS。 |
-| 系统代理（Windows/Linux；macOS 需安装后台 Agent） | 将 Windows、GNOME/KDE/Cinnamon/DDE 或 macOS（已安装可选后台 Agent 时）的代理设置指向 Usque；需同时启用 HTTP 代理。 |
+| 系统代理（Windows/Linux；macOS 需安装后台服务） | 将 Windows、GNOME/KDE/Cinnamon/DDE 或 macOS（已安装后台服务时）的代理设置指向 Usque；需同时启用 HTTP 代理。 |
 
-Windows、Linux 和 Android 默认开启 VPN/TUN、SOCKS5 和 HTTP，系统代理默认关闭；macOS 正式 DMG 默认关闭虚拟网卡。开启的出口共用一条 WARP 连接，可以同时使用。全部关闭后，WARP 连接仍会保持，但不再承载任何应用流量。每个账号单独保存凭据，一次只能使用一个账号连接；网络设置由所有账号共享。
+Windows、Linux、Android（以及安装后台服务后的 macOS）默认开启 VPN/TUN、SOCKS5 和 HTTP，系统代理默认关闭。开启的出口共用一条 WARP 连接，可以同时使用。全部关闭后，WARP 连接仍会保持，但不再承载任何应用流量。每个账号单独保存凭据，一次只能使用一个账号连接；网络设置由所有账号共享。
 
 ## 功能详解
 
 ### 性能与传输
 
-- **吞吐：** 引擎在 Android 和 Linux 上批量收发 UDP（`sendmmsg`/`recvmmsg`），在 Windows 和 Android 上申请更大的 [UDP 收发缓冲](docs/UDP_RECEIVE_BUFFER.md)，并提供[可选的 HTTP/3 拥塞控制](docs/congestion-control.md)：默认 Cubic，另有 BBRv2、实验性 BBRv3 和 Reno。
+- **吞吐：** 引擎在 Android 和 Linux 上批量收发 UDP（`sendmmsg`/`recvmmsg`），启用 UDP 分段卸载（Linux/Android `UDP_SEGMENT`、Windows `UDP_SEND_MSG_SIZE`），全平台批量处理就绪的 TUN/代理上行包，在 Windows 和 Android 上申请更大的 [UDP 收发缓冲](docs/UDP_RECEIVE_BUFFER.md)，并提供[可选的 HTTP/3 拥塞控制](docs/congestion-control.md)：默认 Cubic，另有 BBRv2、实验性 BBRv3 和 Reno。
 - **自动传输：** 先尝试 HTTP/3，失败时回退到 HTTP/2，并尝试通过 IPv4 和 IPv6 寻找可达端点；H3 在支持的网络切换场景下可以迁移连接，详见[路径行为](docs/h3-path-infrastructure.md)。
 - **[实验性 L4 模式](docs/L4_PROXY.md)**（需手动启用）通过 HTTP/3 代理 TCP 流量。未启用 OpenVPN TCP 链式出口时，它不转发普通 UDP 流量，需要 UDP 的应用可能无法正常使用。自动模式不会选择 L4。
 
@@ -253,8 +251,8 @@ Windows、Linux 和 Android 默认开启 VPN/TUN、SOCKS5 和 HTTP，系统代�
 
 正式 macOS 安装包（适用于 macOS 13 及以上版本的 Apple Silicon `arm64` 和 Intel `x86_64` DMG）在 [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) 发布，使用项目固定自签名证书（未经 Apple 公证）。
 
-- **正式 DMG 仅启用本地代理：** 开箱支持本地 HTTP 和 SOCKS5 代理；系统级 TUN/VPN 在当前正式 DMG 中仍保持关闭（可选后台 Agent/utun 路径可在 TUN 测试构建中启用）。
-- **系统代理：** macOS 仅在安装可选后台 Agent 后支持系统代理设置；未安装时可直接将应用指向 Usque 的本地 HTTP 或 SOCKS5 代理。
+- **系统级 TUN/VPN 与系统代理（自 v0.4.0 起）：** 在首次引导或 **设置** 中安装 macOS 后台服务后，即可启用系统级 TUN/VPN（含 PF 保护与 DNS/路由恢复）和系统代理；未安装后台服务时仍可直接使用本地 HTTP 和 SOCKS5 代理。
+- **单一钥匙串授权：** 账号与共享凭据通过单一钥匙串保险库密钥密封保存，应用更新后只需授权一次，无需逐项弹窗。
 - **Proton VPN：** 支持普通账号登录、身份验证器代码和已保存账号管理，但不包含游客注册和内置验证浏览器；若登录需要浏览器人机验证，可改用导入 Proton WireGuard 配置的方式连接。
 - **功能与实测说明：** 平台能力对照与实机测试情况见 [macOS 功能对照表](docs/MACOS_WINDOWS_PARITY.md)、[安装指南](docs/INSTALLATION.md#choose-a-package) 与 [macOS 测试清单](docs/MACOS_QA_CHECKLIST.md)。
 

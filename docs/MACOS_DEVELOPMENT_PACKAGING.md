@@ -7,8 +7,9 @@ independent and are included only when explicitly supplied to the low-level
 `package --network-prototype` command.
 
 The native arm64 and x86_64 development bundles target macOS 13+, are ad-hoc
-signed and are not notarized. Production TUN stays disabled pending real network
-acceptance. Root service installation/update/removal requires administrator
+signed and are not notarized. Starting in v0.4.0, production system-wide TUN
+(`RELEASE_APPROVED = true`) is enabled after installing the bundled macOS
+background service. Root service installation/update/removal requires administrator
 authorization; production automatic installation and root auto-updates remain
 disabled. Existing account login and system authentication remain available;
 macOS Proton guest registration and its embedded browser remain removed.
@@ -94,7 +95,7 @@ release SBOM process.
 
 ```sh
 python3 tool/macos_package.py package \
-  --arch arm64 --version 0.3.6-beta.1 --build-number 32 \
+  --arch arm64 --version 0.4.0 --build-number 33 \
   --app apps/usque_gui/build/macos/Build/Products/Release/Usque.app \
   --engine target/aarch64-apple-darwin/release/usque-engine \
   --agent target/aarch64-apple-darwin/release/usque-agent \

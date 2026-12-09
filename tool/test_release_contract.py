@@ -215,7 +215,7 @@ class ReleaseNotesContractTests(unittest.TestCase):
         rendered = self.render()
 
         self.assertNotIn("{{", rendered)
-        self.assertIn("Usque v9.8.7 pre-release", rendered)
+        self.assertIn("Usque v9.8.7 official release", rendered)
         self.assertIn("usque-v9.8.7-windows-x64-v2.exe", rendered)
         self.assertNotIn("usque-v9.8.7-windows-x64-v2.msi", rendered)
         self.assertIn("usque-v9.8.7-android-universal.apk", rendered)
@@ -223,28 +223,32 @@ class ReleaseNotesContractTests(unittest.TestCase):
         self.assertIn("`" + "c" * 64 + "`", rendered)
         self.assertLess(rendered.index("Download packages only"), rendered.index("请仅从此"))
 
-    def test_beta_notes_cover_user_visible_changes_since_previous_stable(self) -> None:
+    def test_release_notes_cover_user_visible_changes_since_previous_stable(self) -> None:
         rendered = self.render()
         main = rendered[: rendered.index("## Download / 下载")]
-        self.assertIn("pre-release", main)
-        self.assertIn("预发布", main)
+        self.assertIn("official release", main)
+        self.assertIn("正式版发布", main)
+        self.assertNotIn("pre-release", main.lower())
         for phrase in (
+            "System-wide VPN on macOS",
             "Endpoint subscriptions",
+            "config.json import and export",
             "Per-app VPN on Android",
-            "4,096 custom rules",
-            "Connection recovery",
+            "4,096 custom routing rules",
+            "VPN Gate UDP nodes",
+            "macOS 系统级 VPN",
             "端点订阅",
-            "Android 按应用设置 VPN",
-            "4,096 条自定义规则",
-            "连接恢复",
+            "导入与导出 config.json",
+            "Android 分应用 VPN",
+            "4,096 条分流规则",
+            "VPN Gate UDP 节点",
         ):
             self.assertIn(phrase, main)
         self.assertNotRegex(main.lower(), r"unverified|not tested|cannot prove")
-        self.assertIn("Install this beta manually", rendered)
-        self.assertIn("v0.3.5 无法直接读取此 Beta 保存的设置", rendered)
-        self.assertIn("System-wide VPN is not available", rendered)
+        self.assertIn("v0.3.5 无法直接读取 v9.8.7 保存的设置", rendered)
+        self.assertIn("system-wide VPN (TUN)", rendered)
         self.assertIn("not Apple-notarized", rendered)
-        self.assertIn("暂不支持系统级 VPN", rendered)
+        self.assertIn("系统级 VPN（TUN）", rendered)
         self.assertIn("apps excluded from the VPN are blocked from going online", rendered)
 
     def test_notes_preserve_download_badges_and_folded_bilingual_structure(self) -> None:
@@ -311,7 +315,7 @@ class ReleaseNotesContractTests(unittest.TestCase):
 
     def test_version_summary_puts_each_english_paragraph_before_its_chinese(self) -> None:
         rendered = self.render()
-        title = "## Usque v9.8.7 pre-release / Usque v9.8.7 预发布"
+        title = "## Usque v9.8.7 official release / Usque v9.8.7 正式版发布"
         self.assertEqual(rendered.count(title), 1)
         summary_start = rendered.index(title) + len(title)
         summary = rendered[summary_start : rendered.index("## Highlights / 更新亮点")]
@@ -534,15 +538,15 @@ class ReleaseVersionContractTests(unittest.TestCase):
             "import 'en.dart';\nimport 'zh_cn.dart';\n", encoding="utf-8"
         )
         (self.root / "Cargo.toml").write_text(
-            '[workspace]\n[workspace.package]\nversion = "0.3.6-beta.1"\n',
+            '[workspace]\n[workspace.package]\nversion = "0.4.0"\n',
             encoding="utf-8",
         )
         (self.root / "apps" / "usque_gui" / "pubspec.yaml").write_text(
-            "name: usque\nversion: 0.3.6-beta.1+32\n", encoding="utf-8"
+            "name: usque\nversion: 0.4.0+33\n", encoding="utf-8"
         )
         for name in ("en.dart", "zh_cn.dart"):
             (self.locale_directory / name).write_text(
-                "const catalog = <String, String>{\n  'app_version': 'Usque 0.3.6-beta.1',\n};\n",
+                "const catalog = <String, String>{\n  'app_version': 'Usque 0.4.0',\n};\n",
                 encoding="utf-8",
             )
         self.workflow_path = self.root / ".github" / "workflows" / "release.yml"
@@ -550,10 +554,10 @@ class ReleaseVersionContractTests(unittest.TestCase):
             "on:\n"
             "  push:\n"
             "    tags:\n"
-            '      - "v0.3.6-beta.1"\n'
+            '      - "v0.4.0"\n'
             "env:\n"
-            "  RELEASE_TAG: v0.3.6-beta.1\n"
-            '  ANDROID_VERSION_CODE: "32"\n',
+            "  RELEASE_TAG: v0.4.0\n"
+            '  ANDROID_VERSION_CODE: "33"\n',
             encoding="utf-8",
         )
 
@@ -561,17 +565,17 @@ class ReleaseVersionContractTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_accepts_consistent_release_version_surfaces(self) -> None:
-        release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+        release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
     def test_accepts_supplemental_feature_translations(self) -> None:
         (self.locale_directory / "network_quality.dart").write_text(
             "const quality = <String, String>{\n  'nq_range': 'Range',\n};\n",
             encoding="utf-8",
         )
-        release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+        release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
     def test_rejects_supplemental_version_overrides(self) -> None:
-        for version in ("0.3.6-beta.1", "0.2.1"):
+        for version in ("0.4.0", "0.2.1"):
             with self.subTest(version=version):
                 (self.locale_directory / "network_quality.dart").write_text(
                     "const quality = <String, String>{\n"
@@ -580,16 +584,16 @@ class ReleaseVersionContractTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 with self.assertRaisesRegex(release_contract.ContractError, "network_quality.dart"):
-                    release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+                    release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
     def test_rejects_missing_or_duplicate_registered_locale_versions(self) -> None:
-        for entries in ("", "  'app_version': 'Usque 0.3.6-beta.1',\n" * 2):
+        for entries in ("", "  'app_version': 'Usque 0.4.0',\n" * 2):
             with self.subTest(entries=entries):
                 (self.locale_directory / "en.dart").write_text(
                     "const catalog = <String, String>{\n" + entries + "};\n", encoding="utf-8"
                 )
                 with self.assertRaisesRegex(release_contract.ContractError, "en.dart"):
-                    release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+                    release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
     def test_rejects_inline_supplemental_version_overrides(self) -> None:
         for quote in ("'", '"'):
@@ -601,17 +605,17 @@ class ReleaseVersionContractTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 with self.assertRaisesRegex(release_contract.ContractError, "network_quality.dart"):
-                    release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+                    release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
     def test_rejects_missing_registered_locale(self) -> None:
         (self.locale_directory / "en.dart").unlink()
         with self.assertRaisesRegex(release_contract.ContractError, "en.dart"):
-            release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+            release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
     def test_rejects_missing_catalog_registry(self) -> None:
         (self.locale_directory / "catalogs.dart").unlink()
         with self.assertRaisesRegex(release_contract.ContractError, "catalogs.dart"):
-            release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+            release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
     def test_rejects_empty_duplicate_or_unsupported_catalog_imports(self) -> None:
         for imports in (
@@ -623,25 +627,25 @@ class ReleaseVersionContractTests(unittest.TestCase):
             with self.subTest(imports=imports):
                 (self.locale_directory / "catalogs.dart").write_text(imports, encoding="utf-8")
                 with self.assertRaises(release_contract.ContractError):
-                    release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+                    release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
     def test_rejects_cargo_or_flutter_version_drift(self) -> None:
         (self.root / "Cargo.toml").write_text(
-            '[workspace]\n[workspace.package]\nversion = "0.3.6-beta.2"\n',
+            '[workspace]\n[workspace.package]\nversion = "0.4.1"\n',
             encoding="utf-8",
         )
         with self.assertRaises(release_contract.ContractError):
-            release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+            release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
         (self.root / "Cargo.toml").write_text(
-            '[workspace]\n[workspace.package]\nversion = "0.3.6-beta.1"\n',
+            '[workspace]\n[workspace.package]\nversion = "0.4.0"\n',
             encoding="utf-8",
         )
         (self.root / "apps" / "usque_gui" / "pubspec.yaml").write_text(
-            "name: usque\nversion: 0.3.6-beta.2+32\n", encoding="utf-8"
+            "name: usque\nversion: 0.4.1+33\n", encoding="utf-8"
         )
         with self.assertRaises(release_contract.ContractError):
-            release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+            release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
     def test_rejects_locale_or_workflow_version_drift(self) -> None:
         locale = self.root / "apps" / "usque_gui" / "lib" / "core" / "l10n" / "en.dart"
@@ -650,20 +654,20 @@ class ReleaseVersionContractTests(unittest.TestCase):
             encoding="utf-8",
         )
         with self.assertRaises(release_contract.ContractError):
-            release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+            release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
         locale.write_text(
-            "const catalog = <String, String>{\n  'app_version': 'Usque 0.3.6-beta.1',\n};\n",
+            "const catalog = <String, String>{\n  'app_version': 'Usque 0.4.0',\n};\n",
             encoding="utf-8",
         )
         self.workflow_path.write_text(
             self.workflow_path.read_text(encoding="utf-8").replace(
-                "RELEASE_TAG: v0.3.6-beta.1", "RELEASE_TAG: v0.3.6-beta.2"
+                "RELEASE_TAG: v0.4.0", "RELEASE_TAG: v0.4.1"
             ),
             encoding="utf-8",
         )
         with self.assertRaises(release_contract.ContractError):
-            release_contract.verify_release_version(self.root, "v0.3.6-beta.1", 32)
+            release_contract.verify_release_version(self.root, "v0.4.0", 33)
 
 
 if __name__ == "__main__":

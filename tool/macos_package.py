@@ -478,7 +478,7 @@ def development_manifest(app: Path, architecture: str, version: str, machos: lis
             else "agent_required",
             "root_agent": "included_tun_test_enabled"
             if test_tun
-            else "included_release_gated"
+            else "included_release_approved"
             if (app / "Contents/Helpers/usque-agent").is_file()
             else "not_included",
             "proton_guest_registration": "unavailable_on_macos",
@@ -583,13 +583,14 @@ def package(
             "System TUN is enabled for testing and uses the same background service. "
             "A compatible Agent, successful network preflight and clean recovery state are required.\n"
             if test_tun
-            else "System TUN remains disabled until real network and failure-matrix acceptance passes.\n"
+            else "System TUN uses the same background service. "
+            "A compatible Agent, successful network preflight and clean recovery state are required.\n"
         )
         (volume / "Applications").symlink_to("/Applications")
         (volume / "DEVELOPMENT - READ ME.txt").write_text(
             "Usque macOS development build\n\nDrag Usque.app to Applications to install.\n"
             "This ad-hoc build is not notarized. Production automatic installation is disabled.\n"
-            "For the system proxy, authorize the macOS background service on the setup permissions page or install it later in Settings. Usque reopens automatically after the first installation.\n"
+            "For system-wide TUN and the system proxy, authorize the macOS background service on the setup permissions page or install it later in Settings. Usque reopens automatically after the first installation.\n"
             "After repairing or updating an existing service, reopen Usque manually.\n"
             "Only service maintenance needs administrator approval during normal use.\n"
             f"{tun_note}"

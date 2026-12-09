@@ -5,14 +5,15 @@ record that the current checkout has been published. The authoritative
 executable contracts are [release.yml](../.github/workflows/release.yml) and
 [release_contract.py](../tool/release_contract.py).
 
-The checked-in application metadata and workflow target `v0.3.6-beta.1` /
-`0.3.6-beta.1+32`. The current stable release is [v0.3.5](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.5).
+The checked-in application metadata and workflow target `v0.4.0` /
+`0.4.0+33`. The current stable release is [v0.3.5](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.5),
+followed by the [v0.3.6-beta.1](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.6-beta.1) prerelease.
 [v0.3.3](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.3) was
 published as the stable Latest on 2026-10-26 (UTC) from
 `1d44597ddb6dee7fca6700c0442e0d3856eea31b` with 34 public assets.
 [v0.3.2](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.2) was
 published on 2026-10-17 from `02685ee399debf93731751f59b33cdfaef49dcdf`.
-See [Preparing v0.3.6-beta.1](#preparing-v036-beta1). Published release tags must not
+See [Preparing v0.4.0](#preparing-v040). Published release tags must not
 be moved or reused. A stable tag must match the current main tip and its
 successful CI and CodeQL push runs. On promotion, those runs can verify
 completed dev checks for the same commit. Only the maintainer creates the tag.
@@ -30,22 +31,50 @@ published tag; a subsequent release needs a separately reviewed version and
 workflow update and the existing approval gates. Static and compile-only
 checks are not evidence of a successful real-machine upgrade.
 
+## Preparing v0.4.0
+
+The candidate uses thirteen Cargo packages at `0.4.0`, Flutter `0.4.0+33`, and
+21 catalogs. Android universal/ARMv7/ARM64/x86_64 version codes are
+33000/33001/33002/33004. The MSI ProductVersion is `0.4.99` (`patch 0 * 100 + 99`),
+Agent PE is `0.4.99.0`, and Windows bundle and Linux deb/rpm/AppImage package
+versions are `0.4.0`. macOS uses `0.4.0` for `CFBundleShortVersionString`, `33`
+for `CFBundleVersion`, and `0.4.0` for `UsqueReleaseVersion`. Configuration is
+schema 30 (migrated from v0.3.5's schema 28 through schema 29; shared with
+v0.3.6-beta.1), Agent protocol is 3, Windows/Linux recovery journals are 7/1,
+and recovery export is 2. Both macOS Engine and Agent set
+`RELEASE_APPROVED = true`, enabling production system-wide TUN and system proxy
+after background-service installation alongside local proxies; DMGs retain the
+pinned project self-signature and are not Apple-notarized.
+
+```shell
+python tool/release_contract.py verify-version --root . --tag v0.4.0 --android-version-code 33
+```
+
+Require exact-candidate CI, Build and CodeQL and then `main` push CI and
+CodeQL (which can reuse verified `dev` checks for the same commit). Publish a
+non-draft stable Latest release with 16 packages and 38 public assets (39 staged
+files including the two internal Linux ELF reports). Reuse the attested Windows
+engine producer when its inputs match, retain both engine restore receipts, PDBs
+and the three Flutter symbol archives under `dist/flutter-symbols/0.4.0+33/<SHA>/`,
+batch the seven-job `release-signing` review, and keep `release-publish` as a
+separate approval after staging verification. Protected laboratory checks remain
+optional and `not_run` when absent.
+
 ## Preparing v0.3.6-beta.1
 
-The Beta uses thirteen Cargo packages at `0.3.6-beta.1`, Flutter
+This historical prerelease used thirteen Cargo packages at `0.3.6-beta.1`, Flutter
 `0.3.6-beta.1+32` and Android APK version codes 32000/32001/32002/32004
-(universal/ARMv7/ARM64/x86_64). MSI ProductVersion is `0.3.601`, Agent PE is
-`0.3.601.0`, and Windows BundleVersion is `0.3.6-beta.1`. Debian and RPM
-package metadata use `0.3.6~beta.1`; filenames and signed metadata keep the
-SemVer. macOS uses `0.3.6` for CFBundleShortVersionString, `32` for
+(universal/ARMv7/ARM64/x86_64). MSI ProductVersion was `0.3.601`, Agent PE was
+`0.3.601.0`, and Windows BundleVersion was `0.3.6-beta.1`. Debian and RPM
+package metadata used `0.3.6~beta.1`; filenames and signed metadata kept the
+SemVer. macOS used `0.3.6` for CFBundleShortVersionString, `32` for
 CFBundleVersion and the exact Beta for UsqueReleaseVersion.
 
-Use the exact push CI and CodeQL of `release/v0.3.6-beta.1` and a successful
-Build of the same commit. Publish a non-draft pre-release with 16 packages and
-38 public assets. Users install the Beta manually. Reuse the attested Windows
-engine producer and keep the seven-job signing review and independent publish
-review. Configuration is schema 30, Agent protocol is 3 and Windows/Linux
-recovery journals are 7/1.
+It used the exact push CI and CodeQL of `release/v0.3.6-beta.1` and a successful
+Build of the same commit, publishing a non-draft pre-release with 16 packages and
+38 public assets for manual installation. It introduced configuration schema 30
+and Windows recovery journal 7 while retaining Agent protocol 3 and Linux
+recovery journal 1.
 
 CI scans the shipping lockfiles and blocks on high, critical, and unclassified
 OSV findings. It validates the reason and expiry of each configured exception.

@@ -1,0 +1,1 @@
+v0.4.0: WARP endpoint subscriptions with Home quick-switch, upstream config.json import/export, Android per-app proxy/bypass modes, searchable 4,096-rule routing lists, VPN Gate UDP nodes & tunnel-test sorting, and UDP GSO / 2 MiB QUIC send-buffer uplink improvements. Migrates settings to schema 30; v0.3.5 and older cannot read it.

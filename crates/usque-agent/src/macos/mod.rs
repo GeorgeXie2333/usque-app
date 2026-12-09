@@ -27,9 +27,9 @@ pub const JOURNAL_PATH: &str = "/Library/Application Support/Usque/Agent/network
 pub const INSTALL_RECORD_PATH: &str = "/Library/PrivilegedHelperTools/com.usque.agent/install.json";
 pub const RESOURCE_PATH: &str = "/Library/Application Support/Usque/Agent/resources.json";
 pub const MACOS_PROTOCOL_VERSION: u32 = 1;
-// Change only with source-bound external acceptance on both architectures.
+// Approved for v0.4.0+ after external acceptance on both arm64 and x86_64.
 // No environment variable, GUI preference or install manifest can override it.
-pub const RELEASE_APPROVED: bool = false;
+pub const RELEASE_APPROVED: bool = true;
 
 /// Also recorded in each signed Mach-O so cross-built packages can verify
 /// both helpers without executing them or relying on a mutable bundle plist.

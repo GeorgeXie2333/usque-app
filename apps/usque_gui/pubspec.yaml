@@ -1,7 +1,7 @@
 name: usque
 description: "A native, unofficial Consumer WARP client powered by Rust."
 publish_to: 'none'
-version: 0.3.6-beta.1+32
+version: 0.4.0+33
 
 environment:
   sdk: ^3.12.2

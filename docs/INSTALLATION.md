@@ -5,12 +5,15 @@ Download packages from this repository's
 
 ## Version scope
 
-The v0.3.6-beta.1 pre-release adds [endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md),
-Android per-app VPN choices and larger [custom routing lists](ROUTING.md).
-Install the Beta manually. For an installed release, use its release
-notes and guide at the matching Git tag; consult GitHub Releases for published
-versions. Back up data
-before upgrading and review compatibility below before considering a downgrade.
+Version v0.4.0 enables production system-wide TUN/VPN on macOS (through the
+bundled background service), adds [endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md)
+and [`config.json` import and export](CONFIG_IMPORT_EXPORT.md), expands Android
+per-app VPN choices and larger searchable [custom routing lists](ROUTING.md),
+adds [VPN Gate](VPN_GATE.md) UDP nodes and tunnel-test sorting, and improves
+uplink throughput and desktop reliability. For an installed release, use its
+release notes and guide at the matching Git tag; consult GitHub Releases for
+published versions. Back up data before upgrading and review compatibility below
+before considering a downgrade.
 
 The Windows upgrade recovery fix was introduced in v0.2.5; the multilingual EXE
 installer arrived in v0.2.6. The original v0.2.4 MSI does not have those fixes.
@@ -30,9 +33,10 @@ cannot read schema 27, and v0.3.4 and older cannot read schema 28.
 Schema 29 raises the custom routing limit to 4096 rules per kind with a
 384 KiB total for their targets; migration changes no stored setting, and
 v0.3.5 and older cannot read schema 29.
-Schema 30 stores endpoint subscriptions and account-tier selections. v0.3.5
-cannot read a configuration saved by v0.3.6-beta.1. Keep your v0.3.5 backup if
-you plan to return to that version.
+Schema 30 stores endpoint subscriptions and account-tier selections. Both
+v0.3.6-beta.1 and v0.4.0 use schema 30; v0.3.5 cannot read a configuration saved
+by v0.3.6-beta.1 or v0.4.0. Keep your v0.3.5 backup if you plan to return to
+that version.
 Migrated and new configurations use the Chrome 155 fingerprint unless you had
 explicitly chosen another one; the original handshake is now labeled unsafe.
 Older configurations start without an IPv6 preset. Other settings migrate as
@@ -42,7 +46,7 @@ The newer app saves the migrated configuration on first launch. v0.3.1 or older
 cannot read a schema-26 configuration, v0.3.3 or older cannot read schema 27,
 v0.3.4 or older cannot read schema 28, and v0.3.5 or older cannot read schema 29 or 30.
 Windows recovery journal version 6 (used since v0.3.2) cannot be read by v0.3.1 or older,
-and version 7 (used by v0.3.6-beta.1) cannot be read by v0.3.5 or older. Windows rejects installer downgrades, and there is no reverse
+and version 7 (used since v0.3.6-beta.1, including v0.4.0) cannot be read by v0.3.5 or older. Windows rejects installer downgrades, and there is no reverse
 migration.
 
 If you may need to go back to an older version, back up the old installation
@@ -64,27 +68,30 @@ official fix.
 | Android / Android TV | Android 8.0, API 26 or later | APK matching the device's CPU architecture |
 | Android / Android TV, architecture unknown | Android 8.0, API 26 or later | Larger universal APK containing all three architectures |
 
-The macOS app (since v0.3.5) supports local proxy mode. Open **Apple menu → About This Mac** to
-choose the arm64 DMG for an Apple Silicon chip or the x86_64 DMG for an Intel
-processor. Verify the project's self-signature and GitHub provenance before
-installing. The app supports local HTTP and SOCKS5 proxies. System-wide TUN
-remains disabled in release builds. The DMGs use the project signing identity,
-not Apple notarization; macOS may require an explicit open confirmation. See
-[macOS signature verification](CODE_SIGNING.md#configure-and-verify-macos-release-signing).
+The macOS app (since v0.3.5) supports local HTTP and SOCKS5 proxies out of the
+box, and starting with v0.4.0 supports system-wide TUN/VPN and system proxy
+after installing the bundled macOS background service in setup or **Settings**.
+Open **Apple menu → About This Mac** to choose the arm64 DMG for an Apple
+Silicon chip or the x86_64 DMG for an Intel processor. Verify the project's
+self-signature and GitHub provenance before installing. The DMGs use the project
+signing identity, not Apple notarization; macOS may require an explicit open
+confirmation. See
+[macOS signature verification](CODE_SIGNING.md#configure-and-verify-macos-release-signing)
+and [macOS TUN Agent](MACOS_TUN_AGENT.md).
 
-### Package names (v0.3.6-beta.1)
+### Package names (v0.4.0)
 
-- `usque-v0.3.6-beta.1-windows-x64-v2.exe`
-- `usque-v0.3.6-beta.1-windows-arm64.exe`
-- `usque-v0.3.6-beta.1-macos-arm64.dmg`
-- `usque-v0.3.6-beta.1-macos-x86_64.dmg`
-- `usque-v0.3.6-beta.1-android-arm64-v8a.apk`
-- `usque-v0.3.6-beta.1-android-x86_64.apk`
-- `usque-v0.3.6-beta.1-android-armeabi-v7a.apk`
-- `usque-v0.3.6-beta.1-android-universal.apk`
+- `usque-v0.4.0-windows-x64-v2.exe`
+- `usque-v0.4.0-windows-arm64.exe`
+- `usque-v0.4.0-macos-arm64.dmg`
+- `usque-v0.4.0-macos-x86_64.dmg`
+- `usque-v0.4.0-android-arm64-v8a.apk`
+- `usque-v0.4.0-android-x86_64.apk`
+- `usque-v0.4.0-android-armeabi-v7a.apk`
+- `usque-v0.4.0-android-universal.apk`
 
-The release also includes `usque-v0.3.6-beta.1-windows-x64-v2.msi` and
-`usque-v0.3.6-beta.1-windows-arm64.msi` for Usque's in-app update flow. Use the EXE for
+The release also includes `usque-v0.4.0-windows-x64-v2.msi` and
+`usque-v0.4.0-windows-arm64.msi` for Usque's in-app update flow. Use the EXE for
 manual Windows installation. Linux AppImage/deb/rpm packages for amd64/arm64
 use the same version; the six filenames are listed in [Linux desktop](LINUX_DESKTOP.md#choose-and-verify-a-package).
 
@@ -95,7 +102,7 @@ validation packages and files from other sites are not official releases.
 ## Verify before installing
 
 Download the package and `SHA256SUMS` from the same release. The examples below
-use the v0.3.6-beta.1 names; substitute the exact filename and published tag you
+use the v0.4.0 names; substitute the exact filename and published tag you
 downloaded. These commands inspect files without installing or running them.
 
 ### Check the file SHA-256
@@ -103,7 +110,7 @@ downloaded. These commands inspect files without installing or running them.
 In PowerShell, open the folder containing the download and run:
 
 ```powershell
-$package = '.\usque-v0.3.6-beta.1-windows-x64-v2.exe'
+$package = '.\usque-v0.4.0-windows-x64-v2.exe'
 Get-FileHash -LiteralPath $package -Algorithm SHA256
 ```
 
@@ -157,7 +164,7 @@ directory:
 
 ```powershell
 $apksignerPath = 'C:\path\to\Android\Sdk\build-tools\<version>\apksigner.bat'
-& $apksignerPath verify --verbose --print-certs '.\usque-v0.3.6-beta.1-android-arm64-v8a.apk'
+& $apksignerPath verify --verbose --print-certs '.\usque-v0.4.0-android-arm64-v8a.apk'
 if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
 ```
 
@@ -171,7 +178,7 @@ as described above. You can then copy that verified file to the Android device.
 If you have GitHub CLI, verify the attestation for the same downloaded file:
 
 ```powershell
-gh attestation verify $package --repo GeorgeXie2333/usque-app --source-ref refs/tags/v0.3.6-beta.1 --signer-workflow GeorgeXie2333/usque-app/.github/workflows/release.yml
+gh attestation verify $package --repo GeorgeXie2333/usque-app --source-ref refs/tags/v0.4.0 --signer-workflow GeorgeXie2333/usque-app/.github/workflows/release.yml
 if ($LASTEXITCODE -ne 0) { throw 'Build provenance verification failed.' }
 ```
 
