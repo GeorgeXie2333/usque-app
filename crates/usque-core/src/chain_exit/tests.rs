@@ -539,6 +539,27 @@ fn proxy_dns_defaults_and_explicit_choices_are_preserved() {
 }
 
 #[test]
+fn only_automatic_proxy_dns_forwards_hostnames_to_the_final_proxy() {
+    let parse = |transport, servers: &[&str]| {
+        let mut secrets = proxy_fixture(ChainSource::Socks5Proxy, true);
+        let proxy = secrets.proxy.as_mut().unwrap();
+        proxy.dns_transport = transport;
+        proxy.dns_servers = servers.iter().map(|ip| ip.parse().unwrap()).collect();
+        let ValidatedProfile::Proxy(proxy) =
+            ValidatedProfile::parse(ChainSource::Socks5Proxy, &secrets).unwrap()
+        else {
+            panic!()
+        };
+        proxy.forwards_hostnames()
+    };
+    assert!(parse(ProxyDnsTransport::Auto, &[]));
+    assert!(!parse(ProxyDnsTransport::Auto, &["9.9.9.9"]));
+    assert!(!parse(ProxyDnsTransport::Doh, &[]));
+    assert!(!parse(ProxyDnsTransport::Tcp, &[]));
+    assert!(!parse(ProxyDnsTransport::Tcp, &["9.9.9.9"]));
+}
+
+#[test]
 fn proxy_v4_dns_metadata_migration_is_read_only_and_new_writes_are_v5() {
     let directory = tempfile::tempdir().unwrap();
     let store = store::ChainProfileStore::new(directory.path(), &TestCipher);

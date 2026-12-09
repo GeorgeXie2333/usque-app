@@ -59,6 +59,8 @@ enum DnsConnector {
         dialer: Arc<dyn crate::tcp::TcpDialer>,
         budget: Arc<crate::l4::BufferBudget>,
         bootstrap: Option<crate::dns::Resolver>,
+        /// Per-candidate time, including every connection setup round trip.
+        candidate_limit: Duration,
     },
 }
 
@@ -112,6 +114,7 @@ impl FinalDohResolver {
                     dialer,
                     budget,
                     bootstrap: Some(bootstrap),
+                    candidate_limit: crate::final_dns::DOH_CANDIDATE_LIMIT,
                 },
             ),
         }))
@@ -157,10 +160,13 @@ impl FinalDohResolver {
             .validate()
             .map_err(|_| DirectDnsError::InvalidConfiguration)?;
         let tls = encrypted_tls_config(settings.mode)?;
+        // The only caller is the HTTP/SOCKS final exit, whose dialer performs
+        // the proxy handshake before this resolver's TLS and HTTP exchange.
         let connector = DnsConnector::Final {
             dialer,
             budget,
             bootstrap: None,
+            candidate_limit: crate::final_dns::STREAM_EXIT_DOH_CANDIDATE_LIMIT,
         };
         Ok(Arc::new(Self {
             inner: EncryptedResolver::new(
@@ -827,7 +833,12 @@ impl EncryptedResolver {
         context: DirectDnsQueryContext,
         epoch: &CancellationToken,
     ) -> Result<Bytes, DirectDnsError> {
-        if let DnsConnector::Final { bootstrap, .. } = &self.connector {
+        if let DnsConnector::Final {
+            bootstrap,
+            candidate_limit,
+            ..
+        } = &self.connector
+        {
             let mut pending_bootstrap = None;
             let bootstrap_ips = if self.settings.bootstrap_ips.is_empty() {
                 let resolver = bootstrap
@@ -857,6 +868,7 @@ impl EncryptedResolver {
             return crate::final_dns::query_doh(
                 &bootstrap_ips,
                 context.deadline,
+                *candidate_limit,
                 async move {
                     if let Some(mut candidates) = pending_bootstrap {
                         while let Some(result) = candidates.next().await {

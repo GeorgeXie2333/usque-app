@@ -732,7 +732,7 @@ impl DataPlaneRuntime {
             if !config.dns_servers.is_empty() {
                 network.dns_servers = config.dns_servers.clone();
             }
-            let effective = final_profile(profile, &network);
+            let effective = proxy_exit_profile(profile, &network, config);
             let mut frontend = L4Runtime::start_proxy(
                 &effective,
                 &prepared,
@@ -1403,10 +1403,13 @@ impl DataPlaneRuntime {
             ));
         }
         if let Some(gate) = &mut self.gate {
-            return gate
-                .frontend
-                .reconfigure_frontends(&final_profile(profile, &gate.network))
-                .await;
+            let effective = match &gate.driver {
+                ExitDriver::Proxy(proxy) => {
+                    proxy_exit_profile(profile, &gate.network, &proxy.config)
+                }
+                ExitDriver::Vpn(_) => final_profile(profile, &gate.network),
+            };
+            return gate.frontend.reconfigure_frontends(&effective).await;
         }
         if profile.data_plane != self.mode() {
             return Err(TransportError::UnsupportedOperatingMode);
@@ -1609,6 +1612,23 @@ fn final_profile(profile: &Profile, network: &FinalNetworkParameters) -> Profile
             || final_profile.proxy.dns_mode == usque_core::ProxyDnsMode::EdgeResolved)
     {
         final_profile.proxy.dns_mode = usque_core::ProxyDnsMode::Remote;
+    }
+    final_profile
+}
+
+/// Local HTTP/SOCKS clients of an HTTP/SOCKS exit pass hostnames to the final
+/// proxy when its DNS is automatic. IP routing rules still resolve first, and
+/// explicit local, system or chain DNS choices keep their resolution path.
+fn proxy_exit_profile(
+    profile: &Profile,
+    network: &FinalNetworkParameters,
+    config: &usque_core::chain_exit::ProxyProfile,
+) -> Profile {
+    let mut final_profile = final_profile(profile, network);
+    if config.forwards_hostnames()
+        && final_profile.proxy.dns_mode == usque_core::ProxyDnsMode::Remote
+    {
+        final_profile.proxy.dns_mode = usque_core::ProxyDnsMode::EdgeResolved;
     }
     final_profile
 }
@@ -1839,6 +1859,66 @@ mod tests {
             usque_core::WarpDnsSettings::default()
         );
         assert_eq!(final_profile.dns_servers, network.dns_servers);
+    }
+
+    #[test]
+    fn automatic_proxy_exit_dns_forwards_local_client_hostnames() {
+        use usque_core::chain_exit::{
+            ChainExitSettings, ChainProtocol, ChainSource, Endpoint, ProxyAuthMode,
+            ProxyDnsTransport, ProxyProfile,
+        };
+        let mut profile = Profile {
+            chain_exit: Some(ChainExitSettings {
+                enabled: true,
+                source: ChainSource::Socks5Proxy,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let network = FinalNetworkParameters {
+            ipv4: Some("192.0.2.2".parse().unwrap()),
+            ipv6: None,
+            dns_servers: vec![],
+            mtu: 1280,
+        };
+        let proxy = |dns_transport, dns_servers: Vec<IpAddr>| ProxyProfile {
+            protocol: ChainProtocol::Socks5,
+            endpoint: Endpoint::parse("192.0.2.10", "1080", 0).unwrap(),
+            auth_mode: ProxyAuthMode::UsernamePassword,
+            dns_servers,
+            dns_transport,
+        };
+        let automatic = proxy(ProxyDnsTransport::Auto, vec![]);
+        assert_eq!(
+            proxy_exit_profile(&profile, &network, &automatic)
+                .proxy
+                .dns_mode,
+            usque_core::ProxyDnsMode::EdgeResolved
+        );
+        for explicit in [
+            proxy(ProxyDnsTransport::Doh, vec![]),
+            proxy(ProxyDnsTransport::Tcp, vec![]),
+            proxy(ProxyDnsTransport::Auto, vec!["9.9.9.9".parse().unwrap()]),
+        ] {
+            assert_eq!(
+                proxy_exit_profile(&profile, &network, &explicit)
+                    .proxy
+                    .dns_mode,
+                usque_core::ProxyDnsMode::Remote
+            );
+        }
+        for retained in [
+            usque_core::ProxyDnsMode::LocalConfigured,
+            usque_core::ProxyDnsMode::System,
+        ] {
+            profile.proxy.dns_mode = retained;
+            assert_eq!(
+                proxy_exit_profile(&profile, &network, &automatic)
+                    .proxy
+                    .dns_mode,
+                retained
+            );
+        }
     }
 
     fn slab_udp(slab: &mut crate::tun_pump::TunReadSlab, mtu: usize) -> BytesMut {
