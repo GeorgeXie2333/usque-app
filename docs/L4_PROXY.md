@@ -1,6 +1,6 @@
 # Experimental L4 proxy mode
 
-L4 is an explicit, TCP-only HTTP/3 mode for Windows and Android. It is not
+L4 is an explicit, TCP-only HTTP/3 mode for Windows, Linux, macOS and Android. It is not
 part of Auto, and it never falls back to CONNECT-IP/H2 or replays established
 TCP connections through a replacement session. The default remains CONNECT-IP
 with Auto (H3, then H2).

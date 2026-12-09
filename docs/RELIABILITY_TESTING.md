@@ -259,13 +259,13 @@ supplemental checks are not a publication prerequisite.
 
 ## Protected release runners
 
-For the `v0.3.5` candidate, record unavailable isolated checks as `not_run` against the final
+For the `v0.3.6-beta.1` candidate, record unavailable isolated checks as `not_run` against the final
 candidate. Historical setup, DNS, branding or endpoint-validation records may
 describe earlier commits or uncommitted source; their passing deterministic
 checks do not transfer to a new signed package. Any supplemental release
 evidence must bind the exact staged package manifest and commit. The current
 version contract and checks are described in the
-[preparation](RELEASE.md#preparing-v035); the
+[preparation](RELEASE.md#preparing-v036-beta1); the
 [v0.3.4 readiness review](RELEASE_V0.3.4_READINESS.md) remains historical. Optional
 protected-runner results do not gate publication, and cannot substitute for
 required CI, compile-only, signing, package or provenance checks.

@@ -14,8 +14,8 @@ then export a local report if you need help investigating a problem.
 5. Use **Export diagnostic bundle** to review the included information and save a
    report to a location you choose. Nothing is uploaded automatically.
 
-In Simplified Chinese, these controls are **网络质量 → 运行网络诊断**, **标准**,
-**深度**, and **导出诊断包**. If Network quality is unavailable, the connected
+In Simplified Chinese, open **设置 → 工具 → 网络质量 → 运行网络诊断**; the mode and
+action labels are **标准**, **深度**, **开始诊断**, **运行深度检查**, and **导出诊断包**. If Network quality is unavailable, the connected
 Engine may not advertise the required capability; existing connection controls
 remain usable.
 
@@ -29,7 +29,7 @@ the hidden period instead of made-up samples.
 | Mode | What it does | Network requests |
 | --- | --- | --- |
 | Standard | Reads saved settings and current local snapshots, including latency, loss availability, queues and DNS state. It targets a two-second run. | None. It does not change settings or platform network state. |
-| Deep | Checks configured encrypted-DNS reachability and, when safely disconnected, the selected QUIC endpoint candidates. Automatic mode uses one common endpoint per family; Custom uses the saved pair. The whole session is limited to 15 seconds. | May send the fixed test query `example.invalid` to your configured resolver and make an authenticated QUIC handshake. It requires confirmation. |
+| Deep | Checks configured encrypted-DNS reachability and, when safely disconnected, the selected QUIC endpoint candidates (additional tunnel egress deep checks are reserved in the contract and currently reported as skipped). Automatic mode uses one common endpoint per family; Custom uses the saved pair. The whole session is limited to 15 seconds. | May send the fixed test query `example.invalid` to your configured resolver and make an authenticated QUIC handshake. It requires confirmation. |
 
 The QUIC probe is skipped while a connection is active, starting or stopping,
 or when a safe disconnected state cannot be established. It does not create
@@ -73,6 +73,11 @@ maintainers. The current session, logging and export contracts are documented
 in [Diagnostics and observability](diagnostics-observability.md).
 
 ### Check catalog
+
+The table below highlights key quality, transport and encrypted-DNS checks. The
+full set of 39 stable check IDs (including `engine.*`, `frontend.*`,
+`physical.*`, `transport.*`, `tunnel.*` and `protection.*`) is defined in
+[diagnostics-contract.json](../proto/usque/diagnostics-contract.json).
 
 | Stable check ID | Mode | Observation |
 | --- | --- | --- |

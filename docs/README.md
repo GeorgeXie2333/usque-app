@@ -17,7 +17,7 @@ For setup and practical tutorials, start with the Wiki: [English](https://github
 
 ## Use Usque / 使用指南
 
-Continuous connection behavior and control compatibility: [English / 简体中文参考](CONTINUOUS_CONNECTION.md).
+Continuous connection behavior and control compatibility: [English technical reference](CONTINUOUS_CONNECTION.md).
 
 | Document | Read it for / 用途 |
 | --- | --- |
@@ -53,9 +53,11 @@ Continuous connection behavior and control compatibility: [English / 简体中�
 | [macOS parity matrix](MACOS_WINDOWS_PARITY.md) | Windows comparison, desktop and proxy implementation, and explicit unsigned/hardware limits / Windows 功能对照、桌面与代理进展及验收限制 |
 | [macOS development packages](MACOS_DEVELOPMENT_PACKAGING.md) | Separate arm64/Intel DMGs, maintenance helper, stale browser rejection and disabled production installation / 双架构开发 DMG 与内嵌组件 |
 | [macOS background validation](MACOS_BACKGROUND_VALIDATION.json) | No-window follow-up evidence, fresh dual-architecture development images and deferred interactive acceptance / 无窗口验证记录与待完成的交互验收 |
-| [macOS Traditional Chinese validation](MACOS_TRADITIONAL_CHINESE_VALIDATION.json) | Hong Kong/Taiwan desktop language, live system-language regression and dual-architecture development images / 香港、台灣繁體介面與無視窗驗證記錄 |
-| [macOS test checklist and known issues](MACOS_QA_CHECKLIST.md) | VPN/proxy/chain tests, simulated Windows UI comparison, window sizing and account acceptance limits / VPN、代理、鏈式出口、介面與帳號測試及保留問題 |
-| [macOS checklist validation](MACOS_QA_VALIDATION.json) | Source-bound isolated results and checksums for the refreshed development packages / 本輪隔離結果與開發包校驗記錄 |
+| [macOS Traditional Chinese validation](MACOS_TRADITIONAL_CHINESE_VALIDATION.json) | Hong Kong/Taiwan desktop language, live system-language regression and dual-architecture development images / 香港、台湾繁体界面与无窗口验证记录 |
+| [macOS test checklist and known issues](MACOS_QA_CHECKLIST.md) | VPN/proxy/chain tests, simulated Windows UI comparison, window sizing and account acceptance limits / VPN、代理、链式出口、界面与账号测试及保留问题 |
+| [macOS checklist validation](MACOS_QA_VALIDATION.json) | Source-bound isolated results and checksums for the refreshed development packages / 隔离验证结果与开发包校验记录 |
+| [macOS package size](MACOS_PACKAGE_SIZE.md) | Compact DMG size breakdown and historical measurement evidence / macOS 安装包体积说明与历史测量记录 |
+| [macOS VPN Gate and TUN follow-up](MACOS_VPN_GATE_TUN_FOLLOWUP.md) | VPN Gate bootstrap path and system TUN validation limits on macOS / macOS 上 VPN Gate 引导路径与系统 TUN 验证边界 |
 | [Routing validation record](ROUTING_VALIDATION.md) | Workstation commands, results and unavailable isolated checks / 分流功能开发机验证与未运行的隔离检查 |
 | [Routing rule limit validation](ROUTING_LIMIT_VALIDATION.md) | 4096 rules per kind, payload sizes, Android handoff, checks and unavailable device validation / 规则上限、载荷大小、Android 跨进程交接、检查与未运行的设备验收 |
 | [GUI development](../apps/usque_gui/README.md) | Editing workflows and native UI conventions / 界面交互与布局约定 |
@@ -101,7 +103,7 @@ Publication and optional protected-runner validation are explained in
 | [H3 path infrastructure](h3-path-infrastructure.md) | Socket ownership, exact generations, and migration / 路径所有权、网络代次与迁移 |
 | [H3 client reliability](h3-client-reliability.md) | Receive handling, fragmentation policy, GOAWAY, and recovery / 接收、分片策略与恢复 |
 | [HTTP/3 congestion control](congestion-control.md) | Algorithm selection, deferred session settings, and BBRv3 / 算法选择、延迟生效与 BBRv3 |
-| [QUIC UDP receive buffer](UDP_RECEIVE_BUFFER.md) | Windows/Android default, OS readback, diagnostic fields and evidence limits / 共用接收缓冲默认值、实际回读与证据边界 |
+| [QUIC UDP socket buffers](UDP_RECEIVE_BUFFER.md) | Windows/Android receive/send buffer defaults, OS readback, diagnostic fields and evidence limits / 共用收发缓冲默认值、实际回读与证据边界 |
 | [Network settings](NETWORK_SETTINGS.md) | Field updates, saved settings and active-session changes / 字段修改、设置保存与会话生效规则 |
 | [Windows lifecycle](windows-lifecycle.md) | Service recovery, upgrade ordering and quiet uninstall / 服务恢复、升级顺序与静默卸载 |
 | [Direct DNS threat model](direct-dns-threat-model.md) | Scoped trust boundaries, assumptions, and review evidence / 专题信任边界、假设与审查依据 |

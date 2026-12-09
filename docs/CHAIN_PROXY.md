@@ -5,7 +5,7 @@ connection**, then the source selector. Its seven choices are grouped by who
 provides the exit and always use this order:
 
 - **Your configurations**: **OpenVPN**, **WireGuard**, **HTTP**, **SOCKS5**
-- **Services**: **WARP® via WireGuard**, **Proton VPN**, **VPN Gate**
+- **Services**: **Proton VPN**, **WARP® via WireGuard**, **VPN Gate**
 
 The source names remain English in every locale; the group names are
 translated. On phones and other layouts with less than 600 logical pixels of
@@ -23,7 +23,7 @@ HTTP CONNECT does not gain UDP support. Explicit direct rules still apply.
 
 打开 **代理 → 链式代理**，总开关在最上方，其下依次为“当前连接”和出口来源。
 七个来源按提供方分为两组，顺序固定：**自有配置**（**OpenVPN**、**WireGuard**、
-**HTTP**、**SOCKS5**）和**服务**（**WARP via WireGuard**、**Proton VPN**、
+**HTTP**、**SOCKS5**）和**服务**（**Proton VPN**、**WARP via WireGuard**、
 **VPN Gate**）。来源名称保持英文，分组名称随语言翻译。手机和内容宽度小于
 600 逻辑像素的窄屏上，“出口来源”标题独占一行，下方选择框显示当前来源，大小与
 原来的选中标签一致。点击选择框打开按同样分组排列的底部列表，选中来源后列表
@@ -192,7 +192,7 @@ failed preparation or application keeps the requested selection available for
 review and retry. Refresh sits beside the available-server heading, above the
 list's collection time.
 
-VPN Gate 同样使用“应用更改”和“应用并重新连接”。准备节点配置时，应用栏显示
+VPN Gate 同样使用“应用修改”和“应用并重新连接”。准备节点配置时，应用栏显示
 进度及“取消”；准备或应用失败后，保留待应用的选择供检查和重试。刷新操作位于
 “可选服务器”标题旁，下方显示列表采集时间。
 
@@ -623,8 +623,8 @@ imported exit. IPC fields are appended; none of the old field numbers is
 reordered or reused.
 
 Each imported record, including credentials and metadata, is separately encrypted
-in `chain-profiles`: current-user DPAPI on Windows, AES-256-GCM with Android
-Keystore on Android. Configuration ID is authenticated as encryption context.
+in `chain-profiles`: current-user DPAPI on Windows, Secret Service keyring on Linux,
+Keychain on macOS, and AES-256-GCM with Android Keystore on Android. Configuration ID is authenticated as encryption context.
 Records are atomically replaced under a file lock. An edit revision protects
 rename, delete and credential updates from stale concurrent writes. Temporary
 objects are encrypted; orphan temporary files are collected under the same lock.
@@ -636,7 +636,7 @@ The explicit clear-all-data workflow removes these objects after disconnecting.
 | [BoringTun](https://docs.rs/crate/boringtun/0.7.1) | `=0.7.1`, Rust protocol API, default features disabled | BSD-3-Clause |
 | [X25519 Dalek](../third_party/x25519-dalek-2.0.1/USQUE-PATCH.md) | `2.0.1` wrapper with a manifest-only override to resolve `curve25519-dalek =5.1.0` | BSD-3-Clause |
 | OpenVPN 3 Core + Mbed TLS | Existing embedded native bridge; TCP and UDP | OpenVPN 3 Core used under MPL-2.0 (offered as AGPL-3.0-only or MPL-2.0); Mbed TLS used under Apache-2.0; see [native source notices](VPN_GATE.md#sources-licenses-and-validation) |
-| [flutter_svg](https://pub.dev/packages/flutter_svg/versions/2.3.4) | `2.3.4`, local SVG assets | MIT |
+| [flutter_svg](https://pub.dev/packages/flutter_svg/versions/2.5.1) | `2.5.1`, local SVG assets | MIT |
 | smoltcp | `=0.14.0`, existing stack with 16 KiB fragmentation buffer | 0BSD |
 
 Cargo and Flutter lockfiles contain transitive versions and checksums. BoringTun's

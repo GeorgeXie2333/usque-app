@@ -426,13 +426,13 @@ Separate each bilingual list item from the next with a blank line so GitHub
 renders paragraph spacing after the Chinese text as well as before it.
 Keep the standard sections for official downloads, installation requirements,
 signature and evidence verification, and issue feedback.
-Keep the short format: summary, highlights, twelve download entries, EXE
+Keep the short format: summary, highlights, fourteen download entries, EXE
 guidance, upgrade warnings, verification and feedback remain visible. Fold
 supplementary technical/privacy detail in a default-collapsed `details` block
 with an English-first bilingual summary. Do not restore the older long format.
 
 The release renderer accepts only the version, official repository URL, and
-the two validated certificate fingerprints and the checked-in Linux Ed25519 public key as template values. It rejects missing
+the three validated certificate fingerprints (Windows, macOS, Android) and the checked-in Linux Ed25519 public key as template values. It rejects missing
 or unknown template values and links outside this repository. This keeps the
 published body free of community-group links, sponsorships, advertisements,
 affiliate links, and referral codes. GitHub-generated release notes stay off
@@ -441,7 +441,7 @@ bilingual ordering. The publish job fails instead of falling back to an
 unrendered or partially rendered body.
 
 Download badges and platform icons live in `docs/assets/release/` and use
-repository image URLs pinned to the release tag. Keep all twelve installer links,
+repository image URLs pinned to the release tag. Keep all fourteen installer links,
 accurate system requirements, and descriptive image alt text when updating the
 table. All download buttons use one SVG size (168×40) so they scale evenly on
 narrow screens; the release tests enforce it. Do not add third-party badge

@@ -504,16 +504,16 @@ both architectures. Pass only the Base64 quiet-launcher script through WiX
 ### Windows Flutter and runner
 
 For Flutter or Windows-runner changes, run the Windows Rust gates above and
-the complete sequence below on Windows with the pinned Flutter SDK. For the
-v0.3.5 candidate, first restore the reviewed engine to
-`target/v035-release/engine-x64` using `tool/flutter_windows_release_engine.py
-restore` with the current commit. Other source builds use the following
-source-build section. Do not substitute a build-only command for format,
-analysis, and tests:
+the complete sequence below on Windows with the pinned Flutter SDK. For release
+candidates reusing the reviewed engine (v0.3.5 and later), first restore the
+reviewed engine to `target/release-engine/engine-x64` using
+`tool/flutter_windows_release_engine.py restore` with the current commit. Other
+source builds use the following source-build section. Do not substitute a
+build-only command for format, analysis, and tests:
 
 ```powershell
 Set-Location apps/usque_gui
-$engineRoot = (Resolve-Path ../../target/v035-release/engine-x64).Path
+$engineRoot = (Resolve-Path ../../target/release-engine/engine-x64).Path
 $engineSource = (Resolve-Path "$engineRoot/flutter/engine/src").Path
 $engineArguments = @("--local-engine-src-path=$engineSource", "--local-engine=host_release", "--local-engine-host=host_release")
 flutter @engineArguments pub get --enforce-lockfile
@@ -597,7 +597,7 @@ Compile-only PR builds can reuse the complete attested engine dependency from
 [the engine workflow](.github/workflows/flutter-engine.yml). Its exact reuse key
 covers the recipe, patches, build/packaging tools and regression/producer code.
 Missing or expired dependencies fall back to fresh source builds; integrity or
-provenance failures fail explicitly. The v0.3.5 release may reuse its separately
+provenance failures fail explicitly. Compatible releases (v0.3.5 and later) may reuse their separately
 reviewed, pinned source-built producer only through the release compatibility
 check; untrusted or mismatched inputs fail without a build fallback. Package
 completeness, trust, retention and bootstrap behavior are

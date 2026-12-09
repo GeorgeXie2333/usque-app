@@ -1,23 +1,22 @@
 # WARP® → VPN Gate
 
-VPN Gate is the fourth source in [Chain proxy](CHAIN_PROXY.md), after
-**OpenVPN**, **WireGuard** and **WARP via WireGuard**. This reference describes
+VPN Gate is one of the seven sources in [Chain proxy](CHAIN_PROXY.md), listed under **Services** after **Proton VPN** and **WARP® via WireGuard** (following the four **Your configurations** sources). This reference describes
 the VPN Gate catalogue, trust restrictions and shared OpenVPN driver. The
 current interface uses this source inside the shared chain-proxy editor; there
 is no separate VPN Gate settings page. Refresh, filters and favorites remain
 available in that editor.
 
 VPN Gate lets you choose a volunteer server as the final Internet exit on
-Windows, Android and Android TV. Usque reaches that server through the WARP tunnel.
+Windows, Linux, macOS, Android and Android TV. Usque reaches that server through the WARP tunnel.
 
-The macOS development build supports VPN Gate in proxy mode. Use **Refresh list**
+On macOS, release DMGs support VPN Gate in local proxy mode. Use **Refresh list**
 directly: Usque reuses connected WARP or opens a temporary WARP connection with
 the active account. The temporary connection has no proxy listeners and keeps
 your saved chain settings. List and profile requests, including their DNS, stay
 inside WARP; failure never falls back to the physical network. Retained VPN
 protection or unfinished proxy cleanup must be disconnected/recovered before a
 new temporary connection can start. Cached lists, preparation and favorites
-remain available offline. System TUN remains unavailable in the ad-hoc build;
+remain available offline. System TUN remains unavailable in release DMGs;
 see the [macOS follow-up and validation limits](MACOS_VPN_GATE_TUN_FOLLOWUP.md).
 
 ## Set up an exit
@@ -51,7 +50,7 @@ On wide layouts, VPN Gate stays inside the Proxy content area and the side
 navigation remains available. Selecting Proxy again returns to its overview;
 selecting another section leaves the subpage after its unsaved-change guard.
 The chain page shares its heading, enable switch, current connection and apply
-bar with the OpenVPN, WireGuard, WARP via WireGuard, HTTP and SOCKS5 sources. Refresh sits
+bar with the OpenVPN, WireGuard, WARP via WireGuard, Proton VPN, HTTP and SOCKS5 sources. Refresh sits
 beside the available-server heading with the list's collection time below it;
 filtering lives with the public-node list. Collection and cache details and the
 licenses are collapsed under **List update details** after the list. Saved and currently connected nodes use
@@ -232,14 +231,15 @@ does not release a draft belonging to another operation.
 Unreferenced objects are collected after membership/settings changes; startup
 clears abandoned preparation references. Legacy inline saved selections remain
 readable and migrate on demand; they are not automatically added to favorites.
-The master switch must be on to select a server, while favorite management
-remains available with it off. Current, saved and pending selections retain
+Selecting a server while the master switch is off also turns the switch on in
+the draft (nothing changes until applied), and favorite management remains
+available with the switch off. Current, saved and pending selections retain
 their own node metadata and configuration hashes.
 
 ## Native implementation and verification
 
-`usque-openvpn` embeds OpenVPN 3 Core 3.11.7 at
-`18edfae7e7fd8051c93bd4746ec69be91eb02dbb`, C++17 and Mbed TLS 3.6.7. Its C ABI
+`usque-openvpn` embeds OpenVPN 3 Core 3.11.8 at
+`4f3bdef73245d4ee9e8216c5d65baccc9568f6ef`, C++17 and Mbed TLS 3.6.7. Its C ABI
 exchanges bounded packets and typed events with a dedicated core thread.
 Transport generation checks reject old callbacks. Native input and output are
 each limited to 256 entries / 4 MiB; Rust IP channels have independent byte

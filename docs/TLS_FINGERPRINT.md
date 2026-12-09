@@ -75,7 +75,7 @@ verifies Consumer L4 CONNECT and an HTTPS exchange with both profiles.
 
 在 **设置 → 高级网络设置 → 传输协议 → TLS 指纹** 中，选择 **Chrome 155**（默认）或
 **unsafe**（原握手行为），再点击 **应用修改**。这是所有账号共用的网络设置。
-新安装和未保存指纹的配置默认使用 Chrome 155；已保存的显式选择保持不变。
+新安装和未保存指纹的配置默认使用 Chrome 155；已手动保存的选择保持不变。
 原“默认”选项现显示为 **unsafe**。恢复网络默认值会暂存 Chrome 155，仍需应用修改后才保存。
 
 连接稳定时修改指纹会按现有流程重新连接；断开时保存，供下次连接使用。
@@ -88,7 +88,7 @@ verifies Consumer L4 CONNECT and an HTTPS exchange with both profiles.
 会自动重试，自定义端点和 Zero Trust 账号也适用。主动断开会取消这次等待中的
 自动连接。
 
-Chrome 155 是固定的 TLS ClientHello 配置，H3 使用符合 QUIC 要求的适配。
+Chrome 155 是固定的 TLS ClientHello 配置（基于 Chrome 155.0.8059.40），并非通用 uTLS 模板编辑器，也不会自动跟随本机安装的 Chrome 版本变化；H3 使用符合 QUIC 要求的适配。
 不论设备是否支持 AES 加速，Chrome 配置都保持相同的密码套件顺序；unsafe 配置
 继续使用 BoringSSL 根据设备能力选择的顺序，不会启用设备不支持的 CPU 指令。
 自动传输模式的 H3 尝试、H2 回退及实验性 L4 的 H3 连接都使用同一选择。
@@ -97,10 +97,10 @@ Chrome 155 是固定的 TLS ClientHello 配置，H3 使用符合 QUIC 要求的�
 和注册端点公钥校验始终保留。[历史实测记录](CHROME_FINGERPRINT_VALIDATION.md)
 只测试了一个 Consumer 端点，其他账号类型、端点和网络未经测试。
 
-Chrome 155 新增 H2 ALPS 17613、GREASE 与 ML-DSA 签名算法声明，以及固定的 28 个
-trust-anchor ID。这些 ID 不会导入可信根。目前只声明 ML-DSA，尚未实现其证书与
-签名验证；服务端若要求该算法，连接会安全失败。[155 实测](CHROME155_WARP_VALIDATION.md)
-中的 WARP 服务端均选择 ECDSA。
+Chrome 155 新增 H2 ALPS 17613、GREASE 与 ML-DSA 签名算法声明，以及来自 Chrome 155.0.8059.40 的 28 个公开
+trust-anchor ID。这些 ID 不会导入可信根。目前仅声明 ML-DSA，尚未实现其证书与
+签名验证；若服务端强制要求该算法，连接会直接拒绝并中止。[155 实测](CHROME155_WARP_VALIDATION.md)
+中的 WARP 服务端均选择 ECDSA。另可参阅[实现验证记录](TLS_FINGERPRINT_IMPLEMENTATION_VALIDATION.md)与[L4 兼容性记录](L4_CHROME_FINGERPRINT_VALIDATION.md)。
 
 ---
 

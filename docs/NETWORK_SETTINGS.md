@@ -641,12 +641,15 @@ network requests, runtime shutdown, and TUN operations stay outside the store
 transaction.
 
 Settings operation tracking does not add a configuration schema version. The
-current [configuration schema](../crates/usque-core/src/config/mod.rs) is 26.
+current [configuration schema](../crates/usque-core/src/config/mod.rs) is 30.
 Schemas 19–23 retain bypass, endpoint, initial-identity, WARP DNS and Zero Trust
-migration; schema 24 converts custom targets to routing rules. Schema 25 adds
-the shared TLS fingerprint, using Chrome 155 for missing settings and migration
-from schema 24 while preserving explicit choices. Schema 26 initializes older
-settings without an IPv6 preset. See the
+migration; schema 24 converts custom targets to routing rules; schema 25 adds
+the shared TLS fingerprint (using Chrome 155 for missing settings and migration
+from schema 24 while preserving explicit choices); schema 26 initializes older
+settings without an IPv6 preset; schema 27 adds local connection scenes;
+schema 28 adds the shared MASQUE connection count; schema 29 raises custom
+routing limits to 4096 rules per kind / 384 KiB total; and schema 30 adds
+endpoint subscriptions and per-tier bindings. See the
 [migration implementation](../crates/usque-core/src/storage.rs).
 Epochs, sequences, operation IDs, and network-settings application
 state are in memory and do not create a durable operation log. Passwords are
@@ -680,8 +683,8 @@ independent acknowledgement, query warnings, stale replies, and an early
 acknowledgement surviving a newer snapshot. Pure Kotlin tracker cases cover
 snapshot interleaving, terminal cleanup, duplicate callbacks, cancellation,
 and controlled session migration without starting JNI or a VPN service.
-Test execution and protected-environment validation for these fixes are
-`not_run`, as requested. The historical results below do not validate these fixes.
+Test execution and protected-environment validation for these fixes were
+recorded as `not_run` at the time. The historical results below do not validate these fixes.
 
 ### Workstation validation, 2026-09-08
 
@@ -903,7 +906,7 @@ the shared validator during connection and reconfiguration. Its early parser
 does not implement a separate IDNA policy or change the existing CIDR limit.
 
 Legacy bypass-field changes require the existing cold-reconfigure path. Current
-custom rules use the hot revision mechanism below. Internal Split DNS is prepared
+custom rules use the hot revision mechanism described under [Routing and Ads](#routing-and-ads) below. Internal Split DNS is prepared
 for TUN sessions independently of the GEO cache. The direct
 policy also evaluates explicit address rules at HTTP/SOCKS5 IP targets. The
 Windows exact-target leases and Android protected sockets are unchanged; failed
@@ -919,10 +922,10 @@ The internal Agent capability `protected_tunnel_replacement` supports changing
 an operation while its applied Kill Switch is enabled. `ReplaceTunnel` checks
 the authenticated owner, device lease and journal generation, then installs a
 persistent WFP guard before restoring the old operation and preparing the new
-one. The guard has its own provider and sublayer. Journal schema 6 retains the
+one. The guard has its own provider and sublayer. Journal schema 7 retains the
 replacement record introduced in schema 5 outside ordinary cleanup steps.
-Compatible schemas 2–5 migrate conservatively without inventing replacement or
-preset authorization; older Agents reject schema 6.
+Compatible schemas 2–6 migrate conservatively without inventing replacement or
+preset authorization; older Agents reject newer journal schemas.
 
 The bridge preserves the intersection of the old and requested static LAN/CIDR
 bypasses. Retargeting a failed replacement can only narrow that bridge's existing
@@ -980,10 +983,6 @@ reply is accepted as complete only after the authenticated Agent reports that
 same target aborted and all ordinary state clean; unrelated operations and
 unknown state never authorize removal of another session's protection.
 
----
-
-WARP is a trademark and/or registered trademark of Cloudflare, Inc. in the United States and other jurisdictions.
-
 ## Routing and Ads
 
 Schema 24 stores custom DIRECT/REJECT/PROXY rules and the Ads preference in the
@@ -1012,3 +1011,7 @@ candidates and bounded in-memory MASQUE probe leases require Agent capabilities
 missing capabilities fail closed instead of opening unguarded traffic. See
 [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md) for parser, probe, and
 isolated-validation contracts.
+
+---
+
+WARP is a trademark and/or registered trademark of Cloudflare, Inc. in the United States and other jurisdictions.

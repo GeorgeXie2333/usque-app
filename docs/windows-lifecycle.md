@@ -5,8 +5,8 @@ uninstall. User steps are in [Installation and removal](INSTALLATION.md).
 Development-machine limits and isolated test requirements remain in
 [Contributing](../CONTRIBUTING.md#development-machines).
 
-Current recovery journals use schema 5. Schemas 2–4 migrate conservatively;
-older Agents cannot read schema 5. Agent protocol remains 3 and requires an
+Current recovery journals use schema 7. Schemas 2–6 migrate conservatively;
+older Agents cannot read schema 7. Agent protocol remains 3 and requires an
 explicit capability for protected tunnel replacement. During HTTP/SOCKS VPN
 settings or account replacement, the Agent journals a separate persistent WFP
 guard before restoring the old operation and retains it until the successor

@@ -250,7 +250,7 @@ On a matching baseline build node, after the exact Rust and Flutter release
 builds, the compile-only packaging command is:
 
 ```shell
-python3 tool/linux_package.py --bundle apps/usque_gui/build/linux/x64/release/bundle --rust target/x86_64-unknown-linux-gnu/release --output target/linux-amd64 --architecture amd64 --version 0.3.2 --signing-key /absolute/path/to/ephemeral-test-key.pem --test-signing
+python3 tool/linux_package.py --bundle apps/usque_gui/build/linux/x64/release/bundle --rust target/x86_64-unknown-linux-gnu/release --output target/linux-amd64 --architecture amd64 --version 0.3.6-beta.1 --signing-key /absolute/path/to/ephemeral-test-key.pem --test-signing
 ```
 
 Use the corresponding ARM64 paths on a native ARM64 node. Packages signed with

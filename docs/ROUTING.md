@@ -34,7 +34,7 @@ manual connection; applying a different setting does not silently retry it. An
 unconfirmed runtime or failed rollback still requires recovery confirmation.
 
 **Advanced network settings → Routing & protection → Allow local network** applies to every output:
-VPN/TUN, HTTP forwarding and CONNECT (including Windows system proxy), and
+VPN/TUN, HTTP forwarding and CONNECT (including desktop system proxy on Windows, Linux and macOS), and
 SOCKS5 TCP/UDP where the selected data plane supports it. Save/apply the setting
 and reconnect when requested. It selects the protected direct path for
 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7`
@@ -249,7 +249,7 @@ DNS 路由提示同时绑定网络代次与规则版本，旧查询在版本切�
 保留 HTTPS、来源白名单、原子替换和下载失败保留旧数据的保护。
 
 **高级网络设置 → 路由与保护 → 允许访问局域网** 对所有输出生效：VPN/TUN、HTTP 转发及 CONNECT
-（包括 Windows 系统代理）、SOCKS5 TCP/UDP；UDP 仍受所选数据平面能力限制。
+（包括 Windows、Linux 与 macOS 桌面系统代理）、SOCKS5 TCP/UDP；UDP 仍受所选数据平面能力限制。
 保存并应用后，按提示重新连接。开启时，上述 IPv4 私有地址、链路本地地址以及 IPv6
 ULA/链路本地网段自动走受保护的直连路径；关闭后取消自动直连，显式 DIRECT 规则仍可生效。
 这个开关控制目标局域网访问，不控制其他设备能否使用本机代理。
@@ -286,7 +286,7 @@ Ads 误拦截可通过自定义域名 DIRECT／PROXY 放行。Ads 默认关闭�
 
 广告开关和规则更新无需重连，完整校验后用于当前连接的新请求；原生进程每秒观察一次规则文件替换，
 失败保留上次有效规则。页面根据运行时状态显示是否生效。已建立的流和应用缓存的 DNS 答案不会被强制
-中断或清空。Windows／Android 在连接建立时准备内部 DNS 通道，因此广告开关无需修改网卡或系统 DNS；
+中断或清空。桌面端（Windows／Linux）与 Android 在连接建立时准备内部 DNS 通道，因此广告开关无需修改网卡或系统 DNS；
 上游解析及出口选择保持原策略。自定义分流规则按上述版本机制用于新流；国家设置仍需重连。
 
 旧 CIDR 和域名会迁移为 DIRECT；CIDR 不再通过系统路由提前绕过引擎。

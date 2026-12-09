@@ -83,16 +83,29 @@ oldest age, close, and cancellation state are process-local numeric data.
 | `TransportToTun` | Managed/final TUN batch sink | 1,024 logical packets and 4 MiB, independent of batch grouping; a re-attach atomically replaces the old tracked sink |
 | `TransportToProxy` | Packet mux into the smoltcp proxy pipe | Existing 1,024-packet pipe; logical actor handoff time and bytes are tracked for the same locked-dependency reason |
 | `DirectDnsRequests` | Active GeoSite direct DNS queries | System mode: 512 requests and 33,553,920 bytes (512 × 65,535). DoH/DoT: 64 requests and 4,194,240 bytes (64 × 65,535). Semaphore rejection is a queue drop and returns SERVFAIL |
+| `FinalDnsRequests` | Active encrypted WARP / final-exit DNS queries (`final_dns`) | DoH/DoT: 64 requests and 4,194,240 bytes (64 × 65,535). Semaphore rejection is a queue drop and fails the query without plaintext fallback |
 
 Packet queues keep the oldest timestamp in their FIFO head metadata and do not
-take a mutex in the packet path. Direct DNS requests can complete out of order,
-so that low-rate control path keeps a bounded timestamp multiset under a local
+take a mutex in the packet path. Direct and final-exit DNS requests can complete out of order,
+so those low-rate control paths keep a bounded timestamp multiset under a local
 mutex; snapshots still read only the published atomic oldest timestamp.
 
 The proxy receive pipe transfers an already-owned packet into its reserved
 queue slot without copying the payload. Borrowed callers retain a copying
 convenience path. Both interfaces preserve queue capacity, cancellation and
 the device's per-TxToken reservation; this does not remove QUIC or kernel copies.
+
+Other pre-existing bounded structures are deliberately not separate quality
+queues:
+
+| Structure | Why it is not another quality queue |
+| --- | --- |
+| H2 writer channel | Capacity is one encoded batch, and `TransportOutgoingPackets` measures the owning supervisor boundary; each `PacketBatch` is already capped at 64 packets and 256 KiB. |
+| H3 actor outgoing/incoming channels | The outgoing capacity is one bounded `PacketBatch`; the incoming side is represented by `TransportToTun`/`TransportToProxy`, while `H3DatagramSend` measures the next protocol queue. |
+| Direct-gateway inbound channel | It carries explicitly bypassed direct traffic rather than the managed transport path and remains bounded at 1,024 packets. |
+| Per-association SOCKS UDP response channel | It is frontend-local, bounded, and downstream of the `TransportToProxy` handoff already represented in the model. |
+| Split-DNS UDP response channel | It is a bounded delivery queue after the measured `DirectDnsRequests` operation; counting it again would double-count one DNS request. |
+| Supervisor ICMP return deque | Control flow permits at most one bounded `PacketBatch`; outgoing reads pause until it is delivered. |
 
 Android reads TUN packets into eight-slot slabs and transfers disjoint
 `BytesMut` views through `TunPacketIo::start_send_mut_packet`. CONNECT-IP keeps
@@ -255,18 +268,6 @@ During discovery and revalidation both published PMTU numbers are `NotReady`.
 quiche's conservative data-send cap is not exported as a measurement. The last
 validated value is retained only to count real changes when a new completed
 result arrives; newly promoted paths never inherit it.
-
-Other pre-existing bounded structures are deliberately not separate quality
-queues:
-
-| Structure | Why it is not another quality queue |
-| --- | --- |
-| H2 writer channel | Capacity is one encoded batch, and `TransportOutgoingPackets` measures the owning supervisor boundary; each `PacketBatch` is already capped at 64 packets and 256 KiB. |
-| H3 actor outgoing/incoming channels | The outgoing capacity is one bounded `PacketBatch`; the incoming side is represented by `TransportToTun`/`TransportToProxy`, while `H3DatagramSend` measures the next protocol queue. |
-| Direct-gateway inbound channel | It carries explicitly bypassed direct traffic rather than the managed transport path and remains bounded at 1,024 packets. |
-| Per-association SOCKS UDP response channel | It is frontend-local, bounded, and downstream of the `TransportToProxy` handoff already represented in the model. |
-| Split-DNS UDP response channel | It is a bounded delivery queue after the measured `DirectDnsRequests` operation; counting it again would double-count one DNS request. |
-| Supervisor ICMP return deque | Control flow permits at most one bounded `PacketBatch`; outgoing reads pause until it is delivered. |
 
 ## Snapshot and quality label
 

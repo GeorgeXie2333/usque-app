@@ -50,7 +50,7 @@ binding and clears retained network entries. JNI reports stale generation
 separately from protection/binding rejection, even if the Rust notification is
 still in transit.
 
-Windows now monitors physical generation in every VPN mode, independently of
+Windows monitors physical generation in every VPN mode, independently of
 Geo routing or physical DNS availability. The Agent reads a bounded current
 route/interface snapshot, excluding the TUN and its owned stale endpoint
 bypass routes, without modifying routes or DNS. It uses the selected interface

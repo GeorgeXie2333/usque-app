@@ -65,16 +65,16 @@
 
 ## Genel Bakış
 
-- **Performans** — otomatik HTTP/2 geri dönüşlü HTTP/3 üzerinde çalışan bir Rust MASQUE motoru, Android ve Linux'ta toplu UDP G/Ç, Windows ve Android'de daha büyük bir UDP alım arabelleği ve BBRv2 ile deneysel BBRv3 dahil seçilebilir tıkanıklık kontrolü.
+- **Performans** — otomatik HTTP/2 geri dönüşlü HTTP/3 üzerinde çalışan bir Rust MASQUE motoru, Android ve Linux'ta toplu UDP G/Ç, Windows ve Android'de daha büyük UDP gönderme ve alma arabellekleri ve BBRv2 ile deneysel BBRv3 dahil seçilebilir tıkanıklık kontrolü.
 - **VPN ve yerel proxy'ler** — sistem VPN'i (TUN), SOCKS5 ve HTTP proxy tek bir WARP bağlantısını paylaşır ve birlikte çalışabilir.
 - **Zincir proxy** — WARP çıkışını OpenVPN, WireGuard, Proton VPN, VPN Gate, HTTP veya SOCKS5 üzerinden yapın.
 - **Yönlendirme ve reklam engelleme** — alan adları ve CIDR'ler için DIRECT / REJECT / PROXY kuralları, reklam (Ads) kuralları ve ülke tabanlı doğrudan yönlendirme.
 - **Şifreli DNS** — WARP çıkışı ve doğrudan kural sorguları için DoH veya DoT.
 - **Ağ tanılaması** — gecikme, paket kaybı ve 60 saniyelik eğilimler; derin kontroller yalnızca onaydan sonra yapılır.
 - **Senaryolar** — yaygın ağ kurulumlarını **Profiller** içinde kaydedin ve aralarında geçiş yapın.
-- **Uç nokta abonelikleri** — WARP hesap türüne (**Free**, **WARP+**, **Zero Trust**) göre eşleştirilen HTTPS düz metin MASQUE uç nokta listelerini içe aktarın, gerçek el sıkışma gecikmesini test edin ve **Profiller** ile **Ana sayfa** üzerinden uç noktalar arasında hızla geçiş yapın. Bkz. [Uç nokta abonelikleri](docs/ENDPOINT_SUBSCRIPTIONS.md).
+- **Uç nokta abonelikleri** — WARP hesap türüne (**Free**, **WARP+**, **Zero Trust**) göre eşleştirilen HTTPS düz metin MASQUE uç nokta listelerini içe aktarın, gerçek el sıkışma gecikmesini test edin, **Profiller** ile **Ana sayfa** üzerinden uç noktalar arasında hızla geçiş yapın ve abonelikleri senaryolara bağlayın. Bkz. [Uç nokta abonelikleri](docs/ENDPOINT_SUBSCRIPTIONS.md).
 - **Gizlilik** — atlanamayan bir sunucu anahtarı doğrulaması, sistem kimlik bilgisi depoları, hassas verileri gizlenmiş yerel tanılama ve sıfır analitik.
-- **Platform entegrasyonu** — Windows sistem tepsisi, Android Hızlı Ayarlar kutucuğu ve TV gezinmesi; açık ve koyu temalarla 21 dil.
+- **Platform entegrasyonu** — masaüstü sistem tepsisi ve kısayolları (Windows, Linux, macOS), Android Hızlı Ayarlar kutucuğu ve TV gezinmesi; açık ve koyu temalarla 21 dil.
 
 ## Ekranlar
 
@@ -154,13 +154,13 @@ flowchart LR
 Windows x64, **x86-64-v2** destekleyen bir CPU gerektirir; ARM64 Windows yerel ARM64 paketini kullanır. Android ABI bilinmiyorsa, her üç ABI'yi de içeren daha büyük evrensel APK'yı kullanın. Her sürümde uygulama içi güncellemeler için ayrılmış iki Windows MSI dosyası da bulunur; Windows'a elle kurulumu EXE ile yapın.
 
 > [!IMPORTANT]
-> **Resmi paketleri yalnızca [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) üzerinden indirin.** Pull Request yapıtları, yerel derlemeler ve etiketlenmemiş ikili dosyalar resmi değildir.
+> **Resmi paketleri yalnızca [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) üzerinden indirin.** Pull Request derleme çıktıları, yerel derlemeler ve etiketlenmemiş ikili dosyalar resmi değildir.
 >
-> **Kurmadan önce doğrulayın.** Paket SHA-256 değerini `SHA256SUMS` ve GitHub'ın varlık özetiyle karşılaştırın, ardından sürüm notlarında yayımlanan imzalayıcı parmak izini doğrulayın. Linux'ta Ed25519 manifestini de doğrulayın. Herhangi bir değer farklıysa durun.
+> **Kurmadan önce doğrulayın.** Paket SHA-256 değerini `SHA256SUMS` ve GitHub'daki dosya özetiyle karşılaştırın, ardından sürüm notlarında yayımlanan imzalayıcı parmak izini doğrulayın. Linux'ta Ed25519 manifestini de doğrulayın. Herhangi bir değer farklıysa kurulumu durdurun.
 >
-> **Bir uyarıyı asla atlamayın.** 1.0 öncesi Windows ve Android paketleri sabit, proje kontrollü kendinden imzalı sertifikalar kullanır: Windows bilinmeyen yayıncı uyarısı gösterebilir ve Android paketleri Google Play dışından kurulur. Bir uyarıyı atlamak için antivirüsü veya güvenlik duvarını devre dışı bırakmayın ya da resmi olmayan paketlerden sertifika içe aktarmayın.
+> **Bir uyarıyı asla atlamayın.** 1.0 öncesi Windows, macOS ve Android paketleri sabit, proje kontrollü kendinden imzalı sertifikalar kullanır: Windows bilinmeyen yayıncı uyarısı gösterebilir, macOS DMG paketleri Apple tarafından onaylanmamıştır (notarized değildir) ve Android paketleri Google Play dışından kurulur. Bir uyarıyı atlamak için antivirüsü, Gatekeeper'ı veya güvenlik duvarını devre dışı bırakmayın ya da resmi olmayan paketlerden sertifika içe aktarmayın.
 
-- **Yükseltmeler yapılandırmayı tek yönlü geçirir.** v0.3.2 ve v0.3.3, yapılandırma şeması 26'yı kullanır; v0.3.1'den yükseltme şema 24'ü 26'ya geçirir ve v0.3.1 ile daha eski istemciler bunu okuyamaz. v0.3.4 şema 26'yı 27'ye geçirir; v0.3.3 ve daha eski istemciler okuyamaz. Eski bir paketi yeniden kurmak geçişi geri almaz, bu nedenle önce [yapılandırma uyumluluğunu](docs/INSTALLATION.md#configuration-compatibility-when-upgrading) ve gerekli yükseltme öncesi yedeklemeyi inceleyin. v0.3.5, v0.3.4 ve daha eski istemcilerin okuyamadığı şema 28'e geçirir.
+- **Yükseltmeler yapılandırmayı tek yönlü geçirir.** v0.3.2 ve v0.3.3 yapılandırma şeması 26'yı kullanır (v0.3.1'deki şema 24'ten geçirilmiştir), v0.3.4 şema 27'ye, v0.3.5 şema 28'e, v0.3.6-beta.1 ise şema 29 üzerinden şema 30'a geçer (v0.3.5 ve daha eski istemciler bunu okuyamaz). Eski bir paketi yeniden kurmak geçişi geri almaz; bu nedenle yükseltmeden önce [yapılandırma uyumluluğunu](docs/INSTALLATION.md#configuration-compatibility-when-upgrading) inceleyin ve ayarlarınızı yedekleyin.
 - **Linux:** ilk AppImage VPN kurulumu yönetici yetkilendirmesiyle bir arka plan servisi kurar ve kimlik bilgileri kilidi açılmış bir Secret Service anahtarlığı gerektirir. [Linux masaüstü kılavuzu](docs/LINUX_DESKTOP.md) GNOME/KDE, X11/Wayland, kurtarma ve test edilen kapsamı ele alır.
 - **Güncellemeler** indirmeden önce onay gerektirir ve platform yükleyicisini kullanır; katılımsız kurulum yoktur.
 - [Kurulum ve kaldırma](docs/INSTALLATION.md) yükseltmeleri, kaldırmayı, kurtarmayı ve Android geliştirici doğrulamasını kapsar; [Kod imzalama](docs/CODE_SIGNING.md) resmi kimlikleri listeler.
@@ -169,31 +169,31 @@ Windows x64, **x86-64-v2** destekleyen bir CPU gerektirir; ARM64 Windows yerel A
 
 1. [Doğrulanmış bir resmi paket](docs/INSTALLATION.md#verify-before-installing) kurun ve Usque'yi açın.
 2. İlk çalıştırma izinlerini ve koşullar adımlarını tamamlayın, ardından isteğe bağlı olarak bir WARP Lisans Anahtarı ile bir Consumer WARP® hesabı kaydedin ya da usque veya başka bir Usque uygulamasının oluşturduğu `config.json` dosyasını içe aktarın. Kurulum kesintiye uğradıysa, yeniden kaydetmeden veya içe aktarmadan önce kaydedilen sonucu kontrol edin.
-3. **Proxy** sayfasını açın. **Cihaz trafiği** altında **Sanal ağ bağdaştırıcısı** (Windows/Linux) veya **VPN** (Android) anahtarını ve kendi bölümünün üstündeki **SOCKS5 proxy** ya da **HTTP proxy** anahtarını açın, ardından **Ana sayfa** üzerinden bağlanın.
+3. **Proxy** sayfasını açın. Windows, Linux ve Android'de gerektiğinde **Cihaz trafiği** altında **Sanal ağ bağdaştırıcısı** (Android'de **VPN**) anahtarını ve kendi bölümünün üstündeki **SOCKS5 proxy** ya da **HTTP proxy** anahtarını açın (resmi macOS DMG'leri yalnızca yerel proxy'leri kullanır), ardından **Ana sayfa** üzerinden bağlanın.
 
 Android kurulumu yalnızca isteğe bağlı bildirim izni ister. VPN yetkilendirmesi yalnızca VPN çıkışıyla bağlanırken istenir ve başka bir VPN'in bağlantısını kesebilir; yalnızca proxy bağlantıları bunu istemez. Bu anahtarlar hemen etkili olur; dinleyici adresi ve port düzenlemeleri **Değişiklikleri uygula** gerektirir.
 
 | Bağlantı seçeneği | Ne zaman kullanılır |
 | --- | --- |
-| VPN/TUN | Atlama kurallarınız ve Android uygulama başına kurallarla sistem trafiğini tünelden yönlendirir. |
+| VPN/TUN | Windows, Linux ve Android'de atlama kurallarınız ve Android uygulama başına kurallarla sistem trafiğini tünelden yönlendirir. |
 | SOCKS5 | Uyumlu uygulamalara yerel bir TCP/UDP proxy'si sağlar; varsayılan olarak uzak DNS kullanılır. |
 | HTTP proxy | CONNECT üzerinden HTTPS dahil olmak üzere uyumlu uygulamalara yerel bir HTTP proxy'si sağlar. |
-| Sistem proxy'si (Windows/Linux) | Windows veya GNOME/KDE proxy ayarlarını Usque'nin HTTP proxy'sine yönlendirir; HTTP çıkışı etkin olmalıdır. |
+| Sistem proxy'si (Windows/Linux; arka plan Agent kurulu macOS) | Windows, GNOME/KDE/Cinnamon/DDE veya macOS (isteğe bağlı arka plan Agent kuruluysa) proxy ayarlarını Usque'nin HTTP proxy'sine yönlendirir; HTTP çıkışı etkin olmalıdır. |
 
-VPN, SOCKS5 ve HTTP varsayılan olarak etkindir; sistem proxy'si kapalıdır. Tek bir WARP bağlantısını paylaşırlar ve birlikte çalışabilirler. Tüm çıkışları kapatmak WARP bağlantısını açık tutar ancak hiçbir uygulama trafiği bunu kullanmaz. Her hesap kendi kimlik bilgilerini saklar; aynı anda yalnızca bir hesap bağlanır. Ağ ayarları tüm hesaplar tarafından paylaşılır.
+VPN/TUN (Windows, Linux ve Android'de), SOCKS5 ve HTTP varsayılan olarak etkindir; sistem proxy'si kapalıdır ve resmi macOS DMG'lerinde TUN devre dışıdır. Etkin çıkışlar tek bir WARP bağlantısını paylaşır ve birlikte çalışabilir. Tüm çıkışları kapatmak WARP bağlantısını açık tutar ancak hiçbir uygulama trafiği bunu kullanmaz. Her hesap kendi kimlik bilgilerini saklar; aynı anda yalnızca bir hesap bağlanır. Ağ ayarları tüm hesaplar tarafından paylaşılır.
 
 ## Özellikler
 
 ### Performans ve aktarım
 
-- **Aktarım hızı:** motor Android ve Linux'ta UDP gönderme ve alma işlemlerini toplu yapar (`sendmmsg`/`recvmmsg`), Windows ve Android'de daha büyük bir [UDP alım arabelleği](docs/UDP_RECEIVE_BUFFER.md) ister ve [seçilebilir HTTP/3 tıkanıklık kontrolü](docs/congestion-control.md) sunar: varsayılan olarak Cubic, BBRv2, deneysel BBRv3 ve Reno.
+- **Aktarım hızı:** motor Android ve Linux'ta UDP gönderme ve alma işlemlerini toplu yapar (`sendmmsg`/`recvmmsg`), Windows ve Android'de daha büyük [UDP gönderme ve alma arabellekleri](docs/UDP_RECEIVE_BUFFER.md) ister ve [seçilebilir HTTP/3 tıkanıklık kontrolü](docs/congestion-control.md) sunar: varsayılan olarak Cubic, BBRv2, deneysel BBRv3 ve Reno.
 - **Otomatik aktarım:** HTTP/2 geri dönüşlü HTTP/3. IPv4 ve IPv6 bağlantı denemeleri ulaşılabilir bir uç nokta bulmaya yardımcı olur ve desteklenen H3 ağ değişiklikleri bağlantıyı taşıyabilir. Bkz. [yol davranışı](docs/h3-path-infrastructure.md).
 - **[Deneysel L4 modu](docs/L4_PROXY.md)** (isteğe bağlı) TCP'yi HTTP/3 üzerinden iletir. OpenVPN TCP zinciri olmadan sıradan UDP'yi iletmez, bu nedenle UDP gerektiren uygulamalar çalışmayabilir. Otomatik mod L4'ü seçmez.
 
 ### Senaryolar ve hesaplar
 
 - **Profiller** içindeki **[Yerel bağlantı senaryoları](docs/SCENARIOS.md)** hesap bağlamayı, zincir proxy'yi, uç noktaları, uç nokta IP tercihini ve aktarımı kaydeder. Kullanmadan önce değişiklikleri inceleyin ve gerekirse son geçişi geri alın; TUN/VPN ve proxy anahtarları, yönlendirme ve DNS genel kalır. Bir senaryoyu kaydetmek çalışan bağlantıyı değiştirmez; kaydedilen ve uygulanan durumlar ayrı kalır. Hesaplar **Hesapları yönet → Hesaplar** altındadır.
-- **config.json içe ve dışa aktarma:** Consumer WARP® ve deneysel Zero Trust hesapları, upstream [usque](https://github.com/Diniboy1123/usque) komut satırının okuduğu ve yazdığı `config.json` biçimiyle içe ve dışa aktarılabilir. İçe aktarma yeni bir hesap ekler veya eksik ya da geçersiz giriş bilgilerini onarır; çalışan giriş bilgilerinin yerini hiçbir zaman almaz. Dosyadaki uç nokta adresleri uygulanır. Dışa aktarma onaydan sonra yapılır ve kimlik bilgileri düz metin olarak yazılır. Ayrıntılar için [config.json içe ve dışa aktarma](docs/CONFIG_IMPORT_EXPORT.md) belgesine bakın.
+- **config.json içe ve dışa aktarma:** Consumer WARP® ve deneysel Zero Trust hesapları, upstream [usque](https://github.com/Diniboy1123/usque) komut satırının okuduğu ve yazdığı `config.json` biçimiyle içe ve dışa aktarılabilir. İçe aktarma yeni bir hesap ekler veya eksik ya da geçersiz giriş bilgilerini onarır; çalışan giriş bilgilerinin yerini hiçbir zaman almaz. Consumer içe aktarmalarında dosyadaki özel uç noktalar paylaşılan uç noktaların üzerine yazılmaz, hesaba bağlı seçili olmayan bir senaryo olarak kaydedilir; Zero Trust içe aktarmaları ise hesabın kayıtlı uç noktalarını uygular. Dışa aktarma onaydan sonra yapılır ve kimlik bilgileri düz metin olarak yazılır. Ayrıntılar için [config.json içe ve dışa aktarma](docs/CONFIG_IMPORT_EXPORT.md) belgesine bakın.
 
 ### Zincir proxy
 
@@ -215,7 +215,7 @@ VPN, SOCKS5 ve HTTP varsayılan olarak etkindir; sistem proxy'si kapalıdır. Te
 
 ### Masaüstü ve Android
 
-- **Windows:** durum rozetli sistem tepsisi ve TUN ile sistem proxy'si anahtarları; beş saniye süren yeniden bağlanma, bağlantı hatası ve bildirilen bir kesinti sonrası kurtarma için arka plan bildirimleri; tek örnek etkinleştirme, başlangıçta çalıştırma, tepsiye kapatma ve hatırlanan pencere konumu. **Ctrl+1–4** sayfaları seçer, **Ctrl+S** değişiklikleri uygular ve **F5** VPN Gate veya tanılamayı yeniler. Bkz. [tepsi ve klavye kontrolleri](docs/INSTALLATION.md#tray-and-keyboard-controls).
+- **Masaüstü (Windows, Linux, macOS):** Windows; durum rozetli sistem tepsisi ve sanal ağ bağdaştırıcısı/sistem proxy'si anahtarları, arka plan bildirimleri (5 saniyeden uzun yeniden bağlanma, bağlantı hatası ve bildirilen bir kesinti sonrası kurtarma), tek örnek etkinleştirme, başlangıçta çalıştırma, tepsiye kapatma, pencere konumunu hatırlama ve kısayollar (**Ctrl+1–4** sayfalar, **Ctrl+S** değişiklikleri uygula, **F5** VPN Gate veya tanılamayı yenile; bkz. [tepsi ve klavye kontrolleri](docs/INSTALLATION.md#tray-and-keyboard-controls)) sunar. Linux, GNOME/KDE/Cinnamon/DDE entegrasyonunu ve systemd arka plan servisini destekler; macOS pencere boyutunu ve konumunu korur ve yerel menü çubuğuyla çalışır.
 - **Android:** Hızlı Ayarlar kutucuğu, başlatıcı kısayolları, önyükleme kurtarma ve TV gezinmesi.
 - **Android uygulama başına proxy** hesaplar genelinde tüm uygulamaya uygulanır. **Tüm uygulamalar VPN kullanır**, **Yalnızca seçilen uygulamaları proxy'le** (yeni kurulan uygulamalar seçilmelidir) veya **Seçilen uygulamaları hariç tut** (seçilen uygulamalar Usque'nin DNS, reklam (Ads) veya yönlendirme kuralları olmadan doğrudan bağlanır; yeni kurulanlar dahil diğer tüm uygulamalar VPN'i kullanır) seçeneklerinden birini seçin. Her mod kendi uygulama listesini korur. Android **VPN'si olmayan bağlantıları engelle** açıkken VPN dışındaki uygulamalar tüneli atlamak yerine engellenir.
 - **Her yerde:** açık ve koyu temalarla yirmi bir dil.
@@ -223,13 +223,13 @@ VPN, SOCKS5 ve HTTP varsayılan olarak etkindir; sistem proxy'si kapalıdır. Te
 ## Gizlilik ve güvenlik
 
 - **Doğrulanmış sunucu.** Usque, WARP sunucusunun açık anahtarının kayıtlı anahtarla eşleşmesini gerektirir. Bu kontrolü atlamanın bir yolu yoktur.
-- **Korunan kimlik bilgileri.** Kimlik bilgileri Windows Kimlik Bilgisi Yöneticisi, Linux Secret Service anahtarlığı veya Android Keystore içinde saklanır. Windows ve Linux ayrıcalıklı ağ işlemleri için ayrı bir Agent kullanır; Android VPN'i özel bir işlemde çalıştırır.
+- **Korunan kimlik bilgileri.** Kimlik bilgileri Windows Kimlik Bilgisi Yöneticisi, macOS Anahtar Zinciri (Keychain), Linux Secret Service anahtarlığı veya Android Keystore içinde saklanır. Windows, Linux ve macOS (isteğe bağlı arka plan Agent kuruluysa) ayrıcalıklı ağ işlemleri için ayrı bir Agent kullanır; Android VPN'i özel bir işlemde çalıştırır.
 - **Yerel proxy'ler.** Proxy'ler varsayılan olarak geri döngü (loopback) adresinde dinler. SOCKS5 ve HTTP isteğe bağlı kullanıcı adı/parola kimlik doğrulamasını destekler; yapılandırılmış kimlik bilgileri olmadan kimlik doğrulaması gerektirmezler. Yalnızca proxy modu sistem genelinde bir VPN Kill Switch sağlamaz.
 - **Analitik yok.** Tanılamalar yerel olarak oluşturulur ve hassas veriler gizlenir. Kullanım analitiği veya otomatik yükleme yoktur ve kalite geçmişi bellekte kalır. Günlükler varsayılan olarak INFO düzeyindedir ve 7 gün veya 20 MiB ile sınırlıdır. Herkese açık Issue'larda kimlik bilgilerini veya ham tanılama paketlerini paylaşmayın; güvenlik açıklarını [SECURITY.md](SECURITY.md) üzerinden bildirin.
 
 ### Sınırlar
 
-- Android'in uygulama içi Kill Switch'i, VPN işlemi sonlandıktan sonra trafiği koruyamaz. VPN Gate ölümcül hataları da bağlantıyı sonlandırır. VPN bittikten sonra da uygulamaları engelli tutmak için hem sistem **Her zaman açık VPN** hem de **VPN'si olmayan bağlantıları engelle** seçeneklerini etkinleştirin. Bkz. [Android kurulumu](docs/INSTALLATION.md#android-and-android-tv).
+- Android'in uygulama içi Kill Switch'i, VPN işlemi sonlandıktan sonra trafiği koruyamaz. Kurtarılamayan VPN Gate hataları da bağlantıyı sonlandırır. VPN bittikten sonra da uygulamaları engelli tutmak için hem sistem **Her zaman açık VPN** hem de **VPN'si olmayan bağlantıları engelle** seçeneklerini etkinleştirin. Bkz. [Android kurulumu](docs/INSTALLATION.md#android-and-android-tv).
 - Usque ek bant genişliği için birden fazla yolu birleştirmez. HTTP/2 paket kaybı ve PMTU dahil bazı kalite okumaları kullanılamaz. Yerel tanılamalar trafik sızıntılarını tespit edemez.
 
 ### DNS gizliliği
@@ -237,54 +237,20 @@ VPN, SOCKS5 ve HTTP varsayılan olarak etkindir; sistem proxy'si kapalıdır. Te
 - **Doğrudan kurallar varsayılan olarak mevcut ağınızın DNS'ini kullanır.** Ülke tabanlı ve özel alan adı doğrudan kuralları **Mevcut ağın DNS'i** seçeneğini kullanır: eşleşen alan adı sorguları VPN dışında mevcut ağınızdaki DNS sunucularına gider. Bunun yerine tam bir HTTPS URL'si ile **DoH** veya sunucu adı ve port ile **DoT** seçebilirsiniz. Yeni taslaklar Cloudflare'i önceden doldurur; kaydedilmiş özel ayarlar korunur. Sorguları bu çözümleyici alır; bağlantı hataları bunları düz metin DNS'e geçirmez. Bkz. [yapılandırma adımları ve örnekler](docs/encrypted-direct-dns.md).
 - **Diğer uzak VPN sorguları** WARP tünelini veya seçilen son zincir çıkışını kullanır. HTTP/SOCKS5 zincir DNS'i varsayılan olarak o proxy üzerinden doğrulanmış Cloudflare® DoH kullanır; özel veya varsayılan olmayan devralınmış DNS, TCP DNS'i korur. Bu çıkışlarda, uygulama tarafından seçilen UDP/53 sorguları fiziksel DNS geri dönüşü olmadan o çözümleyiciye TCP kullanır. Bkz. [zincir DNS seçenekleri](docs/CHAIN_PROXY.md#http-and-socks5-exits--http-与-socks5-出口).
 - **Kendi şifreli DNS'ini kullanan uygulamalar** alan adlarını Usque'den gizler, bu nedenle doğrudan yönlendirme IP kurallarını kullanır.
-- Kural indirmeleri bağlantısı kesilmişken bile Android Lockdown'a ve kalan herhangi bir Windows Kill Switch'e saygı duyar.
+- Kural indirmeleri bağlantısı kesilmişken bile Android Lockdown'a ve kalan herhangi bir Windows Kill Switch kuralına uyar.
 
 ### Deneysel ve desteklenmeyenler
 
 [Zero Trust kaydı](docs/ZERO_TRUST_EXPERIMENTAL.md) deneyseldir. MASQUE İnternet tüneli için bir kuruluş kimliği kullanır ve tam Cloudflare One™ İstemci uyumluluğu sağlamaz. iOS, mağaza dağıtımı ve genel bir CLI bu sürümün kapsamı dışındadır.
 
-### v0.3.5 sürümünde macOS
+### macOS
 
-macOS sürümü, macOS 13 ve üzeri sürümlerde yerel HTTP ve SOCKS5 proxy'lerini destekler. Sistem genelinde TUN, sürüm DMG'lerinde devre dışı bırakılmaya devam etmektedir. Bkz. [macOS özellik matrisi](docs/MACOS_WINDOWS_PARITY.md) ve [kurulum kılavuzu](docs/INSTALLATION.md#choose-a-package).
+Resmi macOS paketleri (macOS 13 ve üzeri için Apple Silicon `arm64` ve Intel `x86_64` DMG'leri) proje tarafından yönetilen kendinden imzalı sertifikayla [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) üzerinde yayımlanır (Apple notarization uygulanmamıştır).
 
-macOS 13+ için geçmiş **resmi olmayan v0.3.3 geliştirici ön sürümü**:
-[Apple Silicon (arm64)](https://github.com/JustinL330/usque-app/releases/download/macos-dev-v0.3.3-compact-12636756/usque-v0.3.3-macos-arm64.dmg)
-veya [Intel (x86_64)](https://github.com/JustinL330/usque-app/releases/download/macos-dev-v0.3.3-compact-12636756/usque-v0.3.3-macos-x86_64.dmg).
-Bu geçici (ad-hoc) imzalı paketler noter onaylı değildir ve üretim sürümü değildir. Test etmeden önce
-[sürüm notlarını, sağlama toplamlarını ve manifestleri](https://github.com/JustinL330/usque-app/releases/tag/macos-dev-v0.3.3-compact-12636756)
-okuyun; sistem VPN etkinleştirmesi devre dışı kalmaya devam etmektedir.
-Sıkıştırılmış görüntüler indirmeleri %46,6 / %43,2 oranında azaltır; bkz.
-[boyut açıklaması ve doğrulama](docs/MACOS_PACKAGE_SIZE.md). Bu eski
-indirmeler CEF doğrulamasını ve tüm uygulama dillerini içerir.
-
-Yukarıdaki geçmiş indirmeler mevcut macOS senaryolarından ve kurtarmadan öncesine aittir. macOS
-Proton hesabı oturum açmayı destekler, ancak misafir kaydını veya gömülü
-doğrulama tarayıcısını desteklemez; tarayıcı doğrulaması gerektiğinde bir Proton yapılandırması içe aktarın.
-Güncel paketler için resmi sürümleri kullanın.
-
-[macOS test kontrol listesi](docs/MACOS_QA_CHECKLIST.md) yalıtılmış testleri
-gerçek aygıt kabulünden ayırır. Aşağıdaki öğeler açık kalmaya devam etmektedir:
-
-- **Sistem VPN/TUN:** sıradan DMG'ler bunu devre dışı tutar. Agent hâlâ
-  yönlendirme, DNS ve Kill Switch koruması için aygıt kabulü gerektirir. Yalnızca proxy
-  modu, uygulamaların proxy'ye gönderdiği trafiği korur.
-- **Sistem proxy'si ve zincir çıkışları:** yalıtılmış yapılandırma, kurtarma ve aktarım
-  testleri başarılı bir canlı bağlantı kurmaz. Gerçek yetkilendirme ve
-  her harici çıkış hâlâ aygıt testlerine ihtiyaç duyar. Mevcut macOS kaynağı WARP'ı yeniden kullanır
-  veya VPN Gate için geçici bir WARP bağlantısı açarak kaydedilen zincir
-  ayarlarını korur; doğrudan fiziksel ağ katalog geri dönüşü devre dışı kalmaya devam eder.
-- **Zero Trust:** geri arama doğrulaması ve iptal/yeniden deneme testleri sentetik veriler kullanır;
-  gerçek bir kuruluş oturum açma ve geri araması doğrulanmamış kalır.
-- **Proton hesapları:** macOS'ta misafir kaydı veya gömülü doğrulama
-  tarayıcısı yoktur. Hesap oturum açma, kimlik doğrulayıcı kodları ve kayıtlı hesap yönetimi
-  kullanılabilir kalır; canlı oturum açma ve trafik hâlâ aygıt testi gerektirir.
-- **Masaüstü ve donanım:** düzen kontrolleri başsız (headless) Windows/macOS widget
-  çizimlerini kullanır. Gerçek yerel pencere etkileşimi, Intel yürütmesi ve macOS 13 donanımı
-  henüz test edilmemiştir. Varsayılan Mac içerik alanı artık 1040×760 ile Windows'la eşleşir,
-  kullanılabilir ekrana sığar ve kaydedilen pencere geometrisini korur.
-
-Bu arka plan doğrulaması tarafından hiçbir uygulama, tarayıcı, izin penceresi veya ana bilgisayar ağ ayarı açılmaz ya da
-değiştirilmez. Geliştirme paketleri noter onaylı değildir.
+- **Resmi DMG'lerde yalnızca yerel proxy'ler etkindir:** Yerel HTTP ve SOCKS5 proxy'leri doğrudan çalışır; sistem genelinde TUN/VPN ise isteğe bağlı arka plan Agent'ının gerçek cihaz testleri tamamlanana kadar devre dışı bırakılmıştır.
+- **Sistem proxy'si:** macOS'ta yalnızca isteğe bağlı arka plan Agent kuruluysa kullanılabilir; aksi halde uygulamaları doğrudan Usque'nin yerel HTTP veya SOCKS5 proxy'sine yönlendirin.
+- **Proton VPN:** Normal hesap oturum açma, kimlik doğrulayıcı kodları ve kayıtlı hesap yönetimi desteklenir; ancak misafir kaydı ve gömülü doğrulama tarayıcısı macOS'ta yer almaz. Tarayıcı doğrulaması gerekirse bir Proton WireGuard yapılandırması içe aktarabilirsiniz.
+- **Doğrulama durumu:** Güncel özellik farkları ve kalan cihaz kabul maddeleri için [macOS özellik matrisi](docs/MACOS_WINDOWS_PARITY.md), [kurulum kılavuzu](docs/INSTALLATION.md#choose-a-package) ve [macOS test kontrol listesi](docs/MACOS_QA_CHECKLIST.md) belgelerine bakın.
 
 ## Varsayılan ağ ayarları
 
@@ -296,8 +262,8 @@ değiştirilmez. Geliştirme paketleri noter onaylı değildir.
 | Port / SNI | `443` / `speed.cloudflare.com` |
 | Aktarım | Otomatik: HTTP/3, ardından HTTP/2 |
 | HTTP/3 tıkanıklık kontrolü | `cubic`; BBRv2, deneysel BBRv3 ve `reno` seçilebilir |
-| MASQUE çoklanmış bağlantılar | `1`; HTTP/2 ve HTTP/3 / L4 için `1` ile `8` arasında elle yapılandırılabilir |
-| QUIC UDP alım arabelleği | H3 ve L4 için Windows/Android'de [2 MiB hedefi](docs/UDP_RECEIVE_BUFFER.md); gerçek kapasite işletim sistemine bağlıdır |
+| MASQUE çoklanmış bağlantı sayısı | `1`; HTTP/2 ve HTTP/3 / L4 için `1` ile `8` arasında elle yapılandırılabilir |
+| QUIC UDP soket arabellekleri | H3 ve L4 için Windows/Android'de gönderme ve alma için [2 MiB hedefi](docs/UDP_RECEIVE_BUFFER.md); gerçek kapasite işletim sistemine bağlıdır |
 | TUN MTU | `1280` |
 | Geri dönüş DNS'i | `1.1.1.1`, `2606:4700:4700::1111` |
 | SOCKS5 | `127.0.0.1:1080`, `[::1]:1080` |
@@ -333,16 +299,16 @@ Kurulum ve pratik eğitimler için [Wiki](https://github.com/GeorgeXie2333/usque
 | WARP tüneli üzerinden Proton VPN'e bağlanma | [MASQUE üzerinden WireGuard eğitimi](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) |
 | Yerel kalite kontrollerini anlama | [Network Doctor](docs/network-doctor.md) |
 | Değişiklikleri güvenle derleme ve test etme | [Katkıda Bulunma](CONTRIBUTING.md) |
-| Uygulama ve doğrulama durumunu anlama | [Uygulama](docs/IMPLEMENTATION.md) |
+| Gerçekleştirim ve doğrulama durumunu anlama | [Gerçekleştirim durumu](docs/IMPLEMENTATION.md) |
 | Resmi bir sürümü sürdürme | [Sürüm süreci](docs/RELEASE.md) |
 
-Katkı kılavuzundaki sabitlenmiş araç zincirlerini ve değişiklik kapsamlı kontrolleri kullanın. Yalnızca derleme yapıları ve deterministik testler güvenli iş istasyonu kontrolleridir; geliştirme paketlerini kurmak veya VPN yaşam döngüsünü çalıştırmak belirlenen yalıtılmış ortamları gerektirir.
+Katkı kılavuzundaki sabitlenmiş araç sürümlerini ve değişiklik kapsamına göre belirlenen kontrolleri uygulayın. Derleme kontrolleri ve deterministik birim testleri geliştirme makinesinde güvenle çalıştırılabilir; geliştirme paketlerini kurmak veya VPN yaşam döngüsünü test etmek belirlenen yalıtılmış ortamları gerektirir.
 
-## Yukarı akış ve lisans
+## Upstream ve lisans
 
-Protokol davranışı [Diniboy1123/usque](https://github.com/Diniboy1123/usque) projesini izler. Bu depo, birlikte çalışabilirlik testleri için o istemcinin bir anlık görüntüsünü `oracle/go` içinde tutar. Flutter arayüzü ve Rust motoru yeni koddur. Yukarı akış telif hakkı lisansta kalır.
+Protokol davranışı [Diniboy1123/usque](https://github.com/Diniboy1123/usque) projesini izler. Bu depo, birlikte çalışabilirlik testleri için o istemcinin bir anlık görüntüsünü `oracle/go` içinde tutar. Flutter arayüzü ve Rust motoru yeni koddur. Upstream telif hakkı lisansta korunur.
 
-Birinci taraf kaynak [MIT](LICENSE.md) lisanslıdır. Üçüncü taraf bileşenler kendi lisanslarını korur. İsteğe bağlı [zincir proxy](docs/CHAIN_PROXY.md), MPL-2.0 altında OpenVPN 3 Core ve Apache-2.0 altında Mbed TLS gömer. İlgili kaynak, incelenmiş yamalar ve lisans metinleri `third_party` içine dahildir; uygulama bildirimleri VPN Gate sayfasından gösterir. WireGuard BoringTun 0.7.1 (BSD-3-Clause), yerel SVG simgeler ise flutter_svg 2.3.4 (MIT) kullanır; bildirimleri uygulamanın lisans kaydındadır.
+Birinci taraf kaynak [MIT](LICENSE.md) lisanslıdır. Üçüncü taraf bileşenler kendi lisanslarını korur. İsteğe bağlı [zincir proxy](docs/CHAIN_PROXY.md), MPL-2.0 altında OpenVPN 3 Core ve Apache-2.0 altında Mbed TLS gömer. İlgili kaynak, incelenmiş yamalar ve lisans metinleri `third_party` içine dahildir; uygulama bildirimleri VPN Gate sayfasından gösterir. WireGuard BoringTun 0.7.1 (BSD-3-Clause), yerel SVG simgeler ise flutter_svg 2.5.1 (MIT) kullanır; bildirimleri uygulamanın lisans kaydındadır.
 
 Bağımsız Proton SRP uygulaması Proton go-srp'yi (MIT) referans alır; [telif hakkı ve tam lisansı](apps/usque_gui/assets/licenses/proton-srp.txt) kaynakta, test vektörlerinde ve uygulama lisans kaydında tutulur.
 

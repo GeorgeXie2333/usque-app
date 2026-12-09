@@ -22,7 +22,7 @@ connected session's DNS reconnects that session.
 `https://cloudflare-dns.com/dns-query`；新 **DNS over TLS** 草稿默认填入
 `one.one.one.one`，端口 `853`。两者均预填 Cloudflare 的 IP：`1.1.1.1`、
 `1.0.0.1`、`2606:4700:4700::1111`、`2606:4700:4700::1001`，所有字段仍可修改。
-WARP 引导 IP 仍可选，清空后通过 WARP 内配置的普通 DNS 解析服务器域名。
+WARP 引导 IP（用于解析 DoH/DoT 域名）仍为可选项；留空时会通过 WARP 隧道内配置的普通 DNS 解析服务器域名。
 点击**应用修改**保存并生效；已连接时更改 DNS 会重新连接。
 
 Local HTTP/SOCKS5 proxies use remote resolution through the current exit by
@@ -50,7 +50,7 @@ selected type is applied. Resetting Advanced settings selects Plain DNS and
 clears retained drafts; selecting an encrypted type again prefills Cloudflare.
 The reset takes effect only after applying.
 
-旧版 DoH 配置会自动组合为完整链接，保留原域名、自定义端口、路径与引导 IP。
+已有的 DoH 配置会自动显示为完整链接，保留原域名、自定义端口、路径与引导 IP。
 打开页面不会重写配置或替换成 Cloudflare，保存时仍使用原有域名、端口、路径字段。
 地址必须使用 HTTPS、服务器域名和有效端口，不支持用户名密码、查询参数或片段。
 省略端口时使用 `443`，省略路径时使用 `/dns-query`。
@@ -80,7 +80,7 @@ WARP DoH、DoT 在当前 WARP 会话内运行，支持 CONNECT-IP 和 L4，处�
 DNS 与本地 HTTP/SOCKS5 的远程域名解析。旧配置中设为本机解析或由代理服务器
 解析的代理 DNS 保持原行为；绕过规则命中的域名继续使用[直连 DNS](encrypted-direct-dns.md)。
 应用自带的 DNS 不受此选择控制。启用链式出口时，此配置用于 WARP 底层的域名
-查询，最终链出口仍使用自己的 DNS 策略。
+查询，最终链式出口仍使用自己的 DNS 策略（此处不会修改 **WARP via WireGuard** 或其他最终链式出口的 DNS）。
 
 服务器不可达、证书验证失败或响应无效时，VPN 查询返回 SERVFAIL，代理域名
 请求失败，不会自动改用普通 DNS、本机 DNS 或其他出口。请检查服务器域名、
@@ -94,7 +94,7 @@ exchanges, DNS interception and resource cleanup; real VPN lifecycle and
 externally observed DNS leaks are tested only in the isolated environments
 described in [Contributing](../CONTRIBUTING.md#development-machines).
 
-诊断导出不包含自定义服务器域名、路径、引导地址和 DNS 查询内容。
+诊断导出不包含自定义服务器域名、路径、引导地址和 DNS 查询内容。单元测试与本地回环测试覆盖配置校验、加密查询、DNS 拦截和资源清理；真实 VPN 生命周期与外部 DNS 泄漏检测仅在[贡献指南](../CONTRIBUTING.md#development-machines)规定的隔离环境中进行。
 
 ---
 

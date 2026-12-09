@@ -1,6 +1,6 @@
 # Experimental Cloudflare® Zero Trust enrollment
 
-Usque can experimentally register a new account with a Cloudflare Zero Trust organization on Windows and Android. This feature is intentionally narrower than the Cloudflare One™ Client: it uses the organization account to create a persistent device identity, then carries Internet traffic through Usque's existing MASQUE tunnel.
+Usque can experimentally register a new account with a Cloudflare Zero Trust organization on Windows, Linux, macOS and Android. This feature is intentionally narrower than the Cloudflare One™ Client: it uses the organization account to create a persistent device identity, then carries Internet traffic through Usque's existing MASQUE tunnel.
 
 It does not implement organization policy synchronization, device posture, managed DNS, Split Tunnels, private-network routing, WARP-to-WARP, service-token enrollment, or automatic client-session reauthentication. The Android per-app proxy picker is a local filter on this device, not a Cloudflare One Split Tunnel. Gateway policy can still affect traffic on Cloudflare's side.
 
@@ -10,7 +10,7 @@ It does not implement organization policy synchronization, device posture, manag
 2. Enter the organization's single-label team name.
 3. Accept the existing Cloudflare terms and open `https://<team>.cloudflareaccess.com/warp` in the system browser.
 4. Complete the organization's Access/IdP login.
-5. After Access login, return to Usque. Android may show an app chooser if the official WARP® client is also installed. On Windows, starting login temporarily registers Usque as the current-user Access callback handler so Windows can forward the callback to the open window. The handler is released when a valid callback arrives. You can also paste the complete `com.cloudflare.warp://.../auth?token=...` callback or fill it from the clipboard. Manual paste remains available on both platforms.
+5. After Access login, return to Usque. Android may show an app chooser if the official WARP® client is also installed. On Windows, starting login temporarily registers Usque as the current-user Access callback handler so Windows can forward the callback to the open window. The handler is released when a valid callback arrives. You can also paste the complete `com.cloudflare.warp://.../auth?token=...` callback or fill it from the clipboard. Manual paste remains available on all platforms.
 6. Wait for Usque to finish registration, then connect with the new account.
    Its initial IPv4 and IPv6 entry addresses come from registration.
    Port and SNI are shared network settings, initially `443` and
@@ -32,7 +32,8 @@ Choose **Apply changes** to save. The addresses belong only to the current ZT
 account. Cancel or Back leaves them locked; each new visit requires confirmation.
 ZT has no Automatic picker. Port and SNI remain shared settings.
 Home also keeps a non-dismissible privacy and data-security risk notice visible
-for the selected account's saved custom addresses and any still-active custom ZT
+for the selected account's saved custom addresses, an active Zero Trust
+[endpoint subscription](ENDPOINT_SUBSCRIPTIONS.md), and any still-active custom ZT
 session. Restoring saved defaults alone cannot dismiss the notice while the old
 custom session is still running.
 
@@ -47,7 +48,7 @@ save or interrupted sign-in preserves the previous settings.
 网段，但仍需通过现有 TLS 和端点公钥校验。地址仅属于当前 ZT 账号，端口和 SNI
 继续共享。“恢复网络默认值”暂存注册地址，应用后恢复；重新登录成功也会恢复
 注册地址并移除自定义地址。保存失败或登录中断会保留之前的设置。
-当前账号配置自定义地址，或当前 ZT 连接仍在使用自定义地址时，首页还会常驻
+当前账号配置自定义地址、启用 Zero Trust [端点订阅](ENDPOINT_SUBSCRIPTIONS.md)，或当前 ZT 连接仍在使用自定义地址时，首页还会常驻
 不可关闭的隐私和数据安全风险提示；仅恢复已保存设置不会提前清除仍在运行的连接警告。
 
 ## Account and registration rules

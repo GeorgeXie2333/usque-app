@@ -32,7 +32,7 @@ not built or installed by the default Agent package.
 | IPC | Append-only typed protobuf operations, bounded Unix frames, one owned SCM_RIGHTS descriptor, whole-frame timeout and sequence fencing; Darwin receive/child creation serialization |
 | Native resources | Root-created utun, exact bound physical TCP/UDP sockets, generated PF anchor rules, SystemConfiguration DNS and owned capture routes |
 | Durable recovery | Separate transaction/native receipts, root ownership/ACL checks, atomic full-sync writes, boot identity, compare-before-restore, initialization/replacement/deletion intents |
-| Data plane | One shared `DataPlaneRuntime` for TUN and HTTP/SOCKS, CONNECT-IP/L4, H2/H3, 1–16 MASQUE connections, shared split rules, DNS/DoH/DoT and chain exits |
+| Data plane | One shared `DataPlaneRuntime` for TUN and HTTP/SOCKS, CONNECT-IP/L4, H2/H3, 1–8 MASQUE connections, shared split rules, DNS/DoH/DoT and chain exits |
 | Packet bridge | Validated four-byte Darwin family header, bounded upload/download, cancellation during backpressure, failure-triggered physical-egress revocation |
 | Network epochs | Addresses, gateways, service UUIDs, address aliases and prefixes participate in the observed generation; old socket leases cannot enter a successor session |
 | Service lifecycle | Root LaunchDaemon, authenticated readiness, administrator install/repair/update/recover/uninstall, staged hash validation, rollback and committed-cleanup retry |
@@ -147,7 +147,7 @@ gh workflow run build.yml --ref dev -f macos_tun_e2e=true
 ```
 
 The first scenario installs the Agent, provisions synthetic credentials in a
-temporary keychain and connects a separate ordinary-user Engine to an
+temporary keychain and connects a separate ordinary-user Engine to a
 closed test endpoint. It checks one-shot failure, continuous retries, the
 disconnect response used by the GUI, the installed Agent's cleanup status and
 normal Engine exit. A second Engine scenario uses a pinned test HTTP/2
@@ -255,8 +255,9 @@ MACOSX_DEPLOYMENT_TARGET=13.0 cargo check --workspace --all-targets --target x86
 python3 tool/test_macos_package.py
 ```
 
-The release after v0.3.5 targets production TUN in both macOS DMGs. Before
-opening the Engine and Agent release constants, complete the real-network
+Production TUN in both macOS DMGs remains gated behind `RELEASE_APPROVED = false`
+in the Engine and Agent (including in `v0.3.6-beta.1`). Before opening those
+release constants for a future stable release, complete the real-network
 matrix on the release candidate using reversible test systems and an
 independent network observer. Record the candidate commit, OS, architecture
 and observed results for each case.

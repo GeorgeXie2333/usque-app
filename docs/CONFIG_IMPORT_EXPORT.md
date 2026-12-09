@@ -7,8 +7,8 @@ reads and writes. It works for Consumer WARP® and for experimental
 Android.
 
 Usque 导出和导入的账号文件，与上游 usque 命令行读写的 `config.json` 格式一致，
-个人版 WARP® 与实验性 Zero Trust 账号都支持。本文描述开发分支的行为，已发布
-版本以对应 Release 标签下的文档为准。
+个人版 WARP® 与实验性 Zero Trust 账号在 Windows、Linux、macOS 和 Android 上均支持。
+以下章节详细说明入口、字段格式、端点导入规则与错误码（正文以英文为主）。
 
 The file holds the account's private key and access token **in plain text**.
 Anyone who has it can use the account. Keep it private, and import only files

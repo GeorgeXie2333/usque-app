@@ -227,10 +227,12 @@ isolated environments.
 ## Safety and validation
 
 No packet content, CID, endpoint, key, token, or new sensitive metadata is
-logged. Existing bounded PMTU events/counters are reused. No protobuf fields
-or reliability identifiers are changed. The vendored quiche implementation
-and frozen `oracle/go` sources are unchanged. A sanitized oracle header
-fixture verifies the unchanged extended CONNECT shape.
+logged. Existing bounded PMTU events/counters are reused. Frozen `oracle/go`
+sources are unchanged, and a sanitized oracle header fixture verifies the
+unchanged extended CONNECT shape. All protobuf additions (including continuous
+recovery fields) are strictly append-only, and reviewed vendored `quiche`
+patches (including `on_pmtu_probe_send_error` and independent PTO counting) are
+documented in [the quiche patch record](../third_party/quiche-0.30.1/USQUE-PATCH.md).
 
 Regressions cover packed small DATAGRAM bursts (including 64 wire packets
 carrying two DATAGRAMs each), pre-ready data retention, complete-actor channel
@@ -244,10 +246,11 @@ cleanup deadline without sockets or platform changes.
 The blackhole test exchanges encrypted QUIC wire buffers with a software
 size filter; it is not physical-network evidence.
 
-Required workstation checks are the locked Windows Rust helper Clippy/tests,
-Rust format check, pinned Android arm64 Clippy, repository policy, Go module
-verification/tests, and frozen-oracle verification. Actual route/WFP/TUN
-lifecycle, device VPN, external fragmentation/leak observation, and controlled
-throughput measurements remain `not_run` without their protected environments.
-Linux runtime tests and Apple/FreeBSD option readback need native hosts;
-cross-compilation does not run them.
+Required workstation checks follow the change-scoped gates in
+[Contributing](../CONTRIBUTING.md) (locked Rust Clippy/tests for the target
+platforms, Rust format check, pinned Android arm64 Clippy, repository policy,
+Go module verification/tests, and frozen-oracle verification). Actual
+route/WFP/nftables/PF/TUN lifecycle, device VPN, external fragmentation/leak
+observation, and controlled throughput measurements remain `not_run` without
+their protected environments. Linux runtime tests and Apple/FreeBSD option
+readback need native hosts; cross-compilation does not run them.

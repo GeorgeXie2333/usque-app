@@ -1,7 +1,8 @@
 # Usque implementation progress
 
 This checklist covers the source for Windows, macOS, Linux and Android / Android TV.
-The v0.3.5 candidate includes a macOS app. For published packages, consult the release
+The current pre-release target is `v0.3.6-beta.1` (building on stable `v0.3.5`,
+which introduced the macOS app). For published packages, consult the release
 notes for the installed version.
 
 - A checked implementation item means code or test infrastructure is in the
@@ -16,7 +17,19 @@ The [documentation index](README.md) separates current contracts from historical
 records. [Reliability testing](RELIABILITY_TESTING.md) defines environments and
 evidence requirements; [Release process](RELEASE.md) defines publication.
 
-## v0.3.5 candidate changes since v0.3.4
+## v0.3.6-beta.1 changes since v0.3.5
+
+- [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md): import HTTPS plain-text
+  MASQUE endpoint lists per WARP tier, probe real handshake latency, switch
+  endpoints in Profiles and Home, and bind subscriptions to scenes (schema 30).
+- [Routing and Ads](ROUTING.md): raise custom routing limits to 4,096 rules per
+  kind / 384 KiB total with searchable lists (schema 29), and add Android
+  per-app proxy modes (**All apps**, **Proxy only selected apps**, **Bypass
+  selected apps**).
+- Windows recovery journal advances to schema 7; UDP socket policy requests a
+  2 MiB `SO_SNDBUF` alongside `SO_RCVBUF` on Windows and Android.
+
+## v0.3.5 changes since v0.3.4
 
 - macOS: Apple Silicon and Intel DMGs provide the desktop app and local proxy
   mode; production system-wide TUN remains disabled. See
@@ -309,7 +322,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] SHA-256, SPDX SBOM attestations, provenance, commit, and certificate fingerprint.
 - [ ] Expand clean-machine installation and removal coverage beyond the current protected matrix to every supported artifact and OS/architecture combination.
 
-The release workflow requires the declared Windows, Android and Linux packages,
+The release workflow requires the declared Windows, macOS, Android and Linux packages,
 signing inputs, architecture checks, successful required CI, manifest, SBOMs,
 and attestations for the exact candidate. A local binary cannot replace a
 failed GitHub Actions artifact.

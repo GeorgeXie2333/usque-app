@@ -1,18 +1,14 @@
 # macOS comparison with Windows
 
-Target: macOS 13 or later, separate native arm64 and x86_64 packages. This work
-continues from clean `dev` at `948de61c`, with the earlier experimental backup
-retained for review. It is not yet a **macOS full-feature version**.
+Target: macOS 13 or later, separate native arm64 and x86_64 packages. Release
+DMGs currently provide local HTTP/SOCKS5 proxy mode, while system-wide TUN/VPN
+remains disabled pending full device acceptance; macOS is not yet at full
+feature parity with Windows.
 
-`main` was restored with history-preserving revert `0759ff02`; its tracked tree
-matches `1d44597d`. At the owner's request, the preserved macOS development
-commits were fast-forwarded onto `dev`, and further development stays there. Do not
-merge this work into `main` before the owner requests it again.
-
-The owner is using this workstation. Current validation is background-only:
-no application/browser launches, WindowServer smoke tests, file dialogs,
-notifications or system authorization prompts. Compile-only checks and synthetic
-contract fixtures continue without changing host credentials or network settings.
+Non-interactive workstation checks (compile-only builds and synthetic contract
+fixtures) avoid launching GUI windows, browsers, file dialogs, notifications, or
+system authorization prompts, and do not modify host credentials or network
+settings.
 
 ## Feature comparison
 
@@ -46,7 +42,7 @@ hardware. None of the isolated results establishes physical-egress safety.
 | Architecture-specific installation | Native arm64 and x86_64 DMG builders with drag-to-Applications layout, complete nested Mach-O/minimum-OS checks | Development image verification; Intel execution and macOS 13 hardware pending |
 | Update selection and recovery | Maintenance foundation verifies version, native hardware architecture, name, size, hash and signing; same-volume atomic swap, retained backup and durable, candidate-bound health receipts | Temporary injected-verifier tests including Intel-to-arm64 migration and confirmation retries across restarts; live health authentication is not integrated and production installation remains disabled |
 | Extension update and uninstall | Application transaction leaves extensions/user data separate; manual app removal preserves user data | Extension approval/restart orchestration and managed uninstall remain pending |
-| Signed production distribution | Development packages are explicitly ad-hoc and not notarized | Developer ID, notarization, Gatekeeper distribution and full two-architecture acceptance pending |
+| Signed production distribution | Release DMGs (since v0.3.5) use the fixed project self-signed certificate; local development packages are ad-hoc signed; neither is Apple-notarized | Developer ID, Apple notarization, Gatekeeper distribution and full two-architecture acceptance pending |
 
 ## PR #147 integration and Quit write admission (2026-11-14)
 
@@ -479,7 +475,7 @@ Visual display, official verification and signed network acceptance remain pendi
 
 ## Remaining acceptance
 
-The [user-requested test checklist](MACOS_QA_CHECKLIST.md) records the current
+The [macOS test checklist](MACOS_QA_CHECKLIST.md) records the current
 VPN/proxy/chain, UI, window and account results, with clearly labelled headless
 Windows/macOS renders. It also preserves the historical CEF failure and device
 acceptance items; macOS no longer ships that browser. A simulated account or successful

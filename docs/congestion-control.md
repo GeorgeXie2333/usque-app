@@ -7,7 +7,7 @@ setting for the client's HTTP/3 MASQUE connection, not a request to change
 Cloudflare, Inc.'s sender, system TCP, proxy listeners, or application TCP stacks.
 HTTP/2 remains controlled by the operating system.
 
-The selector sits below SNI. Its display order is `cubic`, `BBRv2`, `BBRv3`,
+The selector sits in the **Transport** group beside **MTU**. Its display order is `cubic`, `BBRv2`, `BBRv3`,
 `reno`; persisted values remain `cubic`, `bbr`, `bbr3`, `reno`. The interface
 keeps only a short activation hint and pending state; algorithm details
 belong in this document rather than the settings form.

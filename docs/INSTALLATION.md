@@ -40,9 +40,9 @@ before.
 
 The newer app saves the migrated configuration on first launch. v0.3.1 or older
 cannot read a schema-26 configuration, v0.3.3 or older cannot read schema 27,
-and v0.3.4 or older cannot read schema 28.
-v0.3.1 or older also cannot read the Windows recovery journal version 6 used
-since v0.3.2. Windows rejects installer downgrades, and there is no reverse
+v0.3.4 or older cannot read schema 28, and v0.3.5 or older cannot read schema 29 or 30.
+Windows recovery journal version 6 (used since v0.3.2) cannot be read by v0.3.1 or older,
+and version 7 (used by v0.3.6-beta.1) cannot be read by v0.3.5 or older. Windows rejects installer downgrades, and there is no reverse
 migration.
 
 If you may need to go back to an older version, back up the old installation
@@ -64,7 +64,7 @@ official fix.
 | Android / Android TV | Android 8.0, API 26 or later | APK matching the device's CPU architecture |
 | Android / Android TV, architecture unknown | Android 8.0, API 26 or later | Larger universal APK containing all three architectures |
 
-The v0.3.5 macOS app supports local proxy mode. Open **Apple menu → About This Mac** to
+The macOS app (since v0.3.5) supports local proxy mode. Open **Apple menu → About This Mac** to
 choose the arm64 DMG for an Apple Silicon chip or the x86_64 DMG for an Intel
 processor. Verify the project's self-signature and GitHub provenance before
 installing. The app supports local HTTP and SOCKS5 proxies. System-wide TUN
@@ -400,7 +400,7 @@ Each mode keeps its own list, so switching modes does not move a selection.
 does not change the mode. Usque itself is not listed.
 
 With **Block connections without VPN** enabled, apps outside the VPN (unchecked
-apps in the first mode, checked apps in the second) are blocked instead of
+apps in **Proxy only selected apps**, or checked apps in **Bypass selected apps**) are blocked instead of
 using the network directly.
 
 ### Remove the app

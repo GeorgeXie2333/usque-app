@@ -46,7 +46,7 @@ their OS defaults.
 A UDP socket stays charged for each queued datagram until the device reports
 transmit completion. Wi-Fi drivers hold aggregated frames for milliseconds,
 so a small default caps upload near *buffer ÷ completion latency* whatever the
-congestion controller. The 2026-09-10 Android diagnostic above reported a
+congestion controller. The 2026-09-10 Android diagnostic below reported a
 229376-byte send buffer, about 130 KB of QUIC payload without segmentation
 offload and about 190 KB with it. This is a candidate explanation for the
 Android H3 upload plateau. See the
@@ -99,8 +99,8 @@ pair inputs. Native build-info JSON has the same byte check at its existing
 
 ## Evidence and limits
 
-The user reported Android L4 B download at 892.9 Mbps and Android H3 B at
-725.9 Mbps, versus about 500 Mbps for default H3. These are user-provided
+Field measurements reported Android L4 B download at 892.9 Mbps and Android H3 B at
+725.9 Mbps, versus about 500 Mbps for default H3. These are field-reported
 observations, not seven-run lab results or a universal performance guarantee.
 
 The connected H3 B diagnostic received on 2026-09-10 confirms a release arm64
