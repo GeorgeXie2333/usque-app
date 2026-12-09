@@ -6,6 +6,36 @@ use std::{
     sync::OnceLock,
 };
 
+const GNOME_SCHEMAS: [&str; 3] = [
+    "org.gnome.system.proxy",
+    "org.gnome.system.proxy.http",
+    "org.gnome.system.proxy.https",
+];
+const DEEPIN_SCHEMAS: [&str; 3] = [
+    "com.deepin.wrap.gnome.system.proxy",
+    "com.deepin.wrap.gnome.system.proxy.http",
+    "com.deepin.wrap.gnome.system.proxy.https",
+];
+
+/// Read-only probe for the GNOME proxy GSettings schemas without mutating any
+/// desktop settings or instantiating a GSettings backend.
+pub fn is_available() -> bool {
+    schemas_available(&GNOME_SCHEMAS)
+}
+
+/// Read-only probe for the Deepin (DDE) wrapped proxy GSettings schemas without
+/// mutating any desktop settings or instantiating a GSettings backend.
+pub fn is_deepin_available() -> bool {
+    schemas_available(&DEEPIN_SCHEMAS)
+}
+
+fn schemas_available(schemas: &[&str]) -> bool {
+    let Ok(api) = api() else {
+        return false;
+    };
+    schemas.iter().all(|schema| api.has_schema(schema))
+}
+
 pub fn read(schema: &str, key: &str, user_only: bool) -> io::Result<Option<String>> {
     validate_key(schema, key)?;
     let api = api()?;
@@ -94,11 +124,16 @@ fn validate_key(schema: &str, key: &str) -> io::Result<()> {
     if matches!(
         (schema, key),
         ("org.gnome.system.proxy", "mode")
+            | ("com.deepin.wrap.gnome.system.proxy", "mode")
             | (
-                "org.gnome.system.proxy.http",
+                "org.gnome.system.proxy.http" | "com.deepin.wrap.gnome.system.proxy.http",
                 "host" | "port" | "use-authentication"
             )
             | ("org.gnome.system.proxy.https", "host" | "port")
+            | (
+                "com.deepin.wrap.gnome.system.proxy.https",
+                "host" | "port" | "use-authentication"
+            )
     ) {
         Ok(())
     } else {
@@ -189,6 +224,25 @@ fn api() -> io::Result<&'static Api> {
     API.get().ok_or_else(error)
 }
 impl Api {
+    fn has_schema(&self, schema: &str) -> bool {
+        let Ok(schema) = text(schema) else {
+            return false;
+        };
+        // SAFETY: source is borrowed globally; schema string is NUL-terminated.
+        let source = unsafe { (self.default_source)() };
+        if source.is_null() {
+            return false;
+        }
+        // SAFETY: non-NULL schema source and terminated name satisfy lookup's contract.
+        let found = unsafe { (self.lookup_schema)(source, schema.as_ptr(), 1) };
+        if found.is_null() {
+            return false;
+        }
+        // SAFETY: lookup returned an owned schema reference that we release here.
+        unsafe { (self.schema_unref)(found) };
+        true
+    }
+
     fn settings(&self, schema: &str) -> io::Result<Settings<'_>> {
         // Restrict this interface to the exact non-password schemas we own.
         if !matches!(
@@ -196,6 +250,9 @@ impl Api {
             "org.gnome.system.proxy"
                 | "org.gnome.system.proxy.http"
                 | "org.gnome.system.proxy.https"
+                | "com.deepin.wrap.gnome.system.proxy"
+                | "com.deepin.wrap.gnome.system.proxy.http"
+                | "com.deepin.wrap.gnome.system.proxy.https"
         ) {
             return Err(error());
         }
@@ -218,5 +275,52 @@ impl Api {
             return Err(error());
         }
         Ok(Settings { api: self, pointer })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_allowlist_covers_gnome_and_deepin_without_exposing_credentials() {
+        for (schema, key) in [
+            ("org.gnome.system.proxy", "mode"),
+            ("org.gnome.system.proxy.http", "host"),
+            ("org.gnome.system.proxy.http", "port"),
+            ("org.gnome.system.proxy.http", "use-authentication"),
+            ("org.gnome.system.proxy.https", "host"),
+            ("org.gnome.system.proxy.https", "port"),
+            ("com.deepin.wrap.gnome.system.proxy", "mode"),
+            ("com.deepin.wrap.gnome.system.proxy.http", "host"),
+            ("com.deepin.wrap.gnome.system.proxy.http", "port"),
+            (
+                "com.deepin.wrap.gnome.system.proxy.http",
+                "use-authentication",
+            ),
+            ("com.deepin.wrap.gnome.system.proxy.https", "host"),
+            ("com.deepin.wrap.gnome.system.proxy.https", "port"),
+            (
+                "com.deepin.wrap.gnome.system.proxy.https",
+                "use-authentication",
+            ),
+        ] {
+            assert!(validate_key(schema, key).is_ok(), "{schema}:{key}");
+        }
+        for (schema, key) in [
+            ("org.gnome.system.proxy.https", "use-authentication"),
+            ("org.gnome.system.proxy.http", "authentication-password"),
+            (
+                "com.deepin.wrap.gnome.system.proxy.http",
+                "authentication-user",
+            ),
+            (
+                "com.deepin.wrap.gnome.system.proxy.https",
+                "authentication-password",
+            ),
+            ("com.deepin.wrap.gnome.system.proxy.socks", "host"),
+        ] {
+            assert!(validate_key(schema, key).is_err(), "{schema}:{key}");
+        }
     }
 }

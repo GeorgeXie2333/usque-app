@@ -1,6 +1,7 @@
-//! Current-session GNOME/KDE proxy ownership and encrypted recovery journal.
-//! Every mutation has a durable prior intent. Restore only values that still
-//! equal ours; subsequent user or application changes always win.
+//! Current-session GNOME/KDE/Cinnamon/DDE proxy ownership and encrypted
+//! recovery journal. Every mutation has a durable prior intent. Restore only
+//! values that still equal ours; subsequent user or application changes always
+//! win.
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +20,100 @@ use usque_platform::linux_paths::{LinuxPaths, effective_uid, private_directory};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("Linux system proxy requires a GNOME, KDE, Cinnamon, or DDE user session")]
+    UnsupportedDesktop,
+    #[error("Linux system proxy requires a loopback HTTP listener")]
+    InvalidListener,
+    #[error("another Engine owns Linux system proxy recovery")]
+    Conflict,
+    #[error(
+        "Linux session proxy change or recovery could not be verified; retry after unlocking the keyring and desktop session"
+    )]
+    Unavailable,
+}
+
+impl Error {
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::UnsupportedDesktop => "SYSTEM_PROXY_UNSUPPORTED_DESKTOP",
+            Self::InvalidListener => "SYSTEM_PROXY_INVALID_LISTENER",
+            Self::Conflict => "SYSTEM_PROXY_CONFLICT",
+            Self::Unavailable => "SYSTEM_PROXY_UNAVAILABLE",
+        }
+    }
+
+    pub(crate) const fn retryable(self) -> bool {
+        !matches!(self, Self::UnsupportedDesktop | Self::InvalidListener)
+    }
+
+    pub(crate) const fn io_kind(self) -> io::ErrorKind {
+        match self {
+            Self::UnsupportedDesktop => io::ErrorKind::Unsupported,
+            Self::InvalidListener => io::ErrorKind::InvalidInput,
+            Self::Conflict => io::ErrorKind::WouldBlock,
+            Self::Unavailable => io::ErrorKind::Other,
+        }
+    }
+
+    fn from_io(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::WouldBlock => Self::Conflict,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+impl From<Error> for io::Error {
+    fn from(error: Error) -> Self {
+        io::Error::new(error.io_kind(), error)
+    }
+}
+
+pub(crate) type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(not(test))]
+pub(crate) fn is_supported() -> bool {
+    let xdg = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    resolve_desktop_for(
+        session_from_xdg(&xdg),
+        usque_platform::linux_gsettings::is_deepin_available,
+        usque_platform::linux_gsettings::is_available,
+        || std::path::Path::new("/usr/bin/gdbus").is_file(),
+    )
+    .is_some()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DetectedSession {
+    Gnome,
+    Kde,
+    Deepin,
+}
+
+fn resolve_desktop_for(
+    session: Option<DetectedSession>,
+    deepin_available: impl FnOnce() -> bool,
+    gnome_available: impl FnOnce() -> bool,
+    gdbus_available: impl FnOnce() -> bool,
+) -> Option<Desktop> {
+    match session {
+        Some(DetectedSession::Gnome) => gnome_available().then_some(Desktop::Gnome),
+        Some(DetectedSession::Kde) => gdbus_available().then_some(Desktop::Kde),
+        Some(DetectedSession::Deepin) => {
+            if deepin_available() {
+                Some(Desktop::Deepin)
+            } else if gnome_available() {
+                Some(Desktop::Gnome)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
 const JOURNAL_ID: Uuid = Uuid::from_bytes([
     0x99, 0x51, 0x35, 0x02, 0x2b, 0x75, 0x44, 0x11, 0x83, 0x69, 0x46, 0xd0, 0x10, 0xb2, 0x01, 0xe7,
 ]);
@@ -27,6 +122,7 @@ const JOURNAL_ID: Uuid = Uuid::from_bytes([
 enum Desktop {
     Gnome,
     Kde,
+    Deepin,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Change {
@@ -62,20 +158,28 @@ impl LinuxSystemProxyGuard {
     pub(crate) async fn start(
         listener: SocketAddr,
         cipher: Arc<dyn ProfileCipher>,
-    ) -> io::Result<Self> {
+    ) -> Result<Self> {
         if !listener.ip().is_loopback() || listener.port() == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "system proxy requires a loopback HTTP listener",
-            ));
+            return Err(Error::InvalidListener);
         }
-        let paths = LinuxPaths::from_environment()?;
+        let session = current_session()?;
+        let paths = LinuxPaths::from_environment().map_err(Error::from_io)?;
         let backend = Arc::new(NativeBackend {
-            config: paths.config.parent().ok_or_else(failed)?.to_path_buf(),
+            config: paths
+                .config
+                .parent()
+                .ok_or(Error::Unavailable)?
+                .to_path_buf(),
         });
-        let desktop = current_desktop()?;
         let transaction = tokio::task::spawn_blocking(move || {
-            private_directory(&paths.state)?;
+            let desktop = resolve_desktop_for(
+                Some(session),
+                usque_platform::linux_gsettings::is_deepin_available,
+                usque_platform::linux_gsettings::is_available,
+                || std::path::Path::new("/usr/bin/gdbus").is_file(),
+            )
+            .ok_or(Error::UnsupportedDesktop)?;
+            private_directory(&paths.state).map_err(Error::from_io)?;
             Transaction::start(
                 paths.state.join("system-proxy-v1.sealed"),
                 cipher,
@@ -83,29 +187,35 @@ impl LinuxSystemProxyGuard {
                 desktop,
                 listener,
             )
+            .map_err(Error::from_io)
         })
         .await
-        .map_err(|_| failed())??;
+        .map_err(|_| Error::Unavailable)??;
         Ok(Self {
             transaction: Arc::new(Mutex::new(transaction)),
         })
     }
 
-    pub(crate) async fn shutdown(&mut self) -> io::Result<()> {
+    pub(crate) async fn shutdown(&mut self) -> Result<()> {
         let transaction = Arc::clone(&self.transaction);
         tokio::task::spawn_blocking(move || transaction.lock().map_err(|_| failed())?.restore())
             .await
-            .map_err(|_| failed())?
+            .map_err(|_| Error::Unavailable)?
+            .map_err(Error::from_io)
     }
 
-    pub(crate) async fn recover(cipher: Arc<dyn ProfileCipher>) -> io::Result<()> {
-        let paths = LinuxPaths::from_environment()?;
+    pub(crate) async fn recover(cipher: Arc<dyn ProfileCipher>) -> Result<()> {
+        let paths = LinuxPaths::from_environment().map_err(Error::from_io)?;
         let path = paths.state.join("system-proxy-v1.sealed");
-        if !path.try_exists()? {
+        if !path.try_exists().map_err(Error::from_io)? {
             return Ok(());
         }
         let backend = Arc::new(NativeBackend {
-            config: paths.config.parent().ok_or_else(failed)?.to_path_buf(),
+            config: paths
+                .config
+                .parent()
+                .ok_or(Error::Unavailable)?
+                .to_path_buf(),
         });
         tokio::task::spawn_blocking(move || {
             private_directory(&paths.state)?;
@@ -121,7 +231,8 @@ impl LinuxSystemProxyGuard {
             transaction.restore()
         })
         .await
-        .map_err(|_| failed())?
+        .map_err(|_| Error::Unavailable)?
+        .map_err(Error::from_io)
     }
 }
 
@@ -322,6 +433,15 @@ fn desired(desktop: Desktop, listener: SocketAddr) -> Vec<(String, String)> {
             ("https.port", port),
             ("mode", "'manual'".into()),
         ],
+        Desktop::Deepin => vec![
+            ("http.host", format!("'{host}'")),
+            ("http.port", port.clone()),
+            ("http.use-authentication", "false".into()),
+            ("https.host", format!("'{host}'")),
+            ("https.port", port),
+            ("https.use-authentication", "false".into()),
+            ("mode", "'manual'".into()),
+        ],
         Desktop::Kde => vec![
             ("httpProxy", format!("http://{listener}")),
             ("httpsProxy", format!("http://{listener}")),
@@ -344,26 +464,43 @@ fn allowed_key(desktop: Desktop, key: &str) -> bool {
                 | "https.port"
                 | "mode"
         ),
+        Desktop::Deepin => matches!(
+            key,
+            "http.host"
+                | "http.port"
+                | "http.use-authentication"
+                | "https.host"
+                | "https.port"
+                | "https.use-authentication"
+                | "mode"
+        ),
         Desktop::Kde => matches!(key, "httpProxy" | "httpsProxy" | "ProxyType"),
     }
 }
-fn current_desktop() -> io::Result<Desktop> {
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+fn session_from_xdg(value: &str) -> Option<DetectedSession> {
+    let desktop = value.to_ascii_lowercase();
     if desktop.split(':').any(|name| name == "kde") {
-        Ok(Desktop::Kde)
+        Some(DetectedSession::Kde)
+    } else if desktop.split(':').any(|name| {
+        matches!(
+            name,
+            "gnome" | "ubuntu" | "unity" | "x-cinnamon" | "cinnamon"
+        )
+    }) {
+        Some(DetectedSession::Gnome)
     } else if desktop
         .split(':')
-        .any(|name| matches!(name, "gnome" | "ubuntu" | "unity"))
+        .any(|name| matches!(name, "dde" | "deepin"))
     {
-        Ok(Desktop::Gnome)
+        Some(DetectedSession::Deepin)
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "system proxy requires a GNOME or KDE user session",
-        ))
+        None
     }
+}
+
+fn current_session() -> Result<DetectedSession> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    session_from_xdg(&desktop).ok_or(Error::UnsupportedDesktop)
 }
 fn failed() -> io::Error {
     io::Error::other(
@@ -381,7 +518,11 @@ impl Backend for NativeBackend {
         }
         match desktop {
             Desktop::Gnome => {
-                let (schema, key) = gnome_key(key);
+                let (schema, key) = gsettings_key("org.gnome.system.proxy", key);
+                usque_platform::linux_gsettings::read(&schema, key, user_only)
+            }
+            Desktop::Deepin => {
+                let (schema, key) = gsettings_key("com.deepin.wrap.gnome.system.proxy", key);
                 usque_platform::linux_gsettings::read(&schema, key, user_only)
             }
             Desktop::Kde => Ok(kde_entry(&self.read_kde()?, key)?.map(str::to_owned)),
@@ -393,7 +534,11 @@ impl Backend for NativeBackend {
         }
         match desktop {
             Desktop::Gnome => {
-                let (schema, key) = gnome_key(key);
+                let (schema, key) = gsettings_key("org.gnome.system.proxy", key);
+                usque_platform::linux_gsettings::write(&schema, key, value)
+            }
+            Desktop::Deepin => {
+                let (schema, key) = gsettings_key("com.deepin.wrap.gnome.system.proxy", key);
                 usque_platform::linux_gsettings::write(&schema, key, value)
             }
             Desktop::Kde => {
@@ -415,7 +560,7 @@ impl Backend for NativeBackend {
         }
     }
     fn notify(&self, desktop: Desktop) -> io::Result<()> {
-        if desktop == Desktop::Gnome {
+        if matches!(desktop, Desktop::Gnome | Desktop::Deepin) {
             return Ok(());
         }
         // KIO listens to this session-bus signal; it carries no settings or secrets.
@@ -478,10 +623,10 @@ impl NativeBackend {
         Ok(result)
     }
 }
-fn gnome_key(key: &str) -> (String, &str) {
+fn gsettings_key<'a>(prefix: &str, key: &'a str) -> (String, &'a str) {
     match key.split_once('.') {
-        Some((child, key)) => (format!("org.gnome.system.proxy.{child}"), key),
-        None => ("org.gnome.system.proxy".into(), key),
+        Some((child, key)) => (format!("{prefix}.{child}"), key),
+        None => (prefix.into(), key),
     }
 }
 fn kde_entry<'a>(document: &'a str, key: &str) -> io::Result<Option<&'a str>> {
@@ -580,14 +725,14 @@ mod tests {
             &self,
             _: Uuid,
             value: &[u8],
-        ) -> Result<Vec<u8>, usque_core::chain_exit::ImportError> {
+        ) -> std::result::Result<Vec<u8>, usque_core::chain_exit::ImportError> {
             Ok(value.to_vec())
         }
         fn open(
             &self,
             _: Uuid,
             value: &[u8],
-        ) -> Result<Zeroizing<Vec<u8>>, usque_core::chain_exit::ImportError> {
+        ) -> std::result::Result<Zeroizing<Vec<u8>>, usque_core::chain_exit::ImportError> {
             Ok(Zeroizing::new(value.to_vec()))
         }
     }
@@ -689,5 +834,133 @@ mod tests {
         );
         assert!(update_kde("[Proxy Settings][$i]\nhttpProxy=old\n", "httpProxy", None).is_err());
         assert!(update_kde("[Proxy Settings]\nhttpProxy[$i]=old\n", "httpProxy", None).is_err());
+    }
+
+    #[test]
+    fn desktop_recognition_covers_gnome_kde_cinnamon_dde_and_rejects_unknown_sessions() {
+        for value in [
+            "GNOME",
+            "ubuntu:GNOME",
+            "pop:GNOME",
+            "Budgie:GNOME",
+            "Unity",
+            "X-Cinnamon",
+            "Cinnamon",
+        ] {
+            assert_eq!(
+                session_from_xdg(value),
+                Some(DetectedSession::Gnome),
+                "{value}"
+            );
+        }
+        assert_eq!(session_from_xdg("KDE"), Some(DetectedSession::Kde));
+        assert_eq!(session_from_xdg("plasma:KDE"), Some(DetectedSession::Kde));
+        for deepin in ["DDE", "Deepin", "DDE:deepin"] {
+            assert_eq!(
+                session_from_xdg(deepin),
+                Some(DetectedSession::Deepin),
+                "{deepin}"
+            );
+        }
+        for unsupported in ["XFCE", "Hyprland", "sway", "COSMIC", ""] {
+            assert_eq!(session_from_xdg(unsupported), None, "{unsupported}");
+        }
+        assert_eq!(
+            resolve_desktop_for(Some(DetectedSession::Gnome), || false, || true, || false),
+            Some(Desktop::Gnome)
+        );
+        assert_eq!(
+            resolve_desktop_for(Some(DetectedSession::Gnome), || true, || false, || true),
+            None
+        );
+        assert_eq!(
+            resolve_desktop_for(Some(DetectedSession::Kde), || false, || false, || true),
+            Some(Desktop::Kde)
+        );
+        assert_eq!(
+            resolve_desktop_for(Some(DetectedSession::Kde), || true, || true, || false),
+            None
+        );
+        assert_eq!(
+            resolve_desktop_for(Some(DetectedSession::Deepin), || true, || true, || false),
+            Some(Desktop::Deepin)
+        );
+        assert_eq!(
+            resolve_desktop_for(Some(DetectedSession::Deepin), || false, || true, || false),
+            Some(Desktop::Gnome)
+        );
+        assert_eq!(
+            resolve_desktop_for(Some(DetectedSession::Deepin), || false, || false, || true),
+            None
+        );
+        assert_eq!(resolve_desktop_for(None, || true, || true, || true), None);
+    }
+
+    #[test]
+    fn deepin_transaction_manages_https_auth_and_preserves_external_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("journal");
+        let backend = Arc::new(FakeBackend {
+            values: Mutex::new(BTreeMap::from([
+                ("https.use-authentication".into(), "true".into()),
+                ("http.host".into(), "'prior'".into()),
+            ])),
+            fail_key: None,
+        });
+        let mut transaction = Transaction::start(
+            path.clone(),
+            Arc::new(TestCipher),
+            backend.clone(),
+            Desktop::Deepin,
+            "127.0.0.1:8080".parse().unwrap(),
+        )
+        .unwrap();
+        {
+            let values = backend.values.lock().unwrap();
+            assert_eq!(values.get("https.use-authentication").unwrap(), "false");
+            assert_eq!(values.get("mode").unwrap(), "'manual'");
+        }
+        backend
+            .values
+            .lock()
+            .unwrap()
+            .insert("https.host".into(), "'external'".into());
+        transaction.restore().unwrap();
+        let values = backend.values.lock().unwrap();
+        assert_eq!(values.get("http.host").unwrap(), "'prior'");
+        assert_eq!(values.get("https.use-authentication").unwrap(), "true");
+        assert_eq!(values.get("https.host").unwrap(), "'external'");
+        assert!(!values.contains_key("mode"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn typed_errors_expose_stable_codes_and_retryability() {
+        assert_eq!(
+            Error::UnsupportedDesktop.code(),
+            "SYSTEM_PROXY_UNSUPPORTED_DESKTOP"
+        );
+        assert!(!Error::UnsupportedDesktop.retryable());
+        assert_eq!(
+            Error::InvalidListener.code(),
+            "SYSTEM_PROXY_INVALID_LISTENER"
+        );
+        assert!(!Error::InvalidListener.retryable());
+        assert_eq!(Error::Conflict.code(), "SYSTEM_PROXY_CONFLICT");
+        assert!(Error::Conflict.retryable());
+        assert_eq!(Error::Unavailable.code(), "SYSTEM_PROXY_UNAVAILABLE");
+        assert!(Error::Unavailable.retryable());
+        assert_eq!(
+            Error::from_io(io::Error::new(io::ErrorKind::WouldBlock, "busy")),
+            Error::Conflict
+        );
+        assert_eq!(
+            Error::from_io(io::Error::new(io::ErrorKind::Unsupported, "fs op")),
+            Error::Unavailable
+        );
+        assert_eq!(
+            Error::from_io(io::Error::new(io::ErrorKind::InvalidInput, "bad path")),
+            Error::Unavailable
+        );
     }
 }

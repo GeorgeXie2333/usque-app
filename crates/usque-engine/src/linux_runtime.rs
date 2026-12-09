@@ -23,6 +23,10 @@ pub(crate) fn map_error(error: io::Error) -> ControlServiceError {
             Ok(transport) => return ControlServiceError::Transport(*transport),
             Err(inner) => inner,
         };
+        let inner = match inner.downcast::<crate::linux_system_proxy::Error>() {
+            Ok(proxy) => return ControlServiceError::LinuxSystemProxy(*proxy),
+            Err(inner) => inner,
+        };
         if let Ok(startup) = inner.downcast::<StartupError>() {
             return map_error(startup.primary);
         }
@@ -390,7 +394,7 @@ impl LinuxVpnRuntime {
     }
     pub(crate) async fn replace_system_proxy(&mut self, profile: &Profile) -> io::Result<()> {
         if let Some(proxy) = &mut self.system_proxy {
-            proxy.shutdown().await?;
+            proxy.shutdown().await.map_err(io::Error::from)?;
         }
         self.system_proxy = None;
         if profile.frontends.http && profile.proxy.system_proxy {
@@ -400,9 +404,14 @@ impl LinuxVpnRuntime {
                 .iter()
                 .copied()
                 .find(|address| address.ip().is_loopback())
-                .ok_or_else(|| error("system proxy requires a loopback HTTP listener"))?;
-            self.system_proxy =
-                Some(LinuxSystemProxyGuard::start(listener, Arc::clone(&self.cipher)).await?);
+                .ok_or_else(|| {
+                    io::Error::from(crate::linux_system_proxy::Error::InvalidListener)
+                })?;
+            self.system_proxy = Some(
+                LinuxSystemProxyGuard::start(listener, Arc::clone(&self.cipher))
+                    .await
+                    .map_err(io::Error::from)?,
+            );
         }
         Ok(())
     }

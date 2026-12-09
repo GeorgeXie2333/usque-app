@@ -776,7 +776,7 @@ impl ControlService {
             ))?;
         linux_system_proxy::LinuxSystemProxyGuard::recover(cipher)
             .await
-            .map_err(|error| ControlServiceError::PlatformVpn(error.to_string()))
+            .map_err(ControlServiceError::LinuxSystemProxy)
     }
 
     #[cfg(target_os = "macos")]
@@ -3180,9 +3180,12 @@ impl ControlService {
                         let (Some(listener), Some(cipher)) = (listener, self.chain_cipher.clone())
                         else {
                             runtime.shutdown().await;
-                            let error = ControlServiceError::PlatformVpn(
-                                "system proxy requires a loopback HTTP listener and secure recovery storage".into(),
-                            );
+                            let error =
+                                ControlServiceError::LinuxSystemProxy(if listener.is_none() {
+                                    linux_system_proxy::Error::InvalidListener
+                                } else {
+                                    linux_system_proxy::Error::Unavailable
+                                });
                             if !startup_cancel.is_cancelled() {
                                 self.mark_connection_error(&error).await;
                             }
@@ -4150,14 +4153,14 @@ impl ControlService {
     #[cfg(target_os = "linux")]
     async fn finish_linux_system_proxy_start(
         &self,
-        result: std::io::Result<linux_system_proxy::LinuxSystemProxyGuard>,
+        result: linux_system_proxy::Result<linux_system_proxy::LinuxSystemProxyGuard>,
         shutdown: impl std::future::Future<Output = ()>,
     ) -> Result<linux_system_proxy::LinuxSystemProxyGuard, ControlServiceError> {
         match result {
             Ok(guard) => Ok(guard),
             Err(error) => {
                 shutdown.await;
-                let error = ControlServiceError::PlatformVpn(error.to_string());
+                let error = ControlServiceError::LinuxSystemProxy(error);
                 self.mark_connection_error(&error).await;
                 Err(error)
             }
@@ -5697,6 +5700,9 @@ pub enum ControlServiceError {
     )]
     MacWarpConnectionRequired,
     #[cfg(target_os = "linux")]
+    #[error("{0}")]
+    LinuxSystemProxy(#[from] linux_system_proxy::Error),
+    #[cfg(target_os = "linux")]
     #[error("Linux platform setup failed")]
     LinuxPlatform {
         detail: Option<Box<usque_ipc::agent_v1::LinuxFailureDetail>>,
@@ -5855,6 +5861,8 @@ impl ControlServiceError {
             #[cfg(target_os = "macos")]
             Self::MacWarpConnectionRequired => ("MACOS_WARP_CONNECTION_REQUIRED", true),
             #[cfg(target_os = "linux")]
+            Self::LinuxSystemProxy(error) => (error.code(), error.retryable()),
+            #[cfg(target_os = "linux")]
             Self::LinuxPlatform { retryable, .. } => ("LINUX_PLATFORM_FAILED", *retryable),
             Self::PlatformRecoveryPending { .. } => ("WINDOWS_RECOVERY_PENDING", true),
             Self::PlatformRecovery {
@@ -5952,6 +5960,10 @@ fn connection_error_wire_code(code: ErrorCode) -> String {
         ErrorCode::MacosKeychainAccessRequired => "MACOS_KEYCHAIN_ACCESS_REQUIRED".to_owned(),
         ErrorCode::MacosAgentRecoveryUnconfirmed => "MACOS_AGENT_RECOVERY_UNCONFIRMED".to_owned(),
         ErrorCode::DisconnectCleanupFailed => "DISCONNECT_CLEANUP_FAILED".to_owned(),
+        ErrorCode::SystemProxyUnsupportedDesktop => "SYSTEM_PROXY_UNSUPPORTED_DESKTOP".to_owned(),
+        ErrorCode::SystemProxyInvalidListener => "SYSTEM_PROXY_INVALID_LISTENER".to_owned(),
+        ErrorCode::SystemProxyConflict => "SYSTEM_PROXY_CONFLICT".to_owned(),
+        ErrorCode::SystemProxyUnavailable => "SYSTEM_PROXY_UNAVAILABLE".to_owned(),
         // Preserve the pre-existing wire spelling for every other error.
         code => format!("{code:?}").to_ascii_uppercase(),
     }
@@ -5991,6 +6003,22 @@ fn connection_error_for(error: &ControlServiceError) -> ConnectionError {
         ControlServiceError::MacSystemProxy(_) => ErrorCode::PlatformSetupFailed,
         #[cfg(target_os = "macos")]
         ControlServiceError::MacAgentRecovery(_) => ErrorCode::MacosAgentRecoveryUnconfirmed,
+        #[cfg(target_os = "linux")]
+        ControlServiceError::LinuxSystemProxy(linux_system_proxy::Error::UnsupportedDesktop) => {
+            ErrorCode::SystemProxyUnsupportedDesktop
+        }
+        #[cfg(target_os = "linux")]
+        ControlServiceError::LinuxSystemProxy(linux_system_proxy::Error::Conflict) => {
+            ErrorCode::SystemProxyConflict
+        }
+        #[cfg(target_os = "linux")]
+        ControlServiceError::LinuxSystemProxy(linux_system_proxy::Error::InvalidListener) => {
+            ErrorCode::SystemProxyInvalidListener
+        }
+        #[cfg(target_os = "linux")]
+        ControlServiceError::LinuxSystemProxy(linux_system_proxy::Error::Unavailable) => {
+            ErrorCode::SystemProxyUnavailable
+        }
         #[cfg(target_os = "linux")]
         ControlServiceError::LinuxPlatform { .. } => ErrorCode::PlatformSetupFailed,
         ControlServiceError::PlatformRecoveryPending { .. } => ErrorCode::WindowsRecoveryFailed,
@@ -6809,6 +6837,9 @@ async fn runtime_capabilities() -> v1::Capabilities {
             .await
             .ok()
             .flatten();
+        capabilities.system_proxy = tokio::task::spawn_blocking(linux_system_proxy::is_supported)
+            .await
+            .unwrap_or(false);
         capabilities.vpn = connected_probe.is_some();
         capabilities.l4_tun_tcp = capabilities.vpn;
         capabilities.endpoint_subscription_connected_tun_probe = connected_probe.unwrap_or(false);
@@ -7317,9 +7348,7 @@ mod tests {
             let stopped = std::sync::atomic::AtomicBool::new(false);
             let result = service
                 .finish_linux_system_proxy_start(
-                    Err(std::io::Error::other(
-                        "system proxy authorization cancelled",
-                    )),
+                    Err(linux_system_proxy::Error::Unavailable),
                     async { stopped.store(true, Ordering::SeqCst) },
                 )
                 .await;
@@ -7331,8 +7360,58 @@ mod tests {
             let mut state = service.state.lock().await;
             assert_eq!(state.snapshot().phase, ConnectionPhase::Error);
             assert_eq!(state.snapshot().error, Some(connection_error_for(&error)));
+            assert_eq!(
+                connection_error_wire_code(state.snapshot().error.as_ref().unwrap().code),
+                "SYSTEM_PROXY_UNAVAILABLE"
+            );
+            assert!(state.snapshot().error.as_ref().unwrap().retryable);
             state.transition(ConnectionPhase::Preparing).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_unsupported_desktop_system_proxy_reports_typed_non_retryable_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(directory.path().join("config.json")),
+            Arc::new(MemoryVault::default()),
+        )
+        .unwrap();
+        {
+            let mut state = service.state.lock().await;
+            state.transition(ConnectionPhase::Preparing).unwrap();
+            state.transition(ConnectionPhase::ConnectingHttp3).unwrap();
+        }
+        let error = service
+            .finish_linux_system_proxy_start(
+                Err(linux_system_proxy::Error::UnsupportedDesktop),
+                async {},
+            )
+            .await
+            .err()
+            .expect("unsupported desktop must fail");
+        let structured = error.as_structured_error();
+        assert_eq!(structured.code, "SYSTEM_PROXY_UNSUPPORTED_DESKTOP");
+        assert!(!structured.retryable);
+        let mapped = crate::linux_runtime::map_error(std::io::Error::from(
+            linux_system_proxy::Error::UnsupportedDesktop,
+        ));
+        assert!(matches!(
+            mapped,
+            ControlServiceError::LinuxSystemProxy(linux_system_proxy::Error::UnsupportedDesktop)
+        ));
+        let state = service.state.lock().await;
+        let snapshot_error = state.snapshot().error.as_ref().unwrap();
+        assert_eq!(
+            snapshot_error.code,
+            ErrorCode::SystemProxyUnsupportedDesktop
+        );
+        assert_eq!(
+            connection_error_wire_code(snapshot_error.code),
+            "SYSTEM_PROXY_UNSUPPORTED_DESKTOP"
+        );
+        assert!(!snapshot_error.retryable);
     }
 
     #[test]

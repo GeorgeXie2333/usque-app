@@ -288,7 +288,7 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
                       !view.systemProxySupported
                           ? defaultTargetPlatform == TargetPlatform.macOS
                                 ? 'macos_proxy_unavailable'
-                                : 'linux_output_unavailable'
+                                : 'linux_proxy_unavailable'
                           : !view.http && !view.systemProxy
                           ? 'home_system_proxy_requires_http'
                           : 'home_system_proxy_hint',

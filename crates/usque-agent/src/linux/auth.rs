@@ -97,7 +97,7 @@ impl CallerPolicy {
         let record: InstallRecord = serde_json::from_slice(&bytes)
             .map_err(|_| denied(Rejection::InstallationRecord, "invalid installation record"))?;
         record.validate()?;
-        let mut engine = open_trusted_file(Path::new(ENGINE_PATH))?;
+        let mut engine = open_trusted_system_file(Path::new(ENGINE_PATH))?;
         let digest = hash_file(&mut engine)?;
         if digest != record.engine_sha256 {
             return Err(denied(
@@ -361,28 +361,45 @@ fn verify_mappings(
 }
 
 fn trusted_file_has_identity(path: &Path, device: (u32, u32), inode: u64) -> io::Result<()> {
-    file_has_identity(&open_trusted_file(path)?, device, inode)
+    file_has_identity(&open_trusted_system_file(path)?, device, inode)
 }
 
 fn file_has_identity(file: &File, device: (u32, u32), inode: u64) -> io::Result<()> {
     let metadata = file.metadata()?;
     // smaps reports the superblock device. stat can instead report a
     // per-subvolume device (btrfs), so also accept the file's mount device.
-    let matches = inode == metadata.ino()
-        && (device == (libc::major(metadata.dev()), libc::minor(metadata.dev()))
-            || device == superblock_device(file)?);
-    if !matches {
-        return Err(denied(
-            Rejection::MappingIdentity,
-            "Engine loaded executable code outside its trusted installation",
-        ));
+    if inode == metadata.ino()
+        && device == (libc::major(metadata.dev()), libc::minor(metadata.dev()))
+    {
+        return Ok(());
     }
-    Ok(())
+    let mount = mount_info_for_file(file)?;
+    if inode == metadata.ino() && device == mount.device {
+        return Ok(());
+    }
+    // Older kernels (such as 6.6) report the underlying backing file's device
+    // and inode in /proc/<pid>/smaps for overlayfs mappings, while fstat on
+    // the overlay path reports the overlay inode. Probe the exact kernel
+    // mapping identity via a temporary read-only mapping of our already-trusted
+    // descriptor so verification stays fail-closed without extra capabilities.
+    if mount.overlay && metadata.len() > 0 && overlay_mapping_identity(file)? == (device, inode) {
+        return Ok(());
+    }
+    Err(denied(
+        Rejection::MappingIdentity,
+        "Engine loaded executable code outside its trusted installation",
+    ))
 }
 
-/// Device of the mount containing an open file, as shown in mountinfo. Both
-/// mountinfo and smaps print the superblock's device number.
-fn superblock_device(file: &File) -> io::Result<(u32, u32)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MountInfo {
+    device: (u32, u32),
+    overlay: bool,
+}
+
+/// Mount metadata for an open file, as shown in mountinfo. Both mountinfo and
+/// smaps print the superblock's device number; fstype identifies overlayfs.
+fn mount_info_for_file(file: &File) -> io::Result<MountInfo> {
     let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
     let mount_id = fdinfo
         .lines()
@@ -404,10 +421,10 @@ fn superblock_device(file: &File) -> io::Result<(u32, u32)> {
             "mount table exceeds limit",
         ));
     }
-    mount_device(&mountinfo, mount_id)
+    parse_mount_info(&mountinfo, mount_id)
 }
 
-fn mount_device(mountinfo: &str, mount_id: u64) -> io::Result<(u32, u32)> {
+fn parse_mount_info(mountinfo: &str, mount_id: u64) -> io::Result<MountInfo> {
     let invalid = || denied(Rejection::TrustedFileMount, "invalid mount table");
     for line in mountinfo.lines() {
         let mut fields = line.split_whitespace();
@@ -418,15 +435,118 @@ fn mount_device(mountinfo: &str, mount_id: u64) -> io::Result<(u32, u32)> {
             .nth(1)
             .and_then(|device| device.split_once(':'))
             .ok_or_else(invalid)?;
-        return Ok((
+        let device = (
             major.parse().map_err(|_| invalid())?,
             minor.parse().map_err(|_| invalid())?,
-        ));
+        );
+        let fstype = fields
+            .skip_while(|field| *field != "-")
+            .nth(1)
+            .ok_or_else(invalid)?;
+        return Ok(MountInfo {
+            device,
+            overlay: fstype == "overlay",
+        });
     }
     Err(denied(
         Rejection::TrustedFileMount,
         "trusted file mount is unavailable",
     ))
+}
+
+struct ReadOnlyMapping {
+    address: *mut libc::c_void,
+    length: usize,
+}
+
+impl ReadOnlyMapping {
+    fn map_first_byte(file: &File) -> io::Result<Self> {
+        let length = 1;
+        // SAFETY: `file` is a valid, open, non-empty regular file descriptor;
+        // mapping one read-only private page never executes or mutates the file
+        // and is always released by `Drop`.
+        let address = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if address == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { address, length })
+    }
+
+    fn start_address(&self) -> usize {
+        self.address as usize
+    }
+}
+
+impl Drop for ReadOnlyMapping {
+    fn drop(&mut self) {
+        // SAFETY: `self.address` and `self.length` came directly from a
+        // successful `libc::mmap` call owned exclusively by this guard.
+        let _ = unsafe { libc::munmap(self.address, self.length) };
+    }
+}
+
+fn overlay_mapping_identity(file: &File) -> io::Result<((u32, u32), u64)> {
+    let mapping = ReadOnlyMapping::map_first_byte(file)?;
+    let mut maps = String::new();
+    File::open("/proc/self/maps")?
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_string(&mut maps)?;
+    if maps.len() > 4 * 1024 * 1024 {
+        return Err(denied(
+            Rejection::MappingIdentity,
+            "Agent memory mappings exceed limit",
+        ));
+    }
+    parse_mapping_identity_at(&maps, mapping.start_address())
+}
+
+fn parse_mapping_identity_at(maps: &str, address: usize) -> io::Result<((u32, u32), u64)> {
+    let invalid = || {
+        denied(
+            Rejection::MappingIdentity,
+            "Engine loaded executable code outside its trusted installation",
+        )
+    };
+    let line = maps
+        .lines()
+        .find(|line| {
+            let mut parts = line.split_whitespace();
+            let Some((start, end)) = parts.next().and_then(|range| range.split_once('-')) else {
+                return false;
+            };
+            let Some(permissions) = parts.next() else {
+                return false;
+            };
+            let (Ok(start), Ok(end)) = (
+                usize::from_str_radix(start, 16),
+                usize::from_str_radix(end, 16),
+            ) else {
+                return false;
+            };
+            permissions.starts_with('r') && start <= address && address < end
+        })
+        .ok_or_else(invalid)?;
+    let parts: Vec<_> = line.split_whitespace().collect();
+    if parts.len() < 5 {
+        return Err(invalid());
+    }
+    let (major, minor) = parts[3].split_once(':').ok_or_else(invalid)?;
+    let major = u32::from_str_radix(major, 16).map_err(|_| invalid())?;
+    let minor = u32::from_str_radix(minor, 16).map_err(|_| invalid())?;
+    let inode = parts[4].parse::<u64>().map_err(|_| invalid())?;
+    if inode == 0 {
+        return Err(invalid());
+    }
+    Ok(((major, minor), inode))
 }
 
 /// File-backed executable VMAs must still contain the installed file pages.
@@ -559,18 +679,43 @@ pub fn process_start_time(pid: u32) -> io::Result<u64> {
         .map_err(|_| denied(Rejection::ProcessIdentity, "invalid process start time"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkPolicy {
+    Exclusive,
+    SharedSystem,
+}
+
 pub fn open_trusted_file(path: &Path) -> io::Result<File> {
+    open_trusted_file_with_policy(path, LinkPolicy::Exclusive)
+}
+
+/// Opens a root-owned, non-writable system executable or shared library.
+/// Under `/usr`, `/lib`, and `/lib64`, overlay and OSTree deployments legitimately
+/// hardlink read-only files (`nlink > 1`); ownership and permissions live on the
+/// inode, and ancestor checks still require exclusively root-owned real directories.
+/// Files outside those system roots continue to require `nlink == 1`.
+pub fn open_trusted_system_file(path: &Path) -> io::Result<File> {
+    let policy = if is_trusted_system_root(path) {
+        LinkPolicy::SharedSystem
+    } else {
+        LinkPolicy::Exclusive
+    };
+    open_trusted_file_with_policy(path, policy)
+}
+
+fn open_trusted_file_with_policy(path: &Path, policy: LinkPolicy) -> io::Result<File> {
     verify_trusted_parents(path)?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)?;
     let metadata = file.metadata()?;
-    if let Some(reason) = trusted_file_rejection(
+    if let Some(reason) = trusted_file_rejection_with_policy(
         metadata.is_file(),
         metadata.uid(),
         metadata.mode(),
         metadata.nlink(),
+        policy,
     ) {
         return Err(denied(
             reason,
@@ -580,15 +725,40 @@ pub fn open_trusted_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+fn is_trusted_system_root(path: &Path) -> bool {
+    let mut components = path.components();
+    matches!(components.next(), Some(Component::RootDir))
+        && matches!(
+            components.next(),
+            Some(Component::Normal(root))
+                if root == "usr" || root == "lib" || root == "lib64"
+        )
+        && components.next().is_some()
+}
+
 /// Ownership is checked before the link count so each failure has one reason.
-fn trusted_file_rejection(is_file: bool, uid: u32, mode: u32, links: u64) -> Option<Rejection> {
+fn trusted_file_rejection_with_policy(
+    is_file: bool,
+    uid: u32,
+    mode: u32,
+    links: u64,
+    policy: LinkPolicy,
+) -> Option<Rejection> {
     if !is_file || uid != 0 || mode & 0o022 != 0 {
         Some(Rejection::TrustedFileOwner)
-    } else if links != 1 {
+    } else if match policy {
+        LinkPolicy::Exclusive => links != 1,
+        LinkPolicy::SharedSystem => links == 0,
+    } {
         Some(Rejection::TrustedFileLinks)
     } else {
         None
     }
+}
+
+#[cfg(test)]
+fn trusted_file_rejection(is_file: bool, uid: u32, mode: u32, links: u64) -> Option<Rejection> {
+    trusted_file_rejection_with_policy(is_file, uid, mode, links, LinkPolicy::Exclusive)
 }
 
 /// Rejects writable/symlink parents before following a fixed system path.
@@ -748,11 +918,32 @@ mod tests {
     fn mountinfo_device_is_parsed_for_the_exact_mount() {
         let table = "22 1 0:21 / /proc rw - proc proc rw\n\
                      35 1 0:31 /root / rw,relatime shared:1 - btrfs /dev/vda3 rw,subvol=/root\n\
-                     350 35 253:1 / /usr/lib ro - ext4 /dev/dm-1 rw\n";
-        assert_eq!(mount_device(table, 35).unwrap(), (0, 31));
-        assert_eq!(mount_device(table, 350).unwrap(), (253, 1));
-        assert!(mount_device(table, 3).is_err());
-        assert!(mount_device("35 1 bad / / rw - btrfs x rw\n", 35).is_err());
+                     350 35 253:1 / /usr/lib ro - ext4 /dev/dm-1 rw\n\
+                     410 35 0:42 / /usr ro,relatime shared:2 - overlay usr-overlay ro,lowerdir=/a:/b\n";
+        assert_eq!(
+            parse_mount_info(table, 35).unwrap(),
+            MountInfo {
+                device: (0, 31),
+                overlay: false
+            }
+        );
+        assert_eq!(
+            parse_mount_info(table, 350).unwrap(),
+            MountInfo {
+                device: (253, 1),
+                overlay: false
+            }
+        );
+        assert_eq!(
+            parse_mount_info(table, 410).unwrap(),
+            MountInfo {
+                device: (0, 42),
+                overlay: true
+            }
+        );
+        assert!(parse_mount_info(table, 3).is_err());
+        assert!(parse_mount_info("35 1 bad / / rw - btrfs x rw\n", 35).is_err());
+        assert!(parse_mount_info("35 1 0:31 / / rw\n", 35).is_err());
     }
 
     #[test]
@@ -777,9 +968,59 @@ mod tests {
         );
         file_has_identity(&executable, device, inode).unwrap();
         // This is the btrfs-relevant identity: stat may differ, mountinfo not.
-        assert_eq!(superblock_device(&executable).unwrap(), device);
+        assert_eq!(mount_info_for_file(&executable).unwrap().device, device);
+        assert_eq!(
+            overlay_mapping_identity(&executable).unwrap(),
+            (device, inode)
+        );
+        let synthetic_maps = "\
+            00001000-00003000 ---p 00000000 fd:01 11 /usr/lib/libc.so.6\n\
+            00003000-00006000 r--p 00000000 fd:02 42 /usr/lib/libc.so.6\n";
+        assert_eq!(
+            parse_mapping_identity_at(synthetic_maps, 0x4000).unwrap(),
+            ((0xfd, 2), 42)
+        );
+        assert!(parse_mapping_identity_at(synthetic_maps, 0x2000).is_err());
+        assert!(parse_mapping_identity_at(synthetic_maps, 0x6000).is_err());
         assert!(file_has_identity(&executable, device, inode + 1).is_err());
         assert!(file_has_identity(&executable, (device.0, device.1 ^ 1), inode).is_err());
+    }
+
+    #[test]
+    fn shared_system_link_policy_restricts_multi_link_files_to_system_roots() {
+        assert!(is_trusted_system_root(Path::new(
+            "/usr/lib/x86_64-linux-gnu/libc.so.6"
+        )));
+        assert!(is_trusted_system_root(Path::new("/usr/bin/nft")));
+        assert!(is_trusted_system_root(Path::new("/lib/libc.so.6")));
+        assert!(is_trusted_system_root(Path::new(
+            "/lib64/ld-linux-x86-64.so.2"
+        )));
+        for non_system in [
+            "/etc/usque/install.json",
+            "/var/lib/usque/journal.json",
+            "/run/usque/agent.sock",
+            "/tmp/libc.so.6",
+            "/usr",
+        ] {
+            assert!(!is_trusted_system_root(Path::new(non_system)));
+        }
+        assert_eq!(
+            trusted_file_rejection_with_policy(true, 0, 0o100644, 3, LinkPolicy::SharedSystem),
+            None
+        );
+        assert_eq!(
+            trusted_file_rejection_with_policy(true, 0, 0o100644, 0, LinkPolicy::SharedSystem),
+            Some(Rejection::TrustedFileLinks)
+        );
+        assert_eq!(
+            trusted_file_rejection_with_policy(true, 1000, 0o100644, 3, LinkPolicy::SharedSystem),
+            Some(Rejection::TrustedFileOwner)
+        );
+        assert_eq!(
+            trusted_file_rejection_with_policy(true, 0, 0o100664, 3, LinkPolicy::SharedSystem),
+            Some(Rejection::TrustedFileOwner)
+        );
     }
 
     #[test]

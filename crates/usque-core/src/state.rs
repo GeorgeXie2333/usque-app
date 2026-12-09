@@ -212,6 +212,10 @@ pub enum ErrorCode {
     MacosProxyAgentRequired,
     MacosKeychainAccessRequired,
     DisconnectCleanupFailed,
+    SystemProxyUnsupportedDesktop,
+    SystemProxyInvalidListener,
+    SystemProxyConflict,
+    SystemProxyUnavailable,
 }
 
 #[derive(Debug, Clone, Default)]

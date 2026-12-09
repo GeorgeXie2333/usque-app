@@ -72,6 +72,12 @@ String userFacingFailure(
     'SYSTEM_PROXY_UNAVAILABLE'
         when defaultTargetPlatform == TargetPlatform.macOS =>
       'macos_proxy_failed',
+    'SYSTEM_PROXY_UNSUPPORTED_DESKTOP' => 'linux_proxy_unavailable',
+    'SYSTEM_PROXY_CONFLICT' ||
+    'SYSTEM_PROXY_UNAVAILABLE' ||
+    'SYSTEM_PROXY_INVALID_LISTENER'
+        when defaultTargetPlatform == TargetPlatform.linux =>
+      'linux_proxy_failed',
     'SECURE_STORAGE_FAILED'
         when defaultTargetPlatform == TargetPlatform.linux =>
       'linux_keyring_unavailable',

@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, fs, io, net::IpAddr};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::command;
+use super::command::{self, Tool};
 use usque_ipc::{
     agent_v1::{
         LinuxDnsBackend, LinuxDnsSnapshotOperation as SnapshotOperation,
@@ -289,7 +289,7 @@ fn write_global(value: &GlobalDns) -> io::Result<()> {
     .map(str::to_owned)
     .to_vec();
     args.extend(value.arguments());
-    command::run("/usr/bin/busctl", &args, None).map(|_| ())
+    command::run(Tool::Busctl, &args, None).map(|_| ())
 }
 
 pub fn property(path: &str, interface: &str, name: &str) -> io::Result<Value> {
@@ -304,7 +304,7 @@ pub fn property(path: &str, interface: &str, name: &str) -> io::Result<Value> {
         name,
     ]
     .map(str::to_owned);
-    let value: Value = serde_json::from_slice(&command::run("/usr/bin/busctl", &args, None)?)
+    let value: Value = serde_json::from_slice(&command::run(Tool::Busctl, &args, None)?)
         .map_err(|_| invalid("invalid NetworkManager response"))?;
     value
         .get("data")
@@ -315,7 +315,7 @@ pub fn property(path: &str, interface: &str, name: &str) -> io::Result<Value> {
 pub fn physical_dns(index: u32) -> io::Result<Vec<IpAddr>> {
     let name = super::network::interface_name(index)?;
     physical_dns_with(&name, |args| {
-        serde_json::from_slice(&command::run("/usr/bin/busctl", args, None)?)
+        serde_json::from_slice(&command::run(Tool::Busctl, args, None)?)
             .map_err(|_| invalid("invalid NetworkManager snapshot response"))
     })
 }
@@ -558,7 +558,7 @@ mod tests {
             let mut args = args.to_vec();
             assert_eq!(args[0], "--system");
             args[0] = format!("--address={address}");
-            serde_json::from_slice(&command::run("/usr/bin/busctl", &args, None)?)
+            serde_json::from_slice(&command::run(Tool::Busctl, &args, None)?)
                 .map_err(io::Error::other)
         })
         .unwrap();

@@ -7,7 +7,6 @@ use std::{
         fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
         unix::fs::MetadataExt,
     },
-    path::Path,
     ptr,
     time::{Duration, Instant},
 };
@@ -26,14 +25,13 @@ use usque_ipc::{
 
 use super::{
     auth::AuthenticatedPeer,
-    command,
+    command::{self, Tool},
     coordinator::Backend,
     firewall::{self, EgressLease},
     journal::{PhysicalInterface, Resources, Step},
     network,
 };
 
-const BUSCTL: &str = "/usr/bin/busctl";
 const RESOLVE_SERVICE: &str = "org.freedesktop.resolve1";
 const RESOLVE_PATH: &str = "/org/freedesktop/resolve1";
 const RESOLVE_MANAGER: &str = "org.freedesktop.resolve1.Manager";
@@ -92,8 +90,8 @@ impl Backend for NativeBackend {
     fn preflight(&self, plan: &ValidatedTunnelPlan) -> io::Result<()> {
         plan.validate()
             .map_err(|_| unavailable("invalid Linux tunnel plan"))?;
-        super::auth::open_trusted_file(Path::new("/usr/sbin/nft"))?;
-        super::auth::open_trusted_file(Path::new(BUSCTL))?;
+        command::resolve(Tool::Nft)?;
+        command::resolve(Tool::Busctl)?;
         Ok(())
     }
 
@@ -1410,7 +1408,7 @@ fn expected_dns(plan: &ValidatedTunnelPlan) -> Value {
 
 fn resolved_link_path(index: u32) -> io::Result<String> {
     resolved_link_path_with(index, |args| {
-        serde_json::from_slice(&command::run(BUSCTL, args, None)?)
+        serde_json::from_slice(&command::run(Tool::Busctl, args, None)?)
             .map_err(|_| unavailable("invalid resolved Link response"))
     })
 }
@@ -1477,7 +1475,7 @@ fn property(path: &str, interface: &str, name: &str) -> io::Result<Value> {
         name,
     ]
     .map(str::to_owned);
-    let response: Value = serde_json::from_slice(&command::run(BUSCTL, &args, None)?)
+    let response: Value = serde_json::from_slice(&command::run(Tool::Busctl, &args, None)?)
         .map_err(|_| unavailable("invalid resolver response"))?;
     response
         .get("data")
@@ -1497,7 +1495,7 @@ fn method(name: &str, signature: &str, arguments: Vec<String>) -> io::Result<()>
         signature.into(),
     ];
     args.extend(arguments);
-    command::run(BUSCTL, &args, None).map(|_| ())
+    command::run(Tool::Busctl, &args, None).map(|_| ())
 }
 
 fn denied(message: &'static str) -> io::Error {

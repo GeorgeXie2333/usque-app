@@ -720,7 +720,7 @@ impl ActiveRuntime {
                     Some(proxy) => proxy
                         .shutdown()
                         .await
-                        .map_err(|error| ControlServiceError::PlatformVpn(error.to_string())),
+                        .map_err(ControlServiceError::LinuxSystemProxy),
                     None => Ok(()),
                 };
                 #[cfg(target_os = "macos")]
@@ -967,7 +967,7 @@ impl ActiveRuntime {
                         proxy
                             .shutdown()
                             .await
-                            .map_err(|error| ControlServiceError::PlatformVpn(error.to_string()))?;
+                            .map_err(ControlServiceError::LinuxSystemProxy)?;
                     }
                     runtime.system_proxy = None;
                     if profile.frontends.http && profile.proxy.system_proxy {
@@ -977,11 +977,9 @@ impl ActiveRuntime {
                             .iter()
                             .copied()
                             .find(|address| address.ip().is_loopback())
-                            .ok_or_else(|| {
-                                ControlServiceError::PlatformVpn(
-                                    "system proxy requires a loopback HTTP listener".into(),
-                                )
-                            })?;
+                            .ok_or(ControlServiceError::LinuxSystemProxy(
+                                crate::linux_system_proxy::Error::InvalidListener,
+                            ))?;
                         let cipher =
                             std::sync::Arc::new(crate::desktop_chain::DesktopProfileCipher::new(
                                 std::sync::Arc::new(usque_platform::LinuxSecretServiceVault),
@@ -991,7 +989,7 @@ impl ActiveRuntime {
                                 listener, cipher,
                             )
                             .await
-                            .map_err(|error| ControlServiceError::PlatformVpn(error.to_string()))?,
+                            .map_err(ControlServiceError::LinuxSystemProxy)?,
                         );
                     }
                     Ok(())

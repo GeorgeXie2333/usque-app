@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/core/app_strings.dart';
 import 'package:usque/core/l10n/linux_desktop.dart';
 import 'package:usque/core/user_facing_errors.dart';
+import 'package:usque/core/usque_theme.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/services/desktop_engine_client.dart';
@@ -17,6 +18,7 @@ import 'package:usque/services/engine_client.dart';
 import 'package:usque/services/platform_shell_bridge.dart';
 import 'package:usque/services/update_downloader.dart';
 import 'package:usque/state/app_controller.dart';
+import 'package:usque/widgets/home_desktop_controls.dart';
 import 'package:usque/widgets/linux_service_section.dart';
 import 'package:usque/widgets/local_proxy_outputs.dart';
 
@@ -297,6 +299,114 @@ void main() {
     expect(controller.trayAvailable, isFalse);
     expect(controller.closeToTray, isFalse);
   });
+
+  test('Linux system proxy failure codes translate cleanly', () {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    for (final locale in const [
+      LocalePreference.english,
+      LocalePreference.simplifiedChinese,
+    ]) {
+      final strings = AppStrings(locale);
+      expect(
+        userFacingError(
+          strings,
+          const EngineException(
+            'SYSTEM_PROXY_UNSUPPORTED_DESKTOP',
+            'unsupported desktop',
+          ),
+        ),
+        strings.get('linux_proxy_unavailable'),
+      );
+      for (final code in const [
+        'SYSTEM_PROXY_UNAVAILABLE',
+        'SYSTEM_PROXY_CONFLICT',
+        'SYSTEM_PROXY_INVALID_LISTENER',
+      ]) {
+        expect(
+          userFacingError(strings, EngineException(code, 'failed')),
+          strings.get('linux_proxy_failed'),
+        );
+      }
+    }
+  });
+
+  testWidgets(
+    'unsupported Linux desktop disables enabling system proxy but allows turning it off',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'update_checks_enabled': false});
+      final engine = FakeEngineClient()..legacyProfilesImported = true;
+      final controller = AppController(engine);
+      await controller.initialize();
+      addTearDown(controller.dispose);
+      controller.networkSettings.supported = true;
+      controller.engineCapabilities = const EngineCapabilities(
+        vpn: true,
+        systemProxy: false,
+        networkSettingsApplication: true,
+      );
+
+      Widget harness(Key key) => MaterialApp(
+        theme: UsqueTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            key: key,
+            child: Column(
+              children: [
+                HomeDesktopControls(
+                  controller: controller,
+                  onOpenChainProxy: () {},
+                ),
+                LocalProxyOutputs(controller: controller, enabled: true),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(harness(const ValueKey('before')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(controller.strings.get('linux_proxy_unavailable')),
+        findsNWidgets(2),
+      );
+      final homeSwitch = tester.widget<Switch>(
+        find.byKey(const ValueKey('home-system-proxy-switch')),
+      );
+      expect(homeSwitch.value, isFalse);
+      expect(homeSwitch.onChanged, isNull);
+
+      final proxySwitches = tester
+          .widgetList<SwitchListTile>(find.byType(SwitchListTile))
+          .toList();
+      expect(proxySwitches, hasLength(2));
+      expect(proxySwitches[1].value, isFalse);
+      expect(proxySwitches[1].onChanged, isNull);
+
+      // A previously saved systemProxy=true preference can still be turned off.
+      controller.sharedNetwork = controller.activeProfile.copyWith(
+        frontends: controller.activeProfile.frontends.copyWith(http: true),
+        proxy: controller.activeProfile.proxy.copyWith(systemProxy: true),
+      );
+      await tester.pumpWidget(harness(const ValueKey('after')));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<Switch>(
+              find.byKey(const ValueKey('home-system-proxy-switch')),
+            )
+            .onChanged,
+        isNotNull,
+      );
+      final updatedProxySwitches = tester
+          .widgetList<SwitchListTile>(find.byType(SwitchListTile))
+          .toList();
+      expect(updatedProxySwitches[1].onChanged, isNotNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   testWidgets(
     'a returning Linux tray host restores the saved close-to-tray preference',

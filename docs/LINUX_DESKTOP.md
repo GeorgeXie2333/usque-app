@@ -133,8 +133,14 @@ the host disappears, the window remains visible and close-to-tray is suspended.
 The saved preference applies again when a host returns, for example after
 GNOME's AppIndicator extension is re-enabled on screen unlock.
 Window size and maximization are saved; Wayland placement belongs to the
-compositor. GNOME/KDE system proxy settings apply in the user's session and
-require the HTTP proxy output. Restoration preserves later external changes.
+compositor. GNOME, KDE, Cinnamon and DDE (deepin) system proxy settings apply in
+the user's session and require the HTTP proxy output. DDE uses its wrapped
+GSettings schemas (`com.deepin.wrap.gnome.system.proxy`, falling back to
+`org.gnome.system.proxy` on the shared `/system/proxy/` DConf path). Restoration
+preserves later external changes. On unsupported desktop sessions, the GUI and
+tray disable enabling the system proxy (while still allowing a saved option to
+be turned off) and the Engine returns a typed
+`SYSTEM_PROXY_UNSUPPORTED_DESKTOP` failure.
 
 ## TUN mode and host networking
 
@@ -169,11 +175,15 @@ lose connectivity while TUN mode is connected, including traffic between
 containers on a bridge with `br_netfilter`. Use the local proxy outputs for
 those workloads, or disconnect TUN mode.
 
-The Agent checks the Engine's executable mappings for every request. If a
-system upgrade replaces a library the Engine has already loaded, the running
-session continues, because the Agent verified that file before the upgrade.
-If the Agent restarts after such an upgrade, it cannot verify the replaced
-file any more. Restart Usque before connecting TUN mode again.
+The Agent checks the Engine's executable mappings for every request, accepting
+root-owned hardlinked files under `/usr`, `/lib` and `/lib64` (such as overlay
+and OSTree deployments) while verifying overlayfs mapped-file identities against
+the kernel mapping and resolving `nft` from `/usr/bin/nft` or `/usr/sbin/nft`
+for merged-`/usr/sbin` hosts. If a system upgrade replaces a library the Engine
+has already loaded, the running session continues, because the Agent verified
+that file before the upgrade. If the Agent restarts after such an upgrade, it
+cannot verify the replaced file any more. Restart Usque before connecting TUN
+mode again.
 
 ## Recovery, updates and removal
 
@@ -273,7 +283,7 @@ what still needs native testing beyond the shared unit and widget tests.
 | DNS, Ads and split routing | Shared rule engine; resolved or NetworkManager system resolver ownership | Both DNS backends, external changes and restoration |
 | OpenVPN, WireGuard, WARP WireGuard and VPN Gate | Shared negotiated chain runtimes and encrypted imported profiles | All final exit types, retry, MTU, failure protection |
 | HTTP/SOCKS5 chain exits | Shared CONNECT and final DNS behavior | TCP/DNS behavior and denied/failed exit handling |
-| System proxy | Current-user GNOME GSettings or KDE configuration and notifications | Both desktops, later user changes, crash restore |
+| System proxy | Current-user GNOME/Cinnamon/DDE GSettings or KDE configuration and notifications; disabled with typed errors on unsupported sessions | GNOME, KDE, Cinnamon and DDE sessions, later user changes, crash restore |
 | Diagnostics and network quality | Shared Engine diagnostics and event stream | Native source availability and sanitized exports |
 | Tray, notifications and shortcuts | StatusNotifierItem and native GTK/GApplication bridge | Tray unavailable/disappearing; GNOME/KDE on X11/Wayland |
 | Settings, files, clipboard and window state | Shared Flutter controls and native desktop bridge; XDG paths | File cancellation, secret clipboard expiry, Wayland placement |
