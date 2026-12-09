@@ -39,6 +39,10 @@
 </p>
 
 <p align="center">
+  <a href="https://trendshift.io/repositories/203867?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-203867" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/203867" alt="GeorgeXie2333%2Fusque-app | Trendshift" width="250" height="55"/></a>
+</p>
+
+<p align="center">
   <sub>獨立專案，與 Cloudflare, Inc. 無隸屬、贊助或背書關係。</sub>
 </p>
 
@@ -313,6 +317,18 @@ Zero Trust 端點初始使用註冊位址。在進階網路設定中選擇 **編
 第一方原始碼採用 [MIT License](LICENSE.md)，第三方元件保留各自授權條款。可選的[鏈式代理](docs/CHAIN_PROXY.md)內嵌 OpenVPN 3 Core（MPL-2.0）和 Mbed TLS（Apache-2.0）。對應原始碼、修補程式和授權文字儲存在 `third_party`；應用程式中的 VPN Gate 頁面可查看原生相依元件的授權聲明。WireGuard 使用 BoringTun 0.7.1（BSD-3-Clause），本機 SVG 圖示使用 flutter_svg 2.5.1（MIT）；相應聲明已納入應用程式授權條款清單。
 
 獨立 Proton SRP 實作參考 Proton go-srp（MIT）；其[版權聲明與完整授權](apps/usque_gui/assets/licenses/proton-srp.txt)保留在原始碼、測試向量及應用程式授權條款清單中。
+
+## Star History
+
+<p align="center">
+  <a href="https://star-history.com/#GeorgeXie2333/usque-app&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date&theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date">
+      <img alt="Star History 圖表" src="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date">
+    </picture>
+  </a>
+</p>
 
 ---
 

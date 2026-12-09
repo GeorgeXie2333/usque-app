@@ -39,6 +39,10 @@
 </p>
 
 <p align="center">
+  <a href="https://trendshift.io/repositories/203867?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-203867" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/203867" alt="GeorgeXie2333%2Fusque-app | Trendshift" width="250" height="55"/></a>
+</p>
+
+<p align="center">
   <sub>Независимый проект. Не принадлежит Cloudflare, Inc., не спонсируется и не одобрен этой компанией.</sub>
 </p>
 
@@ -313,6 +317,18 @@ Zero Trust изначально использует зарегистриров�
 Собственный исходный код распространяется по лицензии [MIT](LICENSE.md). Сторонние компоненты сохраняют свои лицензии. Необязательный [цепной прокси](docs/CHAIN_PROXY.md) включает OpenVPN 3 Core на условиях MPL-2.0 и Mbed TLS на условиях Apache-2.0. Соответствующие исходники, проверенные исправления и тексты лицензий лежат в `third_party`; приложение показывает эти уведомления на странице VPN Gate. WireGuard использует BoringTun 0.7.1 (BSD-3-Clause), а локальные значки SVG — flutter_svg 2.5.1 (MIT); уведомления о них есть в реестре лицензий приложения.
 
 Независимая реализация Proton SRP использует Proton go-srp (MIT) как эталон. [Уведомление об авторских правах и полный текст лицензии](apps/usque_gui/assets/licenses/proton-srp.txt) сохранены в исходниках, тестовых векторах и реестре лицензий приложения.
+
+## Star History
+
+<p align="center">
+  <a href="https://star-history.com/#GeorgeXie2333/usque-app&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date&theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date">
+      <img alt="График Star History" src="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date">
+    </picture>
+  </a>
+</p>
 
 ---
 
