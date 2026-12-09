@@ -1914,9 +1914,12 @@ impl ControlService {
             platform_agent_expected: active_profile.as_ref().is_some_and(|profile| {
                 diagnostics::platform_agent_expected(profile, std::env::consts::OS)
             }),
-            tunnel_dns_expected: active_profile.as_ref().is_some_and(|profile| {
-                profile.dns_mode == DnsMode::Tunnel || profile.uses_encrypted_warp_dns()
-            }),
+            tunnel_dns_expected: active_profile
+                .as_ref()
+                .is_some_and(diagnostics::tunnel_dns_expected),
+            platform_dns_expected: active_profile
+                .as_ref()
+                .is_some_and(diagnostics::platform_dns_expected),
             system_proxy_expected: active_profile
                 .as_ref()
                 .is_some_and(|profile| profile.proxy.system_proxy),

@@ -35,6 +35,9 @@ pub(crate) struct DiagnosticContext {
     /// The active profile depends on Agent-owned platform state.
     pub platform_agent_expected: bool,
     pub tunnel_dns_expected: bool,
+    /// The Agent applied tunnel DNS to the TUN interface. Proxy-only sessions
+    /// never change interface DNS, whatever their tunnel DNS preference.
+    pub platform_dns_expected: bool,
     pub system_proxy_expected: bool,
     pub operating_system: String,
     pub timeline: ConnectionTimelineSnapshot,
@@ -60,6 +63,14 @@ pub(crate) fn platform_agent_expected(
 ) -> bool {
     profile.frontends.tunnel
         || operating_system == "windows" && profile.frontends.http && profile.proxy.system_proxy
+}
+
+pub(crate) fn tunnel_dns_expected(profile: &usque_core::Profile) -> bool {
+    profile.dns_mode == usque_core::DnsMode::Tunnel || profile.uses_encrypted_warp_dns()
+}
+
+pub(crate) fn platform_dns_expected(profile: &usque_core::Profile) -> bool {
+    profile.frontends.tunnel && tunnel_dns_expected(profile)
 }
 
 /// A sampled Agent that could not answer, as opposed to a run that never asked.
@@ -704,7 +715,7 @@ impl PassiveCheck {
                 "inspect_platform_state",
             ),
             Kind::DnsPath
-                if context.tunnel_dns_expected
+                if context.platform_dns_expected
                     && context.platform_state.as_ref().is_some_and(|state| {
                         state.actual_dns_state != "unknown"
                             && state.actual_dns_state == state.expected_dns_state
@@ -717,7 +728,7 @@ impl PassiveCheck {
                 )
             }
             Kind::DnsPath
-                if context.tunnel_dns_expected
+                if context.platform_dns_expected
                     && context.platform_state.as_ref().is_some_and(|state| {
                         state.actual_dns_state != "unknown"
                             && state.actual_dns_state != state.expected_dns_state
@@ -730,7 +741,7 @@ impl PassiveCheck {
                     "diagnostic_dns_path_mismatch",
                 )
             }
-            Kind::DnsPath if context.tunnel_dns_expected => warning(
+            Kind::DnsPath if context.platform_dns_expected => warning(
                 self,
                 TransportFailureCode::PlatformRecoveryPending,
                 TransportStage::DnsApply,
@@ -987,7 +998,7 @@ impl PassiveCheck {
                 }
             }
             Kind::DnsPath
-                if context.tunnel_dns_expected && platform.is_some_and(|p| p.dns_known) =>
+                if context.platform_dns_expected && platform.is_some_and(|p| p.dns_known) =>
             {
                 if platform.unwrap().dns_consistent {
                     passed(self, "diagnostic_dns_path_consistent", inspected)
@@ -1700,6 +1711,7 @@ mod tests {
             platform_sampled: true,
             platform_agent_expected: true,
             tunnel_dns_expected: true,
+            platform_dns_expected: true,
             system_proxy_expected: true,
             operating_system: "windows".to_owned(),
             timeline: ConnectionTimelineSnapshot::default(),
@@ -1772,6 +1784,41 @@ mod tests {
         );
         profile.kill_switch = false;
         assert!(!kill_switch_expected(&profile));
+    }
+
+    #[test]
+    fn proxy_only_sessions_skip_the_platform_dns_path() {
+        let mut profile = usque_core::Profile {
+            dns_mode: usque_core::DnsMode::Tunnel,
+            ..Default::default()
+        };
+        profile.frontends.tunnel = false;
+        profile.frontends.socks5 = true;
+        assert!(tunnel_dns_expected(&profile));
+        assert!(!platform_dns_expected(&profile));
+
+        let mut context = context_with_unknown_platform_state();
+        context.platform_dns_expected = platform_dns_expected(&profile);
+        let finding = check(PassiveCheckKind::DnsPath).evaluate(&context);
+        assert_eq!(finding.status, DiagnosticCheckStatus::Skipped);
+        assert_eq!(finding.summary_key, "diagnostic_dns_path_not_tunnel");
+        assert!(finding.failure.is_none());
+        assert_eq!(
+            check(PassiveCheckKind::TunnelDns).evaluate(&context).status,
+            DiagnosticCheckStatus::Passed,
+            "the tunnel DNS configuration check is unchanged"
+        );
+
+        profile.frontends.tunnel = true;
+        assert!(platform_dns_expected(&profile));
+        context.platform_dns_expected = platform_dns_expected(&profile);
+        assert_eq!(
+            check(PassiveCheckKind::DnsPath)
+                .evaluate(&context)
+                .failure
+                .map(|failure| failure.code),
+            Some(TransportFailureCode::PlatformRecoveryPending)
+        );
     }
 
     #[test]

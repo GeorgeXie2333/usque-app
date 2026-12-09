@@ -19,7 +19,10 @@ use usque_core::{
 
 #[cfg(target_os = "linux")]
 pub(crate) use checks::LinuxPlatformObservation;
-pub(crate) use checks::{DiagnosticContext, kill_switch_expected, platform_agent_expected};
+pub(crate) use checks::{
+    DiagnosticContext, kill_switch_expected, platform_agent_expected, platform_dns_expected,
+    tunnel_dns_expected,
+};
 pub(crate) use probes::DiagnosticProbeContext;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 pub(crate) use report::finding_to_proto;
@@ -396,6 +399,7 @@ mod tests {
             platform_sampled: false,
             platform_agent_expected: false,
             tunnel_dns_expected: false,
+            platform_dns_expected: false,
             system_proxy_expected: false,
             operating_system: "test".to_owned(),
             timeline: ConnectionTimelineSnapshot::default(),

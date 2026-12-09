@@ -226,6 +226,7 @@ mod tests {
             platform_sampled: false,
             platform_agent_expected: false,
             tunnel_dns_expected: false,
+            platform_dns_expected: false,
             system_proxy_expected: false,
             operating_system: "test".into(),
             timeline: Default::default(),

@@ -56,8 +56,9 @@ Standard run therefore reports the system proxy and recovery journal checks as
 requiring Deep mode, not as `AGENT_UNREACHABLE`. A stopped Agent is skipped when
 the profile needs none of its state (no TUN, and on Windows no system proxy).
 Linux and macOS system proxies belong to the Engine, so those checks are
-skipped without an Agent observation. Kill Switch is expected only for TUN
-sessions; proxy-only sessions report it as not applicable.
+skipped without an Agent observation. Kill Switch and interface DNS are
+expected only for TUN sessions; proxy-only sessions report Kill Switch as not
+applicable and skip the DNS path check.
 
 [diagnostics-contract.json](../proto/usque/diagnostics-contract.json) defines
 stable check IDs, failure/event codes, summary/remediation keys, evidence keys
