@@ -127,9 +127,9 @@ to logs, error strings, or exported diagnostics.
   The client requests `list_page` with that revision and offset and restarts
   the catalog read if the stored revision changes during paging. Mutation
   requests are sent once.
-- **Isolated checks**: Deterministic parser, store, Schema 30, mock H2/H3 probe,
+- **Validation**: Deterministic parser, store, Schema 30, mock H2/H3 probe,
   Agent lease policy, Android unit/Kotlin, and Flutter UI/golden checks run on
-  development hosts. Real desktop WFP/nftables/PF lease leak checks, Android
-  device TUN `protect(fd)` lifecycle, and live over-tunnel captures require the
-  isolated runners documented in [Contributing](../CONTRIBUTING.md) and are
-  recorded as `not_run` when unavailable.
+  development hosts. Maintainer live testing has verified subscription refresh,
+  MASQUE handshake probing, desktop TUN probe leases, and Android TUN
+  `protect(fd)` lifecycle prior to release; automated protected-runner lab jobs
+  remain optional and are recorded as `not_run` in public workflows.

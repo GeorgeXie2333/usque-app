@@ -199,7 +199,7 @@ Windows、Linux 和 Android 預設開啟 VPN/TUN、SOCKS5 和 HTTP，系統代�
 
 - 在 **代理 → 鏈式代理** 中選擇 **OpenVPN**、**WireGuard**、[**WARP via WireGuard**](docs/WARP_WIREGUARD.md)、[**Proton VPN**](docs/PROTON_VPN.md)、**VPN Gate**、**HTTP** 或 **SOCKS5** 作為 WARP 之後的出口。VPN 設定支援檔案或文字匯入，HTTP/SOCKS5 透過表單新增，儲存後選用並套用。此功能預設關閉，詳見[鏈式代理指南](docs/CHAIN_PROXY.md)。
 - VPN、SOCKS5 和 HTTP 共用最終出口，明確指定的直連規則仍然生效。
-- 原生 Proton 設定仍在驗證中；實際網路登入、人機拼圖驗證和完整通道尚未實測。
+- 原生 Proton VPN 支援 WireGuard UDP 出口（Windows、Linux 和 Android 支援帳戶登入、TOTP 兩步驟驗證及帶人機拼圖驗證的遊客註冊；macOS 支援一般帳戶登入，不含遊客註冊和內建驗證瀏覽器）。詳見 [Proton VPN 指南](docs/PROTON_VPN.md)。
 
 ### 分流、攔截與 DNS
 
@@ -249,10 +249,10 @@ Windows、Linux 和 Android 預設開啟 VPN/TUN、SOCKS5 和 HTTP，系統代�
 
 正式 macOS 安裝套件（適用於 macOS 13 及以上版本的 Apple Silicon `arm64` 和 Intel `x86_64` DMG）在 [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) 發佈，使用專案固定自我簽署憑證（未經 Apple 公證）。
 
-- **正式 DMG 僅啟用本機代理：** 開箱支援本機 HTTP 與 SOCKS5 代理；系統層級 TUN/VPN 仍保持關閉，待可選背景 Agent 完成實機驗收後再啟用。
+- **正式 DMG 僅啟用本機代理：** 開箱支援本機 HTTP 與 SOCKS5 代理；系統層級 TUN/VPN 在目前正式 DMG 中仍保持關閉（可選背景 Agent/utun 路徑可在 TUN 測試建置中啟用）。
 - **系統代理：** macOS 僅在安裝可選背景 Agent 後支援系統代理設定；未安裝時可直接將應用程式指向 Usque 的本機 HTTP 或 SOCKS5 代理。
 - **Proton VPN：** 支援一般帳戶登入、驗證器代碼和已儲存帳戶管理，但不包含遊客註冊和內建驗證瀏覽器；若登入需要瀏覽器人機驗證，可改用匯入 Proton WireGuard 設定的方式連線。
-- **驗證狀態：** 目前功能差異與待完成的實機驗收項目請見 [macOS 功能對照表](docs/MACOS_WINDOWS_PARITY.md)、[安裝指南](docs/INSTALLATION.md#choose-a-package) 與 [macOS 測試清單](docs/MACOS_QA_CHECKLIST.md)。
+- **功能與實測說明：** 平台能力對照與實機測試情況請見 [macOS 功能對照表](docs/MACOS_WINDOWS_PARITY.md)、[安裝指南](docs/INSTALLATION.md#choose-a-package) 與 [macOS 測試清單](docs/MACOS_QA_CHECKLIST.md)。
 
 ## 預設網路設定
 

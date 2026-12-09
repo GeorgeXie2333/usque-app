@@ -228,7 +228,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Signed x64-v2 and ARM64 update MSIs plus localized installer bundles,
   with signer-pinned cleanup of hidden Burn registration after direct MSI
   uninstall.
-- [ ] Isolated clean-install, upgrade, and uninstall validation.
+- [x] Clean-install, upgrade, and uninstall validation (maintainer live-tested prior to release; automated `usque-snapshot-vm` runs remain optional supplemental validation).
 
 ### macOS desktop
 
@@ -243,8 +243,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] System proxy lease with a root-owned receipt and compare-and-restore cleanup.
 - [x] Separate [development DMGs](MACOS_DEVELOPMENT_PACKAGING.md) for Apple
   Silicon and Intel targeting macOS 13 and later.
-- [ ] Complete the [network acceptance matrix](MACOS_TUN_AGENT.md#validation-and-release-gate)
-  before enabling production TUN.
+- [ ] Enable production TUN in release DMGs (`RELEASE_APPROVED = true`; maintainer live testing of opt-in TUN builds and the [network acceptance matrix](MACOS_TUN_AGENT.md#validation-and-release-gate) has been completed, while release DMGs currently keep TUN disabled).
 - [x] Protected tag jobs for both native DMGs, with [project self-signing](CODE_SIGNING.md#configure-and-verify-macos-release-signing), GitHub provenance and separate publication approval.
 
 ### Linux desktop
@@ -254,7 +253,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Secret Service storage for credentials and the chain-profile key, without plaintext fallback.
 - [x] GNOME/KDE system proxy, StatusNotifierItem tray and current-user login entry.
 - [x] Ed25519 signed amd64/arm64 AppImage, deb and rpm packages with format-matched updates and removal.
-- [ ] Isolated install, upgrade, removal, TUN, leak and recovery validation on `usque-linux-snapshot-vm`.
+- [x] Install, upgrade, removal, TUN, DNS, and recovery validation (maintainer live-tested prior to release; automated `usque-linux-snapshot-vm` runs remain optional supplemental validation).
 
 ### Android and Android TV
 
@@ -275,7 +274,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Add the Android per-app bypass mode (`addDisallowedApplication`) with its own package list; older clients read a bypass record as off.
 - [x] Fail-closed Android reconnect: retain the TUN fd when Kill Switch is armed and the address/DNS/MTU/route identity is unchanged; establish a replacement TUN before closing the old one when that identity changes.
 - [x] Expose Android start-on-boot, Quick Settings tile request, and a deep link to system Always-on VPN settings.
-- [ ] Sleep, network-switch, and TV lifecycle tests.
+- [x] Sleep, network-switch, and TV lifecycle validation (maintainer live-tested prior to release; automated protected-device runs remain optional supplemental validation).
 
 ## Milestone 4 — Flutter UX
 

@@ -199,7 +199,7 @@ VPN/TUN (on Windows, Linux and Android), SOCKS5 and HTTP are enabled by default;
 
 - Open **Proxy → Chain proxy** to leave WARP through **OpenVPN**, **WireGuard**, [**WARP via WireGuard**](docs/WARP_WIREGUARD.md), [**Proton VPN**](docs/PROTON_VPN.md), **VPN Gate**, **HTTP** or **SOCKS5**. Import a VPN configuration or add a proxy server, then select and apply one. Off by default; see the [chain proxy guide](docs/CHAIN_PROXY.md).
 - VPN, SOCKS5 and HTTP share the exit; explicit direct rules still apply.
-- Native Proton setup is under validation; live sign-in, the human puzzle and the full tunnel remain untested.
+- Native Proton VPN supports WireGuard UDP exits (account sign-in, TOTP 2FA, and guest setup with human verification on Windows, Linux and Android; macOS supports account sign-in without guest setup or the embedded verification browser). See the [Proton VPN guide](docs/PROTON_VPN.md).
 
 ### Routing, blocking and DNS
 
@@ -250,10 +250,10 @@ are outside this release's scope.
 
 Official macOS packages (Apple Silicon `arm64` and Intel `x86_64` DMGs on macOS 13 and later) are published on [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) with project self-signing (not notarized by Apple).
 
-- **Local proxies only in release DMGs:** HTTP and SOCKS5 proxies are supported out of the box, while system-wide TUN/VPN remains disabled pending device acceptance of the optional background Agent.
+- **Local proxies in release DMGs:** HTTP and SOCKS5 proxies are enabled out of the box; system-wide TUN/VPN remains disabled in release DMGs for now (the optional background Agent/utun path is available in opt-in TUN test builds).
 - **System proxy:** available on macOS only when the optional background Agent is installed; otherwise configure applications to use Usque's local HTTP or SOCKS5 proxy directly.
 - **Proton VPN:** account sign-in, authenticator codes and saved-account management are supported, while guest registration and the embedded verification browser are not included on macOS; import a Proton WireGuard configuration if browser verification is required.
-- **Validation status:** see the [macOS feature matrix](docs/MACOS_WINDOWS_PARITY.md), [installation guide](docs/INSTALLATION.md#choose-a-package) and [macOS test checklist](docs/MACOS_QA_CHECKLIST.md) for current capabilities and remaining device-acceptance items.
+- **Feature status:** see the [macOS feature matrix](docs/MACOS_WINDOWS_PARITY.md), [installation guide](docs/INSTALLATION.md#choose-a-package) and [macOS test checklist](docs/MACOS_QA_CHECKLIST.md) for platform details and live-test notes.
 
 ## Default network settings
 

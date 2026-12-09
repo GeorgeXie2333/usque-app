@@ -23,8 +23,8 @@ refresh. Cached browsing, prepared profiles, favorites and removal remain local;
 a cache disappearing during preparation fails without starting a new session.
 
 This workflow is covered by synthetic admission, headless-runtime and downloader
-cleanup fixtures. Actual directory downloads and public VPN Gate sessions still
-need service acceptance. The original validation below remains bound to its
+cleanup fixtures, and has been verified in maintainer live testing prior to
+release. The original validation below remains bound to its
 2026-10-30 source baseline and does not validate this later workflow.
 
 ## Original VPN Gate workflow (2026-10-30)

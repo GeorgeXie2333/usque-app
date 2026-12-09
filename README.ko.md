@@ -199,7 +199,7 @@ VPN/TUN(Windows, Linux, Android), SOCKS5, HTTP는 기본적으로 켜져 있고,
 
 - **프록시 → 체인 프록시**에서 **OpenVPN**, **WireGuard**, [**WireGuard를 통한 WARP**](docs/WARP_WIREGUARD.md), [**Proton VPN**](docs/PROTON_VPN.md), **VPN Gate**, **HTTP**, **SOCKS5**를 WARP 뒤의 출구로 선택할 수 있습니다. VPN 구성을 가져오거나 프록시 서버를 추가한 뒤 하나를 선택하고 적용합니다. 기본값은 꺼짐입니다. [체인 프록시 가이드](docs/CHAIN_PROXY.md)를 참고하세요.
 - VPN, SOCKS5, HTTP는 같은 최종 출구를 사용하며, 명시적인 직접 연결 규칙은 계속 적용됩니다.
-- 네이티브 Proton 기능은 검증 중입니다. 실제 로그인, 사람 인증 퍼즐(CAPTCHA)과 전체 터널은 아직 검증하지 않았습니다.
+- 네이티브 Proton VPN은 WireGuard UDP 출구를 지원합니다(Windows, Linux, Android에서는 계정 로그인, TOTP 2단계 인증 및 사람 인증 퍼즐을 포함한 게스트 등록을 지원하며, macOS에서는 일반 계정 로그인만 지원합니다). 자세한 내용은 [Proton VPN 가이드](docs/PROTON_VPN.md)를 참고하세요.
 
 ### 라우팅, 차단, DNS
 
@@ -248,10 +248,10 @@ iOS, 앱 스토어 배포, 공개 CLI는 이번 릴리스 범위에 포함되지
 
 공식 macOS 패키지(macOS 13 이상용 Apple Silicon `arm64` 및 Intel `x86_64` DMG)는 프로젝트 자체 서명 인증서로 서명되어 [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases)에 배포됩니다(Apple 공증 미적용).
 
-- **정식 DMG는 로컬 프록시만 활성화:** 로컬 HTTP 및 SOCKS5 프록시를 바로 사용할 수 있으며, 시스템 전체 TUN/VPN은 선택적 백그라운드 Agent의 실기기 검증이 완료될 때까지 비활성화되어 있습니다.
+- **정식 DMG는 로컬 프록시만 활성화:** 로컬 HTTP 및 SOCKS5 프록시를 바로 사용할 수 있으며, 시스템 전체 TUN/VPN은 현재 정식 DMG에서는 비활성화되어 있습니다(선택적 백그라운드 Agent/utun 경로는 TUN 테스트 빌드에서 사용할 수 있습니다).
 - **시스템 프록시:** 선택적 백그라운드 Agent를 설치한 경우에만 사용할 수 있습니다. 설치하지 않은 경우에는 각 앱에서 Usque의 로컬 HTTP 또는 SOCKS5 프록시를 직접 지정하세요.
 - **Proton VPN:** 일반 계정 로그인, 인증기 코드 및 저장된 계정 관리를 지원하지만, macOS에는 게스트 등록과 내장 인증 브라우저가 포함되지 않습니다. 브라우저 인증이 필요한 경우 Proton WireGuard 구성을 가져와 사용하세요.
-- **검증 현황:** 현재 기능 차이와 남아 있는 실기기 검증 항목은 [macOS 기능 비교표](docs/MACOS_WINDOWS_PARITY.md), [설치 안내](docs/INSTALLATION.md#choose-a-package), [macOS 테스트 체크리스트](docs/MACOS_QA_CHECKLIST.md)를 참고하세요.
+- **기능 현황:** 플랫폼 세부 비교와 실기기 테스트 현황은 [macOS 기능 비교표](docs/MACOS_WINDOWS_PARITY.md), [설치 안내](docs/INSTALLATION.md#choose-a-package), [macOS 테스트 체크리스트](docs/MACOS_QA_CHECKLIST.md)를 참고하세요.
 
 ## 기본 네트워크 설정
 

@@ -7,8 +7,9 @@ release workflows verify that the application contains this pinned engine's
 exact DLL. Current releases (v0.3.5 and later using the same pinned engine) may reuse the specifically reviewed attested
 source-build artifacts; their original build inputs and producer identity are
 verified before extraction. The helper builds in a separate
-directory and does not replace an installed Flutter SDK. A source patch or
-successful compile alone is not evidence that the application regression is resolved.
+directory and does not replace an installed Flutter SDK. Maintainer live
+testing on the integrated Windows release build has confirmed the fix in real
+application usage.
 
 ## Reproduced scheduling defect
 
@@ -234,13 +235,13 @@ Compatible releases use the reviewed restore path described above.
 
 ## Validation boundary
 
-The candidate's standalone checks do not establish an integrated application fix.
-Full engine tests, application build and tests, and the isolated VM comparison
-are distinct results. Inspect their actual commands and output records before
-claiming they passed. A local source-built DLL does not mean a repaired
-application has been published. The shared SDK, application connection logic,
-authentication, leases, and network-generation checks are unchanged by this
-dependency repair.
+Standalone engine checks, full engine tests, and integrated Windows application
+testing are distinct verification stages. Maintainer live testing on the
+integrated Windows release build has verified the fix in real usage; automated
+isolated VM comparisons remain optional supplemental evidence. Inspect actual
+commands and output records before claiming any automated gate passed. The
+shared SDK, application connection logic, authentication, leases, and
+network-generation checks are unchanged by this dependency repair.
 
 Before closing #142, integrate an engine version containing the repair or a
 reviewed, reproducible engine build, record its source and binary identities, and

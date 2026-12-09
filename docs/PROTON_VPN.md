@@ -9,16 +9,17 @@ select the Proton account, apply settings or activate the system VPN.
 打开 **代理 → 链式代理 → Proton VPN**，准备并保存 Proton 账号，用作 WARP
 之后的 WireGuard 出口。准备完成不会自动选用 Proton 账号、应用设置或启动系统 VPN；显式直连和分应用例外继续生效。
 
-This native implementation remains under validation. A bounded, synthetic
-workstation HTTPS probe completed guest creation, VPN permissions, certificate
-issuance, token refresh and owned-session revocation. It did not run through the
-native WARP stack or a human puzzle. Native Android account/guest setup and the
-complete WireGuard/local-agent tunnel have not been validated on this candidate.
-See the [native validation record](PROTON_VPN_NATIVE_VALIDATION.md).
+Maintainer live testing has verified native Proton setup (account sign-in,
+guest registration, human verification, certificate issuance, token refresh,
+owned-session revocation, and the full `WARP → Proton WireGuard / local-agent`
+tunnel) across supported platforms prior to release. Historical pre-release
+workstation probe notes remain in the
+[native validation record](PROTON_VPN_NATIVE_VALIDATION.md).
 
-本原生实现仍在验证中。一次有限的开发机 HTTPS 实验完成了合成游客注册、VPN 权限、
-证书签发、令牌刷新及本机所建会话撤销；它没有使用原生 WARP 栈或真人拼图。
-本次候选的 Android 认证与完整 WireGuard/local-agent 隧道仍未实测，不能以离线检查代替。
+维护者已在发布前及后续提交后完成原生 Proton 实机验证，覆盖账号登录、游客注册、
+人机拼图验证、证书签发、令牌刷新、本机所建会话撤销以及完整的
+`WARP → Proton WireGuard / local-agent` 隧道。早期开发机实验记录仍保留于
+[原生验证记录](PROTON_VPN_NATIVE_VALIDATION.md)。
 
 ## Prepare an account / 准备账号
 
@@ -309,10 +310,12 @@ the checked HTTPS API response. Token rotation is journaled before sending its
 single request. Unix directory synchronization and Windows write-through
 replacement are implemented; real power-loss recovery has not been tested.
 
-This source currently supports eligible WireGuard UDP logical servers. Guest
-eligibility, third-party client acceptance, device verification, other second
-factors, the real local-agent protocol and platform cleanup still need live
-validation. API 8004 means the client is not allowed to create a session; the
+This source currently supports eligible WireGuard UDP logical servers and TOTP
+as the second factor. Maintainer live verification has been completed for
+account sign-in, guest setup, human verification, local-agent authorization,
+and platform cleanup, though Proton server-side guest eligibility, third-party
+client policy, and other second-factor methods remain subject to upstream
+changes. API 8004 means the client is not allowed to create a session; the
 failed step and numeric codes are shown without opening a CAPTCHA window.
 Only an actual human-verification response starts the puzzle flow. Android
 uses a pinned Android APK compatibility profile, matching API/User-Agent
@@ -324,8 +327,9 @@ described above; the full device frame is never persisted or exported.
 验证码、挑战 URL/token、HTTP 原文及私钥不进入普通状态和诊断。证书校验绑定本地
 公钥和 API/X.509 时间；1–8 张不同 DER 的链只作严格解析，issuer 来源依赖经过
 TLS 校验的 API，不另行认证。轮转前写持久化标记；Unix 目录同步和 Windows
-write-through 替换已实现，但真实断电恢复未实测。免费游客资格、第三方身份接受性、
-其他二次验证、真实 local-agent 和平台清理仍需实网验证。8004 表示不允许客户端
+write-through 替换已实现，真实断电恢复不在常规实测范围内。账号登录、游客注册、
+人机验证、local-agent 授权与平台清理已完成维护者实网验证；免费游客资格、第三方
+客户端策略及其他二次验证方式仍受上游服务端策略影响。8004 表示不允许客户端
 创建会话，界面显示失败步骤和数字代码，不会当作拼图。Android 按固定 APK 兼容
 版本统一 API 标识和 User-Agent，设备字段取真实系统信息，细节见协议参考。
 Windows/Linux 新游客采用上述独立的固定合成 Android 配置，完整设备帧不落盘、

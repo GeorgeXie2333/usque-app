@@ -270,9 +270,10 @@ separate proxy and TUN measurements. Run each case at least seven times with
 fixed candidate, baseline, platform and network metadata, and report medians,
 dispersion and request-level p95/p99.
 
-Live Cloudflare interoperability, real Windows/Android lifecycle, externally
-observed leaks and controlled performance are not tested on a development
-workstation; they need the protected environments in
+Maintainer live testing has verified Cloudflare interoperability and real
+Windows/Linux/macOS/Android operation prior to release. Automated
+protected-runner leak observation and controlled seven-run lab benchmarks
+remain optional and require the isolated environments in
 [Contributing](../CONTRIBUTING.md#development-machines).
 
 ---

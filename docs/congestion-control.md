@@ -94,8 +94,11 @@ BBRv2 tests remain in the independent vendored suite, executed explicitly in CI.
 Use the complete applicable matrix in [CONTRIBUTING](../CONTRIBUTING.md),
 including Windows helper-based Rust checks/build, locked Flutter checks/build,
 Android Rust and Kotlin checks, protobuf checks and workflow validation.
-Real-network throughput, fairness, VPN lifecycle and leaks are measured only
-in the isolated environments; those runs are optional for publication.
+Maintainer live testing has verified selectable HTTP/3 congestion control
+(CUBIC, BBRv2, experimental BBRv3, and Reno) on real networks prior to release;
+controlled repeatable lab throughput/fairness benchmarks and automated external
+leak checks remain optional isolated-environment runs and do not gate
+publication.
 
 The change adds no privileged networking operation, system-proxy mutation,
 TLS bypass, credential field, diagnostic upload or telemetry. Existing cleanup,

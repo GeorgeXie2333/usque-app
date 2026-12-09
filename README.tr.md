@@ -199,7 +199,7 @@ VPN/TUN (Windows, Linux ve Android'de), SOCKS5 ve HTTP varsayılan olarak etkind
 
 - WARP çıkışını **OpenVPN**, **WireGuard**, [**WireGuard üzerinden WARP**](docs/WARP_WIREGUARD.md), [**Proton VPN**](docs/PROTON_VPN.md), **VPN Gate**, **HTTP** veya **SOCKS5** üzerinden yapmak için **Proxy → Zincir proxy** sayfasını açın. Bir VPN yapılandırması içe aktarın veya bir proxy sunucusu ekleyin, ardından birini seçip uygulayın. Varsayılan olarak kapalıdır; bkz. [zincir proxy kılavuzu](docs/CHAIN_PROXY.md).
 - VPN, SOCKS5 ve HTTP çıkışı paylaşır; açık doğrudan kurallar yine uygulanır.
-- Yerel Proton kurulumu doğrulama aşamasındadır; canlı oturum açma, insan doğrulama bulmacası ve tam tünel henüz test edilmemiştir.
+- Yerel Proton VPN desteği WireGuard UDP çıkışlarıyla çalışır (Windows, Linux ve Android'de hesapla oturum açma, TOTP 2FA ve insan doğrulama bulmacalı misafir kurulumu; macOS'ta misafir kaydı ve gömülü doğrulama tarayıcısı olmadan hesapla oturum açma). Bkz. [Proton VPN kılavuzu](docs/PROTON_VPN.md).
 
 ### Yönlendirme, engelleme ve DNS
 
@@ -247,10 +247,10 @@ VPN/TUN (Windows, Linux ve Android'de), SOCKS5 ve HTTP varsayılan olarak etkind
 
 Resmi macOS paketleri (macOS 13 ve üzeri için Apple Silicon `arm64` ve Intel `x86_64` DMG'leri) proje tarafından yönetilen kendinden imzalı sertifikayla [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) üzerinde yayımlanır (Apple notarization uygulanmamıştır).
 
-- **Resmi DMG'lerde yalnızca yerel proxy'ler etkindir:** Yerel HTTP ve SOCKS5 proxy'leri doğrudan çalışır; sistem genelinde TUN/VPN ise isteğe bağlı arka plan Agent'ının gerçek cihaz testleri tamamlanana kadar devre dışı bırakılmıştır.
+- **Resmi DMG'lerde yalnızca yerel proxy'ler etkindir:** Yerel HTTP ve SOCKS5 proxy'leri doğrudan çalışır; sistem genelinde TUN/VPN güncel resmi DMG'lerde şimdilik devre dışıdır (isteğe bağlı arka plan Agent/utun yolu TUN test derlemelerinde kullanılabilir).
 - **Sistem proxy'si:** macOS'ta yalnızca isteğe bağlı arka plan Agent kuruluysa kullanılabilir; aksi halde uygulamaları doğrudan Usque'nin yerel HTTP veya SOCKS5 proxy'sine yönlendirin.
 - **Proton VPN:** Normal hesap oturum açma, kimlik doğrulayıcı kodları ve kayıtlı hesap yönetimi desteklenir; ancak misafir kaydı ve gömülü doğrulama tarayıcısı macOS'ta yer almaz. Tarayıcı doğrulaması gerekirse bir Proton WireGuard yapılandırması içe aktarabilirsiniz.
-- **Doğrulama durumu:** Güncel özellik farkları ve kalan cihaz kabul maddeleri için [macOS özellik matrisi](docs/MACOS_WINDOWS_PARITY.md), [kurulum kılavuzu](docs/INSTALLATION.md#choose-a-package) ve [macOS test kontrol listesi](docs/MACOS_QA_CHECKLIST.md) belgelerine bakın.
+- **Özellik durumu:** Platform ayrıntıları ve canlı test notları için [macOS özellik matrisi](docs/MACOS_WINDOWS_PARITY.md), [kurulum kılavuzu](docs/INSTALLATION.md#choose-a-package) ve [macOS test kontrol listesi](docs/MACOS_QA_CHECKLIST.md) belgelerine bakın.
 
 ## Varsayılan ağ ayarları
 

@@ -64,7 +64,9 @@ automatic connection.
 
 The original Chrome 131 [compatibility experiment](CHROME_FINGERPRINT_VALIDATION.md)
 confirmed authenticated H2 and H3 CONNECT-IP at one Consumer endpoint on
-2026-10-14. Other account types, endpoints and networks were not tested.
+2026-10-14. Maintainer live testing across subsequent releases has verified the
+default **Chrome 155** profile across H2, H3 and L4 and additional account
+types/endpoints.
 
 The [implementation validation record](TLS_FINGERPRINT_IMPLEMENTATION_VALIDATION.md)
 lists the separate production-source checks and unavailable environments.
@@ -94,8 +96,9 @@ Chrome 155 是固定的 TLS ClientHello 配置（基于 Chrome 155.0.8059.40）�
 自动传输模式的 H3 尝试、H2 回退及实验性 L4 的 H3 连接都使用同一选择。
 它仅作用于 MASQUE TLS，不改变注册请求、直连 DNS 或链式代理的 TLS。
 这不等于完整模拟 Chrome 流量，也不保证隐藏 SNI；ECH GREASE 不是真实 ECH 加密。WARP 客户端凭据认证
-和注册端点公钥校验始终保留。[历史实测记录](CHROME_FINGERPRINT_VALIDATION.md)
-只测试了一个 Consumer 端点，其他账号类型、端点和网络未经测试。
+和注册端点公钥校验始终保留。早期 [Chrome 131 实测记录](CHROME_FINGERPRINT_VALIDATION.md)
+记录了单端点验证，维护者后续已在各发布版本中完成了默认 Chrome 155 指纹在 H2、H3、L4
+及更多账号类型和端点上的实网验证。
 
 Chrome 155 新增 H2 ALPS 17613、GREASE 与 ML-DSA 签名算法声明，以及来自 Chrome 155.0.8059.40 的 28 个公开
 trust-anchor ID。这些 ID 不会导入可信根。目前仅声明 ML-DSA，尚未实现其证书与

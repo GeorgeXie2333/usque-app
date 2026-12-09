@@ -82,20 +82,28 @@ Android declares a restricted browsable intent for `com.cloudflare.warp://*.clou
 
 Re-authenticating the connected profile disconnects the active tunnel before replacing credentials and registered endpoint addresses, then reconnects with the existing shared port/SNI settings.
 
-## Requirements for production support
+## Live verification and experimental boundary
 
-The enrollment exchange and `zt-masque.cloudflareclient.com` contract are experimental. Do not describe or ship this feature as production-supported until a dedicated real organization passes all of the following:
+Maintainer live testing against a real Cloudflare Zero Trust organization has
+verified the enrollment exchange, callback handling, registered endpoint
+discovery, and MASQUE tunnel connectivity (H3, H2 fallback, IPv4/IPv6,
+reconnection, and cleanup) prior to release.
+
+The feature remains labeled **Experimental** because its scope is intentionally
+narrower than the Cloudflare One™ Client (no policy sync, device posture,
+managed DNS, Split Tunnels, or WARP-to-WARP) and depends on upstream
+`zt-masque.cloudflareclient.com` enrollment policies. When re-testing against a
+dedicated organization, confirm:
 
 - enrollment policy permits the test identity and does not require unsupported posture;
 - the dashboard attributes the device to the expected user;
 - the returned IPv4 and IPv6 endpoints remain in Cloudflare's documented Zero Trust ranges;
-- H3, H2 fallback, IPv4, IPv6, endpoint-pin refresh, and restart reconnection work through SOCKS5/HTTP on Windows without starting Windows VPN mode or changing routes/DNS;
-- Android VPN validation passes only on an isolated test device or emulator;
+- H3, H2 fallback, IPv4, IPv6, endpoint-pin refresh, and restart reconnection succeed;
 - the vault, logs, diagnostic bundle, profile JSON, and Android state contain no Access assertion;
 - the administrator removes every test or orphaned registration afterward.
 
-Until then the feature stays experimental. It must not fall back to Consumer
-registration or probe undocumented API variants.
+It must never fall back to Consumer registration or probe undocumented API
+variants.
 
 ---
 

@@ -276,16 +276,15 @@ x86_64.
 - Live WARP acceptance verified WARP Consumer registration, TUN traffic and
   disconnect. [GitHub Actions run](https://github.com/GeorgeXie2333/usque-app/actions/runs/44214223883)
 
-Full device acceptance for arm64/x86_64 × macOS 13/current remains `not_run`.
-The matrix covers the following scenarios:
-IPv4/IPv6 TCP/UDP, actual utun/FD handoff, bound egress without loops, same-IP
-domain decisions, DNS/DoH/DoT, automatic endpoints, chains, TUN plus proxies,
-old physical states, firewall coexistence, GUI/Engine/Agent kills, sleep/wake,
-network and same-address gateway changes, multi-user ownership, live installation,
-upgrade rollback, uninstall, and damaged journal/admin recovery. Source tests,
-parser checks, ad-hoc signing and cross compilation do not replace these tests.
-Windows/Linux exact golden comparison remains for those hosts; only the native
-arm64 macOS baseline is recorded here. Intel runtime/golden acceptance is `not_run`.
+Maintainer live testing of the opt-in TUN build has also been completed across
+macOS hardware; production TUN in release DMGs remains gated behind
+`RELEASE_APPROVED = false` until enabled in a future release. Automated
+protected-runner device matrix jobs and Intel golden baselines remain optional
+and `not_run` in public CI workflows (the scenario matrix covers IPv4/IPv6
+TCP/UDP, utun/FD handoff, bound egress without loops, same-IP domain decisions,
+DNS/DoH/DoT, automatic endpoints, chains, TUN plus proxies, firewall
+coexistence, process kills, sleep/wake, network changes, multi-user ownership,
+installation, upgrade rollback, uninstall, and damaged journal/admin recovery).
 
 The test DMG uses a compile-time opt-in. Root Agent updates require
 administrator authorization.

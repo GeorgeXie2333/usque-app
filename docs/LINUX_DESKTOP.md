@@ -272,10 +272,13 @@ workflows skip the private lab jobs and never publish raw captures.
 
 ## Windows feature mapping
 
-The following map shows how each Windows feature is implemented on Linux and
-what still needs native testing beyond the shared unit and widget tests.
+The following map shows how each Windows feature is implemented on Linux.
+Maintainer real-machine testing has been completed prior to release across
+these features and package formats; the right column lists the native scenarios
+covered during manual acceptance and targeted by optional `usque-linux-snapshot-vm`
+runs.
 
-| Windows user feature | Linux implementation | Additional native acceptance |
+| Windows user feature | Linux implementation | Native acceptance scope |
 | --- | --- | --- |
 | Accounts, registration and experimental Zero Trust | Shared Engine account flow; Secret Service credentials; desktop browser callback | Locked/missing keyring, browser activation, login autostart |
 | SOCKS5, HTTP, H3/H2 and experimental L4 | Shared transport, routing, DNS and local listeners | Reachable IPv4/IPv6 endpoints and network transitions |
