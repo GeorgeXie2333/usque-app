@@ -51,6 +51,14 @@ fixed reason/kind and bounded errno to the service journal; EOF establishes only
 an incomplete handshake. Command failures retain adapter, stage and bounded
 exit status without stderr, arguments, input or executable paths.
 
+Windows asks its on-demand Agent for platform state only in Deep mode. A
+Standard run therefore reports the system proxy and recovery journal checks as
+requiring Deep mode, not as `AGENT_UNREACHABLE`. A stopped Agent is skipped when
+the profile needs none of its state (no TUN, and on Windows no system proxy).
+Linux and macOS system proxies belong to the Engine, so those checks are
+skipped without an Agent observation. Kill Switch is expected only for TUN
+sessions; proxy-only sessions report it as not applicable.
+
 [diagnostics-contract.json](../proto/usque/diagnostics-contract.json) defines
 stable check IDs, failure/event codes, summary/remediation keys, evidence keys
 and fact tokens. [The generator](../tool/generate_diagnostics_contract.py)

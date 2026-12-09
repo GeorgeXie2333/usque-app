@@ -1907,7 +1907,13 @@ impl ControlService {
             secure_storage_available: current_capabilities().secure_storage,
             kill_switch_expected: active_profile
                 .as_ref()
-                .is_some_and(|profile| profile.kill_switch),
+                .is_some_and(diagnostics::kill_switch_expected),
+            // Windows reads the Agent only in Deep mode; Linux always tries.
+            platform_sampled: cfg!(target_os = "linux")
+                || cfg!(windows) && mode == usque_core::DiagnosticMode::Deep,
+            platform_agent_expected: active_profile.as_ref().is_some_and(|profile| {
+                diagnostics::platform_agent_expected(profile, std::env::consts::OS)
+            }),
             tunnel_dns_expected: active_profile.as_ref().is_some_and(|profile| {
                 profile.dns_mode == DnsMode::Tunnel || profile.uses_encrypted_warp_dns()
             }),

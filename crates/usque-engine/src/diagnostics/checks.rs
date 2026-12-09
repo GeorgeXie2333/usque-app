@@ -29,6 +29,11 @@ pub(crate) struct DiagnosticContext {
     pub configuration_valid: bool,
     pub secure_storage_available: bool,
     pub kill_switch_expected: bool,
+    /// The run asked the platform Agent for its read-only state. Windows does
+    /// so only in Deep mode; Linux observes it on every run.
+    pub platform_sampled: bool,
+    /// The active profile depends on Agent-owned platform state.
+    pub platform_agent_expected: bool,
     pub tunnel_dns_expected: bool,
     pub system_proxy_expected: bool,
     pub operating_system: String,
@@ -39,6 +44,27 @@ pub(crate) struct DiagnosticContext {
     pub direct_dns: usque_core::DirectDnsSettings,
     pub probes: Option<Arc<super::probes::DiagnosticProbeContext>>,
     pub captured_at: tokio::time::Instant,
+}
+
+/// Kill Switch protects only the TUN frontend; proxy-only sessions report it as
+/// not applicable, so a saved preference alone must not expect it active.
+pub(crate) fn kill_switch_expected(profile: &usque_core::Profile) -> bool {
+    profile.kill_switch && profile.frontends.tunnel
+}
+
+/// The Agent owns TUN state everywhere and the system proxy lease on Windows.
+/// It starts on demand, so a proxy-only profile without those needs no Agent.
+pub(crate) fn platform_agent_expected(
+    profile: &usque_core::Profile,
+    operating_system: &str,
+) -> bool {
+    profile.frontends.tunnel
+        || operating_system == "windows" && profile.frontends.http && profile.proxy.system_proxy
+}
+
+/// A sampled Agent that could not answer, as opposed to a run that never asked.
+fn platform_agent_unreachable(state: &PlatformState) -> bool {
+    matches!(state.service_state.as_str(), "unavailable" | "timeout")
 }
 
 impl DiagnosticContext {
@@ -321,6 +347,18 @@ impl PassiveCheck {
                 } else if context
                     .platform_state
                     .as_ref()
+                    .is_some_and(platform_agent_unreachable)
+                {
+                    warning(
+                        self,
+                        TransportFailureCode::AgentUnreachable,
+                        TransportStage::PlatformRecovery,
+                        "diagnostic_system_proxy_actual_state_unknown",
+                        "inspect_platform_state",
+                    )
+                } else if context
+                    .platform_state
+                    .as_ref()
                     .is_some_and(|state| !state.system_proxy_lease)
                 {
                     failed(
@@ -351,10 +389,20 @@ impl PassiveCheck {
                         "diagnostic_system_proxy_lease_only",
                         "inspect_platform_state",
                     )
+                } else if context.operating_system != "windows" {
+                    // Linux and macOS system proxy owners are in the Engine;
+                    // no Agent observation exists for them.
+                    skipped(
+                        self,
+                        "diagnostic_system_proxy_actual_state_unknown",
+                        "platform_capability_unavailable",
+                    )
+                } else if !context.platform_sampled {
+                    mode_skipped_finding(self)
                 } else {
                     warning(
                         self,
-                        TransportFailureCode::AgentUnreachable,
+                        TransportFailureCode::PlatformRecoveryPending,
                         TransportStage::PlatformRecovery,
                         "diagnostic_system_proxy_actual_state_unknown",
                         "inspect_platform_state",
@@ -778,6 +826,26 @@ impl PassiveCheck {
                         context.platform_state.as_ref().unwrap(),
                     ));
                 finding
+            }
+            Kind::RecoveryJournal
+                if context.operating_system == "windows" && !context.platform_sampled =>
+            {
+                mode_skipped_finding(self)
+            }
+            Kind::RecoveryJournal
+                if matches!(context.operating_system.as_str(), "windows" | "linux")
+                    && !context.platform_agent_expected
+                    && context
+                        .platform_state
+                        .as_ref()
+                        .is_none_or(platform_agent_unreachable) =>
+            {
+                // An on-demand Agent may be stopped when nothing needs it.
+                skipped(
+                    self,
+                    "diagnostic_recovery_journal_agent_unavailable",
+                    "not_configured",
+                )
             }
             Kind::RecoveryJournal
                 if matches!(context.operating_system.as_str(), "windows" | "linux") =>
@@ -1629,6 +1697,8 @@ mod tests {
             configuration_valid: true,
             secure_storage_available: true,
             kill_switch_expected: true,
+            platform_sampled: true,
+            platform_agent_expected: true,
             tunnel_dns_expected: true,
             system_proxy_expected: true,
             operating_system: "windows".to_owned(),
@@ -1669,6 +1739,102 @@ mod tests {
                 Some(TransportFailureCode::PlatformRecoveryPending)
             );
         }
+    }
+
+    #[test]
+    fn proxy_only_sessions_do_not_expect_the_saved_kill_switch() {
+        let mut profile = usque_core::Profile {
+            kill_switch: true,
+            ..Default::default()
+        };
+        profile.frontends.tunnel = false;
+        profile.frontends.socks5 = true;
+        profile.frontends.http = true;
+        assert!(!kill_switch_expected(&profile));
+
+        let mut context = context_with_unknown_platform_state();
+        context.platform_state = None;
+        context.connection.kill_switch_state = KillSwitchState::NotApplicable;
+        context.kill_switch_expected = kill_switch_expected(&profile);
+        let finding = check(PassiveCheckKind::KillSwitch).evaluate(&context);
+        assert_eq!(finding.status, DiagnosticCheckStatus::Skipped);
+        assert!(finding.failure.is_none());
+
+        profile.frontends.tunnel = true;
+        assert!(kill_switch_expected(&profile));
+        context.kill_switch_expected = kill_switch_expected(&profile);
+        assert_eq!(
+            check(PassiveCheckKind::KillSwitch)
+                .evaluate(&context)
+                .failure
+                .map(|failure| failure.code),
+            Some(TransportFailureCode::KillSwitchStateMismatch)
+        );
+        profile.kill_switch = false;
+        assert!(!kill_switch_expected(&profile));
+    }
+
+    #[test]
+    fn unsampled_or_unneeded_agents_are_not_reported_unreachable() {
+        let failure_code =
+            |finding: &DiagnosticFinding| finding.failure.as_ref().map(|failure| failure.code);
+        let mut proxy_only = usque_core::Profile::default();
+        proxy_only.frontends.tunnel = false;
+        proxy_only.frontends.http = true;
+        proxy_only.proxy.system_proxy = true;
+        assert!(platform_agent_expected(&proxy_only, "windows"));
+        assert!(!platform_agent_expected(&proxy_only, "linux"));
+        assert!(!platform_agent_expected(&proxy_only, "macos"));
+        proxy_only.proxy.system_proxy = false;
+        assert!(!platform_agent_expected(&proxy_only, "windows"));
+        proxy_only.frontends.tunnel = true;
+        assert!(platform_agent_expected(&proxy_only, "linux"));
+
+        // Windows Standard runs never ask the Agent.
+        let mut context = context_with_unknown_platform_state();
+        context.platform_state = None;
+        context.platform_sampled = false;
+        for kind in [
+            PassiveCheckKind::SystemProxy,
+            PassiveCheckKind::RecoveryJournal,
+        ] {
+            let finding = check(kind).evaluate(&context);
+            assert_eq!(finding.status, DiagnosticCheckStatus::Skipped, "{kind:?}");
+            assert_eq!(finding.summary_key, "diagnostic_requires_deep_mode");
+            assert_eq!(failure_code(&finding), None);
+        }
+
+        // A sampled, stopped on-demand Agent that nothing needs.
+        context.platform_sampled = true;
+        context.platform_agent_expected = false;
+        context.system_proxy_expected = false;
+        let mut unavailable = context.platform_state.take().unwrap_or_default();
+        unavailable.service_state = "unavailable".to_owned();
+        context.platform_state = Some(unavailable);
+        let finding = check(PassiveCheckKind::RecoveryJournal).evaluate(&context);
+        assert_eq!(finding.status, DiagnosticCheckStatus::Skipped);
+        assert_eq!(failure_code(&finding), None);
+
+        // The same Agent is a real failure once the profile depends on it.
+        context.platform_agent_expected = true;
+        context.system_proxy_expected = true;
+        for kind in [
+            PassiveCheckKind::SystemProxy,
+            PassiveCheckKind::RecoveryJournal,
+        ] {
+            assert_eq!(
+                failure_code(&check(kind).evaluate(&context)),
+                Some(TransportFailureCode::AgentUnreachable),
+                "{kind:?}"
+            );
+        }
+
+        // Engine-owned system proxies have no Agent observation.
+        context.operating_system = "linux".to_owned();
+        context.platform_state = None;
+        let finding = check(PassiveCheckKind::SystemProxy).evaluate(&context);
+        assert_eq!(finding.status, DiagnosticCheckStatus::Skipped);
+        assert_eq!(failure_code(&finding), None);
     }
 
     #[test]
