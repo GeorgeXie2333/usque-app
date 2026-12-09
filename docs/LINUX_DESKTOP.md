@@ -129,7 +129,9 @@ an Engine running as root, so the window reports this, or a session without an
 absolute `XDG_RUNTIME_DIR`, instead of starting the Engine.
 
 The tray uses StatusNotifierItem. If no compatible tray host is available, or
-the host disappears, the window remains visible and close-to-tray is disabled.
+the host disappears, the window remains visible and close-to-tray is suspended.
+The saved preference applies again when a host returns, for example after
+GNOME's AppIndicator extension is re-enabled on screen unlock.
 Window size and maximization are saved; Wayland placement belongs to the
 compositor. GNOME/KDE system proxy settings apply in the user's session and
 require the HTTP proxy output. Restoration preserves later external changes.

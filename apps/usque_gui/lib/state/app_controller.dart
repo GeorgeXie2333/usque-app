@@ -3456,9 +3456,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void noteTrayAvailability(bool available) {
+  /// Applies a tray host change. A lost host suspends close-to-tray without
+  /// changing the saved preference; [closeToTray] restores the effective value
+  /// reported by the native shell when a host returns.
+  void noteTrayAvailability(bool available, {bool? closeToTray}) {
     trayAvailable = available;
-    if (!available) closeToTray = false;
+    if (!available) {
+      this.closeToTray = false;
+    } else if (closeToTray != null) {
+      this.closeToTray = closeToTray;
+    }
     _notifyListeners();
   }
 

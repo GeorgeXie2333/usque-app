@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -296,6 +297,50 @@ void main() {
     expect(controller.trayAvailable, isFalse);
     expect(controller.closeToTray, isFalse);
   });
+
+  testWidgets(
+    'a returning Linux tray host restores the saved close-to-tray preference',
+    (tester) async {
+      const channel = MethodChannel('io.github.georgexie2333.usque/engine');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final app = AppController(FakeEngineClient())..closeToTray = true;
+      final bridge = PlatformShellBridge(app);
+      Future<void> native(Object? arguments) {
+        final delivered = Completer<void>();
+        tester.binding.channelBuffers.push(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('trayAvailabilityChanged', arguments),
+          ),
+          (_) => delivered.complete(),
+        );
+        return delivered.future;
+      }
+
+      // GNOME's AppIndicator extension releases the watcher on screen lock.
+      await native({'available': false, 'close_to_tray': false});
+      expect(app.trayAvailable, isFalse);
+      expect(app.closeToTray, isFalse);
+      await native({'available': true, 'close_to_tray': true});
+      expect(app.trayAvailable, isTrue);
+      expect(app.closeToTray, isTrue);
+      await native({'available': true, 'close_to_tray': false});
+      expect(app.closeToTray, isFalse);
+      // A bare availability flag keeps the current preference.
+      app.closeToTray = true;
+      await native(false);
+      expect(app.closeToTray, isFalse);
+      await native(true);
+      expect(app.trayAvailable, isTrue);
+      expect(app.closeToTray, isFalse);
+      bridge.dispose();
+      app.dispose();
+      await tester.pump();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   for (final section in [AppSection.home, AppSection.proxy]) {
     testWidgets(

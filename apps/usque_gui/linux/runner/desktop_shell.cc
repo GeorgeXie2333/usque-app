@@ -433,13 +433,15 @@ constexpr const char* kTrayXml = R"xml(<node>
 <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal>
 </interface></node>)xml";
 
+// close_to_tray keeps the saved preference while the host is gone. GNOME's
+// AppIndicator extension releases the watcher on every screen lock, so a lost
+// host must suspend the preference rather than clear it for the session.
 void publish_availability(Shell* self, bool available) {
   self->tray_available = available;
-  if (!available) {
-    self->close_to_tray = false;
-    show_window(self);
-  }
-  g_autoptr(FlValue) value = fl_value_new_bool(available);
+  if (!available) show_window(self);
+  g_autoptr(FlValue) value = fl_value_new_map();
+  put(value, "available", fl_value_new_bool(available));
+  put(value, "close_to_tray", fl_value_new_bool(available && self->close_to_tray));
   fl_method_channel_invoke_method(self->channel, "trayAvailabilityChanged", value, nullptr, nullptr, nullptr);
 }
 void tray_host_checked(GObject* object, GAsyncResult* result, gpointer data) {

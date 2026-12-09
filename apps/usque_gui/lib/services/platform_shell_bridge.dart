@@ -68,7 +68,16 @@ class PlatformShellBridge {
       return null;
     }
     if (call.method == 'trayAvailabilityChanged') {
-      _controller.noteTrayAvailability(call.arguments == true);
+      final arguments = call.arguments;
+      if (arguments is Map) {
+        final closeToTray = arguments['close_to_tray'];
+        _controller.noteTrayAvailability(
+          arguments['available'] == true,
+          closeToTray: closeToTray is bool ? closeToTray : null,
+        );
+      } else {
+        _controller.noteTrayAvailability(arguments == true);
+      }
       return null;
     }
     if (call.method == 'zeroTrustCallbackArrived') {
