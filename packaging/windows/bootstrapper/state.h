@@ -154,6 +154,24 @@ constexpr bool CanInstall(Mode mode, bool accepted, bool valid_path) {
 
 constexpr bool CanRetryFailure(bool terminal, bool reboot) { return !terminal && !reboot; }
 
+// Token facts needed to hand uninstall to the helper. `split_token` is true
+// only for TokenElevationTypeFull/Limited (UAC with a linked token).
+struct UninstallTokenFacts {
+  bool interactive_session = false;
+  bool service_identity = false;
+  bool elevated = false;
+  bool split_token = false;
+};
+
+// An unelevated token, or a full token without a linked limited token (UAC
+// disabled or the built-in Administrator), belongs to the signed-in user, so
+// the helper's user-data and startup cleanup target the right account. An
+// elevated split token may belong to another administrator who approved UAC.
+constexpr bool UninstallDelegationAllowed(UninstallTokenFacts token) {
+  if (!token.interactive_session || token.service_identity) return false;
+  return !token.elevated || !token.split_token;
+}
+
 constexpr unsigned TerminalExitCode(Page page, unsigned failure_code, bool reboot) {
   // Failure remains a failure even when Windows also needs a restart.
   if (page == Page::failed || page == Page::cancelled) return failure_code;

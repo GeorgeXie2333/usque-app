@@ -1,4 +1,4 @@
-use crate::{UninstallError, UninstallRequest};
+use crate::{BundleCleanup, BundleSkipReason, UninstallError, UninstallRequest};
 use std::{
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -15,14 +15,16 @@ use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleNa
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_SZ, RegCloseKey, RegOpenKeyExW,
-    RegQueryValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_SZ, RegCloseKey,
+    RegDeleteKeyW, RegDeleteTreeW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, MB_ICONERROR, MB_OK, MessageBoxW,
+};
 mod accessibility;
 mod msi;
 mod restart;
@@ -35,6 +37,11 @@ const BUNDLE_UNINSTALL_KEY_PREFIX: &str = r"Software\Microsoft\Windows\CurrentVe
 const BUNDLE_PROVIDER_VALUE: &str = "BundleProviderKey";
 const BUNDLE_CACHE_PATH_VALUE: &str = "BundleCachePath";
 const PARENT_EXIT_TIMEOUT_MS: u32 = 60_000;
+/// Current-user window geometry written by the Flutter runner.
+const WINDOW_PLACEMENT_KEY: &str = r"Software\io.github.georgexie2333\Usque";
+const SETTINGS_COMPANY_KEY: &str = r"Software\io.github.georgexie2333";
+/// Leave fresh copies alone so a concurrent hand-off is never disturbed.
+const STALE_COPY_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 struct RegistryKey(HKEY);
 
 impl Drop for RegistryKey {
@@ -109,6 +116,9 @@ pub(crate) fn run_interactive(
     if let Some(code) = relaunch_from_temp_if_needed(product_code.as_deref(), origin)? {
         return Ok(code);
     }
+    if let Ok(current) = std::env::current_exe() {
+        sweep_stale_temp_copies(&current);
+    }
     let product_code = crate::resolve_product_code(product_code, read_installed_product_code)?;
     ui::run(Some(product_code), None, None, None, origin)
 }
@@ -141,6 +151,7 @@ pub(crate) fn run_quiet(
     if let Some(parent_pid) = wait_for_pid {
         wait_for_process(parent_pid)?;
     }
+    sweep_stale_temp_copies(&current);
     let product_code = crate::resolve_product_code(product_code, read_installed_product_code)?;
     execute_uninstall(
         UninstallRequest {
@@ -218,16 +229,18 @@ fn execute_uninstall(request: UninstallRequest, quiet: bool) -> Result<i32, Unin
     if !crate::is_temp_relaunch_path(&current, &std::env::temp_dir()) {
         return Err(UninstallError::InvalidExecutionContext);
     }
-    let bundle = find_registered_bundle(&current)?;
+    let bundle = resolve_registered_bundle(&current);
     let msi_code = run_msiexec(&request, quiet)?;
     if !successful_installer_exit(msi_code) {
         return Ok(msi_code);
     }
+    remove_window_placement();
 
-    let bundle_code = if let Some(bundle) = bundle {
-        run_bundle_cleanup(&bundle)?
-    } else {
-        0
+    // An unresolved registration is hidden and inert; never fail automation
+    // after the product itself was removed.
+    let bundle_code = match bundle {
+        BundleCleanup::Ready(bundle) => run_bundle_cleanup(&bundle)?,
+        BundleCleanup::NotRegistered | BundleCleanup::Skipped(_) => 0,
     };
     if !successful_installer_exit(bundle_code) {
         return Err(UninstallError::Detail(format!(
@@ -457,80 +470,85 @@ fn system_msiexec_path() -> Result<PathBuf, UninstallError> {
     Ok(msiexec)
 }
 
-fn find_registered_bundle(reference_helper: &Path) -> Result<Option<PathBuf>, UninstallError> {
-    let mut found = None;
+/// Resolves the hidden Burn registration without ever blocking MSI removal.
+/// Only a registration whose cached bundle passes every existing check is
+/// executed later; any other state is reported and left to Burn, which skips
+/// an uncached related bundle on a later install.
+fn resolve_registered_bundle(reference_helper: &Path) -> BundleCleanup {
+    let mut ready = Vec::new();
+    let mut skipped = None;
     for provider_key in BUNDLE_PROVIDER_KEYS {
-        let dependency_path = format!(r"{DEPENDENCY_KEY_PREFIX}\{provider_key}");
-        let Some(dependency) = open_machine_key(&dependency_path)? else {
-            continue;
-        };
-        let bundle_id = read_registry_string(&dependency, None)?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                UninstallError::Detail(format!(
-                    "the Burn dependency provider {provider_key} has no bundle id"
-                ))
-            })?;
-        let bundle_id = crate::normalize_product_code(&bundle_id).map_err(|_| {
-            UninstallError::Detail(format!(
-                "the Burn dependency provider {provider_key} has an invalid bundle id"
-            ))
-        })?;
-        let registration_path = format!(r"{BUNDLE_UNINSTALL_KEY_PREFIX}\{bundle_id}");
-        let registration = open_machine_key(&registration_path)?.ok_or_else(|| {
-            UninstallError::Detail(format!(
-                "the Burn bundle registration {bundle_id} is missing"
-            ))
-        })?;
-        let registered_provider = read_registry_string(&registration, Some(BUNDLE_PROVIDER_VALUE))?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                UninstallError::Detail(format!(
-                    "the Burn bundle registration {bundle_id} has no provider key"
-                ))
-            })?;
-        if !registered_provider.eq_ignore_ascii_case(provider_key) {
-            return Err(UninstallError::Detail(format!(
-                "the Burn bundle registration {bundle_id} belongs to an unexpected provider"
-            )));
-        }
-        let cache_path = read_registry_string(&registration, Some(BUNDLE_CACHE_PATH_VALUE))?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                UninstallError::Detail(format!(
-                    "the Burn bundle registration {bundle_id} has no cache path"
-                ))
-            })?;
-        let cache_path = validate_bundle_cache_path(&cache_path, &bundle_id)?;
-        verify_same_signer(reference_helper, &cache_path).map_err(|error| {
-            UninstallError::Detail(format!(
-                "the cached installer bundle does not match the Usque signer: {error}"
-            ))
-        })?;
-        if found.replace(cache_path).is_some() {
-            return Err(UninstallError::Detail(
-                "multiple Usque installer bundles are registered".to_owned(),
-            ));
+        match registered_bundle(reference_helper, provider_key) {
+            Ok(None) => {}
+            Ok(Some(path)) => ready.push(path),
+            Err(reason) => {
+                skipped.get_or_insert(reason);
+            }
         }
     }
-    Ok(found)
+    select_bundle_cleanup(ready, skipped)
 }
 
-fn validate_bundle_cache_path(value: &str, bundle_id: &str) -> Result<PathBuf, UninstallError> {
+/// One verified bundle is executed even if another variant's record is
+/// unusable; two verified bundles are ambiguous and left to Burn.
+fn select_bundle_cleanup(
+    mut ready: Vec<PathBuf>,
+    skipped: Option<BundleSkipReason>,
+) -> BundleCleanup {
+    match (ready.len(), skipped) {
+        (1, _) => BundleCleanup::Ready(ready.remove(0)),
+        (0, None) => BundleCleanup::NotRegistered,
+        (0, Some(reason)) => BundleCleanup::Skipped(reason),
+        _ => BundleCleanup::Skipped(BundleSkipReason::MultipleBundles),
+    }
+}
+
+fn registered_bundle(
+    reference_helper: &Path,
+    provider_key: &str,
+) -> Result<Option<PathBuf>, BundleSkipReason> {
+    let unreadable = |_| BundleSkipReason::RegistryUnreadable;
+    let dependency_path = format!(r"{DEPENDENCY_KEY_PREFIX}\{provider_key}");
+    let Some(dependency) = open_machine_key(&dependency_path).map_err(unreadable)? else {
+        return Ok(None);
+    };
+    let bundle_id = read_registry_string(&dependency, None)
+        .map_err(unreadable)?
+        .filter(|value| !value.is_empty())
+        .ok_or(BundleSkipReason::RegistrationMissing)?;
+    let bundle_id = crate::normalize_product_code(&bundle_id)
+        .map_err(|_| BundleSkipReason::RegistrationMissing)?;
+    let registration_path = format!(r"{BUNDLE_UNINSTALL_KEY_PREFIX}\{bundle_id}");
+    let registration = open_machine_key(&registration_path)
+        .map_err(unreadable)?
+        .ok_or(BundleSkipReason::RegistrationMissing)?;
+    let registered_provider = read_registry_string(&registration, Some(BUNDLE_PROVIDER_VALUE))
+        .map_err(unreadable)?
+        .filter(|value| !value.is_empty())
+        .ok_or(BundleSkipReason::ProviderMismatch)?;
+    if !registered_provider.eq_ignore_ascii_case(provider_key) {
+        return Err(BundleSkipReason::ProviderMismatch);
+    }
+    let cache_path = read_registry_string(&registration, Some(BUNDLE_CACHE_PATH_VALUE))
+        .map_err(unreadable)?
+        .filter(|value| !value.is_empty())
+        .ok_or(BundleSkipReason::CacheUnavailable)?;
+    let cache_path = validate_bundle_cache_path(&cache_path, &bundle_id)?;
+    verify_same_signer(reference_helper, &cache_path)
+        .map_err(|_| BundleSkipReason::SignerMismatch)?;
+    Ok(Some(cache_path))
+}
+
+fn validate_bundle_cache_path(value: &str, bundle_id: &str) -> Result<PathBuf, BundleSkipReason> {
     let path = PathBuf::from(value);
     if !path.is_absolute() {
-        return Err(UninstallError::Detail(
-            "the cached installer bundle path is not absolute".to_owned(),
-        ));
+        return Err(BundleSkipReason::CachePathMismatch);
     }
-    let path = path.canonicalize().map_err(|error| {
-        UninstallError::Detail(format!(
-            "failed to resolve the cached installer bundle: {error}"
-        ))
-    })?;
-    let bundle_directory = path.parent().ok_or_else(|| {
-        UninstallError::Detail("the cached installer bundle has no parent directory".to_owned())
-    })?;
+    // A missing cache (for example after disk cleanup) cannot be executed.
+    let path = path
+        .canonicalize()
+        .map_err(|_| BundleSkipReason::CacheUnavailable)?;
+    let bundle_directory = path.parent().ok_or(BundleSkipReason::CachePathMismatch)?;
     if !path.is_file()
         || !path
             .extension()
@@ -539,9 +557,7 @@ fn validate_bundle_cache_path(value: &str, bundle_id: &str) -> Result<PathBuf, U
             .file_name()
             .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(bundle_id))
     {
-        return Err(UninstallError::Detail(
-            "the cached installer bundle path does not match its Burn bundle id".to_owned(),
-        ));
+        return Err(BundleSkipReason::CachePathMismatch);
     }
     Ok(path)
 }
@@ -554,6 +570,12 @@ fn run_bundle_cleanup(bundle: &Path) -> Result<i32, UninstallError> {
     verify_same_signer(&current, bundle).map_err(|error| {
         UninstallError::Detail(format!("cached installer verification failed: {error}"))
     })?;
+    // The hidden Burn engine elevates itself. Let its consent prompt take the
+    // foreground instead of flashing in the taskbar behind this window.
+    // SAFETY: this call has no pointer arguments.
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
     let mut child = Command::new(bundle)
         .args(["/uninstall", "/quiet", "/norestart"])
         .spawn()
@@ -571,6 +593,101 @@ fn run_bundle_cleanup(bundle: &Path) -> Result<i32, UninstallError> {
     status.code().ok_or_else(|| {
         UninstallError::Detail("installer bundle cleanup exited without a status code".to_owned())
     })
+}
+
+/// Removes the runner's current-user window placement once the product is
+/// gone. It is UI geometry, not account data, so it goes even when local data
+/// is kept. Best effort: a failure leaves only this small key behind.
+pub(crate) fn remove_window_placement() {
+    let placement = wide(WINDOW_PLACEMENT_KEY);
+    // SAFETY: both calls receive the predefined HKCU handle and a fixed,
+    // null-terminated subkey path; missing keys are reported, not created.
+    unsafe {
+        RegDeleteTreeW(HKEY_CURRENT_USER, placement.as_ptr());
+        RegDeleteKeyW(HKEY_CURRENT_USER, placement.as_ptr());
+    }
+    let company = wide(SETTINGS_COMPANY_KEY);
+    let mut key = ptr::null_mut();
+    // SAFETY: company is null-terminated and key points to a writable slot.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, company.as_ptr(), 0, KEY_READ, &mut key) }
+        != ERROR_SUCCESS
+    {
+        return;
+    }
+    let key = RegistryKey(key);
+    let mut subkeys = 0_u32;
+    let mut values = 0_u32;
+    // SAFETY: the key is open for reading and only the two counters are
+    // requested; every other optional output is null.
+    let status = unsafe {
+        RegQueryInfoKeyW(
+            key.0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null(),
+            &mut subkeys,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut values,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    drop(key);
+    // Remove the shared company key only when nothing else lives in it.
+    if status == ERROR_SUCCESS && subkeys == 0 && values == 0 {
+        // SAFETY: fixed, null-terminated subkey path under HKCU.
+        unsafe {
+            RegDeleteKeyW(HKEY_CURRENT_USER, company.as_ptr());
+        }
+    }
+}
+
+/// A running helper cannot delete its own image, so each run removes copies
+/// left by earlier runs: only the helper file and then the empty directory,
+/// never a recursive tree. A copy that is still executing, or held by the
+/// quiet launcher, cannot be deleted and is skipped.
+fn sweep_stale_temp_copies(current: &Path) {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let directory = entry.path();
+        if current.parent() == Some(directory.as_path())
+            || !entry
+                .file_name()
+                .to_str()
+                .is_some_and(crate::is_temp_copy_directory_name)
+        {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir()
+            || metadata.file_type().is_symlink()
+            || !metadata
+                .created()
+                .ok()
+                .and_then(|created| created.elapsed().ok())
+                .is_some_and(|age| age >= STALE_COPY_AGE)
+        {
+            continue;
+        }
+        let helper = directory.join(crate::HELPER_FILE_NAME);
+        match std::fs::symlink_metadata(&helper) {
+            Ok(file) if file.is_file() => {
+                if std::fs::remove_file(&helper).is_err() {
+                    continue;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => continue,
+        }
+        let _ = std::fs::remove_dir(&directory);
+    }
 }
 
 fn lock_executable(path: &Path) -> Result<std::fs::File, UninstallError> {
@@ -684,6 +801,30 @@ mod tests {
         assert!(std::fs::remove_file(&fixture).is_err());
         drop(lock);
         std::fs::remove_file(&fixture).expect("remove unlocked fixture");
+    }
+
+    #[test]
+    fn one_verified_bundle_is_used_even_beside_an_unusable_variant_record() {
+        let bundle = PathBuf::from(r"C:\inert-fixture\{bundle-id}\setup.exe");
+        assert_eq!(
+            select_bundle_cleanup(
+                vec![bundle.clone()],
+                Some(BundleSkipReason::CacheUnavailable)
+            ),
+            BundleCleanup::Ready(bundle.clone())
+        );
+        assert_eq!(
+            select_bundle_cleanup(vec![], None),
+            BundleCleanup::NotRegistered
+        );
+        assert_eq!(
+            select_bundle_cleanup(vec![], Some(BundleSkipReason::RegistrationMissing)),
+            BundleCleanup::Skipped(BundleSkipReason::RegistrationMissing)
+        );
+        assert_eq!(
+            select_bundle_cleanup(vec![bundle.clone(), bundle], None),
+            BundleCleanup::Skipped(BundleSkipReason::MultipleBundles)
+        );
     }
 
     #[test]

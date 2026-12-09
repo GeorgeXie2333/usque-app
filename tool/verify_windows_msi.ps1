@@ -653,7 +653,8 @@ try {
             -Query "SELECT ``Action``,``Type``,``Source``,``Target`` FROM ``CustomAction`` WHERE ``Action``='RemoveUserStartupRegistration'" `
             -Columns @("Action", "Type", "Source", "Target")) `
         "RemoveUserStartupRegistration CustomAction"
-    Assert-Equal $startupAction.Type "1042" "current-user startup cleanup custom action type"
+    # 1106 = 1042 plus msidbCustomActionTypeContinue: startup cleanup is best effort.
+    Assert-Equal $startupAction.Type "1106" "current-user startup cleanup custom action type"
     Assert-Equal $startupAction.Source "UsqueGuiExecutable" "current-user startup cleanup executable"
     Assert-Equal $startupAction.Target "--remove-startup" "current-user startup cleanup command"
 

@@ -201,9 +201,10 @@ The Agent writes bounded, non-authoritative `recovery-events-v1.jsonl` beside
 its protected journal (at most 1 MiB). It records step results, durations,
 allowlisted API names, numeric errors and optional device/interface observations,
 not raw messages, receipts, addresses or identities. Logging failure never
-prevents cleanup. True uninstall removes the two allowlisted recovery evidence
-files (`recovery-events-v1.jsonl` and `recovery-trace-v1.jsonl`) only after
-the authoritative journal is clean. Engine logs mirror allowlisted adapter
+prevents cleanup. True uninstall removes the fixed `Usque\agent` directory,
+including both evidence files (`recovery-events-v1.jsonl` and
+`recovery-trace-v1.jsonl`), only after the authoritative journal is clean. An
+unfinished or unreadable journal is retained together with its evidence. Engine logs mirror allowlisted adapter
 failure details, while the UI shows localized cleanup context without raw data.
 
 `InspectPlatformState` optionally includes `recovery_diagnostics` at field 18;

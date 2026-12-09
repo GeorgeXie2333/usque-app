@@ -263,7 +263,9 @@ Agent can recover state that the older package could not clean up. If recovery
 still fails, stop and report the error with sanitized diagnostics. Do not delete
 the Agent, recovery journal or Windows network objects to bypass the failure.
 
-An upgrade stops with an error if it cannot restore privileged network state.
+An upgrade stops with an error only if it cannot remove Usque's firewall
+(WFP) rules, which could otherwise leave the computer offline. Other leftover
+network state is retried by the newer version after the upgrade.
 The implementation and recovery ordering are documented in
 [Windows lifecycle](windows-lifecycle.md#upgrade-ordering-and-payload-replacement).
 
@@ -291,8 +293,20 @@ details** writes only that limited report.
 
 Uninstall disconnects Usque, restores its route, DNS, proxy and firewall state,
 and removes its virtual adapter, service and program files. The shared Wintun
-driver package stays because another app may use it. Recovery failure stops
-uninstall; report the error rather than manually deleting network resources.
+driver package stays because another app may use it. Only a failure to remove
+Usque's firewall rules stops uninstall. Other cleanup that cannot finish no
+longer blocks removal: settings on the removed adapter disappear with it, the
+adapter itself is removed by Windows (at the latest after a restart), and the
+unfinished record stays in `%ProgramData%\Usque\agent` for a later reinstall
+and for diagnostics. If a proxy setting remains, turn off the manual proxy in
+**Settings → Network & internet → Proxy**. Report such cases rather than
+manually deleting network resources.
+
+Uninstall also removes Usque's saved window position. If the installer's own
+records cannot be located or verified, for example after disk-cleanup tools
+removed `C:\ProgramData\Package Cache`, Usque is still removed and **View
+details** notes that installer-record cleanup was skipped; this hidden record
+does not block a later installation.
 
 Repair, Modify and Patch are unsupported. To reinstall, use a supported major
 upgrade or uninstall and reinstall with data deletion left off. Running the EXE

@@ -753,3 +753,28 @@ async fn proxy_restore_failure_with_idle_device_still_blocks_reuse_and_exit() {
     assert!(!coordinator.may_exit_idle().await);
     assert!(!coordinator.device_retirement_finished());
 }
+
+#[tokio::test]
+async fn maintenance_recovery_treats_pending_device_removal_as_non_fatal() {
+    let backend = Arc::new(MockBackend::default());
+    let (dir, coordinator) = coordinator(Arc::clone(&backend));
+    let key = coordinator.acquire_device_lease(&caller()).await.unwrap();
+    let op = prepare_device(&coordinator, key).await;
+    coordinator.rollback(op, &caller()).await.unwrap();
+    drop(coordinator);
+    backend
+        .fail_restore
+        .lock()
+        .await
+        .insert(MutationKind::WintunAdapter);
+    let maintenance =
+        AgentCoordinator::open(JournalStore::new(dir.path().join("recovery.json")), backend)
+            .unwrap();
+    let outcome = maintenance.recover_for_maintenance().await;
+    assert_eq!(outcome.failures, Vec::<String>::new());
+    assert!(outcome.device_retirement_pending);
+    assert!(!outcome.journal_clean);
+    let state = maintenance.state().await;
+    assert_eq!(state.phase, RecoveryPhase::Clean);
+    assert_eq!(state.device.unwrap().state, DeviceState::RecoveryRequired);
+}

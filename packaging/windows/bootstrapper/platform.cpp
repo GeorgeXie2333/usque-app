@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "state.h"
 #include "shell_integration.h"
 
 #include <shlobj.h>
@@ -87,6 +88,30 @@ bool UnelevatedInteractiveUser() {
       elevation.TokenIsElevated) return false;
   DWORD session = 0;
   return ProcessIdToSessionId(GetCurrentProcessId(), &session) && session != 0;
+}
+
+bool UninstallDelegationAllowed() {
+  Handle token;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value)) return false;
+  UninstallTokenFacts facts;
+  TOKEN_ELEVATION elevation{};
+  TOKEN_ELEVATION_TYPE type = TokenElevationTypeDefault;
+  DWORD size = 0;
+  if (!GetTokenInformation(token.value, TokenElevation, &elevation, sizeof(elevation), &size) ||
+      !GetTokenInformation(token.value, TokenElevationType, &type, sizeof(type), &size)) return false;
+  facts.elevated = elevation.TokenIsElevated != 0;
+  facts.split_token = type != TokenElevationTypeDefault;
+  DWORD session = 0;
+  facts.interactive_session = ProcessIdToSessionId(GetCurrentProcessId(), &session) && session != 0;
+  size = 0;
+  GetTokenInformation(token.value, TokenUser, nullptr, 0, &size);
+  if (size == 0 || size > 65536) return false;
+  std::vector<BYTE> user(size);
+  if (!GetTokenInformation(token.value, TokenUser, user.data(), size, &size)) return false;
+  PSID sid = reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
+  facts.service_identity = IsWellKnownSid(sid, WinLocalSystemSid) ||
+      IsWellKnownSid(sid, WinLocalServiceSid) || IsWellKnownSid(sid, WinNetworkServiceSid);
+  return ::usque::setup::UninstallDelegationAllowed(facts);
 }
 
 bool SameVerifiedSigner(const std::wstring& file) {

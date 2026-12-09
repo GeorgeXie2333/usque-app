@@ -730,6 +730,17 @@ fn valid_adapter_name(value: &str) -> bool {
         && value[6..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// What a true uninstall does with the Agent's machine state directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UninstallDisposition {
+    /// The authoritative journal is absent or fully clean.
+    Remove,
+    /// Recovery is unfinished; a reinstalled Agent can still complete it.
+    RetainUnfinished,
+    /// The journal cannot be parsed or read; keep it as evidence.
+    RetainUnreadable,
+}
+
 #[derive(Debug, Clone)]
 pub struct JournalStore {
     path: PathBuf,
@@ -954,6 +965,17 @@ impl JournalStore {
     /// privileged mutation remains. This is intentionally separate from
     /// normal recovery so major upgrades can retain a clean journal while a
     /// true uninstall can remove machine-owned state.
+    /// Decides whether a true uninstall may delete the Agent state directory.
+    /// This never fails: an unfinished or unreadable journal is retained so a
+    /// later Agent can finish recovery and so it remains as evidence.
+    pub fn uninstall_disposition(&self) -> UninstallDisposition {
+        match self.load_or_clean() {
+            Ok(journal) if journal.is_fully_clean() => UninstallDisposition::Remove,
+            Ok(_) => UninstallDisposition::RetainUnfinished,
+            Err(_) => UninstallDisposition::RetainUnreadable,
+        }
+    }
+
     pub fn remove_if_clean(&self) -> Result<bool, JournalError> {
         let journal = self.load_or_clean()?;
         if !journal.is_fully_clean() {
@@ -1330,6 +1352,25 @@ mod tests {
             Err(JournalError::RemovalRequiresClean(RecoveryPhase::Preparing))
         ));
         assert!(store.path().is_file());
+        assert_eq!(
+            store.uninstall_disposition(),
+            UninstallDisposition::RetainUnfinished
+        );
+    }
+
+    #[test]
+    fn uninstall_removes_only_absent_or_fully_clean_state() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let store = JournalStore::new(directory.path().join("recovery.json"));
+        assert_eq!(store.uninstall_disposition(), UninstallDisposition::Remove);
+        let mut journal = RecoveryJournal::default();
+        store.save(&mut journal).expect("save clean journal");
+        assert_eq!(store.uninstall_disposition(), UninstallDisposition::Remove);
+        fs::write(store.path(), b"{ not json").expect("corrupt fixture");
+        assert_eq!(
+            store.uninstall_disposition(),
+            UninstallDisposition::RetainUnreadable
+        );
     }
 
     #[test]

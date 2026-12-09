@@ -99,10 +99,48 @@ fn ensure_exact_windows_path(
 }
 
 fn remove_directory_if_present(path: &Path) -> Result<(), UserDataPurgeError> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(UserDataPurgeError::FileSystem(path.to_path_buf(), error)),
+    remove_directory_with_retries(path, || {
+        std::thread::sleep(TRANSIENT_LOCK_DELAY);
+    })
+}
+
+/// Antivirus scanners and the search indexer briefly open files without
+/// delete sharing. Such a lock must not roll back an uninstall after the
+/// credentials were already deleted, so these errors are retried briefly.
+const TRANSIENT_LOCK_RETRIES: usize = 3;
+const TRANSIENT_LOCK_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
+const ERROR_ACCESS_DENIED: i32 = 5;
+const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_LOCK_VIOLATION: i32 = 33;
+const ERROR_DIR_NOT_EMPTY: i32 = 145;
+
+fn transient_lock(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(
+            ERROR_ACCESS_DENIED
+                | ERROR_SHARING_VIOLATION
+                | ERROR_LOCK_VIOLATION
+                | ERROR_DIR_NOT_EMPTY
+        )
+    )
+}
+
+fn remove_directory_with_retries(
+    path: &Path,
+    mut wait: impl FnMut(),
+) -> Result<(), UserDataPurgeError> {
+    let mut attempt = 0;
+    loop {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if attempt < TRANSIENT_LOCK_RETRIES && transient_lock(&error) => {
+                attempt += 1;
+                wait();
+            }
+            Err(error) => return Err(UserDataPurgeError::FileSystem(path.to_path_buf(), error)),
+        }
     }
 }
 
@@ -154,6 +192,16 @@ mod tests {
             paths.preferences_company_directory,
             Path::new(r"C:\Users\Alice\AppData\Roaming\io.github.georgexie2333")
         );
+    }
+
+    #[test]
+    fn transient_locks_are_retried_but_other_failures_are_not() {
+        for code in [5, 32, 33, 145] {
+            assert!(transient_lock(&io::Error::from_raw_os_error(code)));
+        }
+        assert!(!transient_lock(&io::Error::from_raw_os_error(3)));
+        let missing = tempfile::tempdir().unwrap().path().join("absent");
+        remove_directory_with_retries(&missing, || panic!("absence is success")).unwrap();
     }
 
     #[test]
