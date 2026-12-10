@@ -231,17 +231,19 @@ class ReleaseNotesContractTests(unittest.TestCase):
         self.assertNotIn("pre-release", main.lower())
         for phrase in (
             "System-wide VPN on macOS",
-            "Endpoint subscriptions",
-            "config.json import and export",
-            "Per-app VPN on Android",
+            "WARP endpoint subscriptions",
+            "Import and export WARP accounts",
+            "Per-app VPN and more routing rules",
             "4,096 custom routing rules",
-            "VPN Gate UDP nodes",
+            "More VPN Gate choices",
+            "quicker disconnects on Android when a network lookup stalls",
             "macOS 系统级 VPN",
-            "端点订阅",
-            "导入与导出 config.json",
-            "Android 分应用 VPN",
-            "4,096 条分流规则",
-            "VPN Gate UDP 节点",
+            "WARP 端点订阅",
+            "导入和导出 WARP 账号",
+            "按应用选择 VPN，分流规则更多",
+            "4,096 条，并支持搜索",
+            "更多 VPN Gate 节点选择",
+            "减少 Android 在网络查询卡住时断开的等待",
         ):
             self.assertIn(phrase, main)
         self.assertNotRegex(main.lower(), r"unverified|not tested|cannot prove")

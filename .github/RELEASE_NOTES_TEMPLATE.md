@@ -6,29 +6,29 @@ Rendering is not approval.
 
 ## Usque {{release_tag}} official release / Usque {{release_tag}} 正式版发布
 
-Usque {{release_tag}} enables system-wide VPN (TUN) on macOS, adds WARP endpoint subscriptions and `config.json` import/export, improves Android per-app VPN and routing capacity, expands VPN Gate with UDP nodes and tunnel-test ranking, and boosts uplink throughput.
+Usque {{release_tag}} adds system-wide VPN on Mac, makes WARP accounts and endpoints easier to manage, and gives Android users more control over which apps use the VPN.
 
-Usque {{release_tag}} 在 macOS 开放系统级 VPN（TUN），新增 WARP 端点订阅与 `config.json` 导入导出，改进 Android 分应用 VPN 与自定义分流容量，为 VPN Gate 增加 UDP 节点与隧道测试排序，并全面提升上行传输性能。
+Usque {{release_tag}} 为 Mac 带来系统级 VPN，让 WARP 账号和端点更容易管理，也让 Android 用户能更灵活地选择哪些应用使用 VPN。
 
 ## Highlights / 更新亮点 ✨
 
-- **System-wide VPN on macOS** — Install the macOS background service in setup or Settings to enable system-wide TUN/VPN and system proxy alongside local proxies; Keychain records now share one vault key so updates ask for approval once instead of per item.
-  <br>**macOS 系统级 VPN** — 在引导页或设置中安装 macOS 后台服务即可启用系统级 TUN/VPN 与系统代理（可与本地代理同时运行）；钥匙串记录改用单一保险库密钥，更新后无需逐项重复授权。
+- **System-wide VPN on macOS** — Install the background service during setup or in Settings to use system-wide VPN and system proxy.
+  <br>**macOS 系统级 VPN** — 在首次引导或设置中安装后台服务，即可使用系统级 VPN 和系统代理。
 
-- **Endpoint subscriptions** — Import HTTPS endpoint lists matched to your WARP account tier, save favorites, measure real handshake latency, bind subscriptions to scenes, and switch endpoints from Home.
-  <br>**端点订阅** — 按 WARP 账号类型导入 HTTPS 端点列表，支持收藏、真实握手测速、绑定场景，以及在首页快速切换端点。
+- **WARP endpoint subscriptions** — Import an endpoint list, save favorites, check latency, and switch endpoints from Home.
+  <br>**WARP 端点订阅** — 导入端点列表、收藏常用端点、查看延迟，并在首页快速切换。
 
-- **config.json import and export** — Move Consumer WARP and experimental Zero Trust accounts between Usque and the upstream `usque` CLI; Consumer custom endpoints import as a bound scene without overwriting shared endpoints.
-  <br>**导入与导出 config.json** — 与上游 `usque` 命令行互通个人版 WARP 与实验性 Zero Trust 账号；个人版自定义端点另存为绑定场景，不覆盖共享端点。
+- **Import and export WARP accounts** — Move personal WARP and experimental Zero Trust accounts between Usque and the `usque` command-line app using `config.json`.
+  <br>**导入和导出 WARP 账号** — 用 `config.json` 在 Usque 和 `usque` 命令行工具之间迁移个人版 WARP 和实验性 Zero Trust 账号。
 
-- **Per-app VPN on Android & 4,096 routing rules** — Send only selected apps through the VPN or let selected apps bypass it (each mode keeps its own list); add up to 4,096 custom routing rules per type and search longer lists.
-  <br>**Android 分应用 VPN 与 4,096 条分流规则** — 支持“仅代理选中的应用”和“绕过选中的应用”且各自记住列表；每类自定义分流规则上限提升至 4,096 条并支持列表搜索。
+- **Per-app VPN and more routing rules** — On Android, choose which apps use or bypass the VPN. Add and search up to 4,096 custom routing rules per type.
+  <br>**按应用选择 VPN，分流规则更多** — 在 Android 上选择哪些应用使用 VPN、哪些应用直连。每类自定义分流规则可添加至 4,096 条，并支持搜索。
 
-- **VPN Gate UDP nodes & tunnel-test sorting** — Connect to VPN Gate OpenVPN UDP nodes alongside TCP, and sort the server directory by remote OpenVPN tunnel-test results, tested latency, rating or speed.
-  <br>**VPN Gate UDP 节点与隧道测试排序** — 除 TCP 外新增支持 VPN Gate OpenVPN UDP 节点，并可按远端 OpenVPN 隧道测试结果、实测延迟、评分或速度排序。
+- **More VPN Gate choices** — Connect to UDP servers and sort the list by connection-test results.
+  <br>**更多 VPN Gate 节点选择** — 支持连接 UDP 节点，并可按连接测试结果排序。
 
-- **Higher uplink throughput & platform fixes** — Adds UDP segmentation offload (Linux/Android GSO and Windows send offload), 2 MiB QUIC send buffers on Windows and Android, batched TUN/proxy uploads, tiered DIRECT TCP buffers, Linux Cinnamon/DDE/overlayfs/tray fixes, smoother Windows uninstalls, and proxy-only diagnostics fixes.
-  <br>**上行吞吐优化与多平台修复** — 新增 UDP 分段卸载（Linux/Android GSO 与 Windows 发送卸载）、Windows/Android 2 MiB QUIC 发送缓冲、TUN/代理批量上传与 DIRECT TCP 分级缓冲，并修复 Linux 桌面/托盘/发行版兼容、Windows 卸载阻断与纯代理诊断误报。
+- **Upload and everyday improvements** — Improved upload handling on Android and Linux, quicker disconnects on Android when a network lookup stalls, and fixes for Windows uninstall and the Linux system tray.
+  <br>**上传与日常体验改进** — 优化 Android 和 Linux 的上传处理，减少 Android 在网络查询卡住时断开的等待，并修复 Windows 卸载和 Linux 托盘问题。
 
 ## Download / 下载 📥
 
@@ -44,9 +44,9 @@ Usque {{release_tag}} 在 macOS 开放系统级 VPN（TUN），新增 WARP 端�
 >
 > 请仅从此 Release 下载。不确定选哪个 APK 时请用 **Universal**。Windows 请安装 EXE，MSI 文件仅供应用内更新。
 
-Back up your settings before upgrading. Upgrading from v0.3.5 migrates settings one way to schema 30; v0.3.5 and older versions cannot read settings saved by {{release_tag}}.
+Back up your settings before upgrading. Restore that backup if you return to v0.3.5.
 
-升级前请先备份设置。从 v0.3.5 升级会单向将配置迁移至 schema 30，v0.3.5 及更早版本无法读取 {{release_tag}} 保存的设置。
+升级前请先备份设置。如需返回 v0.3.5，请恢复这份备份。
 
 macOS release DMGs now support system-wide VPN (TUN) and system proxy after installing the macOS background service in setup or Settings, alongside local HTTP/SOCKS5 proxies. The app uses a project signature and is not Apple-notarized, so macOS may ask you to allow it in System Settings.
 
