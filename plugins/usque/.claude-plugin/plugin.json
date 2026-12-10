@@ -1,0 +1,25 @@
+{
+  "name": "usque",
+  "version": "0.1.0",
+  "description": "Safe developer loops, quality gates, privileged-network caution, and packaging workflows for the Usque Flutter + Rust MASQUE client.",
+  "author": {
+    "name": "GeorgeXie2333"
+  },
+  "homepage": "https://github.com/GeorgeXie2333/usque-app",
+  "repository": "https://github.com/GeorgeXie2333/usque-app",
+  "license": "MIT",
+  "keywords": [
+    "usque",
+    "warp",
+    "masque",
+    "vpn",
+    "flutter",
+    "rust",
+    "android",
+    "linux",
+    "macos",
+    "windows",
+    "socks5",
+    "http-proxy"
+  ]
+}

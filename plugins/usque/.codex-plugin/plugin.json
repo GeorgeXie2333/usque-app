@@ -1,0 +1,47 @@
+{
+  "name": "usque",
+  "version": "0.1.0",
+  "description": "Safe developer loops, quality gates, privileged-network caution, and packaging workflows for the Usque Flutter + Rust MASQUE client.",
+  "author": {
+    "name": "GeorgeXie2333",
+    "url": "https://github.com/GeorgeXie2333"
+  },
+  "homepage": "https://github.com/GeorgeXie2333/usque-app",
+  "websiteURL": "https://github.com/GeorgeXie2333/usque-app/wiki",
+  "repository": "https://github.com/GeorgeXie2333/usque-app",
+  "license": "MIT",
+  "keywords": [
+    "usque",
+    "warp",
+    "masque",
+    "vpn",
+    "flutter",
+    "rust",
+    "android",
+    "linux",
+    "macos",
+    "windows",
+    "socks5",
+    "http-proxy",
+    "contributing",
+    "quality-gates"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Usque",
+    "shortDescription": "Build and validate Usque without unsafe host networking.",
+    "longDescription": "Agent skills for Usque, an unofficial Cloudflare WARP-compatible MASQUE client with a Flutter UI and Rust engine. Covers the Linux/WSL safe developer loop (tool/dev.sh), change-scoped format/lint/test gates from CONTRIBUTING.md, workstation bans on privileged VPN/installer/recovery commands, and platform packaging checks that never ship secrets or install packages on a personal machine.",
+    "developerName": "GeorgeXie2333",
+    "category": "Developer Tools",
+    "capabilities": ["Skills"],
+    "websiteURL": "https://github.com/GeorgeXie2333/usque-app/wiki",
+    "logo": "./assets/usque-app-icon.png",
+    "composerIcon": "./assets/usque-app-icon.png",
+    "brandColor": "#C2500C",
+    "defaultPrompt": [
+      "Run the Linux safe developer checks for my Usque change.",
+      "Which quality gates apply to this Flutter and Rust diff?",
+      "Is this command safe on a normal workstation, or does it need an isolated VM?"
+    ]
+  }
+}
