@@ -436,8 +436,9 @@ impl Drop for InFlightDownload {
 }
 
 /// Join barrier: waits until every in-flight download has returned. Each
-/// download ends within `FETCH_TOTAL_TIMEOUT` and sooner once cancelled, so
-/// the wait always completes.
+/// download ends within `FETCH_TOTAL_TIMEOUT` and sooner once cancelled, and
+/// [`block_on_download`] never waits for an abandoned DNS lookup, so the wait
+/// always completes.
 pub(crate) fn join_in_flight_downloads() {
     let guard = IN_FLIGHT_DOWNLOADS
         .0
@@ -498,11 +499,7 @@ fn fetch_and_parse_sync(
     if cancel.is_cancelled() {
         return Err(SubscriptionError::Cancelled);
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| SubscriptionError::Network)?;
-    let bytes = runtime.block_on(async {
+    let bytes = block_on_download(async {
         if let Some(warp) = warp {
             warp.get_https_bounded(
                 url,
@@ -524,12 +521,28 @@ fn fetch_and_parse_sync(
             .await
             .map_err(|err| err.to_subscription_error())
         }
-    })?;
+    })??;
     let parsed = parse_subscription_body(&bytes)?;
     if parsed.endpoints.is_empty() {
         return Err(SubscriptionError::Empty);
     }
     Ok(parsed)
+}
+
+/// Runs one download on its own current-thread runtime and shuts that runtime
+/// down without waiting for its blocking pool. A direct download resolves its
+/// host with `tokio::net::lookup_host`, whose `getaddrinfo` keeps running on
+/// the blocking pool after the lookup times out or is cancelled. Dropping the
+/// runtime would wait for the OS resolver to give up while the download still
+/// counts as in flight, holding Stop and Clear All Data in the join barrier.
+fn block_on_download<F: std::future::Future>(download: F) -> Result<F::Output, SubscriptionError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| SubscriptionError::Network)?;
+    let output = runtime.block_on(download);
+    runtime.shutdown_background();
+    Ok(output)
 }
 
 fn find_subscription(
@@ -1689,6 +1702,31 @@ mod tests {
         join_in_flight_downloads();
         assert_eq!(in_flight_downloads(), 0);
         download.join().unwrap();
+    }
+
+    #[test]
+    fn a_download_returns_without_waiting_for_an_abandoned_blocking_lookup() {
+        // Stands in for the getaddrinfo behind `tokio::net::lookup_host`: it
+        // keeps a blocking-pool thread after the lookup's timeout fires. The
+        // bounded wait keeps a regression from hanging the test forever.
+        let (release, resolver) = std::sync::mpsc::channel::<()>();
+        let began = std::time::Instant::now();
+        let timed_out = block_on_download(async move {
+            let lookup = tokio::task::spawn_blocking(move || {
+                let _ = resolver.recv_timeout(Duration::from_secs(10));
+            });
+            tokio::time::timeout(Duration::from_millis(20), lookup)
+                .await
+                .is_err()
+        })
+        .unwrap();
+        assert!(timed_out);
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "the download waited {:?} for its abandoned lookup",
+            began.elapsed()
+        );
+        drop(release);
     }
     use super::*;
     use usque_core::endpoint_subscriptions::SubscriptionEndpointHost;
