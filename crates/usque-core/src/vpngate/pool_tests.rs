@@ -36,7 +36,6 @@ impl Fixture {
             } else {
                 json!([{"ip":node["ip"],"port":443}])
             };
-            node["tcp_probe"] = json!({"status":"unknown","probe_source":"cloudflare_workers", "checked_at":null,"last_success_at":null,"connect_ms":null,"connected_endpoint":null,"consecutive_failures":0,"round":null,"worker_id":null,"last_failure_round":null});
         }
         let servers = serde_json::to_vec(&json!({"kind":"vpngate-pool","schema_version":1,"source_fetched_at":time,"server_count":3,"servers":nodes})).unwrap();
         let countries = serde_json::to_vec(&json!({"kind":"vpngate-pool","schema_version":1,"source_fetched_at":time,"server_count":3,
@@ -56,6 +55,13 @@ impl Fixture {
             "generated_at":"2026-09-13T06:29:48.017Z","index_generated_at":"2026-09-13T06:29:56.538Z","server_count":3,
             "files":{"pool/servers.json":{"bytes":self.servers.len(),"sha256":hash(&self.servers)},
                 "pool/countries.json":{"bytes":self.countries.len(),"sha256":hash(&self.countries)}}})).unwrap();
+    }
+    /// Applies `edit` to the servers document and refreshes the index hashes.
+    pub fn edit_servers(&mut self, edit: impl FnOnce(&mut Value)) {
+        let mut document: Value = serde_json::from_slice(&self.servers).unwrap();
+        edit(&mut document);
+        self.servers = serde_json::to_vec(&document).unwrap();
+        self.reindex();
     }
     pub fn pool(&self) -> PoolCatalogue {
         PoolCatalogue::parse(
@@ -97,21 +103,34 @@ fn pool_metadata_countries_and_two_layers_of_configuration_integrity() {
     let store = CatalogueStore::new(directory.path());
     store.save_pool(&pool, 42, RAW_URL, true).unwrap();
     let list = store.list(&ListQuery::default()).unwrap();
-    assert_eq!((list.total, list.source_server_count), (2, 3));
-    assert_eq!(list.servers[0].hostname, "second");
-    assert_eq!(list.countries.len(), 2);
-    for node in &pool.nodes[..2] {
+    assert_eq!((list.total, list.source_server_count), (3, 3));
+    assert_eq!(list.servers[0].hostname, "third");
+    assert_eq!(list.countries.len(), 3);
+    for (node, udp) in pool.nodes.iter().zip([false, false, true]) {
         let bytes = &fixture.configs[node.config_path()];
         let (summary, wire) = node.configuration(bytes).unwrap();
-        prepare_draft(&store, summary.clone(), wire, &CancellationToken::new()).unwrap();
+        let expected = if udp {
+            NodeProtocol::Udp
+        } else {
+            NodeProtocol::Tcp
+        };
+        assert_eq!(summary.protocol, Some(expected));
+        let staged =
+            prepare_draft(&store, summary.clone(), wire, &CancellationToken::new()).unwrap();
+        assert_eq!(staged.protocol, Some(expected));
         let selection = Selection {
             server_id: summary.id,
             config_sha256: summary.config_sha256,
         };
         store.pin(&selection).unwrap();
+        let (loaded, prepared) = store.load_selection(&selection).unwrap();
+        assert_eq!(prepared.remote.port(), 443);
+        assert_eq!(loaded.protocol, Some(expected));
+        assert_eq!(prepared.protocol.requires_udp(), udp);
+        assert!(prepared.supports_data_plane(crate::DataPlaneMode::ConnectIp));
         assert_eq!(
-            store.load_selection(&selection).unwrap().1.remote.port(),
-            443
+            prepared.supports_data_plane(crate::DataPlaneMode::L4Proxy),
+            !udp
         );
         let mut changed = bytes.clone();
         changed.push(b' ');
@@ -149,7 +168,7 @@ fn pool_hostnames_with_underscores_keep_identity_and_config_validation() {
         let store = CatalogueStore::new(directory.path());
         store.save_pool(&pool, 42, RAW_URL, false).unwrap();
         let list = store.list(&ListQuery::default()).unwrap();
-        assert_eq!((list.total, list.source_server_count), (2, 3));
+        assert_eq!((list.total, list.source_server_count), (3, 3));
         assert!(list.servers.iter().any(|s| s.hostname == hostname));
         let node = &pool.nodes[0];
         let (summary, wire) = node
@@ -278,6 +297,86 @@ fn favorites_survive_cache_removal_and_restart_and_removal_cannot_resurrect_upda
     assert_eq!(
         reopened.set_favorite(&remove, revision, &cancel),
         Err(DirectoryError::FavoriteChanged)
+    );
+}
+
+#[test]
+fn favorites_keep_the_node_protocol_and_legacy_entries_read_as_tcp() {
+    let f = Fixture::new();
+    let p = f.pool();
+    let directory = tempfile::tempdir().unwrap();
+    let store = CatalogueStore::new(directory.path());
+    store.save_pool(&p, 42, RAW_URL, false).unwrap();
+    let cancel = CancellationToken::new();
+    for node in [&p.nodes[0], &p.nodes[2]] {
+        let (summary, wire) = node.configuration(&f.configs[node.config_path()]).unwrap();
+        let request = node_request(&summary, NodeAction::Favorite);
+        prepare_draft(&store, summary, wire, &cancel).unwrap();
+        let revision = store.favorite_revision(&request).unwrap();
+        store.set_favorite(&request, revision, &cancel).unwrap();
+        store.release_prepared(&request.selection());
+    }
+    std::fs::remove_file(directory.path().join("vpngate/pool-cache.json")).unwrap();
+    let favorites = |store: &CatalogueStore| {
+        let mut list = store
+            .list(&ListQuery {
+                favorites_only: true,
+                ..Default::default()
+            })
+            .unwrap()
+            .servers
+            .into_iter()
+            .map(|s| (s.hostname, s.protocol))
+            .collect::<Vec<_>>();
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        list
+    };
+    let reopened = CatalogueStore::new(directory.path());
+    assert_eq!(
+        favorites(&reopened),
+        [
+            ("first".to_owned(), Some(NodeProtocol::Tcp)),
+            ("third".to_owned(), Some(NodeProtocol::Udp)),
+        ]
+    );
+    // Entries written before UDP support carry no protocol; only TCP could be staged then.
+    fn strip(path: &Path, tcp_id: &str) -> usize {
+        let mut stripped = 0;
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stripped += strip(&path, tcp_id);
+                continue;
+            }
+            let Ok(mut value) = serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap())
+            else {
+                continue;
+            };
+            let mut edit = |node: &mut Value| {
+                if node["wire"]["id"] == tcp_id
+                    && node.as_object_mut().unwrap().remove("protocol").is_some()
+                {
+                    stripped += 1;
+                }
+            };
+            if value.get("wire").is_some() {
+                edit(&mut value);
+            } else if let Some(entries) = value.get_mut("entries").and_then(Value::as_object_mut) {
+                entries.values_mut().for_each(|f| edit(&mut f["node"]));
+            }
+            std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        }
+        stripped
+    }
+    let tcp_id = p.nodes[0].summary().unwrap().id;
+    assert!(strip(&directory.path().join("vpngate"), &tcp_id) > 0);
+    let legacy = CatalogueStore::new(directory.path());
+    assert_eq!(
+        favorites(&legacy),
+        [
+            ("first".to_owned(), Some(NodeProtocol::Tcp)),
+            ("third".to_owned(), Some(NodeProtocol::Udp)),
+        ]
     );
 }
 
@@ -506,5 +605,246 @@ proptest::proptest! {
     #[test]
     fn arbitrary_pool_envelopes_do_not_panic(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..8192)) {
         if let Ok(index) = PoolIndex::parse(&bytes) { let _ = PoolCatalogue::parse(index, &bytes, &bytes); }
+    }
+}
+
+fn scheduled(node: &Value, status: &str, stage: &str, checked_at: &str) -> Value {
+    json!({"status":status,"stage":stage,"protocol":node["probe_reason"],"probe_source":"render_warp",
+        "config_sha256":node["openvpn_config_sha256"],"checked_at":checked_at,"attempted_at":checked_at,
+        "last_success_at":(status == "verified").then_some(checked_at),"connect_ms":2400,
+        "https_ms":(status == "verified").then_some(900),"consecutive_failures":0,"failure_round":null})
+}
+fn sweep(node: &Value, success_at: Option<&str>, checked_at: &str) -> Value {
+    json!({"status":if success_at.is_some() { "verified" } else { "failed" },
+        "stage":if success_at.is_some() { "connected" } else { "openvpn" },
+        "protocol":node["probe_reason"],"probe_source":"local_warp","config_sha256":node["openvpn_config_sha256"],
+        "checked_at":checked_at,"last_success_at":success_at,"attempts":10,
+        "successes":u64::from(success_at.is_some()),"confirmed_failures":2,"connect_ms":null,
+        "https_ms":success_at.map(|_| 640),"sweep_commit":COMMIT,
+        "first_confirmed_failure_at":null,"last_confirmed_failure_at":null})
+}
+fn pool_list(fixture: &Fixture, sort: ListSort) -> Vec<ServerSummary> {
+    let directory = tempfile::tempdir().unwrap();
+    let store = CatalogueStore::new(directory.path());
+    store.save_pool(&fixture.pool(), 42, RAW_URL, true).unwrap();
+    store
+        .list(&ListQuery {
+            sort,
+            ..Default::default()
+        })
+        .unwrap()
+        .servers
+}
+
+#[test]
+fn compact_and_indented_pool_documents_parse_alike() {
+    // The fixture serializes compact JSON; the mirror currently indents.
+    let compact = Fixture::new();
+    let mut indented = Fixture::new();
+    let pretty = |bytes: &[u8]| {
+        serde_json::to_vec_pretty(&serde_json::from_slice::<Value>(bytes).unwrap()).unwrap()
+    };
+    indented.servers = pretty(&indented.servers);
+    indented.countries = pretty(&indented.countries);
+    indented.reindex();
+    assert!(!compact.servers.contains(&b'\n') && indented.servers.contains(&b'\n'));
+    let summaries = |f: &Fixture| {
+        f.pool()
+            .nodes
+            .iter()
+            .map(|n| n.summary().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(summaries(&compact), summaries(&indented));
+}
+
+#[test]
+fn vpn_probes_replace_the_tcp_probe_and_order_the_pool() {
+    let mut fixture = Fixture::new();
+    fixture.edit_servers(|document| {
+        let nodes = document["servers"].as_array_mut().unwrap();
+        // first (rating 7): a scheduled success.
+        nodes[0]["vpn_probe"] = scheduled(
+            &nodes[0],
+            "verified",
+            "connected",
+            "2026-09-13T04:00:00.000Z",
+        );
+        // second (rating 9): an older sweep success, then a newer confirmed failure.
+        nodes[1]["vpn_probe"] =
+            scheduled(&nodes[1], "failed", "openvpn", "2026-09-13T05:00:00.000Z");
+        nodes[1]["local_vpn_probe"] = sweep(
+            &nodes[1],
+            Some("2026-09-12T20:00:00.000Z"),
+            "2026-09-12T21:00:00.000Z",
+        );
+        // third (rating 10): a UDP node whose UDP tunnel test succeeded earlier.
+        nodes[2]["vpn_probe"] = scheduled(
+            &nodes[2],
+            "verified",
+            "connected",
+            "2026-09-13T03:00:00.000Z",
+        );
+        // The retired TCP observation is no longer read, whatever it contains.
+        nodes[0]["tcp_probe"] = json!({"status":"bogus"});
+        nodes[1]["tcp_probe"] = json!("not an object");
+    });
+    let by_status = pool_list(&fixture, ListSort::Status);
+    assert_eq!(
+        by_status
+            .iter()
+            .map(|s| s.hostname.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "third", "second"]
+    );
+    assert_eq!(by_status[0].protocol, Some(NodeProtocol::Tcp));
+    assert_eq!(by_status[1].protocol, Some(NodeProtocol::Udp));
+    assert!(by_status[1].unsupported_reason.is_none());
+    let third = by_status[1].pool.as_ref().unwrap();
+    assert_eq!(third.vpn_status, VpnProbeStatus::Verified);
+    assert_eq!(third.scheduled_probe.as_ref().unwrap().stage, "connected");
+    let first = by_status[0].pool.as_ref().unwrap();
+    assert_eq!(first.vpn_status, VpnProbeStatus::Verified);
+    assert_eq!(first.vpn_https_ms, Some(900));
+    assert_eq!(
+        first.vpn_checked_at.as_deref(),
+        Some("2026-09-13T04:00:00.000Z")
+    );
+    assert!(first.sweep_probe.is_none());
+    let second = by_status[2].pool.as_ref().unwrap();
+    assert_eq!(second.vpn_status, VpnProbeStatus::Failed);
+    assert_eq!(second.vpn_https_ms, None);
+    assert_eq!(
+        second.vpn_checked_at.as_deref(),
+        Some("2026-09-13T05:00:00.000Z")
+    );
+    assert_eq!(
+        second.vpn_last_success_at.as_deref(),
+        Some("2026-09-12T20:00:00.000Z")
+    );
+    let sweep = second.sweep_probe.as_ref().unwrap();
+    assert_eq!((sweep.attempts, sweep.successes), (Some(10), Some(1)));
+    assert_eq!(second.scheduled_probe.as_ref().unwrap().stage, "openvpn");
+    let by_score = pool_list(&fixture, ListSort::Score);
+    assert_eq!(
+        by_score
+            .iter()
+            .map(|s| s.hostname.as_str())
+            .collect::<Vec<_>>(),
+        ["third", "second", "first"]
+    );
+}
+
+#[test]
+fn malformed_or_foreign_vpn_probes_are_dropped_without_rejecting_the_pool() {
+    let time = "2026-09-13T04:00:00.000Z";
+    // (case, field to replace or the whole observation, replacement)
+    let edits = [
+        ("config", Some("config_sha256"), json!("0".repeat(64))),
+        ("source", Some("probe_source"), json!("local_warp")),
+        ("status", Some("status"), json!("great")),
+        ("stage", Some("stage"), json!("openvpn")),
+        ("unknown stage", Some("stage"), json!("teleport")),
+        ("protocol", Some("protocol"), json!("udp")),
+        ("time", Some("checked_at"), json!("yesterday")),
+        ("success time", Some("last_success_at"), json!(1)),
+        ("type", None, json!("verified")),
+        ("null", None, Value::Null),
+    ];
+    for (name, field, value) in edits {
+        let mut fixture = Fixture::new();
+        fixture.edit_servers(|document| {
+            let node = &mut document["servers"][0];
+            let mut probe = scheduled(node, "verified", "connected", time);
+            match field {
+                Some(field) => probe[field] = value.clone(),
+                None => probe = value.clone(),
+            }
+            node["vpn_probe"] = probe;
+        });
+        let pool = fixture.pool();
+        let metadata = pool.nodes[0].summary().unwrap().pool.unwrap();
+        assert_eq!(metadata.vpn_status, VpnProbeStatus::Unknown, "{name}");
+        assert!(metadata.scheduled_probe.is_none(), "{name}");
+    }
+    for (name, edit) in [
+        ("attempts", json!({"attempts": null})),
+        ("counts", json!({"successes": 11, "attempts": 10})),
+        ("success without time", json!({"last_success_at": null})),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.edit_servers(|document| {
+            let node = &mut document["servers"][0];
+            let mut probe = sweep(node, Some(time), time);
+            for (key, value) in edit.as_object().unwrap() {
+                probe[key] = value.clone();
+            }
+            node["local_vpn_probe"] = probe;
+        });
+        let metadata = fixture.pool().nodes[0].summary().unwrap().pool.unwrap();
+        assert!(metadata.sweep_probe.is_none(), "{name}");
+    }
+}
+
+#[test]
+fn stored_metadata_from_the_tcp_release_still_loads() {
+    let metadata: PoolMetadata = serde_json::from_value(json!({
+        "first_seen_at":"2026-09-13T06:29:46.957Z","last_seen_at":"2026-09-13T06:29:46.957Z",
+        "present_in_latest_source":true,"tcp_status":"reachable",
+        "tcp_checked_at":"2026-09-13T06:29:46.957Z","tcp_connect_ms":20,"in_pool":true}))
+    .unwrap();
+    assert_eq!(metadata.vpn_status, VpnProbeStatus::Unknown);
+    assert!(metadata.vpn_checked_at.is_none() && metadata.scheduled_probe.is_none());
+}
+
+#[test]
+fn udp_selections_are_rejected_in_l4_proxy_mode() {
+    struct Unused;
+    impl crate::chain_exit::store::ProfileCipher for Unused {
+        fn seal(&self, _: uuid::Uuid, _: &[u8]) -> Result<Vec<u8>, crate::chain_exit::ImportError> {
+            unreachable!("VPN Gate selections store no secrets")
+        }
+        fn open(
+            &self,
+            _: uuid::Uuid,
+            _: &[u8],
+        ) -> Result<Zeroizing<Vec<u8>>, crate::chain_exit::ImportError> {
+            unreachable!("VPN Gate selections store no secrets")
+        }
+    }
+    let f = Fixture::new();
+    let p = f.pool();
+    let directory = tempfile::tempdir().unwrap();
+    let store = CatalogueStore::new(directory.path());
+    store.save_pool(&p, 42, RAW_URL, false).unwrap();
+    for (node, udp) in [(&p.nodes[0], false), (&p.nodes[2], true)] {
+        let (summary, wire) = node.configuration(&f.configs[node.config_path()]).unwrap();
+        let selection = node_request(&summary, NodeAction::Prepare).selection();
+        prepare_draft(&store, summary, wire, &CancellationToken::new()).unwrap();
+        store.pin(&selection).unwrap();
+        for mode in [
+            crate::DataPlaneMode::ConnectIp,
+            crate::DataPlaneMode::L4Proxy,
+        ] {
+            let profile = crate::Profile {
+                data_plane: mode,
+                vpn_gate: VpnGateSettings {
+                    enabled: true,
+                    selection: Some(selection.clone()),
+                },
+                ..Default::default()
+            };
+            let result = crate::chain_exit::prepare_selection(directory.path(), &profile, &Unused);
+            if udp && mode == crate::DataPlaneMode::L4Proxy {
+                let error = result.err().unwrap();
+                assert_eq!(
+                    (error.field.as_str(), error.reason.as_str()),
+                    ("data_plane", "connect_ip_required")
+                );
+            } else {
+                let (_, prepared) = result.unwrap().unwrap();
+                assert_eq!(prepared.protocol.requires_udp(), udp);
+            }
+        }
     }
 }

@@ -10,11 +10,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/app_strings.dart';
 import '../core/user_facing_errors.dart';
 import '../models/app_models.dart';
+import '../models/endpoint_subscriptions.dart';
+import '../models/scenarios.dart';
 import '../services/engine_client.dart';
 import '../services/gui_startup_observation.dart';
 import '../services/linux_preferences_store.dart';
 import '../services/update_downloader.dart';
 import 'diagnostics_controller.dart';
+import 'endpoint_subscriptions_controller.dart';
 import 'network_quality_controller.dart';
 import 'network_settings_controller.dart';
 import 'scenarios_controller.dart';
@@ -29,7 +32,9 @@ class _AdsRulesWork {
 }
 
 /// A one-shot navigation request, consumed by the shell's leave protection.
-enum ProfilesDestination { root, accounts }
+enum ProfilesDestination { root, accounts, subscriptions }
+
+enum ProfilesTab { scenes, subscriptions }
 
 class AppController extends ChangeNotifier {
   final settingsNavigationRequests = ValueNotifier<int>(0);
@@ -178,6 +183,54 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  /// Whether an account's identity can come from an upstream `config.json`.
+  /// Both the client surface and the Engine must offer it.
+  bool get supportsConfigImport =>
+      _engine is IdentityConfigurationClient &&
+      (engineCapabilities?.warpConfigImport ?? false);
+
+  /// Lets the user choose one `config.json`. Null when the dialog was
+  /// cancelled. The caller owns the returned file and must [wipe] it.
+  Future<IdentityConfigurationFile?> pickIdentityConfiguration() {
+    final engine = _engine;
+    if (engine is IdentityConfigurationClient) {
+      return (engine as IdentityConfigurationClient)
+          .pickIdentityConfiguration();
+    }
+    throw const EngineException(
+      'IMPORT_UNAVAILABLE',
+      'Configuration import is unavailable.',
+    );
+  }
+
+  /// The import client for [file], or the failure the user should see. A file
+  /// the picker could not read never reaches the Engine.
+  IdentityConfigurationClient _configurationClient(
+    IdentityConfigurationFile? file,
+  ) {
+    final engine = _engine;
+    if (engine is! IdentityConfigurationClient ||
+        !(engineCapabilities?.warpConfigImport ?? false)) {
+      throw const EngineException(
+        'IMPORT_UNAVAILABLE',
+        'Configuration import is unavailable.',
+      );
+    }
+    if (file == null) {
+      throw const EngineException(
+        'IMPORT_FILE_REQUIRED',
+        'Choose a configuration file first.',
+      );
+    }
+    if (!file.isUsable) {
+      throw EngineException(
+        file.errorCode ?? 'IMPORT_CONFIG_INVALID',
+        'The configuration file cannot be used.',
+      );
+    }
+    return engine as IdentityConfigurationClient;
+  }
+
   AppController(
     EngineClient engine, {
     UpdateDownloader? updateDownloader,
@@ -218,8 +271,56 @@ class AppController extends ChangeNotifier {
     scenarios.afterActivation = () async {
       await _refreshProfileCatalog();
       await networkSettings.refresh();
+      await endpointSubscriptions.refresh(force: true);
       if (!_disposed) _notifyListeners();
     };
+    endpointSubscriptions = EndpointSubscriptionsController((command) {
+      final engine = _engine;
+      if (engine is! EndpointSubscriptionClient) {
+        return Future.error(
+          const EngineException(
+            'SUBSCRIPTION_UNAVAILABLE',
+            'Endpoint subscriptions are unavailable.',
+          ),
+        );
+      }
+      if (_disposed || _clearing) {
+        return Future.error(
+          const EngineException(
+            'SUBSCRIPTION_CANCELLED',
+            'The endpoint subscription operation was retired.',
+          ),
+        );
+      }
+      final generation = _dataGeneration;
+      final action = command['action'];
+      if (action == 'select_endpoint' || action == 'deactivate') {
+        return networkSettings.enqueue(() {
+          if (_disposed || _clearing || generation != _dataGeneration) {
+            throw const EngineException(
+              'SUBSCRIPTION_CANCELLED',
+              'The endpoint subscription operation was retired.',
+            );
+          }
+          return (engine as EndpointSubscriptionClient)
+              .endpointSubscriptionCommand(command);
+        });
+      }
+      return (engine as EndpointSubscriptionClient).endpointSubscriptionCommand(
+        command,
+      );
+    });
+    endpointSubscriptions.onMutationApplied = () async {
+      await _refreshProfileCatalog();
+      await networkSettings.refresh();
+      await scenarios.refresh();
+      if (!_disposed) _notifyListeners();
+    };
+    endpointSubscriptions.onCatalogChanged = () async {
+      await scenarios.refresh();
+      if (!_disposed) _notifyListeners();
+    };
+    endpointSubscriptions.addListener(_notifyListeners);
     diagnostics.resolveStrings = () => strings;
     networkSettings.addListener(_acceptNetworkSettings);
   }
@@ -291,7 +392,23 @@ class AppController extends ChangeNotifier {
   }
 
   late final ScenariosController scenarios;
+  late final EndpointSubscriptionsController endpointSubscriptions;
   ProfilesDestination? _profilesDestination;
+  ProfilesTab _profilesTab = ProfilesTab.scenes;
+
+  ProfilesTab get profilesTab => _profilesTab;
+
+  void setProfilesTab(ProfilesTab tab) {
+    if (_profilesTab == tab || _disposed) return;
+    _profilesTab = tab;
+    if (tab == ProfilesTab.subscriptions && endpointSubscriptions.supported) {
+      unawaited(endpointSubscriptions.refresh());
+    }
+    _notifyListeners();
+  }
+
+  void openEndpointSubscriptions() =>
+      _requestProfiles(ProfilesDestination.subscriptions);
 
   ProfilesDestination? get pendingProfilesDestination => _profilesDestination;
 
@@ -330,6 +447,7 @@ class AppController extends ChangeNotifier {
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) {
     final engine = _engine;
     if (engine is VpnGateClient) {
@@ -340,6 +458,7 @@ class AppController extends ChangeNotifier {
         limit: limit,
         favoritesOnly: favoritesOnly,
         statusOnly: statusOnly,
+        sort: sort,
       );
     }
     return Future.error(
@@ -417,7 +536,9 @@ class AppController extends ChangeNotifier {
   /// in-flight connection remains cancellable while unrelated writes are busy.
   bool get connectionActionEnabled =>
       _exitCleanup == null &&
-      (!busy || snapshot.isTransitional) &&
+      (!busy ||
+          snapshot.isTransitional ||
+          _pendingConnection?.intent == _connectionIntent) &&
       snapshot.phase != ConnectionPhase.disconnecting &&
       snapshot.errorCode != 'WINDOWS_RECOVERY_BLOCKED';
 
@@ -451,6 +572,18 @@ class AppController extends ChangeNotifier {
   bool _startupUpdateCheckStarted = false;
   bool _disposed = false;
   int _connectionIntent = 0;
+  _ConnectionCommand? _pendingConnection;
+  bool _verifyConnectionErrorsAfterCancel = false;
+  int? _proxyCleanupIntent;
+  bool get hasPendingConnectionStart {
+    final command = _pendingConnection;
+    return command != null &&
+        command.intent == _connectionIntent &&
+        !command.stopping &&
+        (snapshot.isTransitional ||
+            (!command.sawChange && !command.acknowledged));
+  }
+
   Future<void>? _exitCleanup;
   final Set<Completer<void>> _pendingOperations = {};
 
@@ -622,8 +755,20 @@ class AppController extends ChangeNotifier {
   void _setSnapshot(EngineSnapshot value, {bool observeQuality = true}) {
     _snapshotRevision++;
     final becameConnected = !_snapshot.isConnected && value.isConnected;
+    // Probe results describe one network path. Every snapshot source (event
+    // stream or polling) retires them when the session settles elsewhere.
+    if (value.phase != _snapshot.phase &&
+        (value.phase == ConnectionPhase.disconnected ||
+            value.phase == ConnectionPhase.connected ||
+            value.phase == ConnectionPhase.error)) {
+      endpointSubscriptions.invalidateProbeResults();
+    }
+    final banner = _connectionBanner(value);
     _snapshot = value;
-    if (value.isConnected && _lastErrorFromConnection) lastError = null;
+    if (value.isConnected || value.phase == ConnectionPhase.disconnected) {
+      _proxyCleanupIntent = null;
+      if (_lastErrorFromConnection) lastError = null;
+    }
     if (becameConnected && initialized) {
       unawaited(maintainAdsRules());
       if (identityState(activeProfileId) == ProfileIdentityState.locked) {
@@ -634,16 +779,11 @@ class AppController extends ChangeNotifier {
         );
       }
     }
-    if (value.phase == ConnectionPhase.error &&
-        (value.errorCode != null || value.warning?.isNotEmpty == true)) {
-      _setConnectionError(
-        userFacingFailure(
-          strings,
-          code: value.errorCode,
-          details: value.warning,
-        ),
-      );
+    final errorKey = value.connectionErrorKey;
+    if (errorKey != _dismissedConnectionErrorKey) {
+      _dismissedConnectionErrorKey = null;
     }
+    if (banner != null) _setConnectionError(banner);
     quality.updateConnection(value, observeQuality: observeQuality);
   }
 
@@ -657,6 +797,7 @@ class AppController extends ChangeNotifier {
   set engineCapabilities(EngineCapabilities? value) {
     _engineCapabilities = value;
     scenarios.setSupported(value?.connectionScenarios ?? false);
+    endpointSubscriptions.setCapabilities(value);
     _syncScenarioVisibility();
     quality.setEnabled(value?.networkQuality ?? false);
     final newlySupported =
@@ -674,6 +815,7 @@ class AppController extends ChangeNotifier {
   ];
   String? _lastError;
   bool _lastErrorFromConnection = false;
+  String? _dismissedConnectionErrorKey;
   String? get lastError => _lastError;
   set lastError(String? value) {
     _lastError = value;
@@ -683,6 +825,22 @@ class AppController extends ChangeNotifier {
   void _setConnectionError(String message) {
     lastError = message;
     _lastErrorFromConnection = true;
+  }
+
+  String? _connectionBanner(EngineSnapshot next) {
+    final key = next.connectionErrorKey;
+    if (key == null || key == _dismissedConnectionErrorKey) return null;
+    // An unchanged runtime failure must not replace a separate operation's
+    // message, including during the status read following permission preflight.
+    if (!_lastErrorFromConnection && key == snapshot.connectionErrorKey) {
+      return null;
+    }
+    return userFacingFailure(
+      strings,
+      code: next.errorCode,
+      details: next.warning,
+      protonContext: next.failure?.sanitizedDetail,
+    );
   }
 
   String? lastNotice;
@@ -767,15 +925,53 @@ class AppController extends ChangeNotifier {
     return _hydrateAccount(account);
   }
 
+  EndpointSubscriptionTier? get activeAccountSubscriptionTier =>
+      accountSubscriptionTierFor(activeProfile.id);
+
+  EndpointSubscriptionTier? accountSubscriptionTierFor(String accountId) {
+    final identity = identityStatus(accountId);
+    if (identity.provider == IdentityProvider.zeroTrust) {
+      return EndpointSubscriptionTier.zeroTrust;
+    }
+    return switch (identity.licenseState) {
+      LicenseState.free => EndpointSubscriptionTier.free,
+      LicenseState.warpPlus => EndpointSubscriptionTier.plus,
+      _ => null,
+    };
+  }
+
   UsqueProfile _hydrateAccount(UsqueProfile account) {
     final zeroTrust =
         identityStatus(account.id).provider == IdentityProvider.zeroTrust;
+    final subCatalog = endpointSubscriptions.catalog;
+    // The catalogue reports the Engine's latest binding for its active
+    // account. It supersedes a cached account copy that may predate a
+    // deactivate, delete or tier change performed outside a settings save.
+    final catalogOwnsAccount =
+        subCatalog != null && subCatalog.activeAccountId == account.id;
+    final String? subId;
+    if (zeroTrust) {
+      subId = catalogOwnsAccount
+          ? subCatalog.activeSubscriptionId
+          : account.endpointSubscriptionId;
+    } else if (accountSubscriptionTierFor(account.id) == null) {
+      subId = null;
+    } else if (catalogOwnsAccount) {
+      subId = subCatalog.activeSubscriptionId;
+    } else {
+      subId = sharedNetwork.endpointSubscriptionId;
+    }
     return sharedNetwork.copyWith(
       id: account.id,
       name: account.name,
-      endpointSelection: zeroTrust
+      // The Engine keeps the underlying Automatic/Preset/Manual fallback in
+      // shared storage and forces Custom only while a subscription is bound.
+      endpointSelection: zeroTrust || subId != null
           ? EndpointSelection.custom
           : sharedNetwork.endpointSelection,
+      endpointSubscriptionId: subId,
+      clearEndpointSubscriptionId: subId == null,
+      clearEndpointPresetRegion: subId != null,
       endpointIpv4: zeroTrust
           ? account.endpointIpv4
           : sharedNetwork.endpointIpv4,
@@ -789,9 +985,10 @@ class AppController extends ChangeNotifier {
   /// or a saved reset cannot describe what the active session is using.
   bool get hasCustomZeroTrustEndpointRisk {
     bool custom(UsqueProfile profile, {bool fallback = false}) {
-      if (profile.endpointPresetRegion != null && !fallback) return false;
       final identity = identityStatus(profile.id);
       if (identity.provider != IdentityProvider.zeroTrust) return false;
+      if (profile.endpointSubscriptionId != null) return true;
+      if (profile.endpointPresetRegion != null && !fallback) return false;
       final registeredV4 = InternetAddress.tryParse(
         identity.registeredEndpointIpv4,
       );
@@ -837,6 +1034,8 @@ class AppController extends ChangeNotifier {
         ? source.copyWith(
             endpointIpv4: UsqueProfile.defaultEndpointIpv4,
             endpointIpv6: UsqueProfile.defaultEndpointIpv6,
+            // Zero Trust bindings are account-owned, never shared settings.
+            clearEndpointSubscriptionId: true,
           )
         : source;
   }
@@ -861,10 +1060,16 @@ class AppController extends ChangeNotifier {
             account.copyWith(
               endpointIpv4: accountProfile.endpointIpv4,
               endpointIpv6: accountProfile.endpointIpv6,
+              endpointSubscriptionId: accountProfile.endpointSubscriptionId,
+              clearEndpointSubscriptionId:
+                  accountProfile.endpointSubscriptionId == null,
             )
           else
             account,
       ];
+    }
+    if (endpointSubscriptions.supported) {
+      unawaited(endpointSubscriptions.refresh(force: true));
     }
     final stored = state?.sharedNetwork ?? state?.storedProfile;
     if (stored != null) {
@@ -876,6 +1081,9 @@ class AppController extends ChangeNotifier {
           ? stored.copyWith(
               endpointIpv4: sharedNetwork.endpointIpv4,
               endpointIpv6: sharedNetwork.endpointIpv6,
+              endpointSubscriptionId: sharedNetwork.endpointSubscriptionId,
+              clearEndpointSubscriptionId:
+                  sharedNetwork.endpointSubscriptionId == null,
             )
           : stored;
     }
@@ -1247,6 +1455,7 @@ class AppController extends ChangeNotifier {
     String? licenseKey,
     String? teamName,
     String? callbackUri,
+    IdentityConfigurationFile? configuration,
   }) async {
     if (_disposed || _clearing || _onboardingSubmitting) return false;
     if (!onboardingTermsAccepted) {
@@ -1303,6 +1512,10 @@ class AppController extends ChangeNotifier {
                   onboardingPhase == OnboardingPhase.unavailable) {
                 return;
               }
+              // An unusable file fails here, before any setup state changes.
+              if (method == IdentityProvisioningMethod.importConfig) {
+                _configurationClient(configuration);
+              }
               final profileId = _onboardingProfileId ?? activeProfileId;
               final profile = profiles.firstWhere(
                 (profile) => profile.id == profileId,
@@ -1325,15 +1538,25 @@ class AppController extends ChangeNotifier {
               onboardingPhase = OnboardingPhase.submitting;
               _notifyListeners();
               try {
-                final state = await (engine as InitialIdentityClient)
-                    .initializeIdentity(
-                      profile,
-                      operationId: _onboardingOperationId!,
-                      method: method,
-                      licenseKey: licenseKey,
-                      teamName: teamName,
-                      callbackUri: callbackUri,
-                    );
+                final operationId = _onboardingOperationId!;
+                final state = method == IdentityProvisioningMethod.importConfig
+                    ? await _configurationClient(
+                        configuration,
+                      ).initializeIdentityFromConfiguration(
+                        profile,
+                        operationId: operationId,
+                        file: configuration!,
+                        teamName: teamName,
+                      )
+                    : await (engine as InitialIdentityClient)
+                          .initializeIdentity(
+                            profile,
+                            operationId: operationId,
+                            method: method,
+                            licenseKey: licenseKey,
+                            teamName: teamName,
+                            callbackUri: callbackUri,
+                          );
                 if (_disposed || generation != _dataGeneration || _clearing) {
                   return;
                 }
@@ -1648,7 +1871,6 @@ class AppController extends ChangeNotifier {
           const {
             'INITIAL_IDENTITY_UNSUPPORTED',
             'ENGINE_UNAVAILABLE',
-            'FEATURE_REMOVED',
             'INVALID_REQUEST',
           }.contains(error.code);
       onboardingPhase = unsupported
@@ -1743,39 +1965,135 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> connectOrDisconnect({bool background = false}) async {
-    if (!connectionActionEnabled) return;
-    final intent = ++_connectionIntent;
-    if (snapshot.isConnected || snapshot.isTransitional) {
-      snapshot = EngineSnapshot(
-        phase: ConnectionPhase.disconnecting,
-        vpnGate: snapshot.vpnGate,
-        chainExit: snapshot.chainExit,
-        killSwitchState: snapshot.killSwitchState,
-        platformLockdown: snapshot.platformLockdown,
-        alwaysOn: snapshot.alwaysOn,
-      );
-      await _run(() async {
+  bool get needsDisconnectCleanup => _needsDisconnectCleanup(snapshot);
+
+  bool _needsDisconnectCleanup(EngineSnapshot value) =>
+      value.needsDisconnectCleanup ||
+      (_proxyCleanupIntent == _connectionIntent &&
+          value.phase == ConnectionPhase.error &&
+          value.errorCode != 'WINDOWS_RECOVERY_BLOCKED');
+
+  bool _connectionErrorNeedsReadback(EngineSnapshot value) {
+    final code = value.errorCode ?? '';
+    return _verifyConnectionErrorsAfterCancel &&
+        value.phase == ConnectionPhase.error &&
+        (snapshot.phase != ConnectionPhase.error ||
+            value.connectionErrorKey != snapshot.connectionErrorKey) &&
+        !_needsDisconnectCleanup(value) &&
+        !code.startsWith('WINDOWS_RECOVERY_') &&
+        !code.startsWith('SYSTEM_PROXY_') &&
+        code != 'MACOS_PROXY_AGENT_REQUIRED';
+  }
+
+  bool get canDisconnectProtectedError =>
+      snapshot.phase == ConnectionPhase.error &&
+      snapshot.errorCode != 'WINDOWS_RECOVERY_BLOCKED' &&
+      (snapshot.killSwitchState == 'active' ||
+          snapshot.killSwitchState == 'error' ||
+          snapshot.tunnelInterfacePresent ||
+          needsDisconnectCleanup);
+
+  bool get connectionActionDisconnects =>
+      snapshot.isConnected ||
+      snapshot.isTransitional ||
+      hasPendingConnectionStart ||
+      canDisconnectProtectedError;
+
+  Future<void> disconnect() async {
+    if (_exitCleanup != null ||
+        snapshot.phase == ConnectionPhase.disconnecting) {
+      return;
+    }
+    if (!snapshot.isConnected &&
+        !snapshot.isTransitional &&
+        !hasPendingConnectionStart &&
+        !canDisconnectProtectedError) {
+      return;
+    }
+    _verifyConnectionErrorsAfterCancel =
+        snapshot.isTransitional || hasPendingConnectionStart;
+    final retryingProxyCleanup = _proxyCleanupIntent == _connectionIntent;
+    final stop = _ConnectionCommand(
+      ++_connectionIntent,
+      _pendingConnection?.latest ?? snapshot,
+      stopping: true,
+    );
+    if (retryingProxyCleanup) _proxyCleanupIntent = stop.intent;
+    _pendingConnection = stop;
+    _dismissedConnectionErrorKey = null;
+    snapshot = EngineSnapshot(
+      phase: ConnectionPhase.disconnecting,
+      vpnGate: snapshot.vpnGate,
+      chainExit: snapshot.chainExit,
+      killSwitchState: snapshot.killSwitchState,
+      tunnelInterfacePresent: snapshot.tunnelInterfacePresent,
+      platformLockdown: snapshot.platformLockdown,
+      alwaysOn: snapshot.alwaysOn,
+    );
+    await _run(
+      () async {
         _userDisconnectedThisSession = true;
-        final next = await _engine.disconnect();
-        if (intent != _connectionIntent) return;
-        snapshot = next;
+        stop.dispatch();
+        await _acceptConnectionReply(stop, await _engine.disconnect());
+        if (stop.intent != _connectionIntent) return;
         if (snapshot.phase == ConnectionPhase.disconnected &&
             !snapshotStreamDegraded) {
           _stopPolling();
         } else if (!_engine.supportsSnapshotEvents || snapshotStreamDegraded) {
           _startPolling(force: snapshotStreamDegraded);
         }
-      }, connectionIntent: intent);
+      },
+      connectionIntent: stop.intent,
+      connectionCommand: stop,
+    );
+  }
+
+  Future<void> connectOrDisconnect({bool background = false}) async {
+    if (!connectionActionEnabled) return;
+    if (snapshot.isConnected ||
+        snapshot.isTransitional ||
+        hasPendingConnectionStart ||
+        needsDisconnectCleanup) {
+      await disconnect();
       return;
     }
+    await _startConnection(retry: false, background: background);
+  }
 
-    snapshot = const EngineSnapshot(phase: ConnectionPhase.preparing);
-    _notifyListeners();
+  Future<void> retry() =>
+      needsDisconnectCleanup ? disconnect() : _startConnection(retry: true);
+
+  Future<void> _startConnection({
+    required bool retry,
+    bool background = false,
+  }) async {
+    if (_disposed || _clearing || _exitCleanup != null) return;
+    final start = _ConnectionCommand(
+      ++_connectionIntent,
+      _pendingConnection?.latest ?? snapshot,
+    );
+    _pendingConnection = start;
+    _dismissedConnectionErrorKey = null;
+    snapshot = EngineSnapshot(
+      phase: retry && snapshot.phase == ConnectionPhase.degraded
+          ? ConnectionPhase.reconnecting
+          : ConnectionPhase.preparing,
+      sessionCongestionControl: retry
+          ? snapshot.sessionCongestionControl
+          : null,
+      dataPlane: retry ? snapshot.dataPlane : null,
+      l4: retry ? snapshot.l4 : null,
+      vpnGate: snapshot.vpnGate,
+      chainExit: snapshot.chainExit,
+      killSwitchState: snapshot.killSwitchState,
+      tunnelInterfacePresent: snapshot.tunnelInterfacePresent,
+      platformLockdown: snapshot.platformLockdown,
+      alwaysOn: snapshot.alwaysOn,
+    );
     final success = await _run(
       () => withControlOperation(() async {
         await _ensureConnectionInputs();
-        if (intent != _connectionIntent) return;
+        if (start.intent != _connectionIntent) return;
         await flushProfileWrites();
         if (!await scenarios.synchronizeActivation()) {
           throw EngineException(
@@ -1783,59 +2101,77 @@ class AppController extends ChangeNotifier {
             strings.get('scenario_confirm_before_connect'),
           );
         }
-        if (intent != _connectionIntent) return;
-        if (!identityState(activeProfile.id).canConnect) {
+        if (start.intent != _connectionIntent) return;
+        if (!retry && !identityState(activeProfile.id).canConnect) {
           throw const EngineException(
             'IDENTITY_SETUP_REQUIRED',
             'This profile needs a valid Consumer WARP identity before it can connect.',
           );
         }
         _requireDataPlaneCapability(activeProfile);
+        start.dispatch();
+        final EngineSnapshot reply;
         final engine = _engine;
-        final next =
-            background &&
-                defaultTargetPlatform == TargetPlatform.macOS &&
-                engine is MacosKeychainClient
-            ? await (engine as MacosKeychainClient).connect(
-                activeProfile,
-                background: true,
-              )
-            : await engine.connect(activeProfile);
-        if (intent == _connectionIntent) snapshot = next;
+        if (retry) {
+          reply = await engine.retry();
+        } else if (background &&
+            defaultTargetPlatform == TargetPlatform.macOS &&
+            engine is MacosKeychainClient) {
+          reply = await (engine as MacosKeychainClient).connect(
+            activeProfile,
+            background: true,
+          );
+        } else {
+          reply = await engine.connect(activeProfile);
+        }
+        await _acceptConnectionReply(start, reply);
       }),
-      connectionIntent: intent,
+      connectionIntent: start.intent,
+      connectionCommand: start,
     );
-    if (success && (snapshot.isConnected || snapshot.isTransitional)) {
-      if (!_engine.supportsSnapshotEvents || snapshotStreamDegraded) {
-        _startPolling(force: snapshotStreamDegraded);
-      }
+    if (success &&
+        start.intent == _connectionIntent &&
+        (snapshot.isConnected || snapshot.isTransitional) &&
+        (!_engine.supportsSnapshotEvents || snapshotStreamDegraded)) {
+      _startPolling(force: snapshotStreamDegraded);
     }
   }
 
-  Future<void> retry() async {
-    if (_exitCleanup != null) return;
-    final intent = ++_connectionIntent;
-    final success = await _run(
-      () => withControlOperation(() async {
-        await _ensureConnectionInputs();
-        await flushProfileWrites();
-        if (!await scenarios.synchronizeActivation()) {
-          throw EngineException(
-            'SCENARIO_RESULT_UNKNOWN',
-            strings.get('scenario_confirm_before_connect'),
-          );
-        }
-        if (intent != _connectionIntent) return;
-        _requireDataPlaneCapability(activeProfile);
-        final next = await _engine.retry();
-        if (intent == _connectionIntent) snapshot = next;
-      }),
-      connectionIntent: intent,
-    );
-    if (success && (snapshot.isConnected || snapshot.isTransitional)) {
-      if (!_engine.supportsSnapshotEvents || snapshotStreamDegraded) {
-        _startPolling(force: snapshotStreamDegraded);
+  Future<void> _acceptConnectionReply(
+    _ConnectionCommand command,
+    EngineSnapshot reply,
+  ) async {
+    if (command.intent != _connectionIntent) return;
+    command.acknowledged = true;
+    final observed = command.afterDispatch;
+    // Retire polls initiated before this acknowledgement. Both control reads
+    // and stream events can carry a newer state than the command's reply.
+    _snapshotRevision++;
+    if (observed == null || observed == reply) {
+      command.latest = observed ?? reply;
+      snapshot = command.latest;
+      return;
+    }
+    if (!command.sawChange) {
+      command.latest = command.stopping && _needsDisconnectCleanup(observed)
+          ? observed
+          : reply;
+      snapshot = command.latest;
+    }
+
+    // These channels share no sequence number. Read after the reply instead
+    // of inferring chronology from Connected, Disconnected or Error.
+    _notifyListeners();
+    final observations = command.acceptedObservations;
+    try {
+      final confirmed = await _engine.snapshot();
+      if (command.intent == _connectionIntent &&
+          command.acceptedObservations == observations) {
+        command.latest = confirmed;
+        snapshot = confirmed;
       }
+    } on Exception {
+      // Keep the accepted reply or the latest independent observation.
     }
   }
 
@@ -1924,6 +2260,16 @@ class AppController extends ChangeNotifier {
         return;
       }
       _initialStatusLoaded = true;
+      final command = _pendingConnection;
+      if (command != null &&
+          !command.observe(
+            next,
+            defer:
+                command.awaitingStopReply &&
+                _connectionErrorNeedsReadback(next),
+          )) {
+        return;
+      }
       _setSnapshot(
         next,
         observeQuality: uiObservation == _uiObservationGeneration,
@@ -2097,6 +2443,8 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Re-reads the catalog. An import never changes the shared network: the
+  /// endpoint pair of a Consumer `config.json` is saved as a scene.
   Future<void> _refreshProfileCatalog() async {
     if (_clearing) return;
     final generation = _dataGeneration;
@@ -2115,6 +2463,9 @@ class AppController extends ChangeNotifier {
       apply();
     }
     scenarios.invalidate();
+    if (endpointSubscriptions.supported) {
+      unawaited(endpointSubscriptions.refresh(force: true));
+    }
   }
 
   void _rememberManagedAccounts() {
@@ -2123,6 +2474,62 @@ class AppController extends ChangeNotifier {
           .where((entry) => entry.value.provider == IdentityProvider.zeroTrust)
           .map((entry) => entry.key),
     );
+  }
+
+  /// Whether the scene library has no room for the scene a Consumer
+  /// `config.json` import would save. The import still succeeds without it.
+  bool get importSceneLibraryFull =>
+      scenarios.supported &&
+      (scenarios.catalog?.scenarios.length ?? 0) >= kMaxScenarios;
+
+  /// A config.json import refuses a file of the other account type with the
+  /// general provider-change code. Name it as the import's own failure.
+  Future<T> _importing<T>(Future<T> Function() import) async {
+    try {
+      return await import();
+    } on EngineException catch (error) {
+      if (error.code != 'IDENTITY_PROVIDER_CHANGE_UNSUPPORTED') rethrow;
+      throw EngineException(
+        'IMPORT_PROVIDER_MISMATCH',
+        error.message,
+        retryable: error.retryable,
+      );
+    }
+  }
+
+  /// The scenes already bound to [accountId], read before an import so a new
+  /// one can be told apart afterwards. Null when scenes cannot be read.
+  Future<Set<String>?> _scenesBoundTo(String accountId) async {
+    if (!scenarios.supported) return null;
+    await scenarios.refresh();
+    final catalog = scenarios.catalog;
+    if (catalog == null || scenarios.queryUnconfirmed) return null;
+    return {
+      for (final scene in catalog.scenarios)
+        if (scene.boundAccountId == accountId) scene.id,
+    };
+  }
+
+  /// Names the scene a Consumer import saved for [accountId], if it saved one.
+  /// [before] are the scenes bound to it before the import.
+  Future<void> _announceImportedScene(
+    String accountId,
+    Set<String>? before,
+  ) async {
+    if (before == null || !scenarios.supported || _disposed) return;
+    await scenarios.refreshAfterChange();
+    if (_disposed) return;
+    final added = scenarios.catalog?.scenarios
+        .where(
+          (scene) =>
+              scene.boundAccountId == accountId && !before.contains(scene.id),
+        )
+        .firstOrNull;
+    if (added == null) return;
+    lastNotice = strings
+        .get('cfg_scene_saved')
+        .replaceAll('{scene}', added.name);
+    _notifyListeners();
   }
 
   Future<void> checkForUpdates() async {
@@ -2546,6 +2953,8 @@ class AppController extends ChangeNotifier {
   Future<bool> clearAllData() async {
     if (_clearing || _disposed) return false;
     _clearing = true;
+    _pendingConnection = null;
+    _verifyConnectionErrorsAfterCancel = false;
     _adsTimer?.cancel();
     _adsWork = null;
     adsRulesBusy = false;
@@ -2575,6 +2984,8 @@ class AppController extends ChangeNotifier {
     diagnostics.suspendForReset();
     networkSettings.suspendForReset();
     scenarios.reset();
+    endpointSubscriptions.reset();
+    _profilesTab = ProfilesTab.scenes;
     _profilesDestination = null;
     _updateOperationGeneration++;
     _updateCancellation?.cancel();
@@ -2797,6 +3208,7 @@ class AppController extends ChangeNotifier {
     bool affectsConnection = true,
     int? connectionIntent,
     bool allowDuringClear = false,
+    _ConnectionCommand? connectionCommand,
   }) async {
     if (_exitCleanup != null || (_clearing && !allowDuringClear)) return false;
     final completion = Completer<void>();
@@ -2814,16 +3226,72 @@ class AppController extends ChangeNotifier {
       if (connectionIntent != null && connectionIntent != _connectionIntent) {
         return false;
       }
-      if (connectionIntent != null &&
+      final connectionStart = connectionCommand?.stopping == false
+          ? connectionCommand
+          : null;
+      final proxyRestoreFailed =
+          connectionCommand?.stopping == true &&
+          error is EngineException &&
+          (error.code.startsWith('SYSTEM_PROXY_') ||
+              error.code == 'MACOS_PROXY_AGENT_REQUIRED');
+      if (proxyRestoreFailed) _proxyCleanupIntent = connectionIntent;
+      final cleanupRejected =
+          proxyRestoreFailed ||
+          connectionCommand?.stopping == true &&
+              error is EngineException &&
+              EngineSnapshot.isDisconnectCleanupError(error.code);
+      final observed = connectionCommand?.latest;
+      if (connectionCommand?.stopping == true &&
+          observed != null &&
+          _needsDisconnectCleanup(observed) &&
+          _ConnectionCommand.replyUnavailable(error)) {
+        // Losing the reply cannot discharge cleanup known before or during Stop.
+        snapshot = observed;
+        return false;
+      }
+      if (connectionStart != null &&
           error is EngineException &&
           (error.code == 'VPN_PERMISSION_CANCELLED' ||
               error.code == 'VPN_PERMISSION_DENIED')) {
-        snapshot = const EngineSnapshot(phase: ConnectionPhase.disconnected);
-        lastError = null;
+        snapshot = connectionStart.latest;
+        if (snapshot.phase != ConnectionPhase.disconnected) {
+          unawaited(refreshSnapshot(silent: true));
+        }
+        if (snapshot.phase != ConnectionPhase.error) lastError = null;
         return false;
       }
       final message = userFacingError(strings, error);
-      if (affectsConnection && snapshot.phase != ConnectionPhase.disconnected) {
+      const preDispatchPreservingCodes = <String>{
+        'PROFILE_STORE_FAILED',
+        'VPN_PERMISSION_LAUNCH_FAILED',
+        'VPN_PERMISSION_IN_PROGRESS',
+      };
+      final preservesActiveSession =
+          connectionStart != null &&
+          (connectionStart.sawChange ||
+              (connectionStart.latest.phase != ConnectionPhase.disconnected ||
+                      connectionStart.initial.phase !=
+                          ConnectionPhase.disconnected) &&
+                  (!connectionStart.dispatched ||
+                      error is EngineException &&
+                          preDispatchPreservingCodes.contains(error.code)));
+      if (preservesActiveSession) {
+        snapshot = connectionStart.latest;
+        unawaited(refreshSnapshot(silent: true));
+        // The observed session can settle a fresh Connect whose reply was lost.
+        if (connectionStart.dispatched &&
+            (connectionStart.initial.phase == ConnectionPhase.disconnected ||
+                connectionStart.initial.phase == ConnectionPhase.error) &&
+            _ConnectionCommand.replyUnavailable(error)) {
+          if (snapshot.isConnected) return true;
+          _setConnectionError(message);
+        } else {
+          lastError = message;
+        }
+        return false;
+      }
+      if (affectsConnection &&
+          (snapshot.phase != ConnectionPhase.disconnected || cleanupRejected)) {
         snapshot = EngineSnapshot(
           phase: ConnectionPhase.error,
           sessionCongestionControl: snapshot.sessionCongestionControl,
@@ -2831,6 +3299,10 @@ class AppController extends ChangeNotifier {
           l4: snapshot.l4,
           vpnGate: snapshot.vpnGate,
           chainExit: snapshot.chainExit,
+          killSwitchState: snapshot.killSwitchState,
+          tunnelInterfacePresent: snapshot.tunnelInterfacePresent,
+          platformLockdown: snapshot.platformLockdown,
+          alwaysOn: snapshot.alwaysOn,
           warning: message,
           errorCode: error is EngineException ? error.code : null,
           errorRetryable: error is EngineException ? error.retryable : null,
@@ -2845,6 +3317,10 @@ class AppController extends ChangeNotifier {
       }
       return false;
     } finally {
+      if (connectionCommand != null &&
+          identical(_pendingConnection, connectionCommand)) {
+        _pendingConnection = null;
+      }
       _pendingOperations.remove(completion);
       completion.complete();
       if (generation == _dataGeneration) _activeOperations -= 1;
@@ -2854,6 +3330,9 @@ class AppController extends ChangeNotifier {
   }
 
   void clearError() {
+    if (_lastErrorFromConnection) {
+      _dismissedConnectionErrorKey = snapshot.connectionErrorKey;
+    }
     lastError = null;
     _notifyListeners();
   }
@@ -2977,9 +3456,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void noteTrayAvailability(bool available) {
+  /// Applies a tray host change. A lost host suspends close-to-tray without
+  /// changing the saved preference; [closeToTray] restores the effective value
+  /// reported by the native shell when a host returns.
+  void noteTrayAvailability(bool available, {bool? closeToTray}) {
     trayAvailable = available;
-    if (!available) closeToTray = false;
+    if (!available) {
+      this.closeToTray = false;
+    } else if (closeToTray != null) {
+      this.closeToTray = closeToTray;
+    }
     _notifyListeners();
   }
 
@@ -3040,6 +3526,40 @@ class AppController extends ChangeNotifier {
   ProfileIdentityState identityState(String profileId) =>
       profileIdentityStates[profileId] ?? ProfileIdentityState.missing;
 
+  /// macOS asks once per Usque build before the Engine may open saved
+  /// accounts. One approval opens every account, so the request can come from
+  /// an explained action instead of from the middle of a connection attempt.
+  bool get keychainAccessPending =>
+      defaultTargetPlatform == TargetPlatform.macOS &&
+      _engine is MacosKeychainClient &&
+      !profileIdentitiesLoading &&
+      profiles.any(
+        (profile) => identityState(profile.id) == ProfileIdentityState.locked,
+      );
+
+  /// A read-only identity check that may show the single Keychain dialog.
+  Future<bool> allowKeychainAccess() async {
+    final engine = _engine;
+    if (busy || !keychainAccessPending || engine is! MacosKeychainClient) {
+      return false;
+    }
+    final target = identityState(activeProfileId) == ProfileIdentityState.locked
+        ? activeProfileId
+        : profiles
+              .firstWhere(
+                (profile) =>
+                    identityState(profile.id) == ProfileIdentityState.locked,
+              )
+              .id;
+    return _run(() async {
+      await (engine as MacosKeychainClient).getInitialIdentityState(
+        target,
+        allowKeychainInteraction: true,
+      );
+      await _refreshProfileCatalog();
+    }, affectsConnection: false);
+  }
+
   ProfileIdentityStatus identityStatus(String profileId) =>
       profileIdentityStatuses[profileId] ??
       ProfileIdentityStatus(state: identityState(profileId));
@@ -3050,20 +3570,44 @@ class AppController extends ChangeNotifier {
     String? licenseKey,
     String? teamName,
     String? callbackUri,
+    IdentityConfigurationFile? configuration,
   }) async {
     final normalized = name.trim();
     if (normalized.isEmpty || normalized.runes.length > 64) return false;
     final profile = sharedNetwork.copyWith(id: _newUuidV4(), name: normalized);
     final generation = _dataGeneration;
+    final imported = method == IdentityProvisioningMethod.importConfig;
     ProfileCatalog? catalog;
     final success = await _run(() async {
-      catalog = await _engine.createProfileWithIdentity(
-        profile,
-        method: method,
-        licenseKey: licenseKey,
-        teamName: teamName,
-        callbackUri: callbackUri,
-      );
+      try {
+        catalog = imported
+            ? await _importing(
+                () => _configurationClient(configuration)
+                    .createProfileFromConfiguration(
+                      profile,
+                      file: configuration!,
+                      teamName: teamName,
+                    ),
+              )
+            : await _engine.createProfileWithIdentity(
+                profile,
+                method: method,
+                licenseKey: licenseKey,
+                teamName: teamName,
+                callbackUri: callbackUri,
+              );
+      } on Object {
+        // The account can be saved even though its reply was lost; Android
+        // never rolls back a committed account. Show it if it is there.
+        if (!_disposed && generation == _dataGeneration && !_clearing) {
+          try {
+            await _refreshProfileCatalog();
+          } on Object {
+            // Report the original failure.
+          }
+        }
+        rethrow;
+      }
       if (_disposed || generation != _dataGeneration || _clearing) return;
       _profilesLoaded = true;
       profiles = catalog!.profiles;
@@ -3075,6 +3619,10 @@ class AppController extends ChangeNotifier {
         apply();
       }
     }, affectsConnection: false);
+    // A new account has no scenes yet, so any scene bound to it is new.
+    if (success && imported) {
+      await _announceImportedScene(profile.id, const <String>{});
+    }
     return success;
   }
 
@@ -3084,21 +3632,36 @@ class AppController extends ChangeNotifier {
     String? licenseKey,
     String? teamName,
     String? callbackUri,
+    IdentityConfigurationFile? configuration,
   }) async {
-    return _run(
+    final imported = method == IdentityProvisioningMethod.importConfig;
+    // A repaired account can already have scenes of its own.
+    final before = imported ? await _scenesBoundTo(profile.id) : null;
+    final success = await _run(
       () => _mutateIdentity(
         profile.id,
-        () => _engine.provisionIdentity(
-          profile,
-          method: method,
-          licenseKey: licenseKey,
-          teamName: teamName,
-          callbackUri: callbackUri,
-        ),
+        () => imported
+            ? _importing(
+                () => _configurationClient(configuration)
+                    .provisionIdentityFromConfiguration(
+                      profile,
+                      file: configuration!,
+                      teamName: teamName,
+                    ),
+              )
+            : _engine.provisionIdentity(
+                profile,
+                method: method,
+                licenseKey: licenseKey,
+                teamName: teamName,
+                callbackUri: callbackUri,
+              ),
       ),
       affectsConnection: false,
       connectionIntent: _connectionIntent,
     );
+    if (success && imported) await _announceImportedScene(profile.id, before);
+    return success;
   }
 
   Object createZeroTrustLoginOwner() {
@@ -3258,6 +3821,19 @@ class AppController extends ChangeNotifier {
         return false;
       }
     }
+    if (updated.endpointSubscriptionId != null) {
+      if (engineCapabilities == null) await _refreshCapabilities();
+      if (!(engineCapabilities?.endpointSubscriptions ?? false)) {
+        lastError = strings.get('sub_err_unavailable');
+        _notifyListeners();
+        return false;
+      }
+      if (accountSubscriptionTierFor(updated.id) == null) {
+        lastError = strings.get('sub_verify_account');
+        _notifyListeners();
+        return false;
+      }
+    }
     if (updated.endpointSelection == EndpointSelection.automatic &&
         identityStatus(updated.id).provider != IdentityProvider.zeroTrust) {
       if (engineCapabilities == null) await _refreshCapabilities();
@@ -3311,6 +3887,9 @@ class AppController extends ChangeNotifier {
       } else {
         _adsTimer?.cancel();
       }
+      if (endpointSubscriptions.supported) {
+        unawaited(endpointSubscriptions.refresh(force: true));
+      }
     }
     return saved;
   }
@@ -3321,12 +3900,17 @@ class AppController extends ChangeNotifier {
       _connectionIntent++;
       activeProfileId = id;
       scenarios.invalidate();
+      endpointSubscriptions.invalidateProbeResults();
       _notifyListeners();
-      _queueProfileMutation(
-        () => _engine.setActiveProfile(id),
-        optimistic: () {
-          if (profiles.any((p) => p.id == id)) activeProfileId = id;
-        },
+      // Read the catalogue only after the Engine switched accounts; an
+      // earlier read would describe the previous account's binding.
+      unawaited(
+        _queueProfileMutation(
+          () => _engine.setActiveProfile(id),
+          optimistic: () {
+            if (profiles.any((p) => p.id == id)) activeProfileId = id;
+          },
+        ).then(_refreshSubscriptionsAfterMutation),
       );
     }
   }
@@ -3346,8 +3930,9 @@ class AppController extends ChangeNotifier {
     if (activeProfileId == id) {
       activeProfileId = profiles.first.id;
     }
+    endpointSubscriptions.invalidateProbeResults();
     _notifyListeners();
-    _queueProfileMutation(
+    final mutation = _queueProfileMutation(
       () => _engine.deleteProfile(id),
       optimistic: () {
         profiles = profiles.where((p) => p.id != id).toList();
@@ -3358,7 +3943,14 @@ class AppController extends ChangeNotifier {
         }
       },
     );
+    unawaited(mutation.then(_refreshSubscriptionsAfterMutation));
     return true;
+  }
+
+  void _refreshSubscriptionsAfterMutation(bool committed) {
+    if (committed && !_disposed && endpointSubscriptions.supported) {
+      unawaited(endpointSubscriptions.refresh(force: true));
+    }
   }
 
   Future<bool> _queueProfileMutation(
@@ -3517,7 +4109,10 @@ class AppController extends ChangeNotifier {
         generation != _snapshotSubscriptionGeneration) {
       return;
     }
-    if (event.snapshot != null || event.networkQuality != null) {
+    final next = event.snapshot;
+    final deferError = next != null && _connectionErrorNeedsReadback(next);
+    // Repeated unconfirmed snapshots must not invalidate their status read.
+    if ((next != null && !deferError) || event.networkQuality != null) {
       _snapshotRevision++;
     }
     _snapshotStreamEstablished = true;
@@ -3557,25 +4152,25 @@ class AppController extends ChangeNotifier {
     if (event.networkSettings != null) {
       networkSettings.accept(event.networkSettings!);
     }
-    final next = event.snapshot;
-    if (next != null) _initialStatusLoaded = true;
-    if (next == null) {
+    if (event.endpointSubscriptionProbeProgress case final progress?) {
+      endpointSubscriptions.acceptProbeProgress(progress);
+    }
+    final command = _pendingConnection;
+    // An error may have been sampled before Stop and delivered after its reply.
+    // While Stop is pending, its reply reconciles deferred observations.
+    if (deferError && command?.awaitingStopReply != true) {
+      unawaited(refreshSnapshot(silent: true));
+    }
+    if (next != null && !deferError) _initialStatusLoaded = true;
+    if (next == null ||
+        !(command?.observe(next, defer: deferError) ?? !deferError)) {
       if ((wasDegraded || handledNetworkQuality || handledCapabilities) &&
           !handledGeoProgress) {
         _notifyListeners();
       }
       return;
     }
-    final nextError =
-        next.phase == ConnectionPhase.error &&
-            (next.warning?.trim().isNotEmpty ?? false)
-        ? userFacingFailure(
-            strings,
-            code: next.errorCode,
-            details: next.warning,
-            protonContext: next.failure?.sanitizedDetail,
-          )
-        : null;
+    final nextError = _connectionBanner(next);
     final errorChanged = nextError != null && nextError != lastError;
     // Presentation equality intentionally ignores quality timestamps. The
     // observation stream must still ingest an unchanged, newly sampled frame,
@@ -3591,9 +4186,6 @@ class AppController extends ChangeNotifier {
       return;
     }
     snapshot = next;
-    if (errorChanged) {
-      _setConnectionError(nextError);
-    }
     _notifyListeners();
   }
 
@@ -3645,6 +4237,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _pendingConnection = null;
     settingsNavigationRequests.dispose();
     _adsTimer?.cancel();
     _zeroTrustCurrentOwner = null;
@@ -3663,6 +4256,7 @@ class AppController extends ChangeNotifier {
     diagnostics.dispose();
     quality.dispose();
     scenarios.dispose();
+    endpointSubscriptions.dispose();
     networkSettings.dispose();
     final controlReleases = _controlOperationReleases.toList().map(
       (release) => release().catchError((Object _) {
@@ -3678,6 +4272,68 @@ class AppController extends ChangeNotifier {
     );
     super.dispose();
   }
+}
+
+/// Engine observations during one local connection command, independent of
+/// the optimistic Preparing or Disconnecting state shown before its receipt.
+class _ConnectionCommand {
+  _ConnectionCommand(this.intent, this.initial, {this.stopping = false})
+    : latest = initial;
+
+  final int intent;
+  final EngineSnapshot initial;
+  final bool stopping;
+  bool acknowledged = false;
+  EngineSnapshot latest;
+  EngineSnapshot? _atDispatch;
+  EngineSnapshot? afterDispatch;
+  int acceptedObservations = 0;
+  bool get sawChange => acceptedObservations != 0;
+  bool get dispatched => _atDispatch != null;
+  bool get awaitingStopReply => stopping && !acknowledged;
+
+  static bool replyUnavailable(Object error) =>
+      error is TimeoutException ||
+      error is EngineException &&
+          (error.code.startsWith('ENGINE_IPC_') ||
+              const {
+                'ENGINE_REQUEST_TIMEOUT',
+                'ENGINE_START_TIMEOUT',
+                'ENGINE_CLOSED',
+                'ENGINE_UNAVAILABLE',
+              }.contains(error.code));
+
+  void dispatch() => _atDispatch = latest;
+
+  bool observe(EngineSnapshot next, {bool defer = false}) {
+    final baseline = _atDispatch ?? initial;
+    if (dispatched) afterDispatch = next;
+    if (defer) return false;
+    latest = next;
+    if (!acknowledged &&
+        !sawChange &&
+        (sameState(baseline, next) ||
+            !stopping &&
+                baseline.phase == ConnectionPhase.error &&
+                next.phase == ConnectionPhase.disconnected)) {
+      return false;
+    }
+    if (dispatched) acceptedObservations++;
+    return true;
+  }
+
+  static bool sameState(EngineSnapshot a, EngineSnapshot b) =>
+      a.phase == b.phase &&
+      a.transport == b.transport &&
+      a.addressFamily == b.addressFamily &&
+      a.dataPlane == b.dataPlane &&
+      listEquals(a.activeListeners, b.activeListeners) &&
+      listEquals(a.frontends, b.frontends) &&
+      a.connectionErrorKey == b.connectionErrorKey &&
+      a.killSwitchState == b.killSwitchState &&
+      a.tunnelInterfacePresent == b.tunnelInterfacePresent &&
+      a.platformLockdown == b.platformLockdown &&
+      a.alwaysOn == b.alwaysOn;
 }
 
 String _newUuidV4() {

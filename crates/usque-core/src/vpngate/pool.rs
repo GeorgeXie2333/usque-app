@@ -1,4 +1,5 @@
 //! Version-pinned cumulative pool envelopes. Configuration bytes are fetched lazily.
+use super::probe::{self, WireVpnProbe};
 use super::*;
 
 pub const MAX_INDEX_BYTES: usize = 64 * 1024;
@@ -7,14 +8,28 @@ pub(super) const SERVERS_PATH: &str = "pool/servers.json";
 pub(super) const COUNTRIES_PATH: &str = "pool/countries.json";
 const SOURCE: &str = "https://www.vpngate.net/api/iphone/";
 
+/// Pool observations attached to a node summary. Stored with favorites and
+/// selections, so every field added after the first release has a default.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PoolMetadata {
     pub first_seen_at: String,
     pub last_seen_at: String,
     pub present_in_latest_source: bool,
-    pub tcp_status: String,
-    pub tcp_checked_at: Option<String>,
-    pub tcp_connect_ms: Option<u64>,
+    /// Combined result of the scheduled and sweep tunnel tests.
+    #[serde(default)]
+    pub vpn_status: VpnProbeStatus,
+    /// Time of the deciding result, or of the newest inconclusive check.
+    #[serde(default)]
+    pub vpn_checked_at: Option<String>,
+    #[serde(default)]
+    pub vpn_last_success_at: Option<String>,
+    #[serde(default)]
+    pub vpn_https_ms: Option<u64>,
+    // Boxed so summaries embedded in larger values stay small.
+    #[serde(default)]
+    pub scheduled_probe: Option<Box<VpnProbeResult>>,
+    #[serde(default)]
+    pub sweep_probe: Option<Box<VpnProbeResult>>,
     pub in_pool: bool,
 }
 
@@ -58,9 +73,8 @@ pub(super) fn timestamp(value: &str) -> Result<i64, DirectoryError> {
     if value.len() != 24 {
         return Err(DirectoryError::InvalidDirectory);
     }
-    let time = chrono::DateTime::parse_from_rfc3339(value)
-        .map_err(|_| DirectoryError::InvalidDirectory)?;
-    if time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) != value {
+    let time = crate::UtcTimestamp::parse_rfc3339(value).ok_or(DirectoryError::InvalidDirectory)?;
+    if time.to_rfc3339_millis() != value {
         return Err(DirectoryError::InvalidDirectory);
     }
     Ok(time.timestamp_millis())
@@ -125,7 +139,11 @@ pub(super) struct PoolServer {
     present_in_latest_source: bool,
     probe_reason: String,
     probe_targets: Vec<Endpoint>,
-    tcp_probe: TcpProbe,
+    // The historical `tcp_probe` is ignored; these tunnel tests replace it.
+    #[serde(default, deserialize_with = "probe::lenient_probe")]
+    vpn_probe: Option<WireVpnProbe>,
+    #[serde(default, deserialize_with = "probe::lenient_probe")]
+    local_vpn_probe: Option<WireVpnProbe>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Endpoint {
@@ -137,26 +155,6 @@ struct ConfigDescriptor {
     path: String,
     #[serde(flatten)]
     file: FileDescriptor,
-}
-#[derive(Clone, Serialize, Deserialize)]
-struct TcpProbe {
-    status: String,
-    probe_source: String,
-    #[serde(deserialize_with = "required_nullable")]
-    checked_at: Option<String>,
-    #[serde(deserialize_with = "required_nullable")]
-    last_success_at: Option<String>,
-    #[serde(deserialize_with = "required_nullable")]
-    connect_ms: Option<u64>,
-    #[serde(deserialize_with = "required_nullable")]
-    connected_endpoint: Option<Endpoint>,
-    #[serde(deserialize_with = "required_nullable")]
-    round: Option<u64>,
-    #[serde(deserialize_with = "required_nullable")]
-    worker_id: Option<u8>,
-    #[serde(deserialize_with = "required_nullable")]
-    last_failure_round: Option<u64>,
-    consecutive_failures: u64,
 }
 impl PoolServer {
     pub fn config_path(&self) -> &str {
@@ -181,47 +179,37 @@ impl PoolServer {
                     | "ambiguous_endpoint"
                     | "ambiguous_protocol"
             )
-            || !matches!(
-                self.tcp_probe.status.as_str(),
-                "reachable" | "unreachable" | "unknown" | "not_applicable"
-            )
-            || self.tcp_probe.probe_source != "cloudflare_workers"
-            || self.tcp_probe.consecutive_failures > 10_000
-            || self.tcp_probe.round.is_some_and(|n| n > 1_000_000_000)
-            || self
-                .tcp_probe
-                .last_failure_round
-                .is_some_and(|n| n > 1_000_000_000)
-            || self.tcp_probe.worker_id.is_some_and(|n| n > 1)
-            || self.tcp_probe.connect_ms.is_some_and(|n| n > 3000)
-            || self
-                .tcp_probe
-                .connected_endpoint
-                .as_ref()
-                .is_some_and(|e| e.ip != self.wire.ip || e.port == 0)
         {
             return Err(DirectoryError::InvalidDirectory);
         }
         self.config.file.validate(MAX_CONFIG_JSON_BYTES)?;
-        for time in [&self.tcp_probe.checked_at, &self.tcp_probe.last_success_at]
-            .into_iter()
-            .flatten()
-        {
-            timestamp(time)?;
-        }
-        let unsupported = match self.probe_reason.as_str() {
-            "tcp" if !self.probe_targets.is_empty() => None,
-            "udp" => Some(UnsupportedReason::UdpTransport),
-            _ => Some(UnsupportedReason::InvalidEndpoint),
+        // UDP nodes publish no probe targets; their endpoint is validated
+        // against the node address once the configuration is fetched.
+        let (protocol, unsupported) = match self.probe_reason.as_str() {
+            "tcp" if !self.probe_targets.is_empty() => (Some(NodeProtocol::Tcp), None),
+            "udp" => (Some(NodeProtocol::Udp), None),
+            _ => (None, Some(UnsupportedReason::InvalidEndpoint)),
         };
+        let observation = |probe: &Option<WireVpnProbe>, source| {
+            probe.as_ref().and_then(|p| {
+                p.result(source, &self.wire.openvpn_config_sha256, &self.probe_reason)
+            })
+        };
+        let scheduled_probe = observation(&self.vpn_probe, probe::SCHEDULED_SOURCE);
+        let sweep_probe = observation(&self.local_vpn_probe, probe::SWEEP_SOURCE);
+        let verdict = probe::verdict(&[scheduled_probe.as_ref(), sweep_probe.as_ref()]);
         let mut summary = server_summary(&self.wire, ip, unsupported);
+        summary.protocol = protocol;
         summary.pool = Some(PoolMetadata {
             first_seen_at: self.first_seen_at.clone(),
             last_seen_at: self.last_seen_at.clone(),
             present_in_latest_source: self.present_in_latest_source,
-            tcp_status: self.tcp_probe.status.clone(),
-            tcp_checked_at: self.tcp_probe.checked_at.clone(),
-            tcp_connect_ms: self.tcp_probe.connect_ms,
+            vpn_status: verdict.status,
+            vpn_checked_at: verdict.checked_at,
+            vpn_last_success_at: verdict.last_success_at,
+            vpn_https_ms: verdict.https_ms,
+            scheduled_probe: scheduled_probe.map(Box::new),
+            sweep_probe: sweep_probe.map(Box::new),
             in_pool: true,
         });
         Ok(summary)
@@ -250,6 +238,8 @@ impl PoolServer {
         }
         let mut summary = self.summary()?;
         summary.unsupported_reason = None;
+        // The fetched configuration, not the pool classification, decides the transport.
+        summary.protocol = validated.protocol;
         Ok((summary, wire))
     }
 }

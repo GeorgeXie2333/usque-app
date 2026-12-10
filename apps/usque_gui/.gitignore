@@ -32,6 +32,8 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+# Golden comparison output; CI uploads it as an artifact on failure.
+/test/failures/
 
 # Symbolication related
 app.*.symbols

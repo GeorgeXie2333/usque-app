@@ -5,11 +5,15 @@ Download packages from this repository's
 
 ## Version scope
 
-The v0.3.5 candidate adds macOS desktop packages and configurable parallel
-connections, and retains connection scenes and optional Proton VPN. For an installed release, use its release
-notes and guide at the matching Git tag; consult GitHub Releases for published
-versions. Back up data
-before upgrading and review compatibility below before considering a downgrade.
+Version v0.4.0 enables production system-wide TUN/VPN on macOS (through the
+bundled background service), adds [endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md)
+and [`config.json` import and export](CONFIG_IMPORT_EXPORT.md), expands Android
+per-app VPN choices and larger searchable [custom routing lists](ROUTING.md),
+adds [VPN Gate](VPN_GATE.md) UDP nodes and tunnel-test sorting, and improves
+uplink throughput and desktop reliability. For an installed release, use its
+release notes and guide at the matching Git tag; consult GitHub Releases for
+published versions. Back up data before upgrading and review compatibility below
+before considering a downgrade.
 
 The Windows upgrade recovery fix was introduced in v0.2.5; the multilingual EXE
 installer arrived in v0.2.6. The original v0.2.4 MSI does not have those fixes.
@@ -26,6 +30,13 @@ format with required endpoints. Obsolete development scene formats are not
 migrated. Schema 28 adds the shared connection count, defaulting to one when
 older configurations migrate. Clients supporting schema 26, including v0.3.3,
 cannot read schema 27, and v0.3.4 and older cannot read schema 28.
+Schema 29 raises the custom routing limit to 4096 rules per kind with a
+384 KiB total for their targets; migration changes no stored setting, and
+v0.3.5 and older cannot read schema 29.
+Schema 30 stores endpoint subscriptions and account-tier selections. Both
+v0.3.6-beta.1 and v0.4.0 use schema 30; v0.3.5 cannot read a configuration saved
+by v0.3.6-beta.1 or v0.4.0. Keep your v0.3.5 backup if you plan to return to
+that version.
 Migrated and new configurations use the Chrome 155 fingerprint unless you had
 explicitly chosen another one; the original handshake is now labeled unsafe.
 Older configurations start without an IPv6 preset. Other settings migrate as
@@ -33,15 +44,15 @@ before.
 
 The newer app saves the migrated configuration on first launch. v0.3.1 or older
 cannot read a schema-26 configuration, v0.3.3 or older cannot read schema 27,
-and v0.3.4 or older cannot read schema 28.
-v0.3.1 or older also cannot read the Windows recovery journal version 6 used
-since v0.3.2. Windows rejects installer downgrades, and there is no reverse
+v0.3.4 or older cannot read schema 28, and v0.3.5 or older cannot read schema 29 or 30.
+Windows recovery journal version 6 (used since v0.3.2) cannot be read by v0.3.1 or older,
+and version 7 (used since v0.3.6-beta.1, including v0.4.0) cannot be read by v0.3.5 or older. Windows rejects installer downgrades, and there is no reverse
 migration.
 
 If you may need to go back to an older version, back up the old installation
 and user data, including the platform-protected credentials, before upgrading,
 and ask the maintainer for restore steps for your device. A copied configuration
-file, diagnostic export or WARP Secret export is not a complete backup. Do not
+file, diagnostic export or config.json export is not a complete backup. Do not
 edit `schema_version` or delete recovery records to make an older version start.
 If an upgrade fails, keep your data and recovery records and install a newer
 official fix.
@@ -57,27 +68,30 @@ official fix.
 | Android / Android TV | Android 8.0, API 26 or later | APK matching the device's CPU architecture |
 | Android / Android TV, architecture unknown | Android 8.0, API 26 or later | Larger universal APK containing all three architectures |
 
-The v0.3.5 macOS app supports local proxy mode. Open **Apple menu → About This Mac** to
-choose the arm64 DMG for an Apple Silicon chip or the x86_64 DMG for an Intel
-processor. Verify the project's self-signature and GitHub provenance before
-installing. The app supports local HTTP and SOCKS5 proxies. System-wide TUN
-remains disabled in release builds. The DMGs use the project signing identity,
-not Apple notarization; macOS may require an explicit open confirmation. See
-[macOS signature verification](CODE_SIGNING.md#configure-and-verify-macos-release-signing).
+The macOS app (since v0.3.5) supports local HTTP and SOCKS5 proxies out of the
+box, and starting with v0.4.0 supports system-wide TUN/VPN and system proxy
+after installing the bundled macOS background service in setup or **Settings**.
+Open **Apple menu → About This Mac** to choose the arm64 DMG for an Apple
+Silicon chip or the x86_64 DMG for an Intel processor. Verify the project's
+self-signature and GitHub provenance before installing. The DMGs use the project
+signing identity, not Apple notarization; macOS may require an explicit open
+confirmation. See
+[macOS signature verification](CODE_SIGNING.md#configure-and-verify-macos-release-signing)
+and [macOS TUN Agent](MACOS_TUN_AGENT.md).
 
-### Package names (v0.3.5)
+### Package names (v0.4.0)
 
-- `usque-v0.3.5-windows-x64-v2.exe`
-- `usque-v0.3.5-windows-arm64.exe`
-- `usque-v0.3.5-macos-arm64.dmg`
-- `usque-v0.3.5-macos-x86_64.dmg`
-- `usque-v0.3.5-android-arm64-v8a.apk`
-- `usque-v0.3.5-android-x86_64.apk`
-- `usque-v0.3.5-android-armeabi-v7a.apk`
-- `usque-v0.3.5-android-universal.apk`
+- `usque-v0.4.0-windows-x64-v2.exe`
+- `usque-v0.4.0-windows-arm64.exe`
+- `usque-v0.4.0-macos-arm64.dmg`
+- `usque-v0.4.0-macos-x86_64.dmg`
+- `usque-v0.4.0-android-arm64-v8a.apk`
+- `usque-v0.4.0-android-x86_64.apk`
+- `usque-v0.4.0-android-armeabi-v7a.apk`
+- `usque-v0.4.0-android-universal.apk`
 
-The release also includes `usque-v0.3.5-windows-x64-v2.msi` and
-`usque-v0.3.5-windows-arm64.msi` for Usque's in-app update flow. Use the EXE for
+The release also includes `usque-v0.4.0-windows-x64-v2.msi` and
+`usque-v0.4.0-windows-arm64.msi` for Usque's in-app update flow. Use the EXE for
 manual Windows installation. Linux AppImage/deb/rpm packages for amd64/arm64
 use the same version; the six filenames are listed in [Linux desktop](LINUX_DESKTOP.md#choose-and-verify-a-package).
 
@@ -88,7 +102,7 @@ validation packages and files from other sites are not official releases.
 ## Verify before installing
 
 Download the package and `SHA256SUMS` from the same release. The examples below
-use the v0.3.5 names; substitute the exact filename and published tag you
+use the v0.4.0 names; substitute the exact filename and published tag you
 downloaded. These commands inspect files without installing or running them.
 
 ### Check the file SHA-256
@@ -96,7 +110,7 @@ downloaded. These commands inspect files without installing or running them.
 In PowerShell, open the folder containing the download and run:
 
 ```powershell
-$package = '.\usque-v0.3.5-windows-x64-v2.exe'
+$package = '.\usque-v0.4.0-windows-x64-v2.exe'
 Get-FileHash -LiteralPath $package -Algorithm SHA256
 ```
 
@@ -150,7 +164,7 @@ directory:
 
 ```powershell
 $apksignerPath = 'C:\path\to\Android\Sdk\build-tools\<version>\apksigner.bat'
-& $apksignerPath verify --verbose --print-certs '.\usque-v0.3.5-android-arm64-v8a.apk'
+& $apksignerPath verify --verbose --print-certs '.\usque-v0.4.0-android-arm64-v8a.apk'
 if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
 ```
 
@@ -164,7 +178,7 @@ as described above. You can then copy that verified file to the Android device.
 If you have GitHub CLI, verify the attestation for the same downloaded file:
 
 ```powershell
-gh attestation verify $package --repo GeorgeXie2333/usque-app --source-ref refs/tags/v0.3.5 --signer-workflow GeorgeXie2333/usque-app/.github/workflows/release.yml
+gh attestation verify $package --repo GeorgeXie2333/usque-app --source-ref refs/tags/v0.4.0 --signer-workflow GeorgeXie2333/usque-app/.github/workflows/release.yml
 if ($LASTEXITCODE -ne 0) { throw 'Build provenance verification failed.' }
 ```
 
@@ -256,7 +270,9 @@ Agent can recover state that the older package could not clean up. If recovery
 still fails, stop and report the error with sanitized diagnostics. Do not delete
 the Agent, recovery journal or Windows network objects to bypass the failure.
 
-An upgrade stops with an error if it cannot restore privileged network state.
+An upgrade stops with an error only if it cannot remove Usque's firewall
+(WFP) rules, which could otherwise leave the computer offline. Other leftover
+network state is retried by the newer version after the upgrade.
 The implementation and recovery ordering are documented in
 [Windows lifecycle](windows-lifecycle.md#upgrade-ordering-and-payload-replacement).
 
@@ -284,8 +300,20 @@ details** writes only that limited report.
 
 Uninstall disconnects Usque, restores its route, DNS, proxy and firewall state,
 and removes its virtual adapter, service and program files. The shared Wintun
-driver package stays because another app may use it. Recovery failure stops
-uninstall; report the error rather than manually deleting network resources.
+driver package stays because another app may use it. Only a failure to remove
+Usque's firewall rules stops uninstall. Other cleanup that cannot finish no
+longer blocks removal: settings on the removed adapter disappear with it, the
+adapter itself is removed by Windows (at the latest after a restart), and the
+unfinished record stays in `%ProgramData%\Usque\agent` for a later reinstall
+and for diagnostics. If a proxy setting remains, turn off the manual proxy in
+**Settings → Network & internet → Proxy**. Report such cases rather than
+manually deleting network resources.
+
+Uninstall also removes Usque's saved window position. If the installer's own
+records cannot be located or verified, for example after disk-cleanup tools
+removed `C:\ProgramData\Package Cache`, Usque is still removed and **View
+details** notes that installer-record cleanup was skipped; this hidden record
+does not block a later installation.
 
 Repair, Modify and Patch are unsupported. To reinstall, use a supported major
 upgrade or uninstall and reinstall with data deletion left off. Running the EXE
@@ -364,19 +392,32 @@ under **Connection & protection**.
 ### Per-app proxy
 
 This setting is shared across accounts and takes effect when the VPN is on.
-When off, every app uses the VPN. When on, only checked apps use it; newly
-installed apps must be selected. **Select visible** checks the apps currently
-shown and does not disable the filter. Usque itself is not listed.
+Choose one mode:
 
-With **Block connections without VPN** enabled, unchecked apps are blocked
-instead of using the network directly.
+- **All apps use the VPN** turns the filter off.
+- **Proxy only selected apps** sends only checked apps through the VPN; newly
+  installed apps must be selected.
+- **Bypass selected apps** lets checked apps connect directly, outside the VPN.
+  Every other app, including newly installed ones, uses the VPN. Bypassed apps
+  do not pass through Usque, so its DNS, Ads and routing rules do not apply to
+  them. If every bypassed app has been uninstalled, all apps use the VPN.
+
+Each mode keeps its own list, so switching modes does not move a selection.
+**Select visible** checks the apps currently shown in the selected mode and
+does not change the mode. Usque itself is not listed.
+
+With **Block connections without VPN** enabled, apps outside the VPN (unchecked
+apps in **Proxy only selected apps**, or checked apps in **Bypass selected apps**) are blocked instead of
+using the network directly.
 
 ### Remove the app
 
 Android removes Usque's private data and Keystore entries during uninstall.
-You can export a Consumer WARP® Secret beforehand, but Usque does not accept new
-Secret imports, so that export cannot restore the account in Usque after a
-reinstall. Secrets are excluded from diagnostics and ordinary settings backups.
+You can export an account as `config.json` beforehand and import it again after
+a reinstall ([import and export](CONFIG_IMPORT_EXPORT.md)). The file holds only
+that account's credentials and endpoint addresses: it carries no settings,
+License Key or other accounts, and is stored in plain text, so keep it private.
+Secrets are excluded from diagnostics and ordinary settings backups.
 
 ## Updates
 
@@ -435,7 +476,7 @@ not replace a valid cached ruleset.
 | Windows shows an unknown publisher | Check the official file hash and certificate SHA-256. The fixed self-signed certificate is expected before v1.0; do not add it to a trust store. |
 | A Usque adapter remains after disconnect | It is retained for reuse. Fully exit the app to start removal. |
 | A connection reports recovery or adapter-removal failure | Keep the recovery journal. Report the error with sanitized diagnostics; do not remove services or network objects manually. |
-| Android apps cannot connect with per-app filtering | Check the selected apps and system blocking settings. Unselected apps are blocked when Block connections without VPN is on. |
+| Android apps cannot connect with per-app filtering | Check the mode, the selected apps and system blocking settings. Apps outside the VPN are blocked when Block connections without VPN is on. |
 | A setting is saved but not active | Follow the pending-state message. Some changes apply only on the next manual connection. |
 
 Use [Network Doctor](network-doctor.md) for local checks. Keep credentials and

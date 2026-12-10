@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/app_strings.dart';
+import '../core/chain_strings.dart';
 import '../core/user_facing_errors.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
@@ -108,6 +109,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
   Timer? _hourly, _poll, _ageTick;
   String _country = 'ALL';
   bool _favoritesOnly = false;
+  VpnGateSort _sort = VpnGateSort.status;
   String? _nodeOperation, _nodeError;
   String _nodeEpoch = '';
   int _offset = 0, _query = 0;
@@ -143,6 +145,16 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       _borrowedReference(selection) != null;
   String? _fetchError, _saveError;
   VpnGateSettings get _stored => VpnGateChainEditor.chainBaseline(_profile);
+
+  /// L4 mode has no UDP chain transport, so UDP nodes cannot be used there.
+  bool _l4Blocked(VpnGateServer server) =>
+      server.requiresUdp && _profile.dataPlane == DataPlaneMode.l4Proxy;
+
+  /// The enabled draft names a UDP node while L4 mode is active.
+  bool get _modeConflict =>
+      _draft.enabled &&
+      (_draftServer?.matches(_draft) ?? false) &&
+      _l4Blocked(_draftServer!);
   // A new settings snapshot can refresh a clean draft; it is not an edit.
   bool get _dirty => _draft != _baseline;
   AppController get _controller => widget.controller;
@@ -265,6 +277,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
             : _country,
         unknownCountry: _country == 'UNKNOWN',
         offset: _offset,
+        sort: _sort,
       );
       if (!mounted ||
           !_foreground ||
@@ -767,13 +780,15 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
         saveError: _saveError,
         nodeError: _nodeError,
         saveLabel: _sceneDraft ? strings.get('scenario_choose_exit') : null,
+        blockedReason: _modeConflict ? strings.chain('l4') : null,
         onCancel: _cancelNode,
         onApply:
             _saving ||
                 _nodeOperation != null ||
                 !_sceneDraft && !_dirty ||
                 !_sceneDraft && snapshot.isTransitional ||
-                _draft.enabled && (!_draft.hasSelection || !supported)
+                _draft.enabled && (!_draft.hasSelection || !supported) ||
+                _modeConflict
             ? null
             : _save,
       );
@@ -856,6 +871,16 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
                       : (country) {
                           setState(() {
                             _country = country;
+                            _offset = 0;
+                          });
+                          unawaited(_load());
+                        },
+                  sort: _sort,
+                  onSortChanged: _saving
+                      ? null
+                      : (sort) {
+                          setState(() {
+                            _sort = sort;
                             _offset = 0;
                           });
                           unawaited(_load());
@@ -1045,7 +1070,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
             final server = _directory.servers
                 .where((server) => (server.id, server.configSha256) == value)
                 .firstOrNull;
-            if (server != null) _selectServer(server);
+            if (server != null && !_l4Blocked(server)) _selectServer(server);
           },
           child: refreshable,
         ),
@@ -1065,6 +1090,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       now: widget.now(),
       selected: selected,
       chainLayout: true,
+      l4Blocked: _l4Blocked(server),
       saved:
           _profile.chainSource == ChainSource.vpnGate &&
           _baseline.enabled &&

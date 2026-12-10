@@ -1,13 +1,13 @@
 # WARP® via WireGuard / WARP WireGuard 出口
 
 Open **Proxy → Chain proxy → WARP via WireGuard**. This source uses
-`Application → MASQUE WARP → WireGuard WARP → Internet` on Windows, Android
-and Android TV. It requires CONNECT-IP. Selecting the source does not change
+`Application → MASQUE WARP → WireGuard WARP → Internet` on Windows, Linux,
+macOS, Android and Android TV. It requires CONNECT-IP. Selecting the source does not change
 the current connection or automatically switch the data-plane mode. Existing
 explicit direct rules still apply to application traffic; registration uses its
 dedicated tunnel path.
 
-打开**代理 → 链式代理 → WARP via WireGuard**。此来源在 Windows、Android 和
+打开**代理 → 链式代理 → WARP via WireGuard**。此来源在 Windows、Linux、macOS、Android 和
 Android TV 上使用 MASQUE 外层承载 WARP WireGuard 出口，需要 CONNECT-IP。
 浏览此来源不会改变当前连接或自动切换数据平面模式。应用流量仍遵守已有的
 显式直连规则；注册使用专用隧道路径。
@@ -35,7 +35,7 @@ MASQUE 隧道。保存配置不会自动选用或连接，私钥使用现有平�
 
 选择配置（同时在草稿中启用链式代理）后，列表下方显示**端点 IP** 和**端口**；
 未选择配置时该区域只给出提示。IP 支持 IPv4／IPv6 字面地址，端口范围为 1–65535。
-存在覆盖值时显示**重置**，用于恢复原始配置端点。修改进入草稿，通过**应用更改**或**应用并重新连接**生效；未连接时
+存在覆盖值时显示**重置**，用于恢复原始配置端点。修改进入草稿，通过**应用修改**或**应用并重新连接**生效；未连接时
 应用只保存设置。原始私钥配置不会因修改端点而被重写。
 
 ## Connection retries / 连接重试

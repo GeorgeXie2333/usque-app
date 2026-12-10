@@ -16,11 +16,6 @@ class BinaryMessenger;
 // through WM_CLOSE so the tray "close to tray" path is unchanged.
 namespace usque {
 
-// Smallest usable window, in logical pixels. Below this the shell layout has
-// nowhere left to collapse.
-inline constexpr int kMinimumWindowWidth = 520;
-inline constexpr int kMinimumWindowHeight = 600;
-
 // Painted caption geometry, in logical pixels. Dart uses the same numbers.
 inline constexpr int kCaptionHeightLogical = 40;
 inline constexpr int kCaptionButtonWidthLogical = 46;

@@ -71,6 +71,8 @@ pub(super) struct StoredNode {
     version: u32,
     wire: WireServer,
     pool: Option<PoolMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protocol: Option<NodeProtocol>,
 }
 impl StoredNode {
     fn summary(&self) -> Result<ServerSummary, DirectoryError> {
@@ -79,6 +81,9 @@ impl StoredNode {
         }
         let mut summary = server_summary(&self.wire, validate_server_metadata(&self.wire)?, None);
         summary.pool = self.pool.clone();
+        // Nodes staged before UDP support omit the field; staging then
+        // accepted only TCP configurations.
+        summary.protocol = Some(self.protocol.unwrap_or(NodeProtocol::Tcp));
         Ok(summary)
     }
     fn matches(&self, selection: &Selection) -> bool {
@@ -273,11 +278,12 @@ impl CatalogueStore {
         let profile = prepare_profile(&content, summary.ip)
             .map_err(|_| DirectoryError::UnsupportedProfile)?;
         summary.unsupported_reason = None;
+        summary.protocol = NodeProtocol::of(profile.protocol);
         Ok((summary, profile))
     }
     fn stage_configuration_at(
         &self,
-        summary: ServerSummary,
+        mut summary: ServerSummary,
         mut wire: WireServer,
         reference: &Path,
         cancel: &CancellationToken,
@@ -287,7 +293,12 @@ impl CatalogueStore {
             return Err(DirectoryError::Cancelled);
         }
         let (_, content) = validate_server(&wire)?;
-        prepare_profile(&content, summary.ip).map_err(|_| DirectoryError::UnsupportedProfile)?;
+        let protocol = NodeProtocol::of(
+            prepare_profile(&content, summary.ip)
+                .map_err(|_| DirectoryError::UnsupportedProfile)?
+                .protocol,
+        );
+        summary.protocol = protocol;
         let object = ConfigObject {
             base64: std::mem::take(&mut wire.openvpn_config_base64),
         };
@@ -299,6 +310,7 @@ impl CatalogueStore {
             version: 2,
             wire,
             pool: summary.pool.clone(),
+            protocol,
         };
         atomic_json(reference, &node)?;
         Ok(summary)
@@ -620,8 +632,7 @@ impl CatalogueStore {
                     .then(a.id.cmp(&b.id))
             });
         } else {
-            list.servers
-                .sort_by(|a, b| b.score.cmp(&a.score).then(a.id.cmp(&b.id)));
+            list.servers.sort_by(|a, b| query.sort.compare(a, b));
         }
         list.servers
             .retain(|s| query.include_unsupported || s.unsupported_reason.is_none());

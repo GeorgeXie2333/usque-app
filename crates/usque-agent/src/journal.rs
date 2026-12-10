@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::plan::{PlanError, ValidatedTunnelPlan};
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 6;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 7;
 pub const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 pub const MAX_JOURNAL_STEPS: usize = 16;
 pub(crate) const WFP_PROVIDER_KEY: Uuid = Uuid::from_u128(0x6d70fda5_3fa2_4c36_a86c_88650b58f013);
@@ -479,7 +479,9 @@ fn validate_receipt(
             sublayer_key,
         } => {
             let plan = tunnel_plan.expect("validated tunnel operation");
-            if (plan.automatic_endpoint_policy.is_none() && plan.preset_endpoint_policy.is_none())
+            if (plan.automatic_endpoint_policy.is_none()
+                && plan.preset_endpoint_policy.is_none()
+                && plan.hostname_endpoint_policy.is_none())
                 || *provider_key != WFP_PROVIDER_KEY
                 || *sublayer_key != WFP_SUBLAYER_KEY
             {
@@ -728,11 +730,24 @@ fn valid_adapter_name(value: &str) -> bool {
         && value[6..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// What a true uninstall does with the Agent's machine state directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UninstallDisposition {
+    /// The authoritative journal is absent or fully clean.
+    Remove,
+    /// Recovery is unfinished; a reinstalled Agent can still complete it.
+    RetainUnfinished,
+    /// The journal cannot be parsed or read; keep it as evidence.
+    RetainUnreadable,
+}
+
 #[derive(Debug, Clone)]
 pub struct JournalStore {
     path: PathBuf,
     #[cfg(test)]
     fail_clean_save: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    fail_active_save: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     fail_replacement_completion_save: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
@@ -745,6 +760,8 @@ impl JournalStore {
             path: path.into(),
             #[cfg(test)]
             fail_clean_save: std::sync::Arc::default(),
+            #[cfg(test)]
+            fail_active_save: std::sync::Arc::default(),
             #[cfg(test)]
             fail_replacement_completion_save: std::sync::Arc::default(),
             #[cfg(test)]
@@ -772,6 +789,28 @@ impl JournalStore {
             return Err(JournalError::TooLarge(bytes.len() as u64));
         }
         let mut journal: RecoveryJournal = serde_json::from_slice(&bytes)?;
+        if journal.schema_version < 7
+            && (journal
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.hostname_endpoint_policy.is_some())
+                || journal.replacement.as_ref().is_some_and(|replacement| {
+                    replacement
+                        .original_source_plan
+                        .hostname_endpoint_policy
+                        .is_some()
+                        || replacement
+                            .guard_plan
+                            .target
+                            .hostname_endpoint_policy
+                            .is_some()
+                }))
+        {
+            return Err(JournalError::Schema {
+                found: journal.schema_version,
+                supported: JOURNAL_SCHEMA_VERSION,
+            });
+        }
         if journal.schema_version < 6
             && (journal
                 .plan
@@ -804,7 +843,9 @@ impl JournalStore {
         }
         if matches!(journal.schema_version, 2 | 3) {
             if journal.plan.as_ref().is_some_and(|plan| {
-                plan.automatic_endpoint_policy.is_some() || plan.preset_endpoint_policy.is_some()
+                plan.automatic_endpoint_policy.is_some()
+                    || plan.preset_endpoint_policy.is_some()
+                    || plan.hostname_endpoint_policy.is_some()
             }) || journal
                 .steps
                 .iter()
@@ -817,10 +858,7 @@ impl JournalStore {
             }
             journal.schema_version = JOURNAL_SCHEMA_VERSION;
         }
-        if journal.schema_version == 4 {
-            journal.schema_version = JOURNAL_SCHEMA_VERSION;
-        }
-        if journal.schema_version == 5 {
+        if matches!(journal.schema_version, 4..=6) {
             journal.schema_version = JOURNAL_SCHEMA_VERSION;
         }
         journal.validate()?;
@@ -833,6 +871,14 @@ impl JournalStore {
             .checked_add(1)
             .ok_or(JournalError::GenerationOverflow)?;
         journal.validate()?;
+        #[cfg(test)]
+        if journal.phase == RecoveryPhase::Active
+            && self
+                .fail_active_save
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(io::Error::other("injected Active journal save failure").into());
+        }
         #[cfg(test)]
         if journal
             .replacement
@@ -887,6 +933,12 @@ impl JournalStore {
     }
 
     #[cfg(test)]
+    pub(crate) fn fail_next_active_save(&self) {
+        self.fail_active_save
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(test)]
     pub(crate) fn fail_next_clean_save(&self) {
         self.fail_clean_save_after(0);
     }
@@ -913,6 +965,17 @@ impl JournalStore {
     /// privileged mutation remains. This is intentionally separate from
     /// normal recovery so major upgrades can retain a clean journal while a
     /// true uninstall can remove machine-owned state.
+    /// Decides whether a true uninstall may delete the Agent state directory.
+    /// This never fails: an unfinished or unreadable journal is retained so a
+    /// later Agent can finish recovery and so it remains as evidence.
+    pub fn uninstall_disposition(&self) -> UninstallDisposition {
+        match self.load_or_clean() {
+            Ok(journal) if journal.is_fully_clean() => UninstallDisposition::Remove,
+            Ok(_) => UninstallDisposition::RetainUnfinished,
+            Err(_) => UninstallDisposition::RetainUnreadable,
+        }
+    }
+
     pub fn remove_if_clean(&self) -> Result<bool, JournalError> {
         let journal = self.load_or_clean()?;
         if !journal.is_fully_clean() {
@@ -1040,6 +1103,7 @@ mod tests {
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            hostname_endpoint_policy: None,
             profile_id: Uuid::new_v4(),
             endpoint: SocketAddrV4::new(Ipv4Addr::new(162, 159, 198, 2), 443).into(),
             endpoint_candidates: vec![
@@ -1288,6 +1352,25 @@ mod tests {
             Err(JournalError::RemovalRequiresClean(RecoveryPhase::Preparing))
         ));
         assert!(store.path().is_file());
+        assert_eq!(
+            store.uninstall_disposition(),
+            UninstallDisposition::RetainUnfinished
+        );
+    }
+
+    #[test]
+    fn uninstall_removes_only_absent_or_fully_clean_state() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let store = JournalStore::new(directory.path().join("recovery.json"));
+        assert_eq!(store.uninstall_disposition(), UninstallDisposition::Remove);
+        let mut journal = RecoveryJournal::default();
+        store.save(&mut journal).expect("save clean journal");
+        assert_eq!(store.uninstall_disposition(), UninstallDisposition::Remove);
+        fs::write(store.path(), b"{ not json").expect("corrupt fixture");
+        assert_eq!(
+            store.uninstall_disposition(),
+            UninstallDisposition::RetainUnreadable
+        );
     }
 
     #[test]
@@ -1486,5 +1569,33 @@ mod tests {
         journal
             .validate()
             .expect("empty control candidates skip the control-host intersection");
+    }
+
+    #[test]
+    fn schema_six_migrates_without_claims_and_rejects_hostname_policy() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(directory.path().join("recovery.json"));
+        let mut legacy = RecoveryJournal::clean(12);
+        legacy.schema_version = 6;
+        fs::write(store.path(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let migrated = store.load_or_clean().unwrap();
+        assert_eq!(migrated.schema_version, JOURNAL_SCHEMA_VERSION);
+
+        let mut with_hostname = legacy.clone();
+        let mut p = plan();
+        p.hostname_endpoint_policy = Some(crate::plan::HostnameEndpointPolicy {
+            hostname: "edge.example.com".into(),
+            port: 443,
+            ipv4: true,
+            ipv6: true,
+            tcp: true,
+            udp: true,
+        });
+        with_hostname.plan = Some(p);
+        fs::write(store.path(), serde_json::to_vec(&with_hostname).unwrap()).unwrap();
+        assert!(matches!(
+            store.load_or_clean(),
+            Err(JournalError::Schema { found: 6, .. })
+        ));
     }
 }

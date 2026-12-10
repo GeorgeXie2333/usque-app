@@ -678,3 +678,49 @@ async fn retarget_never_reuses_the_original_or_cleanup_operation() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn maintenance_recovery_reports_a_failed_replacement_abort_and_retains_its_guard() {
+    let backend = Arc::new(MockBackend::default());
+    let (dir, coordinator) = coordinator(Arc::clone(&backend));
+    let (old, key) = source(&coordinator).await;
+    backend
+        .fail_apply
+        .lock()
+        .await
+        .insert(MutationKind::InterfaceConfiguration);
+    assert!(
+        replace(&coordinator, old, Uuid::new_v4(), plan(), key)
+            .await
+            .is_err()
+    );
+    backend.fail_apply.lock().await.clear();
+    drop(coordinator);
+    // The MSI maintenance action runs in a fresh Agent process.
+    let maintenance = AgentCoordinator::open(
+        JournalStore::new(dir.path().join("recovery.json")),
+        Arc::clone(&backend),
+    )
+    .unwrap();
+    backend
+        .fail_restore
+        .lock()
+        .await
+        .insert(MutationKind::EndpointBypass);
+    let outcome = maintenance.recover_for_maintenance().await;
+    assert!(!outcome.journal_clean);
+    assert!(
+        outcome
+            .failures
+            .first()
+            .is_some_and(|failure| failure.starts_with("replacement abort:"))
+    );
+    assert!(backend.replacement_guard.load(Ordering::Acquire));
+    assert!(maintenance.state().await.replacement_pending());
+
+    backend.fail_restore.lock().await.clear();
+    let outcome = maintenance.recover_for_maintenance().await;
+    assert_eq!(outcome.failures, Vec::<String>::new());
+    assert!(outcome.journal_clean);
+    assert!(!backend.replacement_guard.load(Ordering::Acquire));
+}

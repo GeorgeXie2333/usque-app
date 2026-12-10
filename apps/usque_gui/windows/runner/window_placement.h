@@ -15,6 +15,7 @@ struct WindowPlacement {
   RECT bounds{};
   UINT dpi = 96;
   bool maximized = false;
+  bool default_size = false;
 };
 
 // Returns std::nullopt for a missing, foreign-format, or degenerate value, so

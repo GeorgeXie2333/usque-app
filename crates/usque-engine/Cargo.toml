@@ -19,7 +19,6 @@ path = "src/main.rs"
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true
-chrono.workspace = true
 clap.workspace = true
 ipnet.workspace = true
 serde.workspace = true

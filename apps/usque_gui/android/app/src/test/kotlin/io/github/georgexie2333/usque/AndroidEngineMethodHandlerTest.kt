@@ -27,6 +27,8 @@ class AndroidEngineMethodHandlerTest {
         assertEquals(listOf("cubic", "reno", "bbr", "bbr3"), capabilities["h3_congestion_control_algorithms"])
         assertEquals(listOf("default", "chrome155"), capabilities["tls_fingerprints"])
         assertEquals(8, capabilities["max_masque_connections"])
+        assertEquals(4096, capabilities["max_routing_rules_per_kind"])
+        assertEquals(384 * 1024, capabilities["max_routing_target_bytes"])
         for (key in listOf("l4_masque_connections", "connection_scenarios", "network_settings_application")) {
             assertEquals(true, capabilities[key])
         }
@@ -50,6 +52,7 @@ class AndroidEngineMethodHandlerTest {
             handler.handle(MethodCall("getCapabilities", null), result)
             val capabilities = result.successValue as Map<*, *>
             assertEquals(0, capabilities["max_masque_connections"])
+            assertEquals(0, capabilities["max_routing_rules_per_kind"])
             assertEquals(false, capabilities["l4_masque_connections"])
             assertEquals(emptyList<String>(), capabilities["h3_congestion_control_algorithms"])
         }
@@ -546,6 +549,35 @@ class AndroidEngineMethodHandlerTest {
     }
 
     @Test
+    fun tierSensitiveRequestsMirrorAndClearConsumerEntitlements() {
+        engineBridge.profileCatalogJson =
+            """{"active_profile_id":"p1","profiles":[""" +
+            """{"id":"p1","identity_provider":"consumer","consumer_entitlement":"warp_plus"},""" +
+            """{"id":"p2","identity_provider":"consumer","consumer_entitlement":"free"}]}"""
+        identityStore.put(
+            "p1",
+            SecureIdentityStore.Record.IDENTITY_METADATA,
+            """{"version":1,"provider":"consumer","entitlement":"free"}""".toByteArray(),
+        )
+        identityStore.put(
+            "p2",
+            SecureIdentityStore.Record.IDENTITY_METADATA,
+            """{"version":2,"provider":"consumer","entitlement":"free"}""".toByteArray(),
+        )
+
+        handler.handle(MethodCall("saveNetworkSettings", mapOf("command" to "save")), RecordingResult())
+
+        val updates =
+            engineBridge.commands
+                .map(::JSONObject)
+                .filter { it.optString("command") == "set_consumer_entitlement" }
+                .associate { it.getString("profile_id") to it.opt("entitlement") }
+        // A downgrade is mirrored, and an unverifiable identity loses its tier.
+        assertEquals("free", updates["p1"])
+        assertEquals(JSONObject.NULL, updates["p2"])
+    }
+
+    @Test
     fun dispatchesSnapshotToControlClient() {
         val result = RecordingResult()
         handler.handle(MethodCall("snapshot", null), result)
@@ -769,10 +801,47 @@ class AndroidEngineMethodHandlerTest {
 
     @Test
     fun dispatchesRetryToControlClient() {
+        val profileId = "00000000-0000-0000-0000-000000000001"
+        engineBridge.profileCatalogJson =
+            """{"active_profile_id":"$profileId","profiles":[{"id":"$profileId","mode":"socks5","frontends":{"tunnel":false,"socks5":true,"http":false}}]}"""
         val result = RecordingResult()
         handler.handle(MethodCall("retry", null), result)
+        assertEquals(1, activityCommands.retryCount)
+        assertEquals("socks5", activityCommands.lastRetryMode)
         assertEquals(listOf(UsqueVpnService.MSG_RETRY), endpoint.whats)
         assertNull(result.errorCode)
+    }
+
+    @Test
+    fun retryFailsClosedWhenSavedProfileCannotBeLoaded() {
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1"}]}"""
+        val result = RecordingResult()
+        handler.handle(MethodCall("retry", mapOf("continuous" to true)), result)
+        assertEquals("PROFILE_STORE_FAILED", result.errorCode)
+        assertEquals(0, activityCommands.retryCount)
+        assertTrue(endpoint.whats.isEmpty())
+    }
+
+    @Test
+    fun retryValidatesVpnPermissionForSavedVpnProfile() {
+        val profileId = "00000000-0000-0000-0000-000000000010"
+        engineBridge.profileCatalogJson =
+            """{"active_profile_id":"$profileId","profiles":[{"id":"$profileId","mode":"vpn","frontends":{"tunnel":true,"socks5":false,"http":false}}]}"""
+        activityCommands.denyRetryPermission = true
+        val denied = RecordingResult()
+        handler.handle(MethodCall("retry", mapOf("continuous" to true)), denied)
+        assertEquals(1, activityCommands.retryCount)
+        assertEquals("vpn", activityCommands.lastRetryMode)
+        assertEquals("VPN_PERMISSION_DENIED", denied.errorCode)
+        assertTrue(endpoint.whats.isEmpty())
+
+        activityCommands.denyRetryPermission = false
+        val granted = RecordingResult()
+        handler.handle(MethodCall("retry", mapOf("continuous" to true)), granted)
+        assertEquals(2, activityCommands.retryCount)
+        assertEquals("vpn", activityCommands.lastRetryMode)
+        assertEquals(listOf(UsqueVpnService.MSG_RETRY), endpoint.whats)
+        assertNull(granted.errorCode)
     }
 
     @Test
@@ -791,8 +860,54 @@ class AndroidEngineMethodHandlerTest {
         assertEquals(listOf(UsqueVpnService.MSG_APPLY_PER_APP), endpoint.whats)
         val saved = result.successValue as Map<*, *>
         assertEquals(true, saved["enabled"])
+        assertEquals("include", saved["mode"])
         assertEquals(listOf("com.example.app"), saved["package_names"])
         assertNull(result.errorCode)
+    }
+
+    @Test
+    fun setPerAppProxyPassesTheExcludeModeAndItsOwnList() {
+        val result = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "setPerAppProxy",
+                mapOf(
+                    "enabled" to false,
+                    "mode" to "exclude",
+                    "package_names" to listOf("com.bank.app"),
+                    "bypass_package_names" to listOf("com.game.app"),
+                ),
+            ),
+            result,
+        )
+        assertNull(result.errorCode)
+        assertEquals(listOf(UsqueVpnService.MSG_APPLY_PER_APP), endpoint.whats)
+        assertEquals(
+            PerAppProxySettings(
+                mode = PerAppMode.EXCLUDE,
+                packageNames = listOf("com.bank.app"),
+                bypassPackageNames = listOf("com.game.app"),
+            ),
+            activityCommands.savedPerApp,
+        )
+        val saved = result.successValue as Map<*, *>
+        assertEquals("exclude", saved["mode"])
+        assertEquals(false, saved["enabled"])
+    }
+
+    @Test
+    fun setPerAppProxyRejectsUnknownModeOrMalformedBypassList() {
+        for (arguments in listOf(
+            mapOf("mode" to "everything", "package_names" to emptyList<String>()),
+            mapOf("mode" to "exclude", "package_names" to emptyList<String>(), "bypass_package_names" to listOf(1)),
+            mapOf("mode" to "exclude", "package_names" to emptyList<String>(), "bypass_package_names" to "x"),
+        )) {
+            val result = RecordingResult()
+            handler.handle(MethodCall("setPerAppProxy", arguments), result)
+            assertEquals("INVALID_ARGUMENT", result.errorCode)
+        }
+        assertTrue(endpoint.whats.isEmpty())
+        assertNull(activityCommands.savedPerApp)
     }
 
     @Test
@@ -826,6 +941,29 @@ class AndroidEngineMethodHandlerTest {
         )
         assertEquals(0, activityCommands.connectCount)
         assertEquals(0, result.completionCount)
+    }
+
+    @Test
+    fun selectionRestoresOnlyTheSelectedAccountsVerifiedEntitlementBeforeReconfigure() {
+        for (id in listOf("p1", "p2")) {
+            identityStore.put(
+                id,
+                SecureIdentityStore.Record.IDENTITY_METADATA,
+                """{"version":1,"provider":"consumer","entitlement":"warp_plus"}""".toByteArray(),
+            )
+        }
+        engineBridge.profileCatalogJson = """{"active_profile_id":"p2","profiles":[{"id":"p1"},{"id":"p2"}]}"""
+
+        val result = RecordingResult()
+        handler.handle(MethodCall("setActiveProfile", mapOf("profile_id" to "p2")), result)
+
+        val requests = engineBridge.commands.map { JSONObject(it) }
+        assertEquals(listOf("set_active_profile", "set_consumer_entitlement"), requests.map { it.getString("command") })
+        assertEquals("p2", requests.last().getString("profile_id"))
+        assertEquals(listOf(UsqueVpnService.MSG_RECONFIGURE), endpoint.whats)
+        val profile = JSONObject(endpoint.lastExtras?.get(UsqueVpnService.EXTRA_PROFILE_JSON) as String)
+        assertEquals("warp_plus", profile.getString("consumer_entitlement"))
+        assertNull(result.errorCode)
     }
 
     @Test
@@ -1255,6 +1393,701 @@ class AndroidEngineMethodHandlerTest {
                 .get("p1", SecureIdentityStore.Record.WARP_SECRET)!!
                 .contentEquals(oldSecret),
         )
+    }
+
+    /** What the native import returns for a file; the Rust side validates, Kotlin commits. */
+    private fun importedEnvelope(
+        provider: String = "consumer",
+        organization: String? = null,
+        ipv4: String? = null,
+        ipv6: String? = null,
+        entitlement: String? = null,
+    ): ByteArray {
+        val metadata = JSONObject().put("version", 1).put("provider", provider)
+        organization?.let { metadata.put("organization", it) }
+        entitlement?.let { metadata.put("entitlement", it) }
+        val envelope =
+            JSONObject()
+                .put("warp_secret", "imported-secret")
+                .put("identity_metadata", metadata.toString())
+                .put("provider", provider)
+        organization?.let { envelope.put("organization", it) }
+        ipv4?.let { envelope.put("endpoint_v4", it) }
+        ipv6?.let { envelope.put("endpoint_v6", it) }
+        entitlement?.let { envelope.put("entitlement", it) }
+        return envelope.toString().toByteArray()
+    }
+
+    private fun storedSecret(profileId: String): String? =
+        identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET)?.toString(Charsets.UTF_8)
+
+    private fun commandsNamed(name: String): List<JSONObject> =
+        engineBridge.commands.map(::JSONObject).filter { it.optString("command") == name }
+
+    private fun firstRunImport(
+        profileId: String,
+        configuration: ByteArray,
+        extra: Map<String, Any?> = emptyMap(),
+    ): RecordingResult {
+        engineBridge.profileCatalogJson = """{"active_profile_id":"$profileId","profiles":[{"id":"$profileId"}]}"""
+        val result = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "initializeIdentity",
+                mapOf(
+                    "operation_id" to "00000000-0000-4000-8000-000000000001",
+                    "profile_id" to profileId,
+                    "method" to "importConfig",
+                    "configuration" to configuration,
+                    "terms_accepted" to true,
+                ) + extra,
+            ),
+            result,
+        )
+        return result
+    }
+
+    @Test
+    fun firstRunConsumerImportJournalsRegisterAndCommitsTheFilesPairWithoutRegistering() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        engineBridge.importEnvelope =
+            importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7", entitlement = "free")
+        val file = "config-bytes".toByteArray()
+
+        val result = firstRunImport(profileId, file)
+
+        assertNull(result.errorCode)
+        assertEquals("completed", (result.successValue as Map<*, *>)["phase"])
+        // An import reads credentials the user already holds: nothing is registered or unbound.
+        assertEquals(0, engineBridge.consumerRegistrationCount)
+        assertEquals(0, engineBridge.licensedRegistrationCount)
+        assertEquals(0, engineBridge.zeroTrustRegistrationCount)
+        assertEquals(0, engineBridge.unbindCount)
+        val begin = commandsNamed("begin_initial_identity").single()
+        assertEquals("register", begin.getString("method"))
+        assertEquals("", begin.optString("organization"))
+        val finish = commandsNamed("finish_initial_identity").single { it.optString("phase") == "completed" }
+        assertEquals("198.51.100.7", finish.getString("consumer_endpoint_ipv4"))
+        assertEquals("2001:db8::7", finish.getString("consumer_endpoint_ipv6"))
+        assertEquals("free", finish.getString("entitlement"))
+        assertFalse(finish.has("endpoint_ipv4"))
+        assertEquals("imported-secret", storedSecret(profileId))
+        val metadata = JSONObject(String(identityStore.get(profileId, SecureIdentityStore.Record.IDENTITY_METADATA)!!))
+        assertEquals("consumer", metadata.getString("provider"))
+        assertEquals("free", metadata.getString("entitlement"))
+        assertNull(identityStore.get(profileId, SecureIdentityStore.Record.LICENSE))
+        assertNull(identityStore.get(profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE))
+        // A first run has no account yet, so nothing binds the file's type.
+        val call = engineBridge.importCalls.single()
+        assertEquals("", call.team)
+        assertEquals("", call.boundProvider)
+        // The file's bytes never outlive the request.
+        assertTrue(file.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun firstRunConsumerImportWithoutAPairCommitsNoEndpointAtAll() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        engineBridge.importEnvelope = importedEnvelope()
+
+        val result = firstRunImport(profileId, "x".toByteArray())
+
+        assertNull(result.errorCode)
+        val finish = commandsNamed("finish_initial_identity").single { it.optString("phase") == "completed" }
+        for (key in listOf("consumer_endpoint_ipv4", "consumer_endpoint_ipv6", "endpoint_ipv4", "entitlement")) {
+            assertFalse(key, finish.has(key))
+        }
+    }
+
+    @Test
+    fun firstRunConsumerImportWithoutAPairStillCommitsItsVerifiedTier() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        engineBridge.importEnvelope = importedEnvelope(entitlement = "warp_plus")
+
+        assertNull(firstRunImport(profileId, "x".toByteArray()).errorCode)
+
+        val finish = commandsNamed("finish_initial_identity").single { it.optString("phase") == "completed" }
+        assertEquals("warp_plus", finish.getString("entitlement"))
+        assertFalse(finish.has("consumer_endpoint_ipv4"))
+        assertFalse(finish.has("consumer_endpoint_ipv6"))
+    }
+
+    @Test
+    fun aFirstRunImportFailureIsJournaledAsALocalCommitFailure() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        engineBridge.importEnvelope = importedEnvelope()
+        engineBridge.warpSecretValidation = 1
+
+        val result = firstRunImport(profileId, "x".toByteArray())
+
+        assertEquals("IDENTITY_INVALID", (result.successValue as Map<*, *>)["error_code"])
+        val failed = commandsNamed("finish_initial_identity").single { it.optString("phase") == "failed" }
+        // Nothing was registered, so the journal never records a registration failure.
+        assertEquals("INITIAL_IDENTITY_COMMIT_FAILED", failed.getString("error_code"))
+        assertEquals(0, engineBridge.consumerRegistrationCount)
+    }
+
+    @Test
+    fun firstRunZeroTrustImportJournalsTheFilesOrganizationAndCommitsItsOwnPair() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        // Outside every Cloudflare range: an import never checks organization ranges.
+        engineBridge.importEnvelope =
+            importedEnvelope("zero_trust", "example-team", ipv4 = "192.0.2.10", ipv6 = "2001:db8::10")
+
+        val result = firstRunImport(profileId, "x".toByteArray(), mapOf("team_name" to "Example-Team "))
+
+        assertNull(result.errorCode)
+        assertEquals("completed", (result.successValue as Map<*, *>)["phase"])
+        assertEquals(0, engineBridge.zeroTrustRegistrationCount)
+        val begin = commandsNamed("begin_initial_identity").single()
+        assertEquals("zeroTrust", begin.getString("method"))
+        assertEquals("example-team", begin.getString("organization"))
+        val finish = commandsNamed("finish_initial_identity").single { it.optString("phase") == "completed" }
+        assertEquals("192.0.2.10", finish.getString("endpoint_ipv4"))
+        assertEquals("2001:db8::10", finish.getString("endpoint_ipv6"))
+        assertFalse(finish.has("consumer_endpoint_ipv4"))
+        // The organization the user typed is passed on normalized, for the native parser to reconcile.
+        assertEquals("example-team", engineBridge.importCalls.single().team)
+        assertEquals(
+            "zero_trust",
+            JSONObject(String(identityStore.get(profileId, SecureIdentityStore.Record.IDENTITY_METADATA)!!))
+                .getString("provider"),
+        )
+    }
+
+    @Test
+    fun aRejectedFileNeverReservesAJournalOrStoresAnything() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        for ((message, code) in listOf(
+            "IMPORT_CONFIG_INVALID" to "IMPORT_CONFIG_INVALID",
+            "IMPORT_CONFIG_TOO_LARGE" to "IMPORT_CONFIG_TOO_LARGE",
+            "IMPORT_ZERO_TRUST_TEAM_REQUIRED" to "IMPORT_ZERO_TRUST_TEAM_REQUIRED",
+            "IMPORT_ZERO_TRUST_ENDPOINT_REQUIRED" to "IMPORT_ZERO_TRUST_ENDPOINT_REQUIRED",
+            "IMPORT_CREDENTIALS_REJECTED" to "IMPORT_CREDENTIALS_REJECTED",
+            "ZERO_TRUST_TEAM_INVALID" to "ZERO_TRUST_TEAM_INVALID",
+            // Anything else the native side says, or a missing library, is only "unavailable".
+            "private-key-material-leak" to "IMPORT_UNAVAILABLE",
+        )) {
+            engineBridge.commands.clear()
+            engineBridge.importFailure = IOException(message)
+            val result = firstRunImport(profileId, "x".toByteArray())
+
+            assertEquals(code, result.errorCode)
+            assertFalse(result.errorMessage.orEmpty().contains("private-key"))
+            assertTrue(engineBridge.commands.none { it.contains("begin_initial_identity") })
+            assertEquals(0, identityStore.putCount)
+            assertEquals(0, engineBridge.unbindCount)
+        }
+        engineBridge.importFailure = null
+        engineBridge.importEnvelope = null
+        assertEquals("IMPORT_UNAVAILABLE", firstRunImport(profileId, "x".toByteArray()).errorCode)
+        assertEquals(0, identityStore.putCount)
+    }
+
+    @Test
+    fun importRequestsAreValidatedBeforeTheNativeParserSeesAFile() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        engineBridge.importEnvelope = importedEnvelope()
+        val stray = "x".toByteArray()
+        val strayResult = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "initializeIdentity",
+                mapOf(
+                    "operation_id" to "00000000-0000-4000-8000-000000000001",
+                    "profile_id" to profileId,
+                    "method" to "register",
+                    "configuration" to stray,
+                    "terms_accepted" to true,
+                ),
+            ),
+            strayResult,
+        )
+        // A file only ever travels with an import, and is wiped when refused.
+        assertEquals("INVALID_ARGUMENT", strayResult.errorCode)
+        assertTrue(stray.all { it == 0.toByte() })
+
+        val missing = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "initializeIdentity",
+                mapOf(
+                    "operation_id" to "00000000-0000-4000-8000-000000000001",
+                    "profile_id" to profileId,
+                    "method" to "importConfig",
+                    "terms_accepted" to true,
+                ),
+            ),
+            missing,
+        )
+        assertEquals("INVALID_ARGUMENT", missing.errorCode)
+
+        assertEquals("IMPORT_FILE_REQUIRED", firstRunImport(profileId, ByteArray(0)).errorCode)
+        // A resume carries no file.
+        assertEquals(
+            "INVALID_ARGUMENT",
+            firstRunImport(profileId, "x".toByteArray(), mapOf("resume_only" to true)).errorCode,
+        )
+        assertTrue(engineBridge.importCalls.isEmpty())
+        assertTrue(engineBridge.commands.none { it.contains("begin_initial_identity") })
+    }
+
+    @Test
+    fun aFirstRunImportThatCannotBeStoredRestoresNothingRemoteAndFailsLocally() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        engineBridge.importEnvelope = importedEnvelope("zero_trust", "example-team", "192.0.2.10", "2001:db8::10")
+        identityStore.failOnPut = SecureIdentityStore.Record.IDENTITY_METADATA
+
+        val result = firstRunImport(profileId, "x".toByteArray())
+
+        // A local failure after an import is never reported as a remote registration problem.
+        assertEquals("failed", (result.successValue as Map<*, *>)["phase"])
+        assertEquals("INITIAL_IDENTITY_COMMIT_FAILED", (result.successValue as Map<*, *>)["error_code"])
+        assertNull(identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET))
+        assertNull(identityStore.get(profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE))
+        assertEquals(0, engineBridge.unbindCount)
+        assertEquals(0, engineBridge.zeroTrustRegistrationCount)
+    }
+
+    @Test
+    fun anInterruptedConsumerImportIsRecoveredWithItsPairAndTierAndNeverRegistersAgain() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        val request =
+            InitialIdentityCoordinator.Request(
+                "00000000-0000-4000-8000-000000000001",
+                profileId,
+                "register",
+                null,
+            )
+        engineBridge.profileCatalogJson = """{"active_profile_id":"$profileId","profiles":[{"id":"$profileId"}]}"""
+        engineBridge.applyProfileCommand("unused", request.json("begin_initial_identity").toString())
+        val candidate =
+            InitialIdentityCandidate(
+                request,
+                "imported-secret".toByteArray(),
+                """{"version":1,"provider":"consumer","entitlement":"warp_plus"}""".toByteArray(),
+                null,
+                JSONObject().put("consumer_endpoint_ipv4", "198.51.100.7"),
+            )
+        val encoded = candidate.encode()
+        identityStore.put(profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE, encoded)
+        encoded.fill(0)
+        candidate.close()
+        engineBridge.commands.clear()
+
+        val result = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "initializeIdentity",
+                mapOf(
+                    "operation_id" to request.operationId,
+                    "profile_id" to profileId,
+                    "method" to "register",
+                    "terms_accepted" to true,
+                    "resume_only" to true,
+                ),
+            ),
+            result,
+        )
+
+        assertEquals("completed", (result.successValue as Map<*, *>)["phase"])
+        assertEquals(0, engineBridge.consumerRegistrationCount)
+        assertEquals(0, engineBridge.importCalls.size)
+        val finish = commandsNamed("finish_initial_identity").single { it.optString("phase") == "completed" }
+        assertEquals("198.51.100.7", finish.getString("consumer_endpoint_ipv4"))
+        assertFalse(finish.has("consumer_endpoint_ipv6"))
+        assertEquals("warp_plus", finish.getString("entitlement"))
+        assertNull(identityStore.get(profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE))
+    }
+
+    @Test
+    fun anInterruptedConsumerImportWithoutAPairIsRecoveredWithItsTier() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        val request =
+            InitialIdentityCoordinator.Request(
+                "00000000-0000-4000-8000-000000000001",
+                profileId,
+                "register",
+                null,
+            )
+        engineBridge.profileCatalogJson = """{"active_profile_id":"$profileId","profiles":[{"id":"$profileId"}]}"""
+        engineBridge.applyProfileCommand("unused", request.json("begin_initial_identity").toString())
+        val candidate =
+            InitialIdentityCandidate(
+                request,
+                "imported-secret".toByteArray(),
+                """{"version":1,"provider":"consumer","entitlement":"warp_plus"}""".toByteArray(),
+                null,
+                JSONObject(),
+            )
+        val encoded = candidate.encode()
+        identityStore.put(profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE, encoded)
+        encoded.fill(0)
+        candidate.close()
+        engineBridge.commands.clear()
+
+        val result = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "initializeIdentity",
+                mapOf(
+                    "operation_id" to request.operationId,
+                    "profile_id" to profileId,
+                    "method" to "register",
+                    "terms_accepted" to true,
+                    "resume_only" to true,
+                ),
+            ),
+            result,
+        )
+
+        assertEquals("completed", (result.successValue as Map<*, *>)["phase"])
+        val finish = commandsNamed("finish_initial_identity").single { it.optString("phase") == "completed" }
+        assertEquals("warp_plus", finish.getString("entitlement"))
+        assertFalse(finish.has("consumer_endpoint_ipv4"))
+    }
+
+    private fun provisionImport(
+        file: ByteArray,
+        profileId: String = "p1",
+        extra: Map<String, Any?> = emptyMap(),
+    ): RecordingResult {
+        val result = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "provisionIdentity",
+                mapOf(
+                    "profile_id" to profileId,
+                    "method" to "importConfig",
+                    "configuration" to file,
+                    "terms_accepted" to true,
+                ) + extra,
+            ),
+            result,
+        )
+        return result
+    }
+
+    @Test
+    fun aConsumerImportRepairsAMissingIdentityThroughTheJournaledReplacement() {
+        engineBridge.importEnvelope =
+            importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7", entitlement = "warp_plus")
+        // A stale license record must not survive: the file never carries one.
+        identityStore.put("p1", SecureIdentityStore.Record.LICENSE, "orphaned-license".toByteArray())
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1","identity_provider":"consumer"}]}"""
+        val file = "x".toByteArray()
+
+        val result = provisionImport(file)
+
+        assertNull(result.errorCode)
+        val names = engineBridge.commands.map { JSONObject(it).optString("command") }
+        assertEquals(
+            listOf("begin_identity_replacement", "arm_identity_replacement", "commit_identity_replacement"),
+            names.filter { it.endsWith("identity_replacement") },
+        )
+        val commit = commandsNamed("commit_identity_replacement").single()
+        assertEquals("consumer", commit.getString("identity_provider"))
+        assertFalse(commit.has("organization"))
+        assertEquals("198.51.100.7", commit.getString("consumer_endpoint_ipv4"))
+        assertEquals("2001:db8::7", commit.getString("consumer_endpoint_ipv6"))
+        assertEquals("warp_plus", commit.getString("entitlement"))
+        assertEquals("p1", commit.getJSONObject("profile").getString("id"))
+        assertEquals("imported-secret", storedSecret("p1"))
+        assertNull(identityStore.get("p1", SecureIdentityStore.Record.LICENSE))
+        assertNull(identityStore.get("p1", SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY))
+        assertEquals(0, engineBridge.unbindCount)
+        assertEquals(0, engineBridge.consumerRegistrationCount)
+        // The account's binding is what the native parser reconciles the file with.
+        assertEquals("consumer", engineBridge.importCalls.single().boundProvider)
+        assertTrue(file.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun aConsumerImportWithoutAPairStillRecordsTheVerifiedTierInTheCommit() {
+        engineBridge.importEnvelope = importedEnvelope(entitlement = "free")
+
+        assertNull(provisionImport("x".toByteArray()).errorCode)
+
+        val commit = commandsNamed("commit_identity_replacement").single()
+        assertEquals("free", commit.getString("entitlement"))
+        assertFalse(commit.has("consumer_endpoint_ipv4"))
+        assertFalse(commit.has("consumer_endpoint_ipv6"))
+    }
+
+    @Test
+    fun aZeroTrustImportRepairsABoundOrganizationAccountWithTheFilesOwnPair() {
+        engineBridge.importEnvelope =
+            importedEnvelope("zero_trust", "example-team", ipv4 = "192.0.2.10", ipv6 = "2001:db8::10")
+        engineBridge.profileCatalogJson =
+            """
+            {"profiles":[{"id":"p1","endpoint_v4":"162.159.198.2","endpoint_v6":"2606:4700:103::2",
+            "identity_provider":"zero_trust","identity_organization":"example-team"}]}
+            """.trimIndent()
+
+        val result = provisionImport("x".toByteArray())
+
+        assertNull(result.errorCode)
+        val call = engineBridge.importCalls.single()
+        assertEquals("zeroTrust", call.boundProvider)
+        assertEquals("example-team", call.boundOrganization)
+        val commit = commandsNamed("commit_identity_replacement").single()
+        assertEquals("zero_trust", commit.getString("identity_provider"))
+        assertEquals("example-team", commit.getString("organization"))
+        assertEquals("192.0.2.10", commit.getJSONObject("profile").getString("endpoint_v4"))
+        assertEquals("2001:db8::10", commit.getJSONObject("profile").getString("endpoint_v6"))
+        assertFalse(commit.has("consumer_endpoint_ipv4"))
+        assertEquals(0, engineBridge.zeroTrustRegistrationCount)
+    }
+
+    @Test
+    fun anImportNeverReplacesAWorkingIdentity() {
+        engineBridge.importEnvelope = importedEnvelope()
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "working-secret".toByteArray())
+        identityStore.put(
+            "p1",
+            SecureIdentityStore.Record.IDENTITY_METADATA,
+            """{"version":1,"provider":"consumer"}""".toByteArray(),
+        )
+        val file = "x".toByteArray()
+
+        val result = provisionImport(file)
+
+        assertEquals("IMPORT_IDENTITY_EXISTS", result.errorCode)
+        assertTrue(engineBridge.importCalls.isEmpty())
+        assertTrue(engineBridge.commands.none { it.contains("replacement") })
+        assertEquals("working-secret", storedSecret("p1"))
+        assertTrue(file.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun anImportCannotChangeWhatKindOfAccountAProfileIs() {
+        // The native parser reconciles the file with the binding; a bridge that
+        // disagrees with the account still cannot flip it.
+        engineBridge.importEnvelope =
+            importedEnvelope("zero_trust", "example-team", ipv4 = "192.0.2.10", ipv6 = "2001:db8::10")
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1","identity_provider":"consumer"}]}"""
+        val zeroTrustOnConsumer = provisionImport("x".toByteArray())
+        assertEquals("IDENTITY_PROVIDER_CHANGE_UNSUPPORTED", zeroTrustOnConsumer.errorCode)
+
+        engineBridge.importEnvelope = importedEnvelope()
+        engineBridge.profileCatalogJson =
+            """{"profiles":[{"id":"p1","identity_provider":"zero_trust","identity_organization":"example-team"}]}"""
+        val consumerOnZeroTrust = provisionImport("x".toByteArray())
+        assertEquals("IDENTITY_PROVIDER_CHANGE_UNSUPPORTED", consumerOnZeroTrust.errorCode)
+
+        engineBridge.importEnvelope =
+            importedEnvelope("zero_trust", "other-team", ipv4 = "192.0.2.10", ipv6 = "2001:db8::10")
+        val otherOrganization = provisionImport("x".toByteArray())
+        assertEquals("IDENTITY_PROVIDER_CHANGE_UNSUPPORTED", otherOrganization.errorCode)
+
+        assertTrue(engineBridge.commands.none { it.contains("replacement") })
+        assertNull(identityStore.get("p1", SecureIdentityStore.Record.WARP_SECRET))
+    }
+
+    @Test
+    fun aFailedImportCommitRestoresTheOldRecordsAndReleasesTheJournalWithoutUnbinding() {
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        // Repairable: bound, with an identity but no readable metadata.
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1","identity_provider":"consumer"}]}"""
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "old-secret".toByteArray())
+        identityStore.failOnPut = SecureIdentityStore.Record.IDENTITY_METADATA
+
+        val result = provisionImport("x".toByteArray())
+
+        assertEquals("PROFILE_STORE_FAILED", result.errorCode)
+        assertEquals("old-secret", storedSecret("p1"))
+        assertTrue(commandsNamed("commit_identity_replacement").isEmpty())
+        assertEquals(1, commandsNamed("complete_identity_replacements").size)
+        assertNull(identityStore.get("p1", SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY))
+        assertEquals(0, engineBridge.unbindCount)
+    }
+
+    @Test
+    fun aRejectedFileNeverTouchesAnAccountBeingRepaired() {
+        engineBridge.importFailure = IOException("IMPORT_CREDENTIALS_REJECTED")
+
+        val result = provisionImport("x".toByteArray())
+
+        assertEquals("IMPORT_CREDENTIALS_REJECTED", result.errorCode)
+        assertTrue(engineBridge.commands.none { it.contains("replacement") })
+        assertEquals(0, identityStore.putCount)
+        assertEquals(0, engineBridge.unbindCount)
+    }
+
+    @Test
+    fun provisioningRejectsAFileOnNonImportsAndAnImportWithoutOne() {
+        val stray = "x".toByteArray()
+        val withFile = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "provisionIdentity",
+                mapOf("profile_id" to "p1", "method" to "register", "configuration" to stray, "terms_accepted" to true),
+            ),
+            withFile,
+        )
+        assertEquals("INVALID_ARGUMENT", withFile.errorCode)
+        assertTrue(stray.all { it == 0.toByte() })
+
+        val withoutFile = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "provisionIdentity",
+                mapOf("profile_id" to "p1", "method" to "importConfig", "terms_accepted" to true),
+            ),
+            withoutFile,
+        )
+        assertEquals("INVALID_ARGUMENT", withoutFile.errorCode)
+        assertEquals("IMPORT_FILE_REQUIRED", provisionImport(ByteArray(0)).errorCode)
+        assertTrue(engineBridge.importCalls.isEmpty())
+    }
+
+    private fun createImport(
+        file: ByteArray,
+        extra: Map<String, Any?> = emptyMap(),
+    ): RecordingResult {
+        val result = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "createProfileWithIdentity",
+                mapOf(
+                    "profile" to mapOf("id" to "p-new", "name" to "Imported"),
+                    "method" to "importConfig",
+                    "configuration" to file,
+                    "terms_accepted" to true,
+                ) + extra,
+            ),
+            result,
+        )
+        return result
+    }
+
+    @Test
+    fun aConsumerImportCreatesAnAccountAndSendsThePairInTheSameCommit() {
+        engineBridge.importEnvelope =
+            importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7", entitlement = "free")
+        val file = "x".toByteArray()
+
+        val result = createImport(file)
+
+        assertNull(result.errorCode)
+        assertEquals(
+            listOf("begin_identity_creation", "commit_profile_with_identity"),
+            engineBridge.commands.map { JSONObject(it).optString("command") },
+        )
+        val commit = commandsNamed("commit_profile_with_identity").single()
+        assertEquals("consumer", commit.getString("identity_provider"))
+        assertEquals("198.51.100.7", commit.getString("consumer_endpoint_ipv4"))
+        assertEquals("2001:db8::7", commit.getString("consumer_endpoint_ipv6"))
+        assertEquals("free", commit.getString("entitlement"))
+        assertFalse(commit.has("organization"))
+        assertEquals("p-new", commit.getJSONObject("profile").getString("id"))
+        assertEquals("imported-secret", storedSecret("p-new"))
+        assertNull(identityStore.get("p-new", SecureIdentityStore.Record.LICENSE))
+        assertEquals("", engineBridge.importCalls.single().boundProvider)
+        assertEquals(0, engineBridge.consumerRegistrationCount)
+        assertEquals(0, engineBridge.unbindCount)
+        assertTrue(file.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun aCommittedAccountIsNeverRolledBackWhenOnlyTheReplyFails() {
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        engineBridge.malformedProfileCommitReply = true
+
+        // The catalog is read once more for the reply.
+        val recovered = createImport("x".toByteArray())
+
+        assertNull(recovered.errorCode)
+        assertTrue(recovered.successValue is Map<*, *>)
+        assertEquals("imported-secret", storedSecret("p-new"))
+        assertEquals(1, commandsNamed("list_profiles").size)
+
+        // Without a readable catalog the request fails, but the saved account stays.
+        engineBridge.commands.clear()
+        identityStore.deleteIdentity("p-new")
+        engineBridge.failProfileListing = true
+        val failed = createImport("x".toByteArray())
+
+        assertEquals("PROFILE_STORE_FAILED", failed.errorCode)
+        assertEquals("imported-secret", storedSecret("p-new"))
+        for (command in listOf("delete_profile", "complete_identity_deletions", "complete_identity_creations")) {
+            assertTrue(command, commandsNamed(command).isEmpty())
+        }
+        assertEquals(0, engineBridge.unbindCount)
+    }
+
+    @Test
+    fun aZeroTrustImportCreatesAnAccountWithItsOwnPairAndNoConsumerEndpoint() {
+        engineBridge.importEnvelope =
+            importedEnvelope("zero_trust", "example-team", ipv4 = "192.0.2.10", ipv6 = "2001:db8::10")
+
+        val result = createImport("x".toByteArray(), mapOf("team_name" to "example-team"))
+
+        assertNull(result.errorCode)
+        val commit = commandsNamed("commit_profile_with_identity").single()
+        assertEquals("zero_trust", commit.getString("identity_provider"))
+        assertEquals("example-team", commit.getString("organization"))
+        assertEquals("192.0.2.10", commit.getJSONObject("profile").getString("endpoint_v4"))
+        assertEquals("2001:db8::10", commit.getJSONObject("profile").getString("endpoint_v6"))
+        assertFalse(commit.has("consumer_endpoint_ipv4"))
+        assertEquals(0, engineBridge.zeroTrustRegistrationCount)
+    }
+
+    @Test
+    fun aRejectedFileNeverPreparesAnAccountAndAFailedCreateRemovesTheNewIdentity() {
+        engineBridge.importFailure = IOException("IMPORT_CONFIG_INVALID")
+        val rejected = createImport("x".toByteArray())
+        assertEquals("IMPORT_CONFIG_INVALID", rejected.errorCode)
+        assertTrue(engineBridge.commands.isEmpty())
+        assertEquals(0, identityStore.putCount)
+
+        engineBridge.importFailure = null
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        identityStore.failOnPut = SecureIdentityStore.Record.IDENTITY_METADATA
+        val failed = createImport("x".toByteArray())
+
+        assertEquals("PROFILE_STORE_FAILED", failed.errorCode)
+        assertNull(identityStore.get("p-new", SecureIdentityStore.Record.WARP_SECRET))
+        assertTrue(commandsNamed("commit_profile_with_identity").isEmpty())
+        assertEquals(1, commandsNamed("complete_identity_creations").size)
+        assertEquals(0, engineBridge.unbindCount)
+    }
+
+    @Test
+    fun creatingAnAccountRejectsAFileOnNonImportsAndAnImportWithoutOne() {
+        val stray = "x".toByteArray()
+        val withFile = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "createProfileWithIdentity",
+                mapOf(
+                    "profile" to mapOf("id" to "p-new", "name" to "Imported"),
+                    "method" to "register",
+                    "configuration" to stray,
+                    "terms_accepted" to true,
+                ),
+            ),
+            withFile,
+        )
+        assertEquals("INVALID_ARGUMENT", withFile.errorCode)
+        assertTrue(stray.all { it == 0.toByte() })
+
+        val withoutFile = RecordingResult()
+        handler.handle(
+            MethodCall(
+                "createProfileWithIdentity",
+                mapOf(
+                    "profile" to mapOf("id" to "p-new", "name" to "Imported"),
+                    "method" to "importConfig",
+                    "terms_accepted" to true,
+                ),
+            ),
+            withoutFile,
+        )
+        assertEquals("INVALID_ARGUMENT", withoutFile.errorCode)
+        assertEquals("IMPORT_FILE_REQUIRED", createImport(ByteArray(0)).errorCode)
+        assertTrue(engineBridge.importCalls.isEmpty())
+        assertTrue(engineBridge.commands.isEmpty())
     }
 
     @Test
@@ -1706,7 +2539,92 @@ class AndroidEngineMethodHandlerTest {
             MethodCall("exportWarpSecret", mapOf("profile_id" to "p1")),
             exportResult,
         )
-        assertEquals("IDENTITY_OPERATION_UNSUPPORTED", exportResult.errorCode)
+        // An unverifiable identity is never exported: nothing is converted and no
+        // destination picker opens.
+        assertEquals("SENSITIVE_OUTPUT_FAILED", exportResult.errorCode)
+        assertEquals(0, engineBridge.exportCount)
+        assertTrue(activityCommands.exportDestinations.isEmpty())
+    }
+
+    @Test
+    fun aZeroTrustAccountWithItsRegisteredPairExportsLikeAConsumerAccount() {
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "zero-trust-secret".toByteArray())
+        identityStore.put(
+            "p1",
+            SecureIdentityStore.Record.IDENTITY_METADATA,
+            """{"version":1,"provider":"zero_trust","organization":"example-team"}""".toByteArray(),
+        )
+        engineBridge.profileCatalogJson =
+            """{"profiles":[{"id":"p1","identity_provider":"zero_trust","identity_organization":"example-team"}]}"""
+
+        val result = RecordingResult()
+        handler.handle(MethodCall("exportWarpSecret", mapOf("profile_id" to "p1")), result)
+
+        assertNull(result.errorCode)
+        assertEquals(listOf("p1"), activityCommands.exportDestinations)
+        assertEquals("p1", engineBridge.exportedProfileId)
+    }
+
+    @Test
+    fun aConsumerExportConvertsOnceBeforeThePickerAndOnceAtWriteTimeWithoutKeepingTheSecret() {
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "consumer-secret".toByteArray())
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1"}]}"""
+
+        val result = RecordingResult()
+        handler.handle(MethodCall("exportWarpSecret", mapOf("profile_id" to "p1")), result)
+
+        assertNull(result.errorCode)
+        assertEquals(1, engineBridge.exportCount)
+        assertEquals(listOf("p1"), activityCommands.exportDestinations)
+        // The decrypted identity handed to the native converter is wiped afterwards.
+        assertTrue(engineBridge.exportedSecret!!.all { it == 0.toByte() })
+
+        // The activity converts again once the destination is known.
+        val document = handler.exportUpstreamDocument("p1")
+        assertEquals(2, engineBridge.exportCount)
+        assertEquals("""{"endpoint_v4":"162.159.198.1"}""", String(document))
+        document.fill(0)
+        assertTrue(engineBridge.exportedSecret!!.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun anExportThatCannotBeConvertedNeverOpensThePickerAndLeaksNothing() {
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "consumer-secret".toByteArray())
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1"}]}"""
+
+        fun exportIsRefused() {
+            val result = RecordingResult()
+            handler.handle(MethodCall("exportWarpSecret", mapOf("profile_id" to "p1")), result)
+
+            assertEquals("SENSITIVE_OUTPUT_FAILED", result.errorCode)
+            assertFalse(result.errorMessage.orEmpty().contains("consumer-secret"))
+            assertFalse(result.errorDetails.toString().contains("consumer-secret"))
+            assertTrue(activityCommands.exportDestinations.isEmpty())
+            assertTrue(engineBridge.exportedSecret!!.all { it == 0.toByte() })
+        }
+
+        // The native converter refuses the account.
+        engineBridge.exportFailure = IOException("INVALID_STORED_IDENTITY consumer-secret")
+        exportIsRefused()
+
+        // The native library is unavailable and returns nothing.
+        engineBridge.exportFailure = null
+        engineBridge.exportedDocument = null
+        exportIsRefused()
+    }
+
+    @Test
+    fun anExportOfAnAccountWithoutAnIdentityFailsBeforeAnyConversion() {
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1"}]}"""
+        val result = RecordingResult()
+        handler.handle(MethodCall("exportWarpSecret", mapOf("profile_id" to "p1")), result)
+        assertEquals("SENSITIVE_OUTPUT_FAILED", result.errorCode)
+        assertEquals(0, engineBridge.exportCount)
+        assertTrue(activityCommands.exportDestinations.isEmpty())
+
+        val missing = RecordingResult()
+        handler.handle(MethodCall("exportWarpSecret", emptyMap<String, Any>()), missing)
+        assertEquals("INVALID_ARGUMENT", missing.errorCode)
     }
 
     @Test
@@ -2201,6 +3119,9 @@ class AndroidEngineMethodHandlerTest {
         var connectCount = 0
         var lastProfileJson: String? = null
         var lastMode: String? = null
+        var retryCount = 0
+        var lastRetryMode: String? = null
+        var denyRetryPermission = false
         var diagnosticsCount = 0
         var diagnosticsPayload: AndroidEngineMethodHandler.DiagnosticExportPayload? = null
 
@@ -2223,6 +3144,20 @@ class AndroidEngineMethodHandlerTest {
             result.success(mapOf("phase" to "preparing"))
         }
 
+        override fun retryAfterValidation(
+            mode: String,
+            result: MethodChannel.Result,
+            onGranted: () -> Unit,
+        ) {
+            retryCount += 1
+            lastRetryMode = mode
+            if (denyRetryPermission && mode == "vpn") {
+                result.error("VPN_PERMISSION_DENIED", "VPN permission denied.", null)
+                return
+            }
+            onGranted()
+        }
+
         override fun selectDiagnosticsDestination(
             result: MethodChannel.Result,
             payload: AndroidEngineMethodHandler.DiagnosticExportPayload,
@@ -2232,10 +3167,13 @@ class AndroidEngineMethodHandlerTest {
             result.success(null)
         }
 
+        val exportDestinations = mutableListOf<String>()
+
         override fun selectWarpSecretDestination(
             profileId: String,
             result: MethodChannel.Result,
         ) {
+            exportDestinations += profileId
             result.success(null)
         }
 
@@ -2283,19 +3221,22 @@ class AndroidEngineMethodHandlerTest {
 
         override fun getAppIcon(packageName: String): ByteArray? = null
 
-        override fun loadPerAppProxy(): Map<String, Any?> =
-            mapOf("enabled" to false, "package_names" to emptyList<String>())
+        var savedPerApp: PerAppProxySettings? = null
 
-        override fun savePerAppProxy(
-            enabled: Boolean,
-            packageNames: List<String>,
-        ): Map<String, Any?> = mapOf("enabled" to enabled, "package_names" to packageNames)
+        override fun loadPerAppProxy(): Map<String, Any?> = PerAppProxySettings().toMap()
+
+        override fun savePerAppProxy(settings: PerAppProxySettings): Map<String, Any?> {
+            savedPerApp = settings
+            return settings.toMap()
+        }
     }
 
     private class FakeEngineBridge : AndroidEngineMethodHandler.EngineBridge {
         var unbindResult = true
         var licensedRegistrationCount = 0
         var failCommitReply = false
+        var malformedProfileCommitReply = false
+        var failProfileListing = false
         var failInitialStateReads = false
         var consumerRegistrationCount = 0
         var unbindCount = 0
@@ -2306,6 +3247,7 @@ class AndroidEngineMethodHandlerTest {
         var capabilitiesJson: String? = null
         var persistedSettingsJson: String? = null
         var persistedScenariosJson: String? = null
+        var persistedEndpointSubscriptionsJson: String? = null
         var persistedReadCount = 0
         var zeroTrustFailure: IOException? = null
         var zeroTrustRegistrationCount = 0
@@ -2329,6 +3271,11 @@ class AndroidEngineMethodHandlerTest {
             return persistedScenariosJson
         }
 
+        override fun readPersistedEndpointSubscriptions(configPath: String): String? {
+            persistedReadCount++
+            return persistedEndpointSubscriptionsJson
+        }
+
         override fun applyProfileCommand(
             configPath: String,
             requestJson: String,
@@ -2340,7 +3287,25 @@ class AndroidEngineMethodHandlerTest {
             ) {
                 error("state unavailable")
             }
+            if (request.optString("command") == "list_profiles" && failProfileListing) {
+                error("catalog unavailable")
+            }
+            if (request.optString("command") == "commit_profile_with_identity" && malformedProfileCommitReply) {
+                return "not a catalog"
+            }
             when (request.optString("command")) {
+                "set_consumer_entitlement" -> {
+                    val catalog = JSONObject(profileCatalogJson)
+                    val profiles = catalog.getJSONArray("profiles")
+                    for (index in 0 until profiles.length()) {
+                        val profile = profiles.getJSONObject(index)
+                        if (profile.getString("id") == request.getString("profile_id")) {
+                            profile.put("consumer_entitlement", request.get("entitlement"))
+                        }
+                    }
+                    profileCatalogJson = catalog.toString()
+                }
+
                 "begin_initial_identity" -> {
                     initialOperation = JSONObject(request.toString()).put("phase", "pending")
                 }
@@ -2431,7 +3396,50 @@ class AndroidEngineMethodHandlerTest {
             return unbindResult
         }
 
-        override fun validateWarpSecret(secret: ByteArray): Int = 0
+        var warpSecretValidation = 0
+
+        override fun validateWarpSecret(secret: ByteArray): Int = warpSecretValidation
+
+        class ImportCall(
+            val configuration: ByteArray,
+            val team: String,
+            val boundProvider: String,
+            val boundOrganization: String,
+        )
+
+        /** What the native `config.json` import returns; null models an unavailable library. */
+        var importEnvelope: ByteArray? = null
+        var importFailure: IOException? = null
+        val importCalls = mutableListOf<ImportCall>()
+
+        override fun importUpstreamConfig(
+            configuration: ByteArray,
+            requestedTeam: String,
+            boundProvider: String,
+            boundOrganization: String,
+        ): ByteArray? {
+            importCalls += ImportCall(configuration, requestedTeam, boundProvider, boundOrganization)
+            importFailure?.let { throw it }
+            return importEnvelope?.clone()
+        }
+
+        var exportedDocument: ByteArray? = """{"endpoint_v4":"162.159.198.1"}""".toByteArray()
+        var exportFailure: IOException? = null
+        var exportedSecret: ByteArray? = null
+        var exportedProfileId: String? = null
+        var exportCount = 0
+
+        override fun exportUpstreamConfig(
+            configPath: String,
+            profileId: String,
+            warpSecret: ByteArray,
+        ): ByteArray? {
+            exportCount += 1
+            exportedSecret = warpSecret
+            exportedProfileId = profileId
+            exportFailure?.let { throw it }
+            return exportedDocument?.clone()
+        }
     }
 
     private class RecordingMaintenance : AndroidEngineMethodHandler.MaintenanceBridge {

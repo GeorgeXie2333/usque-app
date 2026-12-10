@@ -133,7 +133,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'show_license': '라이선스 키 표시',
   'hide_license': '라이선스 키 숨기기',
   'license_copied': '라이선스 키를 복사했습니다',
-  'warp_secret_saved': 'WARP 로그인 정보를 저장한 위치',
+  'warp_secret_saved': 'config.json을 저장한 위치',
   'create': '만들기',
   'cancel': '취소',
   'active': '활성',
@@ -245,7 +245,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'copy_license': '라이선스 키 복사',
   'change_license': '라이선스 키 변경',
   'unbind_license': 'WARP Free로 돌아가기',
-  'export_warp_secret': 'WARP 로그인 정보 내보내기',
+  'export_warp_secret': 'config.json 내보내기',
   'close': '닫기',
   'advanced': '고급 네트워크 설정',
   'advanced_subtitle': '엔드포인트, DNS, MTU, 라우팅입니다.',
@@ -302,6 +302,14 @@ const Map<String, String> kKoCatalog = <String, String>{
       '‘연결 유지 VPN’과 ‘VPN 없는 연결 차단’이 켜져 있으면, 선택하지 않은 앱은 터널 밖으로 나가지 않고 차단됩니다.',
   'per_app_proxy_tunnel_hint':
       'VPN이 켜져 있을 때 적용됩니다. SOCKS5 및 HTTP 프록시는 앱별로 구분하지 않습니다.',
+  'per_app_bypass_enable': '선택한 앱 제외',
+  'per_app_bypass_on': '{count}개 앱을 제외합니다',
+  'per_app_bypass_help':
+      '선택한 앱은 VPN을 거치지 않고 직접 연결됩니다. 새로 설치한 앱을 포함한 다른 모든 앱은 VPN을 사용합니다.',
+  'per_app_bypass_scope':
+      '제외된 앱은 Usque를 거치지 않으므로 Usque의 DNS, 광고 차단, 라우팅 규칙이 적용되지 않습니다.',
+  'per_app_bypass_lockdown_help':
+      '‘연결 유지 VPN’과 ‘VPN 없는 연결 차단’이 켜져 있으면, 제외한 앱은 직접 연결되지 않고 차단됩니다.',
   'per_app_search': '앱 검색',
   'per_app_show_system': '시스템 앱 표시',
   'per_app_select_visible': '표시된 항목 선택',
@@ -327,7 +335,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'diagnostics_subtitle': '연결 문제를 확인하고 로그를 내보내거나 기기의 데이터를 관리합니다.',
   'engine_status': '연결 정보',
   'version': '버전',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': '로컬 로그',
   'export_diagnostics': '진단 번들 내보내기',
   'diagnostics_saved': '진단 번들을 저장한 위치',
@@ -376,6 +384,9 @@ const Map<String, String> kKoCatalog = <String, String>{
   'bypass_unsupported':
       '이 버전의 Usque는 사용자 지정 우회 대상을 지원하지 않습니다. 설정에서 업데이트를 확인하세요.',
   'bypass_limit': '주소 규칙과 도메인은 각각 최대 256개입니다.',
+  'routing_limit': '주소 규칙과 도메인은 각각 최대 4096개이며, 규칙 텍스트는 합계 384KB까지입니다.',
+  'routing_search': '규칙 검색',
+  'routing_show_more': '더 보기 ({count}개 남음)',
   'bypass_line_error': '{line}행: {reason}',
   'bypass_summary': '지역 {countries}개 · 사용자 지정 대상 {targets}개',
   'geo_direct_help':

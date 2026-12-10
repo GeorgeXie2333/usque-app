@@ -7,16 +7,18 @@ independent and are included only when explicitly supplied to the low-level
 `package --network-prototype` command.
 
 The native arm64 and x86_64 development bundles target macOS 13+, are ad-hoc
-signed and are not notarized. Production TUN stays disabled pending real network
-acceptance. Root service installation/update/removal requires administrator
+signed and are not notarized. Starting in v0.4.0, production system-wide TUN
+(`RELEASE_APPROVED = true`) is enabled after installing the bundled macOS
+background service. Root service installation/update/removal requires administrator
 authorization; production automatic installation and root auto-updates remain
 disabled. Existing account login and system authentication remain available;
 macOS Proton guest registration and its embedded browser remain removed.
 
 ## Earlier published development preview
 
-The earlier [dev pre-release](https://github.com/JustinL330/usque-app/releases/tag/macos-dev-v0.3.3-compact-12636756)
-provides macOS 13+ disk images, SHA-256 files, development manifests and SPDX file
+The earlier [contributor fork dev pre-release](https://github.com/JustinL330/usque-app/releases/tag/macos-dev-v0.3.3-compact-12636756)
+(hosted on contributor fork `JustinL330/usque-app`, not the official `GeorgeXie2333/usque-app` repository)
+provides historical macOS 13+ disk images, SHA-256 files, development manifests and SPDX file
 inventories. Its pinned release tag `macos-dev-v0.3.3-compact-12636756` points to dev commit
 `12636756a527267e029f34173c9e3e035ddaacfc`; the reused GUI, Engine and CEF source candidate is
 `00e243f54cfe8cc6cf4665e9d30172344606c4e8`. Native network programs were rebuilt with the updated linker configuration. Later download-link documentation
@@ -93,7 +95,7 @@ release SBOM process.
 
 ```sh
 python3 tool/macos_package.py package \
-  --arch arm64 --version 0.3.4 --build-number 30 \
+  --arch arm64 --version 0.4.0 --build-number 33 \
   --app apps/usque_gui/build/macos/Build/Products/Release/Usque.app \
   --engine target/aarch64-apple-darwin/release/usque-engine \
   --agent target/aarch64-apple-darwin/release/usque-agent \
@@ -139,7 +141,6 @@ artifact rejection and development metadata. Real image builds and hardware acce
 separately. The builder never claims Intel execution, macOS 13 hardware or
 signed system VPN acceptance from a successful cross build.
 
-Building, inspecting and these package fixtures do not launch the application
-or a browser. Use those background checks while the workstation is in use.
-WindowServer, file-picker and permission tests are separate interactive
-acceptance steps and must not be started during a background-only run.
+Building, inspecting and running these package fixtures do not launch the
+application or a browser. WindowServer, file-picker and permission tests are
+separate interactive acceptance steps.

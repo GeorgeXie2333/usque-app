@@ -26,6 +26,12 @@ void main() {
     yield LicenseEntryWithLineBreaks(const [
       'BoringTun',
     ], await rootBundle.loadString('assets/licenses/boringtun.txt'));
+    yield LicenseEntryWithLineBreaks(const [
+      'curve25519-dalek',
+    ], await rootBundle.loadString('assets/licenses/curve25519-dalek.txt'));
+    yield LicenseEntryWithLineBreaks(const [
+      'x25519-dalek',
+    ], await rootBundle.loadString('assets/licenses/x25519-dalek.txt'));
   });
   LicenseRegistry.addLicense(() async* {
     yield LicenseEntryWithLineBreaks(const [

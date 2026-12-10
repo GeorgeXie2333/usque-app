@@ -15,6 +15,7 @@ import '../state/app_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/controller_selector.dart';
 import '../widgets/external_link.dart';
+import '../widgets/identity_import_editor.dart';
 import '../widgets/linux_service_section.dart';
 import '../widgets/macos_service_section.dart';
 import '../widgets/setup_handoff.dart';
@@ -63,6 +64,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
 
   final TextEditingController _licenseController = TextEditingController();
   final _zeroTrustKey = GlobalKey<ZeroTrustEnrollmentEditorState>();
+  final _importKey = GlobalKey<IdentityImportEditorState>();
   int _step = 0;
 
   /// Direction of the last step change, so a step slides in from the side the
@@ -72,6 +74,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   IdentityProvisioningMethod _method = IdentityProvisioningMethod.register;
   bool _licenseVisible = false;
   bool _zeroTrustValid = false;
+  bool _importValid = false;
 
   late final ProxyAnimation _exit = ProxyAnimation(
     widget.exit ?? kAlwaysDismissedAnimation,
@@ -131,10 +134,18 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         unawaited(editor.clearSensitive());
       }
     }
+    if (_step == _stepCount - 1 &&
+        step != _stepCount - 1 &&
+        _method == IdentityProvisioningMethod.importConfig) {
+      _importKey.currentState?.clearSensitive();
+    }
     setState(() {
       _forward = step > _step;
       _step = step;
-      if (step != _stepCount - 1) _zeroTrustValid = false;
+      if (step != _stepCount - 1) {
+        _zeroTrustValid = false;
+        _importValid = false;
+      }
     });
     unawaited(widget.controller.setOnboardingStep(step));
   }
@@ -152,10 +163,14 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         unawaited(editor.clearSensitive());
       }
     }
+    if (_method == IdentityProvisioningMethod.importConfig) {
+      _importKey.currentState?.clearSensitive();
+    }
     setState(() {
       _method = value;
       _licenseVisible = false;
       _zeroTrustValid = false;
+      _importValid = false;
     });
   }
 
@@ -171,6 +186,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     }
     String? licenseKey;
     ZeroTrustEnrollmentDraft? enrollment;
+    IdentityImportDraft? imported;
     final ready = widget.controller.onboardingPhase == OnboardingPhase.ready;
     if (!ready && _method == IdentityProvisioningMethod.registerWithLicense) {
       licenseKey = _licenseController.text.trim();
@@ -181,22 +197,32 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         if (mounted) setState(() => _zeroTrustValid = false);
         return;
       }
+    } else if (!ready && _method == IdentityProvisioningMethod.importConfig) {
+      imported = _importKey.currentState?.validateAndRead();
+      if (imported == null) {
+        if (mounted) setState(() => _importValid = false);
+        return;
+      }
     }
 
     final success = await widget.controller.finishOnboarding(
       method: _method,
       licenseKey: licenseKey,
-      teamName: enrollment?.teamName,
+      teamName: enrollment?.teamName ?? imported?.teamName,
       callbackUri: enrollment?.callbackUri,
+      configuration: imported?.file,
     );
     licenseKey = null;
     enrollment = null;
+    imported = null;
     if (!mounted) return;
     _licenseController.clear();
     final editor = _zeroTrustKey.currentState;
     if (editor != null) {
       await editor.clearSensitive();
     }
+    // A failed import keeps the chosen file so a retry needs no second pick.
+    if (success) _importKey.currentState?.clearSensitive();
     if (mounted && !success) {
       setState(() => _zeroTrustValid = false);
     }
@@ -493,6 +519,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         licenseVisible: _licenseVisible,
         licenseController: _licenseController,
         zeroTrustKey: _zeroTrustKey,
+        importKey: _importKey,
         onMethodChanged: _changeMethod,
         onVisibilityChanged: () =>
             setState(() => _licenseVisible = !_licenseVisible),
@@ -503,6 +530,11 @@ class _OnboardingScreenState extends State<OnboardingScreen>
           }
         },
         onZeroTrustSubmitted: _finishSetup,
+        onImportValidityChanged: (valid) {
+          if (mounted && valid != _importValid) {
+            setState(() => _importValid = valid);
+          }
+        },
       ),
     };
   }
@@ -533,6 +565,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       IdentityProvisioningMethod.registerWithLicense =>
         _licenseController.text.trim().isNotEmpty,
       IdentityProvisioningMethod.zeroTrust => _zeroTrustValid,
+      IdentityProvisioningMethod.importConfig => _importValid,
     };
     final canContinue = switch (_step) {
       2 => widget.controller.onboardingTermsAccepted,
@@ -1522,11 +1555,13 @@ class _IdentityStep extends StatelessWidget {
     required this.licenseVisible,
     required this.licenseController,
     required this.zeroTrustKey,
+    required this.importKey,
     required this.onMethodChanged,
     required this.onVisibilityChanged,
     required this.onLicenseChanged,
     required this.onZeroTrustValidityChanged,
     required this.onZeroTrustSubmitted,
+    required this.onImportValidityChanged,
   });
 
   final AppStrings strings;
@@ -1536,11 +1571,13 @@ class _IdentityStep extends StatelessWidget {
   final bool licenseVisible;
   final TextEditingController licenseController;
   final GlobalKey<ZeroTrustEnrollmentEditorState> zeroTrustKey;
+  final GlobalKey<IdentityImportEditorState> importKey;
   final ValueChanged<IdentityProvisioningMethod> onMethodChanged;
   final VoidCallback onVisibilityChanged;
   final ValueChanged<String> onLicenseChanged;
   final ValueChanged<bool> onZeroTrustValidityChanged;
   final VoidCallback onZeroTrustSubmitted;
+  final ValueChanged<bool> onImportValidityChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -1592,6 +1629,7 @@ class _IdentityStep extends StatelessWidget {
                 strings: strings,
                 value: method,
                 enabled: enabled,
+                showImport: controller.supportsConfigImport,
                 onChanged: onMethodChanged,
               ),
             ),
@@ -1632,6 +1670,15 @@ class _IdentityStep extends StatelessWidget {
                   enabled: enabled,
                   onValidityChanged: onZeroTrustValidityChanged,
                   onSubmitted: onZeroTrustSubmitted,
+                ),
+              ),
+              IdentityProvisioningMethod.importConfig => Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: IdentityImportEditor(
+                  key: importKey,
+                  controller: controller,
+                  enabled: enabled,
+                  onValidityChanged: onImportValidityChanged,
                 ),
               ),
             },

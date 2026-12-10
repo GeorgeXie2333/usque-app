@@ -38,6 +38,7 @@ impl ProxyNetwork {
     }
 }
 
+#[async_trait::async_trait]
 impl SocketProtector for ProxyNetwork {
     fn protect(&self, _: SocketHandle) -> Result<(), String> {
         Ok(())
@@ -56,6 +57,15 @@ impl SocketProtector for ProxyNetwork {
                 Some(if endpoint.is_ipv4() { ipv4 } else { ipv6 })
             }
         }
+    }
+    async fn resolve_endpoint_hostname(
+        &self,
+        host: &str,
+        port: u16,
+        ip_policy: usque_core::IpPolicy,
+        _expected_generation: u64,
+    ) -> Result<Vec<SocketAddr>, String> {
+        usque_transport::resolve_system_endpoint_hostname(host, port, ip_policy).await
     }
 }
 
@@ -144,7 +154,7 @@ fn default_interfaces() -> Vec<(u32, u32)> {
         return Vec::new();
     }
     // SAFETY: the successful API call owns a flexible array with NumEntries rows.
-    let result = unsafe {
+    let mut result: Vec<(u32, u32)> = unsafe {
         let rows =
             std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
         rows.iter()
@@ -156,5 +166,7 @@ fn default_interfaces() -> Vec<(u32, u32)> {
     unsafe {
         FreeMibTable(table.cast());
     }
+    // Enumeration order is not a route change.
+    result.sort_unstable();
     result
 }

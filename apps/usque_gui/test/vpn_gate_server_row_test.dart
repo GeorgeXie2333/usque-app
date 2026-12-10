@@ -17,29 +17,55 @@ VpnGateServer observationServer({
   bool present = false,
   bool inPool = true,
   bool expired = false,
-  String tcpStatus = 'reachable',
+  VpnGateProbeStatus vpnStatus = VpnGateProbeStatus.verified,
   VpnGateFavoriteMetadata? favorite,
-}) => VpnGateServer(
-  id: id,
-  ip: '74.194.252.187',
-  hostname: 'vpn171113221',
-  configSha256: 'observed-configuration',
-  countryCode: 'US',
-  score: 3760628,
-  pingMs: 212,
-  speedBps: 80200000,
-  pool: VpnGatePoolMetadata(
-    firstSeenAt: observationNow.subtract(const Duration(days: 2)),
-    lastSeenAt: observationNow.subtract(const Duration(minutes: 22)),
-    checkedAt: observationNow.subtract(
-      expired ? const Duration(hours: 13) : const Duration(minutes: 12),
+}) {
+  final checkedAt = observationNow.subtract(
+    expired ? const Duration(hours: 25) : const Duration(minutes: 12),
+  );
+  final verified = vpnStatus == VpnGateProbeStatus.verified;
+  return VpnGateServer(
+    id: id,
+    ip: '74.194.252.187',
+    hostname: 'vpn171113221',
+    configSha256: 'observed-configuration',
+    countryCode: 'US',
+    score: 3760628,
+    pingMs: 212,
+    speedBps: 80200000,
+    protocol: 'tcp',
+    pool: VpnGatePoolMetadata(
+      firstSeenAt: observationNow.subtract(const Duration(days: 2)),
+      lastSeenAt: observationNow.subtract(const Duration(minutes: 22)),
+      checkedAt: checkedAt,
+      vpnStatus: vpnStatus,
+      lastSuccessAt: verified
+          ? checkedAt
+          : observationNow.subtract(const Duration(days: 1, hours: 4)),
+      httpsMs: verified ? 1311 : null,
+      scheduled: VpnGateProbeResult(
+        status: vpnStatus,
+        stage: verified ? 'connected' : 'openvpn',
+        checkedAt: checkedAt,
+        httpsMs: verified ? 1311 : null,
+      ),
+      sweep: VpnGateProbeResult(
+        status: VpnGateProbeStatus.verified,
+        stage: 'connected',
+        checkedAt: observationNow.subtract(const Duration(days: 1, hours: 3)),
+        lastSuccessAt: observationNow.subtract(
+          const Duration(days: 1, hours: 4),
+        ),
+        httpsMs: 640,
+        attempts: 10,
+        successes: 3,
+      ),
+      present: present,
+      inPool: inPool,
     ),
-    tcpStatus: tcpStatus,
-    present: present,
-    inPool: inPool,
-  ),
-  favorite: favorite,
-);
+    favorite: favorite,
+  );
+}
 
 void main() {
   test(

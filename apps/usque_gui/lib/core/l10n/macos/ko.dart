@@ -2,6 +2,10 @@ const kMacDesktopKo = <String, String>{
   "macos_keychain_locked": "연결하면 키체인에 저장된 이 계정의 잠금을 해제할 수 있습니다.",
   "macos_keychain_permission":
       "계정 접근 승인을 기다리고 있습니다. ‘연결’을 눌러 다시 시도하고 Usque가 로그인 키체인에서 이 계정을 읽도록 허용하세요.",
+  "macos_keychain_unlock_title": "키체인 접근 허용",
+  "macos_keychain_unlock_body":
+      "저장된 계정을 열려면 macOS의 승인이 필요합니다. 로그인 암호를 입력하고 ‘항상 허용’을 선택하세요. 한 번 승인하면 다음 Usque 업데이트까지 모든 계정을 열 수 있습니다.",
+  "macos_keychain_unlock": "접근 허용",
   "macos_service_title": "macOS 백그라운드 서비스",
   "macos_service_admin_hint": "서비스 복구, 네트워크 복원 또는 서비스 제거에는 관리자 승인이 필요합니다.",
   "macos_service_missing": "설치되지 않음",

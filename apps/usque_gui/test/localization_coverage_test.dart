@@ -8,9 +8,11 @@ import 'package:usque/core/iso_countries.dart';
 import 'package:usque/core/l10n/ads.dart';
 import 'package:usque/core/l10n/catalogs.dart';
 import 'package:usque/core/l10n/chain.dart';
+import 'package:usque/core/l10n/config_transfer.dart';
 import 'package:usque/core/l10n/countries.dart';
 import 'package:usque/core/l10n/diagnostics.dart';
 import 'package:usque/core/l10n/endpoint_presets.dart';
+import 'package:usque/core/l10n/endpoint_subscriptions.dart';
 import 'package:usque/core/l10n/l4.dart';
 import 'package:usque/core/l10n/linux_desktop.dart';
 import 'package:usque/core/l10n/macos_desktop.dart';
@@ -33,8 +35,10 @@ const _tables = {
   'main': kCatalogs,
   'ads': kAdsCatalogs,
   'chain': kChainCatalogs,
+  'config transfer': kConfigTransferCatalogs,
   'diagnostics': kDiagnosticsCatalogs,
   'endpoint presets': kEndpointPresetCatalogs,
+  'endpoint subscriptions': kEndpointSubscriptionCatalogs,
   'L4': kL4Catalogs,
   'Linux': kLinuxDesktopCatalogs,
   'macOS': kMacDesktopCatalogs,

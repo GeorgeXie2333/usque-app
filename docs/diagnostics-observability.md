@@ -51,6 +51,15 @@ fixed reason/kind and bounded errno to the service journal; EOF establishes only
 an incomplete handshake. Command failures retain adapter, stage and bounded
 exit status without stderr, arguments, input or executable paths.
 
+Windows asks its on-demand Agent for platform state only in Deep mode. A
+Standard run therefore reports the system proxy and recovery journal checks as
+requiring Deep mode, not as `AGENT_UNREACHABLE`. A stopped Agent is skipped when
+the profile needs none of its state (no TUN, and on Windows no system proxy).
+Linux and macOS system proxies belong to the Engine, so those checks are
+skipped without an Agent observation. Kill Switch and interface DNS are
+expected only for TUN sessions; proxy-only sessions report Kill Switch as not
+applicable and skip the DNS path check.
+
 [diagnostics-contract.json](../proto/usque/diagnostics-contract.json) defines
 stable check IDs, failure/event codes, summary/remediation keys, evidence keys
 and fact tokens. [The generator](../tool/generate_diagnostics_contract.py)
@@ -167,11 +176,6 @@ still verifies the immutable enrollment pin and client identity, and losers clos
 their sockets before releasing protection leases. Network Doctor treats a
 rejected candidate separately from the verified active path; inferred platform
 state remains labelled inferred rather than an independent certificate probe.
-
-Android 在创建运行时之前就持有原生时间线，因此启动失败、取消或超时后也能导出
-有界证据；旧代次不能覆盖新连接。候选拒绝与会话失败分开记录。认证刷新失败、
-刷新后重试失败使用独立错误码，并通过允许的错误码和阶段保留底层原因，不导出
-证书、公钥、pin、凭据或任意内部错误文本。
 
 Desktop exports capture the connection, timeline and one quality snapshot from
 the same active or retained runtime scope. Saved configuration is a separate,

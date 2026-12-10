@@ -42,6 +42,9 @@ struct Shell {
   bool tray_available = false;
   bool watcher_present = false;
   bool close_to_tray = false;
+  // One open-file dialog at a time, as on Windows: chain files and config.json
+  // share it, and each reports its own busy code.
+  bool file_picker_busy = false;
 };
 Shell* shell = nullptr;
 
@@ -239,9 +242,11 @@ GVariant* menu_properties(Shell* self, int id) {
         (boolean(self->tray, "connected") ? "disconnect" : "connect") :
         id == 3 ? "tunnel_label" : id == 4 ? "system_proxy_label" : "disconnect_exit";
     g_variant_builder_add(&properties, "{sv}", "label", g_variant_new_string(string(self->tray, key, "Usque")));
-    bool enabled = id < 3 || id == 5 || (boolean(self->tray, "outputs_enabled") &&
-        (id != 3 || boolean(self->tray, "tunnel") || boolean(self->tray, "tunnel_available")) &&
-        (id != 4 || boolean(self->tray, "system_proxy") || boolean(self->tray, "system_proxy_available")));
+    bool enabled = id == 1 || id == 5 ||
+        (id == 2 && boolean(self->tray, "connection_enabled")) ||
+        (id != 2 && boolean(self->tray, "outputs_enabled") &&
+            (id != 3 || boolean(self->tray, "tunnel") || boolean(self->tray, "tunnel_available")) &&
+            (id != 4 || boolean(self->tray, "system_proxy") || boolean(self->tray, "system_proxy_available")));
     g_variant_builder_add(&properties, "{sv}", "enabled", g_variant_new_boolean(enabled));
     g_variant_builder_add(&properties, "{sv}", "visible", g_variant_new_boolean(
         (id != 3 && id != 4) || strlen(string(self->tray, key)) != 0));
@@ -302,7 +307,7 @@ bool menu_event(Shell* self, int id, const char* event) {
   if (id < 0 || id > 5) return false;
   if (strcmp(event, "clicked") != 0) return true;
   if (id == 1) show_window(self);
-  if (id == 2) tray_command(self, "toggle");
+  if (id == 2 && boolean(self->tray, "connection_enabled")) tray_command(self, "toggle");
   if (id == 3 && boolean(self->tray, "outputs_enabled") &&
       (boolean(self->tray, "tunnel") || boolean(self->tray, "tunnel_available")))
     tray_command(self, "toggleTunnel");
@@ -428,13 +433,15 @@ constexpr const char* kTrayXml = R"xml(<node>
 <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal>
 </interface></node>)xml";
 
+// close_to_tray keeps the saved preference while the host is gone. GNOME's
+// AppIndicator extension releases the watcher on every screen lock, so a lost
+// host must suspend the preference rather than clear it for the session.
 void publish_availability(Shell* self, bool available) {
   self->tray_available = available;
-  if (!available) {
-    self->close_to_tray = false;
-    show_window(self);
-  }
-  g_autoptr(FlValue) value = fl_value_new_bool(available);
+  if (!available) show_window(self);
+  g_autoptr(FlValue) value = fl_value_new_map();
+  put(value, "available", fl_value_new_bool(available));
+  put(value, "close_to_tray", fl_value_new_bool(available && self->close_to_tray));
   fl_method_channel_invoke_method(self->channel, "trayAvailabilityChanged", value, nullptr, nullptr, nullptr);
 }
 void tray_host_checked(GObject* object, GAsyncResult* result, gpointer data) {
@@ -479,6 +486,11 @@ void watcher_signal(GDBusConnection*, const gchar*, const gchar*, const gchar*,
 }
 
 void pick_files(Shell* self, FlMethodCall* call) {
+  if (self->file_picker_busy) {
+    fail(call, "CHAIN_FILE_BUSY", "A file dialog is already open.");
+    return;
+  }
+  self->file_picker_busy = true;
   GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,
       GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
   gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), TRUE);
@@ -488,6 +500,7 @@ void pick_files(Shell* self, FlMethodCall* call) {
     if (g_slist_length(paths) > 128) {
       g_slist_free_full(paths, g_free);
       g_object_unref(dialog);
+      self->file_picker_busy = false;
       fail(call, "CHAIN_FILE_COUNT_LIMIT", "Select at most 128 files.");
       return;
     }
@@ -521,7 +534,87 @@ void pick_files(Shell* self, FlMethodCall* call) {
     g_slist_free_full(paths, g_free);
   }
   g_object_unref(dialog);
+  self->file_picker_busy = false;
   success(call, files);
+}
+
+constexpr off_t kConfigurationLimit = 32 * 1024;
+
+void wipe_bytes(guint8* bytes, size_t size) {
+  volatile guint8* sensitive = bytes;
+  for (size_t i = 0; i < size; ++i) sensitive[i] = 0;
+}
+
+// Reads the one config.json the user chooses. The reply carries the display
+// name and the bytes only; the directory never leaves this function. A
+// cancelled dialog replies null. The copies made here are overwritten once
+// the reply has been serialized.
+void pick_configuration(Shell* self, FlMethodCall* call) {
+  if (self->file_picker_busy) {
+    fail(call, "IMPORT_FILE_BUSY", "A file dialog is already open.");
+    return;
+  }
+  self->file_picker_busy = true;
+  GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,
+      GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
+  gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), FALSE);
+  GtkFileFilter* json_files = gtk_file_filter_new();
+  gtk_file_filter_set_name(json_files, "JSON (*.json)");
+  gtk_file_filter_add_pattern(json_files, "*.json");
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), json_files);
+  GtkFileFilter* every_file = gtk_file_filter_new();
+  gtk_file_filter_set_name(every_file, "*");
+  gtk_file_filter_add_pattern(every_file, "*");
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), every_file);
+  g_autoptr(FlValue) reply = nullptr;
+  guint8* bytes = nullptr;
+  size_t length = 0;
+  if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+    g_autofree gchar* path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+    if (path == nullptr) {
+      // An accepted choice without a local path (such as a remote location)
+      // cannot be read; as on Windows, say so instead of looking cancelled.
+      reply = fl_value_new_map();
+      put(reply, "name", fl_value_new_string(""));
+      put(reply, "error", fl_value_new_string("IMPORT_FILE_READ_FAILED"));
+    } else {
+      reply = fl_value_new_map();
+      g_autofree gchar* name = g_path_get_basename(path);
+      put(reply, "name", fl_value_new_string(name));
+      int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      struct stat metadata {};
+      const bool regular = fd >= 0 && fstat(fd, &metadata) == 0 && S_ISREG(metadata.st_mode);
+      if (!regular || metadata.st_size <= 0 || metadata.st_size > kConfigurationLimit) {
+        put(reply, "error", fl_value_new_string(regular && metadata.st_size > kConfigurationLimit
+            ? "IMPORT_CONFIG_TOO_LARGE" : "IMPORT_FILE_READ_FAILED"));
+      } else {
+        length = static_cast<size_t>(metadata.st_size);
+        bytes = static_cast<guint8*>(g_malloc(length));
+        size_t total = 0;
+        while (total < length) {
+          ssize_t count = read(fd, bytes + total, length - total);
+          if (count <= 0) break;
+          total += static_cast<size_t>(count);
+        }
+        if (total != length) put(reply, "error", fl_value_new_string("IMPORT_FILE_READ_FAILED"));
+        else put(reply, "bytes", fl_value_new_uint8_list(bytes, length));
+      }
+      if (fd >= 0) close(fd);
+    }
+  }
+  g_object_unref(dialog);
+  self->file_picker_busy = false;
+  success(call, reply);
+  if (bytes != nullptr) {
+    wipe_bytes(bytes, length);
+    g_free(bytes);
+  }
+  if (reply != nullptr) {
+    FlValue* sent = fl_value_lookup_string(reply, "bytes");
+    if (sent != nullptr && fl_value_get_type(sent) == FL_VALUE_TYPE_UINT8_LIST) {
+      wipe_bytes(const_cast<guint8*>(fl_value_get_uint8_list(sent)), fl_value_get_length(sent));
+    }
+  }
 }
 
 void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
@@ -688,13 +781,20 @@ void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     success(call, value);
   } else if (strcmp(method, "readChainConfigurations") == 0) {
     pick_files(self, call);
+  } else if (strcmp(method, "readWarpConfiguration") == 0) {
+    pick_configuration(self, call);
   } else if (strcmp(method, "selectDiagnosticsDestination") == 0 ||
              strcmp(method, "selectWarpSecretDestination") == 0) {
     GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,
         GTK_FILE_CHOOSER_ACTION_SAVE, nullptr, nullptr);
     gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
+    // Only the two names the app suggests for an export: an upstream
+    // config.json, or the secret file of an Engine that cannot import one.
+    const char* export_name =
+        strcmp(string(args, "suggested_name"), "usque-warp-secret.json") == 0
+            ? "usque-warp-secret.json" : "config.json";
     gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog),
-        strcmp(method, "selectDiagnosticsDestination") == 0 ? "usque-diagnostics.zip" : "warp-account.json");
+        strcmp(method, "selectDiagnosticsDestination") == 0 ? "usque-diagnostics.zip" : export_name);
     g_autoptr(FlValue) value = nullptr;
     if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
       g_autofree gchar* path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));

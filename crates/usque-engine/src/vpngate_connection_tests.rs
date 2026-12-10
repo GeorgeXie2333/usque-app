@@ -7,6 +7,16 @@ use usque_core::vpngate::{
 };
 
 fn gate_catalogue(service: &ControlService) -> Vec<Selection> {
+    gate_catalogue_with(service, ["tcp", "tcp"])
+        .into_iter()
+        .map(|(selection, _)| selection)
+        .collect()
+}
+
+fn gate_catalogue_with(
+    service: &ControlService,
+    protocols: [&str; 2],
+) -> Vec<(Selection, usque_core::vpngate::ServerSummary)> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use serde_json::json;
     use sha2::{Digest, Sha256};
@@ -16,10 +26,10 @@ fn gate_catalogue(service: &ControlService) -> Vec<Selection> {
             .map(|byte| format!("{byte:02x}"))
             .collect()
     };
-    let servers: Vec<_> = ["8.8.8.8", "1.1.1.1"].into_iter().map(|ip| {
+    let servers: Vec<_> = ["8.8.8.8", "1.1.1.1"].into_iter().zip(protocols).map(|(ip, proto)| {
         let host = format!("test-{ip}");
         // Only the directory envelope is exercised; no native TLS is started.
-        let content = format!("client\ndev tun\nproto tcp\nremote {ip} 443\ncipher AES-128-CBC\nauth SHA1\n<ca>\nfixture\n</ca>\n");
+        let content = format!("client\ndev tun\nproto {proto}\nremote {ip} 443\ncipher AES-128-CBC\nauth SHA1\n<ca>\nfixture\n</ca>\n");
         json!({
             "id": format!("v1:{}", hash(&format!("vpngate-node-v1\0{host}\0{ip}"))),
             "hostname": host, "ip": ip, "country_code": "JP", "country_name": "Japan",
@@ -43,11 +53,70 @@ fn gate_catalogue(service: &ControlService) -> Vec<Selection> {
         .list(&ListQuery::default())
         .servers
         .into_iter()
-        .map(|server| Selection {
-            server_id: server.id,
-            config_sha256: server.config_sha256,
+        .map(|server| {
+            (
+                Selection {
+                    server_id: server.id.clone(),
+                    config_sha256: server.config_sha256.clone(),
+                },
+                server,
+            )
         })
         .collect()
+}
+
+#[tokio::test]
+async fn udp_gate_nodes_are_listed_and_rejected_only_in_l4_proxy_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = ControlService::open_with_vault(
+        ConfigStore::new(directory.path().join("config.json")),
+        Arc::new(crate::tests::MemoryVault::default()),
+    )
+    .unwrap();
+    let nodes = gate_catalogue_with(&service, ["tcp", "udp"]);
+    assert_eq!(nodes.len(), 2);
+    let store = CatalogueStore::new(&service.cache_dir);
+    for (selection, server) in &nodes {
+        let udp = server.ip.to_string() == "1.1.1.1";
+        assert!(server.unsupported_reason.is_none());
+        assert_eq!(
+            crate::vpngate::server_to_proto(server).protocol,
+            if udp { "udp" } else { "tcp" }
+        );
+        store.pin(selection).unwrap();
+        for data_plane in [
+            usque_core::DataPlaneMode::ConnectIp,
+            usque_core::DataPlaneMode::L4Proxy,
+        ] {
+            let profile = Profile {
+                data_plane,
+                vpn_gate: usque_core::vpngate::VpnGateSettings {
+                    enabled: true,
+                    selection: Some(selection.clone()),
+                },
+                ..Default::default()
+            };
+            let rejected = udp && data_plane == usque_core::DataPlaneMode::L4Proxy;
+            let saved = ControlService::validate_chain_selection_at(
+                &service.profile_dir,
+                &service.cache_dir,
+                &profile,
+                None,
+            );
+            assert_eq!(saved.is_err(), rejected, "{udp} {data_plane:?}");
+            match service.prepare_gate_selection(&profile) {
+                Ok(Some((_, prepared))) => {
+                    assert!(!rejected);
+                    assert_eq!(prepared.protocol.requires_udp(), udp);
+                }
+                Ok(None) => panic!("enabled selection was not prepared"),
+                Err(error) => {
+                    assert!(rejected, "{error}");
+                    assert!(matches!(error, ControlServiceError::InvalidRequest(_)));
+                }
+            }
+        }
+    }
 }
 
 async fn failed_gate_session() -> (tempfile::TempDir, ControlService, Profile, Vec<Selection>) {

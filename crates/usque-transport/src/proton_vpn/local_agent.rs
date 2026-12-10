@@ -340,7 +340,7 @@ fn tls_config(
         credentials.private_key_pkcs8.to_vec(),
     ));
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        crate::rustls_provider::ring_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|_| GateFailure::Certificate)?

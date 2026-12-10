@@ -174,7 +174,7 @@ dependencies {
     // Flutter's Android plugin resolves this Kotlin metadata artifact late
     // while merging assets. Declare it explicitly so strict dependency
     // locking covers the same graph during both reports and real builds.
-    runtimeOnly("org.jetbrains.kotlin:kotlin-stdlib-common:2.4.21")
+    runtimeOnly("org.jetbrains.kotlin:kotlin-stdlib-common:2.5.0")
 }
 
 dependencyLocking {
@@ -241,6 +241,7 @@ fun registerRustAndroidBuild(
         rootProject.fileTree("../../../third_party/ts_netstack_smoltcp-0.7.1"),
         rootProject.fileTree("../../../third_party/smoltcp-0.14.0"),
         rootProject.fileTree("../../../third_party/quiche-0.30.1"),
+        rootProject.fileTree("../../../third_party/x25519-dalek-2.0.1"),
         rootProject.fileTree("../../../third_party/openvpn3-3.11.8"),
         rootProject.file("../../../tool/openvpn_sources.json"),
     )

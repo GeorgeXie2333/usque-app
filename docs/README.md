@@ -4,8 +4,8 @@ Choose a guide by task. Technical documents are mainly in English; the product
 overview is available in [English](../README.md),
 [简体中文](../README.zh-CN.md), [繁體中文](../README.zh-Hant.md),
 [日本語](../README.ja.md),
-[한국어](../README.ko.md), [Русский](../README.ru.md), and
-[فارسی](../README.fa.md).
+[한국어](../README.ko.md), [Русский](../README.ru.md),
+[فارسی](../README.fa.md), and [Türkçe](../README.tr.md).
 
 按任务选择文档。开发分支可能包含尚未发布的行为；使用正式安装包时，请查阅对应
 Release 的说明及标签下文档。历史验收记录只适用于其注明的提交，不代表当前版本
@@ -17,12 +17,14 @@ For setup and practical tutorials, start with the Wiki: [English](https://github
 
 ## Use Usque / 使用指南
 
-Continuous connection behavior and control compatibility: [English / 简体中文参考](CONTINUOUS_CONNECTION.md).
+Continuous connection behavior and control compatibility: [English technical reference](CONTINUOUS_CONNECTION.md).
 
 | Document | Read it for / 用途 |
 | --- | --- |
 | [Installation and removal](INSTALLATION.md) | Package verification, upgrades, uninstall, recovery, and version applicability / 校验、升级、卸载、恢复与适用版本 |
 | [Profiles and scenes](SCENARIOS.md) | Save, bind, preview, use and restore local network scenes / 保存、绑定、预览、使用与恢复本机场景 |
+| [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md) | Import HTTPS MASQUE endpoint lists per WARP tier and switch or probe endpoints quickly / 按 WARP 账号类型导入 HTTPS 端点订阅、快速切换与握手测速 |
+| [Import and export config.json](CONFIG_IMPORT_EXPORT.md) | Move an account to or from upstream usque: file format, endpoint rules, Zero Trust notes and error codes / 与上游 usque 互通账号文件：格式、端点规则、Zero Trust 注意事项与错误码 |
 | [Linux desktop](LINUX_DESKTOP.md) | Linux packages, keyring, service installation, recovery and validation limits / Linux 安装包、钥匙串、后台服务、恢复与验证范围 |
 | [Network Doctor](network-doctor.md) | Run checks, read results, and export a local report / 运行检查、理解结果与导出诊断 |
 | [Routing and Ads](ROUTING.md) | Configure DIRECT, REJECT, PROXY, exceptions and Ads / 配置分流动作、例外与广告拦截 |
@@ -31,7 +33,7 @@ Continuous connection behavior and control compatibility: [English / 简体中�
 | [MASQUE TLS fingerprint](TLS_FINGERPRINT.md) | Choose Chrome 155 (default) or unsafe for H2/H3 and apply the change / 选择并应用 H2、H3 的 Chrome 155（默认）或 unsafe 指纹 |
 | [WARP via WireGuard](WARP_WIREGUARD.md) | Generate/import WARP configurations and edit endpoints / 生成、导入 WARP 配置与编辑端点 |
 | [Chain proxy](CHAIN_PROXY.md) | OpenVPN, WireGuard, WARP via WireGuard, Proton VPN, VPN Gate, HTTP, SOCKS5: configure, select and apply / 导入、选用与应用 |
-| [Native Proton VPN](PROTON_VPN.md) | Guest/account setup, manual verification, renewal and unvalidated live/network-path limits / 游客与账号准备、人工验证、续期及尚未验证的实网和网络路径限制 |
+| [Native Proton VPN](PROTON_VPN.md) | Guest/account setup, manual verification, renewal, and platform/protocol limits / 游客与账号准备、人工验证、续期及平台与协议边界 |
 | Proton VPN over MASQUE: [English](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) / [简体中文](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE-zh-CN) | Download a WireGuard configuration, import, apply, verify the exit and troubleshoot / 下载 WireGuard 配置、导入、应用、验证出口与排障 |
 | [VPN Gate directory](VPN_GATE.md) | Manage the volunteer directory and favorites / 管理志愿服务器目录与收藏 |
 | [Experimental L4](L4_PROXY.md) | Enable TCP proxy mode and understand its traffic limits / 启用 TCP 代理模式及了解限制 |
@@ -51,10 +53,13 @@ Continuous connection behavior and control compatibility: [English / 简体中�
 | [macOS parity matrix](MACOS_WINDOWS_PARITY.md) | Windows comparison, desktop and proxy implementation, and explicit unsigned/hardware limits / Windows 功能对照、桌面与代理进展及验收限制 |
 | [macOS development packages](MACOS_DEVELOPMENT_PACKAGING.md) | Separate arm64/Intel DMGs, maintenance helper, stale browser rejection and disabled production installation / 双架构开发 DMG 与内嵌组件 |
 | [macOS background validation](MACOS_BACKGROUND_VALIDATION.json) | No-window follow-up evidence, fresh dual-architecture development images and deferred interactive acceptance / 无窗口验证记录与待完成的交互验收 |
-| [macOS Traditional Chinese validation](MACOS_TRADITIONAL_CHINESE_VALIDATION.json) | Hong Kong/Taiwan desktop language, live system-language regression and dual-architecture development images / 香港、台灣繁體介面與無視窗驗證記錄 |
-| [macOS test checklist and known issues](MACOS_QA_CHECKLIST.md) | VPN/proxy/chain tests, simulated Windows UI comparison, window sizing and account acceptance limits / VPN、代理、鏈式出口、介面與帳號測試及保留問題 |
-| [macOS checklist validation](MACOS_QA_VALIDATION.json) | Source-bound isolated results and checksums for the refreshed development packages / 本輪隔離結果與開發包校驗記錄 |
+| [macOS Traditional Chinese validation](MACOS_TRADITIONAL_CHINESE_VALIDATION.json) | Hong Kong/Taiwan desktop language, live system-language regression and dual-architecture development images / 香港、台湾繁体界面与无窗口验证记录 |
+| [macOS test checklist and known issues](MACOS_QA_CHECKLIST.md) | VPN/proxy/chain tests, simulated Windows UI comparison, window sizing and account acceptance limits / VPN、代理、链式出口、界面与账号测试及保留问题 |
+| [macOS checklist validation](MACOS_QA_VALIDATION.json) | Source-bound isolated results and checksums for the refreshed development packages / 隔离验证结果与开发包校验记录 |
+| [macOS package size](MACOS_PACKAGE_SIZE.md) | Compact DMG size breakdown and historical measurement evidence / macOS 安装包体积说明与历史测量记录 |
+| [macOS VPN Gate and TUN follow-up](MACOS_VPN_GATE_TUN_FOLLOWUP.md) | VPN Gate bootstrap path and system TUN validation limits on macOS / macOS 上 VPN Gate 引导路径与系统 TUN 验证边界 |
 | [Routing validation record](ROUTING_VALIDATION.md) | Workstation commands, results and unavailable isolated checks / 分流功能开发机验证与未运行的隔离检查 |
+| [Routing rule limit validation](ROUTING_LIMIT_VALIDATION.md) | 4096 rules per kind, payload sizes, Android handoff, checks and unavailable device validation / 规则上限、载荷大小、Android 跨进程交接、检查与未运行的设备验收 |
 | [GUI development](../apps/usque_gui/README.md) | Editing workflows and native UI conventions / 界面交互与布局约定 |
 | [Android TV input validation](ANDROID_TV_INPUT_VALIDATION.md) | D-pad editing, Back handling, automated checks and unavailable device validation / 方向键编辑、返回处理、自动化检查与未运行的设备验收 |
 | [Linux and WSL development](LINUX_DEVELOPMENT.md) | Native tools, debug UI preview, hot reload and checks / Linux 工具、模拟界面预览、热重载与检查 |
@@ -98,7 +103,7 @@ Publication and optional protected-runner validation are explained in
 | [H3 path infrastructure](h3-path-infrastructure.md) | Socket ownership, exact generations, and migration / 路径所有权、网络代次与迁移 |
 | [H3 client reliability](h3-client-reliability.md) | Receive handling, fragmentation policy, GOAWAY, and recovery / 接收、分片策略与恢复 |
 | [HTTP/3 congestion control](congestion-control.md) | Algorithm selection, deferred session settings, and BBRv3 / 算法选择、延迟生效与 BBRv3 |
-| [QUIC UDP receive buffer](UDP_RECEIVE_BUFFER.md) | Windows/Android default, OS readback, diagnostic fields and evidence limits / 共用接收缓冲默认值、实际回读与证据边界 |
+| [QUIC UDP socket buffers](UDP_RECEIVE_BUFFER.md) | Windows/Android receive/send buffer defaults, OS readback, diagnostic fields and evidence limits / 共用收发缓冲默认值、实际回读与证据边界 |
 | [Network settings](NETWORK_SETTINGS.md) | Field updates, saved settings and active-session changes / 字段修改、设置保存与会话生效规则 |
 | [Windows lifecycle](windows-lifecycle.md) | Service recovery, upgrade ordering and quiet uninstall / 服务恢复、升级顺序与静默卸载 |
 | [Direct DNS threat model](direct-dns-threat-model.md) | Scoped trust boundaries, assumptions, and review evidence / 专题信任边界、假设与审查依据 |
@@ -145,6 +150,7 @@ Common terms in these references:
 | [VPN Gate validation](VPN_GATE_VALIDATION.md) | Local implementation and follow-up checks / 本地实现与后续修复检查 |
 | [Chain proxy validation](CHAIN_PROXY_VALIDATION.md) | Native builds, protocol/UI tests and size comparisons / 原生编译、协议与界面测试、体积对照 |
 | [Chain proxy fixes](CHAIN_PROXY_FIX_VALIDATION.md) | Import, DNS, queues, authentication, multiple endpoints and candidate-specific regressions / 导入、DNS、队列、认证、多端点修复与回归 |
+| [Android per-app routing validation](ANDROID_PER_APP_VALIDATION.md) | Off/Bypass/Proxy-only modes, hosted emulator acceptance and unavailable device checks / 分应用三种模式、托管模拟器验收与未运行的实机检查 |
 | [Custom bypass validation](BYPASS_SETTINGS_VALIDATION.md) | Custom target routing, configuration compatibility, editor checks and unavailable isolated validation / 自定义目标分流、兼容性、编辑器检查及未执行的隔离验证 |
 | [Windows setup validation](WINDOWS_SETUP_VALIDATION.md) | Native setup/uninstall implementation, local checks and unavailable isolated validation / 原生安装与卸载、已执行检查与未运行的隔离验证 |
 | [Continuous connection validation](CONTINUOUS_CONNECTION_VALIDATION.md) | Recovery workstation checks, deterministic evidence and unavailable isolated validation / 持续连接的开发机检查、确定性恢复证据与未运行的隔离验证 |

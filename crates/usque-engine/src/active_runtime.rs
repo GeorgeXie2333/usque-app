@@ -75,6 +75,8 @@ pub(crate) struct HarnessRuntime {
     pub(crate) path: RuntimePath,
     pub(crate) reconnect_count: u32,
     pub(crate) vpn: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) operation_id: uuid::Uuid,
     pub(crate) listeners: Vec<SocketAddr>,
     socks5_listeners: Vec<SocketAddr>,
     http_listeners: Vec<SocketAddr>,
@@ -131,6 +133,8 @@ impl HarnessRuntime {
             fail_routing_prepare: false,
             fail_routing_publish: false,
             vpn,
+            #[cfg(target_os = "linux")]
+            operation_id: uuid::Uuid::new_v4(),
             listeners,
             socks5_listeners,
             http_listeners,
@@ -238,6 +242,14 @@ impl ActiveRuntime {
             return runtime.protection_active();
         }
         false
+    }
+
+    pub(crate) fn protection_committed(&self) -> bool {
+        #[cfg(windows)]
+        if let Self::Vpn(runtime) = self {
+            return runtime.protection_committed();
+        }
+        self.target_committed()
     }
 
     pub(crate) fn replacement_pending(&self) -> bool {
@@ -525,6 +537,37 @@ impl ActiveRuntime {
         }
     }
 
+    pub(crate) fn connected_tun_probe_supported(&self) -> bool {
+        match self {
+            Self::Proxy(_) => false,
+            #[cfg(target_os = "macos")]
+            Self::MacVpn(_) => false,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            Self::Vpn(runtime) => runtime.connected_tun_probe_supported(),
+            #[cfg(test)]
+            Self::Harness(_) => false,
+        }
+    }
+
+    pub(crate) fn probe_protector(
+        &self,
+        dns_hostname: Option<String>,
+    ) -> Option<(
+        std::sync::Arc<dyn usque_transport::SocketProtector>,
+        tokio_util::sync::CancellationToken,
+    )> {
+        let _ = &dns_hostname;
+        match self {
+            Self::Proxy(runtime) => Some(runtime.runtime.diagnostic_dns_context()),
+            #[cfg(target_os = "macos")]
+            Self::MacVpn(_) => None,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            Self::Vpn(runtime) => runtime.probe_protector(dns_hostname),
+            #[cfg(test)]
+            Self::Harness(_) => None,
+        }
+    }
+
     pub(crate) fn failure(&self) -> Option<String> {
         match self {
             #[cfg(target_os = "macos")]
@@ -677,7 +720,7 @@ impl ActiveRuntime {
                     Some(proxy) => proxy
                         .shutdown()
                         .await
-                        .map_err(|error| ControlServiceError::PlatformVpn(error.to_string())),
+                        .map_err(ControlServiceError::LinuxSystemProxy),
                     None => Ok(()),
                 };
                 #[cfg(target_os = "macos")]
@@ -924,7 +967,7 @@ impl ActiveRuntime {
                         proxy
                             .shutdown()
                             .await
-                            .map_err(|error| ControlServiceError::PlatformVpn(error.to_string()))?;
+                            .map_err(ControlServiceError::LinuxSystemProxy)?;
                     }
                     runtime.system_proxy = None;
                     if profile.frontends.http && profile.proxy.system_proxy {
@@ -934,11 +977,9 @@ impl ActiveRuntime {
                             .iter()
                             .copied()
                             .find(|address| address.ip().is_loopback())
-                            .ok_or_else(|| {
-                                ControlServiceError::PlatformVpn(
-                                    "system proxy requires a loopback HTTP listener".into(),
-                                )
-                            })?;
+                            .ok_or(ControlServiceError::LinuxSystemProxy(
+                                crate::linux_system_proxy::Error::InvalidListener,
+                            ))?;
                         let cipher =
                             std::sync::Arc::new(crate::desktop_chain::DesktopProfileCipher::new(
                                 std::sync::Arc::new(usque_platform::LinuxSecretServiceVault),
@@ -948,7 +989,7 @@ impl ActiveRuntime {
                                 listener, cipher,
                             )
                             .await
-                            .map_err(|error| ControlServiceError::PlatformVpn(error.to_string()))?,
+                            .map_err(ControlServiceError::LinuxSystemProxy)?,
                         );
                     }
                     Ok(())

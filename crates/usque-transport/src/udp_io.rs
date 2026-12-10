@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -22,6 +22,7 @@ mod portable;
 #[cfg(test)]
 mod portable_readiness_contract_tests;
 pub(crate) mod receive_observation;
+mod segment;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod unix_batch;
 
@@ -293,6 +294,13 @@ pub struct UdpBatchIo {
     mode: AtomicU8,
     receive_observation: Option<Arc<receive_observation::ReceiveObservation>>,
     fallback_reason: AtomicU8,
+    /// Batch sends may use kernel UDP segmentation offload. Cleared for the
+    /// socket's lifetime after the kernel or device refuses it.
+    #[cfg_attr(
+        not(any(windows, target_os = "android", target_os = "linux")),
+        allow(dead_code)
+    )]
+    segmentation: AtomicBool,
     pool: Arc<UdpBufferPool>,
     quality: NetworkQualityTelemetry,
 }
@@ -389,6 +397,13 @@ impl UdpBatchIo {
         pool: UdpReceivePool,
     ) -> io::Result<Self> {
         let local_address = socket.local_addr()?;
+        let send_buffer = receive_observation::apply_send_buffer_target(
+            &socket,
+            receive_observation::production_send_target(),
+        );
+        if send_buffer == "rejected" {
+            tracing::debug!("QUIC UDP send-buffer request was rejected; keeping the OS default");
+        }
         let receive_observation = receive_observation::production_target()
             .map(|target| receive_observation::ReceiveObservation::attach(&socket, Some(target)));
         let mode = if quality.features().udp_batch_io {
@@ -396,12 +411,15 @@ impl UdpBatchIo {
         } else {
             UdpBatchMode::Portable
         };
+        let segmentation =
+            quality.features().udp_segmentation_offload && segmentation_supported(&socket, mode);
         Ok(Self {
             socket,
             local_address,
             mode: AtomicU8::new(mode as u8),
             receive_observation,
             fallback_reason: AtomicU8::new(0),
+            segmentation: AtomicBool::new(segmentation),
             pool: pool.inner,
             quality,
         })
@@ -508,9 +526,7 @@ impl UdpBatchIo {
                     return result;
                 }
                 match mode {
-                    UdpBatchMode::Portable => {
-                        portable::try_send_batch(&self.socket, batch, &self.quality)
-                    }
+                    UdpBatchMode::Portable => self.try_send_batch_portable(batch),
                     UdpBatchMode::SendMmsgRecvMmsg => self.try_send_batch_unix(batch),
                 }
             });
@@ -596,7 +612,66 @@ impl UdpBatchIo {
 
     #[cfg(any(target_os = "android", target_os = "linux"))]
     fn try_send_batch_unix(&self, batch: &[SendDatagram<'_>]) -> io::Result<usize> {
-        unix_batch::try_send_batch(&self.socket, batch, &self.quality)
+        let plain = |batch: &[SendDatagram<'_>]| {
+            unix_batch::try_send_batch(&self.socket, batch, &self.quality)
+        };
+        if !self.segmentation.load(Ordering::Acquire) {
+            return plain(batch);
+        }
+        self.finish_offloaded_send(
+            batch,
+            unix_batch::try_send_segmented(&self.socket, batch, &self.quality),
+            plain,
+        )
+    }
+
+    fn try_send_batch_portable(&self, batch: &[SendDatagram<'_>]) -> io::Result<usize> {
+        let plain = |batch: &[SendDatagram<'_>]| {
+            portable::try_send_batch(&self.socket, batch, &self.quality)
+        };
+        #[cfg(windows)]
+        if self.segmentation.load(Ordering::Acquire) {
+            return self.finish_offloaded_send(
+                batch,
+                portable::try_send_segmented(&self.socket, batch, &self.quality),
+                plain,
+            );
+        }
+        plain(batch)
+    }
+
+    /// Map an offloaded send to the ordinary prefix result. A refused offload
+    /// transmitted nothing from `sent` on; resend that tail without offload so
+    /// per-datagram errors, including EMSGSIZE for PMTU, keep their meaning.
+    #[cfg(any(windows, target_os = "android", target_os = "linux"))]
+    fn finish_offloaded_send(
+        &self,
+        batch: &[SendDatagram<'_>],
+        offloaded: segment::SegmentedSend,
+        plain: impl FnOnce(&[SendDatagram<'_>]) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        let (sent, disable) = match offloaded {
+            segment::SegmentedSend::Sent(sent) => return Ok(sent),
+            segment::SegmentedSend::Failed { sent: 0, error } => return Err(error),
+            segment::SegmentedSend::Failed { sent, .. } => return Ok(sent),
+            segment::SegmentedSend::Unsupported { sent, disable } => (sent, disable),
+        };
+        if disable && self.segmentation.swap(false, Ordering::AcqRel) {
+            tracing::warn!(
+                "UDP segmentation offload is unavailable; this socket sends datagrams individually"
+            );
+        }
+        match plain(&batch[sent..]) {
+            Ok(more) => Ok(sent + more),
+            Err(_) if sent != 0 => Ok(sent),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether batch sends currently use UDP segmentation offload.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn segmentation_enabled(&self) -> bool {
+        self.segmentation.load(Ordering::Acquire)
     }
 
     #[cfg(not(any(target_os = "android", target_os = "linux")))]
@@ -632,6 +707,19 @@ impl UdpBatchIo {
             1 => Some(UdpBatchFallbackReason::SyscallUnavailable),
             2 => Some(UdpBatchFallbackReason::OperationNotSupported),
             _ => None,
+        }
+    }
+}
+
+fn segmentation_supported(socket: &UdpSocket, mode: UdpBatchMode) -> bool {
+    match mode {
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        UdpBatchMode::SendMmsgRecvMmsg => unix_batch::segmentation_supported(socket),
+        #[cfg(windows)]
+        UdpBatchMode::Portable => portable::segmentation_supported(socket),
+        _ => {
+            let _ = socket;
+            false
         }
     }
 }
@@ -953,7 +1041,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ordinary_quic_sockets_request_receive_capacity_without_changing_send() {
+    async fn ordinary_quic_sockets_request_receive_and_platform_scoped_send_capacity() {
         for l4 in [false, true] {
             let quality = NetworkQualityTelemetry::default();
             if l4 {
@@ -969,7 +1057,13 @@ mod tests {
                 Some(source) => assert_eq!(source.snapshot().buffer_target_bytes, target),
                 None => assert!(target.is_none()),
             }
-            assert_eq!(io.socket_buffer_sizes().1, Some(previous_send));
+            let send = io.socket_buffer_sizes().1.unwrap();
+            if receive_observation::production_send_target().is_some() {
+                // Best effort: an OS clamp may keep the default, never shrink it.
+                assert!(send >= previous_send);
+            } else {
+                assert_eq!(send, previous_send);
+            }
             assert!(io.socket_buffer_sizes().0.unwrap() >= previous_receive);
             assert_eq!(io.mode(), default_batch_mode());
         }
@@ -1411,5 +1505,154 @@ mod tests {
             counters.send_syscalls + counters.recv_syscalls
                 <= (counters.sent_datagrams + counters.received_datagrams) / 2
         );
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    async fn segmented_round_trip(
+        sender: &UdpBatchIo,
+        receiver: &UdpSocket,
+        sizes: &[usize],
+    ) -> Vec<(usize, u8)> {
+        let payloads: Vec<Vec<u8>> = sizes
+            .iter()
+            .enumerate()
+            .map(|(index, size)| vec![index as u8; *size])
+            .collect();
+        let now = Instant::now();
+        let destination = receiver.local_addr().unwrap();
+        let batch: Vec<_> = payloads
+            .iter()
+            .map(|payload| datagram(payload, sender.local_addr(), destination, now))
+            .collect();
+        let cancel = CancellationToken::new();
+        let mut sent = 0;
+        while sent < batch.len() {
+            sent += sender.send_batch(&batch[sent..], &cancel).await.unwrap();
+        }
+        let mut received = Vec::new();
+        let mut buffer = vec![0u8; 65_536];
+        for _ in 0..sizes.len() {
+            let length = timeout(Duration::from_secs(2), receiver.recv(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            received.push((length, buffer[0]));
+        }
+        received
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn expected_datagrams(sizes: &[usize]) -> Vec<(usize, u8)> {
+        sizes
+            .iter()
+            .enumerate()
+            .map(|(index, size)| (*size, index as u8))
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_segmentation_offload_preserves_datagram_boundaries_and_order() {
+        let quality = NetworkQualityTelemetry::default();
+        let sender = UdpBatchIo::with_mode(
+            UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            UdpBatchMode::SendMmsgRecvMmsg,
+            quality.clone(),
+        )
+        .unwrap();
+        assert!(
+            sender.segmentation_enabled(),
+            "Linux 4.18+ supports UDP_SEGMENT"
+        );
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // Equal runs, a unique larger (probe-sized) datagram, a smaller tail.
+        let mut sizes = vec![1_200; 40];
+        sizes.push(1_472);
+        sizes.extend([1_200; 5]);
+        sizes.extend([80, 80, 1_200]);
+        let received = segmented_round_trip(&sender, &receiver, &sizes).await;
+        assert_eq!(received, expected_datagrams(&sizes));
+        assert!(sender.segmentation_enabled());
+        let counters = NetworkQualitySampler::new(quality).sample().udp_io;
+        assert_eq!(counters.sent_datagrams, sizes.len() as u64);
+        // 49 datagrams as five offloaded/ordinary messages fit one sendmmsg;
+        // without offload the 32-message limit alone would need two calls.
+        assert_eq!(counters.send_syscalls, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn refused_segmentation_resends_individually_and_keeps_offload_for_einval() {
+        use std::os::fd::AsRawFd;
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let enabled: libc::c_int = 1;
+        // SAFETY: the live socket fd and the initialized integer outlive this
+        // call. SO_NO_CHECK makes every UDP_SEGMENT send fail with EINVAL.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_NO_CHECK,
+                std::ptr::from_ref(&enabled).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(result, 0);
+        let sender = UdpBatchIo::with_mode(
+            socket,
+            UdpBatchMode::SendMmsgRecvMmsg,
+            NetworkQualityTelemetry::default(),
+        )
+        .unwrap();
+        assert!(sender.segmentation_enabled());
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let sizes = [600, 600, 600, 900, 900];
+        let received = segmented_round_trip(&sender, &receiver, &sizes).await;
+        assert_eq!(received, expected_datagrams(&sizes));
+        assert!(
+            sender.segmentation_enabled(),
+            "EINVAL is a per-send refusal, not a socket capability loss"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_send_offload_preserves_datagram_boundaries_and_order() {
+        let sender = UdpBatchIo::new(
+            UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            NetworkQualityTelemetry::default(),
+        )
+        .unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // Offload may be unavailable or refused on this host; either way every
+        // datagram must arrive once, with its own boundary, in order.
+        let mut sizes = vec![1_200; 20];
+        sizes.push(1_472);
+        sizes.extend([1_200; 5]);
+        sizes.extend([80, 80, 1_200]);
+        for _ in 0..2 {
+            let received = segmented_round_trip(&sender, &receiver, &sizes).await;
+            assert_eq!(received, expected_datagrams(&sizes));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn segmentation_rollback_flag_keeps_plain_sendmmsg() {
+        let quality = NetworkQualityTelemetry::with_features(crate::NetworkFeatureFlags {
+            udp_segmentation_offload: false,
+            ..crate::PRODUCTION_NETWORK_FEATURES
+        });
+        let sender = UdpBatchIo::with_mode(
+            UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            UdpBatchMode::SendMmsgRecvMmsg,
+            quality,
+        )
+        .unwrap();
+        assert!(!sender.segmentation_enabled());
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let sizes = [700; 6];
+        let received = segmented_round_trip(&sender, &receiver, &sizes).await;
+        assert_eq!(received, expected_datagrams(&sizes));
     }
 }

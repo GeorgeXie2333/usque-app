@@ -145,7 +145,7 @@ const Map<String, String> kUkCatalog = <String, String>{
   'show_license': 'Показати ліцензійний ключ',
   'hide_license': 'Сховати ліцензійний ключ',
   'license_copied': 'Ліцензійний ключ скопійовано',
-  'warp_secret_saved': 'Дані входу WARP збережено до',
+  'warp_secret_saved': 'config.json збережено до',
   'create': 'Створити',
   'cancel': 'Скасувати',
   'active': 'Активний',
@@ -264,7 +264,7 @@ const Map<String, String> kUkCatalog = <String, String>{
   'copy_license': 'Копіювати ліцензійний ключ',
   'change_license': 'Змінити ліцензійний ключ',
   'unbind_license': 'Повернутися до WARP Free',
-  'export_warp_secret': 'Експортувати дані входу WARP',
+  'export_warp_secret': 'Експортувати config.json',
   'close': 'Закрити',
   'advanced': 'Розширені мережеві налаштування',
   'advanced_subtitle': 'Кінцеві точки, DNS, MTU та маршрутизація.',
@@ -326,6 +326,14 @@ const Map<String, String> kUkCatalog = <String, String>{
       'Якщо ввімкнено «Постійна мережа VPN» і «Блокувати підключення не через VPN», невибрані програми блокуються, а не надсилаються поза тунелем.',
   'per_app_proxy_tunnel_hint':
       'Діє, коли VPN увімкнено. Проксі SOCKS5 і HTTP не фільтрують трафік за програмами.',
+  'per_app_bypass_enable': 'Виключити вибрані програми',
+  'per_app_bypass_on': 'Виключено програм: {count}',
+  'per_app_bypass_help':
+      'Позначені програми підключаються напряму, без VPN. Усі інші програми, зокрема нові, використовують VPN.',
+  'per_app_bypass_scope':
+      'Виключені програми не проходять через Usque, тому його DNS, блокування реклами та правила маршрутизації до них не застосовуються.',
+  'per_app_bypass_lockdown_help':
+      'Якщо ввімкнено «Постійна мережа VPN» і «Блокувати підключення не через VPN», виключені програми блокуються, а не підключаються напряму.',
   'per_app_search': 'Пошук програм',
   'per_app_show_system': 'Показати системні програми',
   'per_app_select_visible': 'Вибрати видимі',
@@ -352,7 +360,7 @@ const Map<String, String> kUkCatalog = <String, String>{
       'Перевірте проблеми зі з’єднанням, експортуйте журнали та керуйте локальними даними.',
   'engine_status': 'Відомості про з’єднання',
   'version': 'Версія',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'Локальні журнали',
   'export_diagnostics': 'Експортувати діагностичний пакет',
   'diagnostics_saved': 'Діагностичний пакет збережено до',
@@ -402,6 +410,10 @@ const Map<String, String> kUkCatalog = <String, String>{
   'bypass_unsupported':
       'Ця версія Usque не підтримує власні цілі обходу. Перевірте оновлення в Налаштуваннях.',
   'bypass_limit': 'Не більше 256 правил адрес і 256 доменів.',
+  'routing_limit':
+      'Не більше 4096 правил адрес і 4096 доменів, загалом до 384 КБ тексту правил.',
+  'routing_search': 'Пошук правил',
+  'routing_show_more': 'Показати ще (залишилося {count})',
   'bypass_line_error': 'Рядок {line}: {reason}',
   'bypass_summary': 'Регіонів: {countries} · Власних цілей: {targets}',
   'geo_direct_help':

@@ -1098,7 +1098,20 @@ async fn drive_h3_actor(
                     }
                 }
 
-                if response_accepted && http3.dgram_enabled_by_peer(&connection) && !ready {
+                // A successful CONNECT is not a usable IPv6 link until an
+                // acknowledged QUIC packet size can carry its minimum packet.
+                // In particular, do not let a fast, undersized candidate win
+                // the endpoint/protocol race and cancel usable alternatives.
+                if response_accepted
+                    && http3.dgram_enabled_by_peer(&connection)
+                    && connect_ip_path_ready(
+                        &connection,
+                        request_stream_id.expect("accepted CONNECT has a stream"),
+                        profile_inner_mtu,
+                        quality.features().automatic_pmtu,
+                    )?
+                    && !ready
+                {
                     ready = true;
                     publish_packet_budget(
                         &connection,
@@ -1155,7 +1168,7 @@ async fn drive_h3_actor(
             )?;
         }
 
-        let send_quantum = connection.send_quantum();
+        let send_quantum = wire_round_budget(&connection, family_ceiling);
         let pmtu_suppressed_until = pmtu.send_suppressed_until(StdInstant::now());
         if pmtu_suppressed_until.is_none() {
             let active = path_sockets
@@ -1859,6 +1872,22 @@ fn connect_ip_payload_limit_with_overhead(
     ))
 }
 
+fn connect_ip_path_ready(
+    connection: &H3QuicConnection,
+    stream_id: u64,
+    profile_inner_mtu: usize,
+    automatic_pmtu: bool,
+) -> Result<bool, TransportError> {
+    let (maximum, _) = connect_ip_payload_limit(connection, stream_id, profile_inner_mtu)?;
+    if maximum >= crate::pmtu::IPV6_MINIMUM_INNER_MTU {
+        return Ok(true);
+    }
+    if automatic_pmtu && connection.pmtu().is_none() {
+        return Ok(false);
+    }
+    Err(TransportError::Ipv6MinimumMtuUnavailable(maximum))
+}
+
 fn publish_packet_budget(
     connection: &H3QuicConnection,
     stream_id: u64,
@@ -2205,6 +2234,24 @@ fn generate_wire_datagrams(
     };
     progress.observe(quality);
     Ok(progress)
+}
+
+/// Bytes one actor round may generate and send on the active path.
+///
+/// Legacy Cubic/Reno recovery has no pacer: every packet is released at
+/// `now`, and `send_quantum()` stays at the initial ten-packet window. There it
+/// only splits one unpaced flight into ten-packet actor rounds, adding a full
+/// round (and a UDP batch) per ten packets. Let such a round fill the bounded
+/// wire queue instead; quiche still applies the congestion window, flow and
+/// amplification limits to every packet. Paced (gcongestion) algorithms keep
+/// their pacing quantum, and a missing active path keeps quiche's zero.
+fn wire_round_budget(connection: &H3QuicConnection, family_ceiling: usize) -> usize {
+    let quantum = connection.send_quantum();
+    if connection.gcongestion_enabled() == Some(false) {
+        quantum.max(MAX_PENDING_WIRE_DATAGRAMS.saturating_mul(family_ceiling))
+    } else {
+        quantum
+    }
 }
 
 fn observe_outgoing_batch(quality: &NetworkQualityTelemetry, batch: &OutgoingBatch) {
@@ -3273,6 +3320,106 @@ pub(crate) mod tests {
                 assert_eq!(server.dgram_recv_buf().unwrap().as_ref(), b"probe");
             }
         }
+    }
+
+    #[test]
+    fn unpaced_algorithms_fill_the_wire_queue_and_paced_algorithms_keep_their_quantum() {
+        let ceiling = crate::pmtu::IPV4_MAX_UDP_PAYLOAD;
+        for algorithm in usque_core::CongestionControlAlgorithm::ALL {
+            let (mut client, mut server, _, _) = test_quic_pair_with_config(
+                "127.0.0.1:12342".parse().unwrap(),
+                "127.0.0.1:44332".parse().unwrap(),
+                |client, _| client.set_cc_algorithm(quiche_congestion_control(algorithm)),
+            );
+            for _ in 0..8 {
+                advance_test_pair(&mut client, &mut server).unwrap();
+            }
+            assert!(client.is_established());
+            let budget = wire_round_budget(&client, ceiling);
+            match algorithm {
+                usque_core::CongestionControlAlgorithm::Cubic
+                | usque_core::CongestionControlAlgorithm::Reno => {
+                    assert_eq!(budget, MAX_PENDING_WIRE_DATAGRAMS * ceiling);
+                    assert!(client.send_quantum() < budget);
+                }
+                usque_core::CongestionControlAlgorithm::Bbr
+                | usque_core::CongestionControlAlgorithm::Bbr3 => {
+                    assert_eq!(budget, client.send_quantum());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cubic_round_sends_more_than_the_initial_quantum_without_exceeding_its_window() {
+        let ceiling = crate::pmtu::IPV4_MAX_UDP_PAYLOAD;
+        let (mut client, mut server, from, to) = test_quic_pair_with_config(
+            "127.0.0.1:12343".parse().unwrap(),
+            "127.0.0.1:44333".parse().unwrap(),
+            |client, server| {
+                client.set_cc_algorithm(quiche::CongestionControlAlgorithm::CUBIC);
+                client.set_max_ack_delay(0);
+                server.set_max_ack_delay(0);
+            },
+        );
+        for _ in 0..8 {
+            advance_test_pair(&mut client, &mut server).unwrap();
+        }
+        let quality = NetworkQualityTelemetry::default();
+        let metrics = QueueMetrics::new(
+            QueueKind::H3WireSend,
+            MAX_PENDING_WIRE_DATAGRAMS,
+            MAX_PENDING_WIRE_DATAGRAMS * ceiling,
+        );
+        let binding = crate::path_socket::PathBinding {
+            path_id: PathId::new(0),
+            local_addr: from,
+            peer_addr: to,
+            network_generation: 0,
+        };
+        let initial_quantum = client.send_quantum();
+        let mut pending = VecDeque::new();
+        let mut free = Vec::new();
+        let mut largest_round = 0;
+        for _ in 0..12 {
+            while !client.is_dgram_send_queue_full() {
+                client.dgram_send(&[0x45; 1_350]).unwrap();
+            }
+            let window_before = client
+                .path_stats()
+                .find(|path| path.active)
+                .map(|path| path.cwnd)
+                .unwrap();
+            let budget = wire_round_budget(&client, ceiling);
+            generate_wire_datagrams(
+                &mut client,
+                &mut pending,
+                &mut free,
+                budget,
+                ceiling,
+                &metrics,
+                &quality,
+                binding,
+            )
+            .unwrap();
+            let round_bytes: usize = pending.iter().map(|packet| packet.bytes.len()).sum();
+            assert!(pending.len() <= MAX_PENDING_WIRE_DATAGRAMS);
+            assert!(round_bytes <= window_before + ceiling);
+            largest_round = largest_round.max(round_bytes);
+            while let Some(mut packet) = pending.pop_front() {
+                server
+                    .recv(&mut packet.bytes, quiche::RecvInfo { from, to })
+                    .unwrap();
+                packet.queue_entry.complete();
+                recycle_wire_buffer(&mut free, packet.bytes, &quality);
+            }
+            while server.dgram_recv_buf().is_ok() {}
+            transfer_test_flight(&mut server, &mut client, None, None).unwrap();
+        }
+        assert!(
+            largest_round > 2 * initial_quantum,
+            "largest round {largest_round} did not exceed the {initial_quantum}-byte quantum"
+        );
     }
 
     #[test]

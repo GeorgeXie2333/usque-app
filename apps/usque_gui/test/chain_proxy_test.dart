@@ -1748,8 +1748,9 @@ void main() {
       await tester.pumpAndSettle();
       await chooseSource(tester, ChainSource.vpnGate);
       final node = find.byKey(ValueKey('vpn-gate-node-${server.id}'));
+      // Scroll past the footer as well as into the viewport.
       await tester.scrollUntilVisible(
-        node,
+        node.hitTestable(),
         200,
         scrollable: find
             .descendant(

@@ -58,7 +58,9 @@ internal class RecentsVisibilityController(
         } catch (error: Exception) {
             // Attempt every rollback even if one task has disappeared. Callers
             // must restore/read back before claiming a confirmed value.
-            for ((task, excluded) in previous) runCatching { task.setExcluded(excluded) }
+            for ((task, excluded) in previous) {
+                val _ = runCatching { task.setExcluded(excluded) }
+            }
             throw error
         }
     }

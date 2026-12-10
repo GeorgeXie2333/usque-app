@@ -376,6 +376,7 @@ impl ControlService {
             include_unsupported: request.include_unsupported,
             favorites_only: request.favorites_only,
             status_only: request.status_only,
+            sort: ListSort::parse(&request.sort),
         };
         let store = CatalogueStore::new(&self.cache_dir);
         let selected = self.config.read().await.network.vpn_gate.selection.clone();
@@ -693,10 +694,13 @@ impl ControlService {
             .selection
             .as_ref()
             .ok_or_else(|| error(DirectoryError::StaleSelection))?;
-        CatalogueStore::new(&self.cache_dir)
+        let (server, prepared) = CatalogueStore::new(&self.cache_dir)
             .load_selection(selection)
-            .map(Some)
-            .map_err(error)
+            .map_err(error)?;
+        if !prepared.supports_data_plane(profile.data_plane) {
+            return Err(gate_data_plane_unavailable());
+        }
+        Ok(Some((server, prepared)))
     }
 
     pub(crate) async fn pin_gate_settings(
@@ -816,6 +820,36 @@ impl CatalogueHttp for OwnedHttp {
     }
 }
 
+fn gate_data_plane_unavailable() -> ControlServiceError {
+    ControlServiceError::InvalidRequest(
+        "Selected chain protocol is unavailable in this mode".into(),
+    )
+}
+
+/// Rejects saving an enabled UDP VPN Gate node together with L4 proxy mode.
+/// A selection that cannot be read here is left to pinning and connection,
+/// which fail closed on their own.
+pub(crate) fn validate_gate_data_plane_at(
+    cache: &std::path::Path,
+    profile: &usque_core::Profile,
+) -> Result<(), ControlServiceError> {
+    if !profile.chain_enabled()
+        || profile.custom_chain().is_some()
+        || profile.data_plane != usque_core::DataPlaneMode::L4Proxy
+    {
+        return Ok(());
+    }
+    let Some(selection) = profile.vpn_gate.selection.as_ref() else {
+        return Ok(());
+    };
+    match CatalogueStore::new(cache).load_selection(selection) {
+        Ok((_, prepared)) if !prepared.supports_data_plane(profile.data_plane) => {
+            Err(gate_data_plane_unavailable())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn error(error: DirectoryError) -> ControlServiceError {
     ControlServiceError::VpnGate(error)
 }
@@ -868,7 +902,18 @@ pub(crate) fn settings_to_proto(value: &VpnGateSettings) -> v1::VpnGateSettings 
             .unwrap_or_default(),
     }
 }
-fn server_to_proto(server: &ServerSummary) -> v1::VpnGateServer {
+fn probe_to_proto(probe: &VpnProbeResult) -> v1::VpnGateProbeResult {
+    v1::VpnGateProbeResult {
+        status: enum_name(probe.status),
+        stage: probe.stage.clone(),
+        checked_at: probe.checked_at.clone(),
+        last_success_at: probe.last_success_at.clone().unwrap_or_default(),
+        https_ms: probe.https_ms,
+        attempts: probe.attempts,
+        successes: probe.successes,
+    }
+}
+pub(crate) fn server_to_proto(server: &ServerSummary) -> v1::VpnGateServer {
     v1::VpnGateServer {
         id: server.id.clone(),
         hostname: server.hostname.clone(),
@@ -881,14 +926,22 @@ fn server_to_proto(server: &ServerSummary) -> v1::VpnGateServer {
         num_vpn_sessions: server.num_vpn_sessions,
         config_sha256: server.config_sha256.clone(),
         unsupported_reason: server.unsupported_reason.map(enum_name).unwrap_or_default(),
+        protocol: server
+            .protocol
+            .map(|protocol| protocol.as_str().to_owned())
+            .unwrap_or_default(),
         pool: server.pool.as_ref().map(|p| v1::VpnGatePoolMetadata {
             first_seen_at: p.first_seen_at.clone(),
             last_seen_at: p.last_seen_at.clone(),
             present_in_latest_source: p.present_in_latest_source,
-            tcp_status: p.tcp_status.clone(),
-            tcp_checked_at: p.tcp_checked_at.clone().unwrap_or_default(),
-            tcp_connect_ms: p.tcp_connect_ms,
             in_pool: p.in_pool,
+            vpn_status: enum_name(p.vpn_status),
+            vpn_checked_at: p.vpn_checked_at.clone().unwrap_or_default(),
+            vpn_last_success_at: p.vpn_last_success_at.clone().unwrap_or_default(),
+            vpn_https_ms: p.vpn_https_ms,
+            scheduled_probe: p.scheduled_probe.as_deref().map(probe_to_proto),
+            sweep_probe: p.sweep_probe.as_deref().map(probe_to_proto),
+            ..Default::default()
         }),
         favorite: server
             .favorite

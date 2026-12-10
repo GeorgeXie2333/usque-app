@@ -26,7 +26,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::journal::{JournalError, JournalStore};
+use crate::journal::{JournalError, JournalStore, UninstallDisposition};
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const AGENT_STATE_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
@@ -54,31 +54,59 @@ pub fn secure_agent_state_path(journal_path: &Path) -> Result<(), StateSecurityE
     Ok(())
 }
 
-/// Deletes only clean, machine-owned recovery state during a true uninstall.
-/// Unknown files are never recursively removed. The parent directories are
-/// pruned only when they are the expected `Usque\agent` path and are empty.
-pub fn finalize_uninstall_state(journal_path: &Path) -> Result<(), StateSecurityError> {
+/// Result of true-uninstall state finalization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UninstallStateOutcome {
+    Removed,
+    Retained(UninstallDisposition),
+}
+
+/// Removes clean, machine-owned recovery state during a true uninstall.
+/// Unfinished or unreadable recovery state is retained instead of failing:
+/// a reinstalled Agent can still finish it, and it remains as evidence. The
+/// expected `Usque\agent` directory is removed as a whole once clean; any
+/// other journal location keeps the allowlisted file-by-file cleanup.
+pub fn finalize_uninstall_state(
+    journal_path: &Path,
+) -> Result<UninstallStateOutcome, StateSecurityError> {
     secure_agent_state_path(journal_path)?;
-    JournalStore::new(journal_path).remove_if_clean()?;
+    let store = JournalStore::new(journal_path);
+    let disposition = store.uninstall_disposition();
+    if disposition != UninstallDisposition::Remove {
+        return Ok(UninstallStateOutcome::Retained(disposition));
+    }
 
     let agent_directory = journal_path
         .parent()
         .ok_or_else(|| StateSecurityError::InvalidPath(journal_path.to_path_buf()))?;
-    remove_recovery_evidence(agent_directory)?;
-    if agent_directory
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("agent"))
-    {
-        remove_directory_if_empty(agent_directory)?;
-        if let Some(product_directory) = agent_directory.parent()
-            && product_directory
-                .file_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case("Usque"))
-        {
-            remove_directory_if_empty(product_directory)?;
-        }
+    if let Some(product_directory) = expected_product_directory(agent_directory) {
+        remove_agent_state_directory(agent_directory)?;
+        remove_directory_if_empty(product_directory)?;
+    } else {
+        store.remove_if_clean()?;
+        remove_recovery_evidence(agent_directory)?;
     }
-    Ok(())
+    Ok(UninstallStateOutcome::Removed)
+}
+
+/// Returns the `Usque` product directory only for the fixed `Usque\agent`
+/// layout, so a development `--journal` override is never pruned as a tree.
+fn expected_product_directory(agent_directory: &Path) -> Option<&Path> {
+    let product_directory = agent_directory.parent()?;
+    (agent_directory.file_name()?.eq_ignore_ascii_case("agent")
+        && product_directory.file_name()?.eq_ignore_ascii_case("Usque"))
+    .then_some(product_directory)
+}
+
+/// The protected directory belongs to Usque and admits only SYSTEM and
+/// Administrators. `remove_dir_all` deletes reparse points without following
+/// them, so interrupted temporary writes or administrator backups go with it.
+fn remove_agent_state_directory(agent_directory: &Path) -> Result<(), StateSecurityError> {
+    match fs::remove_dir_all(agent_directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn remove_recovery_evidence(agent_directory: &Path) -> Result<(), StateSecurityError> {
@@ -247,6 +275,33 @@ mod tests {
         fs::create_dir(directory.path().join("recovery-trace-v1.jsonl")).unwrap();
         assert!(remove_recovery_evidence(directory.path()).is_err());
         assert!(directory.path().join("recovery-trace-v1.jsonl").is_dir());
+    }
+
+    #[test]
+    fn clean_uninstall_removes_the_whole_fixed_agent_directory_only() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("Usque").join("agent");
+        fs::create_dir_all(agent.join("nested")).unwrap();
+        for name in ["recovery-v1.json.bak", ".tmpA1b2C3", "nested/leftover"] {
+            fs::write(agent.join(name), "fixture").unwrap();
+        }
+        assert_eq!(
+            expected_product_directory(&agent),
+            Some(root.path().join("Usque").as_path())
+        );
+        remove_agent_state_directory(&agent).unwrap();
+        assert!(!agent.exists());
+        remove_agent_state_directory(&agent).unwrap();
+
+        assert_eq!(expected_product_directory(&root.path().join("agent")), None);
+        assert_eq!(
+            expected_product_directory(&root.path().join("Other").join("agent")),
+            None
+        );
+        assert_eq!(
+            expected_product_directory(&root.path().join("Usque").join("state")),
+            None
+        );
     }
 
     #[test]

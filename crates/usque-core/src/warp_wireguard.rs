@@ -67,5 +67,5 @@ pub fn error(reason: &str) -> ImportError {
     }
 }
 pub fn now() -> String {
-    chrono::Utc::now().to_rfc3339()
+    crate::UtcTimestamp::now().to_rfc3339_with_utc_offset()
 }

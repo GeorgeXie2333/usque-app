@@ -7,7 +7,6 @@ mod runner;
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use thiserror::Error;
 use tokio::sync::Mutex;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
@@ -15,12 +14,15 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use usque_core::{
     DiagnosticCheckStatus, DiagnosticFinding, DiagnosticMode, DiagnosticSession,
-    DiagnosticSessionState,
+    DiagnosticSessionState, UtcTimestamp,
 };
 
-pub(crate) use checks::DiagnosticContext;
 #[cfg(target_os = "linux")]
 pub(crate) use checks::LinuxPlatformObservation;
+pub(crate) use checks::{
+    DiagnosticContext, kill_switch_expected, platform_agent_expected, platform_dns_expected,
+    tunnel_dns_expected,
+};
 pub(crate) use probes::DiagnosticProbeContext;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 pub(crate) use report::finding_to_proto;
@@ -207,7 +209,7 @@ impl DiagnosticsManager {
                 return;
             };
             finding.status = DiagnosticCheckStatus::Running;
-            finding.started_at = Some(Utc::now());
+            finding.started_at = Some(UtcTimestamp::now());
             #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
             let started = finding.clone();
             session.recompute_summary();
@@ -280,7 +282,7 @@ impl DiagnosticsManager {
                 session.state = DiagnosticSessionState::Completed;
             }
             session.current_check = None;
-            session.completed_at = Some(Utc::now());
+            session.completed_at = Some(UtcTimestamp::now());
             session.recompute_summary();
             session.revision = session.revision.saturating_add(1);
             let session = session.clone();
@@ -394,7 +396,10 @@ mod tests {
             configuration_valid: true,
             secure_storage_available: true,
             kill_switch_expected: false,
+            platform_sampled: false,
+            platform_agent_expected: false,
             tunnel_dns_expected: false,
+            platform_dns_expected: false,
             system_proxy_expected: false,
             operating_system: "test".to_owned(),
             timeline: ConnectionTimelineSnapshot::default(),

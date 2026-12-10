@@ -52,6 +52,8 @@ String userFacingFailure(
   final recovery = strings.windowsRecoveryError(code, details: details);
   if (recovery != null) return recovery;
   final key = switch (code) {
+    'DISCONNECT_CLEANUP_FAILED' ||
+    'DISCONNECT_CLEANUP_UNCONFIRMED' => 'disconnect_cleanup_failed',
     'MACOS_PROXY_AGENT_REQUIRED' => 'macos_proxy_agent_required',
     'MACOS_KEYCHAIN_ACCESS_REQUIRED' => 'macos_keychain_permission',
     'MACOS_INSTALL_REQUIRED' => 'macos_install_required',
@@ -70,12 +72,19 @@ String userFacingFailure(
     'SYSTEM_PROXY_UNAVAILABLE'
         when defaultTargetPlatform == TargetPlatform.macOS =>
       'macos_proxy_failed',
+    'SYSTEM_PROXY_UNSUPPORTED_DESKTOP' => 'linux_proxy_unavailable',
+    'SYSTEM_PROXY_CONFLICT' ||
+    'SYSTEM_PROXY_UNAVAILABLE' ||
+    'SYSTEM_PROXY_INVALID_LISTENER'
+        when defaultTargetPlatform == TargetPlatform.linux =>
+      'linux_proxy_failed',
     'SECURE_STORAGE_FAILED'
         when defaultTargetPlatform == TargetPlatform.linux =>
       'linux_keyring_unavailable',
     'TRAY_UNAVAILABLE' => 'linux_tray_unavailable',
     'LINUX_PLATFORM_FAILED' => 'linux_platform_failed',
     'LINUX_SERVICE_DEPENDENCIES_MISSING' => 'linux_service_dependencies',
+    'LINUX_USER_SESSION_REQUIRED' => 'linux_user_session_required',
     'ENGINE_UNAVAILABLE' ||
     'ENGINE_IPC_UNAVAILABLE' ||
     'ENGINE_IPC_INVALID_RESPONSE' ||
@@ -93,10 +102,31 @@ String userFacingFailure(
     'INITIAL_IDENTITY_INTERRUPTED' => 'onboarding_interrupted',
     'INITIAL_IDENTITY_CLEANUP_REQUIRED' => 'onboarding_cleanup_required',
     'VPN_PERMISSION_DENIED' => 'onboarding_vpn_required',
+    'VPN_PERMISSION_LAUNCH_FAILED' => 'vpn_permission_request_failed',
+    'VPN_PERMISSION_IN_PROGRESS' => 'vpn_permission_request_busy',
     'IDENTITY_SETUP_REQUIRED' ||
     'IDENTITY_INVALID' ||
-    'AUTHENTICATION_FAILED' => 'diag_fix_refresh_or_replace_identity',
+    'INVALID_STORED_IDENTITY' ||
+    'MISSING_CREDENTIAL' ||
+    'MISSINGCREDENTIAL' ||
+    'AUTHENTICATION_FAILED' ||
+    'AUTHENTICATIONFAILED' => 'diag_fix_refresh_or_replace_identity',
     'CONFIGURATION_INVALID' => 'diag_fix_review_configuration',
+    'IMPORT_CONFIG_INVALID' => 'cfg_err_invalid',
+    'IMPORT_CONFIG_TOO_LARGE' => 'cfg_err_too_large',
+    'IMPORT_ZERO_TRUST_TEAM_REQUIRED' => 'cfg_err_team_required',
+    'IMPORT_ZERO_TRUST_ENDPOINT_REQUIRED' => 'cfg_err_zero_trust_endpoint',
+    'IMPORT_CREDENTIALS_REJECTED' => 'cfg_err_rejected',
+    'IMPORT_IDENTITY_EXISTS' => 'cfg_err_exists',
+    'IMPORT_UNAVAILABLE' => 'cfg_err_unavailable',
+    'IMPORT_FILE_UNAVAILABLE' || 'IMPORT_FILE_BUSY' => 'cfg_err_picker',
+    'IMPORT_FILE_READ_FAILED' => 'cfg_err_read_failed',
+    'IMPORT_FILE_REQUIRED' => 'cfg_err_file_required',
+    'ZERO_TRUST_TEAM_INVALID' => 'zero_trust_team_invalid',
+    'IDENTITY_PROVIDER_CHANGE_UNSUPPORTED' =>
+      'identity_provider_change_unsupported',
+    // The same refusal from a config.json import, named by the controller.
+    'IMPORT_PROVIDER_MISMATCH' => 'cfg_err_provider_mismatch',
     'L4_UNSUPPORTED' => 'l4_unsupported',
     'AUTOMATIC_ENDPOINTS_UNSUPPORTED' => 'endpoint_unsupported',
     'ENDPOINT_PRESETS_UNSUPPORTED' => 'endpoint_preset_unsupported',
@@ -119,7 +149,10 @@ String userFacingFailure(
     final titleKey = 'diag_fail_$code';
     final title = strings.get(titleKey);
     if (title != titleKey) {
-      return '$title\n${strings.get('diag_fix_default')}';
+      final remediation = code == 'H3_DATAGRAM_UNAVAILABLE'
+          ? 'diag_fix_try_http2'
+          : 'diag_fix_default';
+      return '$title\n${strings.get(remediation)}';
     }
   }
   return strings.get('operation_failed');

@@ -646,15 +646,27 @@ impl DirectGatewayRouter {
                 6 => OnceListener::bind(channel.clone(), mapping.gateway)
                     .await
                     .map(DirectSocket::Tcp)
-                    .map_err(|error| error.to_string()),
-                17 => self.setup_udp(channel, &flow, &mapping).await,
+                    .map_err(|error| {
+                        // A full TCP buffer budget is a capacity limit, like a
+                        // full flow table; every other failure is a setup error.
+                        let reason = if error.kind() == std::io::ErrorKind::OutOfMemory {
+                            DirectFallbackReason::FlowCapacity
+                        } else {
+                            DirectFallbackReason::SetupFailed
+                        };
+                        (reason, error.to_string())
+                    }),
+                17 => self
+                    .setup_udp(channel, &flow, &mapping)
+                    .await
+                    .map_err(|error| (DirectFallbackReason::SetupFailed, error)),
                 _ => unreachable!(),
             };
             let socket = match setup {
                 Ok(socket) => socket,
-                Err(error) => {
+                Err((reason, error)) => {
                     tracing::debug!(%error, remote = %flow.remote, "could not create GEO direct flow; using tunnel");
-                    return self.fallback(DirectFallbackReason::SetupFailed);
+                    return self.fallback(reason);
                 }
             };
             (mapping, Some(reservation), Some(socket))
@@ -1508,8 +1520,11 @@ mod tests {
         use ts_netstack_smoltcp::netcore::{Netstack, Request, Response, flume, tcp};
         let (mut config, metrics) = direct_netstack_config(&Profile::default());
         let policy = config.tcp_buffer_policy.as_mut().unwrap();
+        // Room for exactly one preferred (2 MiB) and one fallback (320 KiB)
+        // socket, whichever order they are requested in.
+        let both = 2 * 1024 * 1024 + 320 * 1024;
         policy.preferred_budget = 2 * 1024 * 1024;
-        policy.total_budget = 4 * 1024 * 1024;
+        policy.total_budget = both;
         let mut stack = Netstack::new(
             config,
             ts_netstack_smoltcp::netcore::smoltcp::time::Instant::from_millis(0),
@@ -1538,13 +1553,13 @@ mod tests {
         else {
             panic!("one-shot direct listener must fit");
         };
-        assert_eq!(metrics.snapshot().total_bytes, 4 * 1024 * 1024);
+        assert_eq!(metrics.snapshot().total_bytes, both);
         assert_eq!(metrics.snapshot().preferred_sockets, 1);
         assert_eq!(metrics.snapshot().fallback_sockets, 1);
         assert!(matches!(command(tcp::listen::Command::ListenOnce {
             local_endpoint: ([127, 0, 0, 1], 40002).into(),
         }), Response::Error(error) if error.is_tcp_buffer_budget_exhausted()));
-        assert_eq!(metrics.snapshot().total_bytes, 4 * 1024 * 1024);
+        assert_eq!(metrics.snapshot().total_bytes, both);
         assert!(matches!(
             command(tcp::listen::Command::Close { handle: once }),
             Response::Ok
@@ -2008,6 +2023,67 @@ mod tests {
         assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 0);
     }
 
+    fn diagnostic_tcp_syn(remote: SocketAddr) -> BytesMut {
+        let IpAddr::V4(destination) = remote.ip() else {
+            panic!("the diagnostic SYN is IPv4");
+        };
+        let mut packet = [0_u8; 40];
+        packet[0] = 0x45;
+        packet[2..4].copy_from_slice(&40_u16.to_be_bytes());
+        packet[8] = 64;
+        packet[9] = 6;
+        packet[12..16].copy_from_slice(&CLIENT_IPV4.octets());
+        packet[16..20].copy_from_slice(&destination.octets());
+        packet[20..22].copy_from_slice(&50_031_u16.to_be_bytes());
+        packet[22..24].copy_from_slice(&remote.port().to_be_bytes());
+        packet[32] = 5 << 4;
+        packet[33] = 0x02;
+        packet[34..36].copy_from_slice(&65_535_u16.to_be_bytes());
+        BytesMut::from(&packet[..])
+    }
+
+    #[tokio::test]
+    async fn exhausted_tcp_buffer_budget_reports_flow_capacity_without_nat_or_protection() {
+        use usque_core::RoutingAction::Direct;
+
+        let (mut gateway, protector, _incoming) =
+            diagnostic_gateway(&[("127.0.0.0/8", Direct)], true).await;
+        let channel = gateway.channel.clone().expect("direct gateway netstack");
+        // Fill the stack's TCP budget the way real flows would.
+        let mut held = Vec::new();
+        let error = loop {
+            let local = SocketAddr::new(
+                IpAddr::V4(GATEWAY_IPV4),
+                10_000 + u16::try_from(held.len()).unwrap(),
+            );
+            match OnceListener::bind(channel.clone(), local).await {
+                Ok(listener) => held.push(listener),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+        assert!(held.len() > 128, "only {} sockets fit", held.len());
+        let rejected_before = gateway.tcp_metrics.snapshot().rejected_sockets;
+
+        let remote: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let mut packet = diagnostic_tcp_syn(remote);
+        let original = packet.clone();
+        assert!(!gateway.route_outgoing(&mut packet).await);
+
+        assert_eq!(packet, original);
+        let snapshot = gateway.diagnostics.snapshot();
+        assert_eq!(snapshot.fallback_total, 1);
+        assert_eq!(snapshot.fallback_flow_capacity, 1);
+        assert_eq!(snapshot.fallback_setup_failed, 0);
+        assert_eq!(
+            gateway.tcp_metrics.snapshot().rejected_sockets,
+            rejected_before + 1
+        );
+        assert!(gateway.flows.lock().unwrap().forward.is_empty());
+        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 0);
+        drop(held);
+    }
+
     #[tokio::test]
     async fn invalid_existing_mapping_is_consumed_and_retired_without_tunnel_fallback() {
         use usque_core::RoutingAction::Direct;
@@ -2279,8 +2355,9 @@ mod tests {
             .expect("direct TCP response timed out")
             .unwrap();
         assert_eq!(&response, b"return");
-        // The connected one-shot socket owns exactly the legacy two 1 MiB
-        // buffers, with no additional accept socket waiting behind it.
+        // Below the preferred budget the connected one-shot socket owns exactly
+        // the legacy two 1 MiB buffers, with no additional accept socket
+        // waiting behind it.
         assert_eq!(network.tcp_metrics.snapshot().total_bytes, 2 * 1024 * 1024);
         timeout(TEST_TIMEOUT, server)
             .await

@@ -305,6 +305,7 @@ impl ChainProfileSummary {
             num_vpn_sessions: None,
             config_sha256: self.reference_hash(),
             unsupported_reason: None,
+            protocol: crate::vpngate::NodeProtocol::of(self.protocol),
             pool: None,
             favorite: None,
         }
@@ -595,8 +596,11 @@ pub fn prepare_selection(
         .selection
         .as_ref()
         .ok_or_else(|| ImportError::new(0, "selection", "missing_profile"))?;
-    crate::vpngate::CatalogueStore::new(parent)
+    let (server, prepared) = crate::vpngate::CatalogueStore::new(parent)
         .load_selection(selection)
-        .map(Some)
-        .map_err(|_| ImportError::new(0, "selection", "invalid_vpn_gate_selection"))
+        .map_err(|_| ImportError::new(0, "selection", "invalid_vpn_gate_selection"))?;
+    if !prepared.supports_data_plane(profile.data_plane) {
+        return Err(ImportError::new(0, "data_plane", "connect_ip_required"));
+    }
+    Ok(Some((server, prepared)))
 }

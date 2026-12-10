@@ -83,16 +83,29 @@ oldest age, close, and cancellation state are process-local numeric data.
 | `TransportToTun` | Managed/final TUN batch sink | 1,024 logical packets and 4 MiB, independent of batch grouping; a re-attach atomically replaces the old tracked sink |
 | `TransportToProxy` | Packet mux into the smoltcp proxy pipe | Existing 1,024-packet pipe; logical actor handoff time and bytes are tracked for the same locked-dependency reason |
 | `DirectDnsRequests` | Active GeoSite direct DNS queries | System mode: 512 requests and 33,553,920 bytes (512 × 65,535). DoH/DoT: 64 requests and 4,194,240 bytes (64 × 65,535). Semaphore rejection is a queue drop and returns SERVFAIL |
+| `FinalDnsRequests` | Active encrypted WARP / final-exit DNS queries (`final_dns`) | DoH/DoT: 64 requests and 4,194,240 bytes (64 × 65,535). Semaphore rejection is a queue drop and fails the query without plaintext fallback |
 
 Packet queues keep the oldest timestamp in their FIFO head metadata and do not
-take a mutex in the packet path. Direct DNS requests can complete out of order,
-so that low-rate control path keeps a bounded timestamp multiset under a local
+take a mutex in the packet path. Direct and final-exit DNS requests can complete out of order,
+so those low-rate control paths keep a bounded timestamp multiset under a local
 mutex; snapshots still read only the published atomic oldest timestamp.
 
 The proxy receive pipe transfers an already-owned packet into its reserved
 queue slot without copying the payload. Borrowed callers retain a copying
 convenience path. Both interfaces preserve queue capacity, cancellation and
 the device's per-TxToken reservation; this does not remove QUIC or kernel copies.
+
+Other pre-existing bounded structures are deliberately not separate quality
+queues:
+
+| Structure | Why it is not another quality queue |
+| --- | --- |
+| H2 writer channel | Capacity is one encoded batch, and `TransportOutgoingPackets` measures the owning supervisor boundary; each `PacketBatch` is already capped at 64 packets and 256 KiB. |
+| H3 actor outgoing/incoming channels | The outgoing capacity is one bounded `PacketBatch`; the incoming side is represented by `TransportToTun`/`TransportToProxy`, while `H3DatagramSend` measures the next protocol queue. |
+| Direct-gateway inbound channel | It carries explicitly bypassed direct traffic rather than the managed transport path and remains bounded at 1,024 packets. |
+| Per-association SOCKS UDP response channel | It is frontend-local, bounded, and downstream of the `TransportToProxy` handoff already represented in the model. |
+| Split-DNS UDP response channel | It is a bounded delivery queue after the measured `DirectDnsRequests` operation; counting it again would double-count one DNS request. |
+| Supervisor ICMP return deque | Control flow permits at most one bounded `PacketBatch`; outgoing reads pause until it is delivered. |
 
 Android reads TUN packets into eight-slot slabs and transfers disjoint
 `BytesMut` views through `TunPacketIo::start_send_mut_packet`. CONNECT-IP keeps
@@ -142,12 +155,22 @@ are emitted at most once per thirty seconds. No traffic identifiers are added.
 
 The direct TUN gateway charges ordinary DNS listeners, half-open sockets and
 accepted TCP sockets to its existing platform TCP budget: 48 MiB on Android32,
-128 MiB on Android64 and 256 MiB on desktop. Direct sockets retain symmetric
-1 MiB receive/send buffers. Business flows use the shared one-shot adapter,
-which does not reserve a spare accept socket. A failed admission releases its
-NAT reservation and follows the existing routing fallback; established flows
-are not evicted. These allocator bounds are not process RSS limits. Proxy TCP
-buffer tiers and L4 application budgets are unchanged.
+128 MiB on Android64 and 256 MiB on desktop. These buffers face the local
+application only; the physical connection uses the operating system's socket
+buffers, so the round-trip time to the remote server does not size them.
+`receive` carries upload data and `transmit` carries download data.
+
+Sockets use two tiers. A socket takes 1 MiB receive and 1 MiB transmit buffers
+while preferred sockets still fit within half of the budget. After that it takes
+64 KiB receive and 256 KiB transmit buffers, and it keeps the tier it was
+created with. The budget therefore admits about 88 simultaneous TCP flows on
+Android32, 236 on Android64 and 473 on desktop, against 24, 64 and 128 with
+symmetric 1 MiB buffers. Business flows use the shared one-shot adapter, which
+does not reserve a spare accept socket. A failed admission releases its NAT
+reservation, counts as `fallback_flow_capacity` and follows the existing
+routing fallback; established flows are not evicted. These allocator bounds are
+not process RSS limits. Proxy TCP buffer tiers and L4 application budgets are
+unchanged.
 
 ## Proxy DNS resolution
 
@@ -245,18 +268,6 @@ During discovery and revalidation both published PMTU numbers are `NotReady`.
 quiche's conservative data-send cap is not exported as a measurement. The last
 validated value is retained only to count real changes when a new completed
 result arrives; newly promoted paths never inherit it.
-
-Other pre-existing bounded structures are deliberately not separate quality
-queues:
-
-| Structure | Why it is not another quality queue |
-| --- | --- |
-| H2 writer channel | Capacity is one encoded batch, and `TransportOutgoingPackets` measures the owning supervisor boundary; each `PacketBatch` is already capped at 64 packets and 256 KiB. |
-| H3 actor outgoing/incoming channels | The outgoing capacity is one bounded `PacketBatch`; the incoming side is represented by `TransportToTun`/`TransportToProxy`, while `H3DatagramSend` measures the next protocol queue. |
-| Direct-gateway inbound channel | It carries explicitly bypassed direct traffic rather than the managed transport path and remains bounded at 1,024 packets. |
-| Per-association SOCKS UDP response channel | It is frontend-local, bounded, and downstream of the `TransportToProxy` handoff already represented in the model. |
-| Split-DNS UDP response channel | It is a bounded delivery queue after the measured `DirectDnsRequests` operation; counting it again would double-count one DNS request. |
-| Supervisor ICMP return deque | Control flow permits at most one bounded `PacketBatch`; outgoing reads pause until it is delivered. |
 
 ## Snapshot and quality label
 
@@ -384,9 +395,12 @@ capture paths and does not install a tracing subscriber or add a polling loop.
 `fallback_total` counts TUN TCP/UDP packets selected for DIRECT that instead return to
 the tunnel path. Fixed reason counters distinguish `fallback_unavailable`,
 `fallback_worker_failed`, `fallback_flow_capacity`, `fallback_setup_failed`,
-`fallback_unsupported_target` and `fallback_rewrite_failed`. They count packet
-decisions, not unique destinations or flows. Ordinary PROXY traffic, internally
-handled DNS and packets consumed by REJECT or unavailable-family handling do not
+`fallback_unsupported_target` and `fallback_rewrite_failed`.
+`fallback_flow_capacity` covers a full flow table and an exhausted direct TCP
+buffer budget; `fallback_setup_failed` covers every other failure to create the
+flow. They count packet decisions, not unique destinations or flows. Ordinary
+PROXY traffic, internally handled DNS and packets consumed by REJECT or
+unavailable-family handling do not
 count as fallback. `flow_failures` separately counts asynchronous failures after
 a mapping was created; it does not claim that those packets were retransmitted
 through the tunnel.

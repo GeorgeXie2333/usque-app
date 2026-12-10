@@ -19,6 +19,8 @@
   <a href="README.ru.md">Русский</a>
   ·
   <a href="README.fa.md">فارسی</a>
+  ·
+  <a href="README.tr.md">Türkçe</a>
 </p>
 
 <p align="center">
@@ -34,6 +36,10 @@
   <a href="https://github.com/GeorgeXie2333/usque-app/releases"><img alt="总下载量" src="https://img.shields.io/github/downloads/GeorgeXie2333/usque-app/total?color=C2500C"></a>
   <img alt="平台：Windows、macOS、Linux、Android" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-555555">
   <a href="LICENSE.md"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-C2500C.svg"></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/203867?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-203867" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/203867" alt="GeorgeXie2333%2Fusque-app | Trendshift" width="250" height="55"/></a>
 </p>
 
 <p align="center">
@@ -59,19 +65,20 @@
   </tr>
 </table>
 
-<p align="center"><sub>当前源码渲染的英文界面预览，使用示例数据。</sub></p>
+<p align="center"><sub>以下为使用示例数据渲染的英文界面预览。</sub></p>
 
 ## 概览
 
-- **性能** — Rust 编写的 MASQUE 引擎，基于 HTTP/3 并自动回退到 HTTP/2；Android 与 Linux 批量收发 UDP，Windows 与 Android 申请更大的 UDP 接收缓冲，拥塞控制可选 BBRv2 和实验性 BBRv3。
+- **性能** — Rust 编写的 MASQUE 引擎，基于 HTTP/3 并自动回退到 HTTP/2；支持 Android/Linux 批量收发与 UDP 分段卸载（Linux/Android GSO、Windows 发送卸载），Windows 与 Android 申请更大的 UDP 收发缓冲，拥塞控制可选 BBRv2 和实验性 BBRv3。
 - **VPN 与本地代理** — 系统 VPN（虚拟网卡）、SOCKS5 和 HTTP 代理共用一条 WARP 连接，可以同时使用。
 - **链式代理** — 在 WARP 之后经 OpenVPN、WireGuard、Proton VPN、VPN Gate、HTTP 或 SOCKS5 出口访问网络。
 - **分流与广告拦截** — 针对域名和 CIDR 的 DIRECT／REJECT／PROXY 规则、Ads 广告拦截和按国家直连。
 - **加密 DNS** — WARP 出口和直连规则的域名查询都可以使用 DoH 或 DoT。
 - **网络诊断** — 延迟、丢包和最近 60 秒趋势；深度检查需要你确认后才会执行。
 - **场景** — 在 **配置** 页保存常用网络配置并随时切换。
+- **端点订阅** — 按 WARP 账号类型（**Free**、**WARP+**、**Zero Trust**）导入 HTTPS 纯文本 MASQUE 端点列表，支持真实握手测速，可在 **配置** 和 **首页** 快速切换端点并绑定场景。参阅[端点订阅文档](docs/ENDPOINT_SUBSCRIPTIONS.md)。
 - **隐私** — 强制校验服务端公钥，凭据存放在系统凭据库，诊断在本地生成并脱敏，不做使用统计。
-- **平台集成** — Windows 托盘、Android 快捷设置磁贴和电视遥控器导航；21 种语言，浅色、深色主题。
+- **平台集成** — 桌面端托盘与快捷键（Windows、Linux、macOS）、Android 快捷设置磁贴和电视遥控器导航；21 种语言，浅色、深色主题。
 
 ## 界面一览
 
@@ -137,7 +144,7 @@ flowchart LR
 
 ## 下载
 
-**v0.3.5** 新增 macOS 桌面版和可配置的并行连接，并简化连接场景切换。安装的版本请以对应发布说明和标签下文档为准。
+**v0.4.0** 在 macOS 开放系统级 VPN（TUN），新增 WARP 端点订阅与 `config.json` 导入导出，扩展 Android 分应用 VPN 与可搜索的自定义分流列表（每类最多 4,096 条），新增 VPN Gate UDP 节点与隧道测试排序，并提升上行吞吐性能。安装的版本请以对应发布说明和标签下文档为准。
 
 | 平台 | 最低系统 | 安装包 |
 | --- | --- | --- |
@@ -153,9 +160,9 @@ Windows x64 需要支持 **x86-64-v2** 的 CPU；ARM64 Windows 使用原生 ARM6
 >
 > **安装前先核验。** 将软件包 SHA-256 与 `SHA256SUMS` 及 GitHub 显示的文件校验值比对，再核验发布说明中的签名者指纹；Linux 还需验证 Ed25519 签名清单。任何一项不一致都应停止安装。
 >
-> **不要绕过安全警告。** 1.0 之前的 Windows/Android 安装包使用项目自行管理的固定自签名证书：Windows 可能显示“未知发布者”警告，Android 安装包不通过 Google Play 分发。不要通过关闭杀毒软件、防火墙或导入非官方安装包提供的证书来绕过警告。
+> **不要绕过安全警告。** 1.0 之前的 Windows、macOS 和 Android 安装包均使用项目自行管理的固定自签名证书：Windows 可能显示“未知发布者”警告，macOS DMG 未经 Apple 公证，Android 安装包也不通过 Google Play 分发。请勿通过关闭杀毒软件、Gatekeeper、防火墙或导入非官方安装包证书来绕过警告。
 
-- **升级会单向迁移配置。** v0.3.2 和 v0.3.3 使用配置 schema 26；从 v0.3.1 升级会将 schema 24 迁移至 26，v0.3.1 及更早客户端无法读取。v0.3.4 会将 schema 26 迁移至 27，v0.3.3 及更早客户端无法读取。重新安装旧版不会逆转迁移，请先查看[配置兼容性](docs/INSTALLATION.md#configuration-compatibility-when-upgrading)并安排所需备份。 v0.3.5 迁移至 schema 28，v0.3.4 及更早客户端无法读取。
+- **升级会单向迁移配置。** v0.3.2 和 v0.3.3 使用配置 schema 26（由 v0.3.1 的 schema 24 迁移而来），v0.3.4 迁移至 schema 27，v0.3.5 迁移至 schema 28，v0.3.6-beta.1 / v0.4.0 经 schema 29 迁移至 schema 30（v0.3.5 及更早客户端无法读取）。重新安装旧版不会逆转迁移，升级前请先查看[配置兼容性](docs/INSTALLATION.md#configuration-compatibility-when-upgrading)并备份设置。
 - **Linux：** AppImage 首次使用 VPN 时需要管理员授权安装后台服务；凭据依赖已解锁的 Secret Service 钥匙串。[Linux 桌面指南](docs/LINUX_DESKTOP.md) 说明 GNOME/KDE、X11/Wayland、恢复流程与已测试范围。
 - **更新**下载需要用户确认，安装通过平台安装程序完成，不会未经确认自动安装。
 - 升级、卸载、恢复及 Android 开发者验证说明见[安装指南](docs/INSTALLATION.md)，官方签名身份见[代码签名策略](docs/CODE_SIGNING.md)。
@@ -163,38 +170,38 @@ Windows x64 需要支持 **x86-64-v2** 的 CPU；ARM64 Windows 使用原生 ARM6
 ## 快速上手
 
 1. 按[安装指南](docs/INSTALLATION.md#verify-before-installing)核验正式安装包，安装后打开 Usque。
-2. 完成首次启动的权限与条款步骤，然后注册个人版 WARP® 账号，也可以填写 WARP 许可证密钥。若设置中断，先检查已保存结果再重新注册。目前不支持导入新的 WARP Secret。
-3. 打开 **代理**，在 **本机流量** 中开启 **虚拟网卡**（Windows/Linux）或 **VPN**（Android），并在各自分组顶部开启 **SOCKS5 代理** 或 **HTTP 代理**，然后在 **首页** 连接。
+2. 完成首次启动的权限与条款步骤，然后注册个人版 WARP® 账号（也可以填写 WARP 许可证密钥），或导入 usque 及其他 Usque 应用生成的 `config.json`。若设置中断，先检查已保存结果再重新注册或导入。
+3. 打开 **代理**。按需在 **本机流量** 中开启 **虚拟网卡**（Android 为 **VPN**；macOS 需先在引导页或设置中安装后台服务），并在各自分组顶部开启 **SOCKS5 代理** 或 **HTTP 代理**，然后在 **首页** 连接。
 
 Android 引导只申请可选通知权限，连接需要 VPN 输出时才申请系统授权，授权可能断开其他 VPN；仅本地代理连接不申请。这些开关立即生效，监听地址和端口的修改需要点击 **应用修改**。
 
 | 联网方式 | 用途 |
 | --- | --- |
-| VPN/TUN | 让系统流量经过隧道，并遵循直连规则和 Android 分应用设置。 |
+| VPN/TUN | 在 Windows、macOS（安装后台服务后）、Linux 和 Android 上让系统流量经过隧道，并遵循直连规则和 Android 分应用设置。 |
 | SOCKS5 | 为支持它的应用提供本地 TCP/UDP 代理，默认通过远程 DNS 查询域名。 |
 | HTTP 代理 | 为支持它的应用提供本地 HTTP 代理，也支持通过 CONNECT 访问 HTTPS。 |
-| 系统代理（Windows/Linux） | 将 Windows 或 GNOME/KDE 的代理设置指向 Usque；需同时启用 HTTP 代理。 |
+| 系统代理（Windows/Linux；macOS 需安装后台服务） | 将 Windows、GNOME/KDE/Cinnamon/DDE 或 macOS（已安装后台服务时）的代理设置指向 Usque；需同时启用 HTTP 代理。 |
 
-VPN、SOCKS5 和 HTTP 默认开启，系统代理默认关闭。它们共用一条 WARP 连接，可以同时使用。全部关闭后，WARP 连接仍会保持，但不再承载任何应用流量。每个账号单独保存凭据，一次只能使用一个账号连接；网络设置由所有账号共享。
+Windows、Linux、Android（以及安装后台服务后的 macOS）默认开启 VPN/TUN、SOCKS5 和 HTTP，系统代理默认关闭。开启的出口共用一条 WARP 连接，可以同时使用。全部关闭后，WARP 连接仍会保持，但不再承载任何应用流量。每个账号单独保存凭据，一次只能使用一个账号连接；网络设置由所有账号共享。
 
 ## 功能详解
 
 ### 性能与传输
 
-- **吞吐：** 引擎在 Android 和 Linux 上批量收发 UDP（`sendmmsg`/`recvmmsg`），在 Windows 和 Android 上申请更大的 [UDP 接收缓冲](docs/UDP_RECEIVE_BUFFER.md)，并提供[可选的 HTTP/3 拥塞控制](docs/congestion-control.md)：默认 Cubic，另有 BBRv2、实验性 BBRv3 和 Reno。
+- **吞吐：** 引擎在 Android 和 Linux 上批量收发 UDP（`sendmmsg`/`recvmmsg`），启用 UDP 分段卸载（Linux/Android `UDP_SEGMENT`、Windows `UDP_SEND_MSG_SIZE`），全平台批量处理就绪的 TUN/代理上行包，在 Windows 和 Android 上申请更大的 [UDP 收发缓冲](docs/UDP_RECEIVE_BUFFER.md)，并提供[可选的 HTTP/3 拥塞控制](docs/congestion-control.md)：默认 Cubic，另有 BBRv2、实验性 BBRv3 和 Reno。
 - **自动传输：** 先尝试 HTTP/3，失败时回退到 HTTP/2，并尝试通过 IPv4 和 IPv6 寻找可达端点；H3 在支持的网络切换场景下可以迁移连接，详见[路径行为](docs/h3-path-infrastructure.md)。
 - **[实验性 L4 模式](docs/L4_PROXY.md)**（需手动启用）通过 HTTP/3 代理 TCP 流量。未启用 OpenVPN TCP 链式出口时，它不转发普通 UDP 流量，需要 UDP 的应用可能无法正常使用。自动模式不会选择 L4。
 
 ### 场景与账号
 
 - **[本机网络场景](docs/SCENARIOS.md)**在 **配置** 页保存账号绑定、链式代理、端点、端点 IP 偏好与传输协议。可预览后使用，并恢复最近一次切换；虚拟网卡与代理开关、分流与 DNS 保持全局。保存场景不改变当前连接，页面明确区分已保存和已应用。账号在 **账号管理 → 账号** 中管理。
-- **导出 WARP 登录信息：** 确认后可将个人版 WARP 登录信息（WARP Secret）导出到指定文件。Usque 目前无法重新导入该文件，因此它不能用于重装后的账号恢复。
+- **导入与导出 config.json：** 个人版 WARP® 与实验性 Zero Trust 账号都可以导入、导出为与上游 [usque](https://github.com/Diniboy1123/usque) 命令行相同格式的 `config.json`。导入用于新增账号或修复缺失、无效的登录信息，不会覆盖仍可用的登录信息：个人版导入会将文件中的非默认端点另存为绑定该账号的未选中场景（不直接覆盖共享端点），Zero Trust 导入则写入该账号登记的端点。导出需先确认，凭据以明文写入文件。详见[导入与导出 config.json](docs/CONFIG_IMPORT_EXPORT.md)。
 
 ### 链式代理
 
 - 在 **代理 → 链式代理** 中选择 **OpenVPN**、**WireGuard**、[**WARP via WireGuard**](docs/WARP_WIREGUARD.md)、[**Proton VPN**](docs/PROTON_VPN.md)、**VPN Gate**、**HTTP** 或 **SOCKS5** 作为 WARP 之后的出口。VPN 配置支持文件或文本导入，HTTP/SOCKS5 通过表单添加，保存后选用并应用。此功能默认关闭，详见[链式代理指南](docs/CHAIN_PROXY.md)。
 - VPN、SOCKS5 和 HTTP 共用最终出口，显式直连规则仍然生效。
-- 原生 Proton 来源仍在验证中；实网登录、真人拼图和完整隧道尚未实测。
+- 原生 Proton VPN 支持 WireGuard UDP 出口（Windows、Linux 和 Android 支持账号登录、TOTP 二次验证及带人机拼图验证的游客注册；macOS 支持普通账号登录，不含游客注册和内置验证浏览器）。详见 [Proton VPN 指南](docs/PROTON_VPN.md)。
 
 ### 分流、拦截与 DNS
 
@@ -210,15 +217,15 @@ VPN、SOCKS5 和 HTTP 默认开启，系统代理默认关闭。它们共用一�
 
 ### 桌面与 Android
 
-- **Windows：** 托盘提供状态角标、虚拟网卡与系统代理开关；窗口在后台时，持续五秒的重连、连接错误和已通知中断后的恢复会弹出通知；另支持单实例、开机启动、关闭窗口后最小化到托盘和记住窗口位置。**Ctrl+1～4** 切换页面，**Ctrl+S** 应用修改，**F5** 刷新 VPN Gate 或诊断。详见[托盘与快捷键操作](docs/INSTALLATION.md#tray-and-keyboard-controls)。
+- **桌面端（Windows、Linux、macOS）：** Windows 托盘提供状态角标以及虚拟网卡与系统代理开关；窗口在后台时，如果重连超过 5 秒、连接出错或中断后恢复，都会弹出系统通知；同时支持单实例、开机启动、关闭窗口最小化到托盘、记住窗口位置及快捷键（**Ctrl+1～4** 切换页面，**Ctrl+S** 应用修改，**F5** 刷新 VPN Gate 或诊断，详见[托盘与快捷键操作](docs/INSTALLATION.md#tray-and-keyboard-controls)）。Linux 支持 GNOME/KDE/Cinnamon/DDE 桌面集成与 systemd 后台服务；macOS 会保留窗口位置与尺寸并集成系统菜单栏。
 - **Android：** 快捷设置磁贴、启动器快捷方式、开机恢复和电视遥控器导航。
-- **Android 分应用代理** 对所有账号生效。关闭时，所有应用都使用 VPN；开启后，只有勾选的应用使用 VPN，新安装的应用需要手动勾选。如果同时启用了系统的“屏蔽未使用 VPN 的所有连接”，未勾选的应用将无法联网。
+- **Android 分应用代理** 对所有账号生效。可选择 **所有应用都使用 VPN**、**仅代理选中的应用**（新安装的应用需要手动勾选）或 **绕过选中的应用**（选中的应用直接联网，不经过 Usque 的 DNS、广告拦截和分流规则；其他应用包括新安装的应用都使用 VPN）。两种模式各自保存应用列表。如果同时启用了系统的“屏蔽未使用 VPN 的所有连接”，不使用 VPN 的应用将无法联网。
 - **全平台：** 提供 21 种语言，以及浅色、深色主题。
 
 ## 隐私与安全
 
 - **校验服务端。** 强制校验 WARP 服务端公钥，不提供跳过校验的选项。
-- **保护凭据。** 凭据保存在 Windows 凭据管理器、Linux Secret Service 钥匙串或 Android Keystore 中。Windows 和 Linux 由独立 Agent 执行需要管理员权限的网络操作；Android 使用独立的 VPN 进程。
+- **保护凭据。** 凭据保存在 Windows 凭据管理器、macOS 钥匙串、Linux Secret Service 钥匙串或 Android Keystore 中。Windows、Linux 和 macOS（已安装可选后台 Agent 时）由独立 Agent 执行需要管理员权限的网络操作；Android 使用独立的 VPN 进程。
 - **本机代理。** 代理默认仅供本机使用。SOCKS5 和 HTTP 支持可选的用户名、密码认证；未配置凭据时不要求认证。仅使用代理不能提供系统级 VPN 断网保护。
 - **不做统计。** 诊断在本地生成并脱敏，不进行用户行为统计，也不自动上传。网络质量历史只保留在内存中。日志默认为 INFO，最多保留 7 天或 20 MiB。不要将凭据或原始诊断包放入公开 Issue；漏洞请通过 [SECURITY.md](SECURITY.md) 私密报告。
 
@@ -230,7 +237,7 @@ VPN、SOCKS5 和 HTTP 默认开启，系统代理默认关闭。它们共用一�
 ### DNS 隐私
 
 - **直连规则默认使用当前网络的 DNS。** 按国家及自定义域名直连默认使用 **当前网络的 DNS**：匹配规则的域名查询会发送给当前网络使用的 DNS 服务器，位于 VPN 隧道之外。也可以选择 **DoH** 并填写完整 HTTPS 地址，或选择 **DoT** 并填写服务器域名和端口。新草稿预填 Cloudflare，已保存的自定义配置保持不变。查询会发送给该服务器；连接失败时不会改用明文 DNS。详见[配置步骤与示例](docs/encrypted-direct-dns.md)。
-- **其他远程 VPN 查询**使用 WARP 隧道或所选最终链式出口。HTTP/SOCKS5 链 DNS 默认经该代理使用校验 TLS 的 Cloudflare® DoH；自定义或非默认继承 DNS 保留 TCP。在这两种出口下，应用指定的 UDP/53 查询转换为发往该解析器的 TCP，不回退到物理 DNS。详见[链 DNS 选择](docs/CHAIN_PROXY.md#http-and-socks5-exits--http-与-socks5-出口)。
+- **其他远程 VPN 查询**经由 WARP 隧道或所选的最终链式出口解析。使用 HTTP/SOCKS5 链式出口时，DNS 默认通过该代理访问经过 TLS 校验的 Cloudflare® DoH；自定义或继承的非默认 DNS 则改走 TCP，应用发起的 UDP/53 查询也会转为发往该解析器的 TCP 请求，不会回退到物理网络 DNS。详见[链式出口 DNS 说明](docs/CHAIN_PROXY.md#http-and-socks5-exits--http-与-socks5-出口)。
 - **应用自行使用加密 DNS 时**，Usque 看不到域名，此时按 IP 判断是否直连。
 - 断开连接后下载规则，也仍受 Android 系统阻断设置和尚未解除的 Windows 断网保护约束。
 
@@ -240,29 +247,14 @@ VPN、SOCKS5 和 HTTP 默认开启，系统代理默认关闭。它们共用一�
 但不提供完整的 Cloudflare One™ Client 功能。
 当前也不提供 iOS 版本、应用商店分发或公开命令行工具。
 
-### v0.3.5 的 macOS 支持
+### macOS
 
-v0.3.5 的 macOS 版支持在 macOS 13 及以上版本使用本地 HTTP 和 SOCKS5 代理，正式 DMG 不启用系统级 VPN。详见 [macOS 功能对照表](docs/MACOS_WINDOWS_PARITY.md)和[安装指南](docs/INSTALLATION.md#choose-a-package)。
+正式 macOS 安装包（适用于 macOS 13 及以上版本的 Apple Silicon `arm64` 和 Intel `x86_64` DMG）在 [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) 发布，使用项目固定自签名证书（未经 Apple 公证）。
 
-macOS 13+ **历史 v0.3.3 非官方 dev 预发布包**：
-[Apple Silicon（arm64）](https://github.com/JustinL330/usque-app/releases/download/macos-dev-v0.3.3-compact-12636756/usque-v0.3.3-macos-arm64.dmg)／
-[Intel（x86_64）](https://github.com/JustinL330/usque-app/releases/download/macos-dev-v0.3.3-compact-12636756/usque-v0.3.3-macos-x86_64.dmg)。
-安装包仅作临时签名，尚未公证，不是正式版本，系统 VPN 保持关闭。测试前请阅读
-[发布说明、校验值和清单](https://github.com/JustinL330/usque-app/releases/tag/macos-dev-v0.3.3-compact-12636756)。
-上述旧版精简包下载量减少约 47%／43%，包含繁体中文、原有界面语言、CEF 验证元件和 sandbox。
-体积原因与验证结果见[macOS 安装包体积说明](docs/MACOS_PACKAGE_SIZE.md)。
-
-上方历史安装包早于当前连接场景及恢复功能，请使用正式 Release 获取当前安装包。
-
-[macOS 测试清单](docs/MACOS_QA_CHECKLIST.md)分别记录隔离测试与真机验收。以下项目仍未完成：
-
-- **系统 VPN／虚拟网卡：** 常规 DMG 默认关闭。Agent 的路由、DNS 和断网保护仍待真机验收。代理模式只处理应用发往代理的流量。
-- **系统代理与链式出口：** 隔离的配置、恢复和传输测试不能证明实网连接成功；真实授权及各类外部出口仍待验收。当前 macOS 源码复用 WARP 或自动建立临时 WARP 连接来刷新 VPN Gate，保留已保存的链式设置；不会回退到物理网络直接下载清单。
-- **Zero Trust：** 回调校验及取消后重试使用模拟数据；真实组织登录与回调仍未验证。
-- **Proton 账号：** macOS 已移除游客登录和内置验证浏览器；保留普通账号登录、身份验证器代码及已保存账号管理。若登录要求浏览器人机验证，此 macOS 版本无法完成；真实登录与流量仍待实机验证。
-- **桌面与硬件：** 布局检查使用无窗口的 Windows／macOS 组件渲染；原生窗口交互、Intel 运行及 macOS 13 真机仍待测试。Mac 默认内容区域已与 Windows 统一为 1040×760，并适配可用屏幕、保留已保存的窗口位置和尺寸。
-
-本轮后台验证没有开启应用、浏览器或权限窗口，也不修改本机网络设置。开发包尚未公证。
+- **系统级 TUN/VPN 与系统代理（自 v0.4.0 起）：** 在首次引导或 **设置** 中安装 macOS 后台服务后，即可启用系统级 TUN/VPN（含 PF 保护与 DNS/路由恢复）和系统代理；未安装后台服务时仍可直接使用本地 HTTP 和 SOCKS5 代理。
+- **单一钥匙串授权：** 账号与共享凭据通过单一钥匙串保险库密钥密封保存，应用更新后只需授权一次，无需逐项弹窗。
+- **Proton VPN：** 支持普通账号登录、身份验证器代码和已保存账号管理，但不包含游客注册和内置验证浏览器；若登录需要浏览器人机验证，可改用导入 Proton WireGuard 配置的方式连接。
+- **功能与实测说明：** 平台能力对照与实机测试情况见 [macOS 功能对照表](docs/MACOS_WINDOWS_PARITY.md)、[安装指南](docs/INSTALLATION.md#choose-a-package) 与 [macOS 测试清单](docs/MACOS_QA_CHECKLIST.md)。
 
 ## 默认网络设置
 
@@ -275,7 +267,7 @@ macOS 13+ **历史 v0.3.3 非官方 dev 预发布包**：
 | 传输 | 自动：先 HTTP/3，再 HTTP/2 |
 | HTTP/3 拥塞控制 | `cubic`；可选择 BBRv2、实验性 BBRv3 和 `reno` |
 | MASQUE 多路复用连接数 | `1`；HTTP/2、HTTP/3 / L4 均可手动填写 `1–8` |
-| QUIC UDP 接收缓冲 | Windows/Android 的 H3、L4 均以 [2 MiB 为目标](docs/UDP_RECEIVE_BUFFER.md)申请；实际容量由系统决定 |
+| QUIC UDP 收发缓冲 | Windows/Android 的 H3、L4 均以 [2 MiB 为目标](docs/UDP_RECEIVE_BUFFER.md)申请收发缓冲；实际容量由系统决定 |
 | TUN MTU | `1280` |
 | 备用 DNS | `1.1.1.1`、`2606:4700:4700::1111` |
 | SOCKS5 | `127.0.0.1:1080`、`[::1]:1080` |
@@ -314,15 +306,27 @@ Zero Trust 端点初始使用注册地址。在高级网络设置中选择 **编
 | 实现与验证状态 | [实现进度](docs/IMPLEMENTATION.md) |
 | 维护正式发布 | [发布流程](docs/RELEASE.md) |
 
-请遵循贡献指南中的固定工具链和按改动范围划分的检查。仅编译构建和确定性测试可在开发机进行；安装开发包或测试 VPN 生命周期必须使用规定的隔离环境。
+请遵循贡献指南中固定的工具链版本，并按改动范围执行对应检查。普通开发机仅适合进行编译检查和确定性单元测试；安装开发包或测试 VPN 生命周期必须在规定的隔离环境中进行。
 
 ## 上游与许可
 
 协议与行为参考 [Diniboy1123/usque](https://github.com/Diniboy1123/usque)。本仓库在 `oracle/go` 中保存一份快照，供互操作测试使用。Flutter 界面与 Rust 引擎为本项目新实现。上游版权声明见许可证。
 
-第一方源码采用 [MIT License](LICENSE.md)，第三方组件保留各自许可证。可选的[链式代理](docs/CHAIN_PROXY.md)内嵌 OpenVPN 3 Core（MPL-2.0）和 Mbed TLS（Apache-2.0）。对应源码、补丁和许可文本保存在 `third_party`；应用中的 VPN Gate 页面可查看原生依赖许可声明。WireGuard 使用 BoringTun 0.7.1（BSD-3-Clause），本地 SVG 图标使用 flutter_svg 2.3.4（MIT）；相应声明已纳入应用许可证列表。
+第一方源码采用 [MIT License](LICENSE.md)，第三方组件保留各自许可证。可选的[链式代理](docs/CHAIN_PROXY.md)内嵌 OpenVPN 3 Core（MPL-2.0）和 Mbed TLS（Apache-2.0）。对应源码、补丁和许可文本保存在 `third_party`；应用中的 VPN Gate 页面可查看原生依赖许可声明。WireGuard 使用 BoringTun 0.7.1（BSD-3-Clause），本地 SVG 图标使用 flutter_svg 2.5.1（MIT）；相应声明已纳入应用许可证列表。
 
 独立 Proton SRP 实现参考 Proton go-srp（MIT）；其[版权声明与完整许可](apps/usque_gui/assets/licenses/proton-srp.txt)保留在源码、测试向量及应用许可证列表中。
+
+## Star History
+
+<p align="center">
+  <a href="https://star-history.com/#GeorgeXie2333/usque-app&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date&theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date">
+      <img alt="Star History 图表" src="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date">
+    </picture>
+  </a>
+</p>
 
 ---
 

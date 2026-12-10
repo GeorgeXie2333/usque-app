@@ -34,7 +34,7 @@ manual connection; applying a different setting does not silently retry it. An
 unconfirmed runtime or failed rollback still requires recovery confirmation.
 
 **Advanced network settings → Routing & protection → Allow local network** applies to every output:
-VPN/TUN, HTTP forwarding and CONNECT (including Windows system proxy), and
+VPN/TUN, HTTP forwarding and CONNECT (including desktop system proxy on Windows, Linux and macOS), and
 SOCKS5 TCP/UDP where the selected data plane supports it. Save/apply the setting
 and reconnect when requested. It selects the protected direct path for
 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7`
@@ -66,7 +66,19 @@ win: `REJECT ads.example.com` overrides `DIRECT example.com`. IPs become /32 or
 therefore override `REJECT 192.0.2.0/24`. List order does not affect matching.
 Case, trailing dots, IDNA and network addresses are normalized by the Engine.
 URLs, paths, ports, wildcards and user-supplied regular expressions are invalid.
-There are at most 256 domain rules and 256 address rules.
+Each kind holds at most 4096 rules, and the normalized targets of all rules
+together are limited to 384 KiB (configuration schema 29). The Engine reports
+both limits; with an Engine that does not, the GUI keeps the earlier limit of
+256 per kind. Lists longer than 50 rules gain a search field and show 100 rules
+at a time; a rule that blocks saving stays visible. Matching uses a hash table
+per domain suffix and per prefix length, so lookups do not scan the list.
+
+Desktop and Android profile lists carry the device-wide rules once in the
+shared network profile. Android reads that copy when building the selected
+account's connection profile. A profile or settings result longer than 32 Ki
+characters crosses between the app and the `:vpn` process as a single-use
+file in app-private storage. The reader verifies it by SHA-256 and deletes it
+after use. A missing or altered file fails like a malformed request.
 
 When the platform reports an IPv4-only physical network, Split DNS turns a
 DIRECT domain's answer containing only unusable public IPv6 addresses into an
@@ -179,8 +191,10 @@ override an explicit DIRECT domain decision or a custom address rule. Rejecting
 a name does not blacklist a shared CDN IP.
 Applications using their own encrypted DNS can hide names from Usque; address
 rules still apply to traffic entering its engine. LAN/system exclusions,
-Android excluded applications and tunnel control traffic retain their existing
-boundaries. This is not a system-wide firewall or TLS inspection feature.
+Android apps outside the VPN (apps left unselected by **Proxy only selected
+apps** or selected by **Bypass selected apps**) and tunnel control traffic
+never enter the engine, so these rules, Ads and Usque DNS do not apply to them.
+This is not a system-wide firewall or TLS inspection feature.
 
 Configuration schema 24 migrates legacy domain/CIDR bypass targets to DIRECT
 rules and retains countries. Those CIDRs no longer install physical routes or
@@ -235,7 +249,7 @@ DNS 路由提示同时绑定网络代次与规则版本，旧查询在版本切�
 保留 HTTPS、来源白名单、原子替换和下载失败保留旧数据的保护。
 
 **高级网络设置 → 路由与保护 → 允许访问局域网** 对所有输出生效：VPN/TUN、HTTP 转发及 CONNECT
-（包括 Windows 系统代理）、SOCKS5 TCP/UDP；UDP 仍受所选数据平面能力限制。
+（包括 Windows、Linux 与 macOS 桌面系统代理）、SOCKS5 TCP/UDP；UDP 仍受所选数据平面能力限制。
 保存并应用后，按提示重新连接。开启时，上述 IPv4 私有地址、链路本地地址以及 IPv6
 ULA/链路本地网段自动走受保护的直连路径；关闭后取消自动直连，显式 DIRECT 规则仍可生效。
 这个开关控制目标局域网访问，不控制其他设备能否使用本机代理。
@@ -253,6 +267,12 @@ ULA/链路本地网段自动走受保护的直连路径；关闭后取消自动�
 此处地址族信息描述互联网路径；回环和局域网目标即使缺少该地址族的默认路由，也仍尝试受保护的直连。
 
 域名包含自身及子域名，更具体的域名优先；IP 使用最长前缀匹配。列表顺序不影响结果。
+每类规则最多 4096 条，规范化后全部目标的总长度不超过 384 KiB（配置 schema 29）。
+引擎会报告这两项上限；对接未报告上限的旧引擎时，界面仍按每类 256 条处理。超过 50 条时显示
+搜索框，每次显示 100 条，阻止保存的规则始终可见。匹配按域名后缀和前缀长度查表，不逐条扫描。
+桌面和 Android 的账户列表都只在共享网络配置中携带一份设备规则。Android 构建所选账户的连接配置时读取该规则。
+超过 32 Ki 字符的配置或设置结果经应用私有目录中的一次性文件在界面与 `:vpn` 进程间传递，
+按 SHA-256 校验并在读取后删除。文件缺失或被改动时按格式错误的请求失败。
 父子域名和包含网段可作为例外，只显示覆盖提示；同一规范化目标配置不同动作时阻止保存，
 并定位冲突条目。相同规则会合并，错误或保存失败会保留草稿。
 
@@ -266,9 +286,10 @@ Ads 误拦截可通过自定义域名 DIRECT／PROXY 放行。Ads 默认关闭�
 
 广告开关和规则更新无需重连，完整校验后用于当前连接的新请求；原生进程每秒观察一次规则文件替换，
 失败保留上次有效规则。页面根据运行时状态显示是否生效。已建立的流和应用缓存的 DNS 答案不会被强制
-中断或清空。Windows／Android 在连接建立时准备内部 DNS 通道，因此广告开关无需修改网卡或系统 DNS；
+中断或清空。桌面端（Windows／Linux）与 Android 在连接建立时准备内部 DNS 通道，因此广告开关无需修改网卡或系统 DNS；
 上游解析及出口选择保持原策略。自定义分流规则按上述版本机制用于新流；国家设置仍需重连。
 
 旧 CIDR 和域名会迁移为 DIRECT；CIDR 不再通过系统路由提前绕过引擎。
-直连支持 TCP/UDP，其他协议沿用隧道能力。应用自行使用加密 DNS、系统局域网绕过及
-Android 排除应用仍有上述可见性边界，不能将此功能视为全系统防火墙。
+直连支持 TCP/UDP，其他协议沿用隧道能力。应用自行使用加密 DNS、系统局域网绕过仍有上述可见性边界；
+Android 不经过 VPN 的应用（“仅代理选中的应用”中未勾选的应用，或“绕过选中的应用”中勾选的应用）
+不进入引擎，分流规则、Ads 和 Usque DNS 对其不生效。不能将此功能视为全系统防火墙。

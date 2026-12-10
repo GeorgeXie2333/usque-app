@@ -6,8 +6,10 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/app_strings.dart';
 import '../core/usque_motion.dart';
 import '../models/app_models.dart';
+import '../services/engine_client.dart';
 import '../state/app_controller.dart';
 import 'common.dart';
+import 'identity_import_editor.dart';
 import 'tv_text_input.dart';
 import 'usque_dialog.dart';
 import 'zero_trust_enrollment_editor.dart';
@@ -42,6 +44,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
   late final FocusNode _nameFocusNode;
   late final FocusNode _licenseFocusNode;
   final _zeroTrustKey = GlobalKey<ZeroTrustEnrollmentEditorState>();
+  final _importKey = GlobalKey<IdentityImportEditorState>();
   late int _step;
   IdentityProvisioningMethod _method = IdentityProvisioningMethod.register;
   String? _nameError;
@@ -60,6 +63,14 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
   bool get _zeroTrustRepairUnavailable =>
       _isZeroTrustRepair &&
       (_existingStatus?.organization.trim().isEmpty ?? true);
+
+  /// Repairing a Zero Trust account needs the organization it is bound to,
+  /// whichever way the identity comes: an imported file must belong to that
+  /// organization too. Without the record the dialog offers neither and
+  /// explains why it cannot continue.
+  bool get _methodBlocked => _zeroTrustRepairUnavailable;
+  bool get _importAvailable =>
+      widget.controller.supportsConfigImport && !_zeroTrustRepairUnavailable;
 
   @override
   void initState() {
@@ -106,6 +117,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
 
   Future<void> _cancelDialog() async {
     _licenseController.clear();
+    _importKey.currentState?.clearSensitive();
     final editor = _zeroTrustKey.currentState;
     if (editor != null) {
       await editor.clearSensitive();
@@ -122,6 +134,9 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
         unawaited(editor.clearSensitive());
       }
     }
+    if (_method == IdentityProvisioningMethod.importConfig) {
+      _importKey.currentState?.clearSensitive();
+    }
     setState(() {
       _method = value;
       _licenseError = null;
@@ -130,7 +145,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
   }
 
   Future<void> _submit() async {
-    if (_submitting || _zeroTrustRepairUnavailable) return;
+    if (_submitting || _methodBlocked) return;
     final name = _nameController.text.trim();
     if (!_isRepair && name.isEmpty) {
       setState(() {
@@ -143,6 +158,13 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
     String? licenseKey;
     String? teamName;
     String? callbackUri;
+    IdentityConfigurationFile? configuration;
+    if (_method == IdentityProvisioningMethod.importConfig) {
+      final draft = _importKey.currentState?.validateAndRead();
+      if (draft == null) return;
+      configuration = draft.file;
+      teamName = draft.teamName;
+    }
     if (_method == IdentityProvisioningMethod.registerWithLicense) {
       licenseKey = _licenseController.text.trim();
       _licenseController.clear();
@@ -172,6 +194,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
             licenseKey: licenseKey,
             teamName: teamName,
             callbackUri: callbackUri,
+            configuration: configuration,
           )
         : await widget.controller.createProfileWithIdentity(
             name,
@@ -179,13 +202,18 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
             licenseKey: licenseKey,
             teamName: teamName,
             callbackUri: callbackUri,
+            configuration: configuration,
           );
     licenseKey = null;
     callbackUri = null;
+    configuration = null;
     final editor = _zeroTrustKey.currentState;
     if (editor != null) {
       await editor.clearSensitive();
     }
+    // A failed import keeps the chosen file so the user can fix the toggle or
+    // the organization and try again; a success never needs it again.
+    if (success) _importKey.currentState?.clearSensitive();
     if (!mounted) return;
     if (success) {
       Navigator.of(context).pop(true);
@@ -211,6 +239,8 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
           ? LucideIcons.layers3
           : _method == IdentityProvisioningMethod.zeroTrust
           ? LucideIcons.building2
+          : _method == IdentityProvisioningMethod.importConfig
+          ? LucideIcons.fileInput
           : LucideIcons.keyRound,
       title: title,
       subtitle: _strings.get(
@@ -238,7 +268,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
             child: Text(_strings.get('back')),
           ),
         FilledButton(
-          onPressed: _submitting || (_step == 1 && _zeroTrustRepairUnavailable)
+          onPressed: _submitting || (_step == 1 && _methodBlocked)
               ? null
               : _step == 0
               ? _continueFromName
@@ -293,7 +323,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (_isZeroTrustRepair)
+        if (_isZeroTrustRepair && !_importAvailable)
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 12),
             leading: const Icon(LucideIcons.building2),
@@ -317,10 +347,23 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
             strings: _strings,
             value: _method,
             enabled: !_submitting,
-            showZeroTrust: !_isRepair,
+            showZeroTrust: !_isRepair || _isZeroTrustRepair,
+            showRegistration: !_isZeroTrustRepair,
+            showImport: _importAvailable,
+            zeroTrustRepair: _isZeroTrustRepair,
             onChanged: _changeMethod,
           ),
-        if (_zeroTrustRepairUnavailable)
+        if (_isZeroTrustRepair &&
+            _method == IdentityProvisioningMethod.zeroTrust &&
+            _importAvailable)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+            child: Text(
+              _strings.get('zero_trust_reauth_endpoints'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        if (_methodBlocked)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
             child: Text(
@@ -372,6 +415,20 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
             onSubmitted: _submit,
           ),
         ],
+        if (_method == IdentityProvisioningMethod.importConfig)
+          IdentityImportEditor(
+            key: _importKey,
+            controller: widget.controller,
+            enabled: !_submitting,
+            target: !_isRepair
+                ? IdentityImportTarget.newAccount
+                : _isZeroTrustRepair
+                ? IdentityImportTarget.zeroTrust
+                : IdentityImportTarget.consumer,
+            boundTeam: _isZeroTrustRepair
+                ? _existingStatus?.organization ?? ''
+                : '',
+          ),
         BannerSlot(
           spacing: 0,
           child: _operationError == null

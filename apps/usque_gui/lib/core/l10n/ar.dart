@@ -140,7 +140,7 @@ const Map<String, String> kArCatalog = <String, String>{
   'show_license': 'إظهار مفتاح الترخيص',
   'hide_license': 'إخفاء مفتاح الترخيص',
   'license_copied': 'تم نسخ مفتاح الترخيص',
-  'warp_secret_saved': 'تم حفظ معلومات دخول WARP في',
+  'warp_secret_saved': 'تم حفظ config.json في',
   'create': 'إنشاء',
   'cancel': 'إلغاء',
   'active': 'نشط',
@@ -256,7 +256,7 @@ const Map<String, String> kArCatalog = <String, String>{
   'copy_license': 'نسخ مفتاح الترخيص',
   'change_license': 'تغيير مفتاح الترخيص',
   'unbind_license': 'العودة إلى WARP المجاني',
-  'export_warp_secret': 'تصدير معلومات دخول WARP',
+  'export_warp_secret': 'تصدير config.json',
   'close': 'إغلاق',
   'advanced': 'إعدادات الشبكة المتقدمة',
   'advanced_subtitle': 'نقاط النهاية، وDNS، وMTU، والتوجيه.',
@@ -318,6 +318,14 @@ const Map<String, String> kArCatalog = <String, String>{
       'إذا كان «شبكة VPN قيد التشغيل دائمًا» و«حظر أي اتصالات بدون شبكة VPN» مفعَّلين، تُحظر التطبيقات التي لا تحددها، ولا تُرسل خارج النفق.',
   'per_app_proxy_tunnel_hint':
       'يسري عند تشغيل VPN. لا يصفّي وكيلا SOCKS5 وHTTP حسب التطبيق.',
+  'per_app_bypass_enable': 'استثناء التطبيقات المحددة',
+  'per_app_bypass_on': 'عدد التطبيقات المستثناة: {count}',
+  'per_app_bypass_help':
+      'تتصل التطبيقات المحددة مباشرةً دون شبكة VPN. وتستخدم جميع التطبيقات الأخرى، بما فيها المثبتة حديثًا، شبكة VPN.',
+  'per_app_bypass_scope':
+      'لا تمر التطبيقات المستثناة عبر Usque، لذا لا تنطبق عليها إعدادات DNS وحظر الإعلانات وقواعد التوجيه في Usque.',
+  'per_app_bypass_lockdown_help':
+      'إذا كان «شبكة VPN قيد التشغيل دائمًا» و«حظر أي اتصالات بدون شبكة VPN» مفعَّلين، تُحظر التطبيقات المستثناة بدلًا من اتصالها مباشرةً.',
   'per_app_search': 'البحث في التطبيقات',
   'per_app_show_system': 'إظهار تطبيقات النظام',
   'per_app_select_visible': 'تحديد الظاهر',
@@ -344,7 +352,7 @@ const Map<String, String> kArCatalog = <String, String>{
       'تحقق من مشكلات الاتصال وصدّر السجلات وأدِر البيانات المحلية.',
   'engine_status': 'معلومات الاتصال',
   'version': 'الإصدار',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'السجلات المحلية',
   'export_diagnostics': 'تصدير حزمة التشخيص',
   'diagnostics_saved': 'تم حفظ حزمة التشخيص في',
@@ -394,6 +402,10 @@ const Map<String, String> kArCatalog = <String, String>{
   'bypass_unsupported':
       'لا يدعم هذا الإصدار من Usque وجهات التجاوز المخصصة. تحقق من وجود تحديثات في الإعدادات.',
   'bypass_limit': 'بحد أقصى 256 قاعدة عناوين و256 نطاقاً.',
+  'routing_limit':
+      'بحد أقصى 4096 قاعدة عناوين و4096 نطاقاً، وبإجمالي نص قواعد لا يتجاوز 384 كيلوبايت.',
+  'routing_search': 'البحث في القواعد',
+  'routing_show_more': 'عرض المزيد (متبقٍ {count})',
   'bypass_line_error': 'السطر {line}: {reason}',
   'bypass_summary': '{countries} مناطق · {targets} وجهات مخصصة',
   'geo_direct_help':

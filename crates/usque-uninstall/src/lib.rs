@@ -292,11 +292,7 @@ pub fn is_temp_relaunch_path(current_exe: &std::path::Path, temp_root: &std::pat
         return false;
     };
     file_name == Some(HELPER_FILE_NAME)
-        && folder.is_some_and(|name| {
-            name.strip_prefix(TEMP_COPY_PREFIX).is_some_and(|rest| {
-                !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
-            })
-        })
+        && folder.is_some_and(is_temp_copy_directory_name)
         && current_exe.starts_with(temp_root)
         && parent.starts_with(temp_root)
 }
@@ -305,6 +301,104 @@ pub fn temp_relaunch_path(temp_root: &std::path::Path, pid: u32) -> std::path::P
     temp_root
         .join(format!("{TEMP_COPY_PREFIX}{pid}"))
         .join(HELPER_FILE_NAME)
+}
+
+/// Directory name of a temporary helper copy (`UsqueUninstall-<pid>`). A
+/// running helper cannot delete its own image, so later runs sweep these.
+pub fn is_temp_copy_directory_name(name: &str) -> bool {
+    name.strip_prefix(TEMP_COPY_PREFIX)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Why a hidden Burn registration was left in place. The registration only
+/// records how the EXE delivered the MSI; Burn marks a related bundle whose
+/// cache is missing as non-plannable, so a later install is not blocked. The
+/// numeric code appears in saved details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleSkipReason {
+    RegistryUnreadable = 1,
+    RegistrationMissing = 2,
+    ProviderMismatch = 3,
+    CacheUnavailable = 4,
+    CachePathMismatch = 5,
+    SignerMismatch = 6,
+    MultipleBundles = 7,
+}
+
+impl BundleSkipReason {
+    pub fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Hidden Burn registration cleanup after MSI removal. Resolution never
+/// blocks the MSI transaction; it only decides whether a verified cached
+/// bundle is executed afterwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BundleCleanup {
+    NotRegistered,
+    Ready(std::path::PathBuf),
+    Skipped(BundleSkipReason),
+}
+
+impl BundleCleanup {
+    /// Untranslated technical line for saved details, like the MSI counters.
+    pub fn details_line(&self) -> Option<String> {
+        match self {
+            Self::Skipped(reason) => Some(format!(
+                "Installer record cleanup: skipped ({})",
+                reason.code()
+            )),
+            Self::NotRegistered | Self::Ready(_) => None,
+        }
+    }
+}
+
+// WinUser.h message-box styles and replies used by the MSI external UI.
+const MB_OKCANCEL: u32 = 0x1;
+const MB_ABORTRETRYIGNORE: u32 = 0x2;
+const MB_YESNOCANCEL: u32 = 0x3;
+const MB_YESNO: u32 = 0x4;
+const MB_RETRYCANCEL: u32 = 0x5;
+const MB_TYPEMASK: u32 = 0xF;
+const IDOK: i32 = 1;
+const IDCANCEL: i32 = 2;
+const IDABORT: i32 = 3;
+const IDRETRY: i32 = 4;
+const IDIGNORE: i32 = 5;
+const IDNO: i32 = 7;
+
+/// MSI error 1921: a service could not be stopped.
+const MSI_ERROR_SERVICE_STOP: i32 = 1921;
+/// Each retry lets Windows Installer wait for the Agent again.
+pub const SERVICE_STOP_RETRIES: u8 = 3;
+
+/// Automatic answer to an MSI error or warning prompt during uninstall.
+///
+/// A service that will not stop is retried and then aborted: the recovery
+/// actions that follow must never race a live Agent. Any other
+/// Abort/Retry/Ignore prompt is ignored, leaving a file, registry value or
+/// shortcut behind instead of rolling the whole removal back. Remaining
+/// prompts keep their previous fail-closed answers.
+pub fn uninstall_prompt_response(error: i32, style: u32, service_stop_retries: &mut u8) -> i32 {
+    let buttons = style & MB_TYPEMASK;
+    if error == MSI_ERROR_SERVICE_STOP && matches!(buttons, MB_ABORTRETRYIGNORE | MB_RETRYCANCEL) {
+        if *service_stop_retries < SERVICE_STOP_RETRIES {
+            *service_stop_retries += 1;
+            return IDRETRY;
+        }
+        return if buttons == MB_ABORTRETRYIGNORE {
+            IDABORT
+        } else {
+            IDCANCEL
+        };
+    }
+    match buttons {
+        MB_ABORTRETRYIGNORE => IDIGNORE,
+        MB_RETRYCANCEL | MB_OKCANCEL => IDCANCEL,
+        MB_YESNO | MB_YESNOCANCEL => IDNO,
+        _ => IDOK,
+    }
 }
 
 pub fn resolve_product_code(
@@ -456,6 +550,80 @@ fn is_guid_body(value: &str) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn stopped_service_is_retried_then_aborted_never_ignored() {
+        let mut retries = 0;
+        for _ in 0..SERVICE_STOP_RETRIES {
+            assert_eq!(
+                uninstall_prompt_response(1921, MB_ABORTRETRYIGNORE, &mut retries),
+                IDRETRY
+            );
+        }
+        assert_eq!(
+            uninstall_prompt_response(1921, MB_ABORTRETRYIGNORE, &mut retries),
+            IDABORT
+        );
+        let mut retries = SERVICE_STOP_RETRIES;
+        assert_eq!(
+            uninstall_prompt_response(1921, MB_RETRYCANCEL, &mut retries),
+            IDCANCEL
+        );
+    }
+
+    #[test]
+    fn other_prompts_finish_removal_or_keep_fail_closed_answers() {
+        let mut retries = 0;
+        // Style flags above the button mask do not change the decision.
+        assert_eq!(
+            uninstall_prompt_response(1910, MB_ABORTRETRYIGNORE | 0x30, &mut retries),
+            IDIGNORE
+        );
+        assert_eq!(
+            uninstall_prompt_response(1722, MB_ABORTRETRYIGNORE, &mut retries),
+            IDIGNORE
+        );
+        assert_eq!(
+            uninstall_prompt_response(1310, MB_RETRYCANCEL, &mut retries),
+            IDCANCEL
+        );
+        assert_eq!(
+            uninstall_prompt_response(0, MB_OKCANCEL, &mut retries),
+            IDCANCEL
+        );
+        assert_eq!(uninstall_prompt_response(0, MB_YESNO, &mut retries), IDNO);
+        assert_eq!(uninstall_prompt_response(1722, 0, &mut retries), IDOK);
+        assert_eq!(retries, 0);
+    }
+
+    #[test]
+    fn only_skipped_bundle_cleanup_adds_a_details_line() {
+        assert_eq!(BundleCleanup::NotRegistered.details_line(), None);
+        assert_eq!(
+            BundleCleanup::Ready(Path::new(r"C:\cache\setup.exe").to_path_buf()).details_line(),
+            None
+        );
+        assert_eq!(
+            BundleCleanup::Skipped(BundleSkipReason::CacheUnavailable)
+                .details_line()
+                .as_deref(),
+            Some("Installer record cleanup: skipped (4)")
+        );
+    }
+
+    #[test]
+    fn sweep_matches_only_numbered_helper_directories() {
+        assert!(is_temp_copy_directory_name("UsqueUninstall-1234"));
+        for name in [
+            "UsqueUninstall-",
+            "UsqueUninstall-12a",
+            "UsqueUninstall-1234-old",
+            "usqueuninstall-1234",
+            "Other-1234",
+        ] {
+            assert!(!is_temp_copy_directory_name(name), "{name}");
+        }
+    }
 
     #[test]
     fn setup_hand_off_origin_is_bounded_and_only_for_visible_windows() {

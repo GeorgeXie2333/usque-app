@@ -2,6 +2,10 @@ const kMacDesktopVi = <String, String>{
   "macos_keychain_locked": "Kết nối để mở khóa tài khoản này trong Chuỗi khóa.",
   "macos_keychain_permission":
       "Quyền truy cập tài khoản đang chờ phê duyệt. Nhấp vào “Kết nối” để thử lại và cho phép Usque đọc tài khoản từ chuỗi khóa đăng nhập của bạn.",
+  "macos_keychain_unlock_title": "Cho phép truy cập Chuỗi khóa",
+  "macos_keychain_unlock_body":
+      "macOS cần bạn chấp thuận trước khi Usque có thể mở các tài khoản đã lưu. Nhập mật khẩu đăng nhập và chọn “Luôn cho phép”. Một lần chấp thuận sẽ mở tất cả tài khoản cho đến lần cập nhật Usque tiếp theo.",
+  "macos_keychain_unlock": "Cho phép truy cập",
   "macos_service_title": "Dịch vụ nền macOS",
   "macos_service_admin_hint":
       "Cần có sự cho phép của quản trị viên để sửa dịch vụ, khôi phục mạng hoặc gỡ dịch vụ.",

@@ -124,11 +124,23 @@ Engine communicate in a private `0700` directory below `XDG_RUNTIME_DIR`, with
 control channel. Login autostart is a current-user desktop entry; auto-connect
 occurs only after the application starts and credentials are available.
 
+Start Usque as the desktop user, not as root or with `sudo`. The Agent rejects
+an Engine running as root, so the window reports this, or a session without an
+absolute `XDG_RUNTIME_DIR`, instead of starting the Engine.
+
 The tray uses StatusNotifierItem. If no compatible tray host is available, or
-the host disappears, the window remains visible and close-to-tray is disabled.
+the host disappears, the window remains visible and close-to-tray is suspended.
+The saved preference applies again when a host returns, for example after
+GNOME's AppIndicator extension is re-enabled on screen unlock.
 Window size and maximization are saved; Wayland placement belongs to the
-compositor. GNOME/KDE system proxy settings apply in the user's session and
-require the HTTP proxy output. Restoration preserves later external changes.
+compositor. GNOME, KDE, Cinnamon and DDE (deepin) system proxy settings apply in
+the user's session and require the HTTP proxy output. DDE uses its wrapped
+GSettings schemas (`com.deepin.wrap.gnome.system.proxy`, falling back to
+`org.gnome.system.proxy` on the shared `/system/proxy/` DConf path). Restoration
+preserves later external changes. On unsupported desktop sessions, the GUI and
+tray disable enabling the system proxy (while still allowing a saved option to
+be turned off) and the Engine returns a typed
+`SYSTEM_PROXY_UNSUPPORTED_DESKTOP` failure.
 
 ## TUN mode and host networking
 
@@ -163,11 +175,15 @@ lose connectivity while TUN mode is connected, including traffic between
 containers on a bridge with `br_netfilter`. Use the local proxy outputs for
 those workloads, or disconnect TUN mode.
 
-The Agent checks the Engine's executable mappings for every request. If a
-system upgrade replaces a library the Engine has already loaded, the running
-session continues, because the Agent verified that file before the upgrade.
-If the Agent restarts after such an upgrade, it cannot verify the replaced
-file any more. Restart Usque before connecting TUN mode again.
+The Agent checks the Engine's executable mappings for every request, accepting
+root-owned hardlinked files under `/usr`, `/lib` and `/lib64` (such as overlay
+and OSTree deployments) while verifying overlayfs mapped-file identities against
+the kernel mapping and resolving `nft` from `/usr/bin/nft` or `/usr/sbin/nft`
+for merged-`/usr/sbin` hosts. If a system upgrade replaces a library the Engine
+has already loaded, the running session continues, because the Agent verified
+that file before the upgrade. If the Agent restarts after such an upgrade, it
+cannot verify the replaced file any more. Restart Usque before connecting TUN
+mode again.
 
 ## Recovery, updates and removal
 
@@ -175,6 +191,12 @@ If service startup fails, open **Background service** and use **Repair
 service**. Authorization or package-manager lock failures can be retried. A
 missing or incompatible deb/rpm installation requires reinstalling the same
 verified package format with its package manager.
+
+When the Agent refuses an Engine connection, `journalctl -u usque-agent` records
+a `Linux Agent connection rejected` warning. It contains the stage, a fixed
+`linux_agent_rejection` code such as `trusted_file_links` or
+`engine_executable`, and an OS error number when one applies. It never contains
+paths, process identifiers, environment values or mapping names.
 
 Linux network recovery has its own protected journal under `/var/lib/usque`.
 It records only Linux resources and ownership, independent of Windows
@@ -228,7 +250,7 @@ On a matching baseline build node, after the exact Rust and Flutter release
 builds, the compile-only packaging command is:
 
 ```shell
-python3 tool/linux_package.py --bundle apps/usque_gui/build/linux/x64/release/bundle --rust target/x86_64-unknown-linux-gnu/release --output target/linux-amd64 --architecture amd64 --version 0.3.2 --signing-key /absolute/path/to/ephemeral-test-key.pem --test-signing
+python3 tool/linux_package.py --bundle apps/usque_gui/build/linux/x64/release/bundle --rust target/x86_64-unknown-linux-gnu/release --output target/linux-amd64 --architecture amd64 --version 0.4.0 --signing-key /absolute/path/to/ephemeral-test-key.pem --test-signing
 ```
 
 Use the corresponding ARM64 paths on a native ARM64 node. Packages signed with
@@ -250,10 +272,13 @@ workflows skip the private lab jobs and never publish raw captures.
 
 ## Windows feature mapping
 
-The following map shows how each Windows feature is implemented on Linux and
-what still needs native testing beyond the shared unit and widget tests.
+The following map shows how each Windows feature is implemented on Linux.
+Maintainer real-machine testing has been completed prior to release across
+these features and package formats; the right column lists the native scenarios
+covered during manual acceptance and targeted by optional `usque-linux-snapshot-vm`
+runs.
 
-| Windows user feature | Linux implementation | Additional native acceptance |
+| Windows user feature | Linux implementation | Native acceptance scope |
 | --- | --- | --- |
 | Accounts, registration and experimental Zero Trust | Shared Engine account flow; Secret Service credentials; desktop browser callback | Locked/missing keyring, browser activation, login autostart |
 | SOCKS5, HTTP, H3/H2 and experimental L4 | Shared transport, routing, DNS and local listeners | Reachable IPv4/IPv6 endpoints and network transitions |
@@ -261,7 +286,7 @@ what still needs native testing beyond the shared unit and widget tests.
 | DNS, Ads and split routing | Shared rule engine; resolved or NetworkManager system resolver ownership | Both DNS backends, external changes and restoration |
 | OpenVPN, WireGuard, WARP WireGuard and VPN Gate | Shared negotiated chain runtimes and encrypted imported profiles | All final exit types, retry, MTU, failure protection |
 | HTTP/SOCKS5 chain exits | Shared CONNECT and final DNS behavior | TCP/DNS behavior and denied/failed exit handling |
-| System proxy | Current-user GNOME GSettings or KDE configuration and notifications | Both desktops, later user changes, crash restore |
+| System proxy | Current-user GNOME/Cinnamon/DDE GSettings or KDE configuration and notifications; disabled with typed errors on unsupported sessions | GNOME, KDE, Cinnamon and DDE sessions, later user changes, crash restore |
 | Diagnostics and network quality | Shared Engine diagnostics and event stream | Native source availability and sanitized exports |
 | Tray, notifications and shortcuts | StatusNotifierItem and native GTK/GApplication bridge | Tray unavailable/disappearing; GNOME/KDE on X11/Wayland |
 | Settings, files, clipboard and window state | Shared Flutter controls and native desktop bridge; XDG paths | File cancellation, secret clipboard expiry, Wayland placement |

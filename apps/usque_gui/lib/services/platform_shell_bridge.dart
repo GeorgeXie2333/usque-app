@@ -68,7 +68,16 @@ class PlatformShellBridge {
       return null;
     }
     if (call.method == 'trayAvailabilityChanged') {
-      _controller.noteTrayAvailability(call.arguments == true);
+      final arguments = call.arguments;
+      if (arguments is Map) {
+        final closeToTray = arguments['close_to_tray'];
+        _controller.noteTrayAvailability(
+          arguments['available'] == true,
+          closeToTray: closeToTray is bool ? closeToTray : null,
+        );
+      } else {
+        _controller.noteTrayAvailability(arguments == true);
+      }
       return null;
     }
     if (call.method == 'zeroTrustCallbackArrived') {
@@ -90,7 +99,11 @@ class PlatformShellBridge {
       case 'toggle':
         if (_controller.initialized &&
             _controller.nativeNetworkActionsAllowed) {
-          await _controller.connectOrDisconnect();
+          if (_controller.connectionActionDisconnects) {
+            await _controller.disconnect();
+          } else {
+            await _controller.connectOrDisconnect();
+          }
         }
       case 'disconnectAndExit':
         try {
@@ -130,9 +143,7 @@ class PlatformShellBridge {
       snapshot,
       killSwitchArmed: profile.frontends.tunnel && profile.killSwitch,
     );
-    final connected =
-        snapshot.phase != ConnectionPhase.disconnected &&
-        snapshot.phase != ConnectionPhase.error;
+    final connected = _controller.connectionActionDisconnects;
     final status = strings.get(
       ConnectionPresentation.of(snapshot.phase).labelKey,
     );

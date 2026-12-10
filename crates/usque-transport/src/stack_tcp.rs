@@ -26,6 +26,9 @@ pub(crate) struct OnceListener {
 }
 
 impl OnceListener {
+    /// Reserves a one-shot listening socket. A stack whose TCP buffer budget
+    /// has no room for another socket fails with [`io::ErrorKind::OutOfMemory`]
+    /// so callers can tell a capacity limit from any other setup failure.
     pub(crate) async fn bind(channel: Channel, local: SocketAddr) -> io::Result<Self> {
         let result = channel
             .request(
@@ -43,6 +46,12 @@ impl OnceListener {
                 local,
                 transferred: false,
             }),
+            Response::Error(error) if error.is_tcp_buffer_budget_exhausted() => {
+                Err(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "TUN TCP buffer budget exhausted",
+                ))
+            }
             _ => Err(io::Error::other("TUN listener unavailable")),
         }
     }
@@ -719,5 +728,56 @@ mod tests {
             .await
             .expect("cleanup must retry a full command queue and reclaim without I/O");
         }
+    }
+
+    #[tokio::test]
+    async fn bind_reports_an_exhausted_tcp_buffer_budget_as_out_of_memory() {
+        use std::time::Duration;
+        let metrics = TcpBufferMetrics::default();
+        let tier = TcpBufferTier {
+            receive: 16384,
+            transmit: 16384,
+        };
+        let config = Config {
+            tcp_buffer_metrics: Some(metrics.clone()),
+            tcp_buffer_policy: Some(TcpBufferPolicy {
+                preferred: tier,
+                fallback: tier,
+                preferred_budget: 32768,
+                total_budget: 32768,
+            }),
+            ..Config::default()
+        };
+        let (stack, _pipe) = crate::netstack::bounded_piped(config);
+        let channel = stack.command_channel();
+        let _stack = tokio_util::task::AbortOnDropHandle::new(stack.spawn_tokio());
+        let first: SocketAddr = "127.0.0.1:40001".parse().unwrap();
+        let second: SocketAddr = "127.0.0.1:40002".parse().unwrap();
+
+        let held = OnceListener::bind(channel.clone(), first).await.unwrap();
+        let error = OnceListener::bind(channel.clone(), second)
+            .await
+            .err()
+            .expect("a second socket cannot fit in the budget");
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+        // The refusal neither disturbs the admitted listener nor leaks bytes.
+        assert_eq!(metrics.snapshot().total_bytes, 32768);
+        assert_eq!(metrics.snapshot().rejected_sockets, 1);
+
+        drop(held);
+        let reclaimed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match OnceListener::bind(channel.clone(), second).await {
+                    Ok(listener) => break listener,
+                    Err(error) => {
+                        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("closing the held listener must return its buffers");
+        drop(reclaimed);
     }
 }

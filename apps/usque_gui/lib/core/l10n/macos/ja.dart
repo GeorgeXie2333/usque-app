@@ -2,6 +2,10 @@ const kMacDesktopJa = <String, String>{
   "macos_keychain_locked": "接続すると、キーチェーンに保存されたこのアカウントのロックを解除できます。",
   "macos_keychain_permission":
       "アカウントへのアクセス許可を待っています。「接続」をクリックして再試行し、Usque がログインキーチェーンからこのアカウントを読み取ることを許可してください。",
+  "macos_keychain_unlock_title": "キーチェーンへのアクセスを許可",
+  "macos_keychain_unlock_body":
+      "保存済みのアカウントを開くには macOS での承認が必要です。ログインパスワードを入力して「常に許可」を選んでください。一度承認すると、次に Usque をアップデートするまですべてのアカウントを開けます。",
+  "macos_keychain_unlock": "アクセスを許可",
   "macos_service_title": "macOS バックグラウンドサービス",
   "macos_service_admin_hint": "サービスの修復、ネットワークの復元、サービスのアンインストールには管理者の承認が必要です。",
   "macos_service_missing": "未インストール",

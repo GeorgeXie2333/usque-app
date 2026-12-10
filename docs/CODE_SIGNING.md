@@ -83,8 +83,9 @@ an independent approval after exact-candidate verification. See
 
 The published `v0.3.2` used only the Windows and Android identities; it
 predates Linux packaging and the Linux key signed none of its assets. Linux
-packages first shipped in v0.3.3-beta.1; beta.2 and the stable v0.3.3 retain
-that identity. For the next release, v0.3.5, retain the existing
+packages first shipped in v0.3.3-beta.1; beta.2, v0.3.3, v0.3.4, v0.3.5, and
+v0.3.6-beta.1 retain that identity, and v0.3.5 introduced the pinned macOS
+project certificate. For the current target release, v0.4.0, retain the existing
 Windows/Android identities, the fixed Linux key and the pinned macOS project
 certificate. Before approving signing, confirm the live environment protection
 settings, the public certificate fingerprints, the checked-in Linux public
@@ -93,8 +94,9 @@ Before approving publication, review the exact tagged commit and staged
 `release-manifest.json`; its sixteen package names, sizes, SHA-256 values and
 signer fingerprints must describe the candidate produced by that release run.
 A documentation review, a previous release's signatures or a local compile is
-not that evidence. The checked-in workflow targets `v0.3.5` and requires
-exact-SHA main push CI and CodeQL plus both approvals. See [Release process](RELEASE.md). Documentation preparation
+not that evidence. The checked-in workflow targets `v0.4.0` and requires
+exact-SHA push CI and CodeQL (`main` for stable tags, or `release/$RELEASE_TAG`
+for prerelease tags) plus both approvals. See [Release process](RELEASE.md). Documentation preparation
 does not authorize key access, signing or publication.
 
 ## Configure and verify macOS release signing

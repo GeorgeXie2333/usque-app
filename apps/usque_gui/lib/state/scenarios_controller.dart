@@ -190,6 +190,15 @@ class ScenariosController extends ChangeNotifier {
     return _refresh ??= _refreshOnce().whenComplete(() => _refresh = null);
   }
 
+  /// Reads the catalogue after a change made outside this controller, such as
+  /// a scene saved by an account import. A read already in flight may predate
+  /// that change, so it is awaited and never stands in for the new read.
+  Future<void> refreshAfterChange() async {
+    final pending = _refresh;
+    if (pending != null) await pending;
+    await refresh();
+  }
+
   /// Service acquisition failed before a preview or mutation was submitted.
   void previewUnavailable() {
     if (_disposed) return;

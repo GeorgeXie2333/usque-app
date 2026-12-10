@@ -32,6 +32,9 @@ class IdentityProvisioningMethodSelector extends StatelessWidget {
     required this.enabled,
     required this.onChanged,
     this.showZeroTrust = true,
+    this.showRegistration = true,
+    this.showImport = false,
+    this.zeroTrustRepair = false,
     super.key,
   });
 
@@ -39,7 +42,20 @@ class IdentityProvisioningMethodSelector extends StatelessWidget {
   final IdentityProvisioningMethod value;
   final bool enabled;
   final ValueChanged<IdentityProvisioningMethod> onChanged;
+
+  /// Offers Zero Trust sign-in. Repairing a Consumer account has no such option.
   final bool showZeroTrust;
+
+  /// Offers registering a new device or using a license key. A Zero Trust
+  /// account is never repaired this way.
+  final bool showRegistration;
+
+  /// Offers importing a `config.json`; only when the Engine supports it.
+  final bool showImport;
+
+  /// The Zero Trust row means signing in again to the account's organization,
+  /// not choosing one.
+  final bool zeroTrustRepair;
 
   @override
   Widget build(BuildContext context) {
@@ -51,38 +67,62 @@ class IdentityProvisioningMethodSelector extends StatelessWidget {
       },
       child: Column(
         children: <Widget>[
-          RadioListTile<IdentityProvisioningMethod>(
-            value: IdentityProvisioningMethod.register,
-            enabled: enabled,
-            contentPadding: wide ? null : EdgeInsets.zero,
-            title: Text(strings.get('register_new')),
-            secondary: wide ? const Icon(LucideIcons.userPlus) : null,
-          ),
-          RadioListTile<IdentityProvisioningMethod>(
-            value: IdentityProvisioningMethod.registerWithLicense,
-            enabled: enabled,
-            contentPadding: wide ? null : EdgeInsets.zero,
-            title: Text(strings.get('use_license_key')),
-            secondary: wide ? const Icon(LucideIcons.badgePlus) : null,
-          ),
+          if (showRegistration) ...<Widget>[
+            RadioListTile<IdentityProvisioningMethod>(
+              value: IdentityProvisioningMethod.register,
+              enabled: enabled,
+              contentPadding: wide ? null : EdgeInsets.zero,
+              title: Text(strings.get('register_new')),
+              secondary: wide ? const Icon(LucideIcons.userPlus) : null,
+            ),
+            RadioListTile<IdentityProvisioningMethod>(
+              value: IdentityProvisioningMethod.registerWithLicense,
+              enabled: enabled,
+              contentPadding: wide ? null : EdgeInsets.zero,
+              title: Text(strings.get('use_license_key')),
+              secondary: wide ? const Icon(LucideIcons.badgePlus) : null,
+            ),
+          ],
           if (showZeroTrust)
             RadioListTile<IdentityProvisioningMethod>(
               value: IdentityProvisioningMethod.zeroTrust,
               enabled: enabled,
               contentPadding: wide ? null : EdgeInsets.zero,
-              title: Text(strings.get('zero_trust_title')),
+              title: Text(
+                strings.get(
+                  zeroTrustRepair ? 'cfg_relogin_title' : 'zero_trust_title',
+                ),
+              ),
               subtitle: Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(strings.get('zero_trust_subtitle')),
+                    Text(
+                      strings.get(
+                        zeroTrustRepair
+                            ? 'zero_trust_repair_same_team'
+                            : 'zero_trust_subtitle',
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     ZeroTrustExperimentalBadge(strings: strings),
                   ],
                 ),
               ),
               secondary: wide ? const Icon(LucideIcons.building2) : null,
+            ),
+          if (showImport)
+            RadioListTile<IdentityProvisioningMethod>(
+              value: IdentityProvisioningMethod.importConfig,
+              enabled: enabled,
+              contentPadding: wide ? null : EdgeInsets.zero,
+              title: Text(strings.get('cfg_import_title')),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(strings.get('cfg_import_subtitle')),
+              ),
+              secondary: wide ? const Icon(LucideIcons.fileInput) : null,
             ),
         ],
       ),

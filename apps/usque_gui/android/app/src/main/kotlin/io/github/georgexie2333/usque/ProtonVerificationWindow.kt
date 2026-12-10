@@ -356,7 +356,7 @@ internal class ProtonVerificationWindow(
                                 if (result == null || generation != current || nativePort !== channel[0]) {
                                     // This endpoint has not been transferred. Its stale
                                     // evaluation callback must not touch the next window.
-                                    runCatching { channel[1].close() }
+                                    val _ = runCatching { channel[1].close() }
                                     return@evaluateJavascript
                                 }
                                 try {
@@ -372,7 +372,7 @@ internal class ProtonVerificationWindow(
                                         // only nativePort, including across reloads.
                                     }
                                 } catch (_: Exception) {
-                                    runCatching { channel[1].close() }
+                                    val _ = runCatching { channel[1].close() }
                                     fail(Failure.BRIDGE)
                                 }
                             }
@@ -461,7 +461,7 @@ internal class ProtonVerificationWindow(
     private fun closeNativePort() {
         val port = nativePort
         nativePort = null
-        runCatching { port?.close() }
+        val _ = runCatching { port?.close() }
     }
 
     fun cancel() = finish(null)
@@ -506,15 +506,15 @@ internal class ProtonVerificationWindow(
             Runnable {
                 // Leave the WebMessage callback before destroying its WebView.
                 // A failed cleanup step cannot replace the accepted result.
-                runCatching { modal?.dismiss() }
-                runCatching { browser?.stopLoading() }
-                runCatching { browser?.clearHistory() }
-                runCatching { browser?.clearCache(true) }
-                runCatching { (browser?.parent as? ViewGroup)?.removeView(browser) }
-                runCatching { browser?.removeAllViews() }
-                runCatching { browser?.destroy() }
-                runCatching { CookieManager.getInstance().removeAllCookies(null) }
-                runCatching { WebStorage.getInstance().deleteAllData() }
+                val _ = runCatching { modal?.dismiss() }
+                val _ = runCatching { browser?.stopLoading() }
+                val _ = runCatching { browser?.clearHistory() }
+                val _ = runCatching { browser?.clearCache(true) }
+                val _ = runCatching { (browser?.parent as? ViewGroup)?.removeView(browser) }
+                val _ = runCatching { browser?.removeAllViews() }
+                val _ = runCatching { browser?.destroy() }
+                val _ = runCatching { CookieManager.getInstance().removeAllCookies(null) }
+                val _ = runCatching { WebStorage.getInstance().deleteAllData() }
                 val delivered = AtomicBoolean(false)
                 val cleanupTimeout =
                     Runnable {

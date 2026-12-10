@@ -1,6 +1,6 @@
 # Experimental L4 proxy mode
 
-L4 is an explicit, TCP-only HTTP/3 mode for Windows and Android. It is not
+L4 is an explicit, TCP-only HTTP/3 mode for Windows, Linux, macOS and Android. It is not
 part of Auto, and it never falls back to CONNECT-IP/H2 or replays established
 TCP connections through a replacement session. The default remains CONNECT-IP
 with Auto (H3, then H2).
@@ -22,7 +22,8 @@ traffic requirements. With L4 alone:
 An enabled OpenVPN-over-TCP chain exit, either a custom **OpenVPN** TCP
 configuration or a [VPN Gate](VPN_GATE.md) node, can carry application UDP inside
 its additional OpenVPN TCP connection. That does not make the L4 transport itself
-UDP-capable. Chain exits that require UDP cannot be enabled with L4; see
+UDP-capable. Chain exits that require UDP, including VPN Gate UDP nodes, cannot
+be enabled with L4; see
 [chain proxy compatibility](CHAIN_PROXY.md#compatibility--兼容范围). Existing
 explicit direct and platform bypass rules retain their scope.
 
@@ -269,9 +270,10 @@ separate proxy and TUN measurements. Run each case at least seven times with
 fixed candidate, baseline, platform and network metadata, and report medians,
 dispersion and request-level p95/p99.
 
-Live Cloudflare interoperability, real Windows/Android lifecycle, externally
-observed leaks and controlled performance are not tested on a development
-workstation; they need the protected environments in
+Maintainer live testing has verified Cloudflare interoperability and real
+Windows/Linux/macOS/Android operation prior to release. Automated
+protected-runner leak observation and controlled seven-run lab benchmarks
+remain optional and require the isolated environments in
 [Contributing](../CONTRIBUTING.md#development-machines).
 
 ---

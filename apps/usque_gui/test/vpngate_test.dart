@@ -30,6 +30,7 @@ const server = VpnGateServer(
   score: 1200,
   pingMs: 25,
   speedBps: 25000000,
+  protocol: 'tcp',
 );
 
 class GateEngine extends FakeEngineClient implements VpnGateClient {
@@ -72,6 +73,7 @@ class GateEngine extends FakeEngineClient implements VpnGateClient {
         hostname: server.hostname,
         configSha256: request.configSha256,
         countryCode: server.countryCode,
+        protocol: server.protocol,
         favorite: VpnGateFavoriteMetadata(
           configSha256: request.configSha256,
           savedAt: DateTime(2026),
@@ -82,6 +84,7 @@ class GateEngine extends FakeEngineClient implements VpnGateClient {
 
   int refreshes = 0, cancellations = 0, saves = 0;
   String? country;
+  final sorts = <VpnGateSort>[];
   List<String>? fields;
   Completer<VpnGateDirectory>? pending;
   bool failSave = false;
@@ -97,8 +100,10 @@ class GateEngine extends FakeEngineClient implements VpnGateClient {
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) async {
     country = countryCode;
+    if (!favoritesOnly) sorts.add(sort);
     return pending?.future ??
         VpnGateDirectory(
           servers: favoritesOnly
@@ -116,6 +121,7 @@ class GateEngine extends FakeEngineClient implements VpnGateClient {
                     score: node.score,
                     pingMs: node.pingMs,
                     speedBps: node.speedBps,
+                    protocol: node.protocol,
                     favorite: favorite,
                   );
                 }).toList(),
@@ -173,6 +179,7 @@ Future<AppController> host(
   double scale = 1,
   LocalePreference locale = LocalePreference.english,
   Size size = const Size(980, 1000),
+  DataPlaneMode dataPlane = DataPlaneMode.connectIp,
 }) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.devicePixelRatio = 1;
@@ -182,6 +189,7 @@ Future<AppController> host(
   engine.legacyProfilesImported = true;
   engine.storedProfiles[0] = engine.storedProfiles[0].copyWith(
     chainExit: const ChainExitSettings(source: ChainSource.vpnGate),
+    dataPlane: dataPlane,
   );
   final app = AppController(engine);
   await app.initialize();
@@ -317,6 +325,36 @@ void main() {
     },
   );
 
+  testWidgets(
+    'the pool defaults to tested order and favorites omit the sort field',
+    (tester) async {
+      final engine = GateEngine();
+      await host(tester, engine);
+      expect(engine.sorts, isNotEmpty);
+      expect(engine.sorts.toSet(), {VpnGateSort.status});
+      final field = find.byKey(const ValueKey('vpn-gate-sort-status'));
+      await tester.ensureVisible(field);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rating').last);
+      await tester.pumpAndSettle();
+      expect(engine.sorts.last, VpnGateSort.score);
+      expect(find.byKey(const ValueKey('vpn-gate-sort-score')), findsOneWidget);
+      final tab = find.byKey(const ValueKey('vpn-gate-favorites'));
+      await tester.ensureVisible(tab);
+      await tester.tap(tab);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('vpn-gate-sort-field')), findsNothing);
+      final pool = find.byKey(const ValueKey('vpn-gate-pool'));
+      await tester.ensureVisible(pool);
+      await tester.tap(pool);
+      await tester.pumpAndSettle();
+      // The chosen order survives a scope change within the editor.
+      expect(engine.sorts.last, VpnGateSort.score);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('updating a favorite retains the exact pending configuration', (
     tester,
   ) async {
@@ -392,13 +430,32 @@ void main() {
       final node = ControlPayloadWriter()
         ..string(1, 'id')
         ..string(10, 'current-hash')
+        ..string(14, 'udp')
         ..message(
           12,
           (ControlPayloadWriter()
                 ..string(2, '2026-09-13T00:00:00.000Z')
                 ..boolean(3, true)
-                ..string(4, 'unknown')
-                ..boolean(7, true))
+                // Retired TCP fields from an older Engine are skipped.
+                ..string(4, 'reachable')
+                ..string(5, '2026-09-13T00:00:00.000Z')
+                ..unsigned(6, 20)
+                ..boolean(7, true)
+                ..string(8, 'verified')
+                ..string(9, '2026-09-12T23:00:00.000Z')
+                ..unsigned(11, 1311)
+                ..message(
+                  13,
+                  (ControlPayloadWriter()
+                        ..string(1, 'verified')
+                        ..string(2, 'connected')
+                        ..string(3, '2026-09-12T23:30:00.000Z')
+                        ..string(4, '2026-09-12T23:00:00.000Z')
+                        ..unsigned(5, 640)
+                        ..unsigned(6, 10)
+                        ..unsigned(7, 3))
+                      .takeBytes(),
+                ))
               .takeBytes(),
         )
         ..message(
@@ -428,12 +485,43 @@ void main() {
       );
       final result = codec.decodeResponse(frame, 'r').vpnGateDirectory!;
       expect(result.favoriteCount, 1);
+      expect(result.servers.single.protocol, 'udp');
+      expect(result.servers.single.requiresUdp, isTrue);
       expect(result.servers.single.favorite!.configSha256, 'saved-hash');
-      expect(result.servers.single.pool!.tcpStatus, 'unknown');
+      final pool = result.servers.single.pool!;
+      expect(pool.vpnStatus, VpnGateProbeStatus.verified);
+      expect(pool.checkedAt, DateTime.utc(2026, 9, 12, 23));
+      expect(pool.httpsMs, 1311);
+      expect(pool.scheduled, isNull);
+      expect(
+        pool.sweep,
+        VpnGateProbeResult(
+          status: VpnGateProbeStatus.verified,
+          stage: 'connected',
+          checkedAt: DateTime.utc(2026, 9, 12, 23, 30),
+          lastSuccessAt: DateTime.utc(2026, 9, 12, 23),
+          httpsMs: 640,
+          attempts: 10,
+          successes: 3,
+        ),
+      );
       expect(result.nodeProgress.running, isTrue);
       expect(result.sourceFetchedAt, DateTime.utc(2026, 9, 13));
     },
   );
+  test('node transport accepts only the reported OpenVPN protocols', () {
+    VpnGateServer read(Object? protocol) =>
+        VpnGateServer.fromMap({'id': 'v1:node', 'protocol': protocol});
+    expect(read('tcp').protocol, 'tcp');
+    expect(read('tcp').requiresUdp, isFalse);
+    expect(read('udp').requiresUdp, isTrue);
+    // An older Engine reports nothing; an unknown value is not guessed.
+    for (final value in [null, '', 'quic', 1]) {
+      expect(read(value).protocol, isNull, reason: '$value');
+      expect(read(value).requiresUdp, isFalse, reason: '$value');
+    }
+    expect(read('udp'), isNot(read('tcp')));
+  });
   test(
     'old profiles keep Gate disabled and new settings round-trip without configuration bytes',
     () {
@@ -556,6 +644,67 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('UDP nodes are labelled and cannot be chosen in L4 mode', (
+    tester,
+  ) async {
+    const udp = VpnGateServer(
+      id: 'v1:udp',
+      ip: '198.51.100.9',
+      hostname: 'udp.example',
+      configSha256: 'config-udp',
+      countryCode: 'JP',
+      countryName: 'Japan',
+      score: 1300,
+      protocol: 'udp',
+    );
+    for (final l4 in [false, true]) {
+      final engine = GateEngine()..nodes = const [udp, server];
+      final app = await host(
+        tester,
+        engine,
+        dataPlane: l4 ? DataPlaneMode.l4Proxy : DataPlaneMode.connectIp,
+      );
+      expect(
+        app.activeProfile.dataPlane,
+        l4 ? DataPlaneMode.l4Proxy : DataPlaneMode.connectIp,
+      );
+      RadioListTile<(String, String)> tile(String id) =>
+          tester.widget<RadioListTile<(String, String)>>(
+            find.byKey(ValueKey('vpn-gate-node-$id')),
+          );
+      final udpNode = find.byKey(const ValueKey('vpn-gate-node-v1:udp'));
+      await showGateControl(tester, udpNode);
+      for (final (id, label) in [('v1:udp', 'UDP'), ('v1:node', 'TCP')]) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey('vpn-gate-protocol-$id')),
+            matching: find.text(label),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(
+        find.text('UDP nodes are unavailable in L4 mode.'),
+        l4 ? findsOneWidget : findsNothing,
+      );
+      expect(find.textContaining('CONNECT'), findsNothing);
+      expect(tile('v1:udp').enabled, !l4);
+      expect(tile('v1:node').enabled, isTrue);
+      await tester.tap(udpNode);
+      await tester.pumpAndSettle();
+      expect(tile('v1:udp').selected, !l4);
+      if (l4) {
+        final tcpNode = find.byKey(const ValueKey('vpn-gate-node-v1:node'));
+        await showGateControl(tester, tcpNode);
+        await tester.tap(tcpNode);
+        await tester.pumpAndSettle();
+        expect(tile('v1:node').selected, isTrue);
+      }
+      expect(engine.saves, 0);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
 
   testWidgets('failed save preserves draft; closing cancels an owned refresh', (
     tester,

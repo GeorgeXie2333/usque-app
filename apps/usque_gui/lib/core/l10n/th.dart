@@ -143,7 +143,7 @@ const Map<String, String> kThCatalog = <String, String>{
   'show_license': 'แสดงคีย์ใบอนุญาต',
   'hide_license': 'ซ่อนคีย์ใบอนุญาต',
   'license_copied': 'คัดลอกคีย์ใบอนุญาตแล้ว',
-  'warp_secret_saved': 'บันทึกข้อมูลเข้าสู่ระบบ WARP ไปที่',
+  'warp_secret_saved': 'บันทึก config.json ไปที่',
   'create': 'สร้าง',
   'cancel': 'ยกเลิก',
   'active': 'ใช้งานอยู่',
@@ -260,7 +260,7 @@ const Map<String, String> kThCatalog = <String, String>{
   'copy_license': 'คัดลอกคีย์ใบอนุญาต',
   'change_license': 'เปลี่ยนคีย์ใบอนุญาต',
   'unbind_license': 'กลับไปใช้ WARP Free',
-  'export_warp_secret': 'ส่งออกข้อมูลเข้าสู่ระบบ WARP',
+  'export_warp_secret': 'ส่งออก config.json',
   'close': 'ปิด',
   'advanced': 'การตั้งค่าเครือข่ายขั้นสูง',
   'advanced_subtitle': 'ปลายทาง, DNS, MTU และการกำหนดเส้นทาง',
@@ -322,6 +322,14 @@ const Map<String, String> kThCatalog = <String, String>{
       'หากเปิด “การเชื่อมต่อ VPN ตลอดเวลา” และ “บล็อกการเชื่อมต่อโดยไม่ใช้ VPN” อยู่ แอปที่ไม่ได้เลือกจะถูกบล็อก ไม่ถูกส่งออกนอกอุโมงค์',
   'per_app_proxy_tunnel_hint':
       'มีผลเมื่อเปิด VPN พร็อกซี SOCKS5 และ HTTP ไม่กรองตามแอป',
+  'per_app_bypass_enable': 'ข้ามแอปที่เลือก',
+  'per_app_bypass_on': 'ข้าม {count} แอป',
+  'per_app_bypass_help':
+      'แอปที่เลือกจะเชื่อมต่อโดยตรงโดยไม่ผ่าน VPN แอปอื่นทั้งหมด รวมถึงแอปที่ติดตั้งใหม่ จะใช้ VPN',
+  'per_app_bypass_scope':
+      'แอปที่ข้ามจะไม่ผ่าน Usque ดังนั้น DNS การบล็อกโฆษณา และกฎการกำหนดเส้นทางของ Usque จะไม่มีผลกับแอปเหล่านั้น',
+  'per_app_bypass_lockdown_help':
+      'หากเปิด “การเชื่อมต่อ VPN ตลอดเวลา” และ “บล็อกการเชื่อมต่อโดยไม่ใช้ VPN” อยู่ แอปที่ข้ามจะถูกบล็อก ไม่ได้เชื่อมต่อโดยตรง',
   'per_app_search': 'ค้นหาแอป',
   'per_app_show_system': 'แสดงแอประบบ',
   'per_app_select_visible': 'เลือกที่แสดงอยู่',
@@ -348,7 +356,7 @@ const Map<String, String> kThCatalog = <String, String>{
       'ตรวจสอบปัญหาการเชื่อมต่อ ส่งออกบันทึก และจัดการข้อมูลในเครื่อง',
   'engine_status': 'ข้อมูลการเชื่อมต่อ',
   'version': 'เวอร์ชัน',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'บันทึกในเครื่อง',
   'export_diagnostics': 'ส่งออกชุดข้อมูลวินิจฉัย',
   'diagnostics_saved': 'บันทึกชุดข้อมูลวินิจฉัยไปที่',
@@ -398,6 +406,10 @@ const Map<String, String> kThCatalog = <String, String>{
   'bypass_unsupported':
       'Usque เวอร์ชันนี้ไม่รองรับปลายทางเชื่อมต่อตรงที่กำหนดเอง ตรวจหาอัปเดตในการตั้งค่า',
   'bypass_limit': 'สูงสุด 256 กฎที่อยู่และ 256 โดเมน',
+  'routing_limit':
+      'สูงสุด 4096 กฎที่อยู่และ 4096 โดเมน โดยข้อความกฎรวมไม่เกิน 384 KB',
+  'routing_search': 'ค้นหากฎ',
+  'routing_show_more': 'แสดงเพิ่ม (เหลือ {count})',
   'bypass_line_error': 'บรรทัด {line}: {reason}',
   'bypass_summary': '{countries} ภูมิภาค · {targets} ปลายทางที่กำหนดเอง',
   'geo_direct_help':

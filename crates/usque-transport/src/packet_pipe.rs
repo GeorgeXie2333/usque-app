@@ -87,6 +87,11 @@ impl PacketSender {
     }
 
     #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.sender.capacity()
+    }
+
+    #[cfg(test)]
     pub(crate) fn try_send(&self, packet: &[u8]) -> bool {
         match self.sender.try_reserve() {
             Ok(permit) => {

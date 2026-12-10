@@ -349,4 +349,62 @@ void main() {
       }
     },
   );
+
+  testWidgets('the footer explains a UDP node blocked by L4 mode', (
+    tester,
+  ) async {
+    final app = await host(tester, GateEngine());
+    const udp = VpnGateServer(
+      id: 'v1:udp',
+      ip: '198.51.100.9',
+      hostname: 'udp.example',
+      configSha256: 'config-udp',
+      protocol: 'udp',
+    );
+    for (final locale in [
+      LocalePreference.english,
+      LocalePreference.simplifiedChinese,
+    ]) {
+      final strings = AppStrings(locale);
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: Scaffold(
+            body: const SizedBox.expand(),
+            bottomNavigationBar: VpnGateSelectionBar(
+              strings: strings,
+              draft: const VpnGateSettings(enabled: true).copyWith(server: udp),
+              savedEnabled: false,
+              dirty: true,
+              connected: false,
+              saving: false,
+              preparing: false,
+              blockedReason: strings.chain('l4'),
+              onApply: null,
+              onCancel: () {},
+              server: udp,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(strings.chain('l4')), findsOneWidget);
+      expect(find.textContaining('CONNECT'), findsNothing);
+      expect(
+        tester
+            .widget<ButtonStyleButton>(
+              find
+                  .descendant(
+                    of: find.byKey(const ValueKey('vpn-gate-apply')),
+                    matching: find.bySubtype<ButtonStyleButton>(),
+                    matchRoot: true,
+                  )
+                  .first,
+            )
+            .onPressed,
+        isNull,
+      );
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
 }

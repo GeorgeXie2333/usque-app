@@ -147,6 +147,34 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
+    private var pendingConfigurationFileResult: MethodChannel.Result? = null
+    private val configurationFilePicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val result = pendingConfigurationFileResult ?: return@registerForActivityResult
+            if (uri == null) {
+                pendingConfigurationFileResult = null
+                result.success(null)
+                return@registerForActivityResult
+            }
+            try {
+                identityExecutor.execute {
+                    val file = WarpConfigurationFiles.read(contentResolver, uri)
+                    runOnUiThread {
+                        try {
+                            if (!isDestroyed && pendingConfigurationFileResult === result) {
+                                pendingConfigurationFileResult = null
+                                result.success(file)
+                            }
+                        } finally {
+                            WarpConfigurationFiles.clear(file)
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                pendingConfigurationFileResult = null
+                result.error("IMPORT_FILE_READ_FAILED", "Unable to read the configuration file.", null)
+            }
+        }
     private var pendingDiagnosticsPayload: AndroidEngineMethodHandler.DiagnosticExportPayload? = null
     private var pendingWarpSecretResult: MethodChannel.Result? = null
     private var pendingWarpSecretProfileId: String? = null
@@ -209,6 +237,14 @@ class MainActivity : FlutterFragmentActivity() {
                 result: MethodChannel.Result,
             ) {
                 connectWithPermission(profileJson, mode, result)
+            }
+
+            override fun retryAfterValidation(
+                mode: String,
+                result: MethodChannel.Result,
+                onGranted: () -> Unit,
+            ) {
+                permissionCoordinator.connect(result, mode == "vpn", onGranted)
             }
 
             override fun selectDiagnosticsDestination(
@@ -289,15 +325,10 @@ class MainActivity : FlutterFragmentActivity() {
 
             override fun loadPerAppProxy(): Map<String, Any?> = PerAppProxyStore.load(this@MainActivity).toMap()
 
-            override fun savePerAppProxy(
-                enabled: Boolean,
-                packageNames: List<String>,
-            ): Map<String, Any?> =
+            override fun savePerAppProxy(settings: PerAppProxySettings): Map<String, Any?> =
                 PerAppProxyStore
-                    .save(
-                        this@MainActivity,
-                        PerAppProxySettings(enabled = enabled, packageNames = packageNames),
-                    ).toMap() + mapOf("revision" to PerAppProxyStore.preferences(this@MainActivity).revision())
+                    .save(this@MainActivity, settings)
+                    .toMap() + mapOf("revision" to PerAppProxyStore.preferences(this@MainActivity).revision())
 
             override fun getUpdateCacheDirectory(): String {
                 updateInstaller.prepareCache()
@@ -506,6 +537,19 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("CHAIN_FILE_UNAVAILABLE", "Paste the configuration text instead.", null)
                     }
                 }
+            } else if (call.method == "readWarpConfiguration") {
+                if (pendingConfigurationFileResult != null) {
+                    result.error("IMPORT_FILE_BUSY", "A file picker is already open.", null)
+                } else {
+                    pendingConfigurationFileResult = result
+                    try {
+                        configurationFilePicker.launch(arrayOf("*/*"))
+                    } catch (_: Exception) {
+                        // Some TV builds ship no document provider.
+                        pendingConfigurationFileResult = null
+                        result.error("IMPORT_FILE_UNAVAILABLE", "No Android document provider is available.", null)
+                    }
+                }
             } else if (call.method == "updatePlatformLocale") {
                 updatePlatformLocale(call.argument<String>("catalog_id"), result)
             } else {
@@ -568,7 +612,7 @@ class MainActivity : FlutterFragmentActivity() {
     private fun restoreRecentsVisibility() {
         // Never crash launch on a task/storage failure. Flutter's preferences
         // read retries and exposes the structured error instead.
-        runCatching { recentsVisibility.restore() }
+        val _ = runCatching { recentsVisibility.restore() }
     }
 
     override fun onStop() {
@@ -585,6 +629,8 @@ class MainActivity : FlutterFragmentActivity() {
         protonVerificationWindow.hostStopped()
         pendingChainFileResult?.success(null)
         pendingChainFileResult = null
+        pendingConfigurationFileResult?.success(null)
+        pendingConfigurationFileResult = null
         permissionCoordinator.destroy()
         pendingDiagnosticsResult?.error(
             "DIAGNOSTICS_CANCELLED",
@@ -979,7 +1025,8 @@ class MainActivity : FlutterFragmentActivity() {
         pendingWarpSecretResult = result
         pendingWarpSecretProfileId = profileId
         try {
-            warpSecretDestinationLauncher.launch("usque-warp-secret.json")
+            // The name upstream usque reads by default.
+            warpSecretDestinationLauncher.launch("config.json")
         } catch (error: Exception) {
             pendingWarpSecretResult = null
             pendingWarpSecretProfileId = null
@@ -1006,14 +1053,16 @@ class MainActivity : FlutterFragmentActivity() {
         }
         val mainHandler = android.os.Handler(mainLooper)
         identityExecutor.execute {
-            var secret: ByteArray? = null
+            var document: ByteArray? = null
             try {
-                secret =
-                    identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET)
-                        ?: throw IllegalStateException("The Profile identity is missing")
-                contentResolver.openOutputStream(destination, "wt").use { output ->
-                    checkNotNull(output) { "The document provider returned no output stream" }
-                    output.write(secret)
+                // The upstream usque config.json of the account: converted from its
+                // decrypted identity only now, so no secret waits in memory while
+                // the destination picker is open.
+                document = methodHandler.exportUpstreamDocument(profileId)
+                checkNotNull(contentResolver.openOutputStream(destination, "wt")) {
+                    "The document provider returned no output stream"
+                }.use { output ->
+                    output.write(document)
                     output.flush()
                 }
                 runOnUiThread { result.success(destination.toString()) }
@@ -1021,12 +1070,12 @@ class MainActivity : FlutterFragmentActivity() {
                 runOnUiThread {
                     result.error(
                         "SENSITIVE_OUTPUT_FAILED",
-                        "Android could not save the WARP Secret.",
+                        "Android could not save the config.json file.",
                         error.javaClass.simpleName,
                     )
                 }
             } finally {
-                secret?.fill(0)
+                document?.fill(0)
             }
         }
     }
@@ -1046,13 +1095,23 @@ class MainActivity : FlutterFragmentActivity() {
         mode: String,
         result: MethodChannel.Result,
     ) {
-        val intent =
-            Intent(this, UsqueVpnService::class.java)
-                .setAction(UsqueVpnService.ACTION_CONNECT)
-                .putExtra(UsqueVpnService.EXTRA_PROFILE_JSON, profileJson)
+        var handoff: LargeIpcPayload.Handoff? = null
         try {
+            val extras = Bundle()
+            handoff =
+                LargeIpcPayload.putString(
+                    LargeIpcPayload.directory(this),
+                    extras,
+                    UsqueVpnService.EXTRA_PROFILE_JSON,
+                    profileJson,
+                )
+            val intent =
+                Intent(this, UsqueVpnService::class.java)
+                    .setAction(UsqueVpnService.ACTION_CONNECT)
+                    .putExtras(extras)
             ContextCompat.startForegroundService(this, intent)
         } catch (error: Exception) {
+            handoff?.let { LargeIpcPayload.discard(listOf(it)) }
             result.error(
                 "ENGINE_START_FAILED",
                 "Android could not start the network service.",

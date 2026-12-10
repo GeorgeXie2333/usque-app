@@ -665,6 +665,7 @@ void main() {
             configSha256: 'saved-configuration',
             countryCode: 'JP',
             countryName: 'Japan',
+            protocol: 'tcp',
             favorite: VpnGateFavoriteMetadata(
               configSha256: 'saved-configuration',
               savedAt: DateTime(2020),
@@ -674,7 +675,7 @@ void main() {
               firstSeenAt: DateTime.utc(2020),
               lastSeenAt: DateTime.utc(2020, 1, 2),
               checkedAt: DateTime.utc(2020, 1, 2),
-              tcpStatus: 'reachable',
+              vpnStatus: VpnGateProbeStatus.verified,
               inPool: false,
             ),
           );
@@ -720,8 +721,16 @@ void main() {
       final strings = AppStrings(LocalePreference.simplifiedChinese);
       final nodes = [
         observationServer(),
-        observationServer(id: 'stale', expired: true, tcpStatus: 'unreachable'),
-        observationServer(id: 'removed', inPool: false, tcpStatus: 'unknown'),
+        observationServer(
+          id: 'stale',
+          expired: true,
+          vpnStatus: VpnGateProbeStatus.failed,
+        ),
+        observationServer(
+          id: 'removed',
+          inPool: false,
+          vpnStatus: VpnGateProbeStatus.unknown,
+        ),
       ];
       await tester.pumpWidget(
         RepaintBoundary(

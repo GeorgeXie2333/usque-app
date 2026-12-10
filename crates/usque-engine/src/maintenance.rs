@@ -7,14 +7,13 @@ use std::{
 
 use crate::logging::{self, LogHealthSnapshot, log_directory, project_public_log};
 
-use chrono::Utc;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 use tokio::sync::Mutex;
 use usque_core::{
-    AppConfig, ConnectionSnapshot, DiagnosticSession, TransportFailure,
+    AppConfig, ConnectionSnapshot, DiagnosticSession, TransportFailure, UtcTimestamp,
     update::{UpdateChecker, UpdateError, UpdateInfo},
 };
 use usque_transport::{ConnectionEventType, ConnectionTimelineSnapshot};
@@ -314,7 +313,7 @@ fn write_diagnostic_bundle(
         .collect::<Vec<_>>();
     let manifest = serde_json::json!({
         "schema_version": 2,
-        "created_at": Utc::now(),
+        "created_at": UtcTimestamp::now(),
         "app_version": env!("CARGO_PKG_VERSION"),
         "native_build": usque_core::NativeBuildInfo::current(),
         "operating_system": std::env::consts::OS,
@@ -615,12 +614,9 @@ fn diagnostic_session_summary(
     projected.summary = usque_core::DiagnosticSummary::from_findings(&projected.findings);
     projected.current_check = projected.active_checks().first().cloned();
     let session = &projected;
-    let completed_after_milliseconds = session.completed_at.map(|completed| {
-        completed
-            .signed_duration_since(session.started_at)
-            .num_milliseconds()
-            .max(0)
-    });
+    let completed_after_milliseconds = session
+        .completed_at
+        .map(|completed| completed.milliseconds_since(session.started_at).max(0));
     serde_json::json!({
         "schema_version": 1,
         "session_id": session.session_id,
@@ -633,12 +629,8 @@ fn diagnostic_session_summary(
         "progress_percent": session.progress_percent,
         "summary": session.summary,
         "findings": session.findings.iter().map(|finding| {
-            let started_after_milliseconds = finding.started_at.map(|started| {
-                started
-                    .signed_duration_since(session.started_at)
-                    .num_milliseconds()
-                    .max(0)
-            });
+            let started_after_milliseconds = finding.started_at
+                .map(|started| started.milliseconds_since(session.started_at).max(0));
             serde_json::json!({
                 "check_id": if known_diagnostic_check(&finding.check_id) {
                     finding.check_id.as_str()
@@ -1648,7 +1640,9 @@ mod tests {
         finding.failure = Some(hostile_failure);
         let mut session = DiagnosticSession::pending(DiagnosticMode::Deep, vec![finding]);
         session.state = DiagnosticSessionState::Completed;
-        session.completed_at = Some(session.started_at + chrono::Duration::milliseconds(25));
+        let epoch = std::time::SystemTime::UNIX_EPOCH;
+        session.started_at = epoch.into();
+        session.completed_at = Some((epoch + Duration::from_millis(25)).into());
         session.current_check = Some("private.example".to_owned());
         session.recompute_summary();
 

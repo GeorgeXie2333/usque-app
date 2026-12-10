@@ -5,8 +5,8 @@ uninstall. User steps are in [Installation and removal](INSTALLATION.md).
 Development-machine limits and isolated test requirements remain in
 [Contributing](../CONTRIBUTING.md#development-machines).
 
-Current recovery journals use schema 5. Schemas 2–4 migrate conservatively;
-older Agents cannot read schema 5. Agent protocol remains 3 and requires an
+Current recovery journals use schema 7. Schemas 2–6 migrate conservatively;
+older Agents cannot read schema 7. Agent protocol remains 3 and requires an
 explicit capability for protected tunnel replacement. During HTTP/SOCKS VPN
 settings or account replacement, the Agent journals a separate persistent WFP
 guard before restoring the old operation and retains it until the successor
@@ -68,8 +68,10 @@ from an administrator token. The existing MSI `--remove-startup` path retains
 its impersonation contract and removes only an owned desktop link with the
 matching target and product marker. Unknown links and startup entries remain.
 Desktop-link cleanup is best effort: an unavailable Desktop or a locked link
-does not fail uninstall or add a user prompt. Startup-entry cleanup remains
-checked independently, including when COM initialization prevents link cleanup.
+does not fail uninstall or add a user prompt. Startup-entry cleanup is still
+attempted independently, including when COM initialization prevents link
+cleanup, but the MSI action ignores its result: a leftover value only points at
+the removed executable.
 
 Successful installation that requires a restart still offers desktop and
 login-startup choices. Opening the app is disabled until after restart. The
@@ -268,13 +270,22 @@ This ordering is also the supported bridge from `v0.2.4`, whose Agent could
 mistake asynchronous Wintun device removal for a permanent cleanup failure. A
 user whose `v0.2.4` uninstall failed should use a verified official Windows
 package from `v0.2.5` or later containing this bridge, then uninstall the newer version if
-removal was the original goal. If recovery still fails, stop and report the
-failure with sanitized diagnostics; development artifacts are not substitutes
-for the official package.
+removal was the original goal. If cleanup still remains, report it with
+sanitized diagnostics; development artifacts are not substitutes for the
+official package.
 Do not work around the failure by deleting the Agent, its recovery journal, or
 Windows network objects manually.
 
-If privileged network state cannot be restored, the upgrade stops with an error. It must not continue with leftover routes, filters, DNS, proxies, or adapters.
+Removing Usque's WFP objects is the only recovery step that can stop an
+upgrade: a leftover block filter could leave the machine offline. If that
+cleanup fails, the upgrade stops with an error. Every other journaled step is
+still attempted, but its failure never rolls the upgrade back. Routes, DNS and addresses
+on the Usque adapter disappear with it, a requested adapter removal finishes in
+Plug and Play (at the latest after a restart), and any unfinished receipt stays
+in the recovery journal. The newer Agent resumes bounded automatic recovery of
+that journal when it next starts. If the Base Filtering Engine service is
+disabled, no persistent filter can be loaded, so an unopenable engine does not
+stop the upgrade; a stopped but enabled service still does.
 
 ## Uninstall and administrator automation
 
@@ -292,9 +303,25 @@ uninstall transaction; quiet automation retains its silent launcher. It then:
 3. removes Usque WFP Kill Switch objects;
 4. restores journaled routes, DNS, and system-proxy state;
 5. removes the Usque-owned Wintun adapter;
-6. removes the service, program files, shortcut, and clean machine journal.
+6. removes the service, program files, shortcut, and machine recovery state.
 
-The shared Wintun driver package stays, because another application may use it. A successful uninstall must not leave an Usque Wintun adapter.
+Only an Agent that cannot be stopped (step 2) or failed WFP removal (step 3)
+can stop the uninstall. Steps 4 and 5 are best effort for the same
+reasons as during an upgrade: adapter-bound settings disappear with the
+adapter, a requested adapter removal finishes in Plug and Play, and a leftover
+system-proxy value fails closed instead of leaking traffic. A clean journal
+removes the whole `%ProgramData%\Usque\agent` directory, including leftover
+temporary or backup files. An unfinished or unreadable journal and its
+evidence files are kept instead, so a later reinstall's Agent can finish the
+cleanup and the state remains available for a report.
+
+The shared Wintun driver package stays, because another application may use it.
+
+After a successful MSI removal, the helper also deletes the current user's
+saved window position (`HKCU\Software\io.github.georgexie2333\Usque`); it is
+interface geometry, not account data. The helper's temporary copy cannot
+delete its own running image. Each later helper run removes copies left by
+earlier runs that are older than ten minutes and no longer in use.
 
 The callback copies only known action names, numeric progress and error codes,
 and transient files-in-use display names. It does not retain MSI record handles
@@ -302,6 +329,20 @@ or export arbitrary MSI records. Cancellation is enabled only when MSI allows
 it, before user-data deletion, and outside rollback or Burn cleanup. A request
 returns through the MSI callback and waits for the transaction to finish; it
 never kills the worker or implies that deleted data has been restored.
+
+Locating the hidden Burn registration never blocks MSI removal. If the
+registration is incomplete, its cached EXE is missing (for example after disk
+cleanup removed `Package Cache`), more than one variant is registered, or the
+cache does not have Usque's signer, the helper does not run it. The product is
+still removed and the result reports success; the saved details include
+`Installer record cleanup: skipped (n)`. Burn treats a related bundle without
+its cache as non-plannable, so this hidden record does not block a later
+installation. In-app updates install the MSI directly, so the registration
+belongs to whichever EXE first installed Usque.
+
+Before running a verified cached bundle, the helper allows the hidden Burn
+process to bring its administrator prompt to the foreground; whether Windows
+then shows it in front has not been validated on every version.
 
 MSI removal and hidden Burn registration cleanup are separate results. Both
 must finish before the window reports success; reboot-required status is
@@ -327,7 +368,9 @@ failed or cancelled restart request remains visible and does not change the
 uninstall transaction result.
 
 The data-deletion option cannot be undone and does not affect other Windows
-users. Leave it unchecked to keep local data for a later reinstall. The
+users. Folder deletion retries briefly while an antivirus scanner or the search
+indexer holds a file; a credential or folder that still cannot be deleted
+stops the uninstall as before. Leave it unchecked to keep local data for a later reinstall. The
 registered `QuietUninstallString` uses a hidden system PowerShell host to stage
 and verify the helper, then runs its temporary copy with `--quiet`. It keeps
 user data and waits for both Windows Installer and hidden Burn cleanup before
@@ -351,8 +394,20 @@ rejected before `StopServices`. Use the supported
 major-upgrade path, or uninstall and reinstall while leaving the data-deletion
 checkbox off.
 
-If recovery fails, uninstall stops rather than leaving privileged network
-residue behind. Windows install, recovery, upgrade, connected-uninstall, and
+During uninstall the helper answers Windows Installer prompts itself. A
+service that cannot be stopped (error 1921) is retried three times and then
+aborted, because the recovery actions must not run beside a live Agent. Any
+other Abort/Retry/Ignore prompt is answered Ignore, leaving that file, registry
+value or shortcut behind instead of rolling the removal back.
+
+Opening the installer EXE again and choosing **Uninstall** hands off to the
+same helper. That hand-off is accepted from an unelevated token or from a full
+token without a linked token (UAC disabled or the built-in Administrator); an
+elevated token obtained through a UAC prompt may belong to another
+administrator, so that case still asks the user to use Settings.
+
+If WFP cleanup fails, uninstall stops rather than risking leaving the machine
+offline. Windows install, recovery, upgrade, connected-uninstall, and
 platform-state restoration tests belong on a snapshot VM. Externally observed
 IPv4, IPv6, DNS, Kill Switch, and route leak tests belong on the independent
 controlled-network observer. Neither belongs on a daily-driver machine.

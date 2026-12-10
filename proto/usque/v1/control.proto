@@ -99,6 +99,11 @@ enum WarpDnsMode {
 enum IdentityProvisioningMethod {
   IDENTITY_PROVISIONING_METHOD_UNSPECIFIED = 0;
   IDENTITY_PROVISIONING_METHOD_REGISTER = 1;
+  // Imports an upstream usque config.json (at most 32 KiB) carried in the
+  // request's warp_secret bytes. The account type comes from the file's
+  // zero_trust_team, the request's zero_trust.team_name or the account being
+  // repaired, never from its endpoint addresses. Only available when
+  // Capabilities.warp_config_import is set.
   IDENTITY_PROVISIONING_METHOD_IMPORT_SECRET = 2;
   IDENTITY_PROVISIONING_METHOD_REGISTER_WITH_LICENSE = 3;
   IDENTITY_PROVISIONING_METHOD_REGISTER_ZERO_TRUST = 4;
@@ -173,6 +178,7 @@ message EndpointSettings {
   string sni = 4;
   EndpointSelection selection = 5;
   string preset_region = 6;
+  string subscription_id = 7;
 }
 
 message ProxySettings {
@@ -306,6 +312,20 @@ message ScenarioResponse {
   string metadata_json = 1;
 }
 
+// Bounded, non-secret endpoint subscription commands shared with the Android owner process.
+// Subscription URLs, notes, and endpoint inventories stay local and never enter diagnostics.
+message EndpointSubscriptionRequest {
+  string command_json = 1;
+}
+
+message EndpointSubscriptionResponse {
+  string metadata_json = 1;
+}
+
+message EndpointSubscriptionProbeProgress {
+  string progress_json = 1;
+}
+
 // Only command metadata may be serialized for diagnostics. Authentication and
 // human-verification inputs stay in a separate bounded, ephemeral byte field.
 message ProtonVpnRequest {
@@ -344,16 +364,38 @@ message VpnGateServer {
   string unsupported_reason = 11;
   VpnGatePoolMetadata pool = 12;
   VpnGateFavoriteMetadata favorite = 13;
+  // OpenVPN transport: tcp, udp, or empty when unknown.
+  string protocol = 14;
 }
 
 message VpnGatePoolMetadata {
   string first_seen_at = 1;
   string last_seen_at = 2;
   bool present_in_latest_source = 3;
-  string tcp_status = 4;
-  string tcp_checked_at = 5;
-  optional uint64 tcp_connect_ms = 6;
+  // 4-6 carried the retired TCP connect observation; the Engine no longer sets them.
+  string tcp_status = 4 [deprecated = true];
+  string tcp_checked_at = 5 [deprecated = true];
+  optional uint64 tcp_connect_ms = 6 [deprecated = true];
   bool in_pool = 7;
+  // Combined tunnel test result: verified, failed, or unknown.
+  string vpn_status = 8;
+  // Time of the deciding result, or of the newest inconclusive check.
+  string vpn_checked_at = 9;
+  string vpn_last_success_at = 10;
+  optional uint64 vpn_https_ms = 11;
+  VpnGateProbeResult scheduled_probe = 12;
+  VpnGateProbeResult sweep_probe = 13;
+}
+
+// One mirror tunnel test bound to the node's current configuration.
+message VpnGateProbeResult {
+  string status = 1;
+  string stage = 2;
+  string checked_at = 3;
+  string last_success_at = 4;
+  optional uint64 https_ms = 5;
+  optional uint64 attempts = 6;
+  optional uint64 successes = 7;
 }
 
 message VpnGateFavoriteMetadata {
@@ -410,6 +452,8 @@ message ListVpnGateRequest {
   bool favorites_only = 6;
   // Query in-memory job status without reading directory/configuration files.
   bool status_only = 7;
+  // status (default), latency, score, or speed. Favorites keep their saved order.
+  string sort = 8;
 }
 
 message RefreshVpnGateRequest {
@@ -550,6 +594,16 @@ message Capabilities {
   bool vpn_gate_epoch_requests = 55;
   uint32 max_masque_connections = 56;
   bool l4_masque_connections = 57;
+  // Zero means an older engine: 256 rules per kind and no total target budget.
+  uint32 max_routing_rules_per_kind = 58;
+  uint32 max_routing_target_bytes = 59;
+  bool endpoint_subscriptions = 60;
+  bool endpoint_subscription_domain_endpoints = 61;
+  bool endpoint_subscription_probe = 62;
+  bool endpoint_subscription_connected_tun_probe = 63;
+  // Importing an upstream usque config.json, and exporting one for Consumer
+  // and Zero Trust accounts. False for engines that predate it.
+  bool warp_config_import = 64;
 }
 
 message FrontendStatus {
@@ -1153,6 +1207,8 @@ message ClearAllDataRequest {
 }
 message ProvisionIdentityRequest {
   string profile_id = 1;
+  // The bytes of a config.json for the import method; empty for every other
+  // method. Never logged.
   bytes warp_secret = 2;
   bool terms_accepted = 3;
   string locale = 4;
@@ -1198,6 +1254,8 @@ message ZeroTrustEnrollment {
 
 message IdentityProvisioning {
   IdentityProvisioningMethod method = 1;
+  // The bytes of a config.json for the import method; empty for every other
+  // method. Never logged.
   bytes warp_secret = 2;
   bool terms_accepted = 3;
   string locale = 4;
@@ -1240,6 +1298,10 @@ message UnbindLicenseKeyRequest {
   string profile_id = 1;
 }
 
+// Writes the account as an upstream usque config.json (Consumer and Zero
+// Trust). The file holds the device credentials. It is written to a private
+// temporary file beside the destination and renamed into place, so an
+// existing file the user chose in the save dialog is replaced whole.
 message ExportWarpSecretRequest {
   string profile_id = 1;
   string destination = 2;
@@ -1396,6 +1458,7 @@ message ControlRequest {
     UpdateAdsRulesRequest update_ads_rules = 51;
     ProtonVpnRequest proton_vpn = 52;
     ScenarioRequest scenario = 53;
+    EndpointSubscriptionRequest endpoint_subscription = 54;
   }
 }
 
@@ -1457,6 +1520,7 @@ message ControlResponse {
     SensitiveClipboardValue sensitive_clipboard = 27;
     ProtonVpnResponse proton_vpn = 28;
     ScenarioResponse scenario = 29;
+    EndpointSubscriptionResponse endpoint_subscription = 30;
   }
 }
 
@@ -1531,6 +1595,7 @@ message EventEnvelope {
     NetworkQualityUpdated network_quality_updated = 23;
     NetworkSettingsState network_settings_changed = 24;
     DiagnosticSessionSnapshot diagnostics_snapshot = 25;
+    EndpointSubscriptionProbeProgress endpoint_subscription_probe_progress = 26;
   }
 }
 

@@ -80,8 +80,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let arguments = Arguments::parse();
+    // Without RUST_LOG, EnvFilter defaults to ERROR and would drop the
+    // sanitized warnings that explain rejected Engine connections.
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
         .init();
     if arguments.validate_only {
         return Ok(usque_agent::linux::server::validate_only()?);
@@ -109,7 +114,7 @@ mod windows_main {
         ffi::c_void,
         future::Future,
         io,
-        path::PathBuf,
+        path::{Path, PathBuf},
         ptr,
         sync::{Arc, Mutex, OnceLock},
     };
@@ -132,7 +137,9 @@ mod windows_main {
                 NoopServiceStartModeController, PRESHUTDOWN_TIMEOUT_MS, ServiceStartModeController,
                 WindowsServiceStartModeController,
             },
-            state_security::{finalize_uninstall_state, secure_agent_state_path},
+            state_security::{
+                UninstallStateOutcome, finalize_uninstall_state, secure_agent_state_path,
+            },
             wfp,
         },
     };
@@ -188,12 +195,15 @@ mod windows_main {
         /// Validate paths, Wintun, policy, and recovery journal, then exit.
         #[arg(long)]
         validate_only: bool,
-        /// Restore every journaled OS mutation, then exit. Reserved for the
-        /// elevated MSI uninstall/upgrade sequence after the service stops.
+        /// Remove Usque WFP objects, then attempt to restore every journaled
+        /// OS mutation and exit. Reserved for the elevated MSI uninstall and
+        /// upgrade sequence after the service stops. Only WFP removal is
+        /// fatal; an unfinished journal is retained for the next Agent.
         #[arg(long, conflicts_with_all = ["service", "validate_only"])]
         recover_state: bool,
-        /// Remove a proven-clean recovery journal and empty Agent state
-        /// directories. Reserved for true MSI uninstall, never major upgrade.
+        /// Remove a proven-clean Agent state directory, or retain unfinished
+        /// recovery state as evidence. Reserved for true MSI uninstall, never
+        /// major upgrade. Never fails because recovery is unfinished.
         #[arg(
             long,
             conflicts_with_all = [
@@ -324,19 +334,31 @@ mod windows_main {
             return Ok(());
         }
         if arguments.finalize_uninstall {
-            finalize_uninstall_state(journal_path)?;
-            info!(
-                path = %journal_path.display(),
-                "removed clean Agent recovery state for uninstall"
-            );
+            match finalize_uninstall_state(journal_path) {
+                Ok(UninstallStateOutcome::Removed) => {
+                    info!("removed clean Agent recovery state for uninstall")
+                }
+                Ok(UninstallStateOutcome::Retained(disposition)) => warn!(
+                    ?disposition,
+                    "retained unfinished Agent recovery state after uninstall"
+                ),
+                Err(error) => error!(
+                    %error,
+                    "could not finalize Agent recovery state; it was retained"
+                ),
+            }
             return Ok(());
         }
         if arguments.recover_state {
             // Always restore basic connectivity first. This path is independent
             // of journal parsing and therefore still works if an interrupted
             // write or disk failure made the detailed recovery state unusable.
+            // It is the only fatal maintenance step: a leftover block filter
+            // could leave the machine offline once the Agent is gone.
             wfp::emergency_remove_kill_switch()?;
             info!("completed journal-independent WFP emergency cleanup");
+            recover_state_for_maintenance(wintun_path, journal_path).await;
+            return Ok(());
         }
         secure_agent_state_path(journal_path)?;
         let backend = Arc::new(WindowsBackend::open(wintun_path)?);
@@ -348,26 +370,6 @@ mod windows_main {
             JournalStore::new(journal_path),
             backend,
         )?);
-        if arguments.recover_state {
-            coordinator.abort_replacement_for_maintenance().await?;
-            let state = coordinator.state().await;
-            if state.phase != RecoveryPhase::Clean {
-                coordinator.recover_stale().await?;
-                info!(
-                    generation = state.generation,
-                    "restored Agent recovery journal for uninstall or upgrade"
-                );
-            } else {
-                info!("Agent recovery journal is already clean");
-            }
-            if coordinator.retire_device().await?
-                == usque_agent::coordinator::DeviceRetirement::Deferred
-            {
-                return Err(io::Error::other("managed device retirement remains pending").into());
-            }
-            return Ok(());
-        }
-
         let manages_service_mode = arguments.service;
         let pipe_name = arguments
             .pipe
@@ -553,6 +555,45 @@ mod windows_main {
             ServeExit::Idle => info!("Agent exited after device retirement or clean idle"),
         }
         Ok(())
+    }
+
+    /// Best-effort maintenance recovery after WFP removal. Adapter-bound
+    /// routes, DNS and addresses disappear with the adapter, a pending
+    /// adapter removal completes in PnP, and any unfinished receipt stays in
+    /// the journal for the next Agent. None of these can block the network,
+    /// so they must not roll back an uninstall or upgrade.
+    async fn recover_state_for_maintenance(wintun_path: &Path, journal_path: &Path) {
+        if let Err(error) = secure_agent_state_path(journal_path) {
+            error!(%error, "recovery state is not usable; skipped detailed maintenance recovery");
+            return;
+        }
+        let backend = match WindowsBackend::open(wintun_path) {
+            Ok(backend) => Arc::new(backend),
+            Err(error) => {
+                error!(%error, "Wintun is unavailable; skipped detailed maintenance recovery");
+                return;
+            }
+        };
+        let coordinator = match AgentCoordinator::open(JournalStore::new(journal_path), backend) {
+            Ok(coordinator) => coordinator,
+            Err(error) => {
+                error!(
+                    summary = %error.sanitized_recovery_summary(),
+                    "recovery journal is unreadable; it was retained"
+                );
+                return;
+            }
+        };
+        let outcome = coordinator.recover_for_maintenance().await;
+        if outcome.journal_clean {
+            info!("Agent recovery journal is clean after maintenance recovery");
+        } else {
+            warn!(
+                failures = ?outcome.failures,
+                device_retirement_pending = outcome.device_retirement_pending,
+                "maintenance recovery is incomplete; the journal was retained"
+            );
+        }
     }
 
     fn run_service_dispatcher() -> io::Result<()> {

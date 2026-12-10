@@ -143,7 +143,7 @@ const Map<String, String> kIdCatalog = <String, String>{
   'show_license': 'Tampilkan kunci lisensi',
   'hide_license': 'Sembunyikan kunci lisensi',
   'license_copied': 'Kunci lisensi disalin',
-  'warp_secret_saved': 'Informasi masuk WARP disimpan ke',
+  'warp_secret_saved': 'config.json disimpan ke',
   'create': 'Buat',
   'cancel': 'Batal',
   'active': 'Aktif',
@@ -262,7 +262,7 @@ const Map<String, String> kIdCatalog = <String, String>{
   'copy_license': 'Salin kunci lisensi',
   'change_license': 'Ubah kunci lisensi',
   'unbind_license': 'Kembali ke WARP Free',
-  'export_warp_secret': 'Ekspor informasi masuk WARP',
+  'export_warp_secret': 'Ekspor config.json',
   'close': 'Tutup',
   'advanced': 'Pengaturan jaringan lanjutan',
   'advanced_subtitle': 'Endpoint, DNS, MTU, dan perutean.',
@@ -325,6 +325,14 @@ const Map<String, String> kIdCatalog = <String, String>{
       'Jika “VPN selalu aktif” dan “Memblokir koneksi tanpa VPN” aktif, aplikasi yang tidak Anda pilih akan diblokir, bukan dikirim ke luar terowongan.',
   'per_app_proxy_tunnel_hint':
       'Berlaku saat VPN aktif. Proksi SOCKS5 dan HTTP tidak memfilter per aplikasi.',
+  'per_app_bypass_enable': 'Lewati aplikasi yang dipilih',
+  'per_app_bypass_on': 'Melewati {count} aplikasi',
+  'per_app_bypass_help':
+      'Aplikasi yang dicentang terhubung langsung tanpa VPN. Semua aplikasi lain, termasuk yang baru diinstal, menggunakan VPN.',
+  'per_app_bypass_scope':
+      'Aplikasi yang dilewati tidak melalui Usque, sehingga DNS, pemblokiran iklan, dan aturan perutean Usque tidak berlaku untuknya.',
+  'per_app_bypass_lockdown_help':
+      'Jika “VPN selalu aktif” dan “Memblokir koneksi tanpa VPN” aktif, aplikasi yang dilewati akan diblokir, bukan terhubung langsung.',
   'per_app_search': 'Cari aplikasi',
   'per_app_show_system': 'Tampilkan aplikasi sistem',
   'per_app_select_visible': 'Pilih yang terlihat',
@@ -351,7 +359,7 @@ const Map<String, String> kIdCatalog = <String, String>{
       'Periksa masalah koneksi, ekspor log, dan kelola data lokal.',
   'engine_status': 'Informasi koneksi',
   'version': 'Versi',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'Log lokal',
   'export_diagnostics': 'Ekspor bundel diagnostik',
   'diagnostics_saved': 'Bundel diagnostik disimpan ke',
@@ -401,6 +409,10 @@ const Map<String, String> kIdCatalog = <String, String>{
   'bypass_unsupported':
       'Versi Usque ini tidak mendukung target langsung khusus. Periksa pembaruan di Pengaturan.',
   'bypass_limit': 'Maksimal 256 aturan alamat dan 256 domain.',
+  'routing_limit':
+      'Maksimal 4096 aturan alamat dan 4096 domain, dengan total teks aturan hingga 384 KB.',
+  'routing_search': 'Cari aturan',
+  'routing_show_more': 'Tampilkan lebih banyak ({count} lagi)',
   'bypass_line_error': 'Baris {line}: {reason}',
   'bypass_summary': '{countries} wilayah · {targets} target khusus',
   'geo_direct_help':

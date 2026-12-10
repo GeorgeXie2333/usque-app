@@ -74,15 +74,18 @@ class FlutterWindow : public Win32Window {
   bool start_hidden_ = false;
   // Cleared by whichever path first makes the window visible.
   bool pending_maximize_ = false;
-  // Last restored (not maximized or minimized) frame, in physical pixels.
-  std::optional<RECT> normal_bounds_;
+  // The normal frame and its DPI must come from the same monitor, even if the
+  // window is later maximized and closed on another monitor.
+  std::optional<usque::WindowPlacement> normal_placement_;
   std::unique_ptr<ProtonVerification> proton_verification_;
-  bool chain_picker_busy_ = false;
+  // One modal file dialog at a time, whichever picker opened it.
+  bool file_picker_busy_ = false;
   bool close_to_tray_ = true;
   bool force_exit_ = false;
   bool exit_pending_ = false;
   bool tray_icon_added_ = false;
   bool tray_connected_ = false;
+  bool tray_connection_enabled_ = false;
   std::wstring tray_status_ = L"Disconnected";
   std::wstring tray_open_ = L"Open Usque";
   std::wstring tray_connect_ = L"Connect Active Profile";

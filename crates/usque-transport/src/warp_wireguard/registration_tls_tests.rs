@@ -101,7 +101,7 @@ fn certificates(name: &str, expired: bool) -> (rustls::ServerConfig, RootCertSto
     let mut roots = RootCertStore::empty();
     roots.add(ca.clone()).unwrap();
     let mut server = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        crate::rustls_provider::ring_provider(),
     ))
     .with_protocol_versions(&[&rustls::version::TLS12])
     .unwrap()

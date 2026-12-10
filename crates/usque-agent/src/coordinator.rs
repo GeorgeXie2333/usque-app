@@ -69,6 +69,17 @@ pub enum TunnelInspection {
     NeedsRecovery,
 }
 
+/// Result of the best-effort uninstall/upgrade maintenance pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaintenanceRecovery {
+    /// Sanitized summaries of failed steps, in execution order.
+    pub failures: Vec<String>,
+    /// Network effects are gone; only the device removal awaits PnP.
+    pub device_retirement_pending: bool,
+    /// The durable journal is Clean with no device or pending replacement.
+    pub journal_clean: bool,
+}
+
 #[async_trait]
 pub trait PrivilegedBackend: Send + Sync {
     async fn plan_replacement_guard(
@@ -414,6 +425,38 @@ where
         self.recover_stale_with_egress(std::future::ready(())).await
     }
 
+    /// Elevated uninstall/upgrade maintenance pass. Every step is attempted
+    /// even after an earlier one failed, and no failure is returned: the
+    /// caller has already removed Usque's WFP objects, so remaining receipts
+    /// cannot block the network. Adapter-bound settings disappear with the
+    /// adapter, and an unfinished journal is retained for the next Agent.
+    pub async fn recover_for_maintenance(&self) -> MaintenanceRecovery {
+        let mut outcome = MaintenanceRecovery::default();
+        if let Err(error) = self.abort_replacement_for_maintenance().await {
+            outcome.failures.push(format!(
+                "replacement abort: {}",
+                error.sanitized_recovery_summary()
+            ));
+        }
+        if let Err(error) = self.recover_stale().await {
+            outcome.failures.push(error.sanitized_recovery_summary());
+        }
+        // Device retirement requires a clean transaction. After a failed
+        // recovery the failure above already describes the retained state.
+        if self.state().await.phase == RecoveryPhase::Clean {
+            match self.retire_device().await {
+                Ok(DeviceRetirement::Complete) => {}
+                Ok(DeviceRetirement::Deferred) => outcome.device_retirement_pending = true,
+                Err(error) => outcome.failures.push(format!(
+                    "device retirement: {}",
+                    error.sanitized_recovery_summary()
+                )),
+            }
+        }
+        outcome.journal_clean = self.state().await.is_fully_clean();
+        outcome
+    }
+
     pub async fn recover_stale_with_egress(
         &self,
         revoke_egress: impl std::future::Future<Output = ()> + Send,
@@ -646,7 +689,10 @@ where
             ]
         };
 
-        if plan.automatic_endpoint_policy.is_some() || plan.preset_endpoint_policy.is_some() {
+        if plan.automatic_endpoint_policy.is_some()
+            || plan.preset_endpoint_policy.is_some()
+            || plan.hostname_endpoint_policy.is_some()
+        {
             kinds.insert(1, MutationKind::WfpMetadata);
         }
         for kind in kinds {
@@ -1292,8 +1338,10 @@ where
                 };
             }
         }
-        journal.phase = RecoveryPhase::Active;
-        if let Err(error) = self.store.save(&mut journal) {
+        // GetState must only acknowledge Active after its journal is durable.
+        let mut committed = journal.clone();
+        committed.phase = RecoveryPhase::Active;
+        if let Err(error) = self.store.save(&mut committed) {
             if plan.vpn_chain {
                 return Err(error.into());
             }
@@ -1306,6 +1354,7 @@ where
                 }),
             };
         }
+        *journal = committed;
         self.complete_replacement_locked(&mut journal).await?;
         Ok(journal.clone())
     }
@@ -2727,6 +2776,7 @@ mod tests {
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            hostname_endpoint_policy: None,
             profile_id: Uuid::new_v4(),
             endpoint: SocketAddrV4::new(Ipv4Addr::new(162, 159, 198, 2), 443).into(),
             endpoint_candidates: vec![
@@ -3342,6 +3392,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_chain_commit_keeps_the_durable_prepared_receipt_until_retry() {
+        let (_directory, coordinator) = coordinator(Arc::new(MockBackend::default()));
+        let operation = Uuid::new_v4();
+        let owner = caller();
+        let mut chain = plan();
+        chain.vpn_chain = true;
+        coordinator
+            .prepare_legacy_fixture(operation, chain, owner.clone())
+            .await
+            .unwrap();
+        coordinator
+            .open_packet_session(operation, 1024 * 1024, &owner)
+            .await
+            .unwrap();
+        coordinator.store.fail_next_active_save();
+        assert!(coordinator.commit(operation, &owner).await.is_err());
+        let observed = coordinator.state().await;
+        let durable = coordinator.store.load_or_clean().unwrap();
+        assert_eq!(observed.phase, RecoveryPhase::Prepared);
+        assert_eq!(observed.phase, durable.phase);
+        assert_eq!(observed.generation, durable.generation);
+        coordinator.commit(operation, &owner).await.unwrap();
+        assert_eq!(
+            coordinator.store.load_or_clean().unwrap().phase,
+            RecoveryPhase::Active
+        );
+    }
+
+    #[tokio::test]
     async fn final_clean_save_failure_keeps_memory_and_disk_blocked_until_retry() {
         let backend = Arc::new(MockBackend::default());
         let (_directory, coordinator) = coordinator(backend);
@@ -3632,6 +3711,51 @@ mod tests {
             RecoveryPhase::RecoveryRequired
         );
         assert!(backend.restored.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn maintenance_recovery_never_fails_and_retains_an_unfinished_journal() {
+        let backend = Arc::new(MockBackend::default());
+        let (_directory, coordinator) = coordinator(Arc::clone(&backend));
+        assert_eq!(
+            coordinator.recover_for_maintenance().await,
+            MaintenanceRecovery {
+                journal_clean: true,
+                ..Default::default()
+            }
+        );
+
+        let owner = caller();
+        let operation = Uuid::new_v4();
+        coordinator
+            .prepare_legacy_fixture(operation, plan(), owner.clone())
+            .await
+            .unwrap();
+        coordinator
+            .open_packet_session(operation, MIN_PACKET_RING_CAPACITY, &owner)
+            .await
+            .unwrap();
+        coordinator.commit(operation, &owner).await.unwrap();
+        backend
+            .fail_restore
+            .lock()
+            .await
+            .insert(MutationKind::DefaultRoutes);
+        let outcome = coordinator.recover_for_maintenance().await;
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(!outcome.device_retirement_pending);
+        assert!(!outcome.journal_clean);
+        // Other receipts were still restored; only the failed one remains.
+        let journal = coordinator.store.load_or_clean().unwrap();
+        assert_eq!(journal.phase, RecoveryPhase::RecoveryRequired);
+        assert!(journal.steps.iter().all(|step| {
+            (step.kind == MutationKind::DefaultRoutes) == (step.state != MutationState::Restored)
+        }));
+
+        backend.fail_restore.lock().await.clear();
+        let outcome = coordinator.recover_for_maintenance().await;
+        assert!(outcome.failures.is_empty());
+        assert!(outcome.journal_clean);
     }
 
     #[tokio::test]

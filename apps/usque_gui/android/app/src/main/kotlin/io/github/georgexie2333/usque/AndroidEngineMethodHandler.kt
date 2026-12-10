@@ -31,6 +31,17 @@ internal class AndroidEngineMethodHandler(
 ) {
     companion object {
         const val DEFAULT_IDENTITY_PROFILE = "8c30b771-9ebd-457a-b67b-bbc74a1ddba6"
+
+        /** The only messages of the native `config.json` import that may reach Flutter. */
+        private val IMPORT_NATIVE_CODES =
+            setOf(
+                "IMPORT_CONFIG_INVALID",
+                "IMPORT_CONFIG_TOO_LARGE",
+                "IMPORT_ZERO_TRUST_TEAM_REQUIRED",
+                "IMPORT_ZERO_TRUST_ENDPOINT_REQUIRED",
+                "IMPORT_CREDENTIALS_REJECTED",
+                "ZERO_TRUST_TEAM_INVALID",
+            )
     }
 
     private val connectionIntent = AtomicLong(0)
@@ -101,6 +112,14 @@ internal class AndroidEngineMethodHandler(
             result: MethodChannel.Result,
         )
 
+        fun retryAfterValidation(
+            mode: String,
+            result: MethodChannel.Result,
+            onGranted: () -> Unit,
+        ) {
+            onGranted()
+        }
+
         fun selectDiagnosticsDestination(
             result: MethodChannel.Result,
             payload: DiagnosticExportPayload,
@@ -142,10 +161,7 @@ internal class AndroidEngineMethodHandler(
 
         fun loadPerAppProxy(): Map<String, Any?>
 
-        fun savePerAppProxy(
-            enabled: Boolean,
-            packageNames: List<String>,
-        ): Map<String, Any?>
+        fun savePerAppProxy(settings: PerAppProxySettings): Map<String, Any?>
 
         fun getUpdateCacheDirectory(): String = ""
 
@@ -200,6 +216,8 @@ internal class AndroidEngineMethodHandler(
 
         fun readPersistedScenarios(configPath: String): String? = null
 
+        fun readPersistedEndpointSubscriptions(configPath: String): String? = null
+
         fun isReady(): Boolean
 
         fun applyProfileCommand(
@@ -223,6 +241,26 @@ internal class AndroidEngineMethodHandler(
         fun unbindConsumerWarp(warpSecret: ByteArray): Boolean
 
         fun validateWarpSecret(secret: ByteArray): Int
+
+        /**
+         * Validates the bytes of a user-selected upstream `config.json` and
+         * returns the identity envelope Kotlin commits. Null when the native
+         * library is unavailable; any failure is an exception whose message is
+         * a stable error code and never part of the file.
+         */
+        fun importUpstreamConfig(
+            configuration: ByteArray,
+            requestedTeam: String,
+            boundProvider: String,
+            boundOrganization: String,
+        ): ByteArray? = null
+
+        /** Serializes one stored account as an upstream `config.json`; see [importUpstreamConfig]. */
+        fun exportUpstreamConfig(
+            configPath: String,
+            profileId: String,
+            warpSecret: ByteArray,
+        ): ByteArray? = null
     }
 
     interface MaintenanceBridge {
@@ -243,6 +281,14 @@ internal class AndroidEngineMethodHandler(
             NativeEngine.scenarioCommand(
                 configPath,
                 """{"request":{"action":"list"},"phase":"unknown","available":false,"session_id":"","vpn_authorized":false}""",
+            )
+
+        override fun readPersistedEndpointSubscriptions(configPath: String): String? =
+            NativeEngine.endpointSubscriptionCommand(
+                configPath,
+                """{"request":{"action":"list"},"phase":"disconnected","available":false,"session_id":"","allow_physical":false}""",
+                ByteArray(0),
+                null,
             )
 
         override fun isReady(): Boolean = NativeEngine.isReady()
@@ -268,6 +314,20 @@ internal class AndroidEngineMethodHandler(
         override fun unbindConsumerWarp(warpSecret: ByteArray): Boolean = NativeEngine.unbindConsumerWarp(warpSecret)
 
         override fun validateWarpSecret(secret: ByteArray): Int = NativeEngine.validateWarpSecret(secret)
+
+        override fun importUpstreamConfig(
+            configuration: ByteArray,
+            requestedTeam: String,
+            boundProvider: String,
+            boundOrganization: String,
+        ): ByteArray? =
+            NativeEngine.importUpstreamConfig(configuration, requestedTeam, boundProvider, boundOrganization)
+
+        override fun exportUpstreamConfig(
+            configPath: String,
+            profileId: String,
+            warpSecret: ByteArray,
+        ): ByteArray? = NativeEngine.exportUpstreamConfig(configPath, profileId, warpSecret)
     }
 
     internal class SecureIdentityStoreAdapter(
@@ -422,10 +482,40 @@ internal class AndroidEngineMethodHandler(
             "scenarioCommand" -> {
                 val request = flutterValueToJson(call.arguments)
                 val passive = runCatching { ScenarioFields.action(request) == "list" }.getOrDefault(false)
-                controlClient.requestScenarios(
-                    request,
-                    if (passive) persistedReadFallback(result, scenario = true) else result,
-                )
+                if (passive) {
+                    controlClient.requestScenarios(request, persistedReadFallback(result, scenario = true))
+                } else {
+                    // A scene may bind a tier-matched subscription.
+                    afterEntitlementSync(result) { controlClient.requestScenarios(request, result) }
+                }
+            }
+
+            "endpointSubscriptionCommand" -> {
+                if (call.arguments !is Map<*, *>) {
+                    result.error("SUBSCRIPTION_INVALID_REQUEST", "The subscription request is malformed.", null)
+                    return
+                }
+                val request = flutterValueToJson(call.arguments)
+                val passive = runCatching { JSONObject(request).optString("action") == "list" }.getOrDefault(false)
+                val generation = dataGeneration.get()
+                identityExecutor.execute {
+                    // Only commands that bind or probe need a fresh tier. A
+                    // passive list refresh skips the Keystore reads; connects,
+                    // saves and scenes sync before using the tier anyway.
+                    if (!passive) {
+                        val _ = runCatching { syncConsumerEntitlements() }
+                    }
+                    mainScheduler.post {
+                        if (generation != dataGeneration.get() || controlClient.isClosed) {
+                            result.error("ENGINE_IPC_CLOSED", "The subscription service is unavailable.", null)
+                        } else {
+                            controlClient.requestEndpointSubscriptions(
+                                request,
+                                if (passive) persistedEndpointSubscriptionFallback(result) else result,
+                            )
+                        }
+                    }
+                }
             }
 
             "beginControlOperation" -> {
@@ -451,16 +541,12 @@ internal class AndroidEngineMethodHandler(
                     } else {
                         null
                     }
-                controlClient.requestNetworkSettings(
-                    request,
-                    if (request ==
-                        null
-                    ) {
-                        persistedReadFallback(result, scenario = false)
-                    } else {
-                        result
-                    },
-                )
+                if (request == null) {
+                    controlClient.requestNetworkSettings(null, persistedReadFallback(result, scenario = false))
+                } else {
+                    // Subscription bindings are resolved for the account tier.
+                    afterEntitlementSync(result) { controlClient.requestNetworkSettings(request, result) }
+                }
             }
 
             "getCapabilities" -> {
@@ -471,7 +557,7 @@ internal class AndroidEngineMethodHandler(
                             "h3_congestion_control_algorithms" to CongestionControlSettings.capabilities(native),
                             "tls_fingerprints" to TlsFingerprintSettings.capabilities(native),
                             "max_masque_connections" to MasqueConnectionSettings.maximum(native),
-                        ),
+                        ) + RoutingLimitSettings.capabilities(native),
                 )
             }
 
@@ -544,12 +630,7 @@ internal class AndroidEngineMethodHandler(
             }
 
             "retry" -> {
-                connectionIntent.incrementAndGet()
-                activityCommands.cancelPendingVpnConnection(
-                    "VPN_PERMISSION_CANCELLED",
-                    "A newer connection was requested.",
-                )
-                controlClient.requestRetry(result, call.argument<Boolean>("continuous") == true)
+                retry(call, result)
             }
 
             "connect" -> {
@@ -838,25 +919,47 @@ internal class AndroidEngineMethodHandler(
         call: MethodCall,
         result: MethodChannel.Result,
     ) {
-        val enabled = call.argument<Boolean>("enabled")
+        val enabled = call.argument<Any?>("enabled")
+        val rawMode = call.argument<Any?>("mode")
         val rawNames = call.argument<List<*>>("package_names")
-        if (enabled == null || rawNames == null) {
+        val rawBypass =
+            if (call.hasArgument("bypass_package_names")) {
+                call.argument<Any?>("bypass_package_names")
+            } else {
+                emptyList<String>()
+            }
+        // A client that predates the mode field sends only the INCLUDE flag.
+        val mode =
+            when {
+                rawMode is String -> PerAppMode.parse(rawMode)
+                rawMode == null && enabled is Boolean -> if (enabled) PerAppMode.INCLUDE else PerAppMode.OFF
+                else -> null
+            }
+        if (mode == null || (enabled != null && enabled !is Boolean) || rawNames == null || rawBypass !is List<*>) {
             result.error("INVALID_ARGUMENT", "The per-app proxy setting is malformed.", null)
             return
         }
         val packageNames = rawNames.mapNotNull { item -> item as? String }
-        if (packageNames.size != rawNames.size) {
+        val bypassPackageNames = rawBypass.mapNotNull { item -> item as? String }
+        if (packageNames.size != rawNames.size || bypassPackageNames.size != rawBypass.size) {
             result.error("INVALID_ARGUMENT", "The per-app package list is malformed.", null)
             return
         }
         try {
-            val saved = activityCommands.savePerAppProxy(enabled, packageNames)
+            val saved =
+                activityCommands.savePerAppProxy(
+                    PerAppProxySettings(
+                        mode = mode,
+                        packageNames = packageNames,
+                        bypassPackageNames = bypassPackageNames,
+                    ),
+                )
             controlClient.notifyApplyPerApp((saved["revision"] as? Number)?.toLong() ?: 0L)
             result.success(saved)
         } catch (error: PerAppProxyStoreException) {
             val message =
                 if (error.code == ANDROID_PER_APP_EMPTY) {
-                    "Select at least one installed app before enabling per-app proxy."
+                    "Select at least one installed app before enabling per-app routing."
                 } else {
                     "The per-app proxy setting is invalid."
                 }
@@ -1289,19 +1392,44 @@ internal class AndroidEngineMethodHandler(
         }
         identityExecutor.execute {
             try {
-                requireConsumerIdentity(profileId)
+                // Convert once before the destination picker opens, so a failure never
+                // leaves an empty file at a location the user already chose. The
+                // document itself is converted again when the destination is known.
+                exportUpstreamDocument(profileId).fill(0)
                 mainScheduler.post {
                     activityCommands.selectWarpSecretDestination(profileId, result)
                 }
             } catch (error: Exception) {
                 mainScheduler.post {
                     result.error(
-                        "IDENTITY_OPERATION_UNSUPPORTED",
-                        "WARP Secret export is not available for Zero Trust profiles.",
+                        "SENSITIVE_OUTPUT_FAILED",
+                        "The account's credentials are unavailable or incomplete.",
                         error.javaClass.simpleName,
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * The upstream usque `config.json` of one stored account: its decrypted
+     * identity plus the endpoint pair the profile store says the account dials.
+     * Both Consumer and Zero Trust accounts export. The caller wipes the result;
+     * the decrypted identity never outlives this call.
+     */
+    fun exportUpstreamDocument(profileId: String): ByteArray {
+        var secret: ByteArray? = null
+        try {
+            if (!storedIdentityProvider(profileId).valid) {
+                throw IllegalStateException("Stored identity metadata is invalid")
+            }
+            secret =
+                identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET)
+                    ?: throw IllegalStateException("The Profile identity is missing")
+            return engineBridge.exportUpstreamConfig(profileConfigPath, profileId, secret)
+                ?: throw IllegalStateException("The native engine is unavailable")
+        } finally {
+            secret?.fill(0)
         }
     }
 
@@ -1385,27 +1513,28 @@ internal class AndroidEngineMethodHandler(
                 mainScheduler.post { result.success(null) }
             } catch (error: Exception) {
                 if (identityReplaced && oldIdentity != null) {
-                    runCatching {
-                        identityStore.put(
-                            profileId,
-                            SecureIdentityStore.Record.WARP_SECRET,
-                            oldIdentity,
-                        )
-                        restoreIdentityRecord(
-                            profileId,
-                            SecureIdentityStore.Record.IDENTITY_METADATA,
-                            oldMetadata,
-                        )
-                        if (oldLicense != null) {
+                    val _ =
+                        runCatching {
                             identityStore.put(
                                 profileId,
-                                SecureIdentityStore.Record.LICENSE,
-                                oldLicense,
+                                SecureIdentityStore.Record.WARP_SECRET,
+                                oldIdentity,
                             )
-                        } else {
-                            identityStore.delete(profileId, SecureIdentityStore.Record.LICENSE)
+                            restoreIdentityRecord(
+                                profileId,
+                                SecureIdentityStore.Record.IDENTITY_METADATA,
+                                oldMetadata,
+                            )
+                            if (oldLicense != null) {
+                                identityStore.put(
+                                    profileId,
+                                    SecureIdentityStore.Record.LICENSE,
+                                    oldLicense,
+                                )
+                            } else {
+                                identityStore.delete(profileId, SecureIdentityStore.Record.LICENSE)
+                            }
                         }
-                    }
                 }
                 mainScheduler.post {
                     result.error(
@@ -1503,6 +1632,11 @@ internal class AndroidEngineMethodHandler(
                     responseObject = JSONObject(response)
                 }
                 deleteStaleIdentityReplacementBackups(responseObject)
+                if (accountSelectionIntent != null) {
+                    val selectedId = responseObject.optString("active_profile_id")
+                    val synced = runCatching { syncConsumerEntitlements(responseObject, selectedId) }
+                    responseObject = synced.getOrDefault(responseObject)
+                }
                 val catalog =
                     if (returnCatalog) {
                         appendIdentityStatuses(responseObject)
@@ -1614,12 +1748,13 @@ internal class AndroidEngineMethodHandler(
         for (index in 0 until profiles.length()) {
             val profileId = profiles.optJSONObject(index)?.optString("id").orEmpty()
             if (profileId.isNotBlank() && profileId !in pending) {
-                runCatching {
-                    identityStore.delete(
-                        profileId,
-                        SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
-                    )
-                }
+                val _ =
+                    runCatching {
+                        identityStore.delete(
+                            profileId,
+                            SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
+                        )
+                    }
             }
         }
     }
@@ -1791,6 +1926,110 @@ internal class AndroidEngineMethodHandler(
         }
     }
 
+    private fun persistedEndpointSubscriptionFallback(result: MethodChannel.Result): MethodChannel.Result {
+        val generation = dataGeneration.get()
+        return object : MethodChannel.Result {
+            override fun success(value: Any?) = result.success(value)
+
+            override fun notImplemented() = result.notImplemented()
+
+            override fun error(
+                code: String,
+                message: String?,
+                details: Any?,
+            ) {
+                if (code != "CONTROL_SERVICE_INACTIVE") {
+                    result.error(code, message, details)
+                    return
+                }
+                identityExecutor.execute {
+                    val read =
+                        runCatching {
+                            check(generation == dataGeneration.get() && !controlClient.isClosed)
+                            NetworkSettingsFields.decodeObject(
+                                requireNotNull(engineBridge.readPersistedEndpointSubscriptions(profileConfigPath)),
+                            )
+                        }
+                    mainScheduler.post {
+                        if (generation != dataGeneration.get() || controlClient.isClosed) {
+                            result.error("ENGINE_REQUEST_CANCELLED", "The subscription read was retired.", null)
+                        } else {
+                            read.fold(
+                                onSuccess = result::success,
+                                onFailure = {
+                                    result.error(
+                                        "SUBSCRIPTION_STORAGE_UNAVAILABLE",
+                                        "Saved endpoint subscriptions could not be read.",
+                                        null,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Mirrors verified Consumer entitlements into Rust storage, clearing a
+     * value whose identity is no longer a valid Consumer license.
+     * Subscription tiers are resolved from this value, so a downgrade or an
+     * invalid identity must never keep a higher tier's binding usable.
+     */
+    private fun syncConsumerEntitlements(
+        catalog: JSONObject = loadProfileCatalog(),
+        onlyProfileId: String? = null,
+    ): JSONObject {
+        val profiles = catalog.optJSONArray("profiles") ?: return catalog
+        for (index in 0 until profiles.length()) {
+            val profile = profiles.optJSONObject(index) ?: continue
+            val profileId = profile.optString("id")
+            if (profileId.isBlank() || (onlyProfileId != null && profileId != onlyProfileId)) continue
+            val provider = runCatching { storedIdentityProvider(profileId, profile) }.getOrNull() ?: continue
+            if (provider.provider != "consumer") continue
+            val desired =
+                provider.entitlement
+                    ?.takeIf { provider.valid && (it == "free" || it == "warp_plus") }
+            val current = profile.optString("consumer_entitlement").takeIf { it.isNotEmpty() }
+            if (current == desired) continue
+            val refreshed =
+                engineBridge.applyProfileCommand(
+                    profileConfigPath,
+                    JSONObject()
+                        .put("command", "set_consumer_entitlement")
+                        .put("profile_id", profileId)
+                        .put("entitlement", desired ?: JSONObject.NULL)
+                        .toString(),
+                )
+            if (onlyProfileId != null && refreshed != null) return JSONObject(refreshed)
+        }
+        return catalog
+    }
+
+    private fun consumerMetadataEntitlement(metadata: ByteArray?): String? =
+        metadata
+            ?.let { runCatching { JSONObject(it.toString(Charsets.UTF_8)).optString("entitlement") }.getOrNull() }
+            ?.takeIf { it == "free" || it == "warp_plus" }
+
+    /** Runs [action] on the main thread after a best-effort entitlement sync. */
+    private fun afterEntitlementSync(
+        result: MethodChannel.Result,
+        action: () -> Unit,
+    ) {
+        val generation = dataGeneration.get()
+        identityExecutor.execute {
+            val _ = runCatching { syncConsumerEntitlements() }
+            mainScheduler.post {
+                if (generation != dataGeneration.get() || controlClient.isClosed) {
+                    result.error("ENGINE_IPC_CLOSED", "The engine request was retired.", null)
+                } else {
+                    action()
+                }
+            }
+        }
+    }
+
     private fun clearAllData(
         call: MethodCall,
         result: MethodChannel.Result,
@@ -1928,6 +2167,7 @@ internal class AndroidEngineMethodHandler(
                 when (operation.optString("phase")) {
                     "pending" -> {
                         val recoveryGeneration = dataGeneration.get()
+                        val completion = recoveredCompletion(candidate)
                         if (identityStore
                                 .get(
                                     request.profileId,
@@ -1946,7 +2186,7 @@ internal class AndroidEngineMethodHandler(
                             throw InitialIdentityCoordinator.Failure("INITIAL_IDENTITY_REPAIR_REQUIRED")
                         }
                         requireInitialIdentityFence(intent, recoveryGeneration)
-                        commit(candidate.endpoints)
+                        commit(completion)
                     }
 
                     "completed" -> {
@@ -1961,17 +2201,29 @@ internal class AndroidEngineMethodHandler(
                         throw InitialIdentityCoordinator.Failure("INITIAL_IDENTITY_REPAIR_REQUIRED")
                     }
                 }
-                runCatching {
-                    identityStore.delete(
-                        request.profileId,
-                        SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
-                    )
-                }
+                val _ =
+                    runCatching {
+                        identityStore.delete(
+                            request.profileId,
+                            SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
+                        )
+                    }
                 return true
             }
         } finally {
             bytes.fill(0)
         }
+    }
+
+    /**
+     * What a recovered candidate commits: its stored endpoints, plus the tier its
+     * metadata recorded. The commit writes the tier with the binding, so a tier
+     * the candidate does not know clears any older one.
+     */
+    private fun recoveredCompletion(candidate: InitialIdentityCandidate): JSONObject {
+        val completion = JSONObject(candidate.endpoints.toString())
+        consumerMetadataEntitlement(candidate.metadata)?.let { completion.put("entitlement", it) }
+        return completion
     }
 
     private fun initialIdentityReady(
@@ -2064,17 +2316,30 @@ internal class AndroidEngineMethodHandler(
                 UUID.fromString(operationId)
                 UUID.fromString(profileId)
             }.isFailure ||
-            method !in setOf("register", "registerWithLicense", "zeroTrust")
+            method !in setOf("register", "registerWithLicense", "zeroTrust", "importConfig")
         ) {
             result.error("INVALID_ARGUMENT", "The initial account request is malformed.", null)
             return
         }
+        val resumeOnly = call.argument<Boolean>("resume_only") ?: false
+        val configuration = call.argument<ByteArray>("configuration")
+        if ((method == "importConfig") != (configuration != null) || (method == "importConfig" && resumeOnly)) {
+            // Only an import carries a file, and a resume never does.
+            configuration?.fill(0)
+            result.error("INVALID_ARGUMENT", "The initial account request is malformed.", null)
+            return
+        }
+        if (configuration != null && configuration.isEmpty()) {
+            result.error("IMPORT_FILE_REQUIRED", "Select a config.json file to import.", null)
+            return
+        }
         if (!engineBridge.isLinked()) {
+            configuration?.fill(0)
             result.error("ENGINE_UNAVAILABLE", "The Rust identity engine is not linked in this build.", null)
             return
         }
         val generation = dataGeneration.get()
-        val request =
+        val plannedRequest =
             InitialIdentityCoordinator.Request(
                 operationId,
                 profileId,
@@ -2086,21 +2351,39 @@ internal class AndroidEngineMethodHandler(
                 } else {
                     null
                 },
-                resumeOnly = call.argument<Boolean>("resume_only") ?: false,
+                resumeOnly = resumeOnly,
             )
         try {
             identityExecutor.execute {
+                var imported: ImportedIdentity? = null
                 try {
                     if (generation != dataGeneration.get() || controlClient.isClosed) {
                         throw InitialIdentityCoordinator.Failure("ENGINE_REQUEST_CANCELLED")
                     }
+                    // The file is read before any journal is reserved, so a bad file leaves
+                    // no failed record behind. Its account type picks the journal's label.
+                    val request =
+                        if (configuration != null) {
+                            val parsed = importUpstreamIdentity(configuration, team.orEmpty(), null)
+                            imported = parsed
+                            plannedRequest.copy(
+                                method = parsed.journalMethod,
+                                organization = parsed.organization,
+                                imported = true,
+                            )
+                        } else {
+                            plannedRequest
+                        }
                     val state =
                         initialIdentityCoordinator.initialize(request) { commit ->
-                            registerInitialIdentity(call, request, generation, commit)
+                            registerInitialIdentity(call, request, generation, commit, imported)
                         }
                     mainScheduler.post { result.success(state) }
                 } catch (error: Exception) {
-                    val code = (error as? InitialIdentityCoordinator.Failure)?.code ?: "INITIAL_IDENTITY_STATE_FAILED"
+                    val code =
+                        (error as? InitialIdentityCoordinator.Failure)?.code
+                            ?: (error as? ImportFailure)?.code
+                            ?: "INITIAL_IDENTITY_STATE_FAILED"
                     mainScheduler.post {
                         result.error(
                             code,
@@ -2108,18 +2391,29 @@ internal class AndroidEngineMethodHandler(
                             null,
                         )
                     }
+                } finally {
+                    imported?.close()
+                    configuration?.fill(0)
                 }
             }
         } catch (_: Exception) {
+            configuration?.fill(0)
             result.error("INITIAL_IDENTITY_STATE_FAILED", "The initial account operation is unavailable.", null)
         }
     }
 
+    /**
+     * Stores and commits the first account. [imported] is a validated
+     * `config.json` (its journal label is already in [request]); without it the
+     * account is registered with Cloudflare. An import never registers a device,
+     * so nothing is remote to clean up when it fails locally.
+     */
     private fun registerInitialIdentity(
         call: MethodCall,
         request: InitialIdentityCoordinator.Request,
         generation: Long,
         commit: (JSONObject) -> Unit,
+        imported: ImportedIdentity? = null,
     ) {
         var identity: ByteArray? = null
         var metadata: ByteArray? = null
@@ -2131,14 +2425,26 @@ internal class AndroidEngineMethodHandler(
             if (request.method == "registerWithLicense" && call.argument<String>("license_key").isNullOrBlank()) {
                 throw InitialIdentityCoordinator.Failure("INVALID_LICENSE_KEY")
             }
-            if (request.method == "zeroTrust" &&
+            if (imported == null && request.method == "zeroTrust" &&
                 (request.organization.isNullOrBlank() || call.argument<String>("callback_uri").isNullOrBlank())
             ) {
                 throw InitialIdentityCoordinator.Failure("ZERO_TRUST_LOGIN_REQUIRED")
             }
             val locale = call.argument<String>("locale")?.replace('-', '_') ?: Locale.getDefault().toString()
-            when (request.method) {
-                "zeroTrust" -> {
+            when {
+                imported != null -> {
+                    identity = imported.warpSecret.clone()
+                    metadata = imported.metadata.clone()
+                    if (imported.zeroTrust) {
+                        completion
+                            .put("endpoint_ipv4", checkNotNull(imported.endpointIpv4))
+                            .put("endpoint_ipv6", checkNotNull(imported.endpointIpv6))
+                    } else {
+                        imported.putConsumerEndpointsInto(completion)
+                    }
+                }
+
+                request.method == "zeroTrust" -> {
                     val envelopeBytes =
                         engineBridge.registerZeroTrustWarp(
                             locale,
@@ -2159,7 +2465,7 @@ internal class AndroidEngineMethodHandler(
                     }
                 }
 
-                "registerWithLicense" -> {
+                request.method == "registerWithLicense" -> {
                     val license = call.argument<String>("license_key")!!.trim()
                     licenseBytes = license.toByteArray(Charsets.UTF_8)
                     identity = engineBridge.registerConsumerWarpWithLicense(locale, license)
@@ -2173,7 +2479,11 @@ internal class AndroidEngineMethodHandler(
                     metadata = consumerIdentityMetadata(identity)
                 }
             }
-            remoteRegistered = true
+            if (imported == null && request.method != "zeroTrust") {
+                // The commit writes the tier with the binding, as the desktop engine does.
+                consumerMetadataEntitlement(metadata)?.let { completion.put("entitlement", it) }
+            }
+            remoteRegistered = imported == null
             requireInitialIdentityFence(request, generation)
             val verifiedIdentity = checkNotNull(identity)
             if (engineBridge.validateWarpSecret(verifiedIdentity) != warpSecretOkCode) {
@@ -2214,12 +2524,13 @@ internal class AndroidEngineMethodHandler(
             licenseBytes?.let { identityStore.put(request.profileId, SecureIdentityStore.Record.LICENSE, it) }
             requireInitialIdentityFence(request, generation)
             commit(completion)
-            runCatching {
-                identityStore.delete(
-                    request.profileId,
-                    SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
-                )
-            }
+            val _ =
+                runCatching {
+                    identityStore.delete(
+                        request.profileId,
+                        SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
+                    )
+                }
         } catch (error: Exception) {
             if ((error as? InitialIdentityCoordinator.Failure)?.uncertain == true) throw error
             val remoteCleanupFailed =
@@ -2237,40 +2548,59 @@ internal class AndroidEngineMethodHandler(
                             SecureIdentityStore.Record.IDENTITY_METADATA -> metadata
                             else -> licenseBytes
                         }
-                    runCatching {
-                        val actual = identityStore.get(request.profileId, record)
-                        try {
-                            if (actual != null && expected != null &&
-                                actual.contentEquals(expected)
-                            ) {
-                                identityStore.delete(request.profileId, record)
+                    val _ =
+                        runCatching {
+                            val actual = identityStore.get(request.profileId, record)
+                            try {
+                                if (actual != null && expected != null &&
+                                    actual.contentEquals(expected)
+                                ) {
+                                    identityStore.delete(request.profileId, record)
+                                }
+                            } finally {
+                                actual?.fill(0)
                             }
-                        } finally {
-                            actual?.fill(0)
                         }
-                    }
                 }
                 if (!remoteCleanupFailed) {
-                    runCatching {
-                        identityStore.delete(request.profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE)
-                    }
+                    val _ =
+                        runCatching {
+                            identityStore.delete(
+                                request.profileId,
+                                SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE,
+                            )
+                        }
                 }
             }
             if (remoteCleanupFailed) {
-                runCatching {
-                    identityStore.put(
-                        request.profileId,
-                        SecureIdentityStore.Record.PENDING_CLEANUP_SECRET,
-                        checkNotNull(identity),
-                    )
-                }
+                val _ =
+                    runCatching {
+                        identityStore.put(
+                            request.profileId,
+                            SecureIdentityStore.Record.PENDING_CLEANUP_SECRET,
+                            checkNotNull(identity),
+                        )
+                    }
             }
             if (remoteCleanupFailed) throw InitialIdentityCoordinator.Failure("INITIAL_IDENTITY_COMMIT_FAILED")
             val code =
-                (error as? InitialIdentityCoordinator.Failure)?.code ?: when (request.method) {
-                    "zeroTrust" -> zeroTrustErrorCode(error, remoteRegistered)
-                    "registerWithLicense" -> consumerRegistrationErrorCode(error, withLicense = true)
-                    else -> "REGISTRATION_FAILED"
+                (error as? InitialIdentityCoordinator.Failure)?.code ?: when {
+                    // Nothing was registered remotely: a failure here is purely local.
+                    imported != null -> {
+                        "INITIAL_IDENTITY_COMMIT_FAILED"
+                    }
+
+                    request.method == "zeroTrust" -> {
+                        zeroTrustErrorCode(error, remoteRegistered)
+                    }
+
+                    request.method == "registerWithLicense" -> {
+                        consumerRegistrationErrorCode(error, withLicense = true)
+                    }
+
+                    else -> {
+                        "REGISTRATION_FAILED"
+                    }
                 }
             throw InitialIdentityCoordinator.Failure(code)
         } finally {
@@ -2297,12 +2627,17 @@ internal class AndroidEngineMethodHandler(
         val licenseKey = call.argument<String>("license_key")?.trim()
         val team = call.argument<String>("team_name")?.trim()?.lowercase(Locale.ROOT)
         val callbackUri = call.argument<String>("callback_uri")
-        if (method !in setOf("register", "registerWithLicense", "zeroTrust")) {
-            result.error(
-                "FEATURE_REMOVED",
-                "New WARP Secret imports are no longer supported.",
-                null,
-            )
+        val configuration = call.argument<ByteArray>("configuration")
+        if (method !in setOf("register", "registerWithLicense", "zeroTrust", "importConfig") ||
+            (method == "importConfig") != (configuration != null)
+        ) {
+            // Only an import carries a file.
+            configuration?.fill(0)
+            result.error("INVALID_ARGUMENT", "The identity request is malformed.", null)
+            return
+        }
+        if (configuration != null && configuration.isEmpty()) {
+            result.error("IMPORT_FILE_REQUIRED", "Select a config.json file to import.", null)
             return
         }
         if (method == "registerWithLicense" && licenseKey.isNullOrBlank()) {
@@ -2321,6 +2656,7 @@ internal class AndroidEngineMethodHandler(
             return
         }
         if (!engineBridge.isLinked()) {
+            configuration?.fill(0)
             result.error(
                 "ENGINE_UNAVAILABLE",
                 "The Rust identity engine is not linked in this build.",
@@ -2336,6 +2672,7 @@ internal class AndroidEngineMethodHandler(
             var newIdentity: ByteArray? = null
             var newMetadata: ByteArray? = null
             var licenseBytes: ByteArray? = null
+            var imported: ImportedIdentity? = null
             var remoteRegistered = false
             var identityStored = false
             var endpointIps: ZeroTrustEndpointIps? = null
@@ -2350,16 +2687,28 @@ internal class AndroidEngineMethodHandler(
                 if (provider != null && !provider.valid && !provider.repairable) {
                     throw IllegalStateException("Stored identity metadata is invalid")
                 }
-                if (method == "zeroTrust") {
+                if (configuration != null) {
+                    // Never replace credentials that work, and decide the account type
+                    // from the file before anything is journaled or stored.
+                    requireNoHealthyIdentity(profileId)
+                    imported = importUpstreamIdentity(configuration, team.orEmpty(), provider)
+                }
+                val zeroTrust = imported?.zeroTrust ?: (method == "zeroTrust")
+                val organization = imported?.organization ?: team
+                if (zeroTrust) {
                     if (
                         provider != null &&
-                        (provider.provider != "zeroTrust" || provider.organization != team)
+                        (provider.provider != "zeroTrust" || provider.organization != organization)
                     ) {
                         throw UnsupportedOperationException("Identity provider change is unsupported")
                     }
                 } else if (provider != null && provider.provider != "consumer") {
                     throw UnsupportedOperationException("Identity provider change is unsupported")
                 }
+                // Zero Trust always, and an import for either account type, commit through
+                // the journaled replacement: the binding, the registered or shared
+                // endpoint pair and the tier then become durable with the identity.
+                val journaled = zeroTrust || imported != null
 
                 oldIdentity = identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET)
                 oldMetadata = identityStore.get(profileId, SecureIdentityStore.Record.IDENTITY_METADATA)
@@ -2370,8 +2719,20 @@ internal class AndroidEngineMethodHandler(
                         ?.replace('-', '_')
                         ?.takeIf { it.isNotBlank() }
                         ?: Locale.getDefault().toString()
-                when (method) {
-                    "registerWithLicense" -> {
+                when {
+                    imported != null -> {
+                        newIdentity = imported.warpSecret.clone()
+                        newMetadata = imported.metadata.clone()
+                        if (imported.zeroTrust) {
+                            endpointIps =
+                                ZeroTrustEndpointIps(
+                                    ipv4 = checkNotNull(imported.endpointIpv4),
+                                    ipv6 = checkNotNull(imported.endpointIpv6),
+                                )
+                        }
+                    }
+
+                    method == "registerWithLicense" -> {
                         licenseBytes = licenseKey!!.toByteArray(Charsets.UTF_8)
                         newIdentity =
                             engineBridge.registerConsumerWarpWithLicense(locale, licenseKey)
@@ -2381,7 +2742,7 @@ internal class AndroidEngineMethodHandler(
                         newMetadata = consumerIdentityMetadata(newIdentity)
                     }
 
-                    "zeroTrust" -> {
+                    method == "zeroTrust" -> {
                         val envelopeBytes =
                             engineBridge.registerZeroTrustWarp(locale, team!!, callbackUri!!)
                                 ?: throw IllegalStateException(
@@ -2415,13 +2776,14 @@ internal class AndroidEngineMethodHandler(
                         newMetadata = consumerIdentityMetadata(newIdentity)
                     }
                 }
-                remoteRegistered = true
+                // An import registers nothing: a local failure leaves no remote device behind.
+                remoteRegistered = imported == null
 
                 if (identityProvisioningBoundary(profileId) != provider) {
                     throw IllegalStateException("Identity provider boundary changed during registration")
                 }
 
-                if (method == "zeroTrust") {
+                if (journaled) {
                     engineBridge.applyProfileCommand(
                         profileConfigPath,
                         JSONObject()
@@ -2472,26 +2834,35 @@ internal class AndroidEngineMethodHandler(
                     identityStore.delete(profileId, SecureIdentityStore.Record.LICENSE)
                 }
 
-                if (method == "zeroTrust") {
+                if (journaled) {
                     val currentProfile = loadProfile(profileId)
                     val updatedProfile = JSONObject(currentProfile.toString())
-                    endpointIps!!.applyTo(updatedProfile)
-                    engineBridge.applyProfileCommand(
-                        profileConfigPath,
+                    endpointIps?.applyTo(updatedProfile)
+                    val commitCommand =
                         JSONObject()
                             .put("command", "commit_identity_replacement")
                             .put("profile", updatedProfile)
-                            .put("identity_provider", "zero_trust")
-                            .put("organization", team)
-                            .toString(),
-                    ) ?: throw IllegalStateException("Rust did not persist the Zero Trust binding")
-                    replacementCommitted = true
-                    runCatching {
-                        identityStore.delete(
-                            profileId,
-                            SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
-                        )
+                            .put("identity_provider", if (zeroTrust) "zero_trust" else "consumer")
+                    if (zeroTrust) {
+                        commitCommand.put("organization", organization)
+                    } else {
+                        // The pair (if the file has one) and the verified tier are
+                        // written with the binding, in the one commit.
+                        imported?.putConsumerEndpointsInto(commitCommand)
+                        consumerMetadataEntitlement(newMetadata)?.let { commitCommand.put("entitlement", it) }
                     }
+                    engineBridge.applyProfileCommand(
+                        profileConfigPath,
+                        commitCommand.toString(),
+                    ) ?: throw IllegalStateException("Rust did not persist the identity binding")
+                    replacementCommitted = true
+                    val _ =
+                        runCatching {
+                            identityStore.delete(
+                                profileId,
+                                SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
+                            )
+                        }
                     replacementBackupStored = false
                 }
 
@@ -2532,27 +2903,38 @@ internal class AndroidEngineMethodHandler(
                             )
                         }.isSuccess
                     if (acknowledged) {
+                        val _ =
+                            runCatching {
+                                identityStore.delete(
+                                    profileId,
+                                    SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
+                                )
+                            }
+                        replacementBackupStored = false
+                    }
+                }
+                if (replacementBackupStored && !replacementPrepared) {
+                    val _ =
                         runCatching {
                             identityStore.delete(
                                 profileId,
                                 SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
                             )
                         }
-                        replacementBackupStored = false
-                    }
-                }
-                if (replacementBackupStored && !replacementPrepared) {
-                    runCatching {
-                        identityStore.delete(
-                            profileId,
-                            SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY,
-                        )
-                    }
                 }
                 val code =
                     when {
+                        error is ImportFailure -> {
+                            error.code
+                        }
+
                         error is UnsupportedOperationException && !remoteRegistered -> {
                             "IDENTITY_PROVIDER_CHANGE_UNSUPPORTED"
+                        }
+
+                        // A failed import is purely local: it registered nothing remotely.
+                        method == "importConfig" -> {
+                            "PROFILE_STORE_FAILED"
                         }
 
                         method == "zeroTrust" -> {
@@ -2577,6 +2959,8 @@ internal class AndroidEngineMethodHandler(
                 newIdentity?.fill(0)
                 newMetadata?.fill(0)
                 licenseBytes?.fill(0)
+                imported?.close()
+                configuration?.fill(0)
                 initialLease?.close()
             }
         }
@@ -2597,10 +2981,13 @@ internal class AndroidEngineMethodHandler(
         val licenseKey = (arguments["license_key"] as? String)?.trim()
         val team = (arguments["team_name"] as? String)?.trim()?.lowercase(Locale.ROOT)
         val callbackUri = arguments["callback_uri"] as? String
+        val configuration = arguments["configuration"] as? ByteArray
         if (
             profile == null ||
             profileId.isNullOrBlank() ||
-            method !in setOf("register", "registerWithLicense", "zeroTrust") ||
+            method !in setOf("register", "registerWithLicense", "zeroTrust", "importConfig") ||
+            // Only an import carries a file.
+            (method == "importConfig") != (configuration != null) ||
             (method == "registerWithLicense" && licenseKey.isNullOrBlank()) ||
             (
                 method == "zeroTrust" &&
@@ -2612,10 +2999,16 @@ internal class AndroidEngineMethodHandler(
             ) ||
             arguments["terms_accepted"] != true
         ) {
+            configuration?.fill(0)
             result.error("INVALID_ARGUMENT", "The profile identity request is malformed.", null)
             return
         }
+        if (configuration != null && configuration.isEmpty()) {
+            result.error("IMPORT_FILE_REQUIRED", "Select a config.json file to import.", null)
+            return
+        }
         if (!engineBridge.isLinked()) {
+            configuration?.fill(0)
             result.error("ENGINE_UNAVAILABLE", "The Rust identity engine is not linked.", null)
             return
         }
@@ -2626,6 +3019,7 @@ internal class AndroidEngineMethodHandler(
             var bytes: ByteArray? = null
             var metadata: ByteArray? = null
             var licenseBytes: ByteArray? = null
+            var imported: ImportedIdentity? = null
             var remoteRegistered = false
             var committed = false
             var endpointIps: ZeroTrustEndpointIps? = null
@@ -2633,13 +3027,30 @@ internal class AndroidEngineMethodHandler(
             try {
                 initialLease =
                     initialIdentityLease() ?: throw InitialIdentityCoordinator.Failure("INITIAL_IDENTITY_BUSY")
+                if (configuration != null) {
+                    // Everything that can reject the file happens before the profile is prepared.
+                    imported = importUpstreamIdentity(configuration, team.orEmpty(), null)
+                }
+                val zeroTrust = imported?.zeroTrust ?: (method == "zeroTrust")
                 val locale =
                     (arguments["locale"] as? String)
                         ?.replace('-', '_')
                         ?.takeIf { it.isNotBlank() }
                         ?: Locale.getDefault().toString()
-                when (method) {
-                    "registerWithLicense" -> {
+                when {
+                    imported != null -> {
+                        bytes = imported.warpSecret.clone()
+                        metadata = imported.metadata.clone()
+                        if (imported.zeroTrust) {
+                            endpointIps =
+                                ZeroTrustEndpointIps(
+                                    ipv4 = checkNotNull(imported.endpointIpv4),
+                                    ipv6 = checkNotNull(imported.endpointIpv6),
+                                )
+                        }
+                    }
+
+                    method == "registerWithLicense" -> {
                         licenseBytes = licenseKey!!.toByteArray(Charsets.UTF_8)
                         bytes =
                             engineBridge.registerConsumerWarpWithLicense(locale, licenseKey)
@@ -2649,7 +3060,7 @@ internal class AndroidEngineMethodHandler(
                         metadata = consumerIdentityMetadata(bytes)
                     }
 
-                    "zeroTrust" -> {
+                    method == "zeroTrust" -> {
                         val envelopeBytes =
                             engineBridge.registerZeroTrustWarp(locale, team!!, callbackUri!!)
                                 ?: throw IllegalStateException(
@@ -2682,7 +3093,8 @@ internal class AndroidEngineMethodHandler(
                         metadata = consumerIdentityMetadata(bytes)
                     }
                 }
-                remoteRegistered = true
+                // An import registers nothing: a local failure leaves no remote device behind.
+                remoteRegistered = imported == null
 
                 engineBridge.applyProfileCommand(
                     profileConfigPath,
@@ -2719,10 +3131,14 @@ internal class AndroidEngineMethodHandler(
                         .put("profile", committedProfile)
                         .put(
                             "identity_provider",
-                            if (method == "zeroTrust") "zero_trust" else "consumer",
+                            if (zeroTrust) "zero_trust" else "consumer",
                         )
-                if (method == "zeroTrust") {
-                    commitCommand.put("organization", team)
+                if (zeroTrust) {
+                    commitCommand.put("organization", imported?.organization ?: team)
+                } else {
+                    // An imported file's pair is saved as a scene for this account in this same commit.
+                    imported?.putConsumerEndpointsInto(commitCommand)
+                    consumerMetadataEntitlement(metadata)?.let { commitCommand.put("entitlement", it) }
                 }
                 val response =
                     engineBridge.applyProfileCommand(
@@ -2730,31 +3146,47 @@ internal class AndroidEngineMethodHandler(
                         commitCommand.toString(),
                     ) ?: throw IllegalStateException("Rust did not commit the profile")
                 committed = true
-                val responseObject = JSONObject(response)
-                appendIdentityStatuses(responseObject)
-                val catalog = jsonObjectToFlutterMap(responseObject)
+                // The account is saved from here on and is never rolled back: a
+                // remote registration or the user's imported device stays with it.
+                // Only the reply can still fail; read the catalog once more for it.
+                val catalog =
+                    runCatching { flutterCatalog(JSONObject(response)) }
+                        .recoverCatching { flutterCatalog(loadProfileCatalog()) }
+                        .getOrThrow()
                 mainScheduler.post { result.success(catalog) }
             } catch (error: Exception) {
-                if (committed) {
-                    rollbackCommittedProfile(profileId)
-                } else {
-                    if (stored) {
-                        runCatching { identityStore.deleteIdentity(profileId) }
-                    }
+                if (stored && !committed) {
+                    val _ = runCatching { identityStore.deleteIdentity(profileId) }
                 }
                 if (prepared && !committed) {
-                    runCatching {
-                        engineBridge.applyProfileCommand(
-                            profileConfigPath,
-                            JSONObject()
-                                .put("command", "complete_identity_creations")
-                                .put("profile_ids", JSONArray().put(profileId))
-                                .toString(),
-                        )
-                    }
+                    val _ =
+                        runCatching {
+                            engineBridge.applyProfileCommand(
+                                profileConfigPath,
+                                JSONObject()
+                                    .put("command", "complete_identity_creations")
+                                    .put("profile_ids", JSONArray().put(profileId))
+                                    .toString(),
+                            )
+                        }
                 }
                 val code =
                     when {
+                        error is ImportFailure -> {
+                            error.code
+                        }
+
+                        // Saved, but its catalog could not be read back. Flutter
+                        // reloads the account list after this error.
+                        committed -> {
+                            "PROFILE_STORE_FAILED"
+                        }
+
+                        // A failed import is purely local: it registered nothing remotely.
+                        method == "importConfig" -> {
+                            "PROFILE_STORE_FAILED"
+                        }
+
                         method == "zeroTrust" -> {
                             zeroTrustErrorCode(error, remoteRegistered)
                         }
@@ -2774,7 +3206,9 @@ internal class AndroidEngineMethodHandler(
                 mainScheduler.post {
                     result.error(
                         code,
-                        if (code == "PROFILE_STORE_FAILED") {
+                        if (committed) {
+                            "The account was saved, but the account list could not be read."
+                        } else if (code == "PROFILE_STORE_FAILED") {
                             "The profile and its identity could not be saved safely."
                         } else {
                             identityProvisioningErrorMessage(code)
@@ -2786,8 +3220,36 @@ internal class AndroidEngineMethodHandler(
                 bytes?.fill(0)
                 metadata?.fill(0)
                 licenseBytes?.fill(0)
+                imported?.close()
+                configuration?.fill(0)
                 initialLease?.close()
             }
+        }
+    }
+
+    /** `ready`, `missing`, or `invalid`: what the account's stored credentials allow. */
+    private fun identityState(
+        profileId: String,
+        provider: StoredIdentityProvider,
+        zeroTrustEndpointReady: Boolean,
+    ): String {
+        if (profileId.isBlank()) return "invalid"
+        var identity: ByteArray? = null
+        return try {
+            identity = identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET)
+            when {
+                identity == null -> "missing"
+
+                engineBridge.validateWarpSecret(identity) == warpSecretOkCode &&
+                    provider.valid &&
+                    (provider.provider != "zeroTrust" || zeroTrustEndpointReady) -> "ready"
+
+                else -> "invalid"
+            }
+        } catch (_: Exception) {
+            "invalid"
+        } finally {
+            identity?.fill(0)
         }
     }
 
@@ -2802,28 +3264,7 @@ internal class AndroidEngineMethodHandler(
             val zeroTrustEndpointReady =
                 !profile.has("zero_trust_endpoint_ready") ||
                     profile.optBoolean("zero_trust_endpoint_ready", true)
-            val state =
-                if (profileId.isBlank()) {
-                    "invalid"
-                } else {
-                    var identity: ByteArray? = null
-                    try {
-                        identity = identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET)
-                        when {
-                            identity == null -> "missing"
-
-                            engineBridge.validateWarpSecret(identity) == warpSecretOkCode &&
-                                provider.valid &&
-                                (provider.provider != "zeroTrust" || zeroTrustEndpointReady) -> "ready"
-
-                            else -> "invalid"
-                        }
-                    } catch (_: Exception) {
-                        "invalid"
-                    } finally {
-                        identity?.fill(0)
-                    }
-                }
+            val state = identityState(profileId, provider, zeroTrustEndpointReady)
             try {
                 if (profileId.isNotBlank()) {
                     pendingCleanup =
@@ -2875,6 +3316,128 @@ internal class AndroidEngineMethodHandler(
         }
     }
 
+    /** A rejected `config.json` import; [code] is what Flutter maps to a message and carries no file content. */
+    private class ImportFailure(
+        val code: String,
+    ) : Exception(code)
+
+    /**
+     * What a validated upstream `config.json` yields (see `config_transfer.rs`).
+     * Only [warpSecret] and [metadata] are secret; [close] wipes them.
+     *
+     * A Zero Trust file always carries its own required pair. A Consumer file's
+     * pair is optional and, when present, is saved as a scene bound to the
+     * account in the same atomic commit that binds the identity. The shared
+     * endpoint every Consumer account dials is not changed.
+     */
+    private class ImportedIdentity(
+        val warpSecret: ByteArray,
+        val metadata: ByteArray,
+        val zeroTrust: Boolean,
+        val organization: String?,
+        val entitlement: String?,
+        val endpointIpv4: String?,
+        val endpointIpv6: String?,
+    ) : AutoCloseable {
+        /** The label the persisted first-run journal accepts for this account type. */
+        val journalMethod: String get() = if (zeroTrust) "zeroTrust" else "register"
+
+        override fun close() {
+            warpSecret.fill(0)
+            metadata.fill(0)
+        }
+
+        /**
+         * The Consumer pair (if the file has one) and the verified tier, for a
+         * commit command. The tier is sent whether or not there is a pair: the
+         * commit replaces the account's tier, and an unverified one clears it.
+         */
+        fun putConsumerEndpointsInto(command: JSONObject) {
+            if (zeroTrust) return
+            endpointIpv4?.let { command.put("consumer_endpoint_ipv4", it) }
+            endpointIpv6?.let { command.put("consumer_endpoint_ipv6", it) }
+            entitlement?.let { command.put("entitlement", it) }
+        }
+    }
+
+    /**
+     * Validates the bytes of a user-selected file through the native parser and
+     * decides the account type. [bound] is the provider boundary of the account
+     * being repaired (null for a new account). Everything that can fail does so
+     * here, before any journal, record, or profile exists.
+     */
+    private fun importUpstreamIdentity(
+        configuration: ByteArray,
+        requestedTeam: String,
+        bound: StoredIdentityProvider?,
+    ): ImportedIdentity {
+        val envelopeBytes =
+            try {
+                engineBridge.importUpstreamConfig(
+                    configuration,
+                    requestedTeam,
+                    bound?.provider.orEmpty(),
+                    bound?.organization.orEmpty(),
+                ) ?: throw ImportFailure("IMPORT_UNAVAILABLE")
+            } catch (error: ImportFailure) {
+                throw error
+            } catch (error: Exception) {
+                throw ImportFailure(error.message?.takeIf { it in IMPORT_NATIVE_CODES } ?: "IMPORT_UNAVAILABLE")
+            }
+        var secret: ByteArray? = null
+        try {
+            val envelope = JSONObject(envelopeBytes.toString(Charsets.UTF_8))
+            val zeroTrust =
+                when (envelope.getString("provider")) {
+                    "zero_trust" -> true
+                    "consumer" -> false
+                    else -> throw ImportFailure("IMPORT_CONFIG_INVALID")
+                }
+            val organization = envelope.optString("organization").takeIf { it.isNotEmpty() }
+            val ipv4 = envelope.optString("endpoint_v4").takeIf { it.isNotEmpty() }
+            val ipv6 = envelope.optString("endpoint_v6").takeIf { it.isNotEmpty() }
+            if (zeroTrust != (organization != null) || (zeroTrust && (ipv4 == null || ipv6 == null))) {
+                throw ImportFailure("IMPORT_CONFIG_INVALID")
+            }
+            secret = envelope.getString("warp_secret").toByteArray(Charsets.UTF_8)
+            val imported =
+                ImportedIdentity(
+                    secret,
+                    envelope.getString("identity_metadata").toByteArray(Charsets.UTF_8),
+                    zeroTrust,
+                    organization,
+                    envelope.optString("entitlement").takeIf { it == "free" || it == "warp_plus" },
+                    ipv4,
+                    ipv6,
+                )
+            secret = null
+            return imported
+        } catch (error: ImportFailure) {
+            throw error
+        } catch (_: Exception) {
+            throw ImportFailure("IMPORT_CONFIG_INVALID")
+        } finally {
+            secret?.fill(0)
+            envelopeBytes.fill(0)
+        }
+    }
+
+    /**
+     * An import repairs an account whose credentials are missing or unusable.
+     * It never replaces working ones: that would silently discard a device
+     * registration the user may still depend on.
+     */
+    private fun requireNoHealthyIdentity(profileId: String) {
+        val catalog = loadProfileCatalog()
+        val profile = profileFromCatalog(catalog, profileId)
+        val provider = storedIdentityProvider(profileId, profile)
+        val zeroTrustEndpointReady =
+            !profile.has("zero_trust_endpoint_ready") || profile.optBoolean("zero_trust_endpoint_ready", true)
+        if (identityState(profileId, provider, zeroTrustEndpointReady) == "ready") {
+            throw ImportFailure("IMPORT_IDENTITY_EXISTS")
+        }
+    }
+
     private fun consumerIdentityMetadata(identityJson: ByteArray?): ByteArray {
         val entitlement =
             runCatching {
@@ -2921,35 +3484,14 @@ internal class AndroidEngineMethodHandler(
     private fun profileFromCatalog(
         catalog: JSONObject,
         profileId: String,
-    ): JSONObject {
-        val profiles = catalog.getJSONArray("profiles")
-        for (index in 0 until profiles.length()) {
-            val profile = profiles.getJSONObject(index)
-            if (profile.optString("id") == profileId) return profile
-        }
-        throw IllegalStateException("Profile does not exist")
-    }
+    ): JSONObject = CurrentAccountProfile.find(catalog, profileId) ?: error("Profile does not exist")
 
     private fun loadProfile(profileId: String): JSONObject = profileFromCatalog(loadProfileCatalog(), profileId)
 
-    private fun rollbackCommittedProfile(profileId: String) {
-        runCatching {
-            engineBridge.applyProfileCommand(
-                profileConfigPath,
-                JSONObject()
-                    .put("command", "delete_profile")
-                    .put("profile_id", profileId)
-                    .toString(),
-            ) ?: throw IllegalStateException("Rust did not mark the profile for rollback")
-            identityStore.deleteIdentity(profileId)
-            engineBridge.applyProfileCommand(
-                profileConfigPath,
-                JSONObject()
-                    .put("command", "complete_identity_deletions")
-                    .put("profile_ids", JSONArray().put(profileId))
-                    .toString(),
-            ) ?: throw IllegalStateException("Rust did not complete the profile rollback")
-        }
+    /** A profile catalog with each account's identity status, as Flutter reads it. */
+    private fun flutterCatalog(catalog: JSONObject): Map<String, Any?> {
+        appendIdentityStatuses(catalog)
+        return jsonObjectToFlutterMap(catalog)
     }
 
     private fun zeroTrustErrorCode(
@@ -3111,6 +3653,38 @@ internal class AndroidEngineMethodHandler(
 
             "INVALID_LICENSE_KEY" -> {
                 "The WARP License Key could not be applied."
+            }
+
+            "PROFILE_STORE_FAILED" -> {
+                "The account and its identity could not be saved safely."
+            }
+
+            "IMPORT_CONFIG_INVALID" -> {
+                "The file is not a usable usque config.json."
+            }
+
+            "IMPORT_CONFIG_TOO_LARGE" -> {
+                "The file is too large to be a config.json."
+            }
+
+            "IMPORT_ZERO_TRUST_TEAM_REQUIRED" -> {
+                "Enter the organization team name for this file."
+            }
+
+            "IMPORT_ZERO_TRUST_ENDPOINT_REQUIRED" -> {
+                "An organization config.json must contain both endpoint_v4 and endpoint_v6."
+            }
+
+            "IMPORT_CREDENTIALS_REJECTED" -> {
+                "Cloudflare rejected the credentials in this file."
+            }
+
+            "IMPORT_IDENTITY_EXISTS" -> {
+                "This account already has working sign-in information, so the file was not imported."
+            }
+
+            "IMPORT_UNAVAILABLE" -> {
+                "This version cannot import a config.json."
             }
 
             else -> {
@@ -3277,6 +3851,58 @@ internal class AndroidEngineMethodHandler(
         }
     }
 
+    private fun retry(
+        call: MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        if (!engineBridge.isReady()) {
+            result.error(
+                "ENGINE_UNAVAILABLE",
+                "The Rust data channel is not available; no VPN interface was created.",
+                null,
+            )
+            return
+        }
+        val continuous = call.argument<Boolean>("continuous") == true
+        val intent = connectionIntent.incrementAndGet()
+        activityCommands.cancelPendingVpnConnection(
+            "VPN_PERMISSION_CANCELLED",
+            "A newer connection was requested.",
+        )
+        identityExecutor.execute {
+            val mode =
+                try {
+                    val catalog =
+                        requireNotNull(
+                            engineBridge.applyProfileCommand(profileConfigPath, """{"command":"list_profiles"}"""),
+                        )
+                    val profileJson = requireNotNull(CurrentAccountProfile.read(catalog))
+                    VpnReconfigure.canonicalMode(VpnReconfigure.tunnelFrontendEnabled(profileJson))
+                } catch (_: Exception) {
+                    null
+                }
+            mainScheduler.post {
+                if (intent != connectionIntent.get() || controlClient.isClosed) {
+                    result.error("ENGINE_REQUEST_CANCELLED", "The connection request was cancelled.", null)
+                } else if (mode == null) {
+                    result.error(
+                        "PROFILE_STORE_FAILED",
+                        "The saved account could not be loaded.",
+                        null,
+                    )
+                } else {
+                    activityCommands.retryAfterValidation(mode, result) {
+                        if (intent != connectionIntent.get() || controlClient.isClosed) {
+                            result.error("ENGINE_REQUEST_CANCELLED", "The connection request was cancelled.", null)
+                        } else {
+                            controlClient.requestRetry(result, continuous)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun connect(
         call: MethodCall,
         result: MethodChannel.Result,
@@ -3312,6 +3938,9 @@ internal class AndroidEngineMethodHandler(
         val intent = connectionIntent.incrementAndGet()
         identityExecutor.execute {
             try {
+                // The session hydrates a bound subscription for the account's
+                // current tier; mirror the verified entitlement first.
+                val _ = runCatching { syncConsumerEntitlements() }
                 val catalog =
                     requireNotNull(
                         engineBridge.applyProfileCommand(profileConfigPath, """{"command":"list_profiles"}"""),

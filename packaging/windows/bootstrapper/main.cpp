@@ -1299,7 +1299,7 @@ class Application final : public CBootstrapperApplicationBase {
 
   void DelegateUninstall() {
     if (preview_) { page_ = Page::complete; action_ = BOOTSTRAPPER_ACTION_UNINSTALL; Render(); return; }
-    if (!UnelevatedInteractiveUser()) { Fail(E_ACCESSDENIED, "elevated_options", true); return; }
+    if (!UninstallDelegationAllowed()) { Fail(E_ACCESSDENIED, "elevated_options", true); return; }
     const auto folder = RegistryString(HKEY_LOCAL_MACHINE, L"Software\\Usque", L"InstallLocation");
     if (!ValidInstallFolder(folder)) { Fail(E_INVALIDARG, "uninstall_helper_failed", true); return; }
     DWORD error = 0;

@@ -201,9 +201,10 @@ The Agent writes bounded, non-authoritative `recovery-events-v1.jsonl` beside
 its protected journal (at most 1 MiB). It records step results, durations,
 allowlisted API names, numeric errors and optional device/interface observations,
 not raw messages, receipts, addresses or identities. Logging failure never
-prevents cleanup. True uninstall removes the two allowlisted recovery evidence
-files (`recovery-events-v1.jsonl` and `recovery-trace-v1.jsonl`) only after
-the authoritative journal is clean. Engine logs mirror allowlisted adapter
+prevents cleanup. True uninstall removes the fixed `Usque\agent` directory,
+including both evidence files (`recovery-events-v1.jsonl` and
+`recovery-trace-v1.jsonl`), only after the authoritative journal is clean. An
+unfinished or unreadable journal is retained together with its evidence. Engine logs mirror allowlisted adapter
 failure details, while the UI shows localized cleanup context without raw data.
 
 `InspectPlatformState` optionally includes `recovery_diagnostics` at field 18;
@@ -258,13 +259,13 @@ supplemental checks are not a publication prerequisite.
 
 ## Protected release runners
 
-For the `v0.3.5` candidate, record unavailable isolated checks as `not_run` against the final
+For the `v0.4.0` candidate, record unavailable isolated checks as `not_run` against the final
 candidate. Historical setup, DNS, branding or endpoint-validation records may
 describe earlier commits or uncommitted source; their passing deterministic
 checks do not transfer to a new signed package. Any supplemental release
 evidence must bind the exact staged package manifest and commit. The current
 version contract and checks are described in the
-[preparation](RELEASE.md#preparing-v035); the
+[preparation](RELEASE.md#preparing-v040); the
 [v0.3.4 readiness review](RELEASE_V0.3.4_READINESS.md) remains historical. Optional
 protected-runner results do not gate publication, and cannot substitute for
 required CI, compile-only, signing, package or provenance checks.

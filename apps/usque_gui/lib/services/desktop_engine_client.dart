@@ -37,10 +37,12 @@ class DesktopEngineClient
         ProtonVpnClient,
         ProtonHumanVerificationClient,
         InitialIdentityClient,
+        IdentityConfigurationClient,
         LinuxServiceClient,
         MacosServiceClient,
         MacosKeychainClient,
-        AdsRulesClient {
+        AdsRulesClient,
+        EndpointSubscriptionClient {
   @override
   Future<MacosServiceState> getMacosServiceState() async =>
       MacosServiceState.fromMap(
@@ -165,6 +167,106 @@ class DesktopEngineClient
   });
 
   @override
+  Future<IdentityConfigurationFile?> pickIdentityConfiguration() =>
+      pickIdentityConfigurationFile();
+
+  /// `IdentityProvisioning` for the import method, encoded. The file travels
+  /// as the request's secret bytes; the optional team name is the only other
+  /// input. The caller overwrites the result once the request is sent.
+  Uint8List _configurationProvisioning(
+    IdentityConfigurationFile file,
+    String? teamName,
+  ) {
+    final provisioning = ControlPayloadWriter()
+      ..enumeration(
+        1,
+        _identityProvisioningWireValue(IdentityProvisioningMethod.importConfig),
+      )
+      ..bytes(2, file.bytes)
+      ..boolean(3, true)
+      ..string(4, Platform.localeName);
+    final team = teamName?.trim() ?? '';
+    if (team.isNotEmpty) {
+      provisioning.message(
+        7,
+        (ControlPayloadWriter()..string(1, team)).takeBytes(),
+      );
+    }
+    return provisioning.takeBytes();
+  }
+
+  void _wipeBuffer(Uint8List bytes) => bytes.fillRange(0, bytes.length, 0);
+
+  @override
+  Future<InitialIdentityState> initializeIdentityFromConfiguration(
+    UsqueProfile profile, {
+    required String operationId,
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) => _serialized(() async {
+    final provisioning = _configurationProvisioning(file, teamName);
+    final encoded =
+        (ControlPayloadWriter()
+              ..string(1, operationId)
+              ..string(2, profile.id)
+              ..message(3, provisioning))
+            .takeBytes();
+    try {
+      return _requireInitialIdentityState(await _request(49, encoded));
+    } finally {
+      _wipeBuffer(provisioning);
+      _wipeBuffer(encoded);
+    }
+  });
+
+  @override
+  Future<ProfileCatalog> createProfileFromConfiguration(
+    UsqueProfile profile, {
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) => _serialized(() async {
+    final provisioning = _configurationProvisioning(file, teamName);
+    final encoded =
+        (ControlPayloadWriter()
+              ..message(1, _codec.encodeProfile(profile))
+              ..message(2, provisioning))
+            .takeBytes();
+    try {
+      return _codec.requireProfileCatalog(await _request(26, encoded));
+    } finally {
+      _wipeBuffer(provisioning);
+      _wipeBuffer(encoded);
+    }
+  });
+
+  @override
+  Future<void> provisionIdentityFromConfiguration(
+    UsqueProfile profile, {
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) => _serialized(() async {
+    final payload = ControlPayloadWriter()
+      ..string(1, profile.id)
+      ..bytes(2, file.bytes)
+      ..boolean(3, true)
+      ..string(4, Platform.localeName)
+      ..enumeration(
+        7,
+        _identityProvisioningWireValue(IdentityProvisioningMethod.importConfig),
+      );
+    final team = teamName?.trim() ?? '';
+    if (team.isNotEmpty) {
+      payload.message(8, (ControlPayloadWriter()..string(1, team)).takeBytes());
+    }
+    final encoded = payload.takeBytes();
+    try {
+      await _request(23, encoded);
+    } finally {
+      _wipeBuffer(encoded);
+    }
+  });
+
+  @override
   Future<InitialIdentityState> getInitialIdentityState(
     String profileId, {
     bool allowKeychainInteraction = false,
@@ -200,6 +302,97 @@ class DesktopEngineClient
         }
         return result;
       });
+
+  @override
+  Future<Map<String, Object?>> endpointSubscriptionCommand(
+    Map<String, Object?> request,
+  ) {
+    Future<Map<String, Object?>> send() async {
+      final initial = await _subscriptionRequest(request);
+      if (initial['next_offset'] == null) return initial;
+      var catalog = initial;
+      for (var retries = 0; ; retries++) {
+        try {
+          return {...initial, ...await _completeSubscriptionCatalog(catalog)};
+        } on EngineException catch (error) {
+          if (error.code != 'SUBSCRIPTION_STALE_REVISION' || retries == 2) {
+            rethrow;
+          }
+          // Only the read is retried. Keep the original mutation receipt.
+          catalog = await _subscriptionRequest({'action': 'list'});
+        }
+      }
+    }
+
+    // Binding changes join the profile mutation order. Downloads, probes,
+    // reads and cancellations run beside it: a 15 s download must neither
+    // block other IPC nor delay the cancellation meant to stop it. The
+    // Engine serializes its own catalogue and settings transactions.
+    return _serializedSubscriptionActions.contains(request['action'])
+        ? _serialized(send)
+        : send();
+  }
+
+  Future<Map<String, Object?>> _subscriptionRequest(
+    Map<String, Object?> request,
+  ) async {
+    final payload = ControlPayloadWriter()..string(1, jsonEncode(request));
+    final result = (await _request(
+      54,
+      payload.takeBytes(),
+    )).endpointSubscription;
+    return result ??
+        (throw const EngineException(
+          'SUBSCRIPTION_RESULT_UNKNOWN',
+          'The endpoint subscription result could not be confirmed.',
+        ));
+  }
+
+  Future<Map<String, Object?>> _completeSubscriptionCatalog(
+    Map<String, Object?> first,
+  ) async {
+    if (first['next_offset'] == null) return {...first, 'next_offset': null};
+    const invalidPage = EngineException(
+      'ENGINE_IPC_INVALID_RESPONSE',
+      'The endpoint subscription page could not be decoded.',
+    );
+    final revision = first['catalog_revision'];
+    final firstEntries = first['subscriptions'];
+    if (revision is! String || revision.isEmpty || firstEntries is! List) {
+      throw invalidPage;
+    }
+    final entries = <Object?>[...firstEntries];
+    var offset = first['next_offset'];
+    while (offset != null) {
+      if (offset is! int ||
+          offset != entries.length ||
+          offset < 1 ||
+          offset >= 32) {
+        throw invalidPage;
+      }
+      final page = await _subscriptionRequest({
+        'action': 'list_page',
+        'catalog_revision': revision,
+        'offset': offset,
+      });
+      final pageEntries = page['subscriptions'];
+      if (page['catalog_revision'] != revision ||
+          pageEntries is! List ||
+          pageEntries.isEmpty ||
+          offset + pageEntries.length > 32) {
+        throw invalidPage;
+      }
+      entries.addAll(pageEntries);
+      offset = page['next_offset'];
+    }
+    return {...first, 'subscriptions': entries, 'next_offset': null};
+  }
+
+  static const _serializedSubscriptionActions = {
+    'select_endpoint',
+    'deactivate',
+    'delete',
+  };
 
   @override
   Future<Map<Object?, Object?>> warpWireguard(Map<String, Object?> request) =>
@@ -285,6 +478,7 @@ class DesktopEngineClient
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) => _serialized(() async {
     final request = ControlPayloadWriter()
       ..string(1, countryCode ?? '')
@@ -292,7 +486,8 @@ class DesktopEngineClient
       ..unsigned(3, offset)
       ..unsigned(4, limit)
       ..boolean(6, favoritesOnly)
-      ..boolean(7, statusOnly);
+      ..boolean(7, statusOnly)
+      ..string(8, sort.wireName);
     final response = await _request(43, request.takeBytes());
     return response.vpnGateDirectory ??
         (throw const EngineException(
@@ -367,6 +562,26 @@ class DesktopEngineClient
   Future<void> _requestTail = Future<void>.value();
   int _connectionIntent = 0;
   bool _continuousConnection = false;
+  String? _lastObservedErrorSignature;
+  int _nonErrorObservationEpoch = 0;
+
+  void _observeSnapshot(EngineSnapshot? snapshot) {
+    if (snapshot == null) return;
+    if (snapshot.phase != ConnectionPhase.error) {
+      _nonErrorObservationEpoch += 1;
+    }
+    _lastObservedErrorSignature = snapshot.connectionErrorKey;
+  }
+
+  static bool _isAuthoritativeRecoveryError(String? code) => switch (code) {
+    'WINDOWS_RECOVERY_BLOCKED' ||
+    'WINDOWS_RECOVERY_EXHAUSTED' ||
+    'WINDOWS_RECOVERY_CONFLICT' ||
+    'WINDOWS_RECOVERY_TIMEOUT' ||
+    'WINDOWS_RECOVERY_FAILED' ||
+    'WINDOWS_RECOVERY_UNSUPPORTED' => true,
+    _ => false,
+  };
 
   @override
   bool get supportsSnapshotEvents => _transport.supportsSnapshotEvents;
@@ -377,7 +592,9 @@ class DesktopEngineClient
       StreamTransformer<Uint8List, EngineSnapshotEvent>.fromHandlers(
         handleData: (Uint8List value, EventSink<EngineSnapshotEvent> sink) {
           try {
-            sink.add(_codec.decodeEvent(value));
+            final event = _codec.decodeEvent(value);
+            _observeSnapshot(event.snapshot);
+            sink.add(event);
           } on Object catch (error) {
             debugPrint('Usque: ignored invalid engine event frame ($error).');
           }
@@ -605,7 +822,14 @@ class DesktopEngineClient
 
   @override
   Future<String?> exportWarpSecret(String profileId) async {
-    final destination = await _transport.selectWarpSecretDestination();
+    // An Engine without config.json import writes its own secret format, so
+    // the save dialog must not suggest the upstream file name for it.
+    final capabilities = await getCapabilities();
+    final destination = await _transport.selectWarpSecretDestination(
+      suggestedName: (capabilities?.warpConfigImport ?? false)
+          ? 'config.json'
+          : 'usque-warp-secret.json',
+    );
     if (destination == null || destination.isEmpty) return null;
     final payload = ControlPayloadWriter()
       ..string(1, profileId)
@@ -722,6 +946,7 @@ class DesktopEngineClient
         'The Engine did not confirm disconnection cleanup. Retry Disconnect.',
       );
     }
+    _observeSnapshot(snapshot);
     return snapshot;
   }
 
@@ -744,7 +969,9 @@ class DesktopEngineClient
   Future<EngineSnapshot> snapshot() {
     return _serialized(() async {
       final response = await _request(10, Uint8List(0));
-      return response.snapshot ?? const EngineSnapshot();
+      final snapshot = response.snapshot ?? const EngineSnapshot();
+      _observeSnapshot(snapshot);
+      return snapshot;
     });
   }
 
@@ -1082,12 +1309,16 @@ class DesktopEngineClient
     Uint8List payload, {
     required int connectionIntent,
   }) async {
+    final previousErrorSignature = _lastObservedErrorSignature;
+    final previousObservationEpoch = _nonErrorObservationEpoch;
     try {
-      return await _request(
+      final response = await _request(
         payloadField,
         payload,
         connectionIntent: connectionIntent,
       );
+      _observeSnapshot(response.snapshot);
+      return response;
     } on EngineException catch (error) {
       if (!_continuousConnection || error.code != 'ENGINE_REQUEST_TIMEOUT') {
         rethrow;
@@ -1098,9 +1329,19 @@ class DesktopEngineClient
         connectionIntent: connectionIntent,
       );
       final snapshot = observed.snapshot;
+      _observeSnapshot(snapshot);
       if (snapshot != null &&
           (snapshot.isTransitional || snapshot.isConnected)) {
         return observed;
+      }
+      if (snapshot != null && snapshot.phase == ConnectionPhase.error) {
+        final observedSignature = snapshot.connectionErrorKey;
+        if (observedSignature != null &&
+            (_isAuthoritativeRecoveryError(snapshot.errorCode) ||
+                observedSignature != previousErrorSignature ||
+                _nonErrorObservationEpoch != previousObservationEpoch)) {
+          return observed;
+        }
       }
       rethrow;
     }
@@ -1269,6 +1510,8 @@ Duration linuxRequestTimeoutForPayload(int payloadField) {
     47,
     48,
     49,
+    // Probes and entitlement checks read the account identity.
+    54,
   };
   if (keyringOperations.contains(payloadField)) {
     return base + const Duration(seconds: 360);
@@ -1314,6 +1557,8 @@ Duration requestTimeoutForPayload(int payloadField) {
       // Checksum and rules downloads each try up to three 30-second hosts;
       // allow another 15 seconds for validation, cache commit and IPC reporting.
       return const Duration(seconds: 195);
+    case 54:
+      return const Duration(seconds: 30);
     default:
       return const Duration(seconds: 5);
   }
@@ -1324,5 +1569,6 @@ int _identityProvisioningWireValue(IdentityProvisioningMethod method) {
     IdentityProvisioningMethod.register => 1,
     IdentityProvisioningMethod.registerWithLicense => 3,
     IdentityProvisioningMethod.zeroTrust => 4,
+    IdentityProvisioningMethod.importConfig => 2,
   };
 }

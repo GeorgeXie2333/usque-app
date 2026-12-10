@@ -147,7 +147,7 @@ const Map<String, String> kPtCatalog = <String, String>{
   'show_license': 'Mostrar chave de licença',
   'hide_license': 'Ocultar chave de licença',
   'license_copied': 'Chave de licença copiada',
-  'warp_secret_saved': 'Dados de login WARP salvos em',
+  'warp_secret_saved': 'config.json salvo em',
   'create': 'Criar',
   'cancel': 'Cancelar',
   'active': 'Ativo',
@@ -267,7 +267,7 @@ const Map<String, String> kPtCatalog = <String, String>{
   'copy_license': 'Copiar chave de licença',
   'change_license': 'Alterar chave de licença',
   'unbind_license': 'Voltar ao WARP Free',
-  'export_warp_secret': 'Exportar dados de login WARP',
+  'export_warp_secret': 'Exportar config.json',
   'close': 'Fechar',
   'advanced': 'Configurações avançadas de rede',
   'advanced_subtitle': 'Endpoints, DNS, MTU e roteamento.',
@@ -330,6 +330,14 @@ const Map<String, String> kPtCatalog = <String, String>{
       'Se “VPN sempre ativa” e “Bloquear conexões sem VPN” estiverem ativados, os aplicativos que você não selecionar serão bloqueados, não enviados para fora do túnel.',
   'per_app_proxy_tunnel_hint':
       'Entra em vigor quando a VPN está ativada. Os proxies SOCKS5 e HTTP não filtram por aplicativo.',
+  'per_app_bypass_enable': 'Ignorar aplicativos selecionados',
+  'per_app_bypass_on': 'Ignorando {count} aplicativos',
+  'per_app_bypass_help':
+      'Os aplicativos marcados se conectam diretamente, sem a VPN. Todos os outros, inclusive os recém-instalados, usam a VPN.',
+  'per_app_bypass_scope':
+      'Aplicativos ignorados não passam pelo Usque, então o DNS, o bloqueio de anúncios e as regras de roteamento dele não se aplicam a eles.',
+  'per_app_bypass_lockdown_help':
+      'Se “VPN sempre ativa” e “Bloquear conexões sem VPN” estiverem ativados, os aplicativos ignorados serão bloqueados em vez de se conectarem diretamente.',
   'per_app_search': 'Pesquisar aplicativos',
   'per_app_show_system': 'Mostrar aplicativos do sistema',
   'per_app_select_visible': 'Selecionar visíveis',
@@ -356,7 +364,7 @@ const Map<String, String> kPtCatalog = <String, String>{
       'Verifique problemas de conexão, exporte registros e gerencie os dados locais.',
   'engine_status': 'Informações da conexão',
   'version': 'Versão',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'Logs locais',
   'export_diagnostics': 'Exportar pacote de diagnóstico',
   'diagnostics_saved': 'Pacote de diagnóstico salvo em',
@@ -406,6 +414,10 @@ const Map<String, String> kPtCatalog = <String, String>{
   'bypass_unsupported':
       'Esta versão do Usque não suporta destinos diretos personalizados. Procure atualizações em Configurações.',
   'bypass_limit': 'Máximo de 256 regras de endereços e 256 domínios.',
+  'routing_limit':
+      'Máximo de 4096 regras de endereços e 4096 domínios, com até 384 KB de texto de regras no total.',
+  'routing_search': 'Pesquisar regras',
+  'routing_show_more': 'Mostrar mais ({count} restantes)',
   'bypass_line_error': 'Linha {line}: {reason}',
   'bypass_summary': '{countries} regiões · {targets} destinos personalizados',
   'geo_direct_help':

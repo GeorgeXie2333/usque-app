@@ -242,24 +242,48 @@ func matchesInstalledMacosService(root: URL, contents: URL) -> Bool {
 enum DesktopConfigurationFiles {
   static let maximumCount = 128
   static let maximumBytes = 128 * 1024
+  /// A real upstream config.json is about 1.5 KiB; every layer accepts at most
+  /// this much.
+  static let maximumWarpConfigurationBytes = 32 * 1024
 
   /// Read at most one byte beyond the limit, including files that grow while
   /// open. The selected basename is the only path information sent to Dart.
   static func read(_ url: URL) -> (name: String, bytes: Data?, error: String?) {
+    read(url, limit: maximumBytes, tooLarge: "CHAIN_FILE_TOO_LARGE", readFailed: "CHAIN_FILE_READ_FAILED")
+  }
+
+  /// The file name the export save panel starts with. Only the two names the
+  /// app suggests are taken: an upstream config.json, or the secret file of an
+  /// Engine that cannot import one. Anything else falls back to config.json.
+  static func warpSecretExportName(_ suggested: Any?) -> String {
+    (suggested as? String) == "usque-warp-secret.json" ? "usque-warp-secret.json" : "config.json"
+  }
+
+  /// The one config.json chosen for an account import, with its own limit and
+  /// error codes.
+  static func readWarpConfiguration(_ url: URL) -> (name: String, bytes: Data?, error: String?) {
+    read(
+      url, limit: maximumWarpConfigurationBytes,
+      tooLarge: "IMPORT_CONFIG_TOO_LARGE", readFailed: "IMPORT_FILE_READ_FAILED")
+  }
+
+  private static func read(
+    _ url: URL, limit: Int, tooLarge: String, readFailed: String
+  ) -> (name: String, bytes: Data?, error: String?) {
     let name = url.lastPathComponent
     guard url.isFileURL,
       let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
       values.isRegularFile == true,
       let file = try? FileHandle(forReadingFrom: url)
-    else { return (name, nil, "CHAIN_FILE_READ_FAILED") }
+    else { return (name, nil, readFailed) }
     defer { try? file.close() }
     do {
-      let bytes = try file.read(upToCount: maximumBytes + 1) ?? Data()
-      guard bytes.count <= maximumBytes else { return (name, nil, "CHAIN_FILE_TOO_LARGE") }
-      guard !bytes.isEmpty else { return (name, nil, "CHAIN_FILE_READ_FAILED") }
+      let bytes = try file.read(upToCount: limit + 1) ?? Data()
+      guard bytes.count <= limit else { return (name, nil, tooLarge) }
+      guard !bytes.isEmpty else { return (name, nil, readFailed) }
       return (name, bytes, nil)
     } catch {
-      return (name, nil, "CHAIN_FILE_READ_FAILED")
+      return (name, nil, readFailed)
     }
   }
 }

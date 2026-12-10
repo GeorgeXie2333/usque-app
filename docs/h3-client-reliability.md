@@ -107,6 +107,28 @@ revalidation policy. The finite discovery-error and revalidation budgets remain
 in force. Confirmed insufficient IPv6 minimum MTU still follows the existing
 fail-closed termination policy.
 
+A successful CONNECT response alone does not make an H3 candidate ready. Its
+current, acknowledged DATAGRAM capacity must also carry IPv6's 1280-byte minimum
+after QUIC/HTTP framing. An unfinished search below this floor waits within the
+existing candidate deadline; a confirmed insufficient limit rejects that path
+before it can win the endpoint/transport race or report a connected session.
+
+The rejection is `H3DatagramUnavailable` with a non-retryable session result and
+the existing HTTP/2 advice. It is local to that candidate: another endpoint or
+permitted address family can still win, and Auto can select H2. Exhaustion
+retains the capacity rejection instead of turning it into a retryable generic
+EOF. Authentication, identity, pin and socket-protection evidence keep their
+existing priority and cleanup rules, including during losing-candidate cleanup.
+Before a winner exists, an exhausted capacity rejection still identifies H3 so
+Auto retains permission to retry other carriers; an explicit H3 selection stops.
+
+An active H3 path that later confirms insufficient capacity still terminates;
+it never sends an oversized IPv6 packet or lowers the minimum-MTU check. Auto
+may replace it through a fresh validated candidate race, while an explicit H3
+selection remains terminal and suggests H2. A closed local packet queue retains
+the original typed cause. TUN protection remains owned through replacement or
+until the user stops the connection.
+
 ## GOAWAY and automatic recovery
 
 A GOAWAY whose ID still permits the current CONNECT request starts one
@@ -205,10 +227,12 @@ isolated environments.
 ## Safety and validation
 
 No packet content, CID, endpoint, key, token, or new sensitive metadata is
-logged. Existing bounded PMTU events/counters are reused. No protobuf fields
-or reliability identifiers are changed. The vendored quiche implementation
-and frozen `oracle/go` sources are unchanged. A sanitized oracle header
-fixture verifies the unchanged extended CONNECT shape.
+logged. Existing bounded PMTU events/counters are reused. Frozen `oracle/go`
+sources are unchanged, and a sanitized oracle header fixture verifies the
+unchanged extended CONNECT shape. All protobuf additions (including continuous
+recovery fields) are strictly append-only, and reviewed vendored `quiche`
+patches (including `on_pmtu_probe_send_error` and independent PTO counting) are
+documented in [the quiche patch record](../third_party/quiche-0.30.1/USQUE-PATCH.md).
 
 Regressions cover packed small DATAGRAM bursts (including 64 wire packets
 carrying two DATAGRAMs each), pre-ready data retention, complete-actor channel
@@ -222,10 +246,11 @@ cleanup deadline without sockets or platform changes.
 The blackhole test exchanges encrypted QUIC wire buffers with a software
 size filter; it is not physical-network evidence.
 
-Required workstation checks are the locked Windows Rust helper Clippy/tests,
-Rust format check, pinned Android arm64 Clippy, repository policy, Go module
-verification/tests, and frozen-oracle verification. Actual route/WFP/TUN
-lifecycle, device VPN, external fragmentation/leak observation, and controlled
-throughput measurements remain `not_run` without their protected environments.
-Linux runtime tests and Apple/FreeBSD option readback need native hosts;
-cross-compilation does not run them.
+Required workstation checks follow the change-scoped gates in
+[Contributing](../CONTRIBUTING.md) (locked Rust Clippy/tests for the target
+platforms, Rust format check, pinned Android arm64 Clippy, repository policy,
+Go module verification/tests, and frozen-oracle verification). Actual
+route/WFP/nftables/PF/TUN lifecycle, device VPN, external fragmentation/leak
+observation, and controlled throughput measurements remain `not_run` without
+their protected environments. Linux runtime tests and Apple/FreeBSD option
+readback need native hosts; cross-compilation does not run them.

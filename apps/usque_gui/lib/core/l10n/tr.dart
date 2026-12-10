@@ -145,7 +145,7 @@ const Map<String, String> kTrCatalog = <String, String>{
   'show_license': 'Lisans anahtarını göster',
   'hide_license': 'Lisans anahtarını gizle',
   'license_copied': 'Lisans anahtarı kopyalandı',
-  'warp_secret_saved': 'WARP oturum açma bilgileri şuraya kaydedildi',
+  'warp_secret_saved': 'config.json şuraya kaydedildi',
   'create': 'Oluştur',
   'cancel': 'İptal',
   'active': 'Etkin',
@@ -265,7 +265,7 @@ const Map<String, String> kTrCatalog = <String, String>{
   'copy_license': 'Lisans anahtarını kopyala',
   'change_license': 'Lisans anahtarını değiştir',
   'unbind_license': 'Ücretsiz WARP’a dön',
-  'export_warp_secret': 'WARP oturum açma bilgilerini dışa aktar',
+  'export_warp_secret': 'config.json dosyasını dışa aktar',
   'close': 'Kapat',
   'advanced': 'Gelişmiş ağ ayarları',
   'advanced_subtitle': 'Uç noktalar, DNS, MTU ve yönlendirme.',
@@ -328,6 +328,14 @@ const Map<String, String> kTrCatalog = <String, String>{
       '“Her zaman açık VPN” ve “VPN\'si olmayan bağlantıları engelle” açıksa, seçmediğiniz uygulamalar tünelin dışına gönderilmez; engellenir.',
   'per_app_proxy_tunnel_hint':
       'VPN açıkken geçerlidir. SOCKS5 ve HTTP proxy’leri uygulamaya göre filtreleme yapmaz.',
+  'per_app_bypass_enable': 'Seçilen uygulamaları hariç tut',
+  'per_app_bypass_on': '{count} uygulama hariç tutuluyor',
+  'per_app_bypass_help':
+      'İşaretlenen uygulamalar VPN olmadan doğrudan bağlanır. Yeni yüklenenler dahil diğer tüm uygulamalar VPN’i kullanır.',
+  'per_app_bypass_scope':
+      'Hariç tutulan uygulamalar Usque’den geçmez; Usque’nin DNS, reklam engelleme ve yönlendirme kuralları bunlara uygulanmaz.',
+  'per_app_bypass_lockdown_help':
+      '“Her zaman açık VPN” ve “VPN’si olmayan bağlantıları engelle” açıksa, hariç tutulan uygulamalar doğrudan bağlanmaz; engellenir.',
   'per_app_search': 'Uygulama ara',
   'per_app_show_system': 'Sistem uygulamalarını göster',
   'per_app_select_visible': 'Görünenleri seç',
@@ -354,7 +362,7 @@ const Map<String, String> kTrCatalog = <String, String>{
       'Bağlantı sorunlarını kontrol edin, günlükleri dışa aktarın ve yerel verileri yönetin.',
   'engine_status': 'Bağlantı bilgileri',
   'version': 'Sürüm',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'Yerel günlükler',
   'export_diagnostics': 'Tanılama paketini dışa aktar',
   'diagnostics_saved': 'Tanılama paketi şuraya kaydedildi',
@@ -404,6 +412,10 @@ const Map<String, String> kTrCatalog = <String, String>{
   'bypass_unsupported':
       'Usque’nin bu sürümü özel atlama hedeflerini desteklemiyor. Ayarlar’dan güncellemeleri denetleyin.',
   'bypass_limit': 'En fazla 256 adres kuralı ve 256 alan adı.',
+  'routing_limit':
+      'En fazla 4096 adres kuralı ve 4096 alan adı; toplam kural metni en fazla 384 KB.',
+  'routing_search': 'Kurallarda ara',
+  'routing_show_more': 'Daha fazla göster ({count} kaldı)',
   'bypass_line_error': 'Satır {line}: {reason}',
   'bypass_summary': '{countries} bölge · {targets} özel hedef',
   'geo_direct_help':

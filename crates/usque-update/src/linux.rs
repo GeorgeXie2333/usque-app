@@ -475,6 +475,10 @@ fn trusted_host_file(path: &Path, executable: bool) -> Result<File, Error> {
     Ok(file)
 }
 
+fn has_trusted_candidate(candidates: &[&str], mut check: impl FnMut(&str) -> bool) -> bool {
+    candidates.iter().any(|candidate| check(candidate))
+}
+
 fn matching_elf(header: &[u8; 20], machine: u16) -> bool {
     header[..4] == *b"\x7fELF"
         && header[4] == 2
@@ -483,7 +487,12 @@ fn matching_elf(header: &[u8; 20], machine: u16) -> bool {
 }
 
 fn verify_host_dependencies(architecture: &str) -> Result<(), Error> {
-    for path in ["/usr/sbin/nft", "/usr/bin/busctl", "/usr/bin/systemctl"] {
+    if !has_trusted_candidate(&["/usr/bin/nft", "/usr/sbin/nft"], |path| {
+        trusted_host_file(Path::new(path), true).is_ok()
+    }) {
+        return Err(Error::Dependencies);
+    }
+    for path in ["/usr/bin/busctl", "/usr/bin/systemctl"] {
         trusted_host_file(Path::new(path), true).map_err(|_| Error::Dependencies)?;
     }
     let (multiarch, machine) = match architecture {
@@ -740,6 +749,22 @@ mod tests {
         header[4] = 2;
         header[5] = 2;
         assert!(!matching_elf(&header, 62));
+    }
+
+    #[test]
+    fn host_dependency_probe_accepts_usr_bin_or_usr_sbin_nft() {
+        assert!(has_trusted_candidate(
+            &["/usr/bin/nft", "/usr/sbin/nft"],
+            |path| path == "/usr/bin/nft"
+        ));
+        assert!(has_trusted_candidate(
+            &["/usr/bin/nft", "/usr/sbin/nft"],
+            |path| path == "/usr/sbin/nft"
+        ));
+        assert!(!has_trusted_candidate(
+            &["/usr/bin/nft", "/usr/sbin/nft"],
+            |_| false
+        ));
     }
 
     #[test]

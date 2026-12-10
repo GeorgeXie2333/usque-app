@@ -143,7 +143,7 @@ const Map<String, String> kFaCatalog = <String, String>{
   'show_license': 'نمایش کلید مجوز',
   'hide_license': 'پنهان کردن کلید مجوز',
   'license_copied': 'کلید مجوز کپی شد',
-  'warp_secret_saved': 'اطلاعات ورود WARP در این مسیر ذخیره شد:',
+  'warp_secret_saved': 'config.json در این مسیر ذخیره شد:',
   'create': 'ایجاد',
   'cancel': 'لغو',
   'active': 'فعال',
@@ -262,7 +262,7 @@ const Map<String, String> kFaCatalog = <String, String>{
   'copy_license': 'کپی کلید مجوز',
   'change_license': 'تغییر کلید مجوز',
   'unbind_license': 'بازگشت به WARP رایگان',
-  'export_warp_secret': 'صادر کردن اطلاعات ورود WARP',
+  'export_warp_secret': 'صادر کردن config.json',
   'close': 'بستن',
   'advanced': 'تنظیمات پیشرفتهٔ شبکه',
   'advanced_subtitle': 'نقاط پایانی، DNS، MTU و مسیریابی.',
@@ -324,6 +324,14 @@ const Map<String, String> kFaCatalog = <String, String>{
       'اگر «VPN همیشه روشن» و «اتصالات مسدود‌شده بدون VPN» فعال باشند، برنامه‌هایی که انتخاب نکنید مسدود می‌شوند، نه اینکه بیرون از تونل ارسال شوند.',
   'per_app_proxy_tunnel_hint':
       'با روشن بودن VPN اعمال می‌شود. پروکسی‌های SOCKS5 و HTTP بر اساس برنامه فیلتر نمی‌کنند.',
+  'per_app_bypass_enable': 'مستثنا کردن برنامه‌های انتخاب‌شده',
+  'per_app_bypass_on': 'تعداد برنامه‌های مستثنا: {count}',
+  'per_app_bypass_help':
+      'برنامه‌های علامت‌خورده بدون VPN مستقیماً وصل می‌شوند. همهٔ برنامه‌های دیگر، از جمله برنامه‌های تازه نصب‌شده، از VPN استفاده می‌کنند.',
+  'per_app_bypass_scope':
+      'برنامه‌های مستثنا از Usque عبور نمی‌کنند، بنابراین DNS، مسدودسازی تبلیغات و قواعد مسیریابی Usque روی آن‌ها اعمال نمی‌شود.',
+  'per_app_bypass_lockdown_help':
+      'اگر «VPN همیشه روشن» و «اتصالات مسدود‌شده بدون VPN» فعال باشند، برنامه‌های مستثنا به‌جای اتصال مستقیم مسدود می‌شوند.',
   'per_app_search': 'جستجوی برنامه‌ها',
   'per_app_show_system': 'نمایش برنامه‌های سیستم',
   'per_app_select_visible': 'انتخاب موارد نمایان',
@@ -350,7 +358,7 @@ const Map<String, String> kFaCatalog = <String, String>{
       'مشکلات اتصال را بررسی کنید، گزارش‌ها را خروجی بگیرید و داده‌های محلی را مدیریت کنید.',
   'engine_status': 'اطلاعات اتصال',
   'version': 'نسخه',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'گزارش‌های محلی',
   'export_diagnostics': 'صادر کردن بستهٔ عیب‌یابی',
   'diagnostics_saved': 'بستهٔ عیب‌یابی در این مسیر ذخیره شد:',
@@ -400,6 +408,10 @@ const Map<String, String> kFaCatalog = <String, String>{
   'bypass_unsupported':
       'این نسخه از Usque از مقصدهای مستقیم سفارشی پشتیبانی نمی‌کند. در تنظیمات به‌روزرسانی‌ها را بررسی کنید.',
   'bypass_limit': 'حداکثر ۲۵۶ قاعدهٔ نشانی و ۲۵۶ دامنه.',
+  'routing_limit':
+      'حداکثر ۴۰۹۶ قاعدهٔ نشانی و ۴۰۹۶ دامنه، با مجموع متن قواعد تا ۳۸۴ کیلوبایت.',
+  'routing_search': 'جست‌وجوی قواعد',
+  'routing_show_more': 'نمایش بیشتر ({count} مانده)',
   'bypass_line_error': 'خط {line}: {reason}',
   'bypass_summary': '{countries} منطقه · {targets} مقصد سفارشی',
   'geo_direct_help':

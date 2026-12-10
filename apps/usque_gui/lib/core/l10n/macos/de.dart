@@ -3,6 +3,10 @@ const kMacDesktopDe = <String, String>{
       "Stelle eine Verbindung her, um diesen Account im Schlüsselbund zu entsperren.",
   "macos_keychain_permission":
       "Der Zugriff auf den Account steht noch aus. Klicke erneut auf „Verbinden“ und erlaube Usque, den Account aus deinem Anmeldeschlüsselbund zu lesen.",
+  "macos_keychain_unlock_title": "Zugriff auf den Schlüsselbund erlauben",
+  "macos_keychain_unlock_body":
+      "macOS fragt nach deiner Zustimmung, bevor Usque deine gespeicherten Accounts öffnen kann. Gib dein Anmeldepasswort ein und wähle „Immer erlauben“. Eine Zustimmung öffnet alle Accounts bis zum nächsten Update von Usque.",
+  "macos_keychain_unlock": "Zugriff erlauben",
   "macos_service_title": "macOS-Hintergrunddienst",
   "macos_service_admin_hint":
       "Zum Reparieren oder Deinstallieren des Dienstes und zum Wiederherstellen des Netzwerks ist eine Administratorfreigabe erforderlich.",

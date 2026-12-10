@@ -68,7 +68,7 @@ updates:
         update-types: [minor, patch]
     ignore:
       # Keep AGP 9.1.x and Gradle 9.5.x on the validated Flutter toolchain.
-      # Kotlin 2.4.20 supports these versions; evaluate later AGP/Gradle
+      # Kotlin 2.5.0 supports these versions; evaluate later AGP/Gradle
       # minor lines separately with the pinned Flutter SDK.
       - dependency-name: com.android.application
         update-types: ["version-update:semver-minor"]

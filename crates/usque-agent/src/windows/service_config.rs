@@ -6,8 +6,8 @@ use windows_sys::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, OpenSCManagerW, OpenServiceW,
     QUERY_SERVICE_CONFIGW, QueryServiceConfig2W, QueryServiceConfigW, SC_HANDLE,
     SC_MANAGER_CONNECT, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_PRESHUTDOWN_INFO,
-    SERVICE_DEMAND_START, SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_PRESHUTDOWN_INFO,
-    SERVICE_QUERY_CONFIG, SERVICE_START_TYPE,
+    SERVICE_DEMAND_START, SERVICE_DISABLED, SERVICE_ERROR, SERVICE_NO_CHANGE,
+    SERVICE_PRESHUTDOWN_INFO, SERVICE_QUERY_CONFIG, SERVICE_START_TYPE,
 };
 
 use crate::journal::RecoveryPhase;
@@ -187,6 +187,24 @@ fn ensure_start_mode_sync(
     } else {
         Ok(())
     }
+}
+
+/// Read-only check of whether a service is configured as disabled. This opens
+/// the SCM with connect access and the service with query access only.
+pub fn service_disabled(service_name: &str) -> Result<bool, ServiceConfigError> {
+    // SAFETY: null machine and database names select the local active SCM
+    // database, and the returned handle is checked before use.
+    let manager = OwnedServiceHandle::new(unsafe {
+        OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT)
+    })
+    .map_err(ServiceConfigError::OpenManager)?;
+    let wide_name = wide(service_name);
+    // SAFETY: wide_name is null-terminated and manager is a live SCM handle.
+    let service = OwnedServiceHandle::new(unsafe {
+        OpenServiceW(manager.0, wide_name.as_ptr(), SERVICE_QUERY_CONFIG)
+    })
+    .map_err(ServiceConfigError::OpenService)?;
+    Ok(query_start_mode(service.0)? == SERVICE_DISABLED)
 }
 
 fn query_start_mode(service: SC_HANDLE) -> Result<SERVICE_START_TYPE, ServiceConfigError> {

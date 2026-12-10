@@ -264,7 +264,14 @@ class DirectDnsSettings {
   );
 }
 
-enum IdentityProvisioningMethod { register, registerWithLicense, zeroTrust }
+/// How an account's identity is obtained. [importConfig] reads a `config.json`
+/// that upstream usque or another Usque wrote; it registers nothing.
+enum IdentityProvisioningMethod {
+  register,
+  registerWithLicense,
+  zeroTrust,
+  importConfig,
+}
 
 enum IdentityProvider { consumer, zeroTrust }
 
@@ -525,10 +532,27 @@ enum UpdateOperationPhase {
   failed,
 }
 
+/// INCLUDE sends only the selected apps through the VPN; EXCLUDE sends every
+/// app except the selected ones. Each mode keeps its own list, so switching
+/// modes never turns apps chosen for the tunnel into apps left outside it.
+enum PerAppMode {
+  off,
+  include,
+  exclude;
+
+  static PerAppMode? parse(Object? value) {
+    for (final mode in values) {
+      if (mode.name == value) return mode;
+    }
+    return null;
+  }
+}
+
 class PerAppProxySettings {
   const PerAppProxySettings({
-    this.enabled = false,
+    this.mode = PerAppMode.off,
     this.packageNames = const <String>[],
+    this.bypassPackageNames = const <String>[],
   });
 
   static const int maxPackages = 1024;
@@ -537,13 +561,38 @@ class PerAppProxySettings {
     r'^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$',
   );
 
-  final bool enabled;
+  final PerAppMode mode;
+
+  /// Apps that use the VPN in [PerAppMode.include].
   final List<String> packageNames;
 
-  PerAppProxySettings copyWith({bool? enabled, List<String>? packageNames}) {
+  /// Apps kept outside the VPN in [PerAppMode.exclude].
+  final List<String> bypassPackageNames;
+
+  bool get enabled => mode != PerAppMode.off;
+
+  /// The list the selected mode applies; empty while per-app routing is off.
+  List<String> get activePackages => switch (mode) {
+    PerAppMode.off => const <String>[],
+    PerAppMode.include => packageNames,
+    PerAppMode.exclude => bypassPackageNames,
+  };
+
+  List<String> packagesFor(PerAppMode value) => switch (value) {
+    PerAppMode.off => const <String>[],
+    PerAppMode.include => packageNames,
+    PerAppMode.exclude => bypassPackageNames,
+  };
+
+  PerAppProxySettings copyWith({
+    PerAppMode? mode,
+    List<String>? packageNames,
+    List<String>? bypassPackageNames,
+  }) {
     return PerAppProxySettings(
-      enabled: enabled ?? this.enabled,
+      mode: mode ?? this.mode,
       packageNames: packageNames ?? this.packageNames,
+      bypassPackageNames: bypassPackageNames ?? this.bypassPackageNames,
     );
   }
 
@@ -567,40 +616,64 @@ class PerAppProxySettings {
   }
 
   String? validationError({String? selfPackage}) {
-    if (packageNames.length > maxPackages) {
-      return 'INVALID_ARGUMENT';
+    for (final names in [packageNames, bypassPackageNames]) {
+      if (names.length > maxPackages) {
+        return 'INVALID_ARGUMENT';
+      }
+      final invalid = names.any((raw) {
+        final name = raw.trim();
+        return name.isNotEmpty &&
+            name != selfPackage &&
+            (name.length > maxPackageLength ||
+                !packageNamePattern.hasMatch(name));
+      });
+      if (invalid) {
+        return 'INVALID_ARGUMENT';
+      }
     }
-    final invalid = packageNames.any((raw) {
-      final name = raw.trim();
-      return name.isNotEmpty &&
-          name != selfPackage &&
-          (name.length > maxPackageLength ||
-              !packageNamePattern.hasMatch(name));
-    });
-    if (invalid) {
-      return 'INVALID_ARGUMENT';
-    }
-    final sanitized = sanitizePackages(packageNames, selfPackage: selfPackage);
-    if (enabled && sanitized.isEmpty) {
+    final active = sanitizePackages(activePackages, selfPackage: selfPackage);
+    if (mode != PerAppMode.off && active.isEmpty) {
       return 'ANDROID_PER_APP_EMPTY';
     }
     return null;
   }
 
   factory PerAppProxySettings.fromMap(Map<Object?, Object?> map) {
-    final names = (map['package_names'] as List?)?.whereType<String>().toList(
-      growable: false,
+    List<String> names(String key) => List<String>.unmodifiable(
+      (map[key] as List?)?.whereType<String>() ?? const <String>[],
     );
+    // A record without a mode predates EXCLUDE; its flag means INCLUDE.
+    final mode =
+        PerAppMode.parse(map['mode']) ??
+        (map['enabled'] == true ? PerAppMode.include : PerAppMode.off);
     return PerAppProxySettings(
-      enabled: map['enabled'] as bool? ?? false,
-      packageNames: List<String>.unmodifiable(names ?? const <String>[]),
+      mode: mode,
+      packageNames: names('package_names'),
+      bypassPackageNames: names('bypass_package_names'),
     );
   }
 
   Map<String, Object?> toMap() => <String, Object?>{
-    'enabled': enabled,
+    // Older native code understands only this flag, which means INCLUDE.
+    'enabled': mode == PerAppMode.include,
+    'mode': mode.name,
     'package_names': packageNames,
+    'bypass_package_names': bypassPackageNames,
   };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PerAppProxySettings &&
+      mode == other.mode &&
+      listEquals(packageNames, other.packageNames) &&
+      listEquals(bypassPackageNames, other.bypassPackageNames);
+
+  @override
+  int get hashCode => Object.hash(
+    mode,
+    Object.hashAll(packageNames),
+    Object.hashAll(bypassPackageNames),
+  );
 }
 
 class InstalledAppInfo {
@@ -903,6 +976,7 @@ class UsqueProfile {
     this.ipPolicy = IpPolicy.automatic,
     this.endpointSelection = EndpointSelection.automatic,
     this.endpointPresetRegion,
+    this.endpointSubscriptionId,
     this.endpointIpv4 = defaultEndpointIpv4,
     this.endpointIpv6 = defaultEndpointIpv6,
     this.endpointPort = defaultEndpointPort,
@@ -947,6 +1021,7 @@ class UsqueProfile {
   final IpPolicy ipPolicy;
   final EndpointSelection endpointSelection;
   final EndpointPresetRegion? endpointPresetRegion;
+  final String? endpointSubscriptionId;
   final String endpointIpv4;
   final String endpointIpv6;
   final int endpointPort;
@@ -1010,6 +1085,7 @@ class UsqueProfile {
       ipPolicy: IpPolicy.automatic,
       endpointSelection: EndpointSelection.automatic,
       clearEndpointPresetRegion: true,
+      clearEndpointSubscriptionId: true,
       endpointIpv4: defaultEndpointIpv4,
       endpointIpv6: defaultEndpointIpv6,
       endpointPort: defaultEndpointPort,
@@ -1039,6 +1115,8 @@ class UsqueProfile {
     EndpointSelection? endpointSelection,
     EndpointPresetRegion? endpointPresetRegion,
     bool clearEndpointPresetRegion = false,
+    String? endpointSubscriptionId,
+    bool clearEndpointSubscriptionId = false,
     String? endpointIpv4,
     String? endpointIpv6,
     int? endpointPort,
@@ -1081,6 +1159,9 @@ class UsqueProfile {
       endpointPresetRegion: clearEndpointPresetRegion
           ? null
           : endpointPresetRegion ?? this.endpointPresetRegion,
+      endpointSubscriptionId: clearEndpointSubscriptionId
+          ? null
+          : endpointSubscriptionId ?? this.endpointSubscriptionId,
       endpointIpv4: endpointIpv4 ?? this.endpointIpv4,
       endpointIpv6: endpointIpv6 ?? this.endpointIpv6,
       endpointPort: endpointPort ?? this.endpointPort,
@@ -1121,6 +1202,8 @@ class UsqueProfile {
       'ip_policy': ipPolicy.name,
       'endpoint_selection': endpointSelection.name,
       'endpoint_preset_region': endpointPresetRegion?.name,
+      if (endpointSubscriptionId != null)
+        'endpoint_subscription_id': endpointSubscriptionId,
       'endpoint_v4': endpointIpv4,
       'endpoint_v6': endpointIpv6,
       'endpoint_port': endpointPort,
@@ -1227,6 +1310,11 @@ class UsqueProfile {
       endpointPresetRegion: EndpointPresetRegion.parse(
         map['endpoint_preset_region'],
       ),
+      endpointSubscriptionId:
+          map['endpoint_subscription_id'] is String &&
+              (map['endpoint_subscription_id'] as String).trim().isNotEmpty
+          ? (map['endpoint_subscription_id'] as String).trim()
+          : null,
       endpointIpv4: _string(map, 'endpoint_v4'),
       endpointIpv6: _string(map, 'endpoint_v6'),
       endpointPort: _boundedInt(map, 'endpoint_port', 1, 65535),
@@ -2204,11 +2292,18 @@ class EngineCapabilities {
     this.tlsFingerprints = const <TlsFingerprint>[],
     this.maxMasqueConnections = 0,
     this.l4MasqueConnections = false,
+    this.maxRoutingRulesPerKind = 0,
+    this.maxRoutingTargetBytes = 0,
     this.networkQuality = false,
     this.encryptedDirectDns = false,
     this.encryptedWarpDns = false,
     this.quicMigration = false,
     this.automaticPmtu = false,
+    this.endpointSubscriptions = false,
+    this.endpointSubscriptionDomainEndpoints = false,
+    this.endpointSubscriptionProbe = false,
+    this.endpointSubscriptionConnectedTunProbe = false,
+    this.warpConfigImport = false,
   });
 
   factory EngineCapabilities.fromMap(
@@ -2235,6 +2330,14 @@ class EngineCapabilities {
     endpointPresets: map['endpoint_presets'] == true,
     maxMasqueConnections: (map['max_masque_connections'] as num?)?.toInt() ?? 0,
     l4MasqueConnections: map['l4_masque_connections'] == true,
+    maxRoutingRulesPerKind: _capabilityLimit(
+      map['max_routing_rules_per_kind'],
+      1 << 16,
+    ),
+    maxRoutingTargetBytes: _capabilityLimit(
+      map['max_routing_target_bytes'],
+      64 << 20,
+    ),
     continuousConnection: map['continuous_connection'] == true,
     zeroTrustEndpointEditing: map['zero_trust_endpoint_editing'] == true,
     chainOpenvpnMultiEndpoint: map['chain_openvpn_multi_endpoint'] == true,
@@ -2268,6 +2371,13 @@ class EngineCapabilities {
     encryptedWarpDns: map['encrypted_warp_dns'] == true,
     quicMigration: map['quic_migration'] == true,
     automaticPmtu: map['automatic_pmtu'] == true,
+    endpointSubscriptions: map['endpoint_subscriptions'] == true,
+    endpointSubscriptionDomainEndpoints:
+        map['endpoint_subscription_domain_endpoints'] == true,
+    endpointSubscriptionProbe: map['endpoint_subscription_probe'] == true,
+    endpointSubscriptionConnectedTunProbe:
+        map['endpoint_subscription_connected_tun_probe'] == true,
+    warpConfigImport: map['warp_config_import'] == true,
   );
 
   final bool vpn;
@@ -2307,10 +2417,33 @@ class EngineCapabilities {
   final List<TlsFingerprint> tlsFingerprints;
   final int maxMasqueConnections;
   final bool l4MasqueConnections;
+
+  /// Zero when the engine predates the capability; see [routingLimits].
+  final int maxRoutingRulesPerKind;
+  final int maxRoutingTargetBytes;
+
+  RoutingLimits get routingLimits =>
+      maxRoutingRulesPerKind <= 0 || maxRoutingRulesPerKind > 1 << 16
+      ? RoutingLimits.legacy
+      : RoutingLimits(
+          perKind: maxRoutingRulesPerKind,
+          targetBytes:
+              maxRoutingTargetBytes > 0 && maxRoutingTargetBytes <= 64 << 20
+              ? maxRoutingTargetBytes
+              : null,
+        );
   final bool encryptedDirectDns;
   final bool encryptedWarpDns;
   final bool quicMigration;
   final bool automaticPmtu;
+  final bool endpointSubscriptions;
+  final bool endpointSubscriptionDomainEndpoints;
+  final bool endpointSubscriptionProbe;
+  final bool endpointSubscriptionConnectedTunProbe;
+
+  /// The Engine can import an upstream `config.json` and export one for
+  /// Consumer and Zero Trust accounts.
+  final bool warpConfigImport;
 
   @override
   bool operator ==(Object other) =>
@@ -2350,6 +2483,8 @@ class EngineCapabilities {
           listEquals(tlsFingerprints, other.tlsFingerprints) &&
           maxMasqueConnections == other.maxMasqueConnections &&
           l4MasqueConnections == other.l4MasqueConnections &&
+          maxRoutingRulesPerKind == other.maxRoutingRulesPerKind &&
+          maxRoutingTargetBytes == other.maxRoutingTargetBytes &&
           listEquals(
             h3CongestionControlAlgorithms,
             other.h3CongestionControlAlgorithms,
@@ -2358,7 +2493,14 @@ class EngineCapabilities {
           encryptedDirectDns == other.encryptedDirectDns &&
           encryptedWarpDns == other.encryptedWarpDns &&
           quicMigration == other.quicMigration &&
-          automaticPmtu == other.automaticPmtu;
+          automaticPmtu == other.automaticPmtu &&
+          endpointSubscriptions == other.endpointSubscriptions &&
+          endpointSubscriptionDomainEndpoints ==
+              other.endpointSubscriptionDomainEndpoints &&
+          endpointSubscriptionProbe == other.endpointSubscriptionProbe &&
+          endpointSubscriptionConnectedTunProbe ==
+              other.endpointSubscriptionConnectedTunProbe &&
+          warpConfigImport == other.warpConfigImport;
 
   @override
   int get hashCode => Object.hash(
@@ -2398,12 +2540,21 @@ class EngineCapabilities {
         Object.hashAll(tlsFingerprints),
         maxMasqueConnections,
         l4MasqueConnections,
+        maxRoutingRulesPerKind,
+        maxRoutingTargetBytes,
       ),
     ),
     networkQuality,
     Object.hash(encryptedDirectDns, encryptedWarpDns),
-    quicMigration,
-    automaticPmtu,
+    Object.hash(
+      quicMigration,
+      automaticPmtu,
+      endpointSubscriptions,
+      endpointSubscriptionDomainEndpoints,
+      endpointSubscriptionProbe,
+      endpointSubscriptionConnectedTunProbe,
+      warpConfigImport,
+    ),
   );
 }
 
@@ -2560,6 +2711,7 @@ class EngineSnapshot {
     this.reconnectCount = 0,
     this.activeListeners = const <String>[],
     this.killSwitchState,
+    this.tunnelInterfacePresent = false,
     this.platformLockdown = false,
     this.alwaysOn = false,
     this.exit = const ExitInfo(),
@@ -2589,6 +2741,7 @@ class EngineSnapshot {
   final int reconnectCount;
   final List<String> activeListeners;
   final String? killSwitchState;
+  final bool tunnelInterfacePresent;
   final bool platformLockdown;
   final bool alwaysOn;
   final ExitInfo exit;
@@ -2601,6 +2754,22 @@ class EngineSnapshot {
 
   bool get isConnected =>
       phase == ConnectionPhase.connected || phase == ConnectionPhase.degraded;
+
+  /// Identifies the same connection failure across status reads and events.
+  String? get connectionErrorKey {
+    if (phase != ConnectionPhase.error) return null;
+    final message = warning?.trim();
+    if (errorCode == null && (message == null || message.isEmpty)) return null;
+    return '${errorCode ?? ''}\u0000${message ?? ''}\u0000${failure?.sanitizedDetail ?? ''}';
+  }
+
+  bool get needsDisconnectCleanup =>
+      phase == ConnectionPhase.error && isDisconnectCleanupError(errorCode);
+
+  static bool isDisconnectCleanupError(String? code) =>
+      code == 'DISCONNECT_CLEANUP_FAILED' ||
+      code == 'DISCONNECT_CLEANUP_UNCONFIRMED' ||
+      code == 'MACOS_AGENT_RECOVERY_UNCONFIRMED';
 
   bool get isTransitional =>
       phase == ConnectionPhase.preparing ||
@@ -2653,6 +2822,8 @@ class EngineSnapshot {
           ) ??
           const <String>[],
       killSwitchState: map['kill_switch_state'] as String?,
+      tunnelInterfacePresent:
+          map['tun_interface_present'] == true || map['tun_fd_valid'] == true,
       platformLockdown: map['platform_lockdown'] as bool? ?? false,
       alwaysOn: map['always_on'] as bool? ?? false,
       exit: ExitInfo(
@@ -2726,6 +2897,7 @@ class EngineSnapshot {
             reconnectCount == other.reconnectCount &&
             listEquals(activeListeners, other.activeListeners) &&
             killSwitchState == other.killSwitchState &&
+            tunnelInterfacePresent == other.tunnelInterfacePresent &&
             platformLockdown == other.platformLockdown &&
             alwaysOn == other.alwaysOn &&
             exit == other.exit &&
@@ -2757,6 +2929,7 @@ class EngineSnapshot {
     reconnectCount,
     Object.hashAll(activeListeners),
     killSwitchState,
+    tunnelInterfacePresent,
     platformLockdown,
     alwaysOn,
     exit,
@@ -2768,3 +2941,7 @@ class EngineSnapshot {
     networkQuality,
   ]);
 }
+
+/// A positive integer limit no larger than [maximum]; anything else is 0.
+int _capabilityLimit(Object? value, int maximum) =>
+    value is int && value > 0 && value <= maximum ? value : 0;

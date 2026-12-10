@@ -231,10 +231,13 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
       result(nil)
     case "showTrayNotification": showNotification(values, result: result)
     case "readChainConfigurations": readConfigurations(result)
+    case "readWarpConfiguration": readWarpConfiguration(result)
     case "selectDiagnosticsDestination":
       selectDestination(name: "usque-diagnostics.zip", title: "Export diagnostics", type: .zip, result: result)
     case "selectWarpSecretDestination":
-      selectDestination(name: "usque-warp-secret.json", title: "Export WARP credentials", type: .json, result: result)
+      selectDestination(
+        name: DesktopConfigurationFiles.warpSecretExportName(values?["suggested_name"]),
+        title: "Export WARP credentials", type: .json, result: result)
     case "beginZeroTrustLogin":
       guard let team = values?["team_name"] as? String else { invalid(result); return }
       beginZeroTrustLogin(team, result: result)
@@ -453,6 +456,36 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
           return ["name": file.name, "error": file.error ?? "CHAIN_FILE_READ_FAILED"]
         }
         DispatchQueue.main.async { result(files) }
+      }
+    }
+  }
+
+  /// Chooses the one config.json to import. Only the file name and its bytes
+  /// reach Dart; the directory stays here. A cancelled panel replies nil. Any
+  /// file type is selectable because upstream usque lets users name the file.
+  private func readWarpConfiguration(_ result: @escaping FlutterResult) {
+    guard !dialogOpen, let window else {
+      result(FlutterError(code: "IMPORT_FILE_BUSY", message: text("A file picker is already open."), details: nil)); return
+    }
+    dialogOpen = true
+    showWindow()
+    let panel = NSOpenPanel()
+    panel.prompt = text("Import")
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = false
+    panel.canChooseFiles = true
+    panel.beginSheetModal(for: window) { [weak self] response in
+      self?.dialogOpen = false
+      guard response == .OK, let url = panel.url else { result(nil); return }
+      DispatchQueue.global(qos: .userInitiated).async {
+        let file = DesktopConfigurationFiles.readWarpConfiguration(url)
+        DispatchQueue.main.async {
+          if let bytes = file.bytes {
+            result(["name": file.name, "bytes": FlutterStandardTypedData(bytes: bytes)])
+          } else {
+            result(["name": file.name, "error": file.error ?? "IMPORT_FILE_READ_FAILED"])
+          }
+        }
       }
     }
   }

@@ -134,7 +134,7 @@ const Map<String, String> kJaCatalog = <String, String>{
   'show_license': 'ライセンスキーを表示',
   'hide_license': 'ライセンスキーを隠す',
   'license_copied': 'ライセンスキーをコピーしました',
-  'warp_secret_saved': 'WARP ログイン情報の保存先',
+  'warp_secret_saved': 'config.json の保存先',
   'create': '作成',
   'cancel': 'キャンセル',
   'active': 'アクティブ',
@@ -246,7 +246,7 @@ const Map<String, String> kJaCatalog = <String, String>{
   'copy_license': 'ライセンスキーをコピー',
   'change_license': 'ライセンスキーを変更',
   'unbind_license': 'WARP Free に戻す',
-  'export_warp_secret': 'WARP ログイン情報をエクスポート',
+  'export_warp_secret': 'config.json をエクスポート',
   'close': '閉じる',
   'advanced': '高度なネットワーク設定',
   'advanced_subtitle': 'エンドポイント、DNS、MTU、ルーティング。',
@@ -305,6 +305,14 @@ const Map<String, String> kJaCatalog = <String, String>{
       '「常時接続 VPN」と「VPN 以外の接続のブロック」がオンの場合、選択していないアプリはトンネルの外には送られず、ブロックされます。',
   'per_app_proxy_tunnel_hint':
       'VPN がオンのときに有効です。SOCKS5 と HTTP プロキシはアプリごとに区別しません。',
+  'per_app_bypass_enable': '選択したアプリを除外',
+  'per_app_bypass_on': '{count} 個のアプリを除外しています',
+  'per_app_bypass_help':
+      'チェックしたアプリは VPN を使わずに直接接続します。新しくインストールしたアプリを含め、他のアプリはすべて VPN を使用します。',
+  'per_app_bypass_scope':
+      '除外したアプリは Usque を経由しないため、Usque の DNS、広告ブロック、ルーティングルールは適用されません。',
+  'per_app_bypass_lockdown_help':
+      '「常時接続 VPN」と「VPN 以外の接続のブロック」がオンの場合、除外したアプリは直接接続されず、ブロックされます。',
   'per_app_search': 'アプリを検索',
   'per_app_show_system': 'システムアプリを表示',
   'per_app_select_visible': '表示中を選択',
@@ -330,7 +338,7 @@ const Map<String, String> kJaCatalog = <String, String>{
   'diagnostics_subtitle': '接続の問題を調べ、ログの出力や端末内データの管理を行います。',
   'engine_status': '接続情報',
   'version': 'バージョン',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'ローカルログ',
   'export_diagnostics': '診断バンドルをエクスポート',
   'diagnostics_saved': '診断バンドルの保存先',
@@ -378,6 +386,9 @@ const Map<String, String> kJaCatalog = <String, String>{
       '1行にCIDR、IPまたはドメインを入力。ドメインは全サブドメインを含みます。独自の暗号化DNSを使うアプリはIPのみで判定します。',
   'bypass_unsupported': 'このバージョンの Usque はカスタムバイパス対象に対応していません。「設定」で更新を確認してください。',
   'bypass_limit': 'アドレス規則とドメインはそれぞれ最大256件です。',
+  'routing_limit': 'アドレス規則とドメインはそれぞれ最大4096件、規則テキストは合計384 KBまでです。',
+  'routing_search': 'ルールを検索',
+  'routing_show_more': 'さらに表示（残り{count}件）',
   'bypass_line_error': '{line}行目: {reason}',
   'bypass_summary': '地域 {countries}件 · カスタム対象 {targets}件',
   'geo_direct_help':

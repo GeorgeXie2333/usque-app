@@ -150,7 +150,7 @@ const Map<String, String> kDeCatalog = <String, String>{
   'show_license': 'Lizenzschlüssel anzeigen',
   'hide_license': 'Lizenzschlüssel ausblenden',
   'license_copied': 'Lizenzschlüssel kopiert',
-  'warp_secret_saved': 'WARP-Anmeldedaten gespeichert unter',
+  'warp_secret_saved': 'config.json gespeichert unter',
   'create': 'Erstellen',
   'cancel': 'Abbrechen',
   'active': 'Aktiv',
@@ -270,7 +270,7 @@ const Map<String, String> kDeCatalog = <String, String>{
   'copy_license': 'Lizenzschlüssel kopieren',
   'change_license': 'Lizenzschlüssel ändern',
   'unbind_license': 'Zu WARP Free zurückkehren',
-  'export_warp_secret': 'WARP-Anmeldedaten exportieren',
+  'export_warp_secret': 'config.json exportieren',
   'close': 'Schließen',
   'advanced': 'Erweiterte Netzwerkeinstellungen',
   'advanced_subtitle': 'Endpunkte, DNS, MTU und Routing.',
@@ -333,6 +333,14 @@ const Map<String, String> kDeCatalog = <String, String>{
       'Wenn „Durchgehend aktives VPN“ und „Verbindungen ohne VPN blockieren“ aktiviert sind, werden nicht ausgewählte Apps blockiert und nicht am Tunnel vorbeigeführt.',
   'per_app_proxy_tunnel_hint':
       'Wirkt bei eingeschaltetem VPN. SOCKS5- und HTTP-Proxys filtern nicht nach App.',
+  'per_app_bypass_enable': 'Ausgewählte Apps ausnehmen',
+  'per_app_bypass_on': '{count} Apps ausgenommen',
+  'per_app_bypass_help':
+      'Markierte Apps verbinden sich direkt, ohne VPN. Alle anderen Apps, auch neu installierte, nutzen das VPN.',
+  'per_app_bypass_scope':
+      'Ausgenommene Apps laufen nicht über Usque; DNS, Werbeblocker und Routing-Regeln von Usque gelten für sie nicht.',
+  'per_app_bypass_lockdown_help':
+      'Wenn „Durchgehend aktives VPN“ und „Verbindungen ohne VPN blockieren“ aktiviert sind, werden ausgenommene Apps blockiert und nicht direkt verbunden.',
   'per_app_search': 'Apps durchsuchen',
   'per_app_show_system': 'System-Apps anzeigen',
   'per_app_select_visible': 'Sichtbare auswählen',
@@ -360,7 +368,7 @@ const Map<String, String> kDeCatalog = <String, String>{
       'Verbindungsprobleme prüfen, Protokolle exportieren und lokale Daten verwalten.',
   'engine_status': 'Verbindungsinformationen',
   'version': 'Version',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'Lokale Protokolle',
   'export_diagnostics': 'Diagnosepaket exportieren',
   'diagnostics_saved': 'Diagnosepaket gespeichert unter',
@@ -410,6 +418,10 @@ const Map<String, String> kDeCatalog = <String, String>{
   'bypass_unsupported':
       'Diese Version von Usque unterstützt keine eigenen Umgehungsziele. Suche unter Einstellungen nach Updates.',
   'bypass_limit': 'Maximal 256 Adressregeln und 256 Domains.',
+  'routing_limit':
+      'Maximal 4096 Adressregeln und 4096 Domains, insgesamt höchstens 384 KB Regeltext.',
+  'routing_search': 'Regeln suchen',
+  'routing_show_more': 'Mehr anzeigen ({count} weitere)',
   'bypass_line_error': 'Zeile {line}: {reason}',
   'bypass_summary': '{countries} Regionen · {targets} eigene Ziele',
   'geo_direct_help':

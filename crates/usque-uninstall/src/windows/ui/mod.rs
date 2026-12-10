@@ -5,7 +5,7 @@ use super::{
     ui_locale_name, wide,
 };
 use crate::{
-    UninstallError, UninstallRequest, l10n,
+    BundleCleanup, UninstallError, UninstallRequest, l10n,
     paint::{
         BarColors, BarLook, BarMotion, ButtonKind, ButtonLook, Canvas, Mark, MarkColors,
         NOTICE_GAP, NOTICE_ICON, NOTICE_PADDING, NOTICE_TOP, NOTICE_TRAILING, NoticeColors, Rect,
@@ -427,7 +427,7 @@ impl State {
                     record_code: (scenario == Preview::Failure).then_some(1618),
                     purge_started: scenario == Preview::PartialData,
                     remove_user_data: scenario == Preview::PartialData,
-                    bundle: None,
+                    bundle: BundleCleanup::NotRegistered,
                 });
                 if scenario == Preview::RestartFailure {
                     self.restart = RestartFlow::Failed(5);
@@ -563,7 +563,7 @@ impl State {
                 record_code: None,
                 purge_started: false,
                 remove_user_data: self.remove_data,
-                bundle: None,
+                bundle: BundleCleanup::NotRegistered,
             });
         }
     }
@@ -621,7 +621,7 @@ impl State {
                             record_code,
                             purge_started: self.lifecycle.purge_started,
                             remove_user_data: self.remove_data,
-                            bundle: None,
+                            bundle: BundleCleanup::NotRegistered,
                         }
                     };
                     self.finish(result);
@@ -657,7 +657,7 @@ impl State {
                         record_code: None,
                         purge_started: false,
                         remove_user_data: self.remove_data,
-                        bundle: None,
+                        bundle: BundleCleanup::NotRegistered,
                     }
                 };
                 self.finish(result);
@@ -701,6 +701,9 @@ impl State {
             }
             if let Some(key) = Self::failure_hint(result) {
                 text.push_str(&format!("\r\n{}", self.text(key)));
+            }
+            if let Some(line) = result.bundle.details_line() {
+                text.push_str(&format!("\r\n{line}"));
             }
         }
         if let Some(operation) = &self.operation
@@ -2032,7 +2035,7 @@ mod tests {
             record_code: Some(1618),
             purge_started: true,
             remove_user_data: true,
-            bundle: None,
+            bundle: BundleCleanup::NotRegistered,
         };
         assert_eq!(
             State::failure_hint(&cleanup_failure),
@@ -2057,7 +2060,7 @@ mod tests {
             purge_started: deleted_data,
             remove_user_data: deleted_data,
             // This path is only retained/compared. These tests never execute it.
-            bundle: Some(PathBuf::from(r"C:\inert-fixture\{bundle-id}\setup.exe")),
+            bundle: BundleCleanup::Ready(PathBuf::from(r"C:\inert-fixture\{bundle-id}\setup.exe")),
         }
     }
 
@@ -2076,6 +2079,20 @@ mod tests {
         assert_eq!(result.purge_started, original.purge_started);
         assert_eq!(result.remove_user_data, original.remove_user_data);
         assert_eq!(result.bundle, original.bundle);
+    }
+
+    #[test]
+    fn skipped_installer_record_cleanup_is_noted_without_paths() {
+        let mut state = preview();
+        let mut result = registration_failure(0, false);
+        result.outcome = Outcome::Success;
+        result.code = 0;
+        result.record_code = None;
+        result.bundle = BundleCleanup::Skipped(crate::BundleSkipReason::CacheUnavailable);
+        state.finish(result);
+        let details = state.details_text();
+        assert!(details.contains("Installer record cleanup: skipped (4)"));
+        assert!(!details.contains("inert-fixture"));
     }
 
     #[test]

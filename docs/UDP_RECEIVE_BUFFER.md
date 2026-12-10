@@ -30,10 +30,33 @@ and Kill Switch behavior are unchanged.
   Normal builds need no experiment flag.
 
 This changes an OS socket buffer, not the QUIC flow-control window, application
-buffer budget or TUN MTU. The send buffer, default MTU 1280, QUIC windows, TCP
-tiers, queues, workers and pacing stay unchanged. The target is per socket, not
-a whole-process RSS limit or additional application buffer allocation. Existing
-session/path-count limits still apply.
+buffer budget or TUN MTU. Default MTU 1280, QUIC windows, TCP tiers, queues,
+workers and pacing stay unchanged; the send buffer has its own target below.
+The target is per socket, not a whole-process RSS limit or additional
+application buffer allocation. Existing session/path-count limits still apply.
+
+## Send buffer
+
+The same outer QUIC sockets (H3, the H3 leg of Auto, and L4) on Windows and
+Android also request a **2 MiB** `SO_SNDBUF`, with the same rules: keep an
+already-sufficient buffer, never shrink, no `SO_SNDBUFFORCE`, and a rejected
+or clamped request leaves the connection running. Other source platforms keep
+their OS defaults.
+
+A UDP socket stays charged for each queued datagram until the device reports
+transmit completion. Wi-Fi drivers hold aggregated frames for milliseconds,
+so a small default caps upload near *buffer ÷ completion latency* whatever the
+congestion controller. The 2026-09-10 Android diagnostic below reported a
+229376-byte send buffer, about 130 KB of QUIC payload without segmentation
+offload and about 190 KB with it. This is a candidate explanation for the
+Android H3 upload plateau. See the
+[uplink review](MASQUE_PERFORMANCE_VALIDATION.md#android-uplink-review-and-send-buffer-candidate-2026-12-08);
+device confirmation is `not_run`.
+
+No diagnostic field is added: the existing `send_buffer_bytes` reading shows
+the effective size (Android/Linux report the doubled kernel value), and
+`transport_performance.h3.udp_would_block` counts sends that found the buffer
+full.
 
 ## Diagnostics and compatibility
 
@@ -76,8 +99,8 @@ pair inputs. Native build-info JSON has the same byte check at its existing
 
 ## Evidence and limits
 
-The user reported Android L4 B download at 892.9 Mbps and Android H3 B at
-725.9 Mbps, versus about 500 Mbps for default H3. These are user-provided
+Field measurements reported Android L4 B download at 892.9 Mbps and Android H3 B at
+725.9 Mbps, versus about 500 Mbps for default H3. These are field-reported
 observations, not seven-run lab results or a universal performance guarantee.
 
 The connected H3 B diagnostic received on 2026-09-10 confirms a release arm64

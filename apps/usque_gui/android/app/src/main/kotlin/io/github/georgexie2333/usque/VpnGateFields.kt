@@ -31,7 +31,23 @@ internal object VpnGateFields {
             "num_vpn_sessions",
             "config_sha256",
             "unsupported_reason",
+            "protocol",
         )
+
+    private val poolKeys =
+        setOf(
+            "first_seen_at",
+            "last_seen_at",
+            "present_in_latest_source",
+            "vpn_status",
+            "vpn_checked_at",
+            "vpn_last_success_at",
+            "vpn_https_ms",
+            "in_pool",
+        )
+
+    private val probeKeys =
+        setOf("status", "stage", "checked_at", "last_success_at", "https_ms", "attempts", "successes")
 
     private fun fields(
         source: JSONObject,
@@ -47,19 +63,12 @@ internal object VpnGateFields {
         fields(source, serverKeys).toMutableMap().apply {
             put(
                 "pool",
-                source.optJSONObject("pool")?.let {
-                    fields(
-                        it,
-                        setOf(
-                            "first_seen_at",
-                            "last_seen_at",
-                            "present_in_latest_source",
-                            "tcp_status",
-                            "tcp_checked_at",
-                            "tcp_connect_ms",
-                            "in_pool",
-                        ),
-                    )
+                source.optJSONObject("pool")?.let { pool ->
+                    fields(pool, poolKeys).toMutableMap().apply {
+                        for (name in listOf("scheduled_probe", "sweep_probe")) {
+                            put(name, pool.optJSONObject(name)?.let { fields(it, probeKeys) })
+                        }
+                    }
                 },
             )
             put(

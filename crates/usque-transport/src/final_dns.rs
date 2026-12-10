@@ -68,11 +68,20 @@ where
     query_with_limit(servers, deadline, Duration::from_secs(4), query).await
 }
 
+/// Encrypted DNS over a private packet stack: TCP, TLS and the HTTP exchange.
+pub(crate) const DOH_CANDIDATE_LIMIT: Duration = Duration::from_secs(2);
+/// Encrypted DNS through an HTTP/SOCKS exit additionally waits for the proxy's
+/// TCP handshake, authentication and CONNECT, each a full nested round trip.
+/// A SOCKS5 candidate needs six round trips before its answer, so it shares
+/// the question budget like [`query_tcp`] instead of the packet-stack limit.
+pub(crate) const STREAM_EXIT_DOH_CANDIDATE_LIMIT: Duration = Duration::from_secs(4);
+
 /// Encrypted DNS includes TLS setup in its per-candidate budget. A pending
 /// bootstrap family joins the same two slots without delaying a usable peer.
 pub(crate) async fn query_doh<S: Copy, T, F, Fut, R>(
     servers: &[S],
     deadline: Instant,
+    limit: Duration,
     additional: R,
     query: F,
 ) -> Result<T, String>
@@ -84,7 +93,7 @@ where
     query_with_pending(
         servers,
         deadline,
-        Duration::from_secs(2),
+        limit,
         usque_core::config::MAX_DIRECT_DNS_BOOTSTRAP_IPS,
         additional,
         query,
@@ -209,6 +218,7 @@ mod tests {
             query_doh(
                 &[1],
                 start + Duration::from_secs(4),
+                DOH_CANDIDATE_LIMIT,
                 std::future::pending(),
                 |server, _| async move { Ok(server) }
             )
@@ -230,6 +240,7 @@ mod tests {
             let result = query_doh(
                 &[1],
                 start + Duration::from_secs(4),
+                DOH_CANDIDATE_LIMIT,
                 additional,
                 |server, _| async move {
                     if server == 2 {
@@ -257,6 +268,7 @@ mod tests {
         let result = query_doh(
             &(1..=8).collect::<Vec<_>>(),
             start + Duration::from_secs(4),
+            DOH_CANDIDATE_LIMIT,
             async {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 vec![9]
@@ -299,6 +311,7 @@ mod tests {
             let result: Result<(), _> = query_doh(
                 &(1..=8).collect::<Vec<_>>(),
                 start + Duration::from_secs(3),
+                DOH_CANDIDATE_LIMIT,
                 additional,
                 |server, _| {
                     let active = &active;

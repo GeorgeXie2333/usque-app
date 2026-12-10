@@ -147,7 +147,7 @@ const Map<String, String> kNlCatalog = <String, String>{
   'show_license': 'Licentiesleutel tonen',
   'hide_license': 'Licentiesleutel verbergen',
   'license_copied': 'Licentiesleutel gekopieerd',
-  'warp_secret_saved': 'WARP-aanmeldgegevens opgeslagen in',
+  'warp_secret_saved': 'config.json opgeslagen in',
   'create': 'Aanmaken',
   'cancel': 'Annuleren',
   'active': 'Actief',
@@ -267,7 +267,7 @@ const Map<String, String> kNlCatalog = <String, String>{
   'copy_license': 'Licentiesleutel kopiëren',
   'change_license': 'Licentiesleutel wijzigen',
   'unbind_license': 'Terugkeren naar WARP Free',
-  'export_warp_secret': 'WARP-aanmeldgegevens exporteren',
+  'export_warp_secret': 'config.json exporteren',
   'close': 'Sluiten',
   'advanced': 'Geavanceerde netwerkinstellingen',
   'advanced_subtitle': 'Eindpunten, DNS, MTU en routering.',
@@ -329,6 +329,14 @@ const Map<String, String> kNlCatalog = <String, String>{
       'Als “Always-on VPN” en “Verbindingen zonder VPN blokkeren” zijn ingeschakeld, worden apps die je niet selecteert geblokkeerd in plaats van buiten de tunnel om gestuurd.',
   'per_app_proxy_tunnel_hint':
       'Geldt als de VPN aan staat. SOCKS5- en HTTP-proxy’s filteren niet per app.',
+  'per_app_bypass_enable': 'Geselecteerde apps uitsluiten',
+  'per_app_bypass_on': '{count} apps uitgesloten',
+  'per_app_bypass_help':
+      'Aangevinkte apps maken rechtstreeks verbinding, zonder VPN. Alle andere apps, ook nieuw geïnstalleerde, gebruiken de VPN.',
+  'per_app_bypass_scope':
+      'Uitgesloten apps gaan niet via Usque, dus de DNS, advertentieblokkering en routeringsregels van Usque gelden niet voor ze.',
+  'per_app_bypass_lockdown_help':
+      'Als “Always-on VPN” en “Verbindingen zonder VPN blokkeren” zijn ingeschakeld, worden uitgesloten apps geblokkeerd in plaats van rechtstreeks verbonden.',
   'per_app_search': 'Apps zoeken',
   'per_app_show_system': 'Systeemapps tonen',
   'per_app_select_visible': 'Zichtbare apps selecteren',
@@ -355,7 +363,7 @@ const Map<String, String> kNlCatalog = <String, String>{
       'Controleer verbindingsproblemen, exporteer logboeken en beheer lokale gegevens.',
   'engine_status': 'Verbindingsinformatie',
   'version': 'Versie',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'Lokale logboeken',
   'export_diagnostics': 'Diagnostisch pakket exporteren',
   'diagnostics_saved': 'Diagnostisch pakket opgeslagen in',
@@ -405,6 +413,10 @@ const Map<String, String> kNlCatalog = <String, String>{
   'bypass_unsupported':
       'Deze versie van Usque ondersteunt geen eigen omzeilingsdoelen. Controleer op updates bij Instellingen.',
   'bypass_limit': 'Maximaal 256 adresregels en 256 domeinen.',
+  'routing_limit':
+      'Maximaal 4096 adresregels en 4096 domeinen, met in totaal maximaal 384 KB regeltekst.',
+  'routing_search': 'Regels zoeken',
+  'routing_show_more': 'Meer tonen (nog {count})',
   'bypass_line_error': 'Regel {line}: {reason}',
   'bypass_summary': '{countries} regio’s · {targets} eigen doelen',
   'geo_direct_help':

@@ -222,14 +222,48 @@ pub fn policy_present(receipt: &MutationReceipt, persistent: bool) -> Result<boo
 /// Journal validation failure must not implicitly remove independent retained
 /// replacement protection.
 pub fn emergency_remove_kill_switch() -> Result<(), WfpError> {
-    remove_resources(PROVIDER_KEY, SUBLAYER_KEY, (0..MAX_FILTERS).map(filter_key))
+    tolerate_disabled_filtering_engine(
+        remove_resources(PROVIDER_KEY, SUBLAYER_KEY, (0..MAX_FILTERS).map(filter_key)),
+        filtering_engine_disabled,
+    )
 }
 
 /// Only explicit administrative recovery removes both protection namespaces.
 pub fn emergency_remove_all_protection() -> Result<(), WfpError> {
     let normal = emergency_remove_kill_switch();
-    let replacement = replacement::remove_replacement_resources();
+    let replacement = tolerate_disabled_filtering_engine(
+        replacement::remove_replacement_resources(),
+        filtering_engine_disabled,
+    );
     normal.and(replacement)
+}
+
+/// Persistent filters are loaded only by the Base Filtering Engine. When an
+/// administrator has disabled BFE, none of Usque's persistent objects can be
+/// enforced, so an unopenable engine must not block uninstall or upgrade. A
+/// stopped but still enabled BFE remains a failure: it would load any leftover
+/// block filter at the next boot.
+fn tolerate_disabled_filtering_engine(
+    result: Result<(), WfpError>,
+    engine_disabled: impl FnOnce() -> bool,
+) -> Result<(), WfpError> {
+    match result {
+        Err(WfpError::Windows {
+            operation: "FwpmEngineOpen0",
+            code,
+        }) if engine_disabled() => {
+            tracing::warn!(
+                code,
+                "Base Filtering Engine is disabled; no persistent Usque WFP object can be enforced"
+            );
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn filtering_engine_disabled() -> bool {
+    super::service_config::service_disabled("BFE").unwrap_or(false)
 }
 
 fn filter_key(index: usize) -> Uuid {
@@ -355,7 +389,9 @@ fn bootstrap_endpoints(
         // Automatic data endpoints are authorized only by their exact,
         // generation-scoped dynamic lease, including observation seed hosts.
         .filter(|_| {
-            plan.automatic_endpoint_policy.is_none() && plan.preset_endpoint_policy.is_none()
+            plan.automatic_endpoint_policy.is_none()
+                && plan.preset_endpoint_policy.is_none()
+                && plan.hostname_endpoint_policy.is_none()
         })
         .flat_map(|endpoint| {
             [
@@ -1216,6 +1252,7 @@ mod tests {
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            hostname_endpoint_policy: None,
             profile_id: Uuid::new_v4(),
             endpoint,
             endpoint_candidates: vec![endpoint],
@@ -1229,6 +1266,28 @@ mod tests {
             assigned_ipv4: Some(IpNet::from_str("172.16.0.2/32").expect("CIDR")),
             assigned_ipv6: Some(IpNet::from_str("2606:4700:110::2/128").expect("CIDR")),
         }
+    }
+
+    #[test]
+    fn only_an_unopenable_disabled_engine_skips_emergency_cleanup() {
+        let unopenable = || {
+            Err(WfpError::Windows {
+                operation: "FwpmEngineOpen0",
+                code: 0x6D9,
+            })
+        };
+        assert!(tolerate_disabled_filtering_engine(unopenable(), || true).is_ok());
+        // A stopped but enabled BFE would reload leftover persistent filters.
+        assert!(tolerate_disabled_filtering_engine(unopenable(), || false).is_err());
+        // Deletion failures after the engine opened are never tolerated.
+        let deletion = Err(WfpError::Windows {
+            operation: "FwpmFilterDeleteByKey0",
+            code: 5,
+        });
+        assert!(
+            tolerate_disabled_filtering_engine(deletion, || panic!("engine was opened")).is_err()
+        );
+        assert!(tolerate_disabled_filtering_engine(Ok(()), || panic!("succeeded")).is_ok());
     }
 
     #[test]

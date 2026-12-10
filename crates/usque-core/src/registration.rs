@@ -1,9 +1,9 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use crate::UtcTimestamp;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use chrono::{SecondsFormat, Utc};
 use p256::elliptic_curve::Generate;
 use reqwest::header::HeaderValue;
 use reqwest::{Client, Method, StatusCode, Url};
@@ -178,6 +178,24 @@ pub struct EndpointPinRefresh {
 pub struct WarpAccountStatus {
     pub account_type: String,
     pub entitlement: ConsumerEntitlement,
+}
+
+/// Bounds the optional online check of imported credentials. The registration
+/// client may retry through its fallback host, which would otherwise make an
+/// offline import wait for about a minute.
+pub const CREDENTIAL_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What a best-effort Cloudflare lookup found out about imported credentials.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CredentialCheck {
+    /// Cloudflare accepted the credentials and reported this tier.
+    Verified(ConsumerEntitlement),
+    /// Cloudflare explicitly refused the credentials.
+    Rejected,
+    /// Offline, throttled, timed out or otherwise inconclusive. An import
+    /// proceeds and the tier stays unknown until a later lookup learns it.
+    #[default]
+    Unverified,
 }
 
 /// A bounded, authenticated endpoint-pin refresh request for a platform
@@ -443,6 +461,22 @@ impl ConsumerRegistrationClient {
             account_type: account.account_type.clone(),
             entitlement: consumer_entitlement(&account),
         })
+    }
+
+    /// Read-only lookup of an identity the user brought along. Only an explicit
+    /// refusal counts against the credentials; the registration client may
+    /// retry through its fallback host, so `timeout` bounds the whole check
+    /// and an offline import never waits for a full retry cycle.
+    pub async fn check_credentials(
+        &self,
+        identity: &WarpIdentity,
+        timeout: Duration,
+    ) -> CredentialCheck {
+        match tokio::time::timeout(timeout, self.account_status(identity)).await {
+            Ok(Ok(status)) => CredentialCheck::Verified(status.entitlement),
+            Ok(Err(error)) if error.is_credential_rejection() => CredentialCheck::Rejected,
+            Ok(Err(_)) | Err(_) => CredentialCheck::Unverified,
+        }
     }
 
     pub async fn bind_license(
@@ -719,7 +753,7 @@ impl<'a> RegistrationRequest<'a> {
             key: BASE64_STANDARD.encode(wireguard_placeholder),
             install_id: "",
             fcm_token: "",
-            tos: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            tos: UtcTimestamp::now().to_rfc3339_millis(),
             model: options.model.trim(),
             serial_number: hex_lower(&serial),
             os_version: "",
@@ -855,7 +889,7 @@ fn validate_options(options: &RegistrationOptions) -> Result<(), RegistrationErr
 /// value bounded and free of whitespace/control bytes, then always pass it to
 /// `Url::path_segments_mut().push()` so it cannot create additional API path
 /// segments.
-fn validate_device_id(device_id: &str) -> Result<(), RegistrationError> {
+pub(crate) fn validate_device_id(device_id: &str) -> Result<(), RegistrationError> {
     if device_id.is_empty()
         || device_id.len() > 256
         || matches!(device_id, "." | "..")
@@ -952,6 +986,7 @@ fn zero_trust_endpoint(enrollment: &AccountData) -> Result<EndpointSettings, Reg
         sni: ZERO_TRUST_SNI.to_owned(),
         selection: crate::EndpointSelection::Custom,
         preset_region: None,
+        subscription_id: None,
     };
     settings
         .validate()
@@ -1159,6 +1194,23 @@ pub enum RegistrationError {
     Identity(#[from] IdentityError),
 }
 
+impl RegistrationError {
+    /// True when Cloudflare answered that it does not accept the credentials
+    /// (rejected token, or a device it does not know). Anything else, such as
+    /// throttling, a server error or a network failure, says nothing about the
+    /// credentials.
+    pub fn is_credential_rejection(&self) -> bool {
+        matches!(
+            self,
+            Self::Api { status, .. }
+                if matches!(
+                    *status,
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+                )
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1319,6 +1371,143 @@ mod tests {
         }
     }
 
+    /// A client whose primary and fallback hosts are local listeners, so a
+    /// test can never reach the real API.
+    async fn local_client() -> (
+        ConsumerRegistrationClient,
+        tokio::net::TcpListener,
+        tokio::net::TcpListener,
+    ) {
+        let primary = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fallback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = ConsumerRegistrationClient::with_api_root(
+            Url::parse(&format!("http://{}/", primary.local_addr().unwrap())).unwrap(),
+        )
+        .unwrap();
+        client.fallback_api_root =
+            Some(Url::parse(&format!("http://{}/", fallback.local_addr().unwrap())).unwrap());
+        (client, primary, fallback)
+    }
+
+    fn imported_identity() -> WarpIdentity {
+        let key = MasqueKeyPair::generate();
+        let mut enrolled = enrollment(&key);
+        enrolled.token = "device-bearer".to_owned();
+        identity_from_enrollment(
+            key,
+            "device-bearer".to_owned(),
+            IdentityProvider::Consumer,
+            enrolled,
+            false,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_credential_check_reports_the_tier_of_accepted_credentials() {
+        for (account, expected) in [
+            (r#"{"account_type":"free"}"#, ConsumerEntitlement::Free),
+            (
+                r#"{"account_type":"unlimited"}"#,
+                ConsumerEntitlement::WarpPlus,
+            ),
+        ] {
+            let (client, primary, _fallback) = local_client().await;
+            let server = tokio::spawn(async move {
+                serve_api_response(&primary, Some(StatusCode::OK), account.as_bytes()).await
+            });
+            assert_eq!(
+                client
+                    .check_credentials(&imported_identity(), Duration::from_secs(5))
+                    .await,
+                CredentialCheck::Verified(expected)
+            );
+            let request = server.await.unwrap();
+            assert!(request.starts_with("GET /v0a4471/reg/device-123/account "));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_an_explicit_refusal_rejects_the_credentials() {
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+        ] {
+            let (client, primary, fallback) = local_client().await;
+            let server =
+                tokio::spawn(
+                    async move { serve_api_response(&primary, Some(status), b"{}").await },
+                );
+            assert_eq!(
+                client
+                    .check_credentials(&imported_identity(), Duration::from_secs(5))
+                    .await,
+                CredentialCheck::Rejected,
+                "{status}"
+            );
+            server.await.unwrap();
+            // A refusal is final: the fallback host is not asked to overrule it.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), fallback.accept())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn throttling_server_errors_and_silence_leave_the_credentials_unverified() {
+        for status in [
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+        ] {
+            let (client, primary, fallback) = local_client().await;
+            let primary_server =
+                tokio::spawn(async move { serve_api_response(&primary, Some(status), b"").await });
+            let fallback_server =
+                tokio::spawn(async move { serve_api_response(&fallback, Some(status), b"").await });
+            assert_eq!(
+                client
+                    .check_credentials(&imported_identity(), Duration::from_secs(5))
+                    .await,
+                CredentialCheck::Unverified,
+                "{status}"
+            );
+            primary_server.await.unwrap();
+            fallback_server.await.unwrap();
+        }
+
+        // A host that accepts the connection and never answers is bounded by
+        // the caller's timeout instead of stalling the import.
+        let (client, primary, _fallback) = local_client().await;
+        let silent = tokio::spawn(async move {
+            let (stream, _) = primary.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(stream);
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(
+            client
+                .check_credentials(&imported_identity(), Duration::from_millis(100))
+                .await,
+            CredentialCheck::Unverified
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        silent.abort();
+
+        // No listener at all (offline) is inconclusive as well.
+        let (client, primary, fallback) = local_client().await;
+        drop((primary, fallback));
+        assert_eq!(
+            client
+                .check_credentials(&imported_identity(), Duration::from_secs(5))
+                .await,
+            CredentialCheck::Unverified
+        );
+    }
+
     #[tokio::test]
     async fn success_and_other_client_errors_do_not_contact_fallback() {
         for status in [200, 400, 401, 403] {
@@ -1390,6 +1579,35 @@ mod tests {
             validate_options(&RegistrationOptions::default()),
             Err(RegistrationError::TermsNotAccepted)
         ));
+    }
+
+    #[test]
+    fn only_an_explicit_refusal_counts_as_a_credential_rejection() {
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+        ] {
+            assert!(
+                api_error(status, b"{}").is_credential_rejection(),
+                "{status}"
+            );
+        }
+        for status in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(
+                !api_error(status, b"{}").is_credential_rejection(),
+                "{status}"
+            );
+        }
+        assert!(!RegistrationError::InvalidApiResponse.is_credential_rejection());
+        assert!(!RegistrationError::ApiResponseTooLarge.is_credential_rejection());
     }
 
     #[test]

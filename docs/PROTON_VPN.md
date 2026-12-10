@@ -9,16 +9,17 @@ select the Proton account, apply settings or activate the system VPN.
 打开 **代理 → 链式代理 → Proton VPN**，准备并保存 Proton 账号，用作 WARP
 之后的 WireGuard 出口。准备完成不会自动选用 Proton 账号、应用设置或启动系统 VPN；显式直连和分应用例外继续生效。
 
-This native implementation remains under validation. A bounded, synthetic
-workstation HTTPS probe completed guest creation, VPN permissions, certificate
-issuance, token refresh and owned-session revocation. It did not run through the
-native WARP stack or a human puzzle. Native Android account/guest setup and the
-complete WireGuard/local-agent tunnel have not been validated on this candidate.
-See the [native validation record](PROTON_VPN_NATIVE_VALIDATION.md).
+Maintainer live testing has verified native Proton setup (account sign-in,
+guest registration, human verification, certificate issuance, token refresh,
+owned-session revocation, and the full `WARP → Proton WireGuard / local-agent`
+tunnel) across supported platforms prior to release. Historical pre-release
+workstation probe notes remain in the
+[native validation record](PROTON_VPN_NATIVE_VALIDATION.md).
 
-本原生实现仍在验证中。一次有限的开发机 HTTPS 实验完成了合成游客注册、VPN 权限、
-证书签发、令牌刷新及本机所建会话撤销；它没有使用原生 WARP 栈或真人拼图。
-本次候选的 Android 认证与完整 WireGuard/local-agent 隧道仍未实测，不能以离线检查代替。
+维护者已在发布前及后续提交后完成原生 Proton 实机验证，覆盖账号登录、游客注册、
+人机拼图验证、证书签发、令牌刷新、本机所建会话撤销以及完整的
+`WARP → Proton WireGuard / local-agent` 隧道。早期开发机实验记录仍保留于
+[原生验证记录](PROTON_VPN_NATIVE_VALIDATION.md)。
 
 ## Prepare an account / 准备账号
 
@@ -116,7 +117,7 @@ Windows 和 Linux 的“以游客身份继续”自动使用固定的合成 Andr
 点击账号下的“节点”行，可按名称、国家代码或城市搜索，或选择“自动”；
 账号菜单中的“刷新列表”更新目录。账号权限内、兼容且在线的 WireGuard UDP 逻辑节点完整保留，
 不再截断为 200 个候选，也不把同一节点的多个入口显示成多行。
-支持的新引擎允许连接中更换节点：选择节点会同时暂存该账号和节点，点击“应用并重连”后，
+支持的新引擎允许连接中更换节点：选择节点会同时暂存该账号和节点，点击“应用并重新连接”后，
 通过现有保护流程切换 Proton 出口。切换可能中断已有连接；应用前继续使用当前节点，
 关闭节点列表或放弃草稿不会改变它。显式选择“自动”不会恢复旧的手动偏好；手动节点不可用
 则保留目标并报错，供重试或更换。刷新目录、重新登录和移除正在使用的账号仍须先断开。
@@ -259,10 +260,7 @@ visible and retains the local handles for an explicit retry or local removal.
 Canceling unfinished setup also attempts to clean up its known sessions. These
 actions do not sign out other devices' Proton sessions.
 
-账号菜单中的“刷新列表”更新节点目录。正在使用的账号需先断开，再更换节点，
-在此之前节点行和菜单操作不可用；账号行显示运行中会话的状态，连接失败不会显示
-为已连接。偏好在下次连接
-时生效，选节点本身不会单独触发重连。
+账号菜单中的“刷新列表”用于断开连接后更新节点目录。在支持的新引擎上，连接中也可以选择其他节点，当前连接会保持有效，直到点击“应用并重新连接”才切换（切换可能中断现有流量，仅选择节点不会触发重连）。账号行显示运行中会话的状态，连接失败不会显示为已连接。
 
 游客设置或登录的启动回复丢失时，Usque 会查询一次当前任务，不重复提交登录请求。
 状态确认前暂停新的设置和账号变更；补查也失败时，点击“刷新状态”找回任务，
@@ -278,7 +276,7 @@ actions do not sign out other devices' Proton sessions.
 阻断业务流量，超出连接预算仍未解除则提示重试或换节点。客户端证书过期会自动
 续签；吊销或签名错误会更换隧道密钥并完整重建内层 WireGuard，五分钟内重复
 触发则保留 Proton 原因并停止。连接数上限、密钥重复使用和账号政策限制分别
-显示，附带允许公开的 API／HTTP 或 agent 数字代码。定时续证暂时失败时继续使用
+显示，并附带对应的 API／HTTP 或 Agent 错误代码。定时续证暂时失败时继续使用
 尚未过期的证书，30 秒后重试并逐步退避至最多五分钟；证书过期、令牌轮换结果
 未知或 agent 不再授权时仍会阻断流量。
 
@@ -312,10 +310,12 @@ the checked HTTPS API response. Token rotation is journaled before sending its
 single request. Unix directory synchronization and Windows write-through
 replacement are implemented; real power-loss recovery has not been tested.
 
-This source currently supports eligible WireGuard UDP logical servers. Guest
-eligibility, third-party client acceptance, device verification, other second
-factors, the real local-agent protocol and platform cleanup still need live
-validation. API 8004 means the client is not allowed to create a session; the
+This source currently supports eligible WireGuard UDP logical servers and TOTP
+as the second factor. Maintainer live verification has been completed for
+account sign-in, guest setup, human verification, local-agent authorization,
+and platform cleanup, though Proton server-side guest eligibility, third-party
+client policy, and other second-factor methods remain subject to upstream
+changes. API 8004 means the client is not allowed to create a session; the
 failed step and numeric codes are shown without opening a CAPTCHA window.
 Only an actual human-verification response starts the puzzle flow. Android
 uses a pinned Android APK compatibility profile, matching API/User-Agent
@@ -327,8 +327,9 @@ described above; the full device frame is never persisted or exported.
 验证码、挑战 URL/token、HTTP 原文及私钥不进入普通状态和诊断。证书校验绑定本地
 公钥和 API/X.509 时间；1–8 张不同 DER 的链只作严格解析，issuer 来源依赖经过
 TLS 校验的 API，不另行认证。轮转前写持久化标记；Unix 目录同步和 Windows
-write-through 替换已实现，但真实断电恢复未实测。免费游客资格、第三方身份接受性、
-其他二次验证、真实 local-agent 和平台清理仍需实网验证。8004 表示不允许客户端
+write-through 替换已实现，真实断电恢复不在常规实测范围内。账号登录、游客注册、
+人机验证、local-agent 授权与平台清理已完成维护者实网验证；免费游客资格、第三方
+客户端策略及其他二次验证方式仍受上游服务端策略影响。8004 表示不允许客户端
 创建会话，界面显示失败步骤和数字代码，不会当作拼图。Android 按固定 APK 兼容
 版本统一 API 标识和 User-Agent，设备字段取真实系统信息，细节见协议参考。
 Windows/Linux 新游客采用上述独立的固定合成 Android 配置，完整设备帧不落盘、

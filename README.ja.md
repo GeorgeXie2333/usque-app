@@ -19,10 +19,12 @@
   <a href="README.ru.md">Русский</a>
   ·
   <a href="README.fa.md">فارسی</a>
+  ·
+  <a href="README.tr.md">Türkçe</a>
 </p>
 
 <p align="center">
-  Windows、macOS、Linux、Android / Android TV向けの Cloudflare® WARP® サービスと互換性のある非公式クライアントです。<br>
+  Windows、macOS、Linux、Android / Android TV 向けの Cloudflare® WARP® サービスと互換性のある非公式クライアントです。<br>
   ネイティブの Flutter インターフェースと Rust 製の MASQUE エンジンで動作します。
 </p>
 
@@ -34,6 +36,10 @@
   <a href="https://github.com/GeorgeXie2333/usque-app/releases"><img alt="累計ダウンロード数" src="https://img.shields.io/github/downloads/GeorgeXie2333/usque-app/total?color=C2500C"></a>
   <img alt="対応プラットフォーム：Windows、macOS、Linux、Android" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-555555">
   <a href="LICENSE.md"><img alt="MIT ライセンス" src="https://img.shields.io/badge/license-MIT-C2500C.svg"></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/203867?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-203867" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/203867" alt="GeorgeXie2333%2Fusque-app | Trendshift" width="250" height="55"/></a>
 </p>
 
 <p align="center">
@@ -63,15 +69,16 @@
 
 ## 概要
 
-- **パフォーマンス** — Rust 製の MASQUE エンジンが HTTP/3 を使い、HTTP/2 へ自動でフォールバックします。Android と Linux では UDP を一括送受信し、Windows と Android ではより大きな UDP 受信バッファを要求し、輻輳制御では BBRv2 や実験的な BBRv3 も選べます。
+- **パフォーマンス** — Rust 製の MASQUE エンジンが HTTP/3 を使い、HTTP/2 へ自動でフォールバックします。Android と Linux での UDP 一括送受信と UDP セグメンテーションオフロード（Linux/Android GSO、Windows 送信オフロード）、Windows と Android での大きな UDP 送受信バッファを備え、輻輳制御では BBRv2 や実験的な BBRv3 も選べます。
 - **VPN とローカルプロキシ** — システム VPN（仮想ネットワークアダプター）、SOCKS5、HTTP プロキシが 1 つの WARP 接続を共有し、同時に使用できます。
 - **チェーンプロキシ** — WARP の先に OpenVPN、WireGuard、Proton VPN、VPN Gate、HTTP、SOCKS5 の出口を追加できます。
 - **ルーティングと広告ブロック** — ドメインと CIDR に対する DIRECT／REJECT／PROXY ルール、Ads、国別の直結ルーティング。
 - **暗号化 DNS** — WARP 出口と直結規則の問い合わせに DoH または DoT を使用できます。
 - **ネットワーク診断** — 遅延、パケットロス、直近 60 秒の推移。詳細検査は確認後にのみ実行します。
 - **シーン** — よく使うネットワーク設定を **プロファイル** に保存して切り替えられます。
+- **エンドポイントサブスクリプション** — WARP アカウント種別（**Free**、**WARP+**、**Zero Trust**）ごとに HTTPS テキストの MASQUE エンドポイント一覧を取り込み、実際のハンドシェイク遅延を計測して、**プロファイル** や **ホーム** から素早く切り替えたりシーンに紐付けたりできます（[詳細](docs/ENDPOINT_SUBSCRIPTIONS.md)）。
 - **プライバシー** — サーバー公開鍵の検証を必須とし、認証情報は OS の資格情報ストアに保存し、診断はローカルで生成して機密情報を除去します。利用状況の分析はありません。
-- **プラットフォーム連携** — Windows のタスクトレイ、Android のクイック設定タイルと TV のリモコン操作。21 言語とライト・ダークテーマ。
+- **プラットフォーム連携** — デスクトップのトレイやショートカット（Windows、Linux、macOS）、Android のクイック設定タイルと TV のリモコン操作。21 言語とライト・ダークテーマ。
 
 ## 画面
 
@@ -137,13 +144,13 @@ flowchart LR
 
 ## ダウンロード
 
-**v0.3.5** では macOS デスクトップ版と並列接続の設定を追加し、接続シーンの切り替えを簡単にしました。インストールした版のリリースノートと対応するタグの文書を確認してください。
+**v0.4.0** では macOS でシステム全体の VPN（TUN）を有効にし、WARP エンドポイントサブスクリプションと `config.json` の入出力を追加しました。さらに Android のアプリ別 VPN と検索可能なカスタムルーティング（各種最大 4,096 件）、VPN Gate の UDP ノードとトンネルテスト順の並べ替え、上りスループットの改善を含みます。インストールした版のリリースノートと対応するタグの文書を確認してください。
 
 | プラットフォーム | 最低 OS 要件 | パッケージ |
 | --- | --- | --- |
 | Windows | Windows 10 2004、ビルド 19041 | x64-v2 または ARM64 の EXE インストーラー |
 | macOS | macOS 13 以降 | Apple Silicon（arm64）用と Intel（x86_64）用 DMG |
-| Linux（v0.3.3 以降） | Ubuntu 22.04+、Debian 12+、サポート中の Fedora；systemd | amd64 または arm64 の AppImage、deb、rpm |
+| Linux（v0.3.3 以降） | Ubuntu 22.04+、Debian 12+、サポート中の Fedora、systemd | amd64 または arm64 の AppImage、deb、rpm |
 | Android / Android TV | Android 8.0、API 26 | arm64-v8a、x86_64、armeabi-v7a の APK、またはユニバーサル APK |
 
 Windows x64 には **x86-64-v2** 対応 CPU が必要で、ARM64 Windows にはネイティブ ARM64 パッケージを使用します。Android の ABI が不明な場合は、3 種類の ABI をすべて含む、サイズの大きいユニバーサル APK を使用できます。各リリースにはアプリ内更新専用の Windows MSI も 2 個含まれます。Windows を手動でインストールする場合は EXE を使用してください。
@@ -153,9 +160,9 @@ Windows x64 には **x86-64-v2** 対応 CPU が必要で、ARM64 Windows には�
 >
 > **インストール前に検証してください。** パッケージの SHA-256 を `SHA256SUMS` と GitHub に表示されるファイルのダイジェストに照合し、リリースノートに記載された署名者のフィンガープリントも確認してください。Linux では Ed25519 署名付きマニフェストも検証してください。いずれかが一致しない場合は、インストールを中止してください。
 >
-> **警告を回避しないでください。** 1.0 より前の Windows/Android パッケージは、プロジェクトで管理する固定の自己署名証明書を使用します。Windows では発行元が不明という警告が表示されることがあり、Android パッケージは Google Play 外からインストールします。警告を回避するためにウイルス対策やファイアウォールを無効にしたり、非公式パッケージに付属する証明書をインポートしたりしないでください。
+> **警告を回避しないでください。** 1.0 より前の Windows、macOS、Android パッケージは、プロジェクトで管理する固定の自己署名証明書を使用します。Windows では発行元が不明という警告が表示されることがあり、macOS DMG は Apple の公証を受けておらず、Android パッケージは Google Play 外からインストールします。警告を回避するためにウイルス対策、Gatekeeper、ファイアウォールを無効にしたり、非公式パッケージに付属する証明書をインポートしたりしないでください。
 
-- **アップグレードによる設定の移行は一方向です。** v0.3.2 と v0.3.3 は設定スキーマ 26 を使用します。v0.3.1 からのアップグレードではスキーマが 24 から 26 に移行し、v0.3.1 以前では読み込めません。v0.3.4 ではスキーマが 26 から 27 に移行し、v0.3.3 以前では読み込めません。旧版の再インストールでは移行を元に戻せないため、事前に[設定の互換性](docs/INSTALLATION.md#configuration-compatibility-when-upgrading)を確認し、必要なバックアップを用意してください。 v0.3.5 はスキーマ 28 に移行し、v0.3.4 以前では読み込めません。
+- **アップグレードによる設定の移行は一方向です。** v0.3.2 と v0.3.3 は設定スキーマ 26 を使用します（v0.3.1 のスキーマ 24 から移行）。v0.3.4 はスキーマ 27 へ、v0.3.5 はスキーマ 28 へ、v0.3.6-beta.1 / v0.4.0 はスキーマ 29 を経てスキーマ 30 へ移行し、v0.3.5 以前では読み込めません。旧版の再インストールでは移行を元に戻せないため、アップグレード前に[設定の互換性](docs/INSTALLATION.md#configuration-compatibility-when-upgrading)を確認し、設定をバックアップしてください。
 - **Linux：** AppImage の初回 VPN 設定では管理者承認でバックグラウンドサービスを導入します。認証情報にはロック解除済みの Secret Service キーリングが必要です。GNOME/KDE、X11/Wayland、復旧手順とテスト範囲は [Linux デスクトップガイド](docs/LINUX_DESKTOP.md) を参照してください。
 - **更新** のダウンロードには確認が必要で、インストールには各プラットフォームのインストーラーを使用します。無人での自動インストールは行いません。
 - アップグレード、アンインストール、復旧、Android の開発者確認については[インストールと削除](docs/INSTALLATION.md)、正式な署名に使う証明書については[コード署名](docs/CODE_SIGNING.md)を参照してください。
@@ -163,38 +170,38 @@ Windows x64 には **x86-64-v2** 対応 CPU が必要で、ARM64 Windows には�
 ## クイックスタート
 
 1. [検証済みの正式パッケージ](docs/INSTALLATION.md#verify-before-installing)をインストールし、Usque を開きます。
-2. 初回起動の権限と利用規約の手順を完了し、個人向け WARP® アカウントを登録します。必要に応じて WARP ライセンスキーを入力します。セットアップが中断された場合は、再登録の前に保存済みの結果を確認してください。新しい WARP Secret のインポートには対応していません。
-3. **プロキシ** を開き、**このデバイスの通信** で **仮想ネットワークアダプター**（Windows/Linux）または **VPN**（Android）をオンにし、**SOCKS5 プロキシ** / **HTTP プロキシ** は各セクション先頭のスイッチでオンにしてから、**ホーム** で接続します。
+2. 初回起動の権限と利用規約の手順を完了し、個人向け WARP® アカウントを登録します。必要に応じて WARP ライセンスキーを入力するか、usque や他の Usque アプリで作成した `config.json` をインポートします。セットアップが中断された場合は、再登録やインポートの前に保存済みの結果を確認してください。
+3. **プロキシ** を開きます。必要に応じて **このデバイスの通信** で **仮想ネットワークアダプター**（Android では **VPN**。macOS では初回設定または **設定** でバックグラウンドサービスを導入）をオンにし、**SOCKS5 プロキシ** / **HTTP プロキシ** は各セクション先頭のスイッチでオンにしてから、**ホーム** で接続します。
 
 Android のセットアップでは任意の通知許可のみを求めます。VPN 出力で接続するときに VPN の許可を求め、別の VPN が切断される場合があります。プロキシのみの接続では求めません。これらのスイッチは即座に反映されます。待ち受けアドレスやポートを編集した場合は、**変更を適用** が必要です。
 
 | 接続方式 | 用途 |
 | --- | --- |
-| VPN/TUN | バイパス規則と Android のアプリ別設定に従い、システムの通信をトンネル経由にします。 |
+| VPN/TUN | Windows、macOS（バックグラウンドサービス導入時）、Linux、Android でバイパス規則と Android のアプリ別設定に従い、システムの通信をトンネル経由にします。 |
 | SOCKS5 | 対応するアプリにローカル TCP/UDP プロキシを提供します。DNS は既定でリモート解決を使用します。 |
 | HTTP プロキシ | 対応するアプリにローカル HTTP プロキシを提供します。CONNECT による HTTPS 接続も利用できます。 |
-| システムプロキシ（Windows/Linux） | Windows または GNOME/KDE のプロキシ設定を Usque の HTTP プロキシに向けます。HTTP の接続方式を有効にする必要があります。 |
+| システムプロキシ（Windows/Linux、macOS はバックグラウンドサービス導入時） | Windows、GNOME/KDE/Cinnamon/DDE、または macOS（バックグラウンドサービス導入時）のプロキシ設定を Usque の HTTP プロキシに向けます。HTTP の接続方式を有効にする必要があります。 |
 
-VPN、SOCKS5、HTTP は既定で有効、システムプロキシは無効です。これらは 1 つの WARP 接続を共有し、同時に使用できます。すべて無効にしても WARP 接続は維持されますが、アプリの通信には使われません。認証情報はアカウントごとに保存し、一度に接続できるアカウントは 1 つです。ネットワーク設定はすべてのアカウントで共有します。
+VPN/TUN（Windows、Linux、Android、およびバックグラウンドサービス導入後の macOS）、SOCKS5、HTTP は既定で有効、システムプロキシは無効です。有効な接続方式は 1 つの WARP 接続を共有し、同時に使用できます。すべて無効にしても WARP 接続は維持されますが、アプリの通信には使われません。認証情報はアカウントごとに保存し、一度に接続できるアカウントは 1 つです。ネットワーク設定はすべてのアカウントで共有します。
 
 ## 機能の詳細
 
 ### パフォーマンスと転送
 
-- **スループット：** エンジンは Android と Linux で UDP を一括送受信（`sendmmsg`/`recvmmsg`）し、Windows と Android ではより大きな [UDP 受信バッファ](docs/UDP_RECEIVE_BUFFER.md)を要求します。[HTTP/3 輻輳制御](docs/congestion-control.md)は既定の Cubic のほか、BBRv2、実験的な BBRv3、Reno を選べます。
+- **スループット：** エンジンは Android と Linux で UDP を一括送受信（`sendmmsg`/`recvmmsg`）し、UDP セグメンテーションオフロード（Linux/Android の `UDP_SEGMENT`、Windows の `UDP_SEND_MSG_SIZE`）と TUN/プロキシ送信のバッチ処理を使用します。Windows と Android ではより大きな [UDP 送受信バッファ](docs/UDP_RECEIVE_BUFFER.md)を要求し、[HTTP/3 輻輳制御](docs/congestion-control.md)は既定の Cubic のほか、BBRv2、実験的な BBRv3、Reno を選べます。
 - **自動の転送方式：** HTTP/3 に自動接続し、失敗時は HTTP/2 にフォールバックします。IPv4 と IPv6 の接続試行で到達可能なエンドポイントを探し、対応するネットワーク変更では H3 接続を移行できます。[経路の動作](docs/h3-path-infrastructure.md)を参照してください。
 - **[実験的な L4 モード](docs/L4_PROXY.md)**（手動で有効化）は HTTP/3 経由で TCP をプロキシします。OpenVPN TCP のチェーン出口がない場合、通常の UDP は転送しないため、UDP が必要なアプリは動作しないことがあります。自動モードでは L4 を選びません。
 
 ### シーンとアカウント
 
 - **[ローカルの接続シーン](docs/SCENARIOS.md)**は **プロファイル** に保存し、アカウント紐付け、チェーンプロキシ、エンドポイント、エンドポイントの IP 優先設定、転送方式を含みます。適用前に変更を確認でき、直前の切り替えも復元できます。仮想ネットワークアダプターとプロキシのスイッチ、ルーティング、DNS は全体設定を使います。シーンを保存しても現在の接続は変わらず、保存済みと適用済みを区別します。アカウントは **アカウント管理 → アカウント** で管理します。
-- **WARP ログイン情報のエクスポート：** 確認後、個人向け WARP ログイン情報（WARP Secret）を指定したファイルにエクスポートできます。Usque はそのファイルのインポートに対応していないため、再インストール後のアカウント復元には使えません。
+- **config.json のインポートとエクスポート：** 個人向け WARP® と試験的な Zero Trust のアカウントを、上流の [usque](https://github.com/Diniboy1123/usque) コマンドラインと同じ形式の `config.json` として入出力できます。インポートはアカウントの追加、または欠落・無効なログイン情報の修復に使い、動作中のログイン情報は置き換えません。個人向けインポートでは、ファイル内の非既定エンドポイントは共有エンドポイントを上書きせず、そのアカウントに紐付いた未選択のシーンとして保存します。Zero Trust インポートでは、ファイル内の登録エンドポイントをそのアカウントに適用します。エクスポートは確認後に行われ、認証情報は平文で書き出されます。詳細は[config.json のインポートとエクスポート](docs/CONFIG_IMPORT_EXPORT.md)を参照してください。
 
 ### チェーンプロキシ
 
-- **プロキシ → チェーンプロキシ** から、**OpenVPN**、**WireGuard**、[**WARP via WireGuard**](docs/WARP_WIREGUARD.md)、[**Proton VPN**](docs/PROTON_VPN.md)、**VPN Gate**、**HTTP**、**SOCKS5** を WARP の先の出口として選べます。VPN 設定をインポートするかプロキシサーバーを追加し、1 つを選択して適用します。既定では無効です。[チェーンプロキシのガイド](docs/CHAIN_PROXY.md)を参照してください。
+- **プロキシ → チェーンプロキシ** から、**OpenVPN**、**WireGuard**、[**WireGuard 経由の WARP**](docs/WARP_WIREGUARD.md)、[**Proton VPN**](docs/PROTON_VPN.md)、**VPN Gate**、**HTTP**、**SOCKS5** を WARP の先の出口として選べます。VPN 設定をインポートするかプロキシサーバーを追加し、1 つを選択して適用します。既定では無効です。[チェーンプロキシのガイド](docs/CHAIN_PROXY.md)を参照してください。
 - VPN、SOCKS5、HTTP は同じ最終出口を使用します。明示的な直結規則は引き続き適用されます。
-- ネイティブ Proton 機能は検証中です。実サービスへのログイン、本人によるパズル、完全なトンネルは未検証です。
+- ネイティブ Proton VPN は WireGuard UDP 出口に対応します（Windows、Linux、Android ではアカウントサインイン、TOTP 二段階認証、人間認証パズル付きのゲスト登録に対応し、macOS では通常アカウントのサインインのみ対応します）。詳細は [Proton VPN ガイド](docs/PROTON_VPN.md)を参照してください。
 
 ### ルーティング、ブロック、DNS
 
@@ -210,15 +217,15 @@ VPN、SOCKS5、HTTP は既定で有効、システムプロキシは無効です
 
 ### デスクトップと Android
 
-- **Windows：** タスクトレイ（状態バッジ、仮想ネットワークアダプターとシステムプロキシのスイッチ）、バックグラウンドで 5 秒間続く再接続・接続エラー・通知済み中断からの復旧の通知、単一インスタンス、起動時の自動実行、ウィンドウを閉じてトレイへ最小化する機能、ウィンドウ位置の記憶。**Ctrl+1～4** でページ切替、**Ctrl+S** で変更適用、**F5** で VPN Gate または診断を更新します。[トレイとキーボード操作](docs/INSTALLATION.md#tray-and-keyboard-controls)を参照してください。
+- **デスクトップ（Windows、Linux、macOS）：** Windows ではタスクトレイ（状態バッジ、仮想ネットワークアダプターとシステムプロキシのスイッチ）、バックグラウンド時のシステム通知（5 秒以上続く再接続、接続エラー、中断後の復旧）、単一インスタンス、起動時の自動実行、ウィンドウを閉じてトレイへ最小化する機能、ウィンドウ位置の記憶に対応します。**Ctrl+1～4** でページ切替、**Ctrl+S** で変更適用、**F5** で VPN Gate または診断を更新します（[トレイとキーボード操作](docs/INSTALLATION.md#tray-and-keyboard-controls)）。Linux は GNOME/KDE/Cinnamon/DDE 連携と systemd バックグラウンドサービスに対応し、macOS はウィンドウ位置・サイズを保持してネイティブメニューバーと連携します。
 - **Android：** クイック設定タイル、ランチャーのショートカット、再起動後の復帰、TV のリモコン操作。
-- **Android のアプリごとのプロキシ** は、アカウントに関係なくアプリ全体に適用されます。無効時はすべてのアプリが VPN を使用します。有効時は選択したアプリのみが使用し、新しくインストールしたアプリは手動で選択する必要があります。Android の **VPN 以外の接続のブロック** も有効にしている場合、未選択のアプリはトンネルを迂回するのではなく通信をブロックされます。
+- **Android のアプリごとのプロキシ** は、アカウントに関係なくアプリ全体に適用されます。**すべてのアプリが VPN を使用**、**選択したアプリのみプロキシ**（新しくインストールしたアプリは手動で選択が必要）、**選択したアプリを除外**（選択したアプリは Usque の DNS、広告ブロック、ルーティングルールを通らずに直接接続し、新しいアプリを含む他のアプリはすべて VPN を使用）から選べます。各モードは個別のアプリリストを保持します。Android の **VPN 以外の接続のブロック** も有効にしている場合、VPN を使わないアプリはトンネルを迂回するのではなく通信をブロックされます。
 - **全プラットフォーム：** 21 言語とライト・ダークテーマに対応しています。
 
 ## プライバシーとセキュリティ
 
 - **サーバーの検証。** WARP サーバーの公開鍵は登録済みの鍵と一致する必要があります。検証を省略する設定はありません。
-- **認証情報の保護。** 認証情報は Windows 資格情報マネージャー、Linux の Secret Service キーリング、または Android Keystore に保存します。Windows と Linux では別の Agent が特権を必要とするネットワーク操作を行い、Android では専用プロセスで VPN を実行します。
+- **認証情報の保護。** 認証情報は Windows 資格情報マネージャー、macOS キーチェーン、Linux の Secret Service キーリング、または Android Keystore に保存します。Windows、Linux、macOS（任意のバックグラウンド Agent 導入時）では別の Agent が特権を必要とするネットワーク操作を行い、Android では専用プロセスで VPN を実行します。
 - **ローカルのプロキシ。** プロキシの待ち受けは既定でループバックのみです。SOCKS5 と HTTP は任意のユーザー名・パスワード認証に対応し、認証情報を設定しなければ認証を要求しません。プロキシのみのモードでは、システム全体を対象とする VPN Kill Switch は提供されません。
 - **分析なし。** 診断はローカルで生成し、機密情報を除去します。利用状況の分析や自動アップロードは行わず、品質履歴はメモリ内にのみ保持します。ログの既定レベルは INFO で、保存上限は 7 日または 20 MiB です。認証情報や未処理の診断バンドルを公開 Issue に投稿しないでください。脆弱性は [SECURITY.md](SECURITY.md) の手順で非公開報告してください。
 
@@ -239,9 +246,14 @@ VPN、SOCKS5、HTTP は既定で有効、システムプロキシは無効です
 [Zero Trust 登録](docs/ZERO_TRUST_EXPERIMENTAL.md)は実験的な機能です。組織の ID を使って MASQUE インターネットトンネルを構成しますが、Cloudflare One™ Client の全機能との互換性は提供しません。
 iOS、アプリストアでの配布、公開 CLI は今回のリリース範囲に含まれません。
 
-### v0.3.5 の macOS 対応
+### macOS
 
-v0.3.5 の macOS 版はローカル HTTP / SOCKS5 プロキシを利用できます。正式 DMG ではシステム VPN は無効です。[macOS 機能対応表](docs/MACOS_WINDOWS_PARITY.md)と[インストールガイド](docs/INSTALLATION.md#choose-a-package)を参照してください。macOS では Proton のゲスト登録と内蔵認証ブラウザーは利用できません。
+正式な macOS パッケージ（macOS 13 以降向けの Apple Silicon `arm64` および Intel `x86_64` 用 DMG）は、プロジェクトの自己署名証明書を用いて [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) で公開されています（Apple の公証は未取得です）。
+
+- **システム全体の TUN/VPN とシステムプロキシ（v0.4.0 以降）：** 初回設定または **設定** で macOS バックグラウンドサービスを導入すると、システム全体の TUN/VPN（PF 保護と DNS/経路の復旧を含む）とシステムプロキシを利用できます。バックグラウンドサービス未導入でも、ローカル HTTP / SOCKS5 プロキシをそのまま利用できます。
+- **1 回のキーチェーン承認：** アカウントと共有シークレットは 1 つのキーチェーン保管庫鍵で暗号化されるため、更新後の承認は項目ごとではなく 1 回で済みます。
+- **Proton VPN：** 通常アカウントでのサインイン、認証コード、保存済みアカウント管理に対応しています。ゲスト登録と内蔵認証ブラウザーは macOS には含まれないため、ブラウザー認証が必要な場合は Proton の WireGuard 設定をインポートして利用してください。
+- **機能状況：** プラットフォーム別の機能詳細と実機テスト状況は、[macOS 機能対応表](docs/MACOS_WINDOWS_PARITY.md)、[インストールガイド](docs/INSTALLATION.md#choose-a-package)、[macOS テストチェックリスト](docs/MACOS_QA_CHECKLIST.md)を参照してください。
 
 ## 既定のネットワーク設定
 
@@ -253,8 +265,8 @@ v0.3.5 の macOS 版はローカル HTTP / SOCKS5 プロキシを利用できま
 | ポート / SNI | `443` / `speed.cloudflare.com` |
 | トランスポート | 自動: HTTP/3、次に HTTP/2 |
 | HTTP/3 輻輳制御 | `cubic`。BBRv2、実験的な BBRv3、`reno` も選択可能 |
-| MASQUE 多重化接続数 | `1`。HTTP/2 と HTTP/3 / L4 で `1–8` を手動入力可能 |
-| QUIC UDP 受信バッファ | Windows/Android の H3 と L4 で [2 MiB を目標](docs/UDP_RECEIVE_BUFFER.md)として要求。実際の容量は OS に依存 |
+| MASQUE 多重化接続数 | `1`。HTTP/2 と HTTP/3 / L4 で `1～8` を手動入力可能 |
+| QUIC UDP 送受信バッファ | Windows/Android の H3 と L4 で送受信それぞれ [2 MiB を目標](docs/UDP_RECEIVE_BUFFER.md)として要求。実際の容量は OS に依存 |
 | TUN MTU | `1280` |
 | フォールバック DNS | `1.1.1.1`、`2606:4700:4700::1111` |
 | SOCKS5 | `127.0.0.1:1080`、`[::1]:1080` |
@@ -293,15 +305,27 @@ Zero Trust は初期状態で登録時のアドレスを使用します。高度
 | 実装と検証の状況 | [実装状況](docs/IMPLEMENTATION.md) |
 | 正式リリースの保守 | [リリース手順](docs/RELEASE.md) |
 
-貢献ガイドの固定ツールチェーンと、変更範囲に応じた検査を使用してください。コンパイルのみのビルドと決定論的なテストは開発用 PC で実行できます。開発パッケージのインストールや VPN ライフサイクルの検証には、指定された隔離環境が必要です。
+貢献ガイドに記載された固定バージョンのツールチェーンと、変更範囲に応じた検査を使用してください。開発用 PC で安全に実行できるのはコンパイル確認と決定論的なテストまでです。開発パッケージのインストールや VPN ライフサイクルの検証には、指定された隔離環境が必要です。
 
 ## 上流プロジェクトとライセンス
 
 プロトコルの動作は [Diniboy1123/usque](https://github.com/Diniboy1123/usque) を参考にしています。このリポジトリは相互運用性テスト用に、そのクライアントのスナップショットを `oracle/go` に保存しています。Flutter UI と Rust エンジンは新たに実装したものです。上流の著作権表示はライセンスに残しています。
 
-本プロジェクトのソースは [MIT](LICENSE.md) ライセンスです。サードパーティのコンポーネントはそれぞれのライセンスを維持します。任意の[チェーンプロキシ](docs/CHAIN_PROXY.md)は、MPL-2.0 の OpenVPN 3 Core と Apache-2.0 の Mbed TLS を組み込みます。対応するソース、レビュー済みのパッチ、ライセンス本文は `third_party` に含まれ、アプリの VPN Gate ページからライセンス表示を確認できます。WireGuard は BoringTun 0.7.1（BSD-3-Clause）、ローカル SVG アイコンは flutter_svg 2.3.4（MIT）を使用します。これらのライセンス表示もアプリのライセンス一覧に含まれています。
+本プロジェクトのソースは [MIT](LICENSE.md) ライセンスです。サードパーティのコンポーネントはそれぞれのライセンスを維持します。任意の[チェーンプロキシ](docs/CHAIN_PROXY.md)は、MPL-2.0 の OpenVPN 3 Core と Apache-2.0 の Mbed TLS を組み込みます。対応するソース、レビュー済みのパッチ、ライセンス本文は `third_party` に含まれ、アプリの VPN Gate ページからライセンス表示を確認できます。WireGuard は BoringTun 0.7.1（BSD-3-Clause）、ローカル SVG アイコンは flutter_svg 2.5.1（MIT）を使用します。これらのライセンス表示もアプリのライセンス一覧に含まれています。
 
 独立実装の Proton SRP は Proton go-srp（MIT）を参照しています。[著作権表示とライセンス全文](apps/usque_gui/assets/licenses/proton-srp.txt)はソース、テストベクトル、アプリのライセンス一覧に保持されています。
+
+## Star History
+
+<p align="center">
+  <a href="https://star-history.com/#GeorgeXie2333/usque-app&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date&theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date">
+      <img alt="Star History チャート" src="https://api.star-history.com/svg?repos=GeorgeXie2333/usque-app&type=Date">
+    </picture>
+  </a>
+</p>
 
 ---
 

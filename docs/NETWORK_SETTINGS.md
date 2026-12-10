@@ -197,6 +197,33 @@ JSON. Missing registration requires sign-in, never a Consumer-default substitute
 Saving addresses retains TLS and endpoint public-key pin checks and uses the
 existing controlled cold reconnect when the active session can apply the change.
 
+## Endpoints from an imported config.json / 导入 config.json 的端点
+
+Importing a [config.json](CONFIG_IMPORT_EXPORT.md) uses its `endpoint_v4` and
+`endpoint_v6` as follows:
+
+- A Consumer file never changes the shared endpoint. A custom pair is saved, in
+  the same save as the identity, as a new [scene](SCENARIOS.md) bound to the
+  imported account, with the endpoint set to **Custom**; a family missing from
+  the file keeps the shared value. The scene is added but not used. No scene is
+  created for a file with neither address, for one with only the upstream
+  default addresses, or when the scene library is full.
+- A Zero Trust file stores the pair as that account's registered pair, without
+  checking that it belongs to Cloudflare, and clears any custom override and
+  subscription for the account. Other accounts and the shared Consumer endpoint
+  are untouched. Because the pair is stored as the registered pair, **Reset**
+  restores it, and the Home risk banner for hand-typed addresses does not
+  appear.
+- `endpoint_h2_*` is ignored: Custom mode uses one pair for HTTP/3 and HTTP/2.
+
+导入 config.json 时按以下方式使用其中的 `endpoint_v4`／`endpoint_v6`：个人版文件
+不会修改共享端点，自定义地址对在保存身份的同一次提交中另存为绑定该账号的新场景
+（端点为自定义），缺少的地址族沿用共享值；场景只加入场景库，不会被使用。文件中
+两族都缺、只有上游默认地址或场景库已满时不生成场景。Zero Trust 文件只作为该
+账号的登记地址保存，不检查地址范围，并清除该账号的自定义覆盖与订阅，其他账号不受
+影响；该地址对按登记地址保存，因此首页不会显示手动地址的风险提示。文件中的
+`endpoint_h2_*` 不会被应用。
+
 ## Automatic endpoints / 自动选择端点
 
 Open **Settings → Advanced network settings → Endpoint**, choose
@@ -205,7 +232,9 @@ network resets use Automatic selection. Upgrading keeps existing addresses in
 Custom mode. Switching the picker keeps custom drafts; automatic saves retain
 the previously saved address pair. Save new address drafts while Custom is
 selected. Port and SNI remain editable in both modes; L4 retains its
-identity-derived SNI. Zero Trust uses the
+identity-derived SNI. Custom → Subscription greys out the port: subscription
+entries supply their own port, and entries without one fall back to the saved
+account port shown there. Zero Trust uses the
 registered addresses or a locally confirmed account override and has no Consumer pool picker.
 
 Custom accepts numeric IPv4/IPv6 addresses without a Consumer or organization
@@ -220,6 +249,8 @@ The endpoint picker refreshes when capabilities arrive without replacing drafts.
 **应用修改**。新安装和恢复默认使用自动选择；升级保留已有自定义端点。切换模式
 会保留手动地址草稿；自动模式应用修改时保留原来已保存的地址。要保存新的手动
 地址，请在自定义模式应用。端口和 SNI 在两种模式都可修改，组织账号使用注册地址或经风险确认的自定义地址。
+选择自定义 → 端点订阅时端口输入项变灰不可修改：订阅条目自带端口，未写端口的条目
+沿用此处显示的账号已保存端口。
 
 自定义端点可填写任意合法 IPv4/IPv6 地址，不限制所属网段。自动模式忽略已保存的
 自定义地址；仅对当前生效的自定义端点检查 VPN DNS 冲突。
@@ -556,7 +587,11 @@ Android startup preferences, recovery records and per-app policy use separate
 versioned files. Every read and field patch takes the same stable file lock;
 writers sync a temporary file and atomically replace the data file. Old
 preferences are imported once, and clearing persists an empty record to prevent
-re-import. Per-app notifications retain the latest revision across service
+re-import. The per-app record keeps the legacy include flag and list beside
+the mode, the bypass list and a fingerprint of the legacy fields. Older versions
+read a bypass record as off; when a later legacy write changes those fields, the
+stored mode is ignored instead of restoring a stale bypass. An unknown mode
+fails closed. Per-app notifications retain the latest revision across service
 binding. Boot reads the current active account and its current auto-connect
 flag from the native catalogue after unlock, within a bounded receiver task.
 The last connected profile remains exclusively a recovery input.
@@ -606,12 +641,15 @@ network requests, runtime shutdown, and TUN operations stay outside the store
 transaction.
 
 Settings operation tracking does not add a configuration schema version. The
-current [configuration schema](../crates/usque-core/src/config/mod.rs) is 26.
+current [configuration schema](../crates/usque-core/src/config/mod.rs) is 30.
 Schemas 19–23 retain bypass, endpoint, initial-identity, WARP DNS and Zero Trust
-migration; schema 24 converts custom targets to routing rules. Schema 25 adds
-the shared TLS fingerprint, using Chrome 155 for missing settings and migration
-from schema 24 while preserving explicit choices. Schema 26 initializes older
-settings without an IPv6 preset. See the
+migration; schema 24 converts custom targets to routing rules; schema 25 adds
+the shared TLS fingerprint (using Chrome 155 for missing settings and migration
+from schema 24 while preserving explicit choices); schema 26 initializes older
+settings without an IPv6 preset; schema 27 adds local connection scenes;
+schema 28 adds the shared MASQUE connection count; schema 29 raises custom
+routing limits to 4096 rules per kind / 384 KiB total; and schema 30 adds
+endpoint subscriptions and per-tier bindings. See the
 [migration implementation](../crates/usque-core/src/storage.rs).
 Epochs, sequences, operation IDs, and network-settings application
 state are in memory and do not create a durable operation log. Passwords are
@@ -645,8 +683,8 @@ independent acknowledgement, query warnings, stale replies, and an early
 acknowledgement surviving a newer snapshot. Pure Kotlin tracker cases cover
 snapshot interleaving, terminal cleanup, duplicate callbacks, cancellation,
 and controlled session migration without starting JNI or a VPN service.
-Test execution and protected-environment validation for these fixes are
-`not_run`, as requested. The historical results below do not validate these fixes.
+Test execution and protected-environment validation for these fixes were
+recorded as `not_run` at the time. The historical results below do not validate these fixes.
 
 ### Workstation validation, 2026-09-08
 
@@ -868,7 +906,7 @@ the shared validator during connection and reconfiguration. Its early parser
 does not implement a separate IDNA policy or change the existing CIDR limit.
 
 Legacy bypass-field changes require the existing cold-reconfigure path. Current
-custom rules use the hot revision mechanism below. Internal Split DNS is prepared
+custom rules use the hot revision mechanism described under [Routing and Ads](#routing-and-ads) below. Internal Split DNS is prepared
 for TUN sessions independently of the GEO cache. The direct
 policy also evaluates explicit address rules at HTTP/SOCKS5 IP targets. The
 Windows exact-target leases and Android protected sockets are unchanged; failed
@@ -884,10 +922,10 @@ The internal Agent capability `protected_tunnel_replacement` supports changing
 an operation while its applied Kill Switch is enabled. `ReplaceTunnel` checks
 the authenticated owner, device lease and journal generation, then installs a
 persistent WFP guard before restoring the old operation and preparing the new
-one. The guard has its own provider and sublayer. Journal schema 6 retains the
+one. The guard has its own provider and sublayer. Journal schema 7 retains the
 replacement record introduced in schema 5 outside ordinary cleanup steps.
-Compatible schemas 2–5 migrate conservatively without inventing replacement or
-preset authorization; older Agents reject schema 6.
+Compatible schemas 2–6 migrate conservatively without inventing replacement or
+preset authorization; older Agents reject newer journal schemas.
 
 The bridge preserves the intersection of the old and requested static LAN/CIDR
 bypasses. Retargeting a failed replacement can only narrow that bridge's existing
@@ -945,10 +983,6 @@ reply is accepted as complete only after the authenticated Agent reports that
 same target aborted and all ordinary state clean; unrelated operations and
 unknown state never authorize removal of another session's protection.
 
----
-
-WARP is a trademark and/or registered trademark of Cloudflare, Inc. in the United States and other jurisdictions.
-
 ## Routing and Ads
 
 Schema 24 stores custom DIRECT/REJECT/PROXY rules and the Ads preference in the
@@ -957,3 +991,27 @@ stable session without replacing the transport; Ads switches and validated Ads
 updates also apply to new requests. Legacy `split_exclusions` and `bypass_domains`
 are import-only compatibility fields and cannot be edited by settings patches.
 See [routing and Ads](ROUTING.md) for priority, migration and visibility limits.
+
+## Endpoint subscriptions and Schema 30
+
+Schema 30 adds append-only `endpoint.subscription_id` (`EndpointSettings` protobuf
+field `7`, mutually exclusive with `endpoint.preset_region`) alongside separate
+per-tier references (`network.consumer_tier_subscriptions.{free,plus}` and
+`account.zero_trust_subscription_id`), keeping full endpoint inventories in a locked
+sidecar file (`endpoint_subscriptions.json`). Switching accounts preserves each
+tier's active subscription without leaking endpoints across tiers, and unverified
+Consumer accounts fail closed without activating Free or WARP+ subscriptions.
+
+Capabilities flags `60..63` (`endpoint_subscriptions`,
+`endpoint_subscription_domain_endpoints`, `endpoint_subscription_probe`, and
+`endpoint_subscription_connected_tun_probe`), control RPC tags `54`/`30`, and probe
+progress event tag `26` gate UI controls and operations. On desktop TUN, domain
+candidates and bounded in-memory MASQUE probe leases require Agent capabilities
+`23..24` (`dynamic_hostname_endpoint_leases` and `connected_endpoint_probe_leases`);
+missing capabilities fail closed instead of opening unguarded traffic. See
+[Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md) for parser, probe, and
+isolated-validation contracts.
+
+---
+
+WARP is a trademark and/or registered trademark of Cloudflare, Inc. in the United States and other jurisdictions.

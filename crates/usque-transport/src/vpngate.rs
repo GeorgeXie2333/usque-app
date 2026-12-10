@@ -403,10 +403,7 @@ impl GateDriver {
         } else {
             profile.remote
         };
-        let udp = profile
-            .summary
-            .as_ref()
-            .is_some_and(|s| s.protocol.requires_udp());
+        let (udp, tcp_packet_budget) = chain_transport(profile, remote);
         let mut native = Session::start(profile, remote)
             .map_err(|_| TransportError::VpnGate(GateFailure::Configuration))?;
         let (transport_output, ip_output) = native
@@ -449,9 +446,7 @@ impl GateDriver {
             packet_tasks: Vec::new(),
             remote,
             udp,
-            tcp_packet_budget: profile.summary.as_ref().and_then(|summary| {
-                crate::chain_mss::packet_budget(summary.protocol, remote.is_ipv6())
-            }),
+            tcp_packet_budget,
             underlay_health: warp.health(),
             transport_telemetry,
             warp,
@@ -889,7 +884,14 @@ impl Actor {
                 }
                 self.status.send_modify(|s| {
                     s.network = Some(network.clone());
-                    s.stage = GateStage::ConfiguringNetwork;
+                    // Once platform admission has already configured this
+                    // identical network, an internal reconnect must not re-enter
+                    // ConfiguringNetwork and trigger another platform TUN attach.
+                    s.stage = if *self.admitted.borrow() {
+                        GateStage::Reconnecting
+                    } else {
+                        GateStage::ConfiguringNetwork
+                    };
                 });
                 self.network = Some(network);
             }
@@ -1183,15 +1185,16 @@ impl Actor {
         path
     }
     fn publish_connected(&self) {
+        let platform_admitted = *self.admitted.borrow();
         #[cfg(feature = "wireguard")]
-        let admitted = *self.admitted.borrow()
-            && self
-                .agent
-                .as_ref()
-                .is_none_or(|agent| agent.gate().authorized());
+        let agent_authorized = self
+            .agent
+            .as_ref()
+            .is_none_or(|agent| agent.gate().authorized());
         #[cfg(not(feature = "wireguard"))]
-        let admitted = *self.admitted.borrow();
-        let admitted = admitted
+        let agent_authorized = true;
+        let admitted = platform_admitted
+            && agent_authorized
             && self.connected
             && matches!(
                 *self.underlay_health.borrow(),
@@ -1211,7 +1214,11 @@ impl Actor {
                     last_path: path,
                     attempt: 0,
                     reconnect_count: self.reconnect_count,
-                    reason: "VPN Gate platform configuration pending".into(),
+                    reason: if platform_admitted {
+                        "VPN Gate reconnecting".into()
+                    } else {
+                        "VPN Gate platform configuration pending".into()
+                    },
                     failure: TransportError::VpnGate(GateFailure::Transport).failure(None, None),
                 }
             };
@@ -1222,6 +1229,8 @@ impl Actor {
         self.status.send_modify(|s| {
             s.stage = if admitted {
                 GateStage::Connected
+            } else if platform_admitted {
+                GateStage::Reconnecting
             } else {
                 GateStage::ConfiguringNetwork
             };
@@ -1516,6 +1525,16 @@ async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), packet: &[u8]) -> s
     writer.flush().await
 }
 
+/// Whether the chain uses a WARP UDP socket, and the TCP MSS budget for its
+/// inner packets. Every source, including VPN Gate, derives both from the
+/// prepared protocol.
+fn chain_transport(profile: &PreparedProfile, remote: SocketAddr) -> (bool, Option<u16>) {
+    (
+        profile.protocol.requires_udp(),
+        crate::chain_mss::packet_budget(profile.protocol, remote.is_ipv6()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1673,6 +1692,28 @@ mod tests {
         let (result, ()) = tokio::join!(operation, cancellation);
         assert!(result.is_none());
         assert!(resume.send(()).is_err());
+    }
+
+    #[test]
+    fn vpn_gate_udp_nodes_use_a_warp_udp_socket_and_the_udp_budget() {
+        use usque_core::chain_exit::ChainProtocol;
+        let profile = |proto: &str| {
+            usque_core::vpngate::prepare_profile(
+                &format!("client\ndev tun\nproto {proto}\nremote 8.8.8.8 1194\ncipher AES-128-CBC\nauth SHA1\n<ca>\nfixture\n</ca>\n"),
+                "8.8.8.8".parse().unwrap(),
+            )
+            .unwrap()
+        };
+        let remote: SocketAddr = "8.8.8.8:1194".parse().unwrap();
+        assert_eq!(chain_transport(&profile("tcp"), remote), (false, None));
+        assert_eq!(
+            chain_transport(&profile("udp"), remote),
+            (
+                true,
+                crate::chain_mss::packet_budget(ChainProtocol::OpenvpnUdp, false)
+            )
+        );
+        assert!(crate::chain_mss::packet_budget(ChainProtocol::OpenvpnUdp, false).is_some());
     }
 
     #[tokio::test]

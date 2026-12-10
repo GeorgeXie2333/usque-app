@@ -47,6 +47,12 @@ impl From<Bytes> for OutboundPacket {
     }
 }
 
+impl From<BytesMut> for OutboundPacket {
+    fn from(packet: BytesMut) -> Self {
+        Self::Mutable(packet)
+    }
+}
+
 impl std::fmt::Debug for OutboundPacket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OutboundPacket")

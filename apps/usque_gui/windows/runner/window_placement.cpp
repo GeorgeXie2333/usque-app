@@ -2,12 +2,17 @@
 
 #include <cstdint>
 
+#include "window_geometry.h"
+
 namespace usque {
 namespace {
 
 constexpr wchar_t kWindowPlacementValue[] = L"WindowPlacement";
 constexpr uint32_t kWindowPlacementVersion = 1;
 constexpr uint32_t kMaximizedFlag = 1;
+// Older readers ignore these bits. Older writers left both clear.
+constexpr uint32_t kDefaultSizeFlag = 2;
+constexpr uint32_t kCustomSizeFlag = 4;
 constexpr LONG kMinimumStoredExtent = 64;
 constexpr LONG kMaximumStoredExtent = 32768;
 
@@ -43,6 +48,9 @@ std::optional<WindowPlacement> ReadWindowPlacement(HKEY root,
   placement.bounds = {stored.left, stored.top, stored.right, stored.bottom};
   placement.dpi = stored.dpi;
   placement.maximized = (stored.flags & kMaximizedFlag) != 0;
+  placement.default_size = (stored.flags & kDefaultSizeFlag) != 0 ||
+      ((stored.flags & kCustomSizeFlag) == 0 &&
+       HasWindowSize(placement.bounds, DefaultWindowSize(placement.dpi, {})));
   return placement;
 }
 
@@ -60,7 +68,8 @@ bool WriteWindowPlacement(HKEY root, const wchar_t* key,
       bounds.right,
       bounds.bottom,
       placement.dpi,
-      placement.maximized ? kMaximizedFlag : 0,
+      (placement.maximized ? kMaximizedFlag : 0) |
+          (placement.default_size ? kDefaultSizeFlag : kCustomSizeFlag),
   };
   HKEY handle = nullptr;
   if (::RegCreateKeyExW(root, key, 0, nullptr, 0, KEY_SET_VALUE, nullptr,

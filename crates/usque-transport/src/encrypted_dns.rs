@@ -59,6 +59,8 @@ enum DnsConnector {
         dialer: Arc<dyn crate::tcp::TcpDialer>,
         budget: Arc<crate::l4::BufferBudget>,
         bootstrap: Option<crate::dns::Resolver>,
+        /// Per-candidate time, including every connection setup round trip.
+        candidate_limit: Duration,
     },
 }
 
@@ -112,6 +114,7 @@ impl FinalDohResolver {
                     dialer,
                     budget,
                     bootstrap: Some(bootstrap),
+                    candidate_limit: crate::final_dns::DOH_CANDIDATE_LIMIT,
                 },
             ),
         }))
@@ -157,10 +160,13 @@ impl FinalDohResolver {
             .validate()
             .map_err(|_| DirectDnsError::InvalidConfiguration)?;
         let tls = encrypted_tls_config(settings.mode)?;
+        // The only caller is the HTTP/SOCKS final exit, whose dialer performs
+        // the proxy handshake before this resolver's TLS and HTTP exchange.
         let connector = DnsConnector::Final {
             dialer,
             budget,
             bootstrap: None,
+            candidate_limit: crate::final_dns::STREAM_EXIT_DOH_CANDIDATE_LIMIT,
         };
         Ok(Arc::new(Self {
             inner: EncryptedResolver::new(
@@ -827,7 +833,12 @@ impl EncryptedResolver {
         context: DirectDnsQueryContext,
         epoch: &CancellationToken,
     ) -> Result<Bytes, DirectDnsError> {
-        if let DnsConnector::Final { bootstrap, .. } = &self.connector {
+        if let DnsConnector::Final {
+            bootstrap,
+            candidate_limit,
+            ..
+        } = &self.connector
+        {
             let mut pending_bootstrap = None;
             let bootstrap_ips = if self.settings.bootstrap_ips.is_empty() {
                 let resolver = bootstrap
@@ -857,6 +868,7 @@ impl EncryptedResolver {
             return crate::final_dns::query_doh(
                 &bootstrap_ips,
                 context.deadline,
+                *candidate_limit,
                 async move {
                     if let Some(mut candidates) = pending_bootstrap {
                         while let Some(result) = candidates.next().await {
@@ -1555,7 +1567,7 @@ fn encrypted_tls_config(mode: ConfigMode) -> Result<ClientConfig, DirectDnsError
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut config =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        ClientConfig::builder_with_provider(Arc::new(crate::rustls_provider::ring_provider()))
             .with_safe_default_protocol_versions()
             .map_err(|_| DirectDnsError::Unsupported)?
             .with_root_certificates(roots)
@@ -1833,6 +1845,52 @@ impl SocketProtector for ConfiguredDnsProtector {
     ) -> Result<(), String> {
         self.protector
             .authorize_endpoint_preset_candidates(host, candidates, expected_generation)
+            .await
+    }
+    async fn resolve_endpoint_hostname(
+        &self,
+        host: &str,
+        port: u16,
+        ip_policy: usque_core::IpPolicy,
+        expected_generation: u64,
+    ) -> Result<Vec<SocketAddr>, String> {
+        self.protector
+            .resolve_endpoint_hostname(host, port, ip_policy, expected_generation)
+            .await
+    }
+    async fn authorize_endpoint_hostname_candidates(
+        &self,
+        host: &str,
+        candidates: &[SocketAddr],
+        expected_generation: u64,
+    ) -> Result<(), String> {
+        self.protector
+            .authorize_endpoint_hostname_candidates(host, candidates, expected_generation)
+            .await
+    }
+    async fn acquire_endpoint_probe_lease(
+        &self,
+        probe_session_id: &str,
+        targets: &[crate::socket::ProbeLeaseTarget],
+        dns_hostname: Option<&str>,
+        expected_generation: u64,
+    ) -> Result<crate::socket::EndpointProbeLeaseHandle, String> {
+        self.protector
+            .acquire_endpoint_probe_lease(
+                probe_session_id,
+                targets,
+                dns_hostname,
+                expected_generation,
+            )
+            .await
+    }
+    async fn release_endpoint_probe_lease(
+        &self,
+        probe_session_id: &str,
+        lease_id: &str,
+    ) -> Result<(), String> {
+        self.protector
+            .release_endpoint_probe_lease(probe_session_id, lease_id)
             .await
     }
     async fn protect_endpoint_preset_dns_generation(

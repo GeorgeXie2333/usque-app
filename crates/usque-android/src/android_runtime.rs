@@ -19,7 +19,11 @@ use usque_transport::{
 
 use crate::exit_probe_task::{ExitProbeTask, run_probe};
 use crate::session_pump::{SessionDataEvent, next_session_data, wait_pending};
-use crate::tun_read_slab::TunReadSlab;
+use crate::tun_reads::{read_packet, read_ready_packet, read_staged_packet_now};
+use usque_transport::tun_pump::{
+    ReadyBatch, ReadyDrainError, ReadyDrainStop, ReadyWriteEvent, TunReadSlab, TunReadStage,
+    drain_ready_packets, fill_stage,
+};
 
 use super::{
     AndroidEndpointPinRefresher, AndroidSocketProtector, MasqueTlsIdentity, NativeFailure,
@@ -37,6 +41,30 @@ type InternalNetworks = (
 static NETWORKS: Mutex<Option<InternalNetworks>> = Mutex::new(None);
 pub(super) fn internal_networks() -> Option<InternalNetworks> {
     NETWORKS.lock().ok().and_then(|v| v.clone())
+}
+
+/// The subscription endpoint the running data plane actually dials. Settings
+/// observation must report this, never a value re-read from the catalogue.
+static RUNNING_SUBSCRIPTION_ENDPOINT: Mutex<
+    Option<usque_core::endpoint_subscriptions::SubscriptionEndpoint>,
+> = Mutex::new(None);
+
+fn publish_running_subscription_endpoint(profile: &Profile) {
+    if let Ok(mut slot) = RUNNING_SUBSCRIPTION_ENDPOINT.lock() {
+        slot.clone_from(&profile.subscription_endpoint);
+    }
+}
+
+/// `None` while no runtime runs. Otherwise the running profile's resolved
+/// subscription endpoint (itself `None` without a bound subscription).
+pub(super) fn running_subscription_endpoint()
+-> Option<Option<usque_core::endpoint_subscriptions::SubscriptionEndpoint>> {
+    is_running().then(|| {
+        RUNNING_SUBSCRIPTION_ENDPOINT
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    })
 }
 
 pub(super) fn is_running() -> bool {
@@ -397,6 +425,25 @@ pub(super) fn cancel() {
     }
 }
 
+/// Whether the running session protects sockets through `VpnService`. A
+/// proxy-only session has no TUN, so its sockets need the proxy route policy.
+pub(super) fn requires_vpn_protection() -> Option<bool> {
+    ENGINE
+        .get()
+        .and_then(|engine| engine.lock().ok())
+        .and_then(|slot| {
+            slot.as_ref()
+                .map(|handle| handle.protector.policy.requires_vpn_protection())
+        })
+}
+
+pub(super) fn runtime_cancellation() -> Option<CancellationToken> {
+    ENGINE
+        .get()
+        .and_then(|engine| engine.lock().ok())
+        .and_then(|slot| slot.as_ref().map(|handle| handle.cancellation.clone()))
+}
+
 pub(super) fn notify_network_changed(generation: u64) {
     let Some(engine) = ENGINE.get() else {
         return;
@@ -750,6 +797,8 @@ struct PendingPacketIo<'a, F> {
     send: std::pin::Pin<&'a mut Option<F>>,
     write: Option<&'a [u8]>,
     observer: Option<&'a usque_transport::TunWriteObserver>,
+    /// The upload stage still has room for one more device read.
+    read: bool,
 }
 
 async fn next_owned_session_data<F: Future<Output = Result<(), TransportError>>>(
@@ -764,8 +813,8 @@ async fn next_owned_session_data<F: Future<Output = Result<(), TransportError>>>
         send: pending_send,
         write: pending_write,
         observer,
+        read: can_read,
     } = pending;
-    let can_read = pending_send.as_ref().get_ref().is_none();
     let allocated = match packet_slab.prepare(slot_size) {
         Ok(allocated) => allocated,
         Err(error) => return SessionDataEvent::PreparationError(error),
@@ -821,19 +870,30 @@ async fn run_session(
     timeline_generation: u64,
 ) {
     let mut packet_slab = TunReadSlab::new();
+    let mut read_stage = TunReadStage::new();
     let mut ticker = interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_sample = Instant::now();
     let mut last_traffic = TrafficSnapshot::default();
-    // These slots hold at most one packet per direction. The send future stays
-    // pinned in-place across ticks; it is neither re-enqueued nor heap-boxed.
+    // Uploads hold a bounded stage plus one pending admission batch; downloads
+    // hold at most one packet. The send future stays pinned in-place across
+    // ticks; it is neither re-enqueued nor heap-boxed.
     let mut pending_send = std::pin::pin!(None);
     let mut pending_write: Option<bytes::Bytes> = None;
     let mut write_observer = tun_io.as_ref().and_then(TunPacketIo::write_observer);
     let mut write_sample = None;
+    publish_running_subscription_endpoint(&profile);
 
     loop {
         let mut completed_write = None;
+        // Admit staged uploads one ordered batch at a time. Reading does not
+        // wait for this admission, so the device ring keeps draining meanwhile.
+        if pending_send.as_ref().get_ref().is_none()
+            && let Some(io) = tun_io.as_ref()
+            && let Some(batch) = read_stage.take_batch()
+        {
+            pending_send.set(Some(io.start_send_mut_batch(batch)));
+        }
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => break,
@@ -843,6 +903,7 @@ async fn run_session(
                     || matches!(&command, RuntimeCommand::Reconfigure { profile: next, .. } if next.frontends.tunnel != profile.frontends.tunnel || (next.vpn_gate != profile.vpn_gate || next.chain_exit != profile.chain_exit))
                 {
                     pending_send.set(None);
+                    read_stage.clear();
                     pending_write = None;
                     write_sample = None;
                 }
@@ -855,6 +916,7 @@ async fn run_session(
                     &gate_context,
                 )
                 .await;
+                publish_running_subscription_endpoint(&profile);
                 if tunnel.gate_status().stage == usque_core::vpngate::GateStage::Error
                     || (profile.chain_enabled() && status.lock().is_ok_and(|s| s.phase == "error"))
                 {
@@ -868,7 +930,12 @@ async fn run_session(
                 tun.as_ref(),
                 tun_io.as_mut(),
                 ticker.tick(),
-                PendingPacketIo { send: pending_send.as_mut(), write: pending_write.as_deref(), observer: write_observer.as_ref() },
+                PendingPacketIo {
+                    send: pending_send.as_mut(),
+                    write: pending_write.as_deref(),
+                    observer: write_observer.as_ref(),
+                    read: read_stage.has_room(usize::from(profile.mtu)),
+                },
             ) => match event {
                 SessionDataEvent::Sent(result) => {
                     pending_send.set(None);
@@ -910,7 +977,23 @@ async fn run_session(
                             break;
                         }
                     };
-                    pending_send.set(Some(io.start_send_mut_packet(packet)));
+                    // Move every packet already queued on the device into the
+                    // bounded stage, in device order. The device ring is small
+                    // and drops on overflow, so it must not wait for admission.
+                    let slot_size = usize::from(profile.mtu);
+                    read_stage.push(packet);
+                    if let Some(tun) = tun.as_ref() {
+                        let mut allocations = 0;
+                        fill_stage(
+                            &mut read_stage,
+                            slot_size,
+                            || cancellation.is_cancelled(),
+                            || read_ready_packet(tun, &mut packet_slab, slot_size, &mut allocations),
+                        );
+                        for _ in 0..allocations {
+                            io.record_platform_packet_buffer_allocation();
+                        }
+                    }
                 }
                 SessionDataEvent::TunnelReceive(received) => {
                     let Some(received) = received else { continue; };
@@ -961,12 +1044,17 @@ async fn run_session(
         // Drain only ready packets; the existing pending slot retains a
         // WouldBlock/budget remainder without combining distinct IP packets.
         if let (Some(tun), Some(io)) = (tun.as_ref(), tun_io.as_mut()) {
-            use crate::session_pump::{
-                ReadyDrainError, ReadyDrainStop, ReadyWriteEvent, drain_ready_packets,
-            };
-            let mut batch = crate::session_pump::ReadyBatch::new();
+            let slot_size = usize::from(profile.mtu);
+            let mut allocations = 0;
+            let mut batch = ReadyBatch::new();
             if let Some(bytes) = completed_write {
                 batch.completed(bytes);
+                fill_stage(
+                    &mut read_stage,
+                    slot_size,
+                    || cancellation.is_cancelled(),
+                    || read_staged_packet_now(tun, &mut packet_slab, slot_size, &mut allocations),
+                );
             }
             let sample = &mut write_sample;
             let observer = write_observer.as_ref().map(|observer| {
@@ -985,12 +1073,34 @@ async fn run_session(
                 || cancellation.is_cancelled(),
                 || io.try_receive_packet(),
                 |packet| {
-                    tun.try_io(tokio::io::Interest::WRITABLE, |inner| {
+                    let written = tun.try_io(tokio::io::Interest::WRITABLE, |inner| {
                         write_packet_once(inner, packet, write_observer.as_ref())
-                    })
+                    });
+                    if written.is_ok() {
+                        // A TUN write runs the local TCP stack's ACK processing
+                        // synchronously; the segments it releases are already in
+                        // the device ring. Take them before the next write adds more.
+                        fill_stage(
+                            &mut read_stage,
+                            slot_size,
+                            || cancellation.is_cancelled(),
+                            || {
+                                read_staged_packet_now(
+                                    tun,
+                                    &mut packet_slab,
+                                    slot_size,
+                                    &mut allocations,
+                                )
+                            },
+                        );
+                    }
+                    written
                 },
                 observer,
             );
+            for _ in 0..allocations {
+                io.record_platform_packet_buffer_allocation();
+            }
             match result {
                 Ok(ReadyDrainStop::Budget) => tokio::task::yield_now().await,
                 Ok(_) => {}
@@ -1183,6 +1293,7 @@ async fn handle_runtime_command(
                                     {
                                         *deadline = None;
                                     }
+                                    update_health(status, tunnel, profile);
                                     update_frontends(status, tunnel);
                                     spawn_exit_probe(gate_context, tunnel, profile);
                                     RECONFIGURE_OK
@@ -1360,12 +1471,17 @@ async fn handle_runtime_command(
             if let Ok(mut deadline) = gate_context.connection_deadline.lock() {
                 *deadline = None;
             }
-            if super::jni_command_abandoned(&cancelled) || reply.send(RECONFIGURE_OK).is_err() {
+            if super::jni_command_abandoned(&cancelled) {
                 detach_tun_locked(tunnel, tun, tun_io);
                 return;
             }
             *profile = next;
+            update_health(status, tunnel, profile);
             update_frontends(status, tunnel);
+            if reply.send(RECONFIGURE_OK).is_err() {
+                detach_tun_locked(tunnel, tun, tun_io);
+                return;
+            }
             spawn_exit_probe(gate_context, tunnel, profile);
         }
         RuntimeCommand::DetachTun { reply, cancelled } => {
@@ -1600,31 +1716,6 @@ fn set_nonblocking(fd: &OwnedFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-async fn read_packet(tun: &AsyncFd<TunFd>, packet: &mut [u8]) -> io::Result<usize> {
-    loop {
-        let mut ready = tun.readable().await?;
-        match ready.try_io(|inner| {
-            // SAFETY: fd is readable (AsyncFd); packet buffer is writable for
-            // its full length and outlives the read call.
-            let read = unsafe {
-                libc::read(
-                    inner.get_ref().as_raw_fd(),
-                    packet.as_mut_ptr().cast(),
-                    packet.len(),
-                )
-            };
-            if read < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(read as usize)
-            }
-        }) {
-            Ok(result) => return result,
-            Err(_) => continue,
-        }
-    }
 }
 
 fn write_packet_once(

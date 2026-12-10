@@ -18,6 +18,7 @@ impl FinalHarness {
                     dialer,
                     budget: self.budget.clone(),
                     bootstrap,
+                    candidate_limit: crate::final_dns::DOH_CANDIDATE_LIMIT,
                 },
             ),
         }

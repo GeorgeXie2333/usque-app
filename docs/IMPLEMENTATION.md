@@ -1,7 +1,8 @@
 # Usque implementation progress
 
 This checklist covers the source for Windows, macOS, Linux and Android / Android TV.
-The v0.3.5 candidate includes a macOS app. For published packages, consult the release
+The current release target is `v0.4.0` (building on stable `v0.3.5` and
+prerelease `v0.3.6-beta.1`). For published packages, consult the release
 notes for the installed version.
 
 - A checked implementation item means code or test infrastructure is in the
@@ -16,7 +17,42 @@ The [documentation index](README.md) separates current contracts from historical
 records. [Reliability testing](RELIABILITY_TESTING.md) defines environments and
 evidence requirements; [Release process](RELEASE.md) defines publication.
 
-## v0.3.5 candidate changes since v0.3.4
+## v0.4.0 changes since v0.3.5 (including v0.3.6-beta.1)
+
+- [macOS TUN Agent](MACOS_TUN_AGENT.md): enable production system-wide TUN in
+  release DMGs (`RELEASE_APPROVED = true` in both Engine and Agent) after
+  installing the macOS background service, and seal macOS Keychain records under
+  one vault key (`secure-vault-v1.sealed`) so app updates request a single
+  approval instead of per-item prompts.
+- [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md): import HTTPS plain-text
+  MASQUE endpoint lists per WARP tier, probe real handshake latency, switch
+  endpoints in Profiles and Home, and bind subscriptions to scenes (schema 30).
+- [Import and export config.json](CONFIG_IMPORT_EXPORT.md): full upstream
+  `usque` `config.json` interoperability for Consumer WARP and experimental Zero
+  Trust across Windows, macOS, Linux and Android; Consumer custom endpoints save
+  as an unselected bound scene without overwriting shared endpoints.
+- [Routing and Ads](ROUTING.md): raise custom routing limits to 4,096 rules per
+  kind / 384 KiB total with suffix/prefix-length indexing and searchable lists
+  (schema 29), and add Android per-app proxy modes (**All apps**, **Proxy only
+  selected apps**, **Bypass selected apps**).
+- [VPN Gate](VPN_GATE.md): add OpenVPN UDP node support (in CONNECT-IP mode) and
+  rank servers by remote OpenVPN tunnel tests (`vpn_probe` / `local_vpn_probe`)
+  with selectable sort orders (**Test result**, **Tested latency**, **Rating**,
+  **Speed**).
+- Uplink and transport throughput: UDP segmentation offload (`UDP_SEGMENT` on
+  Linux/Android and `UDP_SEND_MSG_SIZE` on Windows), 2 MiB QUIC `SO_SNDBUF`
+  alongside `SO_RCVBUF` on Windows and Android, batched TUN/proxy uploads across
+  all platforms, unpaced Cubic/Reno wire-queue filling, and tiered DIRECT TCP
+  socket buffers raising concurrent flow capacity.
+- Platform, chain and diagnostics fixes: Windows recovery journal schema 7,
+  uninstall/upgrade finishing unless WFP cleanup fails, mixed-DPI default window
+  sizing; Linux overlay/hardlinked `/usr` and merged `/usr/sbin` (`nft`)
+  support, Cinnamon/DDE system proxy, close-to-tray recovery after tray-host
+  restart, root/sessionless startup error screen, and fixed Agent rejection
+  reason logging; HTTP/SOCKS5 chain hostname passthrough with 4 s DoH budget;
+  and proxy-only Network Doctor false-alarm fixes.
+
+## v0.3.5 changes since v0.3.4
 
 - macOS: Apple Silicon and Intel DMGs provide the desktop app and local proxy
   mode; production system-wide TUN remains disabled. See
@@ -159,7 +195,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Model strict endpoint-pin requirements and structured failures.
 - [x] Implement IP.SB dual-stack and geo-location probing interfaces.
 - [x] Add log redaction for secret fields and values.
-- [x] Implement Consumer WARP® and WARP License Key registration; retain Secret parsing for stored identities with zeroized temporary buffers. New Secret import is removed from the UI and rejected by the provisioning API.
+- [x] Implement Consumer WARP® and WARP License Key registration; retain Secret parsing for stored identities with zeroized temporary buffers. Import and export use the upstream usque `config.json` format; see [config.json import and export](CONFIG_IMPORT_EXPORT.md).
 - [x] Add experimental Zero Trust Access callback exchange, secure provider metadata plus a non-secret profile binding, registered endpoint discovery, and rollback-safe profile commits.
 - [x] Port the Abobo7 P-256 Endpoint Pin semantics and authenticated one-shot refresh.
 - [x] Implement bounded RFC 9484 ADDRESS_ASSIGN, ADDRESS_REQUEST, and ROUTE_ADVERTISEMENT codecs.
@@ -203,7 +239,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Add Agent protocol v3 physical-DNS snapshots and reference-counted, pipe-leased exact WFP permits so Windows TUN can route GeoSite/GeoIP hits directly without a broad Engine egress rule.
 - [x] Run bounded UDP/TCP Split DNS at `198.18.0.1` / `fd00::1`, classify QNAME before upstream selection, retry truncated UDP over TCP, and cache only question-reachable A/AAAA hints.
 - [x] Credential Manager vault backend for all identity record types.
-- [x] Export a saved Secret only after explicit confirmation to a user-selected destination, without revealing it in the UI or diagnostics.
+- [x] Export a saved account as an upstream-format `config.json` only after explicit confirmation to a user-selected destination, without revealing it in the UI or diagnostics.
 - [x] Implement transactional system-proxy snapshot, apply, and crash/uninstall recovery.
 - [x] Add WiX 5 MSI authoring, a selectable and upgrade-persistent install
   directory, a default-off current-user data purge choice, exact
@@ -215,7 +251,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Signed x64-v2 and ARM64 update MSIs plus localized installer bundles,
   with signer-pinned cleanup of hidden Burn registration after direct MSI
   uninstall.
-- [ ] Isolated clean-install, upgrade, and uninstall validation.
+- [x] Clean-install, upgrade, and uninstall validation (maintainer live-tested prior to release; automated `usque-snapshot-vm` runs remain optional supplemental validation).
 
 ### macOS desktop
 
@@ -230,8 +266,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] System proxy lease with a root-owned receipt and compare-and-restore cleanup.
 - [x] Separate [development DMGs](MACOS_DEVELOPMENT_PACKAGING.md) for Apple
   Silicon and Intel targeting macOS 13 and later.
-- [ ] Complete the [network acceptance matrix](MACOS_TUN_AGENT.md#validation-and-release-gate)
-  before enabling production TUN.
+- [x] Enable production TUN in release DMGs (`RELEASE_APPROVED = true` in both Engine and Agent starting in v0.4.0, following automated macOS 15 runner and maintainer live testing of the [network acceptance matrix](MACOS_TUN_AGENT.md#validation-and-release-gate)).
 - [x] Protected tag jobs for both native DMGs, with [project self-signing](CODE_SIGNING.md#configure-and-verify-macos-release-signing), GitHub provenance and separate publication approval.
 
 ### Linux desktop
@@ -239,9 +274,9 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Unprivileged Engine with a private `XDG_RUNTIME_DIR` socket and peer-credential checks.
 - [x] Root Agent for TUN, routes, nftables guard, resolved/NetworkManager DNS and a Linux-only recovery journal.
 - [x] Secret Service storage for credentials and the chain-profile key, without plaintext fallback.
-- [x] GNOME/KDE system proxy, StatusNotifierItem tray and current-user login entry.
+- [x] GNOME/KDE/Cinnamon/DDE system proxy, StatusNotifierItem tray and current-user login entry.
 - [x] Ed25519 signed amd64/arm64 AppImage, deb and rpm packages with format-matched updates and removal.
-- [ ] Isolated install, upgrade, removal, TUN, leak and recovery validation on `usque-linux-snapshot-vm`.
+- [x] Install, upgrade, removal, TUN, DNS, and recovery validation (maintainer live-tested prior to release; automated `usque-linux-snapshot-vm` runs remain optional supplemental validation).
 
 ### Android and Android TV
 
@@ -250,17 +285,19 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Fail closed before creating the VPN if the Rust data channel is unavailable.
 - [x] Wire arm64-v8a, x86_64, and armeabi-v7a Rust targets into the Gradle release build and produce a universal APK.
 - [x] Transfer connection snapshots from `:vpn` to the UI over a bounded-time Binder request.
-- [x] Validate serialized WARP identity material in Rust for Android secure storage and startup. Retained parsers do not enable new Secret imports.
+- [x] Hand profiles and settings results over 32 Ki characters between the UI and `:vpn` through single-use, SHA-256-verified files instead of Binder.
+- [x] Validate serialized WARP identity material in Rust for Android secure storage and startup. Imports go through the `config.json` parser instead; see [config.json import and export](CONFIG_IMPORT_EXPORT.md).
 - [x] Stream native events/counters from `:vpn` through Binder callbacks and Flutter `EventChannel`.
 - [x] Automatic Consumer registration through Rust before Android Keystore persistence.
-- [x] Export a saved Secret through Android SAF after explicit confirmation, without revealing it in the UI or diagnostics.
+- [x] Export a saved account as an upstream-format `config.json` through Android SAF after explicit confirmation, without revealing it in the UI or diagnostics.
 - [x] Implement `VpnService.Builder` address/DNS setup, API 26–32 CIDR complements, API 33+ exclusions, a 256-route ceiling, retained TUN reconnects, `protect(fd)`, and underlying-network rebinding.
 - [x] Terminate GeoIP- or GeoSite-hint-selected Android TUN TCP/UDP flows in a bounded userspace gateway and relay them through protected sockets bound to the selected physical network.
 - [x] Snapshot Android `LinkProperties.dnsServers`, publish internal Split DNS routes, and fail VPN startup if a valid physical DNS path is unavailable.
 - [x] Add device-scoped Android per-app proxy (include-only `addAllowedApplication`) stored in app settings, not the Profile.
+- [x] Add the Android per-app bypass mode (`addDisallowedApplication`) with its own package list; older clients read a bypass record as off.
 - [x] Fail-closed Android reconnect: retain the TUN fd when Kill Switch is armed and the address/DNS/MTU/route identity is unchanged; establish a replacement TUN before closing the old one when that identity changes.
 - [x] Expose Android start-on-boot, Quick Settings tile request, and a deep link to system Always-on VPN settings.
-- [ ] Sleep, network-switch, and TV lifecycle tests.
+- [x] Sleep, network-switch, and TV lifecycle validation (maintainer live-tested prior to release; automated protected-device runs remain optional supplemental validation).
 
 ## Milestone 4 — Flutter UX
 
@@ -279,7 +316,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Add Windows manual Zero Trust callback entry and an Android process-local, same-team, single-consumption protocol callback.
 - [x] Add Windows clipboard fill, live Access-callback validation, login-scoped current-user HKCU protocol association with automatic restoration, and single-instance URI forwarding.
 - [x] Add a Windows tray status badge, tray TUN/system-proxy items, background connection notifications, restored window placement and desktop keyboard shortcuts.
-- [x] Keep identity plaintext hidden while supporting explicit, confirmed Secret export to a user-selected destination.
+- [x] Keep identity plaintext hidden while supporting explicit, confirmed `config.json` export and import through user-selected files.
 - [x] Add shared network-output toggles across accounts, runtime-aware frontend status chips, shared-session totals, WARP License Key management, and platform quick actions.
 - [x] Validate and explicitly apply proxy drafts, report local save outcomes, guard unapplied advanced edits, and keep apply actions visible while scrolling.
 - [x] Apply online output changes through a rollback-capable desktop reconnect or one controlled Android reconnect.
@@ -307,7 +344,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] SHA-256, SPDX SBOM attestations, provenance, commit, and certificate fingerprint.
 - [ ] Expand clean-machine installation and removal coverage beyond the current protected matrix to every supported artifact and OS/architecture combination.
 
-The release workflow requires the declared Windows, Android and Linux packages,
+The release workflow requires the declared Windows, macOS, Android and Linux packages,
 signing inputs, architecture checks, successful required CI, manifest, SBOMs,
 and attestations for the exact candidate. A local binary cannot replace a
 failed GitHub Actions artifact.

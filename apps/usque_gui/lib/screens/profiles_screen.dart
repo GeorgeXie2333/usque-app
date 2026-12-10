@@ -516,6 +516,41 @@ class _IdentityManagementDialogState extends State<_IdentityManagementDialog> {
     if (success && mounted) Navigator.of(context).pop();
   }
 
+  /// The exported file holds the account's secrets in plain text, so the user
+  /// confirms before the save dialog opens.
+  Future<void> _exportConfiguration() async {
+    if (_busy) return;
+    final strings = widget.strings;
+    final zeroTrust = widget.status.provider == IdentityProvider.zeroTrust;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => UsqueDialog(
+        icon: LucideIcons.download,
+        title: strings.get('cfg_export_title'),
+        subtitle: strings.accountName(widget.profile),
+        width: 420,
+        content: Text(
+          strings.get(
+            zeroTrust ? 'cfg_export_body_zero_trust' : 'cfg_export_body',
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(strings.get('cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('config-export-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(strings.get('cfg_export_action')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await widget.controller.exportWarpSecret(widget.profile.id);
+  }
+
   @override
   Widget build(BuildContext context) {
     final plus = widget.status.licenseState == LicenseState.warpPlus;
@@ -568,6 +603,13 @@ class _IdentityManagementDialogState extends State<_IdentityManagementDialog> {
               icon: const Icon(LucideIcons.logIn),
               label: Text(widget.strings.get('zero_trust_reauthenticate')),
             ),
+            if (widget.controller.supportsConfigImport)
+              TextButton.icon(
+                key: const ValueKey('config-export'),
+                onPressed: _busy ? null : _exportConfiguration,
+                icon: const Icon(LucideIcons.download),
+                label: Text(widget.strings.get('export_warp_secret')),
+              ),
             const SizedBox(height: 8),
             Text(
               widget.strings.get('zero_trust_admin_cleanup_note'),
@@ -608,8 +650,13 @@ class _IdentityManagementDialogState extends State<_IdentityManagementDialog> {
                 label: Text(widget.strings.get('unbind_license')),
               ),
             TextButton.icon(
+              key: const ValueKey('config-export'),
+              // An Engine without config.json import still exports its own
+              // secret file, which the config.json warning does not describe.
               onPressed: _busy
                   ? null
+                  : widget.controller.supportsConfigImport
+                  ? _exportConfiguration
                   : () => widget.controller.exportWarpSecret(widget.profile.id),
               icon: const Icon(LucideIcons.download),
               label: Text(widget.strings.get('export_warp_secret')),

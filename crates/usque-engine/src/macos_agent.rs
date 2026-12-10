@@ -26,7 +26,7 @@ pub const SOCKET_PATH: &str = "/Library/PrivilegedHelperTools/com.usque.agent/co
 pub const ENGINE_PATH: &str = "/Library/PrivilegedHelperTools/com.usque.agent/usque-engine";
 pub(super) const INSTALL_DIRECTORY: &str = "/Library/PrivilegedHelperTools/com.usque.agent";
 pub const PROTOCOL_VERSION: u32 = 1;
-pub const RELEASE_APPROVED: bool = false;
+pub const RELEASE_APPROVED: bool = true;
 
 /// Also recorded in each signed Mach-O so cross-built packages can verify
 /// both helpers without executing them or relying on a mutable bundle plist.
@@ -184,9 +184,12 @@ impl MacAgentClient {
                     }
                     let failure =
                         p::MacosFailure::try_from(response.failure).map_err(|_| invalid())?;
-                    if dialing && failure == p::MacosFailure::EndpointUnreachable {
-                        // The Agent confirmed that this attempt's permit was revoked.
-                        // The owner still needs this stream for the next endpoint or Disconnect.
+                    if dialing && failure == p::MacosFailure::EndpointUnreachable
+                        || failure == p::MacosFailure::ProbeRejected
+                    {
+                        // The Agent confirmed that this attempt's permit was revoked,
+                        // or refused only an endpoint probe. The owner still needs
+                        // this stream for the session, the next endpoint or Disconnect.
                         return Ok(Err(AgentFailure(failure)));
                     }
                     return Err(io::Error::other(AgentFailure(failure)));
@@ -201,7 +204,11 @@ impl MacAgentClient {
                         if info.fence.as_ref() == Some(fence)
                             && info.interface_index != 0
                             && (info.lease_id != 0) == dialing => {}
-                    (None, Payload::Status(_) | Payload::Empty(_), false) => {}
+                    (
+                        None,
+                        Payload::Status(_) | Payload::Empty(_) | Payload::ProbeLease(_),
+                        false,
+                    ) => {}
                     _ => return Err(invalid()),
                 }
                 Ok(Ok((payload, frame.descriptor)))
@@ -230,6 +237,12 @@ impl MacAgentClient {
     pub async fn empty(&self, operation: Operation) -> io::Result<()> {
         match self.request(operation).await? {
             (Payload::Empty(_), None) => Ok(()),
+            _ => Err(invalid()),
+        }
+    }
+    pub async fn probe_lease(&self, operation: Operation) -> io::Result<p::EndpointProbeLease> {
+        match self.request(operation).await? {
+            (Payload::ProbeLease(lease), None) if lease.lease_id != 0 => Ok(lease),
             _ => Err(invalid()),
         }
     }
@@ -369,12 +382,18 @@ fn retained_guard(status: &p::MacosPlatformStatus, expected: &p::MacosFence) -> 
                 && f.network >= expected.network
         })
 }
-pub async fn confirm_retained_protection(expected: &p::MacosFence) -> io::Result<()> {
-    let client = MacAgentClient::connect().await?;
+async fn observe_released_owner(
+    client: &impl RecoveryClient,
+    expected: &p::MacosFence,
+) -> io::Result<usque_core::KillSwitchState> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        if retained_guard(&client.status().await?, expected) {
-            return Ok(());
+        let status = client.recovery_status().await?;
+        if retained_guard(&status, expected) {
+            return Ok(usque_core::KillSwitchState::Active);
+        }
+        if clean(&status) {
+            return Ok(usque_core::KillSwitchState::Inactive);
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(io::Error::other(
@@ -382,6 +401,18 @@ pub async fn confirm_retained_protection(expected: &p::MacosFence) -> io::Result
             ));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+pub(super) async fn released_owner_protection(
+    expected: &p::MacosFence,
+) -> io::Result<usque_core::KillSwitchState> {
+    observe_released_owner(&MacAgentClient::connect().await?, expected).await
+}
+pub async fn confirm_retained_protection(expected: &p::MacosFence) -> io::Result<()> {
+    if released_owner_protection(expected).await? == usque_core::KillSwitchState::Active {
+        Ok(())
+    } else {
+        Err(io::Error::other("network protection was released"))
     }
 }
 pub async fn disconnect_retained(fence: p::MacosFence) -> io::Result<()> {
@@ -405,6 +436,23 @@ pub async fn check_clean() -> io::Result<()> {
         Err(invalid())
     }
 }
+
+/// Physical downloads and probes require fresh proof even when display
+/// snapshots are still using a cached Agent observation.
+pub(super) async fn clean_for_disconnected_egress(install: &Path) -> bool {
+    match fs::symlink_metadata(install) {
+        Err(error) => return error.kind() == io::ErrorKind::NotFound,
+        Ok(directory) if !directory.is_dir() => return false,
+        Ok(_) => (),
+    }
+    let pinned = install.join("usque-engine");
+    if std::env::current_exe().ok().as_deref() == Some(pinned.as_path()) {
+        check_clean().await.is_ok()
+    } else {
+        verify_probe(&pinned).is_ok() && run_clean_probe(&pinned).await.is_ok()
+    }
+}
+
 pub(super) async fn recover_on_explicit_disconnect(install: &Path) -> io::Result<()> {
     recover_from(install, &std::env::current_exe()?).await
 }
@@ -906,6 +954,44 @@ mod tests {
         status.resumable = false;
         assert!(!retained_guard(&status, &fence));
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_replacement_reports_only_confirmed_protection_for_its_session() {
+        use usque_core::KillSwitchState;
+        let old = p::MacosFence {
+            session_id: Uuid::new_v4().to_string(),
+            configuration: 1,
+            network: 1,
+        };
+        let mut fake = FakeRecovery {
+            status: p::MacosPlatformStatus {
+                phase: p::AgentPhase::Clean as i32,
+                ..Default::default()
+            },
+            disconnected: Mutex::new(vec![]),
+        };
+        assert_eq!(
+            observe_released_owner(&fake, &old).await.unwrap(),
+            KillSwitchState::Inactive
+        );
+        fake.status = p::MacosPlatformStatus {
+            fence: Some(p::MacosFence {
+                configuration: 2,
+                ..old.clone()
+            }),
+            phase: p::AgentPhase::RecoveryRequired as i32,
+            protection_retained: true,
+            recovery_pending: true,
+            resumable: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            observe_released_owner(&fake, &old).await.unwrap(),
+            KillSwitchState::Active
+        );
+        fake.status.fence.as_mut().unwrap().session_id = Uuid::new_v4().to_string();
+        assert!(observe_released_owner(&fake, &old).await.is_err());
+    }
     #[test]
     fn dialing_engine_projects_its_owned_transaction_as_startup() {
         use usque_core::{ConnectionPhase, ConnectionSnapshot, KillSwitchState};
@@ -984,8 +1070,8 @@ mod tests {
         );
     }
     #[test]
-    fn an_installed_agent_cannot_override_release_acceptance() {
-        let status = p::MacosPlatformStatus {
+    fn release_approved_tun_requires_matching_approved_and_healthy_agent() {
+        let mut status = p::MacosPlatformStatus {
             release_approved: true,
             preflight_passed: true,
             protocol_version: PROTOCOL_VERSION,
@@ -993,6 +1079,20 @@ mod tests {
             architecture: std::env::consts::ARCH.into(),
             ..Default::default()
         };
+        assert!(capability(&status));
+        status.release_approved = false;
+        assert!(!capability(&status));
+        status.release_approved = true;
+        status.preflight_passed = false;
+        assert!(!capability(&status));
+        status.preflight_passed = true;
+        status.recovery_pending = true;
+        assert!(!capability(&status));
+        status.recovery_pending = false;
+        status.system_proxy_recovery_pending = true;
+        assert!(!capability(&status));
+        status.system_proxy_recovery_pending = false;
+        status.protocol_version += 1;
         assert!(!capability(&status));
     }
     #[test]

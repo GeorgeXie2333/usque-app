@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::UtcTimestamp;
 use crate::exit_probe::ExitInfo;
 use crate::failure::TransportFailure;
 
@@ -103,7 +103,7 @@ pub struct ConnectionSnapshot {
     #[serde(default)]
     pub session_congestion_control: Option<crate::CongestionControlAlgorithm>,
     pub phase: ConnectionPhase,
-    pub changed_at: DateTime<Utc>,
+    pub changed_at: UtcTimestamp,
     pub transport: Option<Transport>,
     pub address_family: Option<AddressFamily>,
     #[serde(default)]
@@ -133,7 +133,7 @@ impl Default for ConnectionSnapshot {
             data_plane: None,
             l4: None,
             session_congestion_control: None,
-            changed_at: Utc::now(),
+            changed_at: UtcTimestamp::now(),
             transport: None,
             address_family: None,
             endpoint_source: None,
@@ -211,16 +211,41 @@ pub enum ErrorCode {
     MacosAgentRecoveryUnconfirmed,
     MacosProxyAgentRequired,
     MacosKeychainAccessRequired,
+    DisconnectCleanupFailed,
+    SystemProxyUnsupportedDesktop,
+    SystemProxyInvalidListener,
+    SystemProxyConflict,
+    SystemProxyUnavailable,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct StateMachine {
     snapshot: ConnectionSnapshot,
+    disconnected_activity: Option<tokio_util::sync::CancellationToken>,
 }
 
 impl StateMachine {
     pub fn snapshot(&self) -> &ConnectionSnapshot {
         &self.snapshot
+    }
+
+    /// The lifetime of work that may only run while the Engine is disconnected.
+    pub fn disconnected_activity(&mut self) -> Option<tokio_util::sync::CancellationToken> {
+        (self.snapshot.phase == ConnectionPhase::Disconnected).then(|| {
+            self.disconnected_activity
+                .get_or_insert_with(Default::default)
+                .clone()
+        })
+    }
+
+    fn set_phase(&mut self, phase: ConnectionPhase) {
+        if phase != ConnectionPhase::Disconnected
+            && let Some(activity) = self.disconnected_activity.take()
+        {
+            activity.cancel();
+        }
+        self.snapshot.phase = phase;
+        self.snapshot.changed_at = UtcTimestamp::now();
     }
 
     pub fn transition(
@@ -233,32 +258,36 @@ impl StateMachine {
                 to: phase,
             });
         }
-        self.snapshot.phase = phase;
-        self.snapshot.changed_at = Utc::now();
+        self.set_phase(phase);
         if phase != ConnectionPhase::Error {
             self.snapshot.error = None;
             self.snapshot.failure = None;
         }
         if phase == ConnectionPhase::Disconnected {
-            self.snapshot.data_plane = None;
-            self.snapshot.l4 = None;
-            self.snapshot.session_congestion_control = None;
-            self.snapshot.transport = None;
-            self.snapshot.address_family = None;
-            self.snapshot.endpoint_source = None;
-            self.snapshot.ipv4_available = false;
-            self.snapshot.ipv6_available = false;
-            self.snapshot.exit = None;
-            self.snapshot.statistics = Statistics::default();
+            self.clear_session_metadata();
             self.snapshot.kill_switch_state = KillSwitchState::NotApplicable;
             self.snapshot.lockdown_state = LockdownState::NotSupported;
-            self.snapshot.reconnect_count = 0;
-            self.snapshot.active_listeners.clear();
-            self.snapshot.warnings.clear();
-            self.snapshot.ads_rule_revision.clear();
-            self.snapshot.frontends.clear();
         }
         Ok(&self.snapshot)
+    }
+
+    /// The data plane stopped forwarding. Platform protection may still be owned.
+    pub fn clear_session_metadata(&mut self) {
+        self.snapshot.data_plane = None;
+        self.snapshot.l4 = None;
+        self.snapshot.session_congestion_control = None;
+        self.snapshot.transport = None;
+        self.snapshot.address_family = None;
+        self.snapshot.endpoint_source = None;
+        self.snapshot.ipv4_available = false;
+        self.snapshot.ipv6_available = false;
+        self.snapshot.exit = None;
+        self.snapshot.statistics = Statistics::default();
+        self.snapshot.reconnect_count = 0;
+        self.snapshot.active_listeners.clear();
+        self.snapshot.warnings.clear();
+        self.snapshot.ads_rule_revision.clear();
+        self.snapshot.frontends.clear();
     }
 
     pub fn mark_connected(
@@ -289,8 +318,7 @@ impl StateMachine {
     }
 
     pub fn mark_error(&mut self, error: ConnectionError) -> &ConnectionSnapshot {
-        self.snapshot.phase = ConnectionPhase::Error;
-        self.snapshot.changed_at = Utc::now();
+        self.set_phase(ConnectionPhase::Error);
         self.snapshot.error = Some(error);
         self.snapshot.failure = None;
         &self.snapshot
@@ -301,8 +329,7 @@ impl StateMachine {
         failure: TransportFailure,
         legacy_message: impl Into<String>,
     ) -> &ConnectionSnapshot {
-        self.snapshot.phase = ConnectionPhase::Error;
-        self.snapshot.changed_at = Utc::now();
+        self.set_phase(ConnectionPhase::Error);
         self.snapshot.error = Some(ConnectionError {
             code: failure.code.legacy_error_code(),
             message: legacy_message.into(),

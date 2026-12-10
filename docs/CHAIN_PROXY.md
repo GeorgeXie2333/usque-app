@@ -5,7 +5,7 @@ connection**, then the source selector. Its seven choices are grouped by who
 provides the exit and always use this order:
 
 - **Your configurations**: **OpenVPN**, **WireGuard**, **HTTP**, **SOCKS5**
-- **Services**: **WARP® via WireGuard**, **Proton VPN**, **VPN Gate**
+- **Services**: **Proton VPN**, **WARP® via WireGuard**, **VPN Gate**
 
 The source names remain English in every locale; the group names are
 translated. On phones and other layouts with less than 600 logical pixels of
@@ -23,7 +23,7 @@ HTTP CONNECT does not gain UDP support. Explicit direct rules still apply.
 
 打开 **代理 → 链式代理**，总开关在最上方，其下依次为“当前连接”和出口来源。
 七个来源按提供方分为两组，顺序固定：**自有配置**（**OpenVPN**、**WireGuard**、
-**HTTP**、**SOCKS5**）和**服务**（**WARP via WireGuard**、**Proton VPN**、
+**HTTP**、**SOCKS5**）和**服务**（**Proton VPN**、**WARP via WireGuard**、
 **VPN Gate**）。来源名称保持英文，分组名称随语言翻译。手机和内容宽度小于
 600 逻辑像素的窄屏上，“出口来源”标题独占一行，下方选择框显示当前来源，大小与
 原来的选中标签一致。点击选择框打开按同样分组排列的底部列表，选中来源后列表
@@ -192,7 +192,7 @@ failed preparation or application keeps the requested selection available for
 review and retry. Refresh sits beside the available-server heading, above the
 list's collection time.
 
-VPN Gate 同样使用“应用更改”和“应用并重新连接”。准备节点配置时，应用栏显示
+VPN Gate 同样使用“应用修改”和“应用并重新连接”。准备节点配置时，应用栏显示
 进度及“取消”；准备或应用失败后，保留待应用的选择供检查和重试。刷新操作位于
 “可选服务器”标题旁，下方显示列表采集时间。
 
@@ -259,14 +259,20 @@ not change the local interface addresses that WebRTC and similar browser APIs
 can expose to websites, so a page may still see addresses other than the
 proxy's.
 
-HTTP/SOCKS5 exits resolve names through the final proxy. Choose the method in
+HTTP/SOCKS5 exits resolve names through the final proxy. With **Automatic**,
+apps using Usque's local HTTP or SOCKS5 listener pass their hostnames straight
+to the final proxy as the CONNECT authority or SOCKS5 domain address, and the
+proxy resolves them, as other proxy clients do. Some proxies accept only named
+targets, and this also avoids several nested round trips before each
+connection. IP-based routing rules still resolve the name first. TUN traffic,
+the queries listed below and explicit DNS choices use the method in
 **Add proxy → DNS**:
 
 | Choice | What it does |
 | --- | --- |
-| **Automatic (DoH by default)** | Uses Cloudflare® DoH at `cloudflare-dns.com/dns-query` through the final proxy, with verified TLS and fixed bootstrap IPs. Custom chain DNS or non-default inherited DNS makes it use TCP DNS instead. |
-| **Encrypted DNS · Cloudflare** | Always uses that Cloudflare DoH resolver. |
-| **DNS over TCP** | Sends DNS over TCP to the numeric servers you enter, or to the inherited servers when the list is empty. |
+| **Automatic (DoH by default)** | Local proxy clients' hostnames go to the final proxy. Other lookups use Cloudflare® DoH at `cloudflare-dns.com/dns-query` through the final proxy, with verified TLS and fixed bootstrap IPs. Custom chain DNS or non-default inherited DNS makes it use TCP DNS instead. |
+| **Encrypted DNS · Cloudflare** | Always resolves locally with that Cloudflare DoH resolver, including names from local proxy clients. |
+| **DNS over TCP** | Always resolves locally, sending DNS over TCP to the numeric servers you enter, or to the inherited servers when the list is empty. |
 
 DoH failure never switches to plaintext DNS or another exit. Switching choices
 keeps your custom server list as a draft; saving DoH does not submit it. Typing
@@ -283,15 +289,17 @@ refuses connections to port 53, those queries fail. Direct DNS settings and
 direct routes are unchanged.
 
 The Proxy page no longer offers a DNS mode. Older configurations that already
-send hostnames to the final proxy keep doing so for local HTTP/SOCKS clients;
-TUN traffic arrives as IP packets, so it cannot use that method. If a later exit
+send hostnames to the final proxy keep doing so for local HTTP/SOCKS clients,
+including with an explicit chain DNS choice; older Local or System modes keep
+their behavior. TUN traffic arrives as IP packets, so it cannot use that method. If a later exit
 or connection-mode change no longer supports it, applying that change switches
 proxy DNS to remote resolution through the current exit and keeps the other
 saved DNS values.
 
 Timing details: configured TCP DNS and DoH race at most two complete queries,
 starting the backup after 250 ms, within a four-second total deadline. Each DoH
-attempt has two seconds including TLS/HTTP setup. SERVFAIL and REFUSED try the
+attempt may use that whole deadline, because it includes the proxy's TCP
+handshake, authentication and CONNECT before TLS/HTTP setup. SERVFAIL and REFUSED try the
 backup; a valid NXDOMAIN/NODATA answer is final. An expired TCP query counts as
 a timeout even if the race cancels it first; a loser cancelled before its
 deadline does not. Session or network changes cancel outstanding queries and
@@ -331,13 +339,17 @@ VPN 防护从原生阻断成功安装开始，覆盖 HTTP/SOCKS 会话及其受�
 流量。显式直连和应用排除不属于这一范围。Usque 不会修改浏览器通过 WebRTC 等接口
 暴露给网页的本机网卡地址，因此网页仍可能看到代理出口以外的地址。
 
-HTTP/SOCKS5 出口通过最终代理解析域名，在**添加代理 → DNS** 中选择方式：
+HTTP/SOCKS5 出口通过最终代理解析域名。选择**自动**时，使用 Usque 本地 HTTP 或
+SOCKS5 监听器的应用会把域名直接交给最终代理（CONNECT 目标或 SOCKS5 域名地址），
+由代理解析，与其他代理客户端一致。部分代理只接受域名目标，这样也省去每次建连前的
+多次嵌套往返。存在按 IP 匹配的路由规则时仍先解析域名。TUN 流量、下述查询及明确
+选择的 DNS 方式按**添加代理 → DNS** 的设置执行：
 
 | 选项 | 作用 |
 | --- | --- |
-| **自动（默认 DoH）** | 经最终代理使用 Cloudflare 的 `cloudflare-dns.com/dns-query`，校验 TLS 证书并使用固定引导 IP。设置了链专属 DNS 或非默认继承 DNS 时改用 TCP DNS。 |
-| **加密 DNS · Cloudflare** | 始终使用上述 Cloudflare DoH。 |
-| **TCP DNS** | 通过 TCP 查询填写的数字地址；留空时使用继承的服务器。 |
+| **自动（默认 DoH）** | 本地代理客户端的域名交给最终代理解析；其他查询经最终代理使用 Cloudflare 的 `cloudflare-dns.com/dns-query`，校验 TLS 证书并使用固定引导 IP。设置了链专属 DNS 或非默认继承 DNS 时改用 TCP DNS。 |
+| **加密 DNS · Cloudflare** | 始终在本地使用上述 Cloudflare DoH 解析，本地代理客户端的域名也不例外。 |
+| **TCP DNS** | 始终在本地解析，通过 TCP 查询填写的数字地址；留空时使用继承的服务器。 |
 
 DoH 失败不会改用明文 DNS 或其他出口。切换选项时保留自定义服务器草稿，保存 DoH
 时不提交该列表。手填与内置默认值完全相同的地址等同于继承，如需 TCP 请明确选择
@@ -350,11 +362,13 @@ Android VPN 的 DNS 地址。
 设置和直连规则不受影响。
 
 代理页不再提供 DNS 方式选择。旧配置若已设为把域名交给最终代理解析，本地 HTTP/SOCKS
-客户端会继续这样做；TUN 流量只有 IP 包，无法使用该方式。之后若更换出口或连接模式
+客户端会继续这样做（明确选择了链 DNS 时也一样）；旧的本地或系统解析方式保持原行为。
+TUN 流量只有 IP 包，无法使用该方式。之后若更换出口或连接模式
 导致该方式不可用，应用修改时会改为经当前出口远程解析，其他已保存的 DNS 设置不变。
 
 时间细节：配置的 TCP DNS 和 DoH 最多并发两个完整查询，250 ms 后启动备用，总期限
-4 秒；每次 DoH 尝试最多 2 秒（含 TLS/HTTP 建连）。SERVFAIL/REFUSED 尝试备用，
+4 秒；每次 DoH 尝试可使用整个期限，因为其中包含代理的 TCP 握手、认证和 CONNECT，
+之后才是 TLS/HTTP 建连。SERVFAIL/REFUSED 尝试备用，
 有效的 NXDOMAIN/NODATA 为最终结果。已到期的 TCP 查询即使先被竞速取消仍计为超时，
 截止前被取消的落败查询不计。会话或网络变化会取消未完成查询并清理连接池。上游 UDP
 关联在普通 UDP 数据到来时才建立，拒绝或超时不会阻塞 DNS 中继。
@@ -371,7 +385,8 @@ HTTP 出口未使用到代理服务器的 TLS；HTTP Basic 和 SOCKS5 认证在 
 | OpenVPN, UDP | Supported | Cannot enable |
 | WireGuard, UDP | Supported | Cannot enable |
 | WARP via WireGuard, UDP | Supported | Cannot enable |
-| VPN Gate, directory TCP | Supported | Supported |
+| VPN Gate, TCP node | Supported | Supported |
+| VPN Gate, UDP node | Supported | Cannot select |
 | HTTP CONNECT | TCP | TCP |
 | SOCKS5 | TCP; UDP when accepted by server, except proxied UDP/443 | TCP |
 
@@ -622,8 +637,8 @@ imported exit. IPC fields are appended; none of the old field numbers is
 reordered or reused.
 
 Each imported record, including credentials and metadata, is separately encrypted
-in `chain-profiles`: current-user DPAPI on Windows, AES-256-GCM with Android
-Keystore on Android. Configuration ID is authenticated as encryption context.
+in `chain-profiles`: current-user DPAPI on Windows, Secret Service keyring on Linux,
+Keychain on macOS, and AES-256-GCM with Android Keystore on Android. Configuration ID is authenticated as encryption context.
 Records are atomically replaced under a file lock. An edit revision protects
 rename, delete and credential updates from stale concurrent writes. Temporary
 objects are encrypted; orphan temporary files are collected under the same lock.
@@ -633,8 +648,9 @@ The explicit clear-all-data workflow removes these objects after disconnecting.
 | Component | Pin / purpose | License |
 | --- | --- | --- |
 | [BoringTun](https://docs.rs/crate/boringtun/0.7.1) | `=0.7.1`, Rust protocol API, default features disabled | BSD-3-Clause |
+| [X25519 Dalek](../third_party/x25519-dalek-2.0.1/USQUE-PATCH.md) | `2.0.1` wrapper with a manifest-only override to resolve `curve25519-dalek =5.1.0` | BSD-3-Clause |
 | OpenVPN 3 Core + Mbed TLS | Existing embedded native bridge; TCP and UDP | OpenVPN 3 Core used under MPL-2.0 (offered as AGPL-3.0-only or MPL-2.0); Mbed TLS used under Apache-2.0; see [native source notices](VPN_GATE.md#sources-licenses-and-validation) |
-| [flutter_svg](https://pub.dev/packages/flutter_svg/versions/2.3.4) | `2.3.4`, local SVG assets | MIT |
+| [flutter_svg](https://pub.dev/packages/flutter_svg/versions/2.5.1) | `2.5.1`, local SVG assets | MIT |
 | smoltcp | `=0.14.0`, existing stack with 16 KiB fragmentation buffer | 0BSD |
 
 Cargo and Flutter lockfiles contain transitive versions and checksums. BoringTun's

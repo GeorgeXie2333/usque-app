@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use crate::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -190,7 +190,7 @@ pub struct DiagnosticFinding {
     pub summary_key: String,
     pub remediation_key: String,
     pub sanitized_evidence: Vec<String>,
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<UtcTimestamp>,
     pub duration_milliseconds: Option<u64>,
     pub dependency_reason: Option<String>,
     #[serde(default)]
@@ -249,8 +249,8 @@ impl DiagnosticSummary {
 pub struct DiagnosticSession {
     pub session_id: Uuid,
     pub state: DiagnosticSessionState,
-    pub started_at: DateTime<Utc>,
-    pub completed_at: Option<DateTime<Utc>>,
+    pub started_at: UtcTimestamp,
+    pub completed_at: Option<UtcTimestamp>,
     pub mode: DiagnosticMode,
     pub current_check: Option<String>,
     pub progress_percent: u32,
@@ -265,7 +265,7 @@ impl DiagnosticSession {
         Self {
             session_id: Uuid::new_v4(),
             state: DiagnosticSessionState::Pending,
-            started_at: Utc::now(),
+            started_at: UtcTimestamp::now(),
             completed_at: None,
             mode,
             current_check: None,

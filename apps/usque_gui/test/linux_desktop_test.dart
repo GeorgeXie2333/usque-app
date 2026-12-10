@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -5,7 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:usque/core/app_strings.dart';
 import 'package:usque/core/l10n/linux_desktop.dart';
+import 'package:usque/core/user_facing_errors.dart';
+import 'package:usque/core/usque_theme.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/services/desktop_engine_client.dart';
@@ -14,6 +18,7 @@ import 'package:usque/services/engine_client.dart';
 import 'package:usque/services/platform_shell_bridge.dart';
 import 'package:usque/services/update_downloader.dart';
 import 'package:usque/state/app_controller.dart';
+import 'package:usque/widgets/home_desktop_controls.dart';
 import 'package:usque/widgets/linux_service_section.dart';
 import 'package:usque/widgets/local_proxy_outputs.dart';
 
@@ -77,11 +82,11 @@ void main() {
         final controller = AppController(engine, updateDownloader: downloader);
         addTearDown(controller.dispose);
         await controller.initialize();
-        final name = 'usque-v0.3.6-linux-amd64.$format';
+        final name = 'usque-v0.4.1-linux-amd64.$format';
         final path = 'test-update-cache/$name';
         controller.updateResult = UpdateCheckResult(
           available: true,
-          version: 'v0.3.6',
+          version: 'v0.4.1',
           package: UpdatePackage(
             name: name,
             downloadUrl: 'https://example.invalid/$name',
@@ -200,13 +205,22 @@ void main() {
       linuxConfigPath({'XDG_CONFIG_HOME': '../config', 'HOME': '/home/user'}),
       '/home/user/.config/usque/config.json',
     );
-    for (final environment in <Map<String, String>>[
-      {},
-      {'XDG_RUNTIME_DIR': 'tmp'},
+    for (final (environment, uid) in <(Map<String, String>, int?)>[
+      ({}, 1000),
+      ({'XDG_RUNTIME_DIR': 'tmp'}, null),
+      // `sudo -E` and root logins keep a runtime directory; the Agent would
+      // still reject a root Engine.
+      ({'XDG_RUNTIME_DIR': '/run/user/0'}, 0),
     ]) {
       expect(
-        () => linuxSocketPath(environment),
-        throwsA(isA<EngineException>()),
+        () => linuxSocketPath(environment, effectiveUid: uid),
+        throwsA(
+          isA<EngineException>().having(
+            (error) => error.code,
+            'code',
+            'LINUX_USER_SESSION_REQUIRED',
+          ),
+        ),
       );
     }
     expect(
@@ -214,9 +228,48 @@ void main() {
       '/run/user/1000/usque/engine-v1.sock',
     );
     expect(
+      linuxSocketPath({
+        'XDG_RUNTIME_DIR': '/run/user/1000',
+      }, effectiveUid: 1000),
+      '/run/user/1000/usque/engine-v1.sock',
+    );
+    expect(
       () => linuxSocketPath({'XDG_RUNTIME_DIR': '/${'x' * 100}'}),
       throwsA(isA<EngineException>()),
     );
+  });
+
+  test('Linux effective UID is read from the second procfs Uid field', () {
+    final directory = Directory.systemTemp.createTempSync('usque-uid-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final status = File('${directory.path}/status');
+    status.writeAsStringSync('Name:\tusque\nUid:\t1000\t0\t0\t0\n');
+    expect(linuxEffectiveUid(status.path), 0);
+    status.writeAsStringSync('Uid:\t0\t1000\t1000\t1000\n');
+    expect(linuxEffectiveUid(status.path), 1000);
+    status.writeAsStringSync('Uid:\t1000\n');
+    expect(linuxEffectiveUid(status.path), isNull);
+    expect(linuxEffectiveUid('${directory.path}/missing'), isNull);
+  });
+
+  test('a root or sessionless Linux launch has a localized explanation', () {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    for (final locale in [
+      LocalePreference.english,
+      LocalePreference.simplifiedChinese,
+    ]) {
+      final strings = AppStrings(locale);
+      final message = userFacingError(
+        strings,
+        const EngineException(
+          'LINUX_USER_SESSION_REQUIRED',
+          'Usque cannot run as root.',
+        ),
+      );
+      expect(message, strings.get('linux_user_session_required'));
+      expect(message, contains('sudo'));
+    }
   });
 
   test('all 21 Linux catalogs contain complete localized service copy', () {
@@ -246,6 +299,158 @@ void main() {
     expect(controller.trayAvailable, isFalse);
     expect(controller.closeToTray, isFalse);
   });
+
+  test('Linux system proxy failure codes translate cleanly', () {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    for (final locale in const [
+      LocalePreference.english,
+      LocalePreference.simplifiedChinese,
+    ]) {
+      final strings = AppStrings(locale);
+      expect(
+        userFacingError(
+          strings,
+          const EngineException(
+            'SYSTEM_PROXY_UNSUPPORTED_DESKTOP',
+            'unsupported desktop',
+          ),
+        ),
+        strings.get('linux_proxy_unavailable'),
+      );
+      for (final code in const [
+        'SYSTEM_PROXY_UNAVAILABLE',
+        'SYSTEM_PROXY_CONFLICT',
+        'SYSTEM_PROXY_INVALID_LISTENER',
+      ]) {
+        expect(
+          userFacingError(strings, EngineException(code, 'failed')),
+          strings.get('linux_proxy_failed'),
+        );
+      }
+    }
+  });
+
+  testWidgets(
+    'unsupported Linux desktop disables enabling system proxy but allows turning it off',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'update_checks_enabled': false});
+      final engine = FakeEngineClient()..legacyProfilesImported = true;
+      final controller = AppController(engine);
+      await controller.initialize();
+      addTearDown(controller.dispose);
+      controller.networkSettings.supported = true;
+      controller.engineCapabilities = const EngineCapabilities(
+        vpn: true,
+        systemProxy: false,
+        networkSettingsApplication: true,
+      );
+
+      Widget harness(Key key) => MaterialApp(
+        theme: UsqueTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            key: key,
+            child: Column(
+              children: [
+                HomeDesktopControls(
+                  controller: controller,
+                  onOpenChainProxy: () {},
+                ),
+                LocalProxyOutputs(controller: controller, enabled: true),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(harness(const ValueKey('before')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(controller.strings.get('linux_proxy_unavailable')),
+        findsNWidgets(2),
+      );
+      final homeSwitch = tester.widget<Switch>(
+        find.byKey(const ValueKey('home-system-proxy-switch')),
+      );
+      expect(homeSwitch.value, isFalse);
+      expect(homeSwitch.onChanged, isNull);
+
+      final proxySwitches = tester
+          .widgetList<SwitchListTile>(find.byType(SwitchListTile))
+          .toList();
+      expect(proxySwitches, hasLength(2));
+      expect(proxySwitches[1].value, isFalse);
+      expect(proxySwitches[1].onChanged, isNull);
+
+      // A previously saved systemProxy=true preference can still be turned off.
+      controller.sharedNetwork = controller.activeProfile.copyWith(
+        frontends: controller.activeProfile.frontends.copyWith(http: true),
+        proxy: controller.activeProfile.proxy.copyWith(systemProxy: true),
+      );
+      await tester.pumpWidget(harness(const ValueKey('after')));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<Switch>(
+              find.byKey(const ValueKey('home-system-proxy-switch')),
+            )
+            .onChanged,
+        isNotNull,
+      );
+      final updatedProxySwitches = tester
+          .widgetList<SwitchListTile>(find.byType(SwitchListTile))
+          .toList();
+      expect(updatedProxySwitches[1].onChanged, isNotNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'a returning Linux tray host restores the saved close-to-tray preference',
+    (tester) async {
+      const channel = MethodChannel('io.github.georgexie2333.usque/engine');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final app = AppController(FakeEngineClient())..closeToTray = true;
+      final bridge = PlatformShellBridge(app);
+      Future<void> native(Object? arguments) {
+        final delivered = Completer<void>();
+        tester.binding.channelBuffers.push(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('trayAvailabilityChanged', arguments),
+          ),
+          (_) => delivered.complete(),
+        );
+        return delivered.future;
+      }
+
+      // GNOME's AppIndicator extension releases the watcher on screen lock.
+      await native({'available': false, 'close_to_tray': false});
+      expect(app.trayAvailable, isFalse);
+      expect(app.closeToTray, isFalse);
+      await native({'available': true, 'close_to_tray': true});
+      expect(app.trayAvailable, isTrue);
+      expect(app.closeToTray, isTrue);
+      await native({'available': true, 'close_to_tray': false});
+      expect(app.closeToTray, isFalse);
+      // A bare availability flag keeps the current preference.
+      app.closeToTray = true;
+      await native(false);
+      expect(app.closeToTray, isFalse);
+      await native(true);
+      expect(app.trayAvailable, isTrue);
+      expect(app.closeToTray, isFalse);
+      bridge.dispose();
+      app.dispose();
+      await tester.pump();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   for (final section in [AppSection.home, AppSection.proxy]) {
     testWidgets(

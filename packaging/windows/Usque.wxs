@@ -312,10 +312,13 @@
       Emergency WFP cleanup uses
       stable Usque GUIDs and does not depend on a readable journal, so a later
       detailed recovery failure can never leave the machine blocked offline.
-      Detailed recovery remains fatal: uninstall/major-upgrade must not remove
-      the Agent while leaving routes, DNS, proxy state, or an adapter behind.
-      A final true-uninstall-only action removes the proven-clean ProgramData
-      journal. It is deliberately skipped during a major upgrade.
+      It is the only fatal maintenance step. Detailed recovery is best effort:
+      adapter-bound routes, DNS, and addresses disappear with the adapter, a
+      pending adapter removal completes in PnP, and any unfinished receipt is
+      retained in the journal for the next Agent instead of rolling back.
+      A final true-uninstall-only action removes the ProgramData state once
+      the journal is clean and otherwise retains it. It is deliberately
+      skipped during a major upgrade.
     -->
     <CustomAction
       Id="ValidateAgentStartup"
@@ -351,13 +354,17 @@
       Execute="deferred"
       Impersonate="yes"
       Return="check" />
+    <!--
+      A leftover login-startup value only points at a removed executable, so
+      its cleanup never rolls back the uninstall.
+    -->
     <CustomAction
       Id="RemoveUserStartupRegistration"
       FileRef="UsqueGuiExecutable"
       ExeCommand="--remove-startup"
       Execute="deferred"
       Impersonate="yes"
-      Return="check" />
+      Return="ignore" />
     <CustomAction
       Id="FinalizeAgentUninstall"
       FileRef="UsqueAgentExecutable"

@@ -399,6 +399,17 @@ impl WarpIdentity {
         self.entitlement
     }
 
+    /// Records an entitlement learned from a verified read-only lookup. Zero
+    /// Trust identities never carry one.
+    #[must_use]
+    pub fn with_entitlement(mut self, entitlement: Option<ConsumerEntitlement>) -> Self {
+        self.entitlement = match self.provider {
+            IdentityProvider::ZeroTrust { .. } => None,
+            IdentityProvider::Consumer => entitlement,
+        };
+        self
+    }
+
     pub fn to_metadata_json(&self) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
         IdentityMetadata {
             provider: self.provider.clone(),
@@ -478,9 +489,11 @@ impl fmt::Debug for WarpIdentity {
 /// Parses an explicitly pasted oracle-compatible identity JSON.
 ///
 /// For ergonomic transfer from another device, standard Base64-wrapped JSON is
-/// accepted as well. Usque never scans for or imports legacy `config.json`
-/// files. Unknown fields are ignored so H2 endpoint additions from newer oracle
-/// versions do not make an otherwise valid identity unusable.
+/// accepted as well. Usque never scans for legacy `config.json` files; the
+/// upstream file format is read only from bytes the user explicitly selected,
+/// by [`crate::upstream_config`]. Unknown fields are ignored so H2 endpoint
+/// additions from newer oracle versions do not make an otherwise valid
+/// identity unusable.
 pub fn parse_manual_warp_secret(input: &str) -> Result<WarpIdentity, IdentityError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {

@@ -1,11 +1,10 @@
 //! Interactive MSI adapter. Quiet uninstall continues to use the original launcher.
 use std::{
     ffi::c_void,
-    path::PathBuf,
     ptr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -14,18 +13,15 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HWND},
     System::ApplicationInstallationAndServicing::*,
-    UI::WindowsAndMessaging::{
-        IDABORT, IDCANCEL, IDNO, IDOK, IDRETRY, MB_ABORTRETRYIGNORE, MB_OKCANCEL, MB_RETRYCANCEL,
-        MB_TYPEMASK, MB_YESNO, MB_YESNOCANCEL,
-    },
+    UI::WindowsAndMessaging::{IDCANCEL, IDOK, IDRETRY},
 };
 
 use super::{
-    combine_success_codes, find_registered_bundle, run_bundle_cleanup, successful_installer_exit,
-    wide,
+    combine_success_codes, remove_window_placement, resolve_registered_bundle, run_bundle_cleanup,
+    successful_installer_exit, wide,
 };
 use crate::{
-    UninstallRequest,
+    BundleCleanup, UninstallRequest,
     state::{Lifecycle, Outcome, Stage},
 };
 
@@ -38,7 +34,7 @@ pub struct Completion {
     pub record_code: Option<u32>,
     pub purge_started: bool,
     pub remove_user_data: bool,
-    pub bundle: Option<PathBuf>,
+    pub bundle: BundleCleanup,
 }
 
 pub struct Prompt {
@@ -140,7 +136,7 @@ fn execute(request: UninstallRequest, owner: HWND, shared: &Arc<Shared>) -> Comp
         record_code: None,
         purge_started: false,
         remove_user_data: request.remove_user_data,
-        bundle: None,
+        bundle: BundleCleanup::NotRegistered,
     };
     let Ok(current) = std::env::current_exe() else {
         return failed(2);
@@ -150,10 +146,8 @@ fn execute(request: UninstallRequest, owner: HWND, shared: &Arc<Shared>) -> Comp
     }
     // Resolve and verify Burn before any mutation, because MSI removes its own
     // registration and files. Registry text is never executable shell source.
-    let bundle = match find_registered_bundle(&current) {
-        Ok(bundle) => bundle,
-        Err(_) => return failed(13),
-    };
+    // An unresolvable registration never blocks removal of the product.
+    let bundle = resolve_registered_bundle(&current);
     let product = wide(&request.product_code);
     // SAFETY: product is a live nul-terminated GUID. This is a read-only query.
     let installed = unsafe { MsiQueryProductStateW(product.as_ptr()) };
@@ -164,9 +158,7 @@ fn execute(request: UninstallRequest, owner: HWND, shared: &Arc<Shared>) -> Comp
         "USQUE_REMOVE_USER_DATA={} REBOOT=ReallySuppress",
         if request.remove_user_data { "1" } else { "0" }
     ));
-    let mut context = CallbackContext {
-        shared: shared.clone(),
-    };
+    let mut context = CallbackContext::new(shared.clone());
     let _restore = match configure_msi_ui(owner) {
         Ok(restore) => restore,
         // A rejected UI configuration must never reach the MSI transaction.
@@ -220,24 +212,29 @@ fn execute(request: UninstallRequest, owner: HWND, shared: &Arc<Shared>) -> Comp
     if !successful_installer_exit(code as i32) {
         return completion;
     }
+    remove_window_placement();
     shared.begin_registration(&completion);
     finish_registration(completion)
 }
 
 fn finish_registration(completion: Completion) -> Completion {
-    let code = if let Some(bundle) = &completion.bundle {
-        // Reverify every attempt. The original window owns this exact trusted
-        // cache path; retry never discovers a substitute or re-enters MSI.
-        let verified = std::env::current_exe().ok().is_some_and(|current| {
-            usque_platform::windows_authenticode::verify_same_signer(&current, bundle).is_ok()
-        });
-        if !verified {
-            13
-        } else {
-            run_bundle_cleanup(bundle).unwrap_or(1) as u32
+    let code = match &completion.bundle {
+        BundleCleanup::Ready(bundle) => {
+            // Reverify every attempt. The original window owns this exact
+            // trusted cache path; retry never discovers a substitute or
+            // re-enters MSI.
+            let verified = std::env::current_exe().ok().is_some_and(|current| {
+                usque_platform::windows_authenticode::verify_same_signer(&current, bundle).is_ok()
+            });
+            if !verified {
+                13
+            } else {
+                run_bundle_cleanup(bundle).unwrap_or(1) as u32
+            }
         }
-    } else {
-        0
+        // The product is removed. A registration that could not be resolved
+        // is hidden and inert, so it is reported in details, not as failure.
+        BundleCleanup::NotRegistered | BundleCleanup::Skipped(_) => 0,
     };
     registration_result(completion, code)
 }
@@ -304,6 +301,16 @@ impl Drop for RestoreMsiUi {
 
 struct CallbackContext {
     shared: Arc<Shared>,
+    service_stop_retries: AtomicU8,
+}
+
+impl CallbackContext {
+    fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            service_stop_retries: AtomicU8::new(0),
+        }
+    }
 }
 
 unsafe extern "system" fn callback(context: *mut c_void, kind: u32, record: MSIHANDLE) -> i32 {
@@ -400,12 +407,12 @@ fn handle_record(context: &CallbackContext, kind: u32, record: MSIHANDLE) -> i32
                     .unwrap_or_else(|e| e.into_inner())
                     .action_failed(&action);
             }
-            return match kind & MB_TYPEMASK {
-                MB_ABORTRETRYIGNORE => IDABORT,
-                MB_RETRYCANCEL | MB_OKCANCEL => IDCANCEL,
-                MB_YESNO | MB_YESNOCANCEL => IDNO,
-                _ => return IDOK,
-            };
+            let mut retries = context.service_stop_retries.load(Ordering::Acquire);
+            let response = crate::uninstall_prompt_response(error, kind, &mut retries);
+            context
+                .service_stop_retries
+                .store(retries, Ordering::Release);
+            return response;
         }
         INSTALLMESSAGE_RESOLVESOURCE => return 0,
         _ => return IDOK,
@@ -465,9 +472,14 @@ fn string_field(record: MSIHANDLE, field: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BundleSkipReason;
+    use std::path::PathBuf;
     use windows_sys::Win32::{
         System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, IsWindowVisible},
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, IDABORT, IDIGNORE, IDNO, IsWindowVisible,
+            MB_ABORTRETRYIGNORE, MB_OKCANCEL, MB_RETRYCANCEL, MB_YESNO,
+        },
     };
 
     // MsiSetInternalUI and MsiSetExternalUIRecord change process-wide state.
@@ -660,9 +672,7 @@ mod tests {
     #[test]
     fn source_resolution_is_delegated_even_after_a_cancel_request() {
         let shared = Arc::new(Shared::default());
-        let mut context = CallbackContext {
-            shared: shared.clone(),
-        };
+        let mut context = CallbackContext::new(shared.clone());
         let common_data = Record::new(2);
         common_data.integer(1, 2);
         common_data.integer(2, 1);
@@ -690,16 +700,14 @@ mod tests {
     }
 
     #[test]
-    fn record_callbacks_keep_non_source_errors_fail_closed() {
+    fn record_callbacks_finish_removal_or_keep_fail_closed_answers() {
         let shared = Arc::new(Shared::default());
-        let mut context = CallbackContext {
-            shared: shared.clone(),
-        };
+        let mut context = CallbackContext::new(shared.clone());
         let error = Record::new(2);
         error.integer(1, 1722);
         error.string(2, "RecoverAgentState");
         for (kind, buttons, expected) in [
-            (INSTALLMESSAGE_ERROR, MB_ABORTRETRYIGNORE, IDABORT),
+            (INSTALLMESSAGE_ERROR, MB_ABORTRETRYIGNORE, IDIGNORE),
             (INSTALLMESSAGE_ERROR, MB_RETRYCANCEL, IDCANCEL),
             (INSTALLMESSAGE_WARNING, MB_YESNO, IDNO),
             (INSTALLMESSAGE_USER, MB_OKCANCEL, IDCANCEL),
@@ -712,11 +720,40 @@ mod tests {
     }
 
     #[test]
+    fn a_service_that_will_not_stop_is_retried_then_aborted() {
+        let shared = Arc::new(Shared::default());
+        let mut context = CallbackContext::new(shared.clone());
+        let error = Record::new(1);
+        error.integer(1, 1921);
+        let kind = INSTALLMESSAGE_ERROR as u32 | MB_ABORTRETRYIGNORE;
+        for _ in 0..crate::SERVICE_STOP_RETRIES {
+            assert_eq!(error.send(&mut context, kind), IDRETRY);
+        }
+        assert_eq!(error.send(&mut context, kind), IDABORT);
+        assert_eq!(*shared.error_code.lock().unwrap(), Some(1921));
+    }
+
+    #[test]
+    fn skipped_installer_record_cleanup_reports_the_msi_result() {
+        for (msi_code, outcome) in [(0, Outcome::Success), (3010, Outcome::RebootRequired)] {
+            let completed = finish_registration(Completion {
+                outcome: Outcome::Success,
+                code: msi_code,
+                msi_code,
+                record_code: None,
+                purge_started: false,
+                remove_user_data: false,
+                bundle: BundleCleanup::Skipped(BundleSkipReason::CacheUnavailable),
+            });
+            assert_eq!(completed.outcome, outcome);
+            assert_eq!(completed.code, msi_code);
+        }
+    }
+
+    #[test]
     fn record_callbacks_cancel_execution_but_stop_before_data_deletion() {
         let shared = Arc::new(Shared::default());
-        let mut context = CallbackContext {
-            shared: shared.clone(),
-        };
+        let mut context = CallbackContext::new(shared.clone());
         let common_data = Record::new(2);
         common_data.integer(1, 2);
         common_data.integer(2, 1);
@@ -756,7 +793,7 @@ mod tests {
             record_code: Some(1722),
             purge_started: true,
             remove_user_data: true,
-            bundle: None,
+            bundle: BundleCleanup::NotRegistered,
         };
         let completed = finish_registration(original);
         assert_eq!(completed.outcome, Outcome::RebootRequired);
@@ -776,7 +813,9 @@ mod tests {
                         record_code: Some(1706),
                         purge_started: deleted_data,
                         remove_user_data: deleted_data,
-                        bundle: Some(PathBuf::from(r"C:\inert-fixture\{bundle-id}\setup.exe")),
+                        bundle: BundleCleanup::Ready(PathBuf::from(
+                            r"C:\inert-fixture\{bundle-id}\setup.exe",
+                        )),
                     };
                     let result = registration_result(previous.clone(), registration_code);
                     assert_eq!(result.msi_code, previous.msi_code);
@@ -806,7 +845,7 @@ mod tests {
             record_code: Some(1722),
             purge_started: true,
             remove_user_data: true,
-            bundle: Some(PathBuf::from(r"C:\inert-fixture\{bundle-id}\setup.exe")),
+            bundle: BundleCleanup::Ready(PathBuf::from(r"C:\inert-fixture\{bundle-id}\setup.exe")),
         };
         let shared = Shared::default();
         shared.begin_registration(&previous);

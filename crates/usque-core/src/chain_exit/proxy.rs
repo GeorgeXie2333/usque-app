@@ -107,6 +107,14 @@ pub(super) fn validate_credentials(
 }
 
 impl ProxyProfile {
+    /// Automatic DNS sends local proxy clients' hostnames to the final proxy,
+    /// as HTTP CONNECT authorities and SOCKS5 domain addresses. Some proxies
+    /// accept only named targets, and resolving through the chain first adds
+    /// several nested round trips. Explicit chain DNS keeps local resolution.
+    pub fn forwards_hostnames(&self) -> bool {
+        self.dns_transport == ProxyDnsTransport::Auto && self.dns_servers.is_empty()
+    }
+
     pub fn uses_doh(&self, profile: &crate::Profile) -> bool {
         match self.dns_transport {
             ProxyDnsTransport::Doh => true,

@@ -16,12 +16,18 @@ internal class InitialIdentityCoordinator(
     private val hasMaterial: (String) -> Boolean,
     private val recover: (Request, JSONObject, (JSONObject) -> Unit) -> Boolean = { _, _, _ -> false },
 ) {
+    /**
+     * [imported] marks a `config.json` import. It stays in Kotlin: the journal
+     * keeps the account type's label, and an import's failure is recorded as a
+     * local commit failure because nothing was registered.
+     */
     data class Request(
         val operationId: String,
         val profileId: String,
         val method: String,
         val organization: String?,
         val resumeOnly: Boolean = false,
+        val imported: Boolean = false,
     ) {
         fun json(command: String): JSONObject =
             JSONObject()
@@ -61,11 +67,11 @@ internal class InitialIdentityCoordinator(
             var committed = false
             val commit: (JSONObject) -> Unit = { completion ->
                 val finish = request.json("finish_initial_identity").put("phase", "completed")
-                for (key in listOf("endpoint_ipv4", "endpoint_ipv6")) {
+                for (key in COMPLETION_KEYS) {
                     if (completion.has(key)) finish.put(key, completion.getString(key))
                 }
                 try {
-                    command(finish)
+                    val _ = command(finish)
                     committed = true
                 } catch (_: Exception) {
                     val readback =
@@ -116,7 +122,7 @@ internal class InitialIdentityCoordinator(
                             .put("endpoint_ipv4", profile!!.getString("endpoint_v4"))
                             .put("endpoint_ipv6", profile.getString("endpoint_v6"))
                     }
-                    command(finish)
+                    val _ = command(finish)
                 }
                 return result(request.operationId, request.profileId, "completed", reused = true)
             }
@@ -128,13 +134,14 @@ internal class InitialIdentityCoordinator(
                 return state(catalog, request.profileId, false)
             }
             if (journal?.optString("phase") == "pending") {
-                command(
-                    JSONObject()
-                        .put("command", "finish_initial_identity")
-                        .put("operation_id", journal.getString("operation_id"))
-                        .put("profile_id", journal.getString("profile_id"))
-                        .put("phase", "interrupted"),
-                )
+                val _ =
+                    command(
+                        JSONObject()
+                            .put("command", "finish_initial_identity")
+                            .put("operation_id", journal.getString("operation_id"))
+                            .put("profile_id", journal.getString("profile_id"))
+                            .put("phase", "interrupted"),
+                    )
             }
             catalog = command(request.json("begin_initial_identity").put("owner_epoch", UUID.randomUUID().toString()))
             val started =
@@ -154,28 +161,29 @@ internal class InitialIdentityCoordinator(
                 val code =
                     (error as? Failure)?.code
                         ?: "REGISTRATION_FAILED"
+                // The journal keeps to codes older versions can read.
                 val journalCode =
-                    if (code in
-                        setOf("INITIAL_IDENTITY_REPAIR_REQUIRED", "INITIAL_IDENTITY_COMMIT_FAILED")
-                    ) {
-                        code
-                    } else {
-                        "REGISTRATION_FAILED"
+                    when {
+                        code in setOf("INITIAL_IDENTITY_REPAIR_REQUIRED", "INITIAL_IDENTITY_COMMIT_FAILED") -> code
+                        request.imported -> "INITIAL_IDENTITY_COMMIT_FAILED"
+                        else -> "REGISTRATION_FAILED"
                     }
-                runCatching {
-                    val current = read(request.profileId).optJSONObject("initial_identity_operation")
-                    if (current?.optString("operation_id") == request.operationId &&
-                        current.optString("phase") == "pending"
-                    ) {
-                        command(
-                            request
-                                .json(
-                                    "finish_initial_identity",
-                                ).put("phase", "failed")
-                                .put("error_code", journalCode),
-                        )
+                val _ =
+                    runCatching {
+                        val current = read(request.profileId).optJSONObject("initial_identity_operation")
+                        if (current?.optString("operation_id") == request.operationId &&
+                            current.optString("phase") == "pending"
+                        ) {
+                            val _ =
+                                command(
+                                    request
+                                        .json(
+                                            "finish_initial_identity",
+                                        ).put("phase", "failed")
+                                        .put("error_code", journalCode),
+                                )
+                        }
                     }
-                }
                 return result(request.operationId, request.profileId, "failed", code)
             }
         }
@@ -227,6 +235,22 @@ internal class InitialIdentityCoordinator(
         )
 
     companion object {
+        /**
+         * What a registration or import may add to the completing command.
+         * `endpoint_*` is a Zero Trust account's registered pair;
+         * `consumer_endpoint_*` is the pair of an imported Consumer
+         * `config.json`, saved as a scene; `entitlement` is a Consumer
+         * identity's known tier.
+         */
+        private val COMPLETION_KEYS =
+            listOf(
+                "endpoint_ipv4",
+                "endpoint_ipv6",
+                "consumer_endpoint_ipv4",
+                "consumer_endpoint_ipv6",
+                "entitlement",
+            )
+
         fun acquire(configPath: String): AutoCloseable? {
             val config = Paths.get(configPath).toAbsolutePath()
             val name =

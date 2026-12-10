@@ -563,6 +563,11 @@ fn remove_adapter_observed(
     mut elapsed: impl FnMut() -> Duration,
     mut wait: impl FnMut(),
 ) -> Result<(), WintunError> {
+    // A rejected DIF_REMOVE does not end this pass. Closing the creator's
+    // handle (for example when the Agent service stops) starts a concurrent
+    // PnP removal that can reject the explicit request yet still finish within
+    // the confirmation window. The request is issued at most once per pass.
+    let mut request_failure: Option<WintunError> = None;
     loop {
         let mut observation = observe();
         if observation.absent() {
@@ -583,25 +588,13 @@ fn remove_adapter_observed(
         // A successful request is retained across automatic recovery passes;
         // waiting for PnP must not repeatedly issue DIF_REMOVE.
         if !state.request_accepted
+            && request_failure.is_none()
             && observation.device_present == Some(true)
             && elapsed() >= ADAPTER_REMOVAL_CLOSE_GRACE
         {
             match remove() {
                 Ok(accepted) => state.request_accepted = accepted,
-                Err(error) => {
-                    let after = observe();
-                    if after.absent() {
-                        state.request_accepted = false;
-                        return Ok(());
-                    }
-                    return Err(removal_failure(
-                        state,
-                        &after,
-                        RemovalStage::Request,
-                        elapsed(),
-                        Some(error),
-                    ));
-                }
+                Err(error) => request_failure = Some(error),
             }
             observation = observe();
             if observation.absent() {
@@ -619,12 +612,18 @@ fn remove_adapter_observed(
             }
         }
         if elapsed() >= timeout {
+            // Report the rejected request, if any, so diagnostics keep its
+            // API and Win32 code instead of a generic pending confirmation.
+            let (stage, error) = match request_failure.take() {
+                Some(error) => (RemovalStage::Request, Some(error)),
+                None => (RemovalStage::Confirm, None),
+            };
             return Err(removal_failure(
                 state,
                 &observation,
-                RemovalStage::Confirm,
+                stage,
                 elapsed(),
-                None,
+                error,
             ));
         }
         wait();
@@ -1163,27 +1162,58 @@ mod tests {
 
     #[test]
     fn failed_native_removal_keeps_its_api_code_and_observation() {
+        let clock = std::cell::Cell::new(Duration::from_secs(2));
+        let calls = std::cell::Cell::new(0);
         let error = remove_adapter_observed(
             &mut AdapterRemovalState::default(),
             Duration::from_secs(10),
             || observation(false, true),
             || {
+                calls.set(calls.get() + 1);
                 Err(WintunError::Windows(
                     "SetupDiCallClassInstaller(DIF_REMOVE)",
                     io::Error::from_raw_os_error(5),
                 ))
             },
-            || Duration::from_secs(2),
-            || panic!("must report the real error"),
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_secs(1)),
         )
         .unwrap_err();
         let WintunError::Removal(diagnostic) = error else {
             panic!("typed failure required")
         };
+        // The rejected request is issued once, then observed until timeout.
+        assert_eq!(calls.get(), 1);
+        assert_eq!(clock.get(), Duration::from_secs(10));
         assert_eq!(diagnostic.stage, RemovalStage::Request);
         assert_eq!(diagnostic.failure, RemovalFailure::Native);
         assert_eq!(diagnostic.api, Some(RecoveryApi::SetupDiCallClassInstaller));
         assert_eq!(diagnostic.win32_code, Some(5));
+        assert_eq!(diagnostic.device_present, Some(true));
+        assert!(!diagnostic.request_accepted);
+    }
+
+    #[test]
+    fn concurrent_pnp_removal_can_finish_after_a_rejected_request() {
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let calls = std::cell::Cell::new(0);
+        remove_adapter_observed(
+            &mut AdapterRemovalState::default(),
+            Duration::from_secs(10),
+            || observation(false, clock.get() < Duration::from_secs(5)),
+            || {
+                calls.set(calls.get() + 1);
+                Err(WintunError::Windows(
+                    "SetupDiCallClassInstaller(DIF_REMOVE)",
+                    io::Error::from_raw_os_error(0xE000_020B_u32 as i32),
+                ))
+            },
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_millis(100)),
+        )
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(clock.get(), Duration::from_secs(5));
     }
 
     #[test]

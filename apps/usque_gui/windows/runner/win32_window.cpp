@@ -32,12 +32,6 @@ static int g_active_window_count = 0;
 
 using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 
-// Scale helper to convert logical scaler values to physical using passed in
-// scale factor
-int Scale(int source, double scale_factor) {
-  return static_cast<int>(source * scale_factor);
-}
-
 // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
 // This API is only needed for PerMonitor V1 awareness mode.
 void EnableFullDpiSupportIfAvailable(HWND hwnd) {
@@ -122,41 +116,36 @@ Win32Window::~Win32Window() {
 }
 
 bool Win32Window::Create(const std::wstring& title,
-                         const Size& size,
                          const std::optional<usque::WindowPlacement>& saved) {
   Destroy();
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
-  std::optional<RECT> bounds;
-  if (saved.has_value()) {
-    // A monitor that was unplugged since the last session cannot host it.
-    HMONITOR monitor = MonitorFromRect(&saved->bounds, MONITOR_DEFAULTTONULL);
-    MONITORINFO monitor_info{sizeof(MONITORINFO)};
-    if (monitor != nullptr && ::GetMonitorInfoW(monitor, &monitor_info)) {
-      bounds = usque::RestoreWindowBounds(
-          saved->bounds, saved->dpi, FlutterDesktopGetDpiForMonitor(monitor),
-          monitor_info.rcWork);
-    }
-  }
-  if (!bounds.has_value()) {
+  MONITORINFO monitor_info{sizeof(MONITORINFO)};
+  HMONITOR monitor = saved ? MonitorFromRect(&saved->bounds, MONITOR_DEFAULTTONULL)
+                           : nullptr;
+  const bool restore = monitor && ::GetMonitorInfoW(monitor, &monitor_info);
+  if (!restore) {
     POINT pointer{};
     ::GetCursorPos(&pointer);
-    HMONITOR monitor = MonitorFromPoint(pointer, MONITOR_DEFAULTTOPRIMARY);
-    const double scale_factor = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
-    const LONG width = Scale(size.width, scale_factor);
-    const LONG height = Scale(size.height, scale_factor);
-    MONITORINFO monitor_info{sizeof(MONITORINFO)};
-    bounds = ::GetMonitorInfoW(monitor, &monitor_info)
-                 ? usque::CenterWindowBounds(width, height, monitor_info.rcWork)
-                 : RECT{0, 0, width, height};
+    monitor = MonitorFromPoint(pointer, MONITOR_DEFAULTTOPRIMARY);
+    if (!::GetMonitorInfoW(monitor, &monitor_info)) monitor_info.rcWork = {};
   }
+  const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  const SIZE preferred = usque::DefaultWindowSize(dpi, monitor_info.rcWork);
+  default_size_ = preferred;
+  if (restore && !saved->default_size) default_size_.reset();
+  const RECT bounds = restore
+      ? usque::RestoreWindowBounds(saved->bounds, saved->dpi, dpi,
+                                   monitor_info.rcWork, default_size_)
+      : usque::CenterWindowBounds(preferred.cx, preferred.cy,
+                                  monitor_info.rcWork);
 
   HWND window = CreateWindow(
       window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      bounds->left, bounds->top, bounds->right - bounds->left,
-      bounds->bottom - bounds->top,
+      bounds.left, bounds.top, bounds.right - bounds.left,
+      bounds.bottom - bounds.top,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
@@ -170,6 +159,10 @@ bool Win32Window::Create(const std::wstring& title,
 
 bool Win32Window::Show() {
   return ShowWindow(window_handle_, SW_SHOWNORMAL);
+}
+
+bool Win32Window::HasDefaultSize(const RECT& bounds) const {
+  return default_size_ && usque::HasWindowSize(bounds, *default_size_);
 }
 
 // static
@@ -207,14 +200,34 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_DPICHANGED: {
-      auto newRectSize = reinterpret_cast<RECT*>(lparam);
-      LONG newWidth = newRectSize->right - newRectSize->left;
-      LONG newHeight = newRectSize->bottom - newRectSize->top;
-
-      SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
-                   newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+      RECT bounds = *reinterpret_cast<const RECT*>(lparam);
+      MONITORINFO info{sizeof(MONITORINFO)};
+      HMONITOR monitor = MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST);
+      if (default_size_ && ::GetMonitorInfoW(monitor, &info)) {
+        const SIZE next_default =
+            usque::DefaultWindowSize(HIWORD(wparam), info.rcWork);
+        RECT previous{};
+        if (!::IsZoomed(hwnd) && !::IsIconic(hwnd) &&
+            ::GetWindowRect(hwnd, &previous)) {
+          bounds = usque::DpiChangedWindowBounds(previous, *default_size_, bounds,
+                                                 next_default);
+        }
+        default_size_ = next_default;
+      }
+      SetWindowPos(hwnd, nullptr, bounds.left, bounds.top,
+                   bounds.right - bounds.left, bounds.bottom - bounds.top,
+                   SWP_NOZORDER | SWP_NOACTIVATE);
 
       return 0;
+    }
+    case WM_EXITSIZEMOVE: {
+      RECT bounds{};
+      if (default_size_ && !::IsZoomed(hwnd) && !::IsIconic(hwnd) &&
+          ::GetWindowRect(hwnd, &bounds) &&
+          !HasDefaultSize(bounds)) {
+        default_size_.reset();
+      }
+      break;
     }
     case WM_SIZE: {
       RECT rect = GetClientArea();

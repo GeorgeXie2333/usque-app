@@ -52,6 +52,9 @@ class ControlCodec {
       ..string(4, profile.sni)
       ..enumeration(5, profile.endpointSelection.index + 1)
       ..string(6, profile.endpointPresetRegion?.name ?? '');
+    if (profile.endpointSubscriptionId case final subId?) {
+      endpoint.string(7, subId);
+    }
     final proxy = ControlPayloadWriter();
     for (final listener in profile.proxy.socksListeners) {
       proxy.string(1, listener);
@@ -203,6 +206,7 @@ class ControlCodec {
       ChainProfileResult? chainProfiles;
       Map<String, Object?>? warpWireguard;
       Map<String, Object?>? scenario;
+      Map<String, Object?>? endpointSubscription;
       ProtonVpnResult? protonVpn;
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
@@ -247,6 +251,8 @@ class ControlCodec {
             protonVpn = _decodeProtonVpn(reader.message(field));
           case 29:
             scenario = _decodeChainJson(reader.message(field));
+          case 30:
+            endpointSubscription = _decodeChainJson(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -289,6 +295,7 @@ class ControlCodec {
         chainProfiles: chainProfiles,
         warpWireguard: warpWireguard,
         scenario: scenario,
+        endpointSubscription: endpointSubscription,
         protonVpn: protonVpn,
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
@@ -326,6 +333,7 @@ class ControlCodec {
       EngineCapabilities? capabilities;
       var diagnosticsChanged = false;
       NetworkSettingsState? networkSettings;
+      Map<String, Object?>? endpointSubscriptionProbeProgress;
       while (!envelope.isDone) {
         final field = envelope.field();
         switch (field.number) {
@@ -389,6 +397,10 @@ class ControlCodec {
             }
           case 24:
             networkSettings = _decodeNetworkSettings(envelope.message(field));
+          case 26:
+            endpointSubscriptionProbeProgress = _decodeChainJson(
+              envelope.message(field),
+            );
           default:
             envelope.skip(field);
         }
@@ -401,6 +413,7 @@ class ControlCodec {
         networkSettings: networkSettings,
         networkQuality: networkQuality,
         capabilities: capabilities,
+        endpointSubscriptionProbeProgress: endpointSubscriptionProbeProgress,
       );
     } on FormatException catch (error) {
       throw _invalidIpcResponse(error);
@@ -436,6 +449,7 @@ class ControlResponse {
     this.chainProfiles,
     this.warpWireguard,
     this.scenario,
+    this.endpointSubscription,
     this.protonVpn,
     this.initialIdentityState,
     this.sensitiveClipboard,
@@ -455,6 +469,7 @@ class ControlResponse {
   final ChainProfileResult? chainProfiles;
   final Map<String, Object?>? warpWireguard;
   final Map<String, Object?>? scenario;
+  final Map<String, Object?>? endpointSubscription;
   final ProtonVpnResult? protonVpn;
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;
@@ -622,15 +637,29 @@ Map<String, Object?> _decodeVpnGate(_ProtoReader reader, String kind) {
       11: ('unsupported_reason', 's'),
       12: ('pool', 'pool'),
       13: ('favorite', 'favorite'),
+      14: ('protocol', 's'),
     },
     'pool': {
       1: ('first_seen_at', 's'),
       2: ('last_seen_at', 's'),
       3: ('present_in_latest_source', 'b'),
-      4: ('tcp_status', 's'),
-      5: ('tcp_checked_at', 's'),
-      6: ('tcp_connect_ms', 'u'),
+      // 4-6 carried the retired TCP observation and are skipped.
       7: ('in_pool', 'b'),
+      8: ('vpn_status', 's'),
+      9: ('vpn_checked_at', 's'),
+      10: ('vpn_last_success_at', 's'),
+      11: ('vpn_https_ms', 'u'),
+      12: ('scheduled_probe', 'probe'),
+      13: ('sweep_probe', 'probe'),
+    },
+    'probe': {
+      1: ('status', 's'),
+      2: ('stage', 's'),
+      3: ('checked_at', 's'),
+      4: ('last_success_at', 's'),
+      5: ('https_ms', 'u'),
+      6: ('attempts', 'u'),
+      7: ('successes', 'u'),
     },
     'favorite': {
       1: ('config_sha256', 's'),
@@ -903,6 +932,7 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
   var endpointPort = defaults.endpointPort;
   var endpointSelection = EndpointSelection.custom;
   EndpointPresetRegion? endpointPresetRegion;
+  String? endpointSubscriptionId;
   var sni = defaults.sni;
   var mtu = defaults.mtu;
   final dnsServers = <String>[];
@@ -962,6 +992,9 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
               endpointPresetRegion = EndpointPresetRegion.parse(
                 endpoint.string(endpointField),
               );
+            case 7:
+              final subId = endpoint.string(endpointField).trim();
+              endpointSubscriptionId = subId.isEmpty ? null : subId;
             default:
               endpoint.skip(endpointField);
           }
@@ -1087,6 +1120,7 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
     endpointPort: endpointPort,
     endpointSelection: endpointSelection,
     endpointPresetRegion: endpointPresetRegion,
+    endpointSubscriptionId: endpointSubscriptionId,
     sni: sni,
     mtu: mtu,
     dnsIpv4:
@@ -1901,6 +1935,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var endpointPresets = false;
   var maxMasqueConnections = 0;
   var l4MasqueConnections = false;
+  var maxRoutingRulesPerKind = 0;
+  var maxRoutingTargetBytes = 0;
   var continuousConnection = false;
   var protonAccountWarpFallback = false;
   var protonServerSwitching = false;
@@ -1915,6 +1951,11 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var zeroTrustEndpointEditing = false;
   var quicMigration = false;
   var automaticPmtu = false;
+  var endpointSubscriptions = false;
+  var endpointSubscriptionDomainEndpoints = false;
+  var endpointSubscriptionProbe = false;
+  var endpointSubscriptionConnectedTunProbe = false;
+  var warpConfigImport = false;
   while (!reader.isDone) {
     final field = reader.field();
     switch (field.number) {
@@ -1950,6 +1991,10 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         maxMasqueConnections = reader.varint(field);
       case 57:
         l4MasqueConnections = reader.varint(field) != 0;
+      case 58:
+        maxRoutingRulesPerKind = reader.varint(field);
+      case 59:
+        maxRoutingTargetBytes = reader.varint(field);
       case 50:
         chainProtonVpn = reader.varint(field) != 0;
       case 51:
@@ -2010,6 +2055,16 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         quicMigration = reader.varint(field) != 0;
       case 23:
         automaticPmtu = reader.varint(field) != 0;
+      case 60:
+        endpointSubscriptions = reader.varint(field) != 0;
+      case 61:
+        endpointSubscriptionDomainEndpoints = reader.varint(field) != 0;
+      case 62:
+        endpointSubscriptionProbe = reader.varint(field) != 0;
+      case 63:
+        endpointSubscriptionConnectedTunProbe = reader.varint(field) != 0;
+      case 64:
+        warpConfigImport = reader.varint(field) != 0;
       case 24:
         final values = field.wireType == 2 ? reader.message(field) : null;
         if (values != null && values.isDone) break;
@@ -2054,6 +2109,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     endpointPresets: endpointPresets,
     maxMasqueConnections: maxMasqueConnections,
     l4MasqueConnections: l4MasqueConnections,
+    maxRoutingRulesPerKind: maxRoutingRulesPerKind,
+    maxRoutingTargetBytes: maxRoutingTargetBytes,
     continuousConnection: continuousConnection,
     protonAccountWarpFallback: protonAccountWarpFallback,
     protonServerSwitching: protonServerSwitching,
@@ -2069,6 +2126,12 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     zeroTrustEndpointEditing: zeroTrustEndpointEditing,
     quicMigration: quicMigration,
     automaticPmtu: automaticPmtu,
+    endpointSubscriptions: endpointSubscriptions,
+    endpointSubscriptionDomainEndpoints: endpointSubscriptionDomainEndpoints,
+    endpointSubscriptionProbe: endpointSubscriptionProbe,
+    endpointSubscriptionConnectedTunProbe:
+        endpointSubscriptionConnectedTunProbe,
+    warpConfigImport: warpConfigImport,
   );
 }
 

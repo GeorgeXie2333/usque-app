@@ -4,24 +4,25 @@ The ordinary-user Engine + root LaunchDaemon Agent + Darwin utun implementation
 is integrated on `dev`. It targets macOS 13+, arm64 and x86_64, using
 ad-hoc signatures and manual user trust. It requires administrator authorization
 for installation, replacement and removal, without an Apple Developer
-subscription or disabling SIP. Account credentials remain in the user's Keychain.
+subscription or disabling SIP. Account credentials stay with the user, sealed
+under a key in the user's login Keychain.
 
-**Production TUN is release-gated.** Manual hosted tests exercise selected
-network failures on disposable Macs. Record the runner OS, architecture and
-individual assertions when updating the acceptance matrix. To build the opt-in TUN test DMGs, run
-`python3 tool/macos_package.py build --arch arm64 --test-tun` or use
-`--arch x86_64`. Packages are written under `build/macos-tun-test/<arch>/`
-with a `-tun-test.dmg` suffix. Install the background service on the setup
-wizard's permissions page or later in Settings.
-Usque reopens automatically after the first installation. Reopen it manually
-after a service update. A matching Engine and Agent, network preflight and
-clean recovery state enable the TUN switch in Home and Proxy. Both helpers embed
-the test flag at compile time. Ordinary builds omit the opt-in.
+**Production TUN is enabled starting in `v0.4.0`** (`RELEASE_APPROVED = true` in
+both Engine and Agent) after automated macOS 15 arm64/x86_64 runner acceptance
+and maintainer live testing across macOS hardware. Install the background
+service on the setup wizard's permissions page or later in **Settings**. Usque
+reopens automatically after the first installation; reopen it manually after a
+service update. A matching Engine and Agent, network preflight and clean
+recovery state enable the TUN switch in Home and Proxy.
 
-Both Engine and Agent retain `RELEASE_APPROVED = false`. Ordinary
-proxy mode and service inspection remain available. The independent
-[Network Extension experiment](MACOS_NETWORK_PROTOTYPE.md) is preserved and is
-not built or installed by the default Agent package.
+Manual hosted tests exercise selected network failures on disposable Macs.
+Opt-in TUN test DMGs (`python3 tool/macos_package.py build --arch arm64 --test-tun`
+or `--arch x86_64`, written under `build/macos-tun-test/<arch>/` with a
+`-tun-test.dmg` suffix) remain available for isolated feature testing; ordinary
+builds omit the compile-time test flag. Ordinary proxy mode and service
+inspection remain available without installing the background service. The
+independent [Network Extension experiment](MACOS_NETWORK_PROTOTYPE.md) is
+preserved and is not built or installed by the default Agent package.
 
 ## Implemented components
 
@@ -31,7 +32,7 @@ not built or installed by the default Agent package.
 | IPC | Append-only typed protobuf operations, bounded Unix frames, one owned SCM_RIGHTS descriptor, whole-frame timeout and sequence fencing; Darwin receive/child creation serialization |
 | Native resources | Root-created utun, exact bound physical TCP/UDP sockets, generated PF anchor rules, SystemConfiguration DNS and owned capture routes |
 | Durable recovery | Separate transaction/native receipts, root ownership/ACL checks, atomic full-sync writes, boot identity, compare-before-restore, initialization/replacement/deletion intents |
-| Data plane | One shared `DataPlaneRuntime` for TUN and HTTP/SOCKS, CONNECT-IP/L4, H2/H3, 1–16 MASQUE connections, shared split rules, DNS/DoH/DoT and chain exits |
+| Data plane | One shared `DataPlaneRuntime` for TUN and HTTP/SOCKS, CONNECT-IP/L4, H2/H3, 1–8 MASQUE connections, shared split rules, DNS/DoH/DoT and chain exits |
 | Packet bridge | Validated four-byte Darwin family header, bounded upload/download, cancellation during backpressure, failure-triggered physical-egress revocation |
 | Network epochs | Addresses, gateways, service UUIDs, address aliases and prefixes participate in the observed generation; old socket leases cannot enter a successor session |
 | Service lifecycle | Root LaunchDaemon, authenticated readiness, administrator install/repair/update/recover/uninstall, staged hash validation, rollback and committed-cleanup retry |
@@ -134,7 +135,7 @@ checks its lifetime after the last close. To run this test on separate GitHub-ho
 Apple Silicon and Intel runners, dispatch the Build workflow:
 
 ```sh
-gh workflow run build.yml --ref feat/macos -f macos_utun=true
+gh workflow run build.yml --ref dev -f macos_utun=true
 ```
 
 Both **Real utun** jobs must show the named test passing. The socket pair used
@@ -142,11 +143,11 @@ for this test lives in one process. To run the endpoint-failure and recovery
 scenarios on both architectures with a separate Linux observer:
 
 ```sh
-gh workflow run build.yml --ref feat/macos -f macos_tun_e2e=true
+gh workflow run build.yml --ref dev -f macos_tun_e2e=true
 ```
 
 The first scenario installs the Agent, provisions synthetic credentials in a
-temporary keychain and connects a separate ordinary-user Engine to an
+temporary keychain and connects a separate ordinary-user Engine to a
 closed test endpoint. It checks one-shot failure, continuous retries, the
 disconnect response used by the GUI, the installed Agent's cleanup status and
 normal Engine exit. A second Engine scenario uses a pinned test HTTP/2
@@ -206,8 +207,9 @@ and reinstall the service from Settings. Uninstall first recovers Agent-owned
 network settings and preserves user accounts. If recovery fails, keep the
 service and recovery records for diagnosis. An inaccessible pre-existing
 `/Library/PrivilegedHelperTools` parent requires administrator inspection;
-repair does not change permissions on existing system directories. Production
-TUN stays disabled in these development packages after service installation.
+repair does not change permissions on existing system directories. Starting in
+v0.4.0, a compatible installed service with passing preflight and clean recovery
+state enables both system-wide TUN and system proxy.
 
 Root-owned locations:
 
@@ -254,20 +256,37 @@ MACOSX_DEPLOYMENT_TARGET=13.0 cargo check --workspace --all-targets --target x86
 python3 tool/test_macos_package.py
 ```
 
-Real network cases remain `not_run` for arm64/x86_64 × macOS 13/current:
-IPv4/IPv6 TCP/UDP, actual utun/FD handoff, bound egress without loops, same-IP
-domain decisions, DNS/DoH/DoT, automatic endpoints, chains, TUN plus proxies,
-old physical states, firewall coexistence, GUI/Engine/Agent kills, sleep/wake,
-network and same-address gateway changes, multi-user ownership, live installation,
-upgrade rollback, uninstall, and damaged journal/admin recovery. Source tests,
-parser checks, ad-hoc signing and cross compilation do not replace these tests.
-Windows/Linux exact golden comparison remains for those hosts; only the native
-arm64 macOS baseline is recorded here. Intel runtime/golden acceptance is `not_run`.
+Starting in `v0.4.0`, both the Engine and Agent set `RELEASE_APPROVED = true`,
+enabling production system-wide TUN in both macOS release DMGs (arm64 and
+x86_64) once the bundled background service is installed, matches the running
+Engine, passes network preflight, and has a clean recovery journal. Earlier
+releases (`v0.3.5` and `v0.3.6-beta.1`) kept `RELEASE_APPROVED = false`.
 
-Release review must verify the matrix using an independent observer and
-reversible test systems before opening both release constants. There is no
-ordinary-user runtime flag to bypass the production gate and no unattended root
-Agent auto-update in this version.
+On November 18, 2026, `dev` commit `bedcdcb295d577e20907c3538daeaae962d77eb2`
+passed the following checks on GitHub-hosted macOS 15 runners for arm64 and
+x86_64.
+
+- The utun test verified descriptor handoff and interface release. Network
+  acceptance verified endpoint refusal, CONNECT-IP packet flow, disconnect
+  after peer loss, DNS and route restoration, and zero matching synthetic IPv4
+  and IPv6 probes during active and retained protection. The independent HTTPS
+  receiver observed both architectures' positive controls and no protected
+  requests.
+  [GitHub Actions run](https://github.com/GeorgeXie2333/usque-app/actions/runs/44214270081)
+- Live WARP acceptance verified WARP Consumer registration, TUN traffic and
+  disconnect. [GitHub Actions run](https://github.com/GeorgeXie2333/usque-app/actions/runs/44214223883)
+
+Maintainer live testing of the TUN build has also been completed across macOS
+hardware prior to opening `RELEASE_APPROVED = true` for `v0.4.0`. Automated
+protected-runner device matrix jobs and Intel golden baselines remain optional
+and `not_run` in public CI workflows (the scenario matrix covers IPv4/IPv6
+TCP/UDP, utun/FD handoff, bound egress without loops, same-IP domain decisions,
+DNS/DoH/DoT, automatic endpoints, chains, TUN plus proxies, firewall
+coexistence, process kills, sleep/wake, network changes, multi-user ownership,
+installation, upgrade rollback, uninstall, and damaged journal/admin recovery).
+
+The test DMG uses a compile-time opt-in. Root Agent updates require
+administrator authorization.
 
 Primary implementation references: [Apple utun](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/if_utun.c),
 [Darwin socket shutdown](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/uipc_socket.c),

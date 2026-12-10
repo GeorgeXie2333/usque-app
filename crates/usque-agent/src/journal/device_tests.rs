@@ -29,6 +29,10 @@ fn idle_device_survives_atomic_connection_cleanup_and_prevents_uninstall() {
     assert_eq!(loaded.phase, RecoveryPhase::Clean);
     assert!(!loaded.is_fully_clean());
     assert!(store.remove_if_clean().is_err());
+    assert_eq!(
+        store.uninstall_disposition(),
+        UninstallDisposition::RetainUnfinished
+    );
     assert!(store.path().exists());
 }
 

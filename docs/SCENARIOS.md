@@ -97,6 +97,11 @@ addresses and credentials, Kill Switch, auto-connect, Android per-app selection
 and advanced transport tuning also remain device settings.
 Zero Trust registered endpoints remain account-owned; applying
 a manual scene updates only the target account's override, just like Advanced.
+Scenes can also bind dynamically to an endpoint subscription (`endpoint.subscription_id`),
+tracking whichever endpoint is currently selected inside that subscription; switching
+endpoints within the bound subscription does not mark the scene **Modified**, while
+deleting the referenced subscription or mismatched account tiers fail closed with
+`SCENARIO_DEPENDENCY_UNAVAILABLE`. See [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md).
 The selected chain exit retains its own final DNS configuration.
 
 场景保存可选账号绑定、链式代理开关及出口引用、Proton 节点偏好、传输协议、IP 策略
@@ -104,7 +109,11 @@ The selected chain exit retains its own final DNS configuration.
 国家／地区直连，以及 WARP、直连、本地代理 DNS 全部沿用全局设置。监听地址与认证、
 Kill Switch、自动连接、Android 按应用选择及高级调优也保持全局。
 Zero Trust 注册端点由账号管理，手动场景只更新目标
-账号的覆盖地址，与高级设置一致。链式出口的最终
+账号的覆盖地址，与高级设置一致。场景也可以动态绑定端点订阅
+（`endpoint.subscription_id`），跟随该订阅中当前选中的端点；在已绑定订阅内切换端点
+不会把场景标记为**已修改**，而被引用的订阅已删除或账号类型不匹配时，场景以
+`SCENARIO_DEPENDENCY_UNAVAILABLE` 拒绝应用。参见[端点订阅](ENDPOINT_SUBSCRIPTIONS.md)。
+链式出口的最终
 DNS 沿用所选出口配置；保存场景本身不会修改出口库中的凭据或配置。
 
 The **Endpoint** group uses the same controls as **Advanced network settings**:
@@ -118,6 +127,8 @@ Automatic scenes inherit the target Zero Trust account's addresses; preset
 scenes retain that account's IPv4 fallback. Neither changes Consumer addresses.
 The preview includes endpoint differences and reconnect requirements, and
 Restore covers endpoints without overwriting later endpoint edits.
+Custom → Subscription hides the scene port field: subscription entries supply
+their own port, and entries without one fall back to the scene's saved port.
 
 **端点** 分组与 **高级网络设置** 共用控件：自动或自定义、手动 IPv4/IPv6 或内置
 IPv6 预设、端口、SNI 与端点 IP 策略。自动与预设保留此前保存的手动地址；预设要求
@@ -125,6 +136,8 @@ IPv6 预设、端口、SNI 与端点 IP 策略。自动与预设保留此前保�
 确认；使用包含手动 Zero Trust 覆盖地址的场景时，在切换预览前再次确认。自动场景
 沿用目标 Zero Trust 账号的地址，预设沿用该账号的 IPv4 回退地址，均不改动 Consumer
 地址。预览列出端点差异及重连要求，恢复也包括端点，但不会覆盖后续端点修改。
+选择自定义 → 端点订阅时不显示场景端口输入项：订阅条目自带端口，未写端口的条目沿用
+场景已保存的端口。
 
 The chain-proxy subpage uses the same source, node library, import, generation
 and sign-in controls as **Proxy → Chain proxy**. Choose **Use this selection**
@@ -284,6 +297,8 @@ Zero Trust 账号保留其账号地址。手动换账号可以使绑定场景显
 Scenes are introduced in v0.3.4; the published v0.3.3 does not include them
 and cannot read schema 27.
 Version v0.3.5 migrates settings to schema 28, which v0.3.4 and older cannot read.
+Version v0.3.6-beta.1 and v0.4.0 migrate settings through schema 29 to schema 30 (adding endpoint
+subscription binding for scenes), which v0.3.5 and older cannot read.
 Schema 27 introduces the scene library, selection and latest-switch record.
 Upgrading a configuration without scenes starts with an empty library and no
 selection, preserving existing accounts and device settings. Scenes and their
@@ -294,16 +309,23 @@ requests; unsupported engines retain other scene and account operations.
 Existing account and network choices are preserved. Engines predating scenes
 advertise no scene capability and retain account management. Scene references contain no
 account credentials, and scene values are excluded from logs and diagnostics.
-There is no scene synchronization, import/export or automatic network trigger.
+There is no scene synchronization, scene import/export or automatic network
+trigger. Importing a Consumer [config.json](CONFIG_IMPORT_EXPORT.md) with custom
+endpoint addresses adds one ordinary scene, named `<account name> · config.json`
+and bound to that account, without selecting it; a full library imports the
+account without the scene.
 
 场景功能在 v0.3.4 中引入；已发布的 v0.3.3 不包含该功能，也无法读取 schema 27。
-v0.3.5 将设置迁移至 schema 28，v0.3.4 及更早版本无法读取。
+v0.3.5 将设置迁移至 schema 28，v0.3.4 及更早版本无法读取；v0.3.6-beta.1 与 v0.4.0 经 schema 29
+迁移至 schema 30（新增场景与端点订阅绑定），v0.3.5 及更早版本无法读取。
 Schema 27 一次引入场景库、当前选择和最近切换记录。从没有场景的配置升级时，
 场景库为空且没有选择，原账号与全局设置保持不变。场景及其快照必须包含端点和
 当前受管字段；开发期旧场景格式不提供迁移或回退。尚不支持场景的引擎仍可管理账号。
 VPN Gate 场景草稿另需引擎支持按实例校验的节点请求；不支持时其他场景与账号操作仍可用。
 场景引用不含账号凭据，场景内容不进入日志或诊断。
-本功能不包含同步、导入导出或网络条件自动切换。
+本功能不包含同步、场景导入导出或网络条件自动切换。导入带自定义端点地址的个人版
+config.json 时，会新增一个普通场景，名为 `<账号名> · config.json` 并绑定该账号，
+但不会选中它；场景库已满时仍导入账号，只是不生成场景。
 
 Deterministic core, owner and fake-engine UI tests cover configuration and
 interaction contracts. They do not establish native VPN handoff or leak

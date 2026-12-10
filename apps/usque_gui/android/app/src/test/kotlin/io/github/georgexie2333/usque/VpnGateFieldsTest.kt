@@ -35,8 +35,21 @@ class VpnGateFieldsTest {
                 .put(
                     "id",
                     "node",
-                ).put("pool", JSONObject().put("tcp_status", "unknown").put("config", "hidden"))
-                .put("favorite", JSONObject().put("config_sha256", "saved-hash").put("openvpn_config_base64", "hidden"))
+                ).put("protocol", "udp")
+                .put(
+                    "pool",
+                    JSONObject()
+                        .put("vpn_status", "verified")
+                        .put("tcp_status", "reachable")
+                        .put("config", "hidden")
+                        .put(
+                            "scheduled_probe",
+                            JSONObject().put("status", "verified").put("https_ms", 900).put("config_sha256", "hidden"),
+                        ),
+                ).put(
+                    "favorite",
+                    JSONObject().put("config_sha256", "saved-hash").put("openvpn_config_base64", "hidden"),
+                )
         val wire =
             VpnGateFields.directory(
                 JSONObject()
@@ -50,7 +63,15 @@ class VpnGateFieldsTest {
                     ).toString(),
             )
         val server = (wire["servers"] as List<*>).single() as Map<*, *>
-        assertEquals(mapOf("tcp_status" to "unknown"), server["pool"])
+        assertEquals("udp", server["protocol"])
+        assertEquals(
+            mapOf(
+                "vpn_status" to "verified",
+                "scheduled_probe" to mapOf("status" to "verified", "https_ms" to 900),
+                "sweep_probe" to null,
+            ),
+            server["pool"],
+        )
         assertEquals(mapOf("config_sha256" to "saved-hash"), server["favorite"])
         assertEquals(1, wire["favorite_count"])
         assertEquals(mapOf("operation_id" to "operation", "stage" to "preparing"), wire["node_progress"])

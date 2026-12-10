@@ -159,6 +159,11 @@ int main(int argc, char** argv) {
   check(TerminalExitCode(Page::complete, 0, true) == 3010, "restart later returns reboot required");
   check(TerminalExitCode(Page::options_failed, 5, false) == 0, "optional failure does not undo successful install");
   check(!CanRetryFailure(false, true), "pending reboot blocks retry after failure");
+  check(UninstallDelegationAllowed({true, false, false, true}), "unelevated user delegates uninstall");
+  check(UninstallDelegationAllowed({true, false, true, false}), "UAC-off administrator delegates uninstall");
+  check(!UninstallDelegationAllowed({true, false, true, true}), "approved elevation may be another account");
+  check(!UninstallDelegationAllowed({false, false, false, false}), "session 0 never delegates uninstall");
+  check(!UninstallDelegationAllowed({true, true, true, false}), "service identity never delegates uninstall");
   check(ChooseCloseAction(Page::ready, CancelStage::before_start, false, false) == CloseAction::close,
         "before-start window close is allowed");
   check(ChooseCloseAction(Page::working, CancelStage::running, false, false) == CloseAction::request_cancel,

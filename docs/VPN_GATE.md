@@ -1,30 +1,33 @@
 # WARP® → VPN Gate
 
-VPN Gate is the fourth source in [Chain proxy](CHAIN_PROXY.md), after
-**OpenVPN**, **WireGuard** and **WARP via WireGuard**. This reference describes
+VPN Gate is one of the seven sources in [Chain proxy](CHAIN_PROXY.md), listed under **Services** after **Proton VPN** and **WARP® via WireGuard** (following the four **Your configurations** sources). This reference describes
 the VPN Gate catalogue, trust restrictions and shared OpenVPN driver. The
 current interface uses this source inside the shared chain-proxy editor; there
 is no separate VPN Gate settings page. Refresh, filters and favorites remain
 available in that editor.
 
 VPN Gate lets you choose a volunteer server as the final Internet exit on
-Windows, Android and Android TV. Usque reaches that server through the WARP tunnel.
+Windows, Linux, macOS, Android and Android TV. Usque reaches that server through the WARP tunnel.
 
-The macOS development build supports VPN Gate in proxy mode. Use **Refresh list**
-directly: Usque reuses connected WARP or opens a temporary WARP connection with
-the active account. The temporary connection has no proxy listeners and keeps
-your saved chain settings. List and profile requests, including their DNS, stay
-inside WARP; failure never falls back to the physical network. Retained VPN
-protection or unfinished proxy cleanup must be disconnected/recovered before a
-new temporary connection can start. Cached lists, preparation and favorites
-remain available offline. System TUN remains unavailable in the ad-hoc build;
-see the [macOS follow-up and validation limits](MACOS_VPN_GATE_TUN_FOLLOWUP.md).
+On macOS, release DMGs support VPN Gate in both local proxy mode and (starting
+in v0.4.0, after installing the bundled background service) system-wide TUN
+mode. Use **Refresh list** directly: Usque reuses connected WARP or opens a
+temporary WARP connection with the active account. The temporary connection has
+no proxy listeners and keeps your saved chain settings. List and profile
+requests, including their DNS, stay inside WARP; failure never falls back to the
+physical network. Retained VPN protection or unfinished proxy cleanup must be
+disconnected/recovered before a new temporary connection can start. Cached
+lists, preparation and favorites remain available offline. See
+[macOS TUN Agent](MACOS_TUN_AGENT.md) and the
+[macOS follow-up notes](MACOS_VPN_GATE_TUN_FOLLOWUP.md).
 
 ## Set up an exit
 
 1. Open **Proxy → Chain proxy**, select **VPN Gate**, and turn on the shared **Enable chain proxy**
    switch. It is off by default.
-2. Use **Refresh list** beside the available-server heading, filter by country and select a TCP server.
+2. Use **Refresh list** beside the available-server heading, filter by country and select a server.
+   Each row names its OpenVPN transport, TCP or UDP. With the L4 data plane, UDP
+   nodes remain listed but cannot be selected, and their rows say why.
 3. Use **Apply changes** or **Apply and reconnect** in the shared bottom bar. Selecting a row alone only
    edits a draft; it does not reconnect.
 4. Check the live connection status to see which server is actually in use.
@@ -49,7 +52,7 @@ On wide layouts, VPN Gate stays inside the Proxy content area and the side
 navigation remains available. Selecting Proxy again returns to its overview;
 selecting another section leaves the subpage after its unsaved-change guard.
 The chain page shares its heading, enable switch, current connection and apply
-bar with the OpenVPN, WireGuard, WARP via WireGuard, HTTP and SOCKS5 sources. Refresh sits
+bar with the OpenVPN, WireGuard, WARP via WireGuard, Proton VPN, HTTP and SOCKS5 sources. Refresh sits
 beside the available-server heading with the list's collection time below it;
 filtering lives with the public-node list. Collection and cache details and the
 licenses are collapsed under **List update details** after the list. Saved and currently connected nodes use
@@ -72,18 +75,27 @@ control. Opening either shortcut does not save a selection or change the connect
 flowchart LR
     F["System TUN / SOCKS5 / HTTP"] --> R["Existing direct rules"]
     R -->|Proxy| O["OpenVPN memory TUN + final IP stack"]
-    O --> W["Private WARP TCP dialer"]
-    W --> G["Selected VPN Gate TCP remote"]
+    O --> W["Private WARP TCP dialer or UDP socket"]
+    W --> G["Selected VPN Gate TCP or UDP remote"]
     G --> I["Internet"]
     R -->|Explicit direct exception| D["Existing direct network"]
 ```
 
 OpenVPN is an additional exit setting. WARP CONNECT-IP/L4 and HTTP/3/HTTP/2
-remain independent choices. The selected OpenVPN TCP connection always uses
-the WARP internal dialer, without Geo matching. There is no second OS VPN
-interface, OpenVPN process, physical OpenVPN socket or public bootstrap proxy.
-Business UDP uses IP packets inside OpenVPN TCP; HTTP retains its existing
+remain independent choices, except that a UDP node needs CONNECT-IP. The
+selected node's OpenVPN connection always runs inside WARP, without Geo
+matching: a TCP node uses the WARP internal TCP dialer, and a UDP node uses a
+WARP internal UDP socket with the same inner TCP MSS budget as an imported
+OpenVPN UDP configuration. There is no second OS VPN interface, OpenVPN
+process, physical OpenVPN socket or public bootstrap proxy. Business UDP uses
+IP packets inside the OpenVPN connection; HTTP retains its existing
 HTTP/CONNECT semantics. TCP encapsulation can increase latency under loss.
+
+L4 has no UDP chain transport. Every platform refuses to start an enabled UDP
+node with L4 before any connection attempt, and the desktop Engine also refuses
+to save that combination, as it does for imported UDP configurations. The
+editor shows such nodes as unavailable in L4 mode. TCP nodes work with both
+data planes.
 
 The final IP addresses, DNS and MTU come from OpenVPN. WARP assignments stay
 inside the underlay. Unsupported proxy address families are refused in the
@@ -129,7 +141,8 @@ at `cdn`, `fastly`, `gcore`, `testingcf` and `quantil.jsdelivr.net`, using
 The chosen index pins the complete data commit. Both `pool/servers.json` and
 `pool/countries.json` must match their byte lengths, SHA-256 and schema, and
 agree on countries, counts and source acquisition time before an atomic cache
-switch. Country filters derive from that node snapshot. Older indexes cannot
+switch. Compact and indented JSON parse identically; only the verified bytes
+matter. Country filters derive from that node snapshot. Older indexes cannot
 replace a newer valid cache. A corrupt downloadable cache can be repaired by
 a completely validated refresh without deleting favorites.
 
@@ -154,8 +167,10 @@ per decoded OpenVPN configuration.
 Configuration is fetched only for explicit save, favorite or favorite-update
 operations. The configuration JSON and its decoded original Base64 content
 have separate byte lengths and hashes. Both are checked before applying the
-existing OpenVPN profile allowlist. A metadata TCP candidate is not a promise
-of native compatibility or a successful VPN connection. Node jobs acknowledge
+existing OpenVPN profile allowlist. The pool's TCP or UDP classification only
+labels the list; the fetched configuration's `proto` decides the transport, and
+favorites store it with the node. Neither is a promise of native compatibility
+or a successful VPN connection. Node jobs acknowledge
 immediately and query in-memory progress without repeatedly parsing the pool;
 neither IPC nor Kotlin sends
 configuration bodies to Flutter. Saving settings only pins a prepared local
@@ -163,25 +178,37 @@ reference. The UI also checks account and connection intent before applying a
 completed preparation, so a late result cannot undo Disconnect.
 
 **All servers** and **Favorites** share the country filter and local flags.
-All servers uses the cumulative pool with source score ordering; favorites use
-descending saved time. The controls share a row when the content area is wide
-enough and stack with explicit spacing at narrow widths or large text sizes.
-Source scores, ping and speed come from VPN Gate, not from your device.
-Worker TCP checks show when they ran; a reachable TCP port does not mean
-OpenVPN will connect. Missing or untested nodes are not marked offline. The
-page marks observations older than twelve hours and source data older than
-three or twenty-four hours. It shows when your device fetched the list and when
-the mirror fetched it from VPN Gate, which can lag behind even with hourly
-refreshes.
+All servers adds **Sort by**. **Test result**, the default, lists nodes whose
+current configuration passed a tunnel test first, newest success first, then
+untested or inconclusive nodes, then confirmed failures; the last two groups
+follow the source rating. **Tested latency** orders passing nodes by measured
+HTTPS time. **Rating** and **Speed** use the VPN Gate values. Favorites keep
+descending saved time and omit the field. The controls share a row when the
+content area is wide enough and stack with explicit spacing at narrow widths or
+large text sizes.
+
+Source ratings, ping and speed come from VPN Gate, not from your device. Tunnel
+tests also run remotely: the mirror's scheduled test (`vpn_probe`) and batch
+scan (`local_vpn_probe`) open an OpenVPN tunnel through WARP and complete a
+certificate-validated HTTPS request. A pass does not mean OpenVPN will connect
+from your device. The newest decisive result wins, so a newer confirmed failure
+outranks an older success. Untested and inconclusive nodes are shown as unknown,
+not offline. The client no longer reads the mirror's historical `tcp_probe`.
+A test result is display-only: one that is malformed, from another source, for
+another configuration or transport is dropped for that node without rejecting
+the directory. The page marks test results older than twenty-four hours (two
+twelve-hour test rounds) and source data older than three or twenty-four hours. It shows when your device fetched the list and when the mirror fetched it
+from VPN Gate, which can lag behind even with hourly refreshes.
 
 Server rows show relative observation times, updated once a minute while the
 page is active. Absence from the latest source list has no separate label;
 favorites removed from the server pool retain their listing-status label.
-**Details** exposes
-the first/last source appearance and TCP observation with full local timestamps;
-hover hints are optional shortcuts, not the only way to read them. Summaries
-wrap at narrow widths and large text sizes. Historical TCP success uses a
-neutral style, and observations older than twelve hours are marked expired.
+**Details** exposes the first/last source appearance, the deciding tunnel test,
+the last success and each test's status, failure stage, HTTPS time and scan pass
+count with full local timestamps; hover hints are optional shortcuts, not the
+only way to read them. Summaries wrap at narrow widths and large text sizes.
+A passing, failing or unknown mark repeats the status text, and test results
+older than twenty-four hours are marked expired.
 Details and favorite actions remain available when server selection is disabled
 and do not change the pending selection.
 
@@ -206,14 +233,15 @@ does not release a draft belonging to another operation.
 Unreferenced objects are collected after membership/settings changes; startup
 clears abandoned preparation references. Legacy inline saved selections remain
 readable and migrate on demand; they are not automatically added to favorites.
-The master switch must be on to select a server, while favorite management
-remains available with it off. Current, saved and pending selections retain
+Selecting a server while the master switch is off also turns the switch on in
+the draft (nothing changes until applied), and favorite management remains
+available with the switch off. Current, saved and pending selections retain
 their own node metadata and configuration hashes.
 
 ## Native implementation and verification
 
-`usque-openvpn` embeds OpenVPN 3 Core 3.11.7 at
-`18edfae7e7fd8051c93bd4746ec69be91eb02dbb`, C++17 and Mbed TLS 3.6.7. Its C ABI
+`usque-openvpn` embeds OpenVPN 3 Core 3.11.8 at
+`4f3bdef73245d4ee9e8216c5d65baccc9568f6ef`, C++17 and Mbed TLS 3.6.7. Its C ABI
 exchanges bounded packets and typed events with a dedicated core thread.
 Transport generation checks reject old callbacks. Native input and output are
 each limited to 256 entries / 4 MiB; Rust IP channels have independent byte
@@ -236,8 +264,9 @@ process monitor uses cancellable 100-millisecond waits and closes its process
 handle when another shutdown trigger wins. These limits do not bypass Agent
 cleanup or turn an incomplete recovery journal into Clean.
 
-The profile allowlist permits only numeric TCP remotes matching the directory
-IP and preserves the advertised port. UDP profiles are not rewritten. Scripts,
+The profile allowlist permits only numeric TCP or UDP remotes matching the
+directory IP and preserves the advertised port and transport; neither is
+rewritten into the other. Scripts,
 plugins, external file references, nested proxies, compression and peer
 verification bypasses are rejected. The minimum TLS version is 1.2. CBC/SHA1
 refers to the data channel; it does not disable TLS certificate verification.
@@ -272,8 +301,8 @@ for an in-place retry.
 
 During connection setup, OpenVPN `AUTH_FAILED` gets one immediate internal
 retry (two attempts total) against the same saved node and configuration.
-The existing WARP session is reused. Each rejected OpenVPN worker and its TCP
-stream must finish stopping before the next attempt starts; a pending worker
+The existing WARP session is reused. Each rejected OpenVPN worker and its WARP
+stream or socket must finish stopping before the next attempt starts; a pending worker
 prevents a retry. The UI keeps showing connection setup without an intermediate
 authentication error, retry indicator or reconnect count. Cancelling setup
 also cancels these attempts. A second authentication failure, any certificate or

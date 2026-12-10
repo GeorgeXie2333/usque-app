@@ -151,7 +151,7 @@ const Map<String, String> kFrCatalog = <String, String>{
   'show_license': 'Afficher la clé de licence',
   'hide_license': 'Masquer la clé de licence',
   'license_copied': 'Clé de licence copiée',
-  'warp_secret_saved': 'Informations de connexion WARP enregistrées dans',
+  'warp_secret_saved': 'config.json enregistré dans',
   'create': 'Créer',
   'cancel': 'Annuler',
   'active': 'Actif',
@@ -273,7 +273,7 @@ const Map<String, String> kFrCatalog = <String, String>{
   'copy_license': 'Copier la clé de licence',
   'change_license': 'Changer la clé de licence',
   'unbind_license': 'Revenir à WARP Free',
-  'export_warp_secret': 'Exporter les informations de connexion WARP',
+  'export_warp_secret': 'Exporter config.json',
   'close': 'Fermer',
   'advanced': 'Paramètres réseau avancés',
   'advanced_subtitle': 'Points de terminaison, DNS, MTU et routage.',
@@ -337,6 +337,14 @@ const Map<String, String> kFrCatalog = <String, String>{
       'Si « VPN permanent » et « Bloquer les connexions sans VPN » sont activés, les applications non sélectionnées sont bloquées, et non envoyées hors du tunnel.',
   'per_app_proxy_tunnel_hint':
       'S’applique quand le VPN est activé. Les proxys SOCKS5 et HTTP ne filtrent pas par application.',
+  'per_app_bypass_enable': 'Exclure les applications sélectionnées',
+  'per_app_bypass_on': '{count} applications exclues',
+  'per_app_bypass_help':
+      'Les applications cochées se connectent directement, hors du VPN. Toutes les autres, y compris les nouvelles, utilisent le VPN.',
+  'per_app_bypass_scope':
+      'Les applications exclues ne passent pas par Usque : son DNS, le blocage des publicités et les règles de routage ne s’y appliquent pas.',
+  'per_app_bypass_lockdown_help':
+      'Si « VPN permanent » et « Bloquer les connexions sans VPN » sont activés, les applications exclues sont bloquées au lieu de se connecter directement.',
   'per_app_search': 'Rechercher des applications',
   'per_app_show_system': 'Afficher les applications système',
   'per_app_select_visible': 'Sélectionner les visibles',
@@ -363,7 +371,7 @@ const Map<String, String> kFrCatalog = <String, String>{
       'Vérifiez les problèmes de connexion, exportez les journaux et gérez les données locales.',
   'engine_status': 'Informations de connexion',
   'version': 'Version',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'Journaux locaux',
   'export_diagnostics': 'Exporter l’archive de diagnostic',
   'diagnostics_saved': 'Archive de diagnostic enregistrée dans',
@@ -414,6 +422,10 @@ const Map<String, String> kFrCatalog = <String, String>{
   'bypass_unsupported':
       'Cette version d’Usque ne prend pas en charge les destinations de contournement personnalisées. Recherchez une mise à jour dans Paramètres.',
   'bypass_limit': '256 règles IP et 256 domaines maximum.',
+  'routing_limit':
+      '4096 règles IP et 4096 domaines maximum, pour 384 Ko de texte de règles au total.',
+  'routing_search': 'Rechercher des règles',
+  'routing_show_more': 'Afficher plus ({count} restantes)',
   'bypass_line_error': 'Ligne {line} : {reason}',
   'bypass_summary':
       '{countries} régions · {targets} destinations personnalisées',

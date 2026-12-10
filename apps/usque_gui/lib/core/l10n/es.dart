@@ -149,7 +149,7 @@ const Map<String, String> kEsCatalog = <String, String>{
   'show_license': 'Mostrar clave de licencia',
   'hide_license': 'Ocultar clave de licencia',
   'license_copied': 'Clave de licencia copiada',
-  'warp_secret_saved': 'Datos de acceso de WARP guardados en',
+  'warp_secret_saved': 'config.json guardado en',
   'create': 'Crear',
   'cancel': 'Cancelar',
   'active': 'Activo',
@@ -270,7 +270,7 @@ const Map<String, String> kEsCatalog = <String, String>{
   'copy_license': 'Copiar clave de licencia',
   'change_license': 'Cambiar clave de licencia',
   'unbind_license': 'Volver a WARP gratuito',
-  'export_warp_secret': 'Exportar datos de acceso de WARP',
+  'export_warp_secret': 'Exportar config.json',
   'close': 'Cerrar',
   'advanced': 'Ajustes avanzados de red',
   'advanced_subtitle': 'Extremos, DNS, MTU y enrutamiento.',
@@ -333,6 +333,14 @@ const Map<String, String> kEsCatalog = <String, String>{
       'Si “VPN siempre activada” y “Bloquear conexiones sin VPN” están activados, las aplicaciones que no selecciones se bloquean; no se envían fuera del túnel.',
   'per_app_proxy_tunnel_hint':
       'Se aplica cuando la VPN está activada. Los proxies SOCKS5 y HTTP no filtran por aplicación.',
+  'per_app_bypass_enable': 'Excluir aplicaciones seleccionadas',
+  'per_app_bypass_on': 'Excluyendo {count} aplicaciones',
+  'per_app_bypass_help':
+      'Las aplicaciones marcadas se conectan directamente, sin la VPN. Todas las demás, incluidas las recién instaladas, usan la VPN.',
+  'per_app_bypass_scope':
+      'Las aplicaciones excluidas no pasan por Usque, así que su DNS, el bloqueo de anuncios y las reglas de enrutamiento no se les aplican.',
+  'per_app_bypass_lockdown_help':
+      'Si “VPN siempre activada” y “Bloquear conexiones sin VPN” están activados, las aplicaciones excluidas se bloquean en lugar de conectarse directamente.',
   'per_app_search': 'Buscar aplicaciones',
   'per_app_show_system': 'Mostrar aplicaciones del sistema',
   'per_app_select_visible': 'Seleccionar visibles',
@@ -359,7 +367,7 @@ const Map<String, String> kEsCatalog = <String, String>{
       'Revisa problemas de conexión, exporta registros y administra los datos locales.',
   'engine_status': 'Información de conexión',
   'version': 'Versión',
-  'app_version': 'Usque 0.3.5',
+  'app_version': 'Usque 0.4.0',
   'logs': 'Registros locales',
   'export_diagnostics': 'Exportar paquete de diagnóstico',
   'diagnostics_saved': 'Paquete de diagnóstico guardado en',
@@ -409,6 +417,10 @@ const Map<String, String> kEsCatalog = <String, String>{
   'bypass_unsupported':
       'Esta versión de Usque no admite destinos directos personalizados. Busca actualizaciones en Ajustes.',
   'bypass_limit': 'Máximo 256 reglas de direcciones y 256 dominios.',
+  'routing_limit':
+      'Máximo 4096 reglas de direcciones y 4096 dominios, con hasta 384 KB de texto de reglas en total.',
+  'routing_search': 'Buscar reglas',
+  'routing_show_more': 'Mostrar más (quedan {count})',
   'bypass_line_error': 'Línea {line}: {reason}',
   'bypass_summary': '{countries} regiones · {targets} destinos personalizados',
   'geo_direct_help':

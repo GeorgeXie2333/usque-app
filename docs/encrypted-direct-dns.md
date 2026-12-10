@@ -74,8 +74,8 @@ All changes still require **Apply changes**.
   uses IP rules. The direct-DNS selector does not control those apps' resolvers.
 
 Other remote VPN queries use the final exit's DNS: WARP® without a chain, or the
-active chain exit (custom OpenVPN or WireGuard, WARP via WireGuard, or VPN
-Gate). Ordinary WARP supports configurable Plain DNS, DoH and DoT; see
+active chain exit (custom OpenVPN or WireGuard, WARP via WireGuard, Proton VPN,
+VPN Gate, HTTP, or SOCKS5). Ordinary WARP supports configurable Plain DNS, DoH and DoT; see
 [WARP exit DNS](WARP_DNS.md).
 See the [direct DNS threat model](direct-dns-threat-model.md) for platform
 protection and diagnostic limits.
@@ -251,7 +251,8 @@ query; explicit IP rejection is checked before opening a data socket.
 
 在 **设置 → 分流设置** 中为目标选择 DIRECT、REJECT 或 PROXY，点击 **应用修改**。
 旧绕过目标自动迁移为 DIRECT；更具体的域名和更长的网段前缀优先。Ads 开关、冲突提示、
-重连生效及可见性边界见[分流规则与 Ads](ROUTING.md)。直连域名继续使用本页的直连 DNS 设置。
+新流无需重连即可生效的规则及可见性边界见[分流规则与 Ads](ROUTING.md)。直连域名继续使用
+**设置 → 高级网络设置 → 直连 DNS** 中的直连 DNS 设置。
 
 ---
 

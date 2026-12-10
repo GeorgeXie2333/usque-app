@@ -5,15 +5,15 @@ record that the current checkout has been published. The authoritative
 executable contracts are [release.yml](../.github/workflows/release.yml) and
 [release_contract.py](../tool/release_contract.py).
 
-The checked-in application metadata and workflow target `v0.3.5` /
-`0.3.5+31`. Consult GitHub Releases for the currently published Latest.
-This candidate adds macOS DMGs for Apple Silicon and Intel.
+The checked-in application metadata and workflow target `v0.4.0` /
+`0.4.0+33`. The current stable release is [v0.3.5](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.5),
+followed by the [v0.3.6-beta.1](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.6-beta.1) prerelease.
 [v0.3.3](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.3) was
 published as the stable Latest on 2026-10-26 (UTC) from
 `1d44597ddb6dee7fca6700c0442e0d3856eea31b` with 34 public assets.
 [v0.3.2](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.2) was
 published on 2026-10-17 from `02685ee399debf93731751f59b33cdfaef49dcdf`.
-See [Preparing v0.3.5](#preparing-v035). Published release tags must not
+See [Preparing v0.4.0](#preparing-v040). Published release tags must not
 be moved or reused. A stable tag must match the current main tip and its
 successful CI and CodeQL push runs. On promotion, those runs can verify
 completed dev checks for the same commit. Only the maintainer creates the tag.
@@ -30,6 +30,55 @@ This guide does not authorize moving or reusing a
 published tag; a subsequent release needs a separately reviewed version and
 workflow update and the existing approval gates. Static and compile-only
 checks are not evidence of a successful real-machine upgrade.
+
+## Preparing v0.4.0
+
+The candidate uses thirteen Cargo packages at `0.4.0`, Flutter `0.4.0+33`, and
+21 catalogs. Android universal/ARMv7/ARM64/x86_64 version codes are
+33000/33001/33002/33004. The MSI ProductVersion is `0.4.99` (`patch 0 * 100 + 99`),
+Agent PE is `0.4.99.0`, and Windows bundle and Linux deb/rpm/AppImage package
+versions are `0.4.0`. macOS uses `0.4.0` for `CFBundleShortVersionString`, `33`
+for `CFBundleVersion`, and `0.4.0` for `UsqueReleaseVersion`. Configuration is
+schema 30 (migrated from v0.3.5's schema 28 through schema 29; shared with
+v0.3.6-beta.1), Agent protocol is 3, Windows/Linux recovery journals are 7/1,
+and recovery export is 2. Both macOS Engine and Agent set
+`RELEASE_APPROVED = true`, enabling production system-wide TUN and system proxy
+after background-service installation alongside local proxies; DMGs retain the
+pinned project self-signature and are not Apple-notarized.
+
+```shell
+python tool/release_contract.py verify-version --root . --tag v0.4.0 --android-version-code 33
+```
+
+Require exact-candidate CI, Build and CodeQL and then `main` push CI and
+CodeQL (which can reuse verified `dev` checks for the same commit). Publish a
+non-draft stable Latest release with 16 packages and 38 public assets (39 staged
+files including the two internal Linux ELF reports). Reuse the attested Windows
+engine producer when its inputs match, retain both engine restore receipts, PDBs
+and the three Flutter symbol archives under `dist/flutter-symbols/0.4.0+33/<SHA>/`,
+batch the seven-job `release-signing` review, and keep `release-publish` as a
+separate approval after staging verification. Protected laboratory checks remain
+optional and `not_run` when absent.
+
+## Preparing v0.3.6-beta.1
+
+This historical prerelease used thirteen Cargo packages at `0.3.6-beta.1`, Flutter
+`0.3.6-beta.1+32` and Android APK version codes 32000/32001/32002/32004
+(universal/ARMv7/ARM64/x86_64). MSI ProductVersion was `0.3.601`, Agent PE was
+`0.3.601.0`, and Windows BundleVersion was `0.3.6-beta.1`. Debian and RPM
+package metadata used `0.3.6~beta.1`; filenames and signed metadata kept the
+SemVer. macOS used `0.3.6` for CFBundleShortVersionString, `32` for
+CFBundleVersion and the exact Beta for UsqueReleaseVersion.
+
+It used the exact push CI and CodeQL of `release/v0.3.6-beta.1` and a successful
+Build of the same commit, publishing a non-draft pre-release with 16 packages and
+38 public assets for manual installation. It introduced configuration schema 30
+and Windows recovery journal 7 while retaining Agent protocol 3 and Linux
+recovery journal 1.
+
+CI scans the shipping lockfiles and blocks on high, critical, and unclassified
+OSV findings. It validates the reason and expiry of each configured exception.
+The archived Go oracle has a separate informational report.
 
 ## Preparing v0.3.5
 
@@ -55,15 +104,10 @@ sixteen SPDX SBOMs, four Linux signature metadata files, the candidate
 manifest and SHA256SUMS. Protected laboratory checks remain optional and
 `not_run` when absent.
 
-The candidate temporarily retains `chrono` for UTC timestamps and RFC 3339
-parsing. [RUSTSEC-2026-0543](https://github.com/RustSec/advisory-db/blob/main/crates/chrono/RUSTSEC-2026-0543.md)
-is an unmaintained-status advisory; it identifies no vulnerable function and
-provides no patched version. Its narrowly scoped OSV exception expires on
-2026-11-30. Before expiry, migrate to a maintained alternative and verify
-the existing serialized timestamps, parsers and public interfaces. This does
-not except other advisories or change the high/critical/unknown gate. CI checks
-the current advisory text and metadata before applying the exception and fails
-closed if its identity, scope, aliases or severity change.
+The v0.3.5 candidate retained `chrono` for UTC timestamps and RFC 3339
+parsing. Its OSV exception for the `chrono` maintenance advisory expired on
+2026-11-30. CI checked the advisory text and metadata before applying the
+exception. [RUSTSEC-2026-0543](https://github.com/RustSec/advisory-db/blob/main/crates/chrono/RUSTSEC-2026-0543.md)
 
 ## Preparing v0.3.4
 
@@ -411,13 +455,13 @@ Separate each bilingual list item from the next with a blank line so GitHub
 renders paragraph spacing after the Chinese text as well as before it.
 Keep the standard sections for official downloads, installation requirements,
 signature and evidence verification, and issue feedback.
-Keep the short format: summary, highlights, twelve download entries, EXE
+Keep the short format: summary, highlights, fourteen download entries, EXE
 guidance, upgrade warnings, verification and feedback remain visible. Fold
 supplementary technical/privacy detail in a default-collapsed `details` block
 with an English-first bilingual summary. Do not restore the older long format.
 
 The release renderer accepts only the version, official repository URL, and
-the two validated certificate fingerprints and the checked-in Linux Ed25519 public key as template values. It rejects missing
+the three validated certificate fingerprints (Windows, macOS, Android) and the checked-in Linux Ed25519 public key as template values. It rejects missing
 or unknown template values and links outside this repository. This keeps the
 published body free of community-group links, sponsorships, advertisements,
 affiliate links, and referral codes. GitHub-generated release notes stay off
@@ -426,7 +470,7 @@ bilingual ordering. The publish job fails instead of falling back to an
 unrendered or partially rendered body.
 
 Download badges and platform icons live in `docs/assets/release/` and use
-repository image URLs pinned to the release tag. Keep all twelve installer links,
+repository image URLs pinned to the release tag. Keep all fourteen installer links,
 accurate system requirements, and descriptive image alt text when updating the
 table. All download buttons use one SVG size (168×40) so they scale evenly on
 narrow screens; the release tests enforce it. Do not add third-party badge

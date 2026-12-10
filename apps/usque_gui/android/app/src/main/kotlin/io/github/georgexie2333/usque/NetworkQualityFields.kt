@@ -182,6 +182,11 @@ internal object NetworkQualityFields {
             "automatic_endpoints",
             "endpoint_presets",
             "zero_trust_endpoint_editing",
+            "endpoint_subscriptions",
+            "endpoint_subscription_domain_endpoints",
+            "endpoint_subscription_probe",
+            "endpoint_subscription_connected_tun_probe",
+            "warp_config_import",
         ).associateWith {
             source?.opt(it) ==
                 true

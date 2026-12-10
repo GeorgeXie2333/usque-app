@@ -52,6 +52,25 @@ internal object NativeEngine {
         request: String,
     ): String?
 
+    fun endpointSubscriptionCommand(
+        configPath: String,
+        request: String,
+        warpSecret: ByteArray,
+        service: UsqueVpnService?,
+    ): String? =
+        if (libraryLoaded) {
+            nativeEndpointSubscriptionCommand(configPath, request, warpSecret, service)
+        } else {
+            null
+        }
+
+    private external fun nativeEndpointSubscriptionCommand(
+        configPath: String,
+        request: String,
+        warpSecret: ByteArray,
+        service: UsqueVpnService?,
+    ): String?
+
     private val libraryLoaded: Boolean =
         try {
             System.loadLibrary("usque_android")
@@ -249,6 +268,34 @@ internal object NativeEngine {
         return nativeUnbindConsumerWarp(warpSecret) == OK
     }
 
+    /**
+     * Validates the bytes of a user-selected upstream `config.json` and returns
+     * the identity envelope Kotlin commits. Throws an [java.io.IOException]
+     * whose message is a stable error code (never any part of the file).
+     */
+    fun importUpstreamConfig(
+        configuration: ByteArray,
+        requestedTeam: String,
+        boundProvider: String,
+        boundOrganization: String,
+    ): ByteArray? {
+        if (!libraryLoaded) return null
+        return nativeImportUpstreamConfig(configuration, requestedTeam, boundProvider, boundOrganization)
+    }
+
+    /**
+     * Serializes one stored account as an upstream `config.json`. Throws an
+     * [java.io.IOException] whose message is a stable error code.
+     */
+    fun exportUpstreamConfig(
+        configPath: String,
+        profileId: String,
+        warpSecret: ByteArray,
+    ): ByteArray? {
+        if (!libraryLoaded) return null
+        return nativeExportUpstreamConfig(configPath, profileId, warpSecret)
+    }
+
     fun checkForUpdates(): String? {
         if (!libraryLoaded) return null
         return nativeCheckForUpdates()
@@ -344,6 +391,19 @@ internal object NativeEngine {
     ): ByteArray?
 
     private external fun nativeUnbindConsumerWarp(warpSecret: ByteArray): Int
+
+    private external fun nativeImportUpstreamConfig(
+        configuration: ByteArray,
+        requestedTeam: String,
+        boundProvider: String,
+        boundOrganization: String,
+    ): ByteArray?
+
+    private external fun nativeExportUpstreamConfig(
+        configPath: String,
+        profileId: String,
+        warpSecret: ByteArray,
+    ): ByteArray?
 
     private external fun nativeCheckForUpdates(): String?
 

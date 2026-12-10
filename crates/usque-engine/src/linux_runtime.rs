@@ -4,13 +4,7 @@ use crate::{
     ControlServiceError, desktop_tunnel_plan, linux_agent::LinuxAgentClient,
     linux_socket::LinuxSocketProtector, linux_system_proxy::LinuxSystemProxyGuard,
 };
-use bytes::Bytes;
-use std::{
-    io,
-    os::fd::{AsRawFd, OwnedFd},
-    sync::Arc,
-    time::Duration,
-};
+use std::{io, os::fd::OwnedFd, sync::Arc, time::Duration};
 use tokio::{io::unix::AsyncFd, sync::watch};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use usque_core::{Profile, chain_exit::store::ProfileCipher};
@@ -27,6 +21,10 @@ pub(crate) fn map_error(error: io::Error) -> ControlServiceError {
     if let Some(inner) = error.into_inner() {
         let inner = match inner.downcast::<TransportError>() {
             Ok(transport) => return ControlServiceError::Transport(*transport),
+            Err(inner) => inner,
+        };
+        let inner = match inner.downcast::<crate::linux_system_proxy::Error>() {
+            Ok(proxy) => return ControlServiceError::LinuxSystemProxy(*proxy),
             Err(inner) => inner,
         };
         if let Ok(startup) = inner.downcast::<StartupError>() {
@@ -137,6 +135,7 @@ pub(crate) struct LinuxVpnRuntime {
     replacement_target: Option<Uuid>,
     replacement_source: Option<Uuid>,
     target_committed: bool,
+    connected_tun_probe_supported: bool,
 }
 impl std::ops::Deref for LinuxVpnRuntime {
     type Target = DataPlaneRuntime;
@@ -180,6 +179,13 @@ impl LinuxVpnRuntime {
     }
     pub(crate) fn operation_id(&self) -> Uuid {
         self.operation
+    }
+    pub(crate) fn cleanup_operations(&self) -> [Option<Uuid>; 3] {
+        [
+            Some(self.operation),
+            self.replacement_source,
+            self.replacement_target,
+        ]
     }
 
     #[expect(
@@ -361,6 +367,7 @@ impl LinuxVpnRuntime {
             replacement_target: None,
             replacement_source: None,
             target_committed: true,
+            connected_tun_probe_supported: caps.connected_endpoint_probe_leases,
         };
         startup.armed = false;
         let activation = async {
@@ -387,7 +394,7 @@ impl LinuxVpnRuntime {
     }
     pub(crate) async fn replace_system_proxy(&mut self, profile: &Profile) -> io::Result<()> {
         if let Some(proxy) = &mut self.system_proxy {
-            proxy.shutdown().await?;
+            proxy.shutdown().await.map_err(io::Error::from)?;
         }
         self.system_proxy = None;
         if profile.frontends.http && profile.proxy.system_proxy {
@@ -397,9 +404,14 @@ impl LinuxVpnRuntime {
                 .iter()
                 .copied()
                 .find(|address| address.ip().is_loopback())
-                .ok_or_else(|| error("system proxy requires a loopback HTTP listener"))?;
-            self.system_proxy =
-                Some(LinuxSystemProxyGuard::start(listener, Arc::clone(&self.cipher)).await?);
+                .ok_or_else(|| {
+                    io::Error::from(crate::linux_system_proxy::Error::InvalidListener)
+                })?;
+            self.system_proxy = Some(
+                LinuxSystemProxyGuard::start(listener, Arc::clone(&self.cipher))
+                    .await
+                    .map_err(io::Error::from)?,
+            );
         }
         Ok(())
     }
@@ -421,6 +433,18 @@ impl LinuxVpnRuntime {
         &self,
     ) -> Option<(Arc<dyn SocketProtector>, CancellationToken)> {
         Some(self.tunnel.diagnostic_dns_context())
+    }
+    pub(crate) fn probe_protector(
+        &self,
+        dns_hostname: Option<String>,
+    ) -> Option<(Arc<dyn SocketProtector>, CancellationToken)> {
+        Some((
+            self.protector.probe_protector(dns_hostname),
+            self.cancel.clone(),
+        ))
+    }
+    pub(crate) fn connected_tun_probe_supported(&self) -> bool {
+        self.connected_tun_probe_supported
     }
     pub(crate) fn needs_warp_bootstrap(&self) -> bool {
         false
@@ -629,7 +653,8 @@ impl LinuxVpnRuntime {
             .collect::<Result<Vec<std::net::SocketAddr>, _>>()
             .map_err(error)?;
         let mut plan = desktop_tunnel_plan::tunnel_plan(profile, &identity, &registration, true);
-        validate_capabilities(&self.agent.capabilities().await?, profile)?;
+        let caps = self.agent.capabilities().await?;
+        validate_capabilities(&caps, profile)?;
         let state = self.agent.state().await?;
         let target = self.replacement_target.unwrap_or_else(Uuid::new_v4);
         self.tunnel.quiesce_final();
@@ -701,6 +726,7 @@ impl LinuxVpnRuntime {
         self.replacement_target = None;
         self.replacement_source = None;
         self.retained = false;
+        self.connected_tun_probe_supported = caps.connected_endpoint_probe_leases;
         Ok(())
     }
     pub(crate) async fn shutdown(&mut self) -> io::Result<()> {
@@ -858,6 +884,17 @@ pub(crate) fn validate_capabilities(
     if profile.endpoint.preset_region.is_some() && !caps.endpoint_preset_leases {
         return Err(error("Linux Agent does not support preset endpoint leases"));
     }
+    if profile.endpoint.subscription_id.is_some()
+        && profile
+            .subscription_endpoint
+            .as_ref()
+            .is_some_and(|ep| ep.host.is_domain())
+        && !caps.dynamic_hostname_endpoint_leases
+    {
+        return Err(error(
+            "Linux Agent does not support domain endpoint subscription leases",
+        ));
+    }
     Ok(())
 }
 fn register_packet_descriptor(descriptor: OwnedFd) -> io::Result<AsyncFd<OwnedFd>> {
@@ -869,26 +906,19 @@ fn register_packet_descriptor(descriptor: OwnedFd) -> io::Result<AsyncFd<OwnedFd
 }
 
 fn spawn_packet_pump(
-    mut transport: TunPacketIo,
+    transport: TunPacketIo,
     device: AsyncFd<OwnedFd>,
     cancel: CancellationToken,
     failure: watch::Sender<Option<String>>,
 ) -> AbortOnDropHandle<()> {
     AbortOnDropHandle::new(tokio::spawn(async move {
-        let mut inbound = [0u8; 65536];
-        let mut outbound: Option<Bytes> = None;
-        type PacketSend =
-            std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), TransportError>> + Send>>;
-        let mut upload: Option<PacketSend> = None;
-        let result=async {loop {
-            tokio::select! {
-                ()=cancel.cancelled()=>return Ok::<(),io::Error>(()),
-                result=async {match upload.as_mut(){Some(send)=>send.await,None=>std::future::pending().await}},if upload.is_some()=>{result.map_err(error)?;upload=None;},
-                result=read_packet(&device,&mut inbound),if upload.is_none()=>{let size=result?;upload=Some(Box::pin(transport.start_send_owned_packet(Bytes::copy_from_slice(&inbound[..size]))));},
-                result=transport.receive_packet(),if outbound.is_none()=>{outbound=Some(result.map_err(error)?);},
-                result=async {match outbound.as_ref(){Some(packet)=>write_packet(&device,packet).await,None=>std::future::pending().await}},if outbound.is_some()=>{result?;outbound=None;},
-            }
-        }}.await;
+        let result = crate::unix_tun_pump::run_pump(
+            transport,
+            &device,
+            crate::unix_tun_pump::RawFraming,
+            &cancel,
+        )
+        .await;
         if result.is_err() && !cancel.is_cancelled() {
             failure.send_replace(Some(
                 "Linux packet transport failed; protection is retained".into(),
@@ -896,59 +926,6 @@ fn spawn_packet_pump(
             cancel.cancel();
         }
     }))
-}
-async fn read_packet(device: &AsyncFd<OwnedFd>, buffer: &mut [u8]) -> io::Result<usize> {
-    loop {
-        let mut ready = device.readable().await?;
-        match ready.try_io(|descriptor| {
-            // SAFETY: the owned FD stays alive and the buffer is valid and exclusive.
-            let size = unsafe {
-                libc::read(
-                    descriptor.get_ref().as_raw_fd(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                )
-            };
-            if size < 0 {
-                Err(io::Error::last_os_error())
-            } else if size == 0 {
-                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "TUN closed"))
-            } else {
-                Ok(size as usize)
-            }
-        }) {
-            Ok(value) => return value,
-            Err(_) => continue,
-        }
-    }
-}
-async fn write_packet(device: &AsyncFd<OwnedFd>, packet: &[u8]) -> io::Result<()> {
-    loop {
-        let mut ready = device.writable().await?;
-        match ready.try_io(|descriptor| {
-            // SAFETY: the descriptor and packet slice outlive the synchronous write.
-            let size = unsafe {
-                libc::write(
-                    descriptor.get_ref().as_raw_fd(),
-                    packet.as_ptr().cast(),
-                    packet.len(),
-                )
-            };
-            if size < 0 {
-                Err(io::Error::last_os_error())
-            } else if size as usize != packet.len() {
-                Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "partial TUN packet write",
-                ))
-            } else {
-                Ok(())
-            }
-        }) {
-            Ok(value) => return value,
-            Err(_) => continue,
-        }
-    }
 }
 #[cfg(test)]
 mod tests {
@@ -1477,7 +1454,7 @@ mod tests {
         observer.set_nonblocking(true).unwrap();
         let device = register_packet_descriptor(OwnedFd::from(device)).unwrap();
         let mut buffer = [0u8; 1280];
-        let mut pending = Box::pin(read_packet(&device, &mut buffer));
+        let mut pending = Box::pin(crate::unix_tun_pump::read_frame(&device, &mut buffer));
         std::future::poll_fn(|context| {
             assert!(std::future::Future::poll(pending.as_mut(), context).is_pending());
             std::task::Poll::Ready(())
@@ -1501,12 +1478,21 @@ mod tests {
         let device = register_packet_descriptor(OwnedFd::from(device)).unwrap();
         observer.send(&[0x45, 0, 0, 4]).unwrap();
         let mut buffer = [0u8; 1280];
-        let size = tokio::time::timeout(Duration::from_secs(3), read_packet(&device, &mut buffer))
-            .await
-            .unwrap()
-            .unwrap();
+        let size = tokio::time::timeout(
+            Duration::from_secs(3),
+            crate::unix_tun_pump::read_frame(&device, &mut buffer),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(&buffer[..size], &[0x45, 0, 0, 4]);
-        write_packet(&device, &[0x60, 1, 2, 3]).await.unwrap();
+        crate::unix_tun_pump::write_frame(
+            &device,
+            &crate::unix_tun_pump::RawFraming,
+            &[0x60, 1, 2, 3],
+        )
+        .await
+        .unwrap();
         assert_eq!(observer.recv(&mut buffer).unwrap(), 4);
         assert_eq!(&buffer[..4], &[0x60, 1, 2, 3]);
     }

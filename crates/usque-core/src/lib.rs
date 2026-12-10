@@ -2,6 +2,7 @@ pub mod chain_exit;
 pub mod config;
 pub mod diagnostics;
 pub mod diagnostics_contract_generated;
+pub mod endpoint_subscriptions;
 pub mod endpoints;
 pub mod exit_probe;
 pub mod failure;
@@ -18,10 +19,13 @@ pub mod registration;
 pub mod scenarios;
 pub mod state;
 pub mod storage;
+pub mod timestamp;
 pub mod update;
+pub mod upstream_config;
 pub mod vpngate;
 pub mod warp_wireguard;
 
+pub use config::ConsumerTierSubscriptions;
 pub use config::{
     Account, AppConfig, AppPreferences, CONSUMER_L4_SNI, ConfigError, CongestionControlAlgorithm,
     DEFAULT_PROFILE_ID, DataPlaneMode, DirectDnsMode, DirectDnsSettings, DnsMode,
@@ -62,9 +66,9 @@ pub use l4::{
 };
 pub use reconfigure::{ReconfigureClass, classify_reconfigure};
 pub use registration::{
-    ConsumerRegistrationClient, EndpointPinRefresh, PreparedEndpointPinRefresh,
-    REGISTRATION_API_HOST, REGISTRATION_API_PORT, RegistrationError, RegistrationOptions,
-    WarpAccountStatus, ZERO_TRUST_PORT, ZERO_TRUST_SNI, ZeroTrustCallback,
+    CREDENTIAL_CHECK_TIMEOUT, ConsumerRegistrationClient, CredentialCheck, EndpointPinRefresh,
+    PreparedEndpointPinRefresh, REGISTRATION_API_HOST, REGISTRATION_API_PORT, RegistrationError,
+    RegistrationOptions, WarpAccountStatus, ZERO_TRUST_PORT, ZERO_TRUST_SNI, ZeroTrustCallback,
     ZeroTrustRegistrationResult, ZeroTrustRegistrationStage, is_zero_trust_endpoint,
     normalize_zero_trust_team, parse_endpoint_pin_refresh_response, parse_zero_trust_callback,
     prepare_endpoint_pin_refresh, zero_trust_login_url,
@@ -73,6 +77,12 @@ pub use state::{
     AddressFamily, ConnectionError, ConnectionPhase, ConnectionSnapshot, ConnectionWarning,
     EndpointSource, ErrorCode, FrontendKind, FrontendPhase, FrontendStatus, KillSwitchState,
     LockdownState, StateMachine, Statistics, Transport,
+};
+pub use timestamp::UtcTimestamp;
+pub use upstream_config::{
+    DeclaredProvider, MAX_UPSTREAM_CONFIG_BYTES, UPSTREAM_DEFAULT_ENDPOINT_H2_V4,
+    UPSTREAM_DEFAULT_ENDPOINT_V4, UPSTREAM_DEFAULT_ENDPOINT_V6, UpstreamConfigError,
+    UpstreamConfigImport, UpstreamEndpoints, UpstreamExportError, parse_upstream_config,
 };
 
 pub const PRODUCT_NAME: &str = "Usque";

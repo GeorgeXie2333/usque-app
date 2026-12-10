@@ -42,7 +42,7 @@ where
 fn context(roots: RootCertStore) -> Result<SslContext, InternalHttpError> {
     let verifier = WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots),
-        Arc::new(rustls::crypto::ring::default_provider()),
+        Arc::new(crate::rustls_provider::ring_provider()),
     )
     .build()
     .map_err(|_| InternalHttpError::Tls)?;

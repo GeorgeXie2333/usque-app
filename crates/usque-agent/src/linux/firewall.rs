@@ -3,9 +3,10 @@ use std::{io, net::SocketAddr};
 use ipnet::IpNet;
 use serde_json::{Value, json};
 
-use super::{command, journal::Resources};
-
-const NFT: &str = "/usr/sbin/nft";
+use super::{
+    command::{self, Tool},
+    journal::Resources,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EgressLease {
@@ -338,7 +339,7 @@ fn rule(table: &str, chain: &str, expressions: Vec<Value>) -> Value {
 fn transaction(value: Value) -> io::Result<()> {
     let bytes = serde_json::to_vec(&value).map_err(io::Error::other)?;
     command::run(
-        NFT,
+        Tool::Nft,
         &["--json".into(), "--file".into(), "-".into()],
         Some(bytes),
     )
@@ -348,7 +349,7 @@ fn transaction(value: Value) -> io::Result<()> {
 fn query(arguments: &[&str]) -> io::Result<Value> {
     let mut args = vec!["--json".to_owned()];
     args.extend(arguments.iter().map(|value| (*value).to_owned()));
-    let bytes = command::run(NFT, &args, None)?;
+    let bytes = command::run(Tool::Nft, &args, None)?;
     serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid nftables response"))
 }
 

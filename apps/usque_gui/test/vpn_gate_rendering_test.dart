@@ -28,6 +28,7 @@ class _PagedGateEngine extends GateEngine {
     int limit = 50,
     bool favoritesOnly = false,
     bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
   }) async {
     requests.add((
       offset: offset,

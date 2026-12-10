@@ -138,8 +138,14 @@ pub(crate) fn prepare(
             .and_then(|s| {
                 usque_core::vpngate::CatalogueStore::new(parent)
                     .load_selection(s)
-                    .map(Some)
                     .map_err(|_| "Invalid chain selection".to_owned())
+            })
+            .and_then(|(server, prepared)| {
+                if prepared.supports_data_plane(profile.data_plane) {
+                    Ok(Some((server, prepared)))
+                } else {
+                    Err("Selected chain protocol is unavailable in this mode".to_owned())
+                }
             });
     }
     let cipher = CIPHER.get().ok_or("Chain secure storage is unavailable")?;

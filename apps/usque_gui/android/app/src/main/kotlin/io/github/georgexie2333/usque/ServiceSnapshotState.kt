@@ -10,7 +10,7 @@ import java.time.Instant
  * standing up the full VPN service.
  */
 internal class ServiceSnapshotState {
-    var phase: String = "disconnected"
+    @Volatile var phase: String = "disconnected"
     var warning: String? = null
     var errorCode: String? = null
     var failure: FailureFields? = null

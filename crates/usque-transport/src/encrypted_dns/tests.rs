@@ -753,7 +753,7 @@ pub(crate) fn test_certificates(
     leaf.sign(&ca_key, MessageDigest::sha256()).unwrap();
     let leaf = CertificateDer::from(leaf.build().to_der().unwrap());
     let ca = CertificateDer::from(ca.to_der().unwrap());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::rustls_provider::ring_provider());
     let mut server = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -1679,6 +1679,7 @@ impl FinalHarness {
                 dialer: dialer.clone(),
                 budget: budget.clone(),
                 bootstrap,
+                candidate_limit: crate::final_dns::DOH_CANDIDATE_LIMIT,
             },
         );
         Self {
@@ -1689,6 +1690,23 @@ impl FinalHarness {
             budget,
             quality,
         }
+    }
+    /// Rebuild the unused resolver with another per-candidate setup budget.
+    fn use_candidate_limit(&mut self, candidate_limit: Duration) {
+        let inner = EncryptedResolver::new(
+            self.resolver.inner.settings.clone(),
+            self.protector.clone(),
+            self.quality.clone(),
+            &self.cancel,
+            (*self.resolver.inner.tls).clone(),
+            DnsConnector::Final {
+                dialer: self.dialer.clone(),
+                budget: self.budget.clone(),
+                bootstrap: None,
+                candidate_limit,
+            },
+        );
+        self.resolver = Arc::new(FinalDohResolver { inner });
     }
     async fn stop(&self) {
         self.cancel.cancel();
@@ -1892,6 +1910,66 @@ async fn final_doh_resource_denial_and_timeout_release_budget_without_alternate_
     assert!(started.elapsed() <= QUERY_TIMEOUT);
     assert_eq!(harness.dialer.targets.lock().unwrap().len(), 2);
     harness.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_exit_doh_waits_for_nested_proxy_setup_round_trips() {
+    // A SOCKS5 exit at about 385 ms needs six round trips before the answer:
+    // proxy TCP, greeting, authentication, CONNECT, TLS and the DoH request.
+    let setup = Duration::from_millis(2_300);
+    let harness = FinalHarness::new(Behavior::Echo, Behavior::Echo, true);
+    *harness.dialer.handshake_delay.lock().unwrap() = setup;
+    let query = test_query(610);
+    let started = Instant::now();
+    assert_eq!(
+        harness
+            .resolver
+            .query(&query, started + QUERY_TIMEOUT)
+            .await,
+        Err(DirectDnsError::Timeout),
+        "the packet-stack budget cannot cover a nested proxy setup"
+    );
+    harness.stop().await;
+
+    let mut harness = FinalHarness::new(Behavior::Echo, Behavior::Echo, true);
+    harness.use_candidate_limit(crate::final_dns::STREAM_EXIT_DOH_CANDIDATE_LIMIT);
+    *harness.dialer.handshake_delay.lock().unwrap() = setup;
+    let started = Instant::now();
+    assert_eq!(
+        harness
+            .resolver
+            .query(&query, started + QUERY_TIMEOUT)
+            .await
+            .unwrap()
+            .as_ref(),
+        test_response(&query, Behavior::Echo)
+    );
+    assert!(started.elapsed() >= setup);
+    assert!(started.elapsed() < QUERY_TIMEOUT);
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn proxy_exit_doh_uses_the_stream_exit_candidate_budget() {
+    let harness = FinalHarness::new(Behavior::Echo, Behavior::Echo, true);
+    let resolver = FinalDohResolver::new(
+        harness.dialer.clone(),
+        harness.protector.clone(),
+        harness.quality.clone(),
+        &harness.cancel,
+        harness.budget.clone(),
+    )
+    .unwrap();
+    let DnsConnector::Final {
+        candidate_limit, ..
+    } = &resolver.inner.connector
+    else {
+        panic!("final exit connector");
+    };
+    assert_eq!(
+        *candidate_limit,
+        crate::final_dns::STREAM_EXIT_DOH_CANDIDATE_LIMIT
+    );
 }
 
 #[tokio::test]

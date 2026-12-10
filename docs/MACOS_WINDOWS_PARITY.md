@@ -1,18 +1,16 @@
 # macOS comparison with Windows
 
-Target: macOS 13 or later, separate native arm64 and x86_64 packages. This work
-continues from clean `dev` at `948de61c`, with the earlier experimental backup
-retained for review. It is not yet a **macOS full-feature version**.
+Target: macOS 13 or later, separate native arm64 and x86_64 packages. Maintainer
+live testing has been completed across macOS desktop features, proxies, chain
+exits, account flows, and TUN builds prior to release. Starting in v0.4.0,
+release DMGs enable production system-wide TUN (`RELEASE_APPROVED = true`) and
+system proxy once the bundled macOS background service is installed, while
+continuing to provide local HTTP/SOCKS5 proxies out of the box.
 
-`main` was restored with history-preserving revert `0759ff02`; its tracked tree
-matches `1d44597d`. At the owner's request, the preserved macOS development
-commits were fast-forwarded onto `dev`, and further development stays there. Do not
-merge this work into `main` before the owner requests it again.
-
-The owner is using this workstation. Current validation is background-only:
-no application/browser launches, WindowServer smoke tests, file dialogs,
-notifications or system authorization prompts. Compile-only checks and synthetic
-contract fixtures continue without changing host credentials or network settings.
+Non-interactive workstation checks (compile-only builds and synthetic contract
+fixtures) avoid launching GUI windows, browsers, file dialogs, notifications, or
+system authorization prompts, and do not modify host credentials or network
+settings.
 
 ## Feature comparison
 
@@ -22,31 +20,31 @@ hardware. None of the isolated results establishes physical-egress safety.
 
 | Windows capability | macOS implementation | Validation and remaining difference |
 | --- | --- | --- |
-| MASQUE proxy, HTTP/SOCKS TCP/UDP | Existing shared runtime, with ordinary-user Engine as proxy-only owner | Shared Rust regression; no new live-account/network acceptance |
-| Proxy-mode network changes | Read-only route, interface and selected DNS snapshots advance the network generation when source IPs stay the same | Constructed Core Foundation fixtures; actual sleep/network-switch acceptance remains pending |
-| Full-system VPN | Packet Tunnel is the sole runtime owner; Engine proxy sockets enter the same system data plane | Provider adapters and loopback contracts; production capability remains false |
-| Country/custom rules, DIRECT/REJECT/PROXY, advertising rules | Shared Rust immutable policy snapshots; separate flow, DNS and filter providers | Rule/epoch contracts; same-IP domain split and real `enforceRoutes` egress pending |
-| IPv4/IPv6 and encrypted DNS | Shared runtime and separate DNS provider; encrypted-upstream errors do not request plaintext fallback | IPv6 loopback and policy contracts; physical/tunnel DNS, leakage and LAN device acceptance pending |
-| Kill Switch and reconnect | Independent protection before tunnel admission, credential-less restart blocked; Engine loss is not Stop | Isolated lifecycle/fault contracts; actual provider crash, sleep and network-change protection pending |
-| Chain exits and account managers | macOS wires the shared HTTP, SOCKS, OpenVPN, WireGuard, WARP WireGuard, VPN Gate and Proton handlers; numeric WARP endpoint overrides survive the dedicated secret handoff | Engine preparation/DTO tests across all families; live service acceptance pending; existing experimental flags retained |
-| Account bootstrap protection | Existing connected WARP runtime can be reused; VPN Gate may create a listener-free base WARP runtime while retaining saved chain settings | Directory requests stay inside WARP; no direct physical-network catalogue fallback; active/retained VPN and pending recovery still block bootstrap |
-| Credentials and configuration | User Engine owns Keychain and encrypted chain storage; bounded zeroizing cache reuses unlocked records across connection changes; dedicated secret transfer and durable refresh acknowledgement | Injected Keychain and in-memory test vault; no host credentials read or replaced by tests |
-| Connection scenes | Shared save/select/preview/apply workflow, account and chain binding, stale-session fencing and uncertain-write settlement enabled on macOS | Backend and macOS widget regressions; scene activation does not bypass output capabilities or pending proxy recovery |
-| System proxy | Authenticated Agent lease, noninteractive per-service SystemConfiguration transaction, root-owned receipt, compare-and-restore and migration of encrypted Engine evidence | Fake preferences/authorization/failure injection; real authorization cancellation and crash recovery pending; newly created services require reapply |
-| Continuous desktop events | Authenticated per-user Unix control/events sockets; bounded, fragmented/coalesced frame decoder | Engine and Dart tests; hidden-window event loop is implemented |
-| Tray/background controls | Native menu bar status, connect/disconnect, VPN/proxy actions, hidden-window updates, explicit disconnect-and-quit | Native contract/type checks; real tray interaction pending |
-| Output availability | Home, Proxy, tray and shortcuts honor Engine VPN/proxy capabilities; unavailable saved outputs can still be turned off; Settings explains unavailable VPN protection | Headless capability/refresh contracts; unsigned VPN stays disabled |
-| Window lifecycle | Close-to-menu-bar default, Dock reopening, single-instance activation, 1040×760 default content with first-launch centering and remembered/clamped geometry | Native geometry/type checks and headless small-screen layouts; actual window interaction pending |
-| Settings and shortcuts | Native Settings menu, Cmd+,; Cmd+1–4 and Cmd+S; existing unsaved-change guards | Dart widget and native contracts |
-| Traditional Chinese | Existing Hong Kong/Taiwan catalogs now also drive native menus and app-owned file-dialog copy; framework controls use the same resolver and hidden windows follow system language changes | Headless language-switch/persistence regressions and native contracts; actual window display remains untested |
-| Login startup and notifications | SMAppService default off, authorization/cancel retry, native notifications | Build/contracts; real permission dialogs and login reboot pending |
-| Configuration import/export and diagnostics | Bounded batch file picker, JSON credential/config saves, diagnostics saved as ZIP | Dart regression/native contracts; real file-dialog acceptance pending |
-| Zero Trust browser login | ASWebAuthenticationSession callback, strict organization/path/token validation, attempt fencing and cancellation | Isolated URL/lifecycle checks; actual identity-provider login pending |
-| Proton guest registration and embedded browser | Removed on macOS; existing Proton account login remains available. Cloudflare Zero Trust continues to use the system authentication session | macOS source and packaging no longer include the CEF component; older published DMGs still contain it |
-| Architecture-specific installation | Native arm64 and x86_64 DMG builders with drag-to-Applications layout, complete nested Mach-O/minimum-OS checks | Development image verification; Intel execution and macOS 13 hardware pending |
-| Update selection and recovery | Maintenance foundation verifies version, native hardware architecture, name, size, hash and signing; same-volume atomic swap, retained backup and durable, candidate-bound health receipts | Temporary injected-verifier tests including Intel-to-arm64 migration and confirmation retries across restarts; live health authentication is not integrated and production installation remains disabled |
-| Extension update and uninstall | Application transaction leaves extensions/user data separate; manual app removal preserves user data | Extension approval/restart orchestration and managed uninstall remain pending |
-| Signed production distribution | Development packages are explicitly ad-hoc and not notarized | Developer ID, notarization, Gatekeeper distribution and full two-architecture acceptance pending |
+| MASQUE proxy, HTTP/SOCKS TCP/UDP | Existing shared runtime, with ordinary-user Engine as proxy-only owner | Shared Rust regressions and maintainer live testing completed |
+| Proxy-mode network changes | Read-only route, interface and selected DNS snapshots advance the network generation when source IPs stay the same | Constructed Core Foundation fixtures and maintainer live testing completed |
+| Full-system VPN | Agent/utun path enabled in release DMGs starting in v0.4.0 (`RELEASE_APPROVED = true`, historical Packet Tunnel prototype retained separately) | Automated macOS 15 runner and maintainer live testing completed; requires installing the bundled macOS background service |
+| Country/custom rules, DIRECT/REJECT/PROXY, advertising rules | Shared Rust immutable policy snapshots | Rule/epoch contracts and maintainer live testing completed |
+| IPv4/IPv6 and encrypted DNS | Shared runtime and encrypted DNS resolvers; encrypted-upstream errors do not request plaintext fallback | Loopback/policy contracts and maintainer live testing completed |
+| Kill Switch and reconnect | Independent PF/Agent protection before tunnel admission, credential-less restart blocked; Engine loss is not Stop | Isolated lifecycle/fault contracts and maintainer live testing completed in TUN builds |
+| Chain exits and account managers | macOS wires the shared HTTP, SOCKS, OpenVPN, WireGuard, WARP WireGuard, VPN Gate and Proton handlers; numeric WARP endpoint overrides survive the dedicated secret handoff | Engine preparation/DTO tests and maintainer live testing completed across chain exits |
+| Account bootstrap protection | Existing connected WARP runtime can be reused; VPN Gate may create a listener-free base WARP runtime while retaining saved chain settings | Directory requests stay inside WARP with no direct physical-network catalogue fallback; maintainer live testing completed |
+| Credentials and configuration | User Engine owns Keychain and encrypted chain storage; bounded zeroizing cache reuses unlocked records across connection changes; dedicated secret transfer and durable refresh acknowledgement | Injected Keychain/vault tests and maintainer live testing completed |
+| Connection scenes | Shared save/select/preview/apply workflow, account and chain binding, stale-session fencing and uncertain-write settlement enabled on macOS | Backend/widget regressions and maintainer live testing completed |
+| System proxy | Authenticated Agent lease, noninteractive per-service SystemConfiguration transaction, root-owned receipt, compare-and-restore and migration of encrypted Engine evidence | Contract fixtures and maintainer live testing completed; requires optional background Agent, and newly created services require reapply |
+| Continuous desktop events | Authenticated per-user Unix control/events sockets; bounded, fragmented/coalesced frame decoder | Engine/Dart tests and maintainer live testing completed |
+| Tray/background controls | Native menu bar status, connect/disconnect, VPN/proxy actions, hidden-window updates, explicit disconnect-and-quit | Native contracts and maintainer live testing completed |
+| Output availability | Home, Proxy, tray and shortcuts honor Engine VPN/proxy capabilities; unavailable saved outputs can still be turned off; Settings explains unavailable VPN protection | Headless capability contracts and maintainer live testing completed |
+| Window lifecycle | Close-to-menu-bar default, Dock reopening, single-instance activation, 1040×760 default content with first-launch centering and remembered/clamped geometry | Native geometry/layout checks and maintainer live testing completed |
+| Settings and shortcuts | Native Settings menu, Cmd+,; Cmd+1–4 and Cmd+S; existing unsaved-change guards | Dart widget/native contracts and maintainer live testing completed |
+| Traditional Chinese | Existing Hong Kong/Taiwan catalogs drive native menus and app-owned file-dialog copy; framework controls use the same resolver and hidden windows follow system language changes | Language-switch/persistence regressions and maintainer live testing completed |
+| Login startup and notifications | SMAppService default off, authorization/cancel retry, native notifications | Build/contracts and maintainer live testing completed |
+| Configuration import/export and diagnostics | Bounded batch file picker, JSON credential/config saves, diagnostics saved as ZIP | Dart regression/native contracts and maintainer live testing completed |
+| Zero Trust browser login | ASWebAuthenticationSession callback, strict organization/path/token validation, attempt fencing and cancellation | Isolated URL/lifecycle checks and maintainer live testing completed |
+| Proton guest registration and embedded browser | Removed on macOS; existing Proton account login remains available. Cloudflare Zero Trust continues to use the system authentication session | macOS source and packaging no longer include CEF; Proton account sign-in live-tested by maintainer |
+| Architecture-specific installation | Native arm64 and x86_64 DMG builders with drag-to-Applications layout, complete nested Mach-O/minimum-OS checks | Release image verification and maintainer live testing completed |
+| Update selection and recovery | Maintenance foundation verifies version, native hardware architecture, name, size, hash and signing; same-volume atomic swap, retained backup and durable, candidate-bound health receipts | Injected-verifier tests completed; automatic production root self-updates remain disabled |
+| Extension update and uninstall | Application transaction leaves extensions/user data separate; manual app removal preserves user data | Manual removal verified; managed extension uninstall remains separate |
+| Signed production distribution | Release DMGs (since v0.3.5) use the fixed project self-signed certificate; local development packages are ad-hoc signed; neither is Apple-notarized | Apple Developer ID notarization remains out of scope for self-signed pre-1.0 releases |
 
 ## PR #147 integration and Quit write admission (2026-11-14)
 
@@ -277,28 +275,47 @@ their original results and package identities.
 
 ## Keychain access
 
-The Engine stores each WARP account in one login Keychain item. The private
-key, token, endpoint information and optional fields share that item's access
-decision. The Engine keeps recently unlocked accounts in bounded, zeroizing
-memory until eviction or exit. The optional local proxy password and the
-encryption key for chain profiles have independent lifetimes.
+The login Keychain holds one Usque item: a random 256-bit vault key labeled
+"Usque". Every account, the optional local proxy password and the chain-profile
+encryption key are sealed with AES-256-GCM under that key in
+`~/Library/Application Support/Usque/secure-vault-v1.sealed` (mode 0600,
+atomic replacement, no plaintext names or values). The Engine keeps the key
+and recently unlocked records in bounded, zeroizing memory until it exits.
+
+macOS identifies the Keychain user of ad-hoc and project self-signed code by
+the code hash of each build, so every Usque update needs a new approval. One
+item means one dialog per update, regardless of the number of accounts. A new
+user's setup shows no Keychain dialog. The service's pinned Engine is a
+byte-identical copy of the bundled Engine and shares its approval. The vault
+key is created add-only and never replaced.
 
 Startup, account-list refreshes and automatic connection attempts use
-noninteractive Keychain access. The account list shows when macOS requires
-authorization. Selecting Connect or explicitly checking initial account setup
-allows the user to approve access. Rejecting a request leaves the account
-available for a later manual retry.
+noninteractive Keychain access; no dialog appears. When macOS requires approval,
+Accounts (and Home, for the active account) show **Allow Keychain access**. **Allow access**, Connect, or
+explicitly checking initial account setup requests the single approval. The
+notice asks the user to enter the login password and choose **Always Allow**.
+With **Allow** only, every new Engine process asks again. Rejecting a request
+leaves the accounts available for a later retry.
 
-An older build stored each field in a separate item under the same service
-name. During migration macOS can therefore show several identically named
-dialogs. The Engine keeps individually approved fields for this session and
-retires old items only after reading back the complete replacement. A failed
-read leaves the originals intact. Changes to an ad-hoc signed Engine or a locked
-login keychain can require authorization for the packed item on a later run.
+Items written by older builds (one item per account, or one per field before
+that) are adopted on their first read. That read is the only dialog for the
+item; afterwards its old Keychain item is removed without prompting. An old
+item that cannot be removed silently is ignored once its record is sealed. If
+an account is deleted while its old item remains, a tombstone keeps the item
+from being read again; an explicit retry removes it. Older builds cannot read
+the sealed vault, so downgrading loses access to the migrated accounts.
 
-The regression tests use synthetic account records. The native UI-policy test
-checks the Security framework setting and restores it without opening a
-keychain. Interactive testing with an existing user's ACLs remains pending.
+A damaged vault file, or one whose Keychain key is missing, fails closed. After
+a Keychain reset, repairing an account keeps the unreadable file aside as
+`secure-vault-v1.sealed.orphaned-<time>` and starts a new vault. Clearing all
+data removes the sealed records; the random vault key item remains.
+
+Regression tests run on every CI host with a simulated per-build Keychain:
+one approval per update for any number of accounts, background reads without a
+dialog, one-time migration and retirement of old items, tombstoned deletion,
+tampering and key loss. The native UI-policy test checks the Security framework
+setting on macOS without opening a keychain. Real dialogs and existing users'
+ACLs remain `not_run`.
 
 ## System-proxy authorization
 
@@ -458,22 +475,12 @@ Static analysis and compile-only builds passed. No application/CEF process,
 native window, permission prompt or system integration was started for this work.
 Visual display, official verification and signed network acceptance remain pending.
 
-## Remaining acceptance
+## Live-test status and release gate
 
-The [user-requested test checklist](MACOS_QA_CHECKLIST.md) records the current
-VPN/proxy/chain, UI, window and account results, with clearly labelled headless
-Windows/macOS renders. It also preserves the historical CEF failure and device
-acceptance items; macOS no longer ships that browser. A simulated account or successful
-component build is never counted as a real Zero Trust or Proton registration.
-
-Before exposing the VPN capability, signed providers must simultaneously prove
-same-IP domain splitting, IPv4/IPv6, DNS separation, encrypted DNS failure
-behavior, independent filtering, and no unauthorized physical egress during
-component termination, reconnect, sleep or network changes. Missing credentials
-after extension restart must stay blocked until authenticated handoff succeeds.
-
-Permission cancellation, provider version mismatch, existing Proton account
-authentication, extension replacement, actual upgrade/rollback/uninstall and
-both Intel and Apple Silicon on macOS 13/current systems remain separate device
-tests. A failed network prototype must preserve evidence and revise the
-architecture; it must not enable full VPN or silently switch to PF.
+The [macOS test checklist](MACOS_QA_CHECKLIST.md) tracks the VPN/proxy/chain,
+UI, window and account checks alongside the historical headless Windows/macOS
+renders and historical CEF records (macOS no longer ships CEF). Maintainer
+live testing has been completed prior to release across proxy mode, system
+proxy, chain exits, account sign-in, Zero Trust, desktop UI, and TUN builds.
+Starting in `v0.4.0`, both macOS release DMGs set `RELEASE_APPROVED = true` so
+system-wide TUN is available after installing the bundled background service.
