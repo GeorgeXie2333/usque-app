@@ -1,10 +1,15 @@
 //! Bounded packet pump shared by the Linux TUN and Darwin utun owners.
 //!
-//! Each wakeup moves the packets that are already ready, in device order, under
-//! one `usque_transport::tun_pump::ReadyBatch` budget per direction: uploads
-//! share one owned transport send and downloads are written until the device
-//! would block. Only one upload batch and one download packet wait at a time,
-//! so neither direction can stop the other.
+//! Uploads are read into a bounded `TunReadStage` whenever it has room and are
+//! admitted in device order, one owned transport send at a time. A Linux TUN
+//! keeps only its transmit queue length of unread packets and drops the rest,
+//! so reading never waits for that admission. On Linux, frames queued by the
+//! local stack while a download packet is written are read right after the
+//! write; Darwin input is asynchronous, so utun reads there stay gated by
+//! readiness.
+//! Downloads are written under one `ReadyBatch` budget until the device would
+//! block. One upload batch and one download packet wait at a time, so neither
+//! direction can stop the other.
 use bytes::Bytes;
 use std::{
     borrow::Cow,
@@ -19,8 +24,8 @@ use usque_platform::darwin_packet;
 use usque_transport::{
     TransportError, TunPacketIo,
     tun_pump::{
-        ReadyBatch, ReadyDrainError, ReadyDrainStop, ReadyRead, ReadyWriteEvent,
-        collect_ready_packets, drain_ready_packets,
+        ReadyBatch, ReadyDrainError, ReadyDrainStop, ReadyRead, ReadyWriteEvent, TunReadStage,
+        drain_ready_packets, fill_stage,
     },
 };
 
@@ -55,6 +60,10 @@ impl PumpTransport for TunPacketIo {
 pub(crate) trait TunFraming: Send + Sync + 'static {
     /// Largest frame one read can return.
     const MAX_FRAME: usize;
+    /// Whether a device write runs the local stack's processing of the packet
+    /// before it returns, so frames that processing released are already
+    /// queued for reading when the write completes.
+    const WRITE_QUEUES_REPLIES: bool;
     fn decode<'a>(&self, frame: &'a [u8]) -> io::Result<&'a [u8]>;
     fn encode<'a>(&self, packet: &'a [u8]) -> io::Result<Cow<'a, [u8]>>;
     /// A transient write failure that must be retried after a short delay.
@@ -69,6 +78,7 @@ pub(crate) struct RawFraming;
 
 impl TunFraming for RawFraming {
     const MAX_FRAME: usize = 65_536;
+    const WRITE_QUEUES_REPLIES: bool = true;
     fn decode<'a>(&self, frame: &'a [u8]) -> io::Result<&'a [u8]> {
         Ok(frame)
     }
@@ -83,6 +93,9 @@ pub(crate) struct DarwinFraming;
 
 impl TunFraming for DarwinFraming {
     const MAX_FRAME: usize = darwin_packet::MAX_IP_PACKET + darwin_packet::HEADER_BYTES;
+    /// XNU hands utun input to its input thread, and a legacy utun moves the
+    /// next queued packet to the socket only after the previous one is read.
+    const WRITE_QUEUES_REPLIES: bool = false;
     fn decode<'a>(&self, frame: &'a [u8]) -> io::Result<&'a [u8]> {
         darwin_packet::decode(frame)
     }
@@ -114,8 +127,22 @@ pub(crate) async fn run_pump<T: PumpTransport, F: TunFraming>(
     let mut inbound = vec![0u8; F::MAX_FRAME];
     let mut upload = std::pin::pin!(None);
     let mut outbound: Option<Bytes> = None;
+    let mut stage = TunReadStage::new();
+    let after_write = if F::WRITE_QUEUES_REPLIES {
+        ReadPath::Immediate
+    } else {
+        ReadPath::Ready
+    };
     loop {
         let mut completed_write = None;
+        // Admit staged uploads one ordered batch at a time. Reading does not
+        // wait for this admission, so the device queue keeps draining.
+        if upload.is_none()
+            && let Some(batch) = stage.take_batch()
+        {
+            upload.set(Some(transport.start_send_batch(batch)));
+        }
+        let can_read = stage.has_room(F::MAX_FRAME);
         let event = tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(()),
@@ -123,7 +150,7 @@ pub(crate) async fn run_pump<T: PumpTransport, F: TunFraming>(
                 // Data directions remain fair; only cancellation is prioritized.
                 tokio::select! {
                     result = wait_pending(upload.as_mut()) => PumpEvent::Sent(result),
-                    result = read_frame(device, &mut inbound), if upload.is_none() => PumpEvent::Read(result),
+                    result = read_frame(device, &mut inbound), if can_read => PumpEvent::Read(result),
                     result = transport.receive(), if outbound.is_none() => PumpEvent::Received(result),
                     result = write_packet(device, &framing, outbound.as_deref()), if outbound.is_some() => PumpEvent::Written(result),
                 }
@@ -136,35 +163,17 @@ pub(crate) async fn run_pump<T: PumpTransport, F: TunFraming>(
             }
             PumpEvent::Read(result) => {
                 let size = result?;
-                let packet = Bytes::copy_from_slice(framing.decode(&inbound[..size])?);
-                let mut budget = ReadyBatch::new();
-                budget.completed(packet.len());
-                let mut packets = vec![packet];
-                let mut invalid = None;
-                // Frames are copied into exact-size packets, so the byte budget
-                // checks the running total rather than a per-read maximum.
-                collect_ready_packets(
-                    &mut packets,
-                    &mut budget,
-                    0,
-                    || cancel.is_cancelled(),
-                    || match try_read_frame(device, &mut inbound) {
-                        Ok(Some(size)) => match framing.decode(&inbound[..size]) {
-                            Ok(packet) => ReadyRead::Packet(Bytes::copy_from_slice(packet)),
-                            Err(error) => {
-                                invalid = Some(error);
-                                ReadyRead::Deferred
-                            }
-                        },
-                        Ok(None) => ReadyRead::WouldBlock,
-                        // EOF and errors stay for the ordinary awaited read.
-                        Err(_) => ReadyRead::Deferred,
-                    },
-                );
-                if let Some(error) = invalid {
-                    return Err(error);
-                }
-                upload.set(Some(transport.start_send_batch(packets)));
+                // Frames are copied into exact-size packets; the stage counts
+                // their real sizes and keeps one maximum frame of headroom.
+                stage.push(Bytes::copy_from_slice(framing.decode(&inbound[..size])?));
+                fill_from_device(
+                    &mut stage,
+                    device,
+                    &framing,
+                    &mut inbound,
+                    cancel,
+                    ReadPath::Ready,
+                )?;
             }
             PumpEvent::Received(result) => {
                 outbound = Some(result.map_err(io::Error::other)?);
@@ -172,12 +181,21 @@ pub(crate) async fn run_pump<T: PumpTransport, F: TunFraming>(
             PumpEvent::Written(result) => {
                 result?;
                 completed_write = outbound.take().map(|packet| packet.len());
+                fill_from_device(
+                    &mut stage,
+                    device,
+                    &framing,
+                    &mut inbound,
+                    cancel,
+                    after_write,
+                )?;
             }
         }
         let mut batch = ReadyBatch::new();
         if let Some(bytes) = completed_write {
             batch.completed(bytes);
         }
+        let mut invalid = None;
         let drained = drain_ready_packets(
             &mut outbound,
             &mut batch,
@@ -185,16 +203,35 @@ pub(crate) async fn run_pump<T: PumpTransport, F: TunFraming>(
             || transport.try_receive(),
             |packet| {
                 let frame = framing.encode(packet)?;
-                match try_write_frame(device, &frame) {
+                let written = match try_write_frame(device, &frame) {
                     // Keep the packet for the awaited write and its retry delay.
                     Err(error) if framing.retry_write(&error) => {
                         Err(io::ErrorKind::WouldBlock.into())
                     }
                     result => result,
+                };
+                // On Linux the write ran the local stack's processing of this
+                // packet; the frames it released are already queued.
+                if written.is_ok()
+                    && invalid.is_none()
+                    && let Err(error) = fill_from_device(
+                        &mut stage,
+                        device,
+                        &framing,
+                        &mut inbound,
+                        cancel,
+                        after_write,
+                    )
+                {
+                    invalid = Some(error);
                 }
+                written
             },
             None::<fn(ReadyWriteEvent)>,
         );
+        if let Some(error) = invalid {
+            return Err(error);
+        }
         match drained {
             Ok(ReadyDrainStop::Budget) => tokio::task::yield_now().await,
             Ok(_) => {}
@@ -202,6 +239,58 @@ pub(crate) async fn run_pump<T: PumpTransport, F: TunFraming>(
             Err(ReadyDrainError::Write(error)) => return Err(error),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum ReadPath {
+    /// Gated by Tokio's readiness, so a WouldBlock clears it.
+    Ready,
+    /// Right after a device write, without consulting Tokio's cached
+    /// readiness: the frames that write released may not have reached the
+    /// reactor yet. A WouldBlock here never clears that readiness, so it cannot
+    /// hide a queued frame from the ordinary awaited read.
+    Immediate,
+}
+
+/// Move frames already queued on the device into `stage`, in device order.
+/// EOF and read errors stay for the ordinary awaited read. A frame that fails
+/// to decode is returned as an error: it stays fatal and is never forwarded.
+fn fill_from_device<F: TunFraming>(
+    stage: &mut TunReadStage<Bytes>,
+    device: &AsyncFd<OwnedFd>,
+    framing: &F,
+    inbound: &mut [u8],
+    cancel: &CancellationToken,
+    path: ReadPath,
+) -> io::Result<()> {
+    let mut invalid = None;
+    fill_stage(
+        stage,
+        F::MAX_FRAME,
+        || cancel.is_cancelled(),
+        || {
+            let read = match path {
+                ReadPath::Ready => try_read_frame(device, inbound),
+                ReadPath::Immediate => match read_once(device.get_ref(), inbound) {
+                    Ok(size) => Ok(Some(size)),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+                    Err(error) => Err(error),
+                },
+            };
+            match read {
+                Ok(Some(size)) => match framing.decode(&inbound[..size]) {
+                    Ok(packet) => ReadyRead::Packet(Bytes::copy_from_slice(packet)),
+                    Err(error) => {
+                        invalid = Some(error);
+                        ReadyRead::Deferred
+                    }
+                },
+                Ok(None) => ReadyRead::WouldBlock,
+                Err(_) => ReadyRead::Deferred,
+            }
+        },
+    );
+    invalid.map_or(Ok(()), Err)
 }
 
 async fn wait_pending<F: Future>(pending: Pin<&mut Option<F>>) -> F::Output {
@@ -309,6 +398,7 @@ pub(crate) async fn write_frame<F: TunFraming>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::net::UnixDatagram;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -481,6 +571,145 @@ mod tests {
         }
         fixture.cancel.cancel();
         fixture.task.await.unwrap().unwrap();
+    }
+
+    fn queued_frame_bytes(descriptor: i32) -> libc::c_int {
+        let mut queued: libc::c_int = 0;
+        // SAFETY: the descriptor is a live duplicate and `queued` is valid storage.
+        let result = unsafe { libc::ioctl(descriptor, libc::FIONREAD, &mut queued) };
+        assert_eq!(result, 0);
+        queued
+    }
+
+    #[tokio::test]
+    async fn reads_drain_the_device_while_an_upload_batch_awaits_admission() {
+        let (fd, peer) = UnixDatagram::pair().unwrap();
+        fd.set_nonblocking(true).unwrap();
+        peer.set_nonblocking(true).unwrap();
+        // SAFETY: dup of a live descriptor, owned by the test for observation only.
+        let observer = unsafe { OwnedFd::from_raw_fd(libc::dup(fd.as_raw_fd())) };
+        let (upload, mut uploaded) = mpsc::channel(1);
+        let (_download, receive) = mpsc::channel(1);
+        let batches = Arc::new(AtomicUsize::new(0));
+        let queue = Queue {
+            upload,
+            download: receive,
+            batches: batches.clone(),
+        };
+        // SAFETY: uniquely owned nonblocking test socket.
+        let device = unsafe { AsyncFd::register(OwnedFd::from(fd)) }.unwrap();
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let task =
+            tokio::spawn(async move { run_pump(queue, &device, RawFraming, &task_cancel).await });
+        let drained = || async {
+            timeout(Duration::from_secs(2), async {
+                while queued_frame_bytes(observer.as_raw_fd()) != 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the pump keeps reading while admission is blocked");
+        };
+        for id in 0..40 {
+            peer.send(&ipv4(id, 64)).unwrap();
+        }
+        drained().await;
+        // A one-packet transport queue holds the first batch's admission open;
+        // a second burst is still taken off the device.
+        for id in 40..80 {
+            peer.send(&ipv4(id, 64)).unwrap();
+        }
+        drained().await;
+        assert_eq!(batches.load(Ordering::SeqCst), 1);
+        for id in 0..80 {
+            let packet = timeout(Duration::from_secs(2), uploaded.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(packet[4], id);
+        }
+        assert_eq!(batches.load(Ordering::SeqCst), 2);
+        cancel.cancel();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_frame_queued_by_a_write_is_read_without_waiting_for_the_reactor() {
+        let (fd, peer) = UnixDatagram::pair().unwrap();
+        fd.set_nonblocking(true).unwrap();
+        peer.set_nonblocking(true).unwrap();
+        // SAFETY: uniquely owned nonblocking test socket.
+        let device = unsafe { AsyncFd::register(OwnedFd::from(fd)) }.unwrap();
+        let cancel = CancellationToken::new();
+        let mut buffer = vec![0u8; RawFraming::MAX_FRAME];
+        peer.send(&ipv4(1, 20)).unwrap();
+        assert_eq!(read_frame(&device, &mut buffer).await.unwrap(), 20);
+        // Observing WouldBlock through Tokio clears its cached readiness.
+        assert_eq!(try_read_frame(&device, &mut buffer).unwrap(), None);
+        // A device write queues frames synchronously; the reactor has not run.
+        peer.send(&ipv4(2, 20)).unwrap();
+        assert_eq!(try_read_frame(&device, &mut buffer).unwrap(), None);
+        let mut stage = TunReadStage::new();
+        fill_from_device(
+            &mut stage,
+            &device,
+            &RawFraming,
+            &mut buffer,
+            &cancel,
+            ReadPath::Immediate,
+        )
+        .unwrap();
+        let staged = stage.take_batch().unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0][4], 2);
+        // An empty immediate read never hides a later frame from the awaited read.
+        fill_from_device(
+            &mut stage,
+            &device,
+            &RawFraming,
+            &mut buffer,
+            &cancel,
+            ReadPath::Immediate,
+        )
+        .unwrap();
+        assert!(stage.is_empty());
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            peer.send(&ipv4(3, 20)).unwrap();
+            peer
+        });
+        assert_eq!(
+            timeout(Duration::from_secs(2), read_frame(&device, &mut buffer))
+                .await
+                .unwrap()
+                .unwrap(),
+            20
+        );
+        assert_eq!(buffer[4], 3);
+        drop(writer.join().unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_invalid_frame_found_by_an_immediate_read_stays_fatal() {
+        let (fd, peer) = UnixDatagram::pair().unwrap();
+        fd.set_nonblocking(true).unwrap();
+        // SAFETY: uniquely owned nonblocking test socket.
+        let device = unsafe { AsyncFd::register(OwnedFd::from(fd)) }.unwrap();
+        let mut buffer = vec![0u8; DarwinFraming::MAX_FRAME];
+        let mut stage = TunReadStage::new();
+        peer.send(&[0, 0, 0, 2, 0]).unwrap();
+        let error = fill_from_device(
+            &mut stage,
+            &device,
+            &DarwinFraming,
+            &mut buffer,
+            &CancellationToken::new(),
+            ReadPath::Immediate,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(stage.is_empty());
     }
 
     #[tokio::test]
