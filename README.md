@@ -304,20 +304,11 @@ Start with the [Wiki](https://github.com/GeorgeXie2333/usque-app/wiki/Home) for 
 | Connect to Proton VPN through the WARP tunnel | [WireGuard over MASQUE tutorial](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) |
 | Understand local quality checks | [Network Doctor](docs/network-doctor.md) |
 | Build and test changes safely | [Contributing](CONTRIBUTING.md) |
+| Use Codex or Claude Code on this repository | [Usque App developer skills](plugins/usque-app/README.md) |
 | Understand implementation and verification status | [Implementation](docs/IMPLEMENTATION.md) |
 | Maintain an official release | [Release process](docs/RELEASE.md) |
 
 Use the pinned toolchains and change-scoped checks in the contribution guide. Compile-only builds and deterministic tests are safe workstation checks; installing development packages or exercising VPN lifecycle requires the designated isolated environments.
-
-## Agent skills / plugin marketplace
-
-This repository ships an agent-agnostic skills marketplace for Usque development. The generic entry point is [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json); it lists the `usque` plugin under [`plugins/usque`](plugins/usque/README.md) with skills for the Linux/WSL developer loop, change-scoped quality gates, privileged-network safety, and platform packaging checks.
-
-- **Generic / agent-agnostic:** point your agent at `.agents/plugins/marketplace.json`, or open the skills under `plugins/usque/skills/*/SKILL.md`.
-- **Claude Code:** `/plugin marketplace add GeorgeXie2333/usque-app`, then install the `usque` plugin from that marketplace.
-- **Codex:** `codex plugin marketplace add GeorgeXie2333/usque-app`, then `codex plugin add usque@usque` (manifest at `plugins/usque/.codex-plugin/plugin.json`, skills at `./skills/`).
-
-There is no first-party MCP server in this repository. Prefer the safe workstation commands documented in the skills and in [Contributing](CONTRIBUTING.md); do not run privileged VPN, installer, uninstall, or recovery commands on a normal machine.
 
 ## Upstream and license
 

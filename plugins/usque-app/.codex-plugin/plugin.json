@@ -1,7 +1,7 @@
 {
-  "name": "usque",
+  "name": "usque-app",
   "version": "0.1.0",
-  "description": "Safe developer loops, quality gates, privileged-network caution, and packaging workflows for the Usque Flutter + Rust MASQUE client.",
+  "description": "Development, testing, workstation safety, and packaging skills for contributors to the usque-app repository.",
   "author": {
     "name": "GeorgeXie2333",
     "url": "https://github.com/GeorgeXie2333"
@@ -11,7 +11,7 @@
   "repository": "https://github.com/GeorgeXie2333/usque-app",
   "license": "MIT",
   "keywords": [
-    "usque",
+    "usque-app",
     "warp",
     "masque",
     "vpn",
@@ -28,18 +28,20 @@
   ],
   "skills": "./skills/",
   "interface": {
-    "displayName": "Usque",
-    "shortDescription": "Build and validate Usque without unsafe host networking.",
-    "longDescription": "Agent skills for Usque, an unofficial Cloudflare WARP-compatible MASQUE client with a Flutter UI and Rust engine. Covers the Linux/WSL safe developer loop (tool/dev.sh), change-scoped format/lint/test gates from CONTRIBUTING.md, workstation bans on privileged VPN/installer/recovery commands, and platform packaging checks that never ship secrets or install packages on a personal machine.",
+    "displayName": "Usque App",
+    "shortDescription": "Develop and test changes to usque-app.",
+    "longDescription": "Use the Linux/WSL development helper, find the checks required for a change, and verify platform packages against the rules in the active usque-app checkout.",
     "developerName": "GeorgeXie2333",
     "category": "Developer Tools",
-    "capabilities": ["Skills"],
+    "capabilities": [
+      "Skills"
+    ],
     "websiteURL": "https://github.com/GeorgeXie2333/usque-app/wiki",
     "logo": "./assets/usque-app-icon.png",
     "composerIcon": "./assets/usque-app-icon.png",
     "brandColor": "#C2500C",
     "defaultPrompt": [
-      "Run the Linux safe developer checks for my Usque change.",
+      "Run the Linux development checks for my usque-app change.",
       "Which quality gates apply to this Flutter and Rust diff?",
       "Is this command safe on a normal workstation, or does it need an isolated VM?"
     ]

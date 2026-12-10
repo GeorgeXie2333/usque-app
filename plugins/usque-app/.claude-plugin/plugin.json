@@ -1,7 +1,7 @@
 {
-  "name": "usque",
+  "name": "usque-app",
   "version": "0.1.0",
-  "description": "Safe developer loops, quality gates, privileged-network caution, and packaging workflows for the Usque Flutter + Rust MASQUE client.",
+  "description": "Development, testing, workstation safety, and packaging skills for contributors to the usque-app repository.",
   "author": {
     "name": "GeorgeXie2333"
   },
@@ -9,7 +9,7 @@
   "repository": "https://github.com/GeorgeXie2333/usque-app",
   "license": "MIT",
   "keywords": [
-    "usque",
+    "usque-app",
     "warp",
     "masque",
     "vpn",

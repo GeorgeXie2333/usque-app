@@ -45,6 +45,7 @@ Continuous connection behavior and control compatibility: [English technical ref
 | Document | Read it for / 用途 |
 | --- | --- |
 | [Contributing](../CONTRIBUTING.md) | Toolchain setup and change-scoped checks / 工具链准备与检查矩阵 |
+| [Usque App developer skills](../plugins/usque-app/README.md) | Install the Codex or Claude Code plugin / 安装 Codex 或 Claude Code 开发插件 |
 | [Development-machine safety](../CONTRIBUTING.md#development-machines) | Workstation limits, isolation, and evidence requirements / 开发机安全边界与验证要求 |
 | [Implementation progress](IMPLEMENTATION.md) | Source-tree milestones, not proof of a test run / 源码实现进度，不等同于测试通过 |
 | [macOS TUN Agent](MACOS_TUN_AGENT.md) | Integrated root Agent/utun, recovery, service maintenance and release gate / 免订阅 Agent、TUN、恢复与分发验收门槛 |

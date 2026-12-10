@@ -1,14 +1,14 @@
 {
-  "name": "usque",
+  "name": "usque-app",
   "interface": {
-    "displayName": "Usque"
+    "displayName": "Usque App"
   },
   "plugins": [
     {
-      "name": "usque",
+      "name": "usque-app",
       "source": {
         "source": "local",
-        "path": "./plugins/usque"
+        "path": "./plugins/usque-app"
       },
       "policy": {
         "installation": "AVAILABLE",
