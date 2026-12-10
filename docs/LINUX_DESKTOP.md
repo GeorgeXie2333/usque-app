@@ -154,6 +154,13 @@ Physical DNS retains its existing ownership and scope requirements; policy-only
 DNS discovery and rules requiring a not-yet-bound TCP source port are not
 guaranteed by this implementation.
 
+The Agent sets the owned TUN's transmit queue length to 4,096 packets right
+after creating it. The Linux tun driver drops packets that do not fit this
+queue instead of slowing local TCP, so the kernel default of 500 limits upload
+on higher-latency paths. The setting belongs to the owned interface and
+disappears with it. If the kernel rejects it, the session continues at the
+default and the Agent logs a warning.
+
 Foreign route and rule changes revoke socket permits and advance the durable
 network generation, including changes of gateway or metric on the same NIC.
 Failed snapshots retain last-good hints and suspend new permits. An Agent

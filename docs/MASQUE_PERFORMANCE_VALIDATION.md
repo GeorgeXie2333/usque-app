@@ -1415,6 +1415,117 @@ protobuf change); Windows and macOS checks (no desktop source change);
 isolated VPN lifecycle, leak and performance-lab tests. No device throughput
 improvement is claimed until the device comparison runs.
 
+## Linux TUN queue length and staged reads (2026-12-10)
+
+Base: `81bff9d7`. The Linux Agent created its TUN at the kernel's default
+transmit queue length of 500, and the shared desktop pump
+(`usque-engine` `unix_tun_pump`) had the read pattern that the Android
+section above replaced. A Linux TUN drops excess packets the same way as an
+Android one, so Linux desktop TUN mode was affected too.
+
+### Reproduction
+
+The harness from the Android section ran a verbatim copy of the Linux pump's
+loop, without Darwin framing, in the same private namespaces. It used 20 ms
+RTT, four Cubic flows, inner MTU 1280 and the namespace's default `tcp_wmem`
+maximum of 4 MiB. Host network snapshots were again identical before and after
+every run, and no process remained.
+
+| Pump, `tunC` queue length | Upload runs (Mbps) | Median | `tunC` TX dropped per run |
+| --- | --- | ---: | --- |
+| Previous, 500 | 261.0, 248.8, 250.4 | 250.4 | 752, 3,366, 385 |
+| Previous, 2,000 | 917.7, 749.6, 1,260.7 | 917.7 | 4,782, 2,450, 337 |
+| Previous, 4,096 | 1,217.0, 1,099.9, 1,407.3 | 1,217.0 | 1,497, 3,866, 2,505 |
+| Previous, 5,000 | 1,052.4, 1,777.5, 1,609.1 | 1,609.1 | 2,544, 2, 1 |
+| Staged reads, 500 | 804.8, 782.6, 1,129.7 | 804.8 | 2,700, 2,371, 378 |
+| Staged reads, 1,000 | 1,419.4, 1,366.2, 1,348.6 | 1,366.2 | 1,649, 2,264, 1,998 |
+| Staged reads, 2,000 | 960.5, 1,184.0, 1,137.5 | 1,137.5 | 70, 1,251, 2,981 |
+| Staged reads, 4,096 | 1,560.9, 1,884.8, 1,607.2 | 1,607.2 | 1, 3, 2 |
+
+Inner retransmissions again tracked the drops. Run-to-run variance is large
+while the device still drops. Both changes contribute: at 4,096 packets the
+previous pump still dropped thousands of packets per run, while the staged
+pump recorded at most three.
+
+### Change
+
+- The Agent sets the owned TUN's `IFLA_TXQLEN` to 4,096 with `RTM_NEWLINK`
+  right after creating the device. The tun driver resizes its packet ring on
+  this change. The setting is best-effort: if the kernel rejects it, the
+  session continues at the default and the Agent logs a warning. It belongs
+  to the owned interface and disappears with it, so recovery has nothing
+  extra to restore. The kernel may now hold up to 4,096 unread packets
+  instead of 500.
+- The desktop pump uses `TunReadStage` and `fill_stage` like the Android
+  pump. It reads whenever the stage has room, admits staged packets in device
+  order 64 at a time, and keeps a frame that fails to decode fatal.
+- On Linux, the pump reads queued frames right after each successful device
+  write. A Linux TUN write runs the local stack's processing synchronously,
+  so the frames it released are already queued. These reads bypass Tokio's
+  cached readiness; a WouldBlock on them never clears it.
+
+### macOS utun
+
+The macOS system TUN runs the same pump with Darwin framing, so the staged
+reads apply there too. The following is from Usque's Agent code and the XNU
+source on the apple-oss-distributions `main` branch: `bsd/net/if_utun.c`,
+`bsd/kern/kern_control.c`, `bsd/net/classq/classq_fq_codel.c`,
+`bsd/net/kpi_interface.c`, `bsd/net/dlil.c` and
+`bsd/netinet/tcp_output.c`. Nothing was run on macOS.
+
+- The Linux and Android failure does not apply. The Agent creates utun
+  without `UTUN_OPT_ENABLE_NETIF`, so utun uses its legacy interface path.
+  `utun_start` moves a packet from the interface send queue into the control
+  socket only while fewer than `utun_max_pending_packets` (default 1) wait
+  unread. Otherwise it disables interface output until a read re-enables it.
+  Packets wait in the interface's FQ-CoDel queue. There, a local TCP flow
+  whose queue delay stays high is paused by a flow advisory instead of losing
+  packets. Drops start only at the queue's 2,048-packet limit and are taken
+  from the head of the largest flow.
+- Interface input is asynchronous by default (`net_async`), so a utun write
+  returns before the local stack processes the packet. An immediate read after
+  each write would mostly cost one extra system call per downloaded packet.
+  The pump therefore keeps readiness-gated reads after writes on Darwin.
+- Unmeasured macOS candidate: with one pending packet, the kernel hands over
+  the next upload packet only after the pump reads the previous one and the
+  interface's starter thread runs again. The pump then usually finds the
+  device empty and waits for kqueue once per packet. The Agent could raise
+  `UTUN_OPT_MAX_PENDING_PACKETS` on its utun socket. The kernel does not check
+  space before moving a packet. A packet that does not fit the control
+  socket's receive buffer is dropped, and utun registers that buffer at
+  512 KiB. The pending count times the largest frame must therefore stay
+  within that buffer. This needs a measurement on a Mac first.
+
+### Validation
+
+Linux/WSL x86-64, pinned Rust 1.97.1:
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | exit 0 |
+| `cargo test --workspace --all-targets --locked` | exit 0; 2,499 passed, 4 ignored, 0 failed |
+| `cargo build --release --locked -p usque-engine -p usque-agent -p usque-update` | exit 0 |
+| `python3 -m unittest discover -s tool -p "test_linux_package.py" -v` | exit 0; 21 tests |
+| `python3 tool/check_repository_policy.py` | exit 0 |
+| `git diff --check` | exit 0 |
+
+New tests check that the Agent's request changes only `IFLA_TXQLEN` on the
+owned interface index. They also check that the desktop pump keeps reading
+while an upload batch awaits admission, and that it reads a frame queued by a
+write without waiting for the reactor. A frame that fails to decode on that
+path stays fatal. The existing Darwin-framing pump tests run on Linux with
+socket pairs. In a private network namespace, the kernel acknowledged the
+same `RTM_NEWLINK` layout for a TUN and reported a queue length of 4,096. That
+check used a standalone script, not the Agent.
+
+`not_run`: the Linux Flutter release build and native runner fixtures (no
+Dart, runner or C++ change); a Linux TUN session through the Agent; macOS
+builds, tests and any utun measurement; Windows and Android checks (no source
+change on those platforms in this step); isolated VPN lifecycle, leak and
+performance-lab tests. No Linux desktop throughput gain is claimed outside the
+harness.
+
 ---
 
 WARP is a trademark and/or registered trademark of Cloudflare, Inc. in the United States and other jurisdictions.
