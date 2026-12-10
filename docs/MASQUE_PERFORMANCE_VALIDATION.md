@@ -1297,6 +1297,124 @@ for this task); macOS; Android armv7/x86-64 Clippy; Kotlin and Flutter checks
 (unchanged); every device, VPN/TUN, isolated lifecycle and performance-lab
 test. No throughput improvement is claimed for the candidate.
 
+## Android TUN ring overflow and staged uplink reads (2026-12-10)
+
+Base: `47085bff`. The user reports that the 2 MiB send-buffer candidate above
+left H3/Cubic upload at about 400 Mbps. More MASQUE connections clearly raised
+download but not upload, and an inner MTU of 1400 gave no visible gain. Whether
+that MTU reached the wire is unconfirmed: until PMTU discovery confirms a
+larger path, oversized inner packets receive ICMP Packet Too Big and the
+kernel caches the smaller path MTU. These device results do not support the
+send-buffer finding above or a per-connection H3 actor CPU limit.
+
+### End-to-end reproduction
+
+With the user's authorization, a temporary harness ran inside unprivileged
+user, network, PID and mount namespaces (`unshare -rn --pid --fork
+--kill-child --mount --mount-proc`). Its script refused to run in the host
+network namespace. Kernel TCP sockets sent through `tunC` to a loop that
+mirrors the Android pump, then through the packet mux, the supervisor, the H3
+actor, loopback UDP with netem delay and a quiche CONNECT-IP sink, into `tunS`
+in a child namespace with a kernel TCP receiver. A veth pair with the same
+netem delay gave a direct comparison. The client namespace's `tcp_wmem` was
+`262144 524288 1048576`, the AOSP Wi-Fi default; inner MTU 1280; Cubic; four
+flows; i7-13620H. Host link, address, route, rule, qdisc, sysctl,
+`resolv.conf` and `wg0` snapshots were identical before and after every run,
+and no process remained. The harness is not retained in the repository.
+
+| Path at 20 ms RTT | Goodput | Inner retransmissions | `tunC` TX dropped |
+| --- | ---: | ---: | ---: |
+| veth, `tcp_wmem` max 1 MiB | 1,643.8 Mbps | 0 | — |
+| veth, `tcp_wmem` max 4 MiB | 6,428.6 Mbps | 1 | — |
+| tunnel, previous pump, 1 MiB | 271.7 Mbps | 1,507 | 1,436 |
+| tunnel, previous pump, 4 MiB | 268.0 Mbps | 2,111 | 2,107 |
+| tunnel, previous pump, `txqueuelen` 5000 | 956.1 Mbps | 180 | 4 |
+
+The outer QUIC connection lost no packets, and the pump, workers and sink each
+used at most 0.2 cores. Inner retransmissions matched `tunC` drops in every
+run. A Linux/Android TUN device keeps at most its transmit queue length (500
+by default) of unread packets. `tun_net_xmit` orphans each packet, so TCP small
+queues never throttle the sender, and drops it when the ring is full. Inner
+ACKs reach the TUN in batches; each write runs the local stack's ACK
+processing synchronously and queues released segments at once. The previous
+pump did not read while it wrote ACKs or while one upload batch awaited
+admission. With the previous pump, the four-flow rate fell from 1,918.5 Mbps
+at about 0 ms RTT to 433.1, 284.7 (three-run median) and 203.2 Mbps at 10,
+20 and 40 ms. Applications cannot change the device's queue length on
+Android, so the pump must drain the ring itself.
+
+### Change
+
+- `usque_transport::tun_pump::TunReadStage` holds up to 2,048 packets or 4 MiB
+  that were read but not yet admitted. `fill_stage` performs at most 512 reads
+  per call, reads only when a full-size packet still fits, and leaves errors
+  and EOF to the awaited read.
+- The Android pump reads whenever the stage has room instead of waiting for
+  the pending upload batch. Admission takes the stage in device order, 64
+  packets per pending send.
+- After every successful TUN write, the pump immediately reads what is queued,
+  without consulting Tokio's cached readiness (`usque-android` `tun_reads`).
+  The released segments may not have reached the reactor yet. A WouldBlock on
+  this path never clears that readiness, so it cannot hide queued data.
+- An attachment change discards staged packets together with the pending
+  batch, as the pending batch was discarded before.
+
+| Pump logic in the harness, 20 ms RTT, 4 flows | Upload runs (Mbps) | Median |
+| --- | --- | ---: |
+| Previous | 266.3, 284.7, 285.6 | 284.7 |
+| Staged reads, as committed | 842.0, 911.9, 865.6 | 865.6 |
+
+Rejected variants: staging through readiness-gated reads only (median
+533.2 Mbps) and a dedicated reader thread, with or without a nonblocking
+forwarding queue (medians 351.1 and 335.8 Mbps). Download through the same
+harness was not lower with staged reads (83.2, 51.0 and 226.4 versus 46.9,
+45.7 and 64.0 Mbps). The harness sink is not optimized for download, so these
+download figures only show the absence of a regression.
+
+### Retained behavior and limits
+
+- IP packets are never split, merged or reordered; uploads keep device order.
+  Downloads keep their existing one-pending-packet write path and budgets.
+- Under sustained downstream backpressure, reads stop only when the stage is
+  full, which can add up to 2,048 packets of queueing before the device ring
+  drops. Memory stays bounded by the stage's packet and byte limits.
+- Device-ring drops are reduced in effect, not eliminated: the harness still
+  recorded 1,560–3,391 `tunC` drops per run with staged reads. Their burst
+  sources were not attributed.
+- Each successful TUN write now also attempts one nonblocking read; when
+  nothing is queued, that costs one extra system call.
+- Desktop pumps are unchanged. The Linux pump reads the same kind of device
+  and is a separate candidate.
+- The harness mirrors the Android pump in a test module; the committed
+  `android_runtime.rs` loop itself runs only on Android. Kernel 6.18 on the
+  workstation is not an Android GKI kernel, and no Wi-Fi path was involved.
+
+### Validation
+
+Linux/WSL x86-64, pinned Rust 1.97.1:
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | exit 0 |
+| `cargo test --workspace --all-targets --locked` | exit 0; 2,495 passed, 4 ignored, 0 failed |
+| `pwsh -NoProfile -File tool/build_android_rust.ps1 -AbiFilter arm64-v8a -CargoAction clippy` | exit 0 |
+| `python3 tool/check_repository_policy.py` | exit 0 |
+| `git diff --check` | exit 0 |
+
+New tests cover stage order, packet and byte bounds for several MTUs, fill
+bounds, cancellation, deferred reads, clearing, and, on a packet-preserving
+socket pair, that an immediate read finds a packet the readiness-gated read
+cannot yet see, that an empty immediate read never hides a later packet from
+the awaited read, and that EOF is left to the awaited read.
+
+`not_run`: every device test, including the upload comparison and
+`adb shell ip -s link show tun0` drop counts before and after an upload;
+Android armv7/x86-64 Clippy; Kotlin and Flutter checks (no Kotlin, Dart or
+protobuf change); Windows and macOS checks (no desktop source change);
+isolated VPN lifecycle, leak and performance-lab tests. No device throughput
+improvement is claimed until the device comparison runs.
+
 ---
 
 WARP is a trademark and/or registered trademark of Cloudflare, Inc. in the United States and other jurisdictions.
