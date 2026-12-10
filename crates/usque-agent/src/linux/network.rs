@@ -322,6 +322,32 @@ pub fn create_tun(resources: &mut Resources) -> io::Result<File> {
     Ok(file)
 }
 
+/// Transmit queue length of the owned TUN. The tun driver sizes its packet
+/// ring from this value and drops packets once the ring is full instead of
+/// throttling the sender: it orphans each packet, so TCP small-queue limits
+/// never slow local TCP. The kernel default of 500 overflows during ordinary
+/// inner TCP bursts, and the resulting loss caps upload on higher-RTT paths.
+const TUN_TX_QUEUE_LENGTH: u32 = 4_096;
+const IFLA_TXQLEN: u16 = 13;
+
+/// Enlarge the owned TUN's packet ring. The interface also works at the
+/// kernel default, so callers treat a failure as a performance warning. The
+/// setting belongs to the owned interface and disappears with it.
+pub fn set_tx_queue_length(resources: &Resources) -> io::Result<()> {
+    let index = required_index(resources)?;
+    request_ack(RTM_NEWLINK, 0, tx_queue_length_request(index))
+}
+
+fn tx_queue_length_request(index: u32) -> Vec<u8> {
+    let mut payload = link_message(index, 0, 0);
+    attribute(
+        &mut payload,
+        IFLA_TXQLEN,
+        &TUN_TX_QUEUE_LENGTH.to_ne_bytes(),
+    );
+    payload
+}
+
 pub fn verify_interface(resources: &Resources) -> io::Result<Option<u32>> {
     let index = interface_index(&resources.interface_name)?;
     if index == 0 {
@@ -1148,6 +1174,21 @@ mod tests {
             "returned before consuming the terminal reply"
         );
         result
+    }
+
+    #[test]
+    fn tun_transmit_queue_request_changes_only_the_owned_link_queue_length() {
+        let request = tx_queue_length_request(7);
+        // ifinfomsg: family, padding, type, index, flags and change mask.
+        assert_eq!(&request[..4], &[0; 4]);
+        assert_eq!(native_u32(&request[4..8]).unwrap(), 7);
+        assert_eq!(native_u32(&request[8..12]).unwrap(), 0);
+        assert_eq!(native_u32(&request[12..16]).unwrap(), 0);
+        let attributes = attributes(&request[16..]).unwrap();
+        assert_eq!(attributes.len(), 1);
+        assert_eq!(attributes[0].0, IFLA_TXQLEN);
+        assert_eq!(native_u32(attributes[0].1).unwrap(), TUN_TX_QUEUE_LENGTH);
+        const { assert!(TUN_TX_QUEUE_LENGTH > 500, "larger than the kernel default") };
     }
 
     #[test]

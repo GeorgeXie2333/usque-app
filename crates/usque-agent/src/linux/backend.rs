@@ -152,6 +152,12 @@ impl Backend for NativeBackend {
                 self.owned_resources
                     .retain(|r| r.route_table != resources.route_table);
                 self.owned_resources.push(resources.clone());
+                if let Err(error) = network::set_tx_queue_length(resources) {
+                    tracing::warn!(
+                        kind = ?error.kind(),
+                        "Linux TUN transmit queue stays at the kernel default"
+                    );
+                }
             }
             Step::Addresses => network::configure(
                 resources,
