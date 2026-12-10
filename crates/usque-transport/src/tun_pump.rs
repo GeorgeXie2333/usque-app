@@ -3,11 +3,15 @@
 //! Platform pumps own their descriptors and readiness. These helpers only
 //! decide how many already-ready packets one wakeup may move, so Android and
 //! desktop pumps apply the same packet, byte and time bounds in both
-//! directions. No helper performs I/O, waits, or allocates per packet.
+//! directions. [`TunReadStage`] lets a pump keep reading a TUN device while an
+//! earlier upload batch is still being admitted. No helper performs I/O,
+//! waits, or allocates per packet.
 mod read_slab;
+mod read_stage;
 mod ready_write;
 
 pub use read_slab::TunReadSlab;
+pub use read_stage::{TunReadStage, fill_stage};
 pub use ready_write::{ReadyDrainError, ReadyDrainStop, ReadyWriteEvent, drain_ready_packets};
 
 use std::time::{Duration, Instant};

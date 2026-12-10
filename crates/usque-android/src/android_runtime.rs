@@ -19,9 +19,10 @@ use usque_transport::{
 
 use crate::exit_probe_task::{ExitProbeTask, run_probe};
 use crate::session_pump::{SessionDataEvent, next_session_data, wait_pending};
+use crate::tun_reads::{read_packet, read_ready_packet, read_staged_packet_now};
 use usque_transport::tun_pump::{
-    ReadyBatch, ReadyDrainError, ReadyDrainStop, ReadyRead, ReadyWriteEvent, TunReadSlab,
-    collect_ready_packets, drain_ready_packets,
+    ReadyBatch, ReadyDrainError, ReadyDrainStop, ReadyWriteEvent, TunReadSlab, TunReadStage,
+    drain_ready_packets, fill_stage,
 };
 
 use super::{
@@ -796,6 +797,8 @@ struct PendingPacketIo<'a, F> {
     send: std::pin::Pin<&'a mut Option<F>>,
     write: Option<&'a [u8]>,
     observer: Option<&'a usque_transport::TunWriteObserver>,
+    /// The upload stage still has room for one more device read.
+    read: bool,
 }
 
 async fn next_owned_session_data<F: Future<Output = Result<(), TransportError>>>(
@@ -810,8 +813,8 @@ async fn next_owned_session_data<F: Future<Output = Result<(), TransportError>>>
         send: pending_send,
         write: pending_write,
         observer,
+        read: can_read,
     } = pending;
-    let can_read = pending_send.as_ref().get_ref().is_none();
     let allocated = match packet_slab.prepare(slot_size) {
         Ok(allocated) => allocated,
         Err(error) => return SessionDataEvent::PreparationError(error),
@@ -867,12 +870,14 @@ async fn run_session(
     timeline_generation: u64,
 ) {
     let mut packet_slab = TunReadSlab::new();
+    let mut read_stage = TunReadStage::new();
     let mut ticker = interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_sample = Instant::now();
     let mut last_traffic = TrafficSnapshot::default();
-    // These slots hold at most one packet per direction. The send future stays
-    // pinned in-place across ticks; it is neither re-enqueued nor heap-boxed.
+    // Uploads hold a bounded stage plus one pending admission batch; downloads
+    // hold at most one packet. The send future stays pinned in-place across
+    // ticks; it is neither re-enqueued nor heap-boxed.
     let mut pending_send = std::pin::pin!(None);
     let mut pending_write: Option<bytes::Bytes> = None;
     let mut write_observer = tun_io.as_ref().and_then(TunPacketIo::write_observer);
@@ -881,6 +886,14 @@ async fn run_session(
 
     loop {
         let mut completed_write = None;
+        // Admit staged uploads one ordered batch at a time. Reading does not
+        // wait for this admission, so the device ring keeps draining meanwhile.
+        if pending_send.as_ref().get_ref().is_none()
+            && let Some(io) = tun_io.as_ref()
+            && let Some(batch) = read_stage.take_batch()
+        {
+            pending_send.set(Some(io.start_send_mut_batch(batch)));
+        }
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => break,
@@ -890,6 +903,7 @@ async fn run_session(
                     || matches!(&command, RuntimeCommand::Reconfigure { profile: next, .. } if next.frontends.tunnel != profile.frontends.tunnel || (next.vpn_gate != profile.vpn_gate || next.chain_exit != profile.chain_exit))
                 {
                     pending_send.set(None);
+                    read_stage.clear();
                     pending_write = None;
                     write_sample = None;
                 }
@@ -916,7 +930,12 @@ async fn run_session(
                 tun.as_ref(),
                 tun_io.as_mut(),
                 ticker.tick(),
-                PendingPacketIo { send: pending_send.as_mut(), write: pending_write.as_deref(), observer: write_observer.as_ref() },
+                PendingPacketIo {
+                    send: pending_send.as_mut(),
+                    write: pending_write.as_deref(),
+                    observer: write_observer.as_ref(),
+                    read: read_stage.has_room(usize::from(profile.mtu)),
+                },
             ) => match event {
                 SessionDataEvent::Sent(result) => {
                     pending_send.set(None);
@@ -958,23 +977,23 @@ async fn run_session(
                             break;
                         }
                     };
-                    // Move the packets that are already queued in the kernel
-                    // with this wakeup, as one owned and ordered send. The read
-                    // slot stays closed until the whole batch is admitted.
+                    // Move every packet already queued on the device into the
+                    // bounded stage, in device order. The device ring is small
+                    // and drops on overflow, so it must not wait for admission.
                     let slot_size = usize::from(profile.mtu);
-                    let mut budget = ReadyBatch::new();
-                    budget.completed(packet.len());
-                    let mut packets = vec![packet];
+                    read_stage.push(packet);
                     if let Some(tun) = tun.as_ref() {
-                        collect_ready_packets(
-                            &mut packets,
-                            &mut budget,
+                        let mut allocations = 0;
+                        fill_stage(
+                            &mut read_stage,
                             slot_size,
                             || cancellation.is_cancelled(),
-                            || read_ready_packet(tun, &mut packet_slab, slot_size, io),
+                            || read_ready_packet(tun, &mut packet_slab, slot_size, &mut allocations),
                         );
+                        for _ in 0..allocations {
+                            io.record_platform_packet_buffer_allocation();
+                        }
                     }
-                    pending_send.set(Some(io.start_send_mut_batch(packets)));
                 }
                 SessionDataEvent::TunnelReceive(received) => {
                     let Some(received) = received else { continue; };
@@ -1025,9 +1044,17 @@ async fn run_session(
         // Drain only ready packets; the existing pending slot retains a
         // WouldBlock/budget remainder without combining distinct IP packets.
         if let (Some(tun), Some(io)) = (tun.as_ref(), tun_io.as_mut()) {
+            let slot_size = usize::from(profile.mtu);
+            let mut allocations = 0;
             let mut batch = ReadyBatch::new();
             if let Some(bytes) = completed_write {
                 batch.completed(bytes);
+                fill_stage(
+                    &mut read_stage,
+                    slot_size,
+                    || cancellation.is_cancelled(),
+                    || read_staged_packet_now(tun, &mut packet_slab, slot_size, &mut allocations),
+                );
             }
             let sample = &mut write_sample;
             let observer = write_observer.as_ref().map(|observer| {
@@ -1046,12 +1073,34 @@ async fn run_session(
                 || cancellation.is_cancelled(),
                 || io.try_receive_packet(),
                 |packet| {
-                    tun.try_io(tokio::io::Interest::WRITABLE, |inner| {
+                    let written = tun.try_io(tokio::io::Interest::WRITABLE, |inner| {
                         write_packet_once(inner, packet, write_observer.as_ref())
-                    })
+                    });
+                    if written.is_ok() {
+                        // A TUN write runs the local TCP stack's ACK processing
+                        // synchronously; the segments it releases are already in
+                        // the device ring. Take them before the next write adds more.
+                        fill_stage(
+                            &mut read_stage,
+                            slot_size,
+                            || cancellation.is_cancelled(),
+                            || {
+                                read_staged_packet_now(
+                                    tun,
+                                    &mut packet_slab,
+                                    slot_size,
+                                    &mut allocations,
+                                )
+                            },
+                        );
+                    }
+                    written
                 },
                 observer,
             );
+            for _ in 0..allocations {
+                io.record_platform_packet_buffer_allocation();
+            }
             match result {
                 Ok(ReadyDrainStop::Budget) => tokio::task::yield_now().await,
                 Ok(_) => {}
@@ -1667,66 +1716,6 @@ fn set_nonblocking(fd: &OwnedFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-/// One nonblocking read after the awaited first packet. Errors and EOF are not
-/// consumed here: the ordinary awaited read reports them on its next attempt.
-fn read_ready_packet(
-    tun: &AsyncFd<TunFd>,
-    slab: &mut TunReadSlab,
-    slot_size: usize,
-    io: &TunPacketIo,
-) -> ReadyRead<bytes::BytesMut> {
-    match slab.prepare(slot_size) {
-        Ok(true) => io.record_platform_packet_buffer_allocation(),
-        Ok(false) => {}
-        Err(_) => return ReadyRead::Deferred,
-    }
-    let buffer = slab.read_buffer();
-    let read = tun.try_io(tokio::io::Interest::READABLE, |inner| {
-        // SAFETY: the owned nonblocking descriptor and the exclusive slab slot
-        // outlive this synchronous read; the slot is valid for its length.
-        let read =
-            unsafe { libc::read(inner.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
-        if read < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(read as usize)
-        }
-    });
-    match read {
-        Ok(0) => ReadyRead::Deferred,
-        Ok(length) => slab
-            .take_packet(length)
-            .map_or(ReadyRead::Deferred, ReadyRead::Packet),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => ReadyRead::WouldBlock,
-        Err(_) => ReadyRead::Deferred,
-    }
-}
-
-async fn read_packet(tun: &AsyncFd<TunFd>, packet: &mut [u8]) -> io::Result<usize> {
-    loop {
-        let mut ready = tun.readable().await?;
-        match ready.try_io(|inner| {
-            // SAFETY: fd is readable (AsyncFd); packet buffer is writable for
-            // its full length and outlives the read call.
-            let read = unsafe {
-                libc::read(
-                    inner.get_ref().as_raw_fd(),
-                    packet.as_mut_ptr().cast(),
-                    packet.len(),
-                )
-            };
-            if read < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(read as usize)
-            }
-        }) {
-            Ok(result) => return result,
-            Err(_) => continue,
-        }
-    }
 }
 
 fn write_packet_once(
