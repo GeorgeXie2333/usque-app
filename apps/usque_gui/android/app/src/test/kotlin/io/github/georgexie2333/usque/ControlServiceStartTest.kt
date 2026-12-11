@@ -35,6 +35,19 @@ class ControlServiceStartTest {
     }
 
     @Test
+    fun rejectedStartedConnectKeepsARunningProxyOnlySession() {
+        // A proxy-only session owns no TUN; its wanted profile and runtime still own the service.
+        assertEquals(
+            ControlServiceStart.Decision.RETAIN_CURRENT,
+            ControlServiceStart.decide(5, 5, true, true, false, false, false, false),
+        )
+        assertEquals(
+            ControlServiceStart.Decision.STOP_IDLE,
+            ControlServiceStart.decide(5, 5, false, false, false, false, false, false),
+        )
+    }
+
+    @Test
     fun foregroundAdmissionFailureOccursBeforeAnyCallerMutation() {
         val state = mutableMapOf("profile" to "retained", "tunnel" to "owned", "intent" to "existing")
         val before = state.toMap()
