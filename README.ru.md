@@ -303,6 +303,7 @@ Zero Trust изначально использует зарегистриров�
 | Подключение к Proton VPN через WARP | [Руководство WireGuard over MASQUE](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) |
 | Локальные проверки качества | [Network Doctor](docs/network-doctor.md) |
 | Безопасная сборка и проверка изменений | [Участие в разработке](CONTRIBUTING.md) |
+| Разработка с Codex или Claude Code | [Навыки для разработки Usque App](plugins/usque-app/README.md) |
 | Состояние реализации и проверок | [Реализация](docs/IMPLEMENTATION.md) |
 | Сопровождение официального выпуска | [Процесс выпуска](docs/RELEASE.md) |
 

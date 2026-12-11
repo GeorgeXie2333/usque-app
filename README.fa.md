@@ -303,6 +303,7 @@ Zero Trust ابتدا از نشانی‌های ثبت‌شده استفاده م
 | اتصال به Proton VPN از راه WARP | [راهنمای WireGuard over MASQUE](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) |
 | بررسی محلی کیفیت | [Network Doctor](docs/network-doctor.md) |
 | ساخت و آزمودن امن تغییرات | [مشارکت](CONTRIBUTING.md) |
+| مشارکت در توسعه با Codex یا Claude Code | [مهارت‌های توسعهٔ Usque App](plugins/usque-app/README.md) |
 | وضعیت پیاده‌سازی و راستی‌آزمایی | [پیاده‌سازی](docs/IMPLEMENTATION.md) |
 | نگهداری انتشار رسمی | [فرایند انتشار](docs/RELEASE.md) |
 

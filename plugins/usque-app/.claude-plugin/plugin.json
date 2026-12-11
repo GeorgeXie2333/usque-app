@@ -1,0 +1,25 @@
+{
+  "name": "usque-app",
+  "version": "0.1.0",
+  "description": "Development, testing, workstation safety, and packaging skills for contributors to the usque-app repository.",
+  "author": {
+    "name": "GeorgeXie2333"
+  },
+  "homepage": "https://github.com/GeorgeXie2333/usque-app",
+  "repository": "https://github.com/GeorgeXie2333/usque-app",
+  "license": "MIT",
+  "keywords": [
+    "usque-app",
+    "warp",
+    "masque",
+    "vpn",
+    "flutter",
+    "rust",
+    "android",
+    "linux",
+    "macos",
+    "windows",
+    "socks5",
+    "http-proxy"
+  ]
+}
