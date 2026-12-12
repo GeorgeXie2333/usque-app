@@ -2374,8 +2374,20 @@ class UsqueVpnService : VpnService() {
         generation: Long,
         continuous: Boolean,
     ): JSONObject {
+        var lastProgress: String? = null
         while (isCurrent(generation)) {
             val snapshot = JSONObject(NativeEngine.snapshot() ?: error("Missing native snapshot"))
+            val progress = VpnGateFields.startupProgress(snapshot)
+            if (progress != null && progress != lastProgress) {
+                lastProgress = progress
+                mainHandler.post {
+                    if (isCurrent(generation) && !nativeRuntimeActive.get()) {
+                        // The final TUN is still pending. Leave phase and settings ownership with startup.
+                        snapshotState.vpnGateJson = progress
+                        publishSnapshot()
+                    }
+                }
+            }
             if (snapshot.optJSONObject("final_network") != null || !continuous ||
                 snapshot.optString("phase") == "error"
             ) {

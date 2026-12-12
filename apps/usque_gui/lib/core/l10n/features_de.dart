@@ -499,6 +499,27 @@ const Map<String, String> kChainDe = <String, String>{
   'file_busy': 'Eine Dateiauswahl ist bereits geöffnet.',
   'connected': 'Verbunden',
   'connecting': 'Verbindung wird hergestellt',
+  'connecting_warp': 'Verbinde mit WARP',
+  'connecting_node': 'Verbinde mit Proxy-Knoten',
+  'configuring_network': 'Netzwerk wird eingerichtet',
+  'reconnecting_warp': 'Verbinde erneut mit WARP',
+  'reconnecting_node': 'Verbinde erneut mit Proxy-Knoten',
+  'warp_failed': 'WARP-Verbindung fehlgeschlagen',
+  'node_failed': 'Verbindung zum Proxy-Knoten fehlgeschlagen',
+  'node_progress': 'WARP verbunden · Verbinde mit Proxy-Knoten',
+  'node_retry': 'WARP verbunden · Verbinde erneut mit Proxy-Knoten',
+  'node_failure_summary':
+      'WARP-Verbindung erfolgreich · Proxy-Verbindung fehlgeschlagen',
+  'node_error':
+      'Die Verbindung zu WARP war erfolgreich, die zum Proxy-Knoten ist fehlgeschlagen. Prüfe die Einstellungen oder wähle einen anderen Knoten.',
+  'node_auth_error':
+      'Die Verbindung zu WARP war erfolgreich, die Anmeldung am Proxy-Knoten ist fehlgeschlagen. Prüfe die Zugangsdaten des Knotens.',
+  'node_certificate_error':
+      'Die Verbindung zu WARP war erfolgreich, aber das Zertifikat des Proxy-Knotens konnte nicht bestätigt werden. Prüfe die Einstellungen des Knotens.',
+  'node_protocol_error':
+      'Die Verbindung zu WARP war erfolgreich, aber die Aushandlung mit dem Proxy-Knoten ist fehlgeschlagen. Prüfe das Protokoll und die Einstellungen des Knotens.',
+  'unknown_chain_error':
+      'Der fehlgeschlagene Schritt konnte nicht ermittelt werden. Starte die Diagnose.',
   'error': 'Verbindung fehlgeschlagen',
   'no_selection': 'Keine Konfiguration ausgewählt',
   'l4': 'Diese Konfiguration benötigt UDP, das L4 nicht unterstützt.',

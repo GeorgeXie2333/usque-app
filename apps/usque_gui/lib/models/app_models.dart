@@ -2759,8 +2759,15 @@ class EngineSnapshot {
   String? get connectionErrorKey {
     if (phase != ConnectionPhase.error) return null;
     final message = warning?.trim();
-    if (errorCode == null && (message == null || message.isEmpty)) return null;
-    return '${errorCode ?? ''}\u0000${message ?? ''}\u0000${failure?.sanitizedDetail ?? ''}';
+    final chainError = chainExit.stage == 'error'
+        ? '${chainExit.failureSource ?? ''}\u0000${chainExit.failure ?? ''}'
+        : null;
+    if (errorCode == null &&
+        (message == null || message.isEmpty) &&
+        chainError == null) {
+      return null;
+    }
+    return '${errorCode ?? ''}\u0000${message ?? ''}\u0000${failure?.sanitizedDetail ?? ''}\u0000${chainError ?? ''}';
   }
 
   bool get needsDisconnectCleanup =>

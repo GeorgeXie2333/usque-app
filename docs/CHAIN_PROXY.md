@@ -62,18 +62,27 @@ section warns that apps may use the normal network. Saved changes and drafts
 appear only after they are applied, and anything Usque cannot confirm is shown
 as unknown. Android advice about system blocking is conditional, because Usque
 cannot always tell whether Lockdown is on. A SOCKS5 server accepting a UDP
-association does not mean UDP works end to end. Home shows only the compact
-chain summary and WARP status row; without a separate WARP report it shows the
-known connection stage, or a dash when unknown. Reconnects and failures stay
-visible.
+association does not mean UDP works end to end.
+
+On **Home**, the connection heading identifies the current step during startup
+and recovery. **WARP connection failed** means Usque could not establish or
+restore WARP. Check the network and WARP endpoint. **Proxy node connection
+failed** means WARP was established for that attempt. Check the selected node
+and any authentication or certificate advice in the banner. The session may
+already have closed. If the failed step is unknown, Home shows **Connection
+failed** and you can start diagnostics from the banner.
 
 链式代理编辑页的“当前连接”根据实际运行状态说明当前会话的覆盖范围：仅代理会话
 （包括失败后）只接管使用本地代理的应用；VPN 会话继续遵守显式直连与分应用规则。
 VPN 会话失败且 Kill Switch 未开启时，会提示应用可能改走普通网络。已保存的修改和
 草稿在应用后才会显示；无法确认的状态显示为未知。Usque 无法总是判断 Lockdown 是否
 开启，因此 Android 系统阻断建议使用条件式说明。SOCKS5 服务器接受 UDP 关联，不代表
-端到端 UDP 可用。首页只显示简短的链式摘要和 WARP 状态行；没有单独的 WARP 上报时
-显示已知的连接阶段，未知时显示横线，重连和失败仍会显示。
+端到端 UDP 可用。
+
+连接和重连时，**首页**标题显示正在处理的步骤。若显示 **WARP 连接失败**，请检查
+网络和 WARP 端点。若显示**代理节点连接失败**，说明本次尝试已成功建立 WARP，
+请检查所选节点，并按提示核对登录信息或证书。此时整条连接可能已经关闭。
+无法确定失败环节时，首页显示**连接失败**，可从错误提示启动诊断。
 
 WARP via WireGuard supports generated/imported configurations and editable
 endpoints. See [WARP via WireGuard](WARP_WIREGUARD.md).

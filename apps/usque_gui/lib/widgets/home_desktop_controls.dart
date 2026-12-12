@@ -375,7 +375,7 @@ class _ChainDetails extends StatelessWidget {
         return Text(strings.chain('subtitle'));
       }
       final label = view.enabled || view.live
-          ? view.statusLabel(strings)
+          ? view.homeStatusLabel(strings)
           : null;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,

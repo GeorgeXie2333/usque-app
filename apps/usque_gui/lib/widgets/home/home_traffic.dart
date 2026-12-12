@@ -279,9 +279,11 @@ class _RateReadout extends StatelessWidget {
           children: [
             ExcludeSemantics(child: Icon(icon, size: 14, color: color)),
             const SizedBox(width: 6),
-            Text(
-              label,
-              style: theme.textTheme.bodySmall?.copyWith(color: muted),
+            Flexible(
+              child: Text(
+                label,
+                style: theme.textTheme.bodySmall?.copyWith(color: muted),
+              ),
             ),
           ],
         ),

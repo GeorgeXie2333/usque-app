@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use usque_core::vpngate::{
-    FinalNetworkParameters, GateFailure, GateStage, GateStatus, PreparedProfile,
+    FinalNetworkParameters, GateFailure, GateFailureSource, GateStage, GateStatus, PreparedProfile,
 };
 use usque_openvpn::{Event, NetworkConfig};
 
@@ -31,9 +31,44 @@ mod authentication_tests;
 #[cfg(all(test, feature = "wireguard"))]
 mod wireguard_startup_tests;
 
+#[cfg(test)]
+fn connected_warp() -> RuntimeHealth {
+    RuntimeHealth::Connected {
+        path: RuntimePath {
+            transport: usque_core::Transport::Http3,
+            endpoint_family: usque_core::AddressFamily::Ipv4,
+            ipv4_available: true,
+            ipv6_available: true,
+        },
+        reconnect_count: 0,
+    }
+}
+
 static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const AUTHENTICATION_RETRIES: u8 = 1;
 const WARP_WIREGUARD_TIMEOUTS: [u64; 6] = [3, 4, 5, 5, 5, 5];
+
+pub(crate) fn warp_stage(health: &RuntimeHealth) -> &'static str {
+    match health {
+        RuntimeHealth::Connected { .. } => "connected",
+        RuntimeHealth::Connecting { .. } => "connecting",
+        RuntimeHealth::Reconnecting { .. } => "reconnecting",
+        RuntimeHealth::Failed { .. } => "error",
+    }
+}
+
+/// Preparing an exit can run before the continuous WARP connection is ready.
+/// Only report work on that exit once the underlay has confirmed readiness.
+pub(crate) fn node_progress(status: &mut GateStatus, health: &RuntimeHealth, stage: GateStage) {
+    status.warp_stage = Some(warp_stage(health).into());
+    status.stage = match health {
+        RuntimeHealth::Connected { .. } => stage,
+        RuntimeHealth::Connecting { .. } => GateStage::ConnectingWarp,
+        _ => GateStage::Reconnecting,
+    };
+    status.failure = None;
+    status.failure_source = None;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartupAttempt {
@@ -284,7 +319,6 @@ impl GateDriver {
                         status.send_modify(|s| {
                             s.attempt_count += 1;
                             s.attempting_endpoint = Some(candidate.endpoint.clone());
-                            s.stage = GateStage::ConnectingServer;
                         });
                         let result = Self::start_attempt(
                             profile,
@@ -309,8 +343,8 @@ impl GateDriver {
             .await;
             if let Err(TransportError::VpnGate(failure)) = &result {
                 status.send_modify(|s| {
-                    s.stage = GateStage::Error;
-                    s.failure = Some(*failure);
+                    s.warp_stage = Some(warp_stage(&warp.health_snapshot()).into());
+                    s.mark_error(*failure, s.failure_source_for_attempt());
                     s.attempting_endpoint = None;
                 });
             }
@@ -338,7 +372,7 @@ impl GateDriver {
         )
         .await;
         if let Err(TransportError::VpnGate(reason)) = &result {
-            publish_failure(&status, *reason, None);
+            publish_failure(&status, *reason, None, &warp.health_snapshot());
         }
         result
     }
@@ -361,6 +395,19 @@ impl GateDriver {
         if startup_cancel.is_cancelled() {
             return Err(TransportError::TunnelClosed);
         }
+        status_tx.send_modify(|s| {
+            node_progress(
+                s,
+                &warp.health_snapshot(),
+                if startup_attempt.is_authentication_retry() {
+                    GateStage::Negotiating
+                } else {
+                    GateStage::ConnectingServer
+                },
+            );
+            s.network = None;
+            s.current_profile = profile.summary.clone();
+        });
         let proton_source = profile.summary.as_ref().is_some_and(|summary| {
             summary.source == usque_core::chain_exit::ChainSource::ProtonVpn
         });
@@ -414,16 +461,6 @@ impl GateDriver {
             .ok_or(TransportError::VpnGate(GateFailure::Configuration))?;
         let cancellation = CancellationToken::new();
         let guard = cancellation.clone().drop_guard();
-        status_tx.send_modify(|s| {
-            s.stage = if startup_attempt.is_authentication_retry() {
-                GateStage::Negotiating
-            } else {
-                GateStage::ConnectingServer
-            };
-            s.failure = None;
-            s.network = None;
-            s.current_profile = profile.summary.clone();
-        });
         let status = status_tx.subscribe();
         let (ready_tx, ready_rx) = oneshot::channel();
         let (admission, admitted) = watch::channel(false);
@@ -551,8 +588,7 @@ impl GateDriver {
     pub(crate) fn fail(&self, reason: GateFailure) {
         self.cancel();
         self.status_tx.send_modify(|s| {
-            s.stage = GateStage::Error;
-            s.failure = Some(reason);
+            s.mark_error(reason, s.failure_source_for_attempt());
             s.network = None;
         });
     }
@@ -636,8 +672,12 @@ impl RenewalGuard {
         }
         self.admission.send_replace(false);
         self.status.send_modify(|status| {
-            status.stage = GateStage::Error;
-            status.failure = Some(reason);
+            let source = if status.warp_stage.as_deref() == Some("connected") {
+                Some(GateFailureSource::ProxyNode)
+            } else {
+                status.failure_source_for_attempt()
+            };
+            status.mark_error(reason, source);
             status.network = None;
         });
         self.cancellation.cancel();
@@ -719,6 +759,7 @@ impl Actor {
                 &self.status,
                 reason,
                 self.ready.is_some().then_some(self.startup_attempt),
+                &self.underlay_health.borrow(),
             );
             if let Some(ready) = self.ready.take() {
                 let _ = ready.send(Err(reason));
@@ -835,6 +876,13 @@ impl Actor {
                         self.reconnecting();
                         if let Some(connection) = self.connection.take() { connection.shutdown().await; }
                         let _ = self.native.input().transport_failed(self.generation).await;
+                    } else {
+                        self.status.send_modify(|s| {
+                            s.warp_stage = Some("connected".into());
+                            if s.stage == GateStage::ConnectingWarp {
+                                s.stage = GateStage::ConnectingServer;
+                            }
+                        });
                     }
                 }
                 changed = self.admitted.changed() => {
@@ -860,11 +908,15 @@ impl Actor {
                     NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.status.send_modify(|s| {
                     s.generation = status_generation;
-                    s.stage = if self.startup_attempt.is_authentication_retry() {
-                        GateStage::Negotiating
-                    } else {
-                        GateStage::ConnectingServer
-                    };
+                    node_progress(
+                        s,
+                        &self.underlay_health.borrow(),
+                        if self.startup_attempt.is_authentication_retry() {
+                            GateStage::Negotiating
+                        } else {
+                            GateStage::ConnectingServer
+                        },
+                    );
                 });
                 self.connection = Some(Connection::start(
                     self.warp.clone(),
@@ -987,8 +1039,9 @@ impl Actor {
                     }
                     self.reconnecting();
                 } else if name == "CONNECTING" {
-                    self.status
-                        .send_modify(|s| s.stage = GateStage::Negotiating);
+                    self.status.send_modify(|s| {
+                        node_progress(s, &self.underlay_health.borrow(), GateStage::Negotiating)
+                    });
                 }
             }
             Event::Stopped => return Err(GateFailure::Transport),
@@ -1226,6 +1279,8 @@ impl Actor {
                 GateStage::ConfiguringNetwork
             };
             s.failure = None;
+            s.failure_source = None;
+            s.warp_stage = Some(warp_stage(&self.underlay_health.borrow()).into());
             s.active_endpoint = admitted.then_some(self.remote);
             if admitted {
                 s.attempting_endpoint = None;
@@ -1245,11 +1300,15 @@ impl Actor {
         }
         self.connected = false;
         self.status.send_modify(|s| {
-            s.stage = if self.startup_attempt.is_authentication_retry() && self.ready.is_some() {
-                GateStage::Negotiating
-            } else {
-                GateStage::Reconnecting
-            };
+            node_progress(
+                s,
+                &self.underlay_health.borrow(),
+                if self.startup_attempt.is_authentication_retry() && self.ready.is_some() {
+                    GateStage::Negotiating
+                } else {
+                    GateStage::Reconnecting
+                },
+            );
         });
         if let Some(channels) = &self.channels {
             let path = self.path();
@@ -1269,6 +1328,7 @@ fn publish_failure(
     status: &watch::Sender<GateStatus>,
     reason: GateFailure,
     startup_attempt: Option<StartupAttempt>,
+    health: &RuntimeHealth,
 ) {
     // Only failures eligible for another startup attempt are hidden. Established
     // failures and the last failed attempt still reach normal chain cleanup.
@@ -1276,8 +1336,18 @@ fn publish_failure(
         return;
     }
     status.send_modify(|s| {
-        s.stage = GateStage::Error;
-        s.failure = Some(reason);
+        s.warp_stage = Some(warp_stage(health).into());
+        let source = match reason {
+            GateFailure::Configuration | GateFailure::Cleanup => Some(GateFailureSource::Local),
+            _ if s.failure_source.is_some() => s.failure_source,
+            _ if matches!(health, RuntimeHealth::Connected { .. })
+                && s.stage == GateStage::Connected =>
+            {
+                Some(GateFailureSource::ProxyNode)
+            }
+            _ => s.failure_source_for_attempt(),
+        };
+        s.mark_error(reason, source);
         s.network = None;
     });
 }

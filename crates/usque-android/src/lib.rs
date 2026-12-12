@@ -3970,7 +3970,7 @@ struct NativeSnapshot {
 impl NativeSnapshot {
     #[cfg(any(test, target_os = "android"))]
     fn finish_runtime(&mut self, mut gate: usque_core::vpngate::GateStatus) {
-        use usque_core::vpngate::{GateFailure, GateStage};
+        use usque_core::vpngate::{GateFailure, GateFailureSource, GateStage};
         self.ads_rule_revision.clear();
         self.active_frontends.clear();
         self.active_listeners.clear();
@@ -3981,12 +3981,16 @@ impl NativeSnapshot {
         self.upload_bytes_per_second = 0;
         self.network_quality = None;
         if gate.stage != GateStage::Disabled {
+            if self.phase == "error" {
+                let source = if self.error_code.as_deref() == Some("ANDROID_RUNTIME_FAILED") {
+                    gate.failure_source.or(Some(GateFailureSource::Local))
+                } else {
+                    gate.failure_source_for_attempt()
+                };
+                gate.mark_error(gate.failure.unwrap_or(GateFailure::Transport), source);
+            }
             gate.warp_stage = Some("disconnected".into());
             gate.network = None;
-            if self.phase == "error" {
-                gate.stage = GateStage::Error;
-                gate.failure.get_or_insert(GateFailure::Transport);
-            }
         }
         self.vpn_gate = Some(gate);
     }
@@ -4566,6 +4570,7 @@ mod tests {
             snapshot.finish_runtime(GateStatus {
                 stage: GateStage::Error,
                 warp_stage: Some("error".into()),
+                failure_source: Some(usque_core::vpngate::GateFailureSource::Warp),
                 failure: Some(GateFailure::Transport),
                 ..Default::default()
             });
@@ -4575,7 +4580,25 @@ mod tests {
             assert_eq!(wire["failure"]["retryable"], false);
             assert_eq!(wire["vpn_gate"]["warp_stage"], "disconnected");
             assert_eq!(wire["vpn_gate"]["failure"], "transport");
+            assert_eq!(wire["vpn_gate"]["failure_source"], "warp");
         }
+    }
+
+    #[test]
+    fn android_interface_error_during_reconnect_is_local() {
+        use usque_core::vpngate::{GateFailureSource, GateStage, GateStatus};
+        let mut snapshot = super::NativeSnapshot::disconnected();
+        snapshot.phase = "error".into();
+        snapshot.error_code = Some("ANDROID_RUNTIME_FAILED".into());
+        snapshot.finish_runtime(GateStatus {
+            stage: GateStage::Reconnecting,
+            warp_stage: Some("connected".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            snapshot.vpn_gate.unwrap().failure_source,
+            Some(GateFailureSource::Local)
+        );
     }
 
     #[test]
@@ -4599,7 +4622,7 @@ mod tests {
             });
             snapshot.network_quality = Some(network_quality_value(&quality));
             snapshot.finish_runtime(GateStatus {
-                stage: GateStage::Connected,
+                stage: GateStage::Negotiating,
                 warp_stage: Some("connected".into()),
                 failure: reason,
                 ..Default::default()
@@ -4610,6 +4633,7 @@ mod tests {
             assert!(wire.get("network_quality").is_none());
             assert_eq!(wire["vpn_gate"]["stage"], "error");
             assert_eq!(wire["vpn_gate"]["warp_stage"], "disconnected");
+            assert_eq!(wire["vpn_gate"]["failure_source"], "proxy_node");
             assert_eq!(
                 wire["vpn_gate"]["failure"],
                 serde_json::to_value(reason.unwrap_or(GateFailure::Transport)).unwrap()

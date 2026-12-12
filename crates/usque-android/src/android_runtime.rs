@@ -1127,10 +1127,12 @@ async fn run_session(
         true,
     );
     gate_context.exit_probe.cancel();
+    // Preserve the failing hop before cancellation changes underlay health.
+    let final_gate = tunnel.gate_status();
     cancellation.cancel();
     tunnel.cancel_immediately();
     if let Ok(mut snapshot) = status.lock() {
-        snapshot.finish_runtime(tunnel.gate_status());
+        snapshot.finish_runtime(final_gate);
     }
     pending_send.set(None);
     drop(pending_write.take());
@@ -1163,7 +1165,7 @@ async fn handle_runtime_command(
                 gate_context.exit_probe.cancel();
                 detach_tun_locked(tunnel, tun, tun_io);
                 tunnel
-                    .fail_gate(usque_core::vpngate::GateFailure::Configuration)
+                    .fail_local_gate(usque_core::vpngate::GateFailure::Configuration)
                     .await;
                 update_health(status, tunnel, profile);
                 update_frontends(status, tunnel);

@@ -27,6 +27,8 @@ void main() {
     required ConnectionPhase phase,
     String chainStage = 'disabled',
     String gateStage = 'disabled',
+    String? warpStage,
+    String? failureSource,
     bool enabled = true,
     bool profile = false,
     bool server = false,
@@ -35,11 +37,13 @@ void main() {
     chainEnabled: enabled,
     chainStage: chainStage,
     gateStage: gateStage,
+    warpStage: warpStage,
+    failureSource: failureSource,
     hasCurrentProfile: profile,
     hasGateServer: server,
   );
 
-  test('home chain status uses one sentence for every exit', () {
+  test('home names the same steps for legacy and current exits', () {
     final preparing = status(
       phase: ConnectionPhase.preparing,
       gateStage: 'connecting_server',
@@ -53,12 +57,12 @@ void main() {
       chainStage: 'negotiating',
       gateStage: 'disabled',
     );
-    expect(preparing.labelKey, 'connecting');
+    expect(preparing.labelKey, 'connecting_node');
     expect(preparing.chainCatalog, isTrue);
-    expect(connecting.labelKey, preparing.labelKey);
+    expect(connecting.labelKey, 'connecting_warp');
     expect(negotiating.labelKey, preparing.labelKey);
     expect(preparing.mode, RingMode.scan);
-    expect(preparing.label(strings), strings.chain('connecting'));
+    expect(preparing.label(strings), strings.chain('connecting_node'));
     expect(preparing.label(strings), isNot(strings.get('preparing')));
     expect(preparing.label(strings), isNot('Connecting to VPN Gate'));
 
@@ -70,7 +74,7 @@ void main() {
       phase: ConnectionPhase.reconnecting,
       gateStage: 'configuring_network',
     );
-    expect(applying.labelKey, 'connecting');
+    expect(applying.labelKey, 'configuring_network');
     expect(reapplying.labelKey, applying.labelKey);
     expect(applying.mode, RingMode.scan);
     expect(applying.drivesHome, isTrue);
@@ -107,6 +111,86 @@ void main() {
     expect(off.showChainRow, isFalse);
     expect(off.drivesHome, isFalse);
   });
+
+  test('recovery and partial progress do not invent a healthy WARP hop', () {
+    for (final (stage, warp, key) in [
+      ('reconnecting', 'reconnecting', 'reconnecting_warp'),
+      ('reconnecting', 'connecting', 'reconnecting_warp'),
+      ('reconnecting', 'connected', 'reconnecting_node'),
+      ('reconnecting', null, 'reconnecting'),
+      ('reconnecting', 'unknown', 'reconnecting'),
+      ('negotiating', 'reconnecting', 'reconnecting_warp'),
+      ('connected', 'reconnecting', 'reconnecting_warp'),
+      ('connecting_server', 'connecting', 'reconnecting_warp'),
+      ('connecting_server', 'error', 'reconnecting'),
+      ('negotiating', 'disconnected', 'reconnecting'),
+      ('connecting_server', null, 'reconnecting_node'),
+      ('negotiating', 'connected', 'reconnecting_node'),
+    ]) {
+      final reading = status(
+        phase: ConnectionPhase.reconnecting,
+        chainStage: stage,
+        warpStage: warp,
+      );
+      expect(reading.labelKey, key, reason: '$stage / $warp');
+      expect(reading.mode, RingMode.scan);
+    }
+  });
+
+  test(
+    'failure attribution survives cleanup and falls back on old engines',
+    () {
+      for (final field in ['chain_exit', 'vpn_gate']) {
+        for (final (source, expected) in [
+          ('warp', 'warp_failed'),
+          ('proxy_node', 'node_failed'),
+          ('local', 'error'),
+          ('unknown', 'error'),
+          (12, 'error'),
+          (null, 'error'),
+        ]) {
+          final chain = EngineSnapshot.fromMap({
+            'phase': 'error',
+            field: {
+              'stage': 'error',
+              'warp_stage': 'disconnected',
+              'failure': 'transport',
+              'failure_source': ?source,
+            },
+          }).chainExit;
+          final reading = status(
+            phase: ConnectionPhase.error,
+            chainStage: chain.stage,
+            warpStage: chain.warpStage,
+            failureSource: chain.failureSource,
+          );
+          expect(reading.labelKey, expected, reason: '$field / $source');
+          expect(reading.mode, RingMode.fault);
+          expect(reading.tone, StatusTone.danger);
+        }
+      }
+      expect(
+        status(phase: ConnectionPhase.error, failureSource: 'warp').labelKey,
+        'warp_failed',
+      );
+      expect(
+        status(
+          phase: ConnectionPhase.error,
+          chainStage: 'error',
+          warpStage: 'connected',
+        ).labelKey,
+        'error',
+      );
+      expect(
+        status(
+          phase: ConnectionPhase.connected,
+          chainStage: 'connected',
+          failureSource: 'proxy_node',
+        ).labelKey,
+        'connected',
+      );
+    },
+  );
 
   for (final legacyGate in [false, true]) {
     for (final phase in [
@@ -226,6 +310,7 @@ void main() {
           EngineSnapshot sample({
             String? warp,
             String? legacyWarp,
+            String? failureSource,
             String phase = 'connected',
             String stage = 'connected',
           }) => EngineSnapshot.fromMap({
@@ -234,6 +319,7 @@ void main() {
             'chain_exit': {
               'stage': stage,
               'warp_stage': ?warp,
+              'failure_source': ?failureSource,
               'current_profile': {
                 'id': 'exit',
                 'revision': 'r1',
@@ -280,7 +366,15 @@ void main() {
           for (final (snapshot, label) in [
             (
               sample(phase: 'preparing', stage: 'connecting_server'),
-              app.strings.get('connected'),
+              app.strings.chain('node_progress'),
+            ),
+            (
+              sample(
+                phase: 'reconnecting',
+                stage: 'reconnecting',
+                warp: 'connected',
+              ),
+              app.strings.chain('node_retry'),
             ),
             (
               sample(
@@ -289,7 +383,16 @@ void main() {
                 warp: 'reconnecting',
                 legacyWarp: 'connected',
               ),
-              app.strings.get('reconnecting'),
+              'WARP: ${app.strings.get('reconnecting')}',
+            ),
+            (
+              sample(
+                phase: 'error',
+                stage: 'error',
+                warp: 'disconnected',
+                failureSource: 'proxy_node',
+              ),
+              app.strings.chain('node_failure_summary'),
             ),
             (
               sample(
@@ -298,18 +401,18 @@ void main() {
                 warp: 'disconnected',
                 legacyWarp: 'connected',
               ),
-              app.strings.get('disconnected'),
+              'WARP: ${app.strings.get('disconnected')}',
             ),
-            (sample(phase: 'error', stage: 'error'), '—'),
+            (sample(phase: 'error', stage: 'error'), 'WARP: —'),
             (
               sample(phase: 'disconnected', legacyWarp: 'connected'),
-              app.strings.get('disconnected'),
+              'WARP: ${app.strings.get('disconnected')}',
             ),
           ]) {
             app.snapshot = snapshot;
             app.selectSection(AppSection.home);
             await tester.pumpAndSettle();
-            expect(find.text('WARP: $label'), findsOneWidget);
+            expect(find.text(label), findsOneWidget);
             expect(tester.takeException(), isNull);
           }
           await tester.pumpWidget(const SizedBox());
@@ -317,6 +420,51 @@ void main() {
         variant: TargetPlatformVariant.only(TargetPlatform.android),
       );
     }
+  }
+
+  for (final locale in LocalePreference.values) {
+    if (locale == LocalePreference.system) continue;
+    testWidgets(
+      'failed hop survives banner dismissal at 200% text in ${locale.name}',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(360, 820);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final app = AppController(FakeEngineClient())
+          ..localePreference = locale
+          ..sharedNetwork = UsqueProfile.defaultProfile().copyWith(
+            chainExit: custom,
+          )
+          ..snapshot = const EngineSnapshot(
+            phase: ConnectionPhase.error,
+            errorCode: 'AUTHENTICATION_FAILED',
+            chainExit: ChainExitStatus(
+              stage: 'error',
+              warpStage: 'disconnected',
+              failure: 'authentication',
+              failureSource: 'proxy_node',
+            ),
+          );
+        addTearDown(app.dispose);
+        await tester.pumpWidget(
+          workflowHost(
+            app,
+            dark: true,
+            scale: 2,
+            home: HomeScreen(controller: app),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(app.strings.chain('node_auth_error')), findsOneWidget);
+        app.clearError();
+        await tester.pumpAndSettle();
+        expect(find.text(app.strings.chain('node_auth_error')), findsNothing);
+        expect(find.text(app.strings.chain('node_failed')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
   }
 
   testWidgets('Home names the chain once beside each layout\'s headline', (
@@ -349,8 +497,8 @@ void main() {
         workflowHost(app, home: HomeScreen(controller: app)),
       );
       await tester.pumpAndSettle();
-      // The phone summary leaves the status to the headline below it; the
-      // desktop chain row repeats it beside its switch.
+      // While the exit is being reached, both layouts use the existing
+      // status line to show the result of the first hop.
       expect(
         find.text(label),
         findsNWidgets(copies ?? (mobile ? 1 : 2)),
@@ -371,6 +519,7 @@ void main() {
         find.textContaining('WARP →'),
         row && mobile ? findsOneWidget : findsNothing,
       );
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     }
 
@@ -390,7 +539,9 @@ void main() {
             vpnGate: VpnGateStatus(stage: 'connecting_server'),
           ),
           vpnGate,
-          strings.chain('connecting'),
+          strings.chain('connecting_node'),
+          copies: 1,
+          present: [strings.chain('node_progress')],
           absent: [strings.get('preparing'), 'Connecting to VPN Gate'],
         );
         await expectStatus(
@@ -400,8 +551,8 @@ void main() {
             vpnGate: VpnGateStatus(stage: 'connecting_warp'),
           ),
           vpnGate,
-          strings.chain('connecting'),
-          absent: [strings.get('preparing'), 'Connecting to WARP'],
+          strings.chain('connecting_warp'),
+          absent: [strings.get('preparing'), strings.chain('node_progress')],
         );
         await expectStatus(
           size,
@@ -410,7 +561,7 @@ void main() {
             vpnGate: VpnGateStatus(stage: 'configuring_network'),
           ),
           vpnGate,
-          strings.chain('connecting'),
+          strings.chain('configuring_network'),
           absent: [strings.get('connected'), 'Applying network settings'],
         );
         await expectStatus(
@@ -420,8 +571,40 @@ void main() {
             chainExit: ChainExitStatus(stage: 'negotiating'),
           ),
           custom,
-          strings.chain('connecting'),
+          strings.chain('reconnecting_node'),
+          copies: 1,
+          present: [strings.chain('node_retry')],
           absent: [strings.get('reconnecting'), 'Connecting to VPN Gate'],
+        );
+        await expectStatus(
+          size,
+          const EngineSnapshot(
+            phase: ConnectionPhase.error,
+            chainExit: ChainExitStatus(
+              stage: 'error',
+              warpStage: 'disconnected',
+              failureSource: 'warp',
+            ),
+          ),
+          custom,
+          strings.chain('warp_failed'),
+          absent: [strings.chain('node_failure_summary')],
+        );
+        await expectStatus(
+          size,
+          const EngineSnapshot(
+            phase: ConnectionPhase.error,
+            chainExit: ChainExitStatus(
+              stage: 'error',
+              warpStage: 'disconnected',
+              failureSource: 'proxy_node',
+            ),
+          ),
+          custom,
+          strings.chain('node_failed'),
+          copies: 1,
+          present: [strings.chain('node_failure_summary')],
+          absent: [strings.chain('warp_failed'), 'WARP: Disconnected'],
         );
         await expectStatus(
           size,

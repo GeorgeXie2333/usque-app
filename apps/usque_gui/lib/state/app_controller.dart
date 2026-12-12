@@ -768,6 +768,17 @@ class AppController extends ChangeNotifier {
     if (value.isConnected || value.phase == ConnectionPhase.disconnected) {
       _proxyCleanupIntent = null;
       if (_lastErrorFromConnection) lastError = null;
+    } else if (_lastErrorFromConnection &&
+        value.isTransitional &&
+        const {
+          'connecting_warp',
+          'connecting_server',
+          'negotiating',
+          'configuring_network',
+          'reconnecting',
+        }.contains(value.chainExit.stage)) {
+      // Recovery may start in the engine without a local Retry command.
+      lastError = null;
     }
     if (becameConnected && initialized) {
       unawaited(maintainAdsRules());
@@ -835,12 +846,7 @@ class AppController extends ChangeNotifier {
     if (!_lastErrorFromConnection && key == snapshot.connectionErrorKey) {
       return null;
     }
-    return userFacingFailure(
-      strings,
-      code: next.errorCode,
-      details: next.warning,
-      protonContext: next.failure?.sanitizedDetail,
-    );
+    return userFacingConnectionFailure(strings, next);
   }
 
   String? lastNotice;
@@ -2074,6 +2080,7 @@ class AppController extends ChangeNotifier {
     );
     _pendingConnection = start;
     _dismissedConnectionErrorKey = null;
+    final previousFailure = snapshot.phase == ConnectionPhase.error;
     snapshot = EngineSnapshot(
       phase: retry && snapshot.phase == ConnectionPhase.degraded
           ? ConnectionPhase.reconnecting
@@ -2083,8 +2090,8 @@ class AppController extends ChangeNotifier {
           : null,
       dataPlane: retry ? snapshot.dataPlane : null,
       l4: retry ? snapshot.l4 : null,
-      vpnGate: snapshot.vpnGate,
-      chainExit: snapshot.chainExit,
+      vpnGate: previousFailure ? const VpnGateStatus() : snapshot.vpnGate,
+      chainExit: previousFailure ? const ChainExitStatus() : snapshot.chainExit,
       killSwitchState: snapshot.killSwitchState,
       tunnelInterfacePresent: snapshot.tunnelInterfacePresent,
       platformLockdown: snapshot.platformLockdown,
@@ -3278,6 +3285,14 @@ class AppController extends ChangeNotifier {
       if (preservesActiveSession) {
         snapshot = connectionStart.latest;
         unawaited(refreshSnapshot(silent: true));
+        // An observed chain failure is more specific than the Connect RPC's
+        // generic error. Keep that banner until the new read supersedes it.
+        if (connectionStart.sawChange &&
+            snapshot.phase == ConnectionPhase.error &&
+            snapshot.chainExit.stage == 'error' &&
+            _lastErrorFromConnection) {
+          return false;
+        }
         // The observed session can settle a fresh Connect whose reply was lost.
         if (connectionStart.dispatched &&
             (connectionStart.initial.phase == ConnectionPhase.disconnected ||

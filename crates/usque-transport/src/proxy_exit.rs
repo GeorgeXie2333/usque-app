@@ -22,7 +22,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 use usque_core::chain_exit::{ChainProtocol, ImportSecrets, ProxyAuthMode, ProxyProfile};
-use usque_core::vpngate::{GateFailure, GateStage, GateStatus, PreparedProfile};
+use usque_core::vpngate::{GateFailure, GateFailureSource, GateStage, GateStatus, PreparedProfile};
 
 pub(crate) struct ProxyDialer {
     pub(crate) network: crate::InternalNetwork,
@@ -74,7 +74,11 @@ impl ProxyDialer {
         };
         let status = status.unwrap_or_else(|| watch::channel(GateStatus::default()).0);
         status.send_modify(|s| {
-            s.stage = GateStage::ConnectingServer;
+            crate::vpngate::node_progress(
+                s,
+                &network.health_snapshot(),
+                GateStage::ConnectingServer,
+            );
             s.current_profile = prepared.summary.clone();
             s.attempting_endpoint = Some(config.endpoint.clone());
             s.attempt_count = 1;
@@ -108,11 +112,26 @@ impl ProxyDialer {
     }
 
     pub(crate) async fn verify(&self, deadline: Instant) -> Result<(), DialError> {
+        self.status.send_modify(|s| {
+            let stage = if s.stage == GateStage::Reconnecting {
+                GateStage::Reconnecting
+            } else {
+                GateStage::ConnectingServer
+            };
+            crate::vpngate::node_progress(s, &self.network.health_snapshot(), stage);
+        });
         let deadline = deadline.min(Instant::now() + std::time::Duration::from_secs(10));
         let (mut stream, _) = self
             .server(deadline, &self.cancellation, FlowClass::Business)
             .await?;
         if self.config.protocol == ChainProtocol::Socks5 {
+            self.status.send_modify(|s| {
+                crate::vpngate::node_progress(
+                    s,
+                    &self.network.health_snapshot(),
+                    GateStage::Negotiating,
+                );
+            });
             self.authenticate(&mut stream, deadline, &self.cancellation)
                 .await?;
         }
@@ -125,6 +144,8 @@ impl ProxyDialer {
                 GateStage::ConfiguringNetwork
             };
             s.failure = None;
+            s.failure_source = None;
+            s.warp_stage = Some("connected".into());
             s.attempting_endpoint = None;
         });
         Ok(())
@@ -132,8 +153,14 @@ impl ProxyDialer {
 
     pub(crate) fn fail(&self, failure: GateFailure) {
         self.status.send_modify(|s| {
-            s.failure = Some(failure);
-            s.stage = GateStage::Error;
+            let source = if matches!(failure, GateFailure::Authentication | GateFailure::Protocol) {
+                // A proxy response is evidence the WARP leg was usable, even
+                // if the connection starts closing before status is read.
+                Some(GateFailureSource::ProxyNode)
+            } else {
+                s.failure_source_for_attempt()
+            };
+            s.mark_error(failure, source);
             s.network = None;
         });
         self.cancellation.cancel();

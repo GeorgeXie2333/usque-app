@@ -41,6 +41,7 @@ class ChainExitPresentation {
     required this.live,
     required this.savedKey,
     required this.statusKey,
+    required this.homeStepKey,
     required this.chainCatalog,
     required this.tone,
   });
@@ -59,6 +60,8 @@ class ChainExitPresentation {
       gateStage: gate.stage,
       hasCurrentProfile: chain.currentProfile != null,
       hasGateServer: gate.server != null,
+      warpStage: chain.warpStage ?? gate.warpStage,
+      failureSource: chain.failureSource,
     );
     final session =
         home.showChainRow && snapshot.phase != ConnectionPhase.disconnected;
@@ -80,7 +83,7 @@ class ChainExitPresentation {
                   ? ChainSelection(id: profile.vpnGate.serverId)
                   : null);
     final (String? key, bool catalog, StatusTone tone) = home.showChainRow
-        ? (home.labelKey, home.chainCatalog, home.tone)
+        ? (home.overallKey, home.chainCatalog, home.tone)
         : profile.chainEnabled
         ? (null, true, StatusTone.neutral)
         : ('disabled', true, StatusTone.neutral);
@@ -91,6 +94,7 @@ class ChainExitPresentation {
       live: live,
       savedKey: savedKey,
       statusKey: key,
+      homeStepKey: home.stepKey,
       chainCatalog: catalog,
       tone: tone,
     );
@@ -121,6 +125,7 @@ class ChainExitPresentation {
 
   /// Null when the session cannot say what the chain is doing.
   final String? statusKey;
+  final String? homeStepKey;
   final bool chainCatalog;
   final StatusTone tone;
 
@@ -135,6 +140,7 @@ class ChainExitPresentation {
           live: live,
           savedKey: savedKey,
           statusKey: statusKey,
+          homeStepKey: homeStepKey,
           chainCatalog: chainCatalog,
           tone: tone,
         );
@@ -145,6 +151,19 @@ class ChainExitPresentation {
       ? strings.chain(statusKey!)
       : strings.get(statusKey!);
 
+  /// Use the existing Home status line to explain the second step. A failed
+  /// attempt is described in the past tense even after WARP is torn down.
+  String? nodeSummary(AppStrings strings) => switch (homeStepKey) {
+    'connecting_node' => strings.chain('node_progress'),
+    'reconnecting_node' => strings.chain('node_retry'),
+    'node_failed' => strings.chain('node_failure_summary'),
+    _ => null,
+  };
+
+  String? homeStatusLabel(AppStrings strings) => homeStepKey == null
+      ? statusLabel(strings)
+      : nodeSummary(strings) ?? strings.chain(homeStepKey!);
+
   @override
   bool operator ==(Object other) =>
       other is ChainExitPresentation &&
@@ -154,6 +173,7 @@ class ChainExitPresentation {
       live == other.live &&
       savedKey == other.savedKey &&
       statusKey == other.statusKey &&
+      homeStepKey == other.homeStepKey &&
       chainCatalog == other.chainCatalog &&
       tone == other.tone;
 
@@ -165,6 +185,7 @@ class ChainExitPresentation {
     live,
     savedKey,
     statusKey,
+    homeStepKey,
     chainCatalog,
     tone,
   );
