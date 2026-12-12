@@ -29,3 +29,13 @@ provide equivalent behavior and the integration regressions pass.
 `src/iface/socket_set.rs` also adds a checked typed lookup by slot index.
 Empty, out-of-range and differently typed slots return `None`. Callers still
 retain ownership tokens to prevent stale commands from using recycled slots.
+
+IPv4 egress keeps one fragmented datagram in flight. It rotates the starting
+socket and shares limited transmit opportunities with other sockets while
+preserving order on the originating socket. IPv4 UDP reassembly rejects
+overlaps, checks the declared length and verifies the checksum before delivery.
+On checksum failure it can keep the contiguous prefix for one replacement
+tail for at most one second within the original expiry. Headless UDP groups yield
+to new first fragments at capacity. IPv4 UDP without a checksum cannot
+distinguish equal-length stale data. The in-memory stack tests in
+`crates/usque-transport/src/udp_ready_tests.rs` exercise both paths.

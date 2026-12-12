@@ -1,6 +1,5 @@
 //! Bounded, flow-pinned CONNECT-IP connections. A failed member closes the
 //! complete set; the existing supervisor owns recovery and physical generations.
-use std::collections::HashMap;
 use std::future::poll_fn;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -18,7 +17,7 @@ use crate::endpoint_race::RaceConnection;
 use crate::h2::TransportError;
 use crate::netstack::{RuntimePath, apply_peer_network_state};
 use crate::packet_batch::{PACKET_BATCH_CHANNEL_CAPACITY, PacketBatch, PacketBatchResult};
-use crate::packet_mux::{FragmentKey, PoolPacketKey, pool_packet_key};
+use crate::packet_mux::{FragmentKey, FragmentTable, PoolPacketKey, pool_packet_key};
 use crate::tcp_packet_budget::H3PacketBudget;
 use crate::tunnel::{
     BatchSendFuture, MasqueDriver, MasqueReceiveHalf, MasqueSendHalf, MasqueTunnel,
@@ -32,14 +31,16 @@ const FRAGMENT_IDLE: Duration = Duration::from_secs(60);
 
 struct FlowRouter {
     count: usize,
-    fragments: HashMap<FragmentKey, (usize, Instant)>,
+    fragments: FragmentTable<FragmentKey, u64>,
+    oldest: Option<Instant>,
 }
 
 impl FlowRouter {
     fn new(count: usize) -> Self {
         Self {
             count,
-            fragments: HashMap::new(),
+            fragments: FragmentTable::new(),
+            oldest: None,
         }
     }
 
@@ -48,25 +49,50 @@ impl FlowRouter {
             Some(PoolPacketKey::Flow { hash, fragment }) => {
                 let lane = (hash % self.count as u64) as usize;
                 if let Some(fragment) = fragment {
-                    self.fragments.retain(|_, (_, seen)| {
-                        now.saturating_duration_since(*seen) < FRAGMENT_IDLE
-                    });
-                    if self.fragments.len() >= FRAGMENTS && !self.fragments.contains_key(&fragment)
+                    self.expire_fragments(now);
+                    if !self.fragments.has_room(&fragment, FRAGMENTS)
+                        || !self.fragments.same_owner(&fragment, &hash)
                     {
                         return None;
                     }
-                    self.fragments.insert(fragment, (lane, now));
+                    self.fragments.start(fragment, hash, packet, now, FRAGMENTS);
+                    self.oldest.get_or_insert(now);
                 }
                 Some(lane)
             }
             Some(PoolPacketKey::Fragment(fragment)) => self
                 .fragments
-                .get(&fragment)
-                .filter(|(_, seen)| now.saturating_duration_since(*seen) < FRAGMENT_IDLE)
-                .map(|(lane, _)| *lane),
+                .follow(&fragment, packet, None, |_, seen| {
+                    now.saturating_duration_since(seen) < FRAGMENT_IDLE
+                })
+                .map(|hash| (*hash % self.count as u64) as usize),
             // Non-flow control traffic stays on the primary connection.
             None => Some(0),
         }
+    }
+
+    fn expire_fragments(&mut self, now: Instant) {
+        // The earliest first fragment gives a lower bound even after slot
+        // recycling. Avoid scanning the whole table on every new datagram.
+        if self
+            .oldest
+            .is_none_or(|seen| now.saturating_duration_since(seen) < FRAGMENT_IDLE)
+        {
+            return;
+        }
+        let mut oldest = None;
+        self.fragments.maintain(
+            FRAGMENTS,
+            |seen| {
+                if now.saturating_duration_since(seen) >= FRAGMENT_IDLE {
+                    return true;
+                }
+                oldest = Some(oldest.map_or(seen, |old: Instant| old.min(seen)));
+                false
+            },
+            |_| {},
+        );
+        self.oldest = oldest;
     }
 }
 

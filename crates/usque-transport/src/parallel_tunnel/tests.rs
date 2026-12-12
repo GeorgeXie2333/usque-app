@@ -93,6 +93,66 @@ fn fragment_admission_has_a_hard_bound() {
 }
 
 #[test]
+fn sustained_udp_groups_keep_one_lane_through_both_routing_tables() {
+    use crate::packet_mux::{PacketMuxTable, PacketOrigin, fragment_tests::udp_group};
+    for ipv6 in [false, true] {
+        let now = Instant::now();
+        let mut router = FlowRouter::new(4);
+        let mut mux = PacketMuxTable::default();
+        let mut pinned = None;
+        for id in 1..=16_600 {
+            for mut packet in udp_group(ipv6, false, id, 2) {
+                assert!(mux.route_outgoing(PacketOrigin::Proxy, &mut packet));
+                let lane = router.lane(&packet, now).expect("complete UDP group");
+                assert_eq!(lane, *pinned.get_or_insert(lane));
+            }
+            for mut packet in udp_group(ipv6, true, id, 2) {
+                assert_eq!(mux.route_incoming(&mut packet), Some(PacketOrigin::Proxy));
+            }
+        }
+        assert_eq!(router.fragments.len(), FRAGMENTS);
+        // The oldest complete mappings were retired under pressure.
+        let mut first = udp_group(ipv6, false, 1, 2);
+        assert_eq!(router.lane(&first[1], now), None);
+        assert!(!mux.route_outgoing(PacketOrigin::Proxy, &mut first[1]));
+        assert_eq!(
+            mux.route_incoming(&mut udp_group(ipv6, true, 1, 2)[1]),
+            None
+        );
+        for i in [0, 1, 0, 0, 1] {
+            assert!(mux.route_outgoing(PacketOrigin::Proxy, &mut first[i]));
+            assert_eq!(router.lane(&first[i], now), pinned);
+        }
+        *first[1].last_mut().unwrap() = 42;
+        assert!(mux.route_outgoing(PacketOrigin::Proxy, &mut first[1]));
+        assert_eq!(router.lane(&first[1], now), pinned);
+    }
+}
+
+#[test]
+fn partial_udp_never_changes_lane_or_recycles_until_the_gap_is_closed() {
+    use crate::packet_mux::fragment_tests::udp_group;
+    let now = Instant::now();
+    let mut router = FlowRouter::new(4);
+    for id in 1..=FRAGMENTS as u16 {
+        let group = udp_group(true, false, id, 3);
+        let lane = router.lane(&group[0], now).unwrap();
+        assert_eq!(router.lane(&group[2], now), Some(lane));
+    }
+    let next = udp_group(true, false, 5000, 2);
+    assert_eq!(router.lane(&next[0], now), None);
+    let late = udp_group(true, false, FRAGMENTS as u16, 3);
+    assert!(router.lane(&late[1], now).is_some());
+    assert!(router.lane(&next[0], now).is_some());
+    assert_eq!(router.lane(&late[2], now), None);
+    let mut different = next[0].clone();
+    different[48..50].copy_from_slice(&50001u16.to_be_bytes());
+    assert_eq!(router.lane(&different, now), None);
+    assert_eq!(router.lane(&next[1], now), None);
+    assert!(router.lane(&different, now + FRAGMENT_IDLE).is_some());
+}
+
+#[test]
 fn control_and_packet_budget_are_conservative_across_all_members() {
     let addresses = (Ipv4Addr::new(172, 16, 0, 2), "2001:db8::2".parse().unwrap());
     let restricted = PeerNetworkState {

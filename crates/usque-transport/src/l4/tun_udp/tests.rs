@@ -614,6 +614,8 @@ async fn issue_138_expired_udp_target_observes_live_rules_before_the_next_sweep(
         .unwrap();
     received.recv().await.unwrap();
     let available = fixture.budget.available();
+    let reserved = fixture.metrics.snapshot().buffer_bytes;
+    let traffic = fixture.services.counters.snapshot();
     fixture.associations.silent.store(true, Ordering::SeqCst);
     tokio::time::advance(Duration::from_millis(100)).await;
     sender
@@ -627,7 +629,13 @@ async fn issue_138_expired_udp_target_observes_live_rules_before_the_next_sweep(
         tokio::task::yield_now().await;
     }
     assert_eq!(fixture.associations.sent.lock().unwrap().len(), 2);
-    assert_eq!(fixture.budget.available(), available - target.len());
+    // The IPv4 error quotes only the 20-byte IP and 8-byte UDP headers.
+    // Account the full application payload separately from the retained bytes.
+    assert_eq!(fixture.budget.available(), available - 28);
+    assert_eq!(fixture.metrics.snapshot().buffer_bytes, reserved + 28);
+    let sent = fixture.services.counters.snapshot();
+    assert_eq!(sent.bytes_sent, traffic.bytes_sent + b"target".len() as u64);
+    assert_eq!(sent.bytes_received, traffic.bytes_received);
 
     // The worker's ticks start with the seed target. At t=10 its second
     // target is only 9.9s old, so the sweep retains it until t=11.
@@ -667,6 +675,8 @@ async fn issue_138_expired_udp_target_observes_live_rules_before_the_next_sweep(
         available,
         "expiry must release the unanswered target's retained ICMP quote"
     );
+    assert_eq!(fixture.metrics.snapshot().buffer_bytes, reserved);
+    assert_eq!(fixture.services.counters.snapshot(), sent);
     cancel_worker.cancel();
     worker.await.unwrap();
     fixture.shutdown().await;

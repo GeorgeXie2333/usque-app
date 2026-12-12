@@ -55,6 +55,12 @@ pub struct PacketAssembler<K> {
     assembler: Assembler,
     total_size: Option<usize>,
     expires_at: Instant,
+    #[cfg(feature = "proto-ipv4-fragmentation")]
+    udp_tail: Option<usize>,
+    #[cfg(feature = "proto-ipv4-fragmentation")]
+    udp_orphan: bool,
+    #[cfg(feature = "proto-ipv4-fragmentation")]
+    retried_tail: bool,
 }
 
 impl<K> PacketAssembler<K> {
@@ -71,6 +77,12 @@ impl<K> PacketAssembler<K> {
             assembler: Assembler::new(),
             total_size: None,
             expires_at: Instant::ZERO,
+            #[cfg(feature = "proto-ipv4-fragmentation")]
+            udp_tail: None,
+            #[cfg(feature = "proto-ipv4-fragmentation")]
+            udp_orphan: false,
+            #[cfg(feature = "proto-ipv4-fragmentation")]
+            retried_tail: false,
         }
     }
 
@@ -79,6 +91,92 @@ impl<K> PacketAssembler<K> {
         self.assembler.clear();
         self.total_size = None;
         self.expires_at = Instant::ZERO;
+        #[cfg(feature = "proto-ipv4-fragmentation")]
+        {
+            self.udp_tail = None;
+            self.udp_orphan = false;
+            self.retried_tail = false;
+        }
+    }
+
+    /// An old final fragment can arrive after a new first fragment with the
+    /// same IP ID. Do not consume the new prefix on a failed UDP checksum.
+    #[cfg(feature = "proto-ipv4-fragmentation")]
+    pub(crate) fn add_udp_fragment(
+        &mut self,
+        ip: &Ipv4Packet<&[u8]>,
+        now: Instant,
+    ) -> Option<&[u8]> {
+        let offset = usize::from(ip.frag_offset());
+        let payload = ip.payload();
+        let end = offset + payload.len();
+        if offset == 0 && self.udp_orphan {
+            let declared = usize::from(UdpPacket::new_unchecked(payload).len());
+            // An orphan from a previous datagram cannot constrain the new
+            // head. Keep the slot's original key and expiry.
+            let stale = match self.total_size {
+                Some(end) => end != declared,
+                None => self.assembler.iter_data().any(|(_, end)| end >= declared),
+            };
+            if stale {
+                self.assembler.clear();
+                self.total_size = None;
+                self.udp_tail = None;
+            }
+        }
+        if !ip.more_frags() && self.assembler.peek_front() >= UDP_HEADER_LEN {
+            let udp = UdpPacket::new_unchecked(&self.buffer[..]);
+            if usize::from(udp.len()) != end {
+                return None;
+            }
+        }
+        if self
+            .assembler
+            .iter_data()
+            .any(|(a, b)| a < end && b > offset)
+            || self.total_size.is_some_and(|size| end > size)
+        {
+            self.reset();
+            return None;
+        }
+        if !ip.more_frags() {
+            if self.udp_tail.is_some() || self.assembler.iter_data().any(|(_, b)| b > end) {
+                self.reset();
+                return None;
+            }
+            self.set_total_size(end).ok()?;
+            self.udp_tail = Some(offset);
+        }
+        self.udp_orphan = offset != 0 && self.assembler.peek_front() == 0;
+        self.add(payload, offset).ok()?;
+        if !self.is_complete() {
+            return None;
+        }
+        let size = self.total_size?;
+        if let Ok(udp) = UdpPacket::new_checked(&self.buffer[..size])
+            && usize::from(udp.len()) == size
+            && udp.verify_checksum(&ip.src_addr().into(), &ip.dst_addr().into())
+        {
+            return self.assemble();
+        }
+
+        // Never overwrite an accepted fragment or deliver an invalid group.
+        // Only the terminal chunk can be replaced, once, within the original
+        // time and space budgets. Keep no history of delivered payloads.
+        if !self.retried_tail
+            && let Some(prefix) = self.udp_tail.take()
+            && prefix >= UDP_HEADER_LEN
+            && prefix < size
+        {
+            self.assembler.clear();
+            self.assembler.add(0, prefix).ok()?;
+            self.total_size = None;
+            self.retried_tail = true;
+            self.expires_at = self.expires_at.min(now + Duration::from_secs(1));
+        } else {
+            self.reset();
+        }
+        None
     }
 
     /// Set the total size of the packet assembler.
@@ -210,17 +308,41 @@ impl<K: Eq + Copy> PacketAssemblerSet<K> {
         key: &K,
         expires_at: Instant,
     ) -> Result<&mut PacketAssembler<K>, AssemblerFullError> {
+        self.get_with_priority(key, expires_at, false)
+    }
+
+    pub(crate) fn get_with_priority(
+        &mut self,
+        key: &K,
+        expires_at: Instant,
+        udp_head: bool,
+    ) -> Result<&mut PacketAssembler<K>, AssemblerFullError> {
         let mut empty_slot = None;
-        for slot in &mut self.assemblers {
+        for (index, slot) in self.assemblers.iter().enumerate() {
             if slot.key.as_ref() == Some(key) {
-                return Ok(slot);
+                return Ok(&mut self.assemblers[index]);
             }
             if slot.is_free() {
-                empty_slot = Some(slot)
+                empty_slot = Some(index)
             }
         }
 
-        let slot = empty_slot.ok_or(AssemblerFullError)?;
+        // Duplicate UDP fragments after a completed group must not fill every
+        // reassembly slot. Never evict an assembly that already has a head.
+        #[cfg(feature = "proto-ipv4-fragmentation")]
+        if udp_head && empty_slot.is_none() {
+            empty_slot = self
+                .assemblers
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.udp_orphan)
+                .min_by_key(|(_, slot)| slot.expires_at())
+                .map(|(index, _)| index);
+            if let Some(index) = empty_slot {
+                self.assemblers[index].reset();
+            }
+        }
+        let slot = &mut self.assemblers[empty_slot.ok_or(AssemblerFullError)?];
         slot.key = Some(*key);
         slot.expires_at = expires_at;
         Ok(slot)

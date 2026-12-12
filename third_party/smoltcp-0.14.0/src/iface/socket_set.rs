@@ -150,6 +150,20 @@ impl<'a> SocketSet<'a> {
         self.sockets.iter().filter_map(|x| x.inner.as_ref())
     }
 
+    // For packet egress only. A retired handle never grants ownership of a slot.
+    pub(crate) fn egress_from(
+        &mut self,
+        start: usize,
+    ) -> impl Iterator<Item = (usize, &mut Item<'a>)> + '_ {
+        let start = start.min(self.sockets.len());
+        let (head, tail) = self.sockets.split_at_mut(start);
+        tail.iter_mut()
+            .enumerate()
+            .map(move |(i, v)| (i + start, v))
+            .chain(head.iter_mut().enumerate())
+            .filter_map(|(i, slot)| slot.inner.as_mut().map(|item| (i, item)))
+    }
+
     /// Iterate every socket in this set.
     pub(crate) fn items_mut(&mut self) -> impl Iterator<Item = &mut Item<'a>> + '_ {
         self.sockets.iter_mut().filter_map(|x| x.inner.as_mut())

@@ -142,6 +142,10 @@ pub(crate) type TcpStream = Box<dyn TcpIo>;
 pub(crate) enum FlowClass {
     Business,
     Dns,
+    /// Long-lived SOCKS5 UDP association control socket, never a data stream.
+    UdpControl,
+    /// The single TCP connection carrying a whole OpenVPN session.
+    TunnelCarrier,
 }
 
 /// Runs only pre-payload work. Recovery pauses its budget and restarts DNS/TCP
@@ -316,7 +320,7 @@ impl TcpDialer for StackDialer {
         target: TcpTarget,
         deadline: Instant,
         cancellation: &CancellationToken,
-        _class: FlowClass,
+        class: FlowClass,
     ) -> Result<TcpStream, DialError> {
         let remote = target
             .address
@@ -333,7 +337,7 @@ impl TcpDialer for StackDialer {
         let local = SocketAddr::new(ip, crate::port_allocator::next_tcp_port());
         tokio::select! {
             _ = cancellation.cancelled() => Err(DialError::Cancelled),
-            result = timeout_at(deadline, crate::stack_tcp::StackTcpStream::connect(self.channel.clone(), local, remote)) => match result {
+            result = timeout_at(deadline, crate::stack_tcp::StackTcpStream::connect_for_class(self.channel.clone(), local, remote, class)) => match result {
                 Ok(Ok(stream)) => Ok(Box::new(stream)),
                 Ok(Err(error)) if error.is_tcp_buffer_budget_exhausted() => Err(DialError::Budget),
                 Ok(Err(_)) => Err(DialError::Refused),

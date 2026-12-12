@@ -1,7 +1,8 @@
-//! TCP SYN sizing for UDP exits nested inside CONNECT-IP H3.
+//! TCP SYN sizing for UDP exits nested inside CONNECT-IP. The private
+//! WARP stack has the same MTU over HTTP/2 and HTTP/3.
 //! Interface MTU and non-TCP datagrams retain their existing semantics.
 use bytes::Bytes;
-use usque_core::{Transport, chain_exit::ChainProtocol};
+use usque_core::chain_exit::ChainProtocol;
 
 pub(crate) const WARP_MTU: u16 = 1280;
 
@@ -18,8 +19,8 @@ pub(crate) fn packet_budget(protocol: ChainProtocol, endpoint_ipv6: bool) -> Opt
     }
 }
 
-pub(crate) fn clamp(packet: Bytes, budget: Option<u16>, transport: Transport) -> Bytes {
-    let Some(budget) = budget.filter(|_| transport == Transport::Http3) else {
+pub(crate) fn clamp(packet: Bytes, budget: Option<u16>) -> Bytes {
+    let Some(budget) = budget else {
         return packet;
     };
     let Some((tcp, ipv6)) = tcp_offset(&packet) else {

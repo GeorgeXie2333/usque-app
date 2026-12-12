@@ -114,3 +114,11 @@ order, and an abandoned public receive waiter.
 The new bind participates in the same cancelled-creation reclamation as the
 original bind. Invalid dimensions are rejected before allocation. This changes
 bounded in-memory buffering, with no physical socket, routing or platform change.
+
+The private UDP ready commands accept an ordered prefix of up to 16 packets
+and 64 KiB per send, return the unsent suffix and drain up to 16 immediately
+available packets per receive. They use the existing command queue and do
+not wait to fill a batch. The additive TCP connect commands select a smaller
+control socket or a larger tunnel carrier when the existing budget allows.
+Both participate in the existing creation, cancellation and release accounting.
+The default connect and the public single-packet UDP commands remain available.

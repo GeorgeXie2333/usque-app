@@ -273,6 +273,40 @@ async fn echo(runtime: &L4Runtime, payload: &[u8]) {
     assert_eq!(response, payload);
 }
 
+#[tokio::test]
+async fn suspending_underlay_frontends_reclaims_bridge_permits_and_preserves_the_stream_client() {
+    let source = ChainSource::HttpProxy;
+    let plane = DataPlaneMode::L4Proxy;
+    let underlay = Underlay::new(source, Transport::Http3, plane);
+    let mut runtime = underlay.start(source, plane).await;
+    let profile = Profile {
+        data_plane: plane,
+        frontends: usque_core::FrontendSettings {
+            tunnel: true,
+            socks5: false,
+            http: false,
+        },
+        ..Default::default()
+    };
+    let budget = runtime.client.budget.clone();
+    let available = budget.available();
+    for _ in 0..2 {
+        runtime.prepare_tun(&profile).await.unwrap();
+        assert!(runtime.bridge.is_some());
+        assert_eq!(
+            available - budget.available(),
+            crate::l4::Limits::platform().buffers * 3 / 8
+        );
+        runtime.quiesce_frontends();
+        runtime.suspend_frontends().await;
+        assert!(runtime.bridge.is_none());
+        assert_eq!(budget.available(), available);
+        echo(&runtime, b"underlay remains usable").await;
+    }
+    runtime.shutdown().await;
+    assert_eq!(budget.available(), available);
+}
+
 async fn sample_after(
     updates: &mut watch::Receiver<NetworkQualitySnapshot>,
     elapsed: Duration,

@@ -552,6 +552,12 @@ impl DataPlaneRuntime {
         )
         .await?;
         runtime.quiesce_final();
+        // A cold L4 start validates the original TUN policy and creates its
+        // bridge. Only the final exit owns TUN now. As on a hot exit change,
+        // join the unused bridge and release its stack and packet reservations.
+        if let RuntimeInner::L4(underlay) = &mut runtime.inner {
+            underlay.suspend_frontends().await;
+        }
         runtime.transition_status.current_server = Some(selected.0.clone());
         runtime.transition_status.current_profile = selected.1.summary.clone();
         if continuous

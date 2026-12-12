@@ -169,25 +169,97 @@ Delayed sends recheck the address families still permitted by all members.
 Member failure still closes the set and cleanup waits for the drivers.
 
 Flow hashing keeps a single flow on one member. The parallel sender records
-up to 1,024 first-fragment associations for 60 seconds. It drops later
-fragments without a live mapping and refuses new IDs at capacity. These
-limits are independent of mux attribution and [chain reassembly](CHAIN_PROXY.md).
+up to 1,024 fragment associations for 60 seconds from the first fragment.
+Later pieces cannot extend that deadline. A new first fragment triggers
+expiry checks only when the earliest recorded deadline can have passed.
+The sender drops later fragments without a live association. It uses the
+same coverage rule as the mux below to recycle slots under pressure. Each
+table is independent of [chain reassembly](CHAIN_PROXY.md).
 
 ## Packet mux mapping bounds
 
 CONNECT-IP's TUN/proxy attribution table admits at most 65,536 main flows on
 every platform, plus 8,192 outgoing and 8,192 incoming fragment mappings.
-Paired reverse indexes share their forward entry's lifetime. New mappings are
-rejected at capacity before packet headers or associated indexes change;
-existing mappings remain usable. Allocation grows on demand, not at startup.
+Paired reverse indexes share their forward entry's lifetime. A full flow
+table rejects new flows. Each fragment table can reuse a slot at capacity
+when it has seen all byte ranges of an ordinary UDP datagram. A tail alone
+cannot establish coverage. The tracker stores up to four disjoint ranges
+per ID and merges adjacent ranges. Gaps, overlapping ranges during tracking
+or an unrecognized layout prevent early recycling. If no slot qualifies,
+the table rejects a new ID. A conflicting first fragment makes the association
+ambiguous and blocks later pieces until expiry. Rejections do not refresh it.
 
-The owning mux schedules maintenance once per second, checking at most 4,096
-entries from each table per pass. Each mapping has one scan-queue entry;
-packet activity refreshes its timestamp without appending scan work. The idle
-timeout remains five minutes, with expiry discovered on a subsequent bounded
-pass. Empty tables release their backing storage; nonempty tables keep bounded
-capacity. Capacity logs contain only reason codes and cumulative counts and
-are emitted at most once per thirty seconds. No traffic identifiers are added.
+Coverage describes routing state only. Validation takes place during reassembly.
+When a new UDP header is already present, a late tail with a different end
+offset cannot override the UDP length. If a complete datagram fails its UDP
+checksum, smoltcp IPv4 and the private IPv6 receiver may retain the contiguous,
+non-overlapping prefix for one more tail. The retry expires within one second
+and never extends the original lifetime. It requires the routing association
+to remain available. Checksums cannot identify every stale fragment, and
+IPv4 UDP permits an omitted checksum. Ordinary capacity and expiry drops
+remain possible.
+
+The mux schedules maintenance once per second, checking at most 4,096 entries
+or slots per table per pass. The flow scan uses one queue entry per flow.
+Fragment tables scan stable slots and use a bit per slot to find completed
+groups under pressure. Activity refreshes timestamps without appending scan
+work. Maintenance discovers entries idle for over five minutes on a bounded
+pass. Tables grow on demand and release backing storage when empty. Capacity
+logs contain only reason codes and cumulative counts and are emitted at most
+once per thirty seconds. No traffic identifiers are added.
+
+## Chain TCP buffers
+
+Each CONNECT-IP proxy stack has a preferred TCP budget and a total TCP budget.
+The respective limits are 32 and 48 MiB on 32-bit Android, 96 and 128 MiB on
+64-bit Android, and 192 and 256 MiB on desktop. The stack selects the first
+eligible tier at socket creation. Each pair below lists receive then transmit
+capacity for that socket.
+
+| Connection | Preferred tiers in order | Fallback |
+| --- | --- | --- |
+| Ordinary outbound TCP, including proxy DNS | 4 MiB / 1 MiB | 1 MiB / 256 KiB |
+| OpenVPN TCP carrier, including VPN Gate | 4 MiB / 4 MiB, then 4 MiB / 1 MiB | 1 MiB / 256 KiB |
+| SOCKS5 UDP ASSOCIATE control stream | Skips the preferred tier | 64 KiB / 64 KiB |
+
+The larger transmit buffer applies to the single stream carrying many inner
+flows. Preferred allocations must fit both budgets. A control socket counts
+against the total and the fallback socket counter. When even the last tier
+cannot fit, the stack rejects the new socket without evicting established
+ones. Cancelling a pending connect releases its reservation. These figures
+exclude the application relay, UDP storage and L4's separate stream budgets.
+Process RSS also depends on actual use and other allocations.
+
+## Chain read-ahead and batches
+
+HTTP CONNECT reads in chunks of at most 4 KiB. Each response header is
+limited to 16 KiB and 128 fields, with at most eight responses including
+informational replies. On success, unread target bytes retain their own
+admission reservation until released. Both ordinary and owned reads check
+cancellation and deliver this prefix first. Only bytes handed to the caller
+enter the final-exit receive counter. Eligible L4 relays can then pass an
+owned receive chunk to the local stack without copying it into a second
+relay buffer.
+
+OpenVPN and WireGuard send only ready packets from one generation, up to 16
+packets or 16 KiB per batch. OpenVPN TCP counts frame prefixes and flushes at
+the end of each batch. Control traffic ends a batch and a larger legal frame
+travels alone. The reader can hold one lookahead event. No timer delays an
+isolated packet. The private UDP socket accepts up to 16 ready datagrams per
+receive command. Its batched send command has a separate 64 KiB ceiling and
+returns only the unsent suffix on partial acceptance. IPv6 fragmentation
+uses ordered individual submissions. Raw IPv6 fragments and ordinary UDP
+use separate sockets, so delivery across the two can be reordered. These
+commands operate inside the private stack, separately from the physical
+UDP receive pool above. The transport close log counts completed send
+batches. If a batch is interrupted after partial acceptance, its prefix
+may be missing from that diagnostic count. Application traffic counters
+are collected separately.
+
+Local regression checks cover call counts, byte ordering, cancellation and
+budget release. Fewer stack commands need not reduce packet count or improve
+end-to-end latency. The WARP RTT and queue metrics do not establish a change
+in chain throughput.
 
 ## Direct gateway TCP memory
 
@@ -206,9 +278,8 @@ Android32, 236 on Android64 and 473 on desktop, against 24, 64 and 128 with
 symmetric 1 MiB buffers. Business flows use the shared one-shot adapter, which
 does not reserve a spare accept socket. A failed admission releases its NAT
 reservation, counts as `fallback_flow_capacity` and follows the existing
-routing fallback; established flows are not evicted. These allocator bounds are
-not process RSS limits. Proxy TCP buffer tiers and L4 application budgets are
-unchanged.
+routing fallback. Established flows keep their allocations. The direct gateway
+has a separate budget from the [chain TCP buffers](#chain-tcp-buffers).
 
 ## Proxy DNS resolution
 
@@ -234,6 +305,16 @@ Fast failures refill immediately. Resource-budget rejection stops new attempts
 while allowing an existing attempt to finish. Authentication rejection and
 cancellation stop the group; a winner cancels the remaining lookups and dials.
 Direct-route policy and server-side name resolution keep their existing paths.
+
+The hostname of the HTTP or SOCKS5 exit server has its own race inside the
+current WARP session. A usable A answer can launch immediately. When AAAA
+arrives first and A is pending, the dialer allows up to 25 ms for A if the
+deadline permits. A late usable A answer can race a pending IPv6 dial without
+waiting for the normal 250 ms stagger. Each response is filtered before
+dialing. At most two simultaneous attempts and 16 unique addresses participate. DNS
+queries for the final exit retain their reserved class on every attempt.
+Changing the WARP session cancels pending resolution and dials. A numeric
+server address skips DNS.
 
 Stack creation retains ownership until its response is consumed. Cancellation
 before allocation, during a TCP handshake, or with a queued response reclaims

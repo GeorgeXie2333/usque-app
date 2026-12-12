@@ -1,6 +1,8 @@
 //! OpenVPN's transport is supplied exclusively by a WARP internal network.
 //! Decrypted packets use the same bounded mux as CONNECT-IP frontends.
-use crate::chain_session::{EventStream, Input, Session};
+use crate::chain_session::{
+    EventStream, Input, MAX_TRANSPORT_BATCH, Session, TRANSPORT_BUFFER_BYTES,
+};
 use crate::h2::TransportError;
 use crate::internal_network::InternalNetwork;
 use crate::netstack::{ExternalPacketChannels, ManagedTunnelRuntime, RuntimeHealth, RuntimePath};
@@ -9,6 +11,7 @@ use crate::packet_batch::PacketBatch;
 use crate::proton_vpn::local_agent::{
     AgentControl, AgentGate, AgentIngress, AgentState, ControlTuple,
 };
+use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -928,12 +931,9 @@ impl Actor {
                                 updates,
                                 crate::proton_vpn::local_agent::Parameters {
                                     local: network.ipv4.ok_or(GateFailure::Configuration)?,
-                                    mtu: if path.transport == usque_core::Transport::Http3 {
-                                        self.tcp_packet_budget
-                                            .map_or(network.mtu, |budget| network.mtu.min(budget))
-                                    } else {
-                                        network.mtu
-                                    },
+                                    mtu: self
+                                        .tcp_packet_budget
+                                        .map_or(network.mtu, |budget| network.mtu.min(budget)),
                                     generation: self.generation,
                                     startup_deadline: if self.channels.is_some() {
                                         Instant::now() + Duration::from_secs(35)
@@ -1039,11 +1039,7 @@ impl Actor {
                         {
                             continue;
                         }
-                        let packet = crate::chain_mss::clamp(
-                            packet,
-                            tcp_packet_budget,
-                            health.borrow().path().transport,
-                        );
+                        let packet = crate::chain_mss::clamp(packet, tcp_packet_budget);
                         let length = packet.len();
                         match input
                             .send_ip_owned(
@@ -1075,7 +1071,6 @@ impl Actor {
         let input = self.native.input();
         let cancel = self.cancellation.clone();
         let admitted = self.admitted.clone();
-        let health = self.underlay_health.clone();
         let packet_ready = self.packet_ready.clone();
         #[cfg(feature = "wireguard")]
         let agent_route = self.agent_route.clone();
@@ -1134,11 +1129,7 @@ impl Actor {
                                     {
                                         continue;
                                     }
-                                    let packet = crate::chain_mss::clamp(
-                                        packet,
-                                        tcp_packet_budget,
-                                        health.borrow().path().transport,
-                                    );
+                                    let packet = crate::chain_mss::clamp(packet, tcp_packet_budget);
                                     if let Err(packet) = batch.push_back(packet) {
                                         pending = Some(Event::IpPacket {
                                             generation: current,
@@ -1417,18 +1408,20 @@ impl Connection {
                         Ok::<(), std::io::Error>(())
                     };
                     let send = async {
+                        let mut batch = VecDeque::with_capacity(MAX_TRANSPORT_BATCH);
                         loop {
-                            let packet = packets
-                                .transport(generation)
+                            packets
+                                .transport_batch(generation, false, &mut batch)
                                 .await
                                 .map_err(|_| std::io::ErrorKind::ConnectionAborted)?;
+                            let n = batch.len();
                             socket
-                                .send_owned(packet)
+                                .send_batch(&mut batch)
                                 .await
                                 .map_err(std::io::Error::from)?;
                             counts
                                 .sent
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
                         }
                         #[allow(unreachable_code)]
                         Ok::<(), std::io::Error>(())
@@ -1436,7 +1429,7 @@ impl Connection {
                     return tokio::select! { result = receive => result, result = send => result };
                 }
                 let stream = warp
-                    .connect_address(remote, &cancel, Instant::now() + Duration::from_secs(15))
+                    .connect_carrier(remote, &cancel, Instant::now() + Duration::from_secs(15))
                     .await
                     .map_err(|error| {
                         tracing::warn!(gate_event = "TCP_DIAL_FAILED", failure_kind = ?error, "VPN Gate WARP dial failed");
@@ -1454,8 +1447,9 @@ impl Connection {
                 let sent_frames = std::sync::atomic::AtomicU64::new(0);
                 let received_frames = std::sync::atomic::AtomicU64::new(0);
                 let receive = async {
+                    let mut scratch = Vec::new();
                     loop {
-                        let packet = read_frame(&mut reader).await.inspect_err(|error| {
+                        let packet = read_frame_into(&mut reader, &mut scratch).await.inspect_err(|error| {
                             tracing::warn!(gate_event = "TCP_READ_FAILED", io_error_kind = ?error.kind(), "VPN Gate framed transport failed");
                         })?;
                         received_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1468,15 +1462,17 @@ impl Connection {
                     Ok::<(), std::io::Error>(())
                 };
                 let send = async {
+                    let mut batch = VecDeque::with_capacity(MAX_TRANSPORT_BATCH);
                     loop {
-                        let packet = packets
-                            .transport(generation)
+                        packets
+                            .transport_batch(generation, true, &mut batch)
                             .await
                             .map_err(|_| std::io::ErrorKind::ConnectionAborted)?;
-                        write_frame(&mut writer, &packet).await.inspect_err(|error| {
+                        let n = batch.len();
+                        write_frames(&mut writer, batch.drain(..)).await.inspect_err(|error| {
                             tracing::warn!(gate_event = "TCP_WRITE_FAILED", io_error_kind = ?error.kind(), "VPN Gate framed transport failed");
                         })?;
-                        sent_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        sent_frames.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
                     }
                     #[allow(unreachable_code)]
                     Ok::<(), std::io::Error>(())
@@ -1507,34 +1503,50 @@ impl Connection {
     }
 }
 // A stack read or write is a request/response transaction. Read across
-// consecutive records and combine each short prefix with its payload. The
-// existing per-frame flush still publishes a handshake without waiting for
-// another packet. Larger records use the usual partial I/O fallback.
+// consecutive records and combine already-ready frames in a bounded write.
+// Larger records use the usual partial I/O fallback.
 fn framed_io<R: AsyncRead, W: AsyncWrite>(
     (reader, writer): (R, W),
 ) -> (tokio::io::BufReader<R>, tokio::io::BufWriter<W>) {
     (
-        tokio::io::BufReader::with_capacity(16 * 1024, reader),
-        tokio::io::BufWriter::with_capacity(16 * 1024, writer),
+        tokio::io::BufReader::with_capacity(TRANSPORT_BUFFER_BYTES, reader),
+        tokio::io::BufWriter::with_capacity(TRANSPORT_BUFFER_BYTES, writer),
     )
 }
 
-async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
+async fn read_frame_into<'a>(
+    reader: &mut (impl AsyncRead + Unpin),
+    scratch: &'a mut Vec<u8>,
+) -> std::io::Result<std::borrow::Cow<'a, [u8]>> {
     let length = usize::from(reader.read_u16().await?);
     if length == 0 {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    let mut packet = vec![0; length];
-    reader.read_exact(&mut packet).await?;
-    Ok(packet)
+    if length > TRANSPORT_BUFFER_BYTES {
+        // Do not retain space for a rare maximum-size control record.
+        let mut packet = vec![0; length];
+        reader.read_exact(&mut packet).await?;
+        return Ok(std::borrow::Cow::Owned(packet));
+    }
+    if scratch.len() < length {
+        scratch.resize(length.next_power_of_two(), 0);
+    }
+    reader.read_exact(&mut scratch[..length]).await?;
+    Ok(std::borrow::Cow::Borrowed(&scratch[..length]))
 }
-async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), packet: &[u8]) -> std::io::Result<()> {
-    let length = u16::try_from(packet.len())
-        .ok()
-        .filter(|v| *v != 0)
-        .ok_or(std::io::ErrorKind::InvalidData)?;
-    writer.write_u16(length).await?;
-    writer.write_all(packet).await?;
+async fn write_frames(
+    writer: &mut (impl AsyncWrite + Unpin),
+    packets: impl IntoIterator<Item = impl AsRef<[u8]>>,
+) -> std::io::Result<()> {
+    for packet in packets {
+        let packet = packet.as_ref();
+        let length = u16::try_from(packet.len())
+            .ok()
+            .filter(|v| *v != 0)
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        writer.write_u16(length).await?;
+        writer.write_all(packet).await?;
+    }
     writer.flush().await
 }
 
@@ -1553,6 +1565,16 @@ mod tests {
     use super::*;
     use crate::tcp::{DialError, FlowClass, TcpDialer, TcpIo, TcpStream, TcpTarget};
     use std::sync::Arc;
+
+    async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
+        Ok(read_frame_into(reader, &mut Vec::new()).await?.into_owned())
+    }
+    async fn write_frame(
+        writer: &mut (impl AsyncWrite + Unpin),
+        packet: &[u8],
+    ) -> std::io::Result<()> {
+        write_frames(writer, [packet]).await
+    }
 
     #[tokio::test(start_paused = true)]
     async fn candidates_only_continue_after_completed_retriable_failures() {
@@ -1643,8 +1665,9 @@ mod tests {
             _: TcpTarget,
             _: Instant,
             _: &CancellationToken,
-            _: FlowClass,
+            class: FlowClass,
         ) -> Result<TcpStream, DialError> {
+            assert_eq!(class, FlowClass::TunnelCarrier);
             self.dialed.notify_one();
             if !self.connected {
                 return std::future::pending().await;
@@ -1820,13 +1843,41 @@ mod tests {
     async fn framing_survives_partial_writes_and_consecutive_frames() {
         let (mut reader, mut writer) = framed_io(tokio::io::duplex(3));
         let sender = tokio::spawn(async move {
-            write_frame(&mut writer, &[7; 100]).await.unwrap();
-            write_frame(&mut writer, &[8; 9]).await.unwrap();
+            write_frames(&mut writer, [&[7; 100][..], &[8; 9][..]])
+                .await
+                .unwrap();
         });
         assert_eq!(read_frame(&mut reader).await.unwrap(), vec![7; 100]);
         assert_eq!(read_frame(&mut reader).await.unwrap(), vec![8; 9]);
         sender.await.unwrap();
         assert!(read_frame(&mut reader).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn frame_scratch_is_reused_without_retaining_a_maximum_record() {
+        let (mut reader, mut writer) = framed_io(tokio::io::duplex(128 * 1024));
+        let maximum = vec![0x77; usize::from(u16::MAX)];
+        let packets = [
+            &[0x11; 1500][..],
+            &[0x22; 70][..],
+            &maximum[..],
+            &[0x33; 1500][..],
+        ];
+        write_frames(&mut writer, packets).await.unwrap();
+        let mut scratch = Vec::new();
+        let first = read_frame_into(&mut reader, &mut scratch).await.unwrap();
+        assert_eq!(first.as_ref(), packets[0]);
+        let ptr = first.as_ptr();
+        for expected in &packets[1..] {
+            let frame = read_frame_into(&mut reader, &mut scratch).await.unwrap();
+            assert_eq!(frame.as_ref(), *expected);
+            if expected.len() > TRANSPORT_BUFFER_BYTES {
+                assert!(matches!(frame, std::borrow::Cow::Owned(_)));
+            } else {
+                assert_eq!(frame.as_ptr(), ptr);
+            }
+        }
+        assert!(scratch.capacity() <= TRANSPORT_BUFFER_BYTES);
     }
     #[tokio::test]
     async fn buffered_frames_preserve_the_maximum_record_and_flush_the_first_record() {

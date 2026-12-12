@@ -23,8 +23,22 @@ impl Netstack {
         {
             return Response::Error(Error::invalid_socket_state());
         }
+        use super::SocketRole;
+        let role = match cmd {
+            TcpStreamCommand::ConnectControl { .. } => SocketRole::Control,
+            TcpStreamCommand::ConnectCarrier { .. } => SocketRole::Carrier,
+            _ => SocketRole::Ordinary,
+        };
         match cmd {
-            TcpStreamCommand::Connect {
+            TcpStreamCommand::ConnectControl {
+                remote_endpoint,
+                local_endpoint,
+            }
+            | TcpStreamCommand::ConnectCarrier {
+                remote_endpoint,
+                local_endpoint,
+            }
+            | TcpStreamCommand::Connect {
                 remote_endpoint,
                 local_endpoint,
             } => {
@@ -43,7 +57,7 @@ impl Netstack {
                     );
                 }
 
-                let (mut sock, allocation) = match self.new_outbound_tcp_socket() {
+                let (mut sock, allocation) = match self.new_tcp_for_role(role) {
                     Ok(value) => value,
                     Err(error) => return Response::Error(error),
                 };

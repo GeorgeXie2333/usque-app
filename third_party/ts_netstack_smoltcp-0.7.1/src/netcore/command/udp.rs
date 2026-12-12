@@ -6,10 +6,16 @@ use core::{
     num::NonZeroUsize,
 };
 
+use alloc::{collections::VecDeque, vec::Vec};
 use bytes::Bytes;
 use smoltcp::iface::SocketHandle;
 
 use crate::netcore::command;
+
+/// Bound for one synchronous UDP socket turn.
+pub const READY_LIMIT: usize = 16;
+/// Aggregate payload limit for a ready send.
+pub const SEND_BYTES: usize = 64 * 1024;
 
 /// Commands driving UDP sockets.
 pub enum Command {
@@ -55,6 +61,16 @@ pub enum Command {
         max_len: Option<NonZeroUsize>,
     },
 
+    /// Send a ready prefix of at most 16 datagrams with one destination.
+    SendReady {
+        /// The UDP peer.
+        endpoint: SocketAddr,
+        /// Already available datagrams.
+        packets: VecDeque<Bytes>,
+    },
+    /// Receive the next one to sixteen immediately available datagrams.
+    RecvReady,
+
     /// Close the socket.
     Close,
 }
@@ -79,6 +95,10 @@ impl Debug for Command {
                 .field("buf_len", &buf.len())
                 .finish(),
             Self::Recv { max_len } => f.debug_struct("Recv").field("max_len", max_len).finish(),
+            Self::SendReady { packets, .. } => {
+                f.debug_tuple("SendReady").field(&packets.len()).finish()
+            }
+            Self::RecvReady => f.write_str("RecvReady"),
             Self::Close => f.debug_struct("Close").finish(),
         }
     }
@@ -99,6 +119,10 @@ pub enum Response {
         /// The local endpoint to which the socket was bound.
         local: SocketAddr,
     },
+    /// At least one datagram was sent. Return only the unaccepted suffix.
+    Unsent(VecDeque<Bytes>),
+    /// One datagram inline and up to 15 more in socket order.
+    Received((SocketAddr, Bytes), Vec<(SocketAddr, Bytes)>),
     /// A packet was received.
     RecvFrom {
         /// The remote address that sent the packet.
@@ -129,6 +153,8 @@ impl Debug for Response {
                 .field("handle", handle)
                 .field("local", local)
                 .finish(),
+            Self::Unsent(v) => f.debug_tuple("Unsent").field(&v.len()).finish(),
+            Self::Received(_, v) => f.debug_tuple("Received").field(&(v.len() + 1)).finish(),
             Self::RecvFrom {
                 remote,
                 buf,

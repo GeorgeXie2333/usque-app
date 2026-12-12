@@ -48,7 +48,7 @@ struct AdmissionPeer {
 }
 fn class_id(class: FlowClass) -> u8 {
     match class {
-        FlowClass::Business => 1,
+        FlowClass::Business | FlowClass::UdpControl | FlowClass::TunnelCarrier => 1,
         FlowClass::Dns => 2,
     }
 }
@@ -300,6 +300,7 @@ async fn dns_connect_timeout_releases_its_reserved_admission() {
 
 struct SocksPeer {
     targets: std::sync::Mutex<Vec<TcpTarget>>,
+    classes: std::sync::Mutex<Vec<FlowClass>>,
     stop_udp: CancellationToken,
 }
 #[async_trait]
@@ -309,9 +310,10 @@ impl TcpDialer for SocksPeer {
         target: TcpTarget,
         _deadline: Instant,
         _cancel: &CancellationToken,
-        _class: FlowClass,
+        class: FlowClass,
     ) -> Result<TcpStream, DialError> {
         self.targets.lock().unwrap().push(target);
+        self.classes.lock().unwrap().push(class);
         let (client, mut peer) = pair();
         let stop = self.stop_udp.clone();
         tokio::spawn(async move {
@@ -359,6 +361,7 @@ async fn proxy_tcp_and_udp_use_underlay_and_release_cancelled_associations() {
     let cancel = CancellationToken::new();
     let peer = Arc::new(SocksPeer {
         targets: Default::default(),
+        classes: Default::default(),
         stop_udp: CancellationToken::new(),
     });
     let profile = usque_core::Profile {
@@ -567,6 +570,15 @@ async fn proxy_tcp_and_udp_use_underlay_and_release_cancelled_associations() {
     drop(tcp);
     assert_eq!(proxy.active.available_permits(), before);
     assert_eq!(budget.available(), 16 << 20);
+    assert_eq!(
+        *peer.classes.lock().unwrap(),
+        [
+            FlowClass::Business,   // Initial verification.
+            FlowClass::Business,   // Regular CONNECT.
+            FlowClass::UdpControl, // UDP ASSOCIATE.
+            FlowClass::UdpControl, // Replacement after cancellation.
+        ]
+    );
     assert!(
         peer.targets
             .lock()
@@ -581,6 +593,30 @@ async fn read_header(peer: &mut DuplexStream) -> Vec<u8> {
         header.push(peer.read_u8().await.unwrap());
     }
     header
+}
+
+fn connect_budget() -> Arc<crate::l4::BufferBudget> {
+    Arc::new(crate::l4::BufferBudget::new(
+        64 * 1024,
+        Arc::default(),
+        Arc::new(tokio::sync::Notify::new()),
+    ))
+}
+
+fn wrap_response(
+    stream: TcpStream,
+    prefix: Bytes,
+    budget: &Arc<crate::l4::BufferBudget>,
+    cancel: &CancellationToken,
+) -> ProxyStream {
+    ProxyStream {
+        stream,
+        prefix,
+        _permit: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+        _lease: budget.reserve_admission(1).unwrap(),
+        cancelled: Box::pin(cancel.clone().cancelled_owned()),
+        counters: Arc::default(),
+    }
 }
 
 #[tokio::test]
@@ -603,17 +639,26 @@ async fn http_connect_auth_ipv6_and_coalesced_application_bytes() {
         configuration: String::new(),
         private_key_password: String::new(),
     };
-    http_connect(
+    let budget = connect_budget();
+    let prefix = http_connect(
         &mut client,
         &TcpTarget::new("2001:db8::2", 443).unwrap(),
         &credentials,
         ProxyAuthMode::UsernamePassword,
+        &budget,
     )
     .await
     .unwrap();
+    assert_eq!(prefix, b"hello"[..]);
+    let mut client = wrap_response(client, prefix, &budget, &CancellationToken::new());
+    assert!(!client.has_owned_read());
+    assert_eq!(client.counters.snapshot().bytes_received, 0);
     let mut data = [0; 5];
-    client.read_exact(&mut data).await.unwrap();
+    client.read_exact(&mut data[..2]).await.unwrap();
+    client.read_exact(&mut data[2..]).await.unwrap();
     assert_eq!(&data, b"hello");
+    assert_eq!(client.counters.snapshot().bytes_received, 5);
+    assert_eq!(budget.available(), 64 * 1024 - 1);
     client.write_all(b"ping").await.unwrap();
     server.await.unwrap();
 }
@@ -635,12 +680,203 @@ async fn http_rejects_auth_failure_bad_status_and_oversized_headers() {
                 &mut client,
                 &TcpTarget::new("example.test", 80).unwrap(),
                 &ImportSecrets::default(),
-                ProxyAuthMode::None
+                ProxyAuthMode::None,
+                &connect_budget(),
             )
             .await
             .is_err()
         );
         server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn connect_enforces_each_header_limit_across_read_boundaries() {
+    let budget = connect_budget();
+    let response = |n: usize| {
+        let mut head = b"HTTP/1.1 200 OK\r\nX: ".to_vec();
+        head.resize(n - 4, b'a');
+        head.extend_from_slice(b"\r\n\r\n");
+        head
+    };
+    let exchange = async |data: Vec<u8>| {
+        let (mut client, mut peer) = pair();
+        peer.write_all(&data).await.unwrap();
+        peer.shutdown().await.unwrap();
+        let mut bytes = http_connect(
+            &mut client,
+            &TcpTarget::new("example.test", 443).unwrap(),
+            &ImportSecrets::default(),
+            ProxyAuthMode::None,
+            &budget,
+        )
+        .await?
+        .to_vec();
+        client.read_to_end(&mut bytes).await.unwrap();
+        Ok::<_, DialError>(bytes)
+    };
+    let payload = vec![0xff; CONNECT_READ_SIZE + 9];
+    for n in [
+        CONNECT_READ_SIZE + 1,
+        CONNECT_READ_SIZE + 2,
+        CONNECT_READ_SIZE + 3,
+        MAX_CONNECT_HEADER,
+    ] {
+        let mut data = response(n);
+        data.extend_from_slice(&payload);
+        assert_eq!(exchange(data).await.unwrap(), payload);
+    }
+    assert_eq!(
+        exchange(response(MAX_CONNECT_HEADER + 1)).await,
+        Err(DialError::Protocol)
+    );
+    let info = b"HTTP/1.1 100 Continue\r\n\r\n";
+    for count in [7, 8] {
+        let mut data = info.repeat(count);
+        data.extend(response(MAX_CONNECT_HEADER));
+        let result = exchange(data).await;
+        if count == 7 {
+            assert_eq!(result, Ok(vec![]));
+        } else {
+            assert_eq!(result, Err(DialError::Protocol));
+        }
+    }
+    for (data, error) in [
+        (&b"HTTP/1.1 200 OK\r\n"[..], DialError::Closed),
+        (
+            &b"HTTP/1.1 101 Switching\r\n\r\n"[..],
+            DialError::Rejected(101),
+        ),
+        (
+            &b"HTTP/1.1 407 Login required\r\n\r\nbody"[..],
+            DialError::Rejected(407),
+        ),
+        (
+            &b"HTTP/1.1 200 OK\r\nBad Name: x\r\n\r\n"[..],
+            DialError::Protocol,
+        ),
+    ] {
+        assert_eq!(exchange(data.to_vec()).await, Err(error));
+    }
+    let hold = budget.reserve(budget.available()).unwrap();
+    assert_eq!(
+        exchange(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec()).await,
+        Err(DialError::Budget)
+    );
+    drop(hold);
+    assert_eq!(budget.available(), 64 * 1024);
+}
+
+struct OwnedReply {
+    handshake: Bytes,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+    pending: bool,
+    tail: Bytes,
+}
+impl TcpIo for OwnedReply {
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok("192.0.2.1:49152".parse().unwrap())
+    }
+    fn session_generation(&self) -> Option<u64> {
+        Some(13)
+    }
+    fn has_owned_read(&self) -> bool {
+        true
+    }
+    fn poll_read_owned(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Bytes>> {
+        if std::mem::take(&mut self.pending) {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        Poll::Ready(Ok(std::mem::take(&mut self.tail)))
+    }
+}
+impl AsyncRead for OwnedReply {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let n = buf.remaining().min(self.handshake.len());
+        buf.put_slice(&self.handshake.split_to(n));
+        Poll::Ready(Ok(()))
+    }
+}
+impl AsyncWrite for OwnedReply {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Ok(data.len()))
+    }
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn connect_replays_once_before_owned_chunks_and_cancellation_wins() {
+    for cancelled in [true, false] {
+        let budget = connect_budget();
+        let cancel = CancellationToken::new();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tail = Bytes::from_static(b"more");
+        let mut io: TcpStream = Box::new(OwnedReply {
+            handshake: Bytes::from_static(
+                b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n\x00abc",
+            ),
+            reads: reads.clone(),
+            pending: true,
+            tail: tail.clone(),
+        });
+        let prefix = http_connect(
+            &mut io,
+            &TcpTarget::new("example.test", 443).unwrap(),
+            &ImportSecrets::default(),
+            ProxyAuthMode::None,
+            &budget,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        let mut stream = wrap_response(io, prefix, &budget, &cancel);
+        assert!(stream.has_owned_read());
+        assert_eq!(stream.session_generation(), Some(13));
+        assert_eq!(budget.available(), 64 * 1024 - 5);
+        if cancelled {
+            cancel.cancel();
+            let err = std::future::poll_fn(|cx| stream.poll_read_owned(cx))
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
+            assert_eq!(stream.counters.snapshot().bytes_received, 0);
+            drop(stream);
+        } else {
+            assert_eq!(stream.read_u8().await.unwrap(), 0);
+            let rest = std::future::poll_fn(|cx| stream.poll_read_owned(cx))
+                .await
+                .unwrap();
+            assert_eq!(&rest[..], b"abc");
+            let more = std::future::poll_fn(|cx| stream.poll_read_owned(cx))
+                .await
+                .unwrap();
+            assert_eq!(more.as_ptr(), tail.as_ptr());
+            let eof = std::future::poll_fn(|cx| stream.poll_read_owned(cx))
+                .await
+                .unwrap();
+            assert!(eof.is_empty());
+            assert_eq!(stream.counters.snapshot().bytes_received, 8);
+            assert_eq!(reads.load(Ordering::Relaxed), 1);
+            drop(stream);
+            assert_eq!(budget.available(), 64 * 1024 - 4);
+            drop(rest);
+        }
+        assert_eq!(budget.available(), 64 * 1024);
     }
 }
 
@@ -813,6 +1049,7 @@ async fn frozen_go_http_success_fixture_is_accepted() {
         &TcpTarget::new("example.test", 443).unwrap(),
         &ImportSecrets::default(),
         ProxyAuthMode::None,
+        &connect_budget(),
     )
     .await
     .unwrap();

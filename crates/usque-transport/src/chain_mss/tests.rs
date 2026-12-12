@@ -105,7 +105,7 @@ fn syn_and_synack_mss_are_lowered_with_valid_checksums_and_unchanged_payload() {
                     let packet = syn(v6, options, flags, v6, b"TCP Fast Open test payload");
                     assert!(checksum_valid(&packet));
                     let budget = packet_budget(protocol, false);
-                    let result = clamp(packet.clone(), budget, Transport::Http3);
+                    let result = clamp(packet.clone(), budget);
                     assert_eq!(
                         mss(&result),
                         Some(budget.unwrap() - if v6 { 68 } else { 40 })
@@ -113,7 +113,7 @@ fn syn_and_synack_mss_are_lowered_with_valid_checksums_and_unchanged_payload() {
                     assert_eq!(packet.len(), result.len());
                     assert!(result.ends_with(b"TCP Fast Open test payload"));
                     assert!(checksum_valid(&result));
-                    assert_eq!(clamp(result.clone(), budget, Transport::Http3), result);
+                    assert_eq!(clamp(result.clone(), budget), result);
                 }
             }
         }
@@ -121,18 +121,52 @@ fn syn_and_synack_mss_are_lowered_with_valid_checksums_and_unchanged_payload() {
 }
 
 #[test]
-fn h2_tcp_smaller_mss_and_non_syn_keep_original_bytes_and_allocation() {
+fn both_connect_ip_transports_fit_udp_exits_without_fragmenting_full_tcp_segments() {
+    // Both HTTP/2 and HTTP/3 use this same private IP stack. Its packet
+    // budget depends only on the exit protocol and endpoint IP family.
+    for endpoint_ipv6 in [false, true] {
+        let outer = if endpoint_ipv6 { 48 } else { 28 };
+        for protocol in [ChainProtocol::Wireguard, ChainProtocol::OpenvpnUdp] {
+            let budget = packet_budget(protocol, endpoint_ipv6);
+            for inner_ipv6 in [false, true] {
+                let headers = if inner_ipv6 { 60 } else { 40 };
+                let original = WARP_MTU - headers;
+                let [hi, lo] = original.to_be_bytes();
+                for flags in [2, 18] {
+                    let packet = syn(inner_ipv6, &[2, 4, hi, lo], flags, false, &[]);
+                    let clamped = clamp(packet, budget);
+                    let mss = mss(&clamped).unwrap();
+                    assert!(mss < original && checksum_valid(&clamped));
+                    let inner = mss + headers;
+                    let encapsulated = if protocol == ChainProtocol::Wireguard {
+                        inner.next_multiple_of(16) + 32
+                    } else {
+                        inner + 128
+                    };
+                    assert!(encapsulated + outer <= WARP_MTU);
+                }
+                let mut udp = syn(inner_ipv6, &[2, 4, hi, lo], 2, false, &[]).to_vec();
+                if inner_ipv6 {
+                    udp[6] = 17;
+                } else {
+                    udp[9] = 17;
+                    Ipv4Packet::new_unchecked(&mut udp).fill_checksum();
+                }
+                let udp = Bytes::from(udp);
+                assert_eq!(clamp(udp.clone(), budget), udp);
+            }
+        }
+    }
+}
+
+#[test]
+fn tcp_exits_smaller_mss_and_non_syn_keep_original_bytes_and_allocation() {
     let small = syn(false, &[2, 4, 2, 24], 2, false, &[]);
     let large = syn(true, &[2, 4, 5, 180], 2, false, &[]);
     let data = syn(false, &[2, 4, 5, 180], 16, false, b"unchanged");
-    for (p, budget, transport) in [
-        (small, Some(1124), Transport::Http3),
-        (large.clone(), Some(1124), Transport::Http2),
-        (large, None, Transport::Http3),
-        (data, Some(1124), Transport::Http3),
-    ] {
+    for (p, budget) in [(small, Some(1124)), (large, None), (data, Some(1124))] {
         let ptr = p.as_ptr();
-        let output = clamp(p.clone(), budget, transport);
+        let output = clamp(p.clone(), budget);
         assert_eq!(output, p);
         assert_eq!(output.as_ptr(), ptr);
     }
@@ -142,13 +176,13 @@ fn h2_tcp_smaller_mss_and_non_syn_keep_original_bytes_and_allocation() {
 fn missing_ipv6_mss_is_added_without_changing_payload_or_checksums() {
     for options in [&[][..], &[0, 0, 0, 0][..], &[1, 1, 0, 0][..]] {
         let p = syn(true, options, 2, false, b"payload");
-        let result = clamp(p, Some(1200), Transport::Http3);
+        let result = clamp(p, Some(1200));
         assert_eq!(mss(&result), Some(1140));
         assert!(checksum_valid(&result));
         assert!(result.ends_with(b"payload"));
     }
     let p = syn(false, &[], 2, false, &[]);
-    assert_eq!(clamp(p.clone(), Some(1200), Transport::Http3), p);
+    assert_eq!(clamp(p.clone(), Some(1200)), p);
 }
 
 #[test]
@@ -161,7 +195,7 @@ fn malformed_fragmented_authenticated_and_duplicate_options_are_not_rewritten() 
         &[2, 4, 5, 180, 42, 8, 0, 0][..],
     ] {
         let p = syn(false, options, 2, false, &[]);
-        assert_eq!(clamp(p.clone(), Some(1200), Transport::Http3), p);
+        assert_eq!(clamp(p.clone(), Some(1200)), p);
     }
     for (v6, value) in [(false, 0x2000u16), (false, 1), (true, 44), (true, 51)] {
         let mut p = syn(v6, &[2, 4, 5, 180], 2, false, &[]).to_vec();
@@ -171,17 +205,17 @@ fn malformed_fragmented_authenticated_and_duplicate_options_are_not_rewritten() 
             p[6..8].copy_from_slice(&value.to_be_bytes());
         }
         let p = Bytes::from(p);
-        assert_eq!(clamp(p.clone(), Some(1200), Transport::Http3), p);
+        assert_eq!(clamp(p.clone(), Some(1200)), p);
     }
     let p = syn(true, &[1; 40], 2, false, &[]);
-    assert_eq!(clamp(p.clone(), Some(1200), Transport::Http3), p);
+    assert_eq!(clamp(p.clone(), Some(1200)), p);
 }
 
 #[test]
 fn invalid_tcp_checksum_is_not_repaired_by_mss_rewriting() {
     let mut p = syn(false, &[1, 2, 4, 5, 180, 0, 0, 0], 2, false, &[]).to_vec();
     p[36] ^= 1;
-    let p = clamp(p.into(), Some(1200), Transport::Http3);
+    let p = clamp(p.into(), Some(1200));
     assert!(!checksum_valid(&p));
 }
 
@@ -193,18 +227,18 @@ proptest! {
     ) {
         let options: Vec<u8> = words.into_iter().flatten().collect();
         let packet = syn(ipv6, &options, 2, false, &payload);
-        let output = clamp(packet.clone(), Some(budget), Transport::Http3);
+        let output = clamp(packet.clone(), Some(budget));
         prop_assert!(checksum_valid(&output));
         prop_assert!(output.ends_with(&payload));
         prop_assert!(output.len() <= packet.len() + 4);
-        prop_assert_eq!(clamp(output.clone(), Some(budget), Transport::Http3), output);
+        prop_assert_eq!(clamp(output.clone(), Some(budget)), output);
     }
 
     #[test]
     fn arbitrary_or_truncated_packets_never_panic(
         bytes in prop::collection::vec(any::<u8>(), 0..2048), budget in 0u16..1281,
     ) {
-        let output = clamp(Bytes::from(bytes.clone()), Some(budget), Transport::Http3);
+        let output = clamp(Bytes::from(bytes.clone()), Some(budget));
         prop_assert!(output.len() <= bytes.len() + 4);
     }
 }

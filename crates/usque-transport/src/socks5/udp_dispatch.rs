@@ -79,10 +79,9 @@ impl Workers {
             }
             return false;
         };
-        // The final SOCKS relay can retain the original payload, its framed
-        // Vec, the internal UDP copy, a checksum buffer and all IPv6 fragments
-        // concurrently. Account for those temporary buffers in the shared
-        // budget even when a Direct attempt may fall back to that relay.
+        // The final SOCKS relay can retain the original payload, owned frame,
+        // checksum buffer and all IPv6 fragments concurrently. Keep the
+        // conservative framing allowance, including for a Direct fallback.
         let reservation = if self.framed_exit {
             request.payload.len() * 5 + 4096
         } else {

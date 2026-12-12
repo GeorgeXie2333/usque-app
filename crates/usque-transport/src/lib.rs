@@ -82,6 +82,8 @@ pub use transport_performance::{
 };
 mod udp_io;
 mod udp_options;
+#[cfg(test)]
+mod udp_ready_tests;
 mod vpngate;
 
 #[cfg(any(test, feature = "fault-injection"))]

@@ -6,6 +6,7 @@ mod server_address_tests;
 mod tests;
 use async_trait::async_trait;
 use base64::Engine;
+use bytes::{Buf, Bytes};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -14,7 +15,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf,
+};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
@@ -152,6 +155,13 @@ impl ProxyDialer {
             }) => result.map_err(|_| DialError::Timeout)?,
         }
     }
+    pub(crate) async fn control_server(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(TcpStream, SocketAddr), DialError> {
+        self.server(deadline, cancel, FlowClass::UdpControl).await
+    }
     pub(crate) async fn authenticate(
         &self,
         stream: &mut TcpStream,
@@ -193,7 +203,9 @@ impl TcpDialer for ProxyDialer {
         }
         let (pending, active) = match class {
             FlowClass::Dns => (&self.dns_pending, &self.dns_active),
-            FlowClass::Business => (&self.pending, &self.active),
+            FlowClass::Business | FlowClass::UdpControl | FlowClass::TunnelCarrier => {
+                (&self.pending, &self.active)
+            }
         };
         let _pending = pending
             .clone()
@@ -213,20 +225,22 @@ impl TcpDialer for ProxyDialer {
             _ = self.cancellation.cancelled() => Err(DialError::Closed),
             result = timeout_at(deadline, async {
                 let (mut stream, _) = self.server(deadline, cancel, class).await?;
-                if self.config.protocol == ChainProtocol::HttpConnect {
-                    http_connect(&mut stream, &target, &self.credentials, self.config.auth_mode).await?;
+                let prefix = if self.config.protocol == ChainProtocol::HttpConnect {
+                    http_connect(&mut stream, &target, &self.credentials, self.config.auth_mode, &self.budget).await?
                 } else {
                     self.authenticate(&mut stream, deadline, cancel).await?;
                     socks_command(&mut stream, 1, &target).await?;
-                }
-                Ok(stream)
+                    Bytes::new()
+                };
+                Ok((stream, prefix))
             }) => result.map_err(|_| DialError::Timeout)?,
         };
         match result {
-            Ok(stream) => {
+            Ok((stream, prefix)) => {
                 self.status.send_modify(|s| s.tcp_connect_verified = true);
                 Ok(Box::new(ProxyStream {
                     stream,
+                    prefix,
                     _permit: permit,
                     _lease: lease,
                     cancelled: Box::pin(self.cancellation.clone().cancelled_owned()),
@@ -244,6 +258,9 @@ impl TcpDialer for ProxyDialer {
 
 struct ProxyStream {
     stream: TcpStream,
+    // Only bytes following the final CONNECT response. Its budget lease
+    // follows the Bytes even when ownership passes to a zero-copy reader.
+    prefix: Bytes,
     _permit: OwnedSemaphorePermit,
     _lease: crate::l4::stream::BufferLease,
     cancelled: Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
@@ -256,6 +273,21 @@ impl TcpIo for ProxyStream {
     fn session_generation(&self) -> Option<u64> {
         self.stream.session_generation()
     }
+    fn has_owned_read(&self) -> bool {
+        self.stream.has_owned_read()
+    }
+    fn poll_read_owned(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Bytes>> {
+        if self.cancelled.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
+        let bytes = if self.prefix.is_empty() {
+            std::task::ready!(self.stream.poll_read_owned(cx))?
+        } else {
+            std::mem::take(&mut self.prefix)
+        };
+        self.counters.record_received(bytes.len());
+        Poll::Ready(Ok(bytes))
+    }
 }
 impl AsyncRead for ProxyStream {
     fn poll_read(
@@ -266,10 +298,24 @@ impl AsyncRead for ProxyStream {
         if self.cancelled.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
         }
-        let before = buf.filled().len();
-        let result = Pin::new(&mut self.stream).poll_read(cx, buf);
-        self.counters.record_received(buf.filled().len() - before);
-        result
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let n = if self.prefix.is_empty() {
+            let before = buf.filled().len();
+            std::task::ready!(Pin::new(&mut self.stream).poll_read(cx, buf))?;
+            buf.filled().len() - before
+        } else {
+            let n = buf.remaining().min(self.prefix.len());
+            buf.put_slice(&self.prefix[..n]);
+            self.prefix.advance(n);
+            if self.prefix.is_empty() {
+                self.prefix = Bytes::new();
+            }
+            n
+        };
+        self.counters.record_received(n);
+        Poll::Ready(Ok(()))
     }
 }
 impl AsyncWrite for ProxyStream {
@@ -295,12 +341,43 @@ impl AsyncWrite for ProxyStream {
     }
 }
 
+const CONNECT_READ_SIZE: usize = 4096;
+const MAX_CONNECT_HEADER: usize = 16 * 1024;
+
+async fn read_connect_header(
+    reader: &mut BufReader<&mut TcpStream>,
+    header: &mut Vec<u8>,
+) -> Result<(), DialError> {
+    header.clear();
+    while header.len() < MAX_CONNECT_HEADER {
+        let bytes = reader.fill_buf().await.map_err(|_| DialError::Closed)?;
+        if bytes.is_empty() {
+            return Err(DialError::Closed);
+        }
+        let before = header.len();
+        let n = bytes.len().min(MAX_CONNECT_HEADER - before);
+        header.extend_from_slice(&bytes[..n]);
+        // A terminator may straddle two reads. Leave subsequent bytes in
+        // the reader for the next informational response or target payload.
+        let start = before.saturating_sub(3);
+        if let Some(offset) = header[start..].windows(4).position(|w| w == b"\r\n\r\n") {
+            let end = start + offset + 4;
+            header.truncate(end);
+            reader.consume(end - before);
+            return Ok(());
+        }
+        reader.consume(n);
+    }
+    Err(DialError::Protocol)
+}
+
 async fn http_connect(
     stream: &mut TcpStream,
     target: &TcpTarget,
     credentials: &ImportSecrets,
     auth: ProxyAuthMode,
-) -> Result<(), DialError> {
+    budget: &Arc<crate::l4::BufferBudget>,
+) -> Result<Bytes, DialError> {
     let mut request = zeroize::Zeroizing::new(format!(
         "CONNECT {} HTTP/1.1\r\nHost: {}\r\n",
         target.authority(),
@@ -321,18 +398,10 @@ async fn http_connect(
         .write_all(request.as_bytes())
         .await
         .map_err(|_| DialError::Closed)?;
-    // Read exactly the header: bytes following it already belong to the target.
+    let mut reader = BufReader::with_capacity(CONNECT_READ_SIZE, stream);
+    let mut header = Vec::new();
     for _ in 0..8 {
-        let mut header = Vec::new();
-        loop {
-            if header.len() >= 16 * 1024 {
-                return Err(DialError::Protocol);
-            }
-            header.push(stream.read_u8().await.map_err(|_| DialError::Closed)?);
-            if header.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
+        read_connect_header(&mut reader, &mut header).await?;
         let line = header
             .split(|b| *b == b'\n')
             .next()
@@ -371,7 +440,13 @@ async fn http_connect(
             .and_then(|s| s.parse::<u16>().ok())
             .ok_or(DialError::Protocol)?;
         if (200..300).contains(&code) {
-            return Ok(());
+            return if reader.buffer().is_empty() {
+                Ok(Bytes::new())
+            } else {
+                budget
+                    .copy_admission(reader.buffer())
+                    .ok_or(DialError::Budget)
+            };
         }
         if (100..200).contains(&code) && code != 101 {
             continue;

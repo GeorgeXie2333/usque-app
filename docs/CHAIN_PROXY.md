@@ -281,6 +281,13 @@ explicitly if you want TCP. Other exits keep their own DNS settings; older
 Engines offer TCP only. The default DoH resolver also answers Android's VPN DNS
 address.
 
+The proxy server's own hostname is resolved separately inside WARP. Usque can
+start dialing as soon as one address family is usable. If IPv6 arrives first
+and IPv4 is still pending, Usque allows up to 25 ms for an IPv4 answer when
+the deadline permits. A late IPv4 answer can race a pending IPv6 connection
+immediately. A WARP reconnect discards unfinished lookups and dials. Numeric
+server addresses skip DNS.
+
 Apps that pick their own DNS server keep it: valid UDP/53 queries from TUN or
 the local SOCKS5 listener are sent as TCP DNS to that server through the final
 proxy, with no DoH or physical DNS substitute. This works even when the exit
@@ -356,6 +363,11 @@ DoH 失败不会改用明文 DNS 或其他出口。切换选项时保留自定�
 **TCP DNS**。其他出口保持自身 DNS 设置；旧引擎仅提供 TCP。默认 DoH 同时应答
 Android VPN 的 DNS 地址。
 
+代理服务器自身的域名由 WARP 会话单独解析。只要有一个地址族可用，Usque 就能
+开始连接。若先收到 IPv6 地址而 IPv4 查询仍在进行，剩余时间充足时最多等 25 ms
+以优先使用 IPv4。若 IPv6 连接还未完成，此时返回的 IPv4 地址可立即参与竞速。
+WARP 重连会取消未完成的查询和连接尝试。服务器填数字地址时跳过 DNS。
+
 应用自己指定的 DNS 服务器保持不变：TUN 和本地 SOCKS5 的有效 UDP/53 查询会经最终
 代理以 TCP 发往该服务器，不会换成 DoH 或本机 DNS。即使出口不支持普通 UDP 也可
 使用，其他代理 UDP 仍不可用。代理拒绝连接 53 端口时，这些查询失败。直连 DNS
@@ -418,9 +430,9 @@ require a client certificate. `setenv CLIENT_CERT 0` explicitly selects that mod
 `CLIENT_CERT 1` requires an inline certificate and key. Contradictory modes are
 rejected. Other `setenv` options are unsupported. `mssfix 0` disables OpenVPN
 Core's MSS rewriting; positive values 576–65535 support an optional `mtu` or
-`fixed` modifier. Zero does not accept a modifier. H3 with a UDP chain exit
-also applies Usque's independent TCP MSS ceiling, including when `mssfix 0`
-is present, to account for the nested transport's encapsulation overhead.
+`fixed` modifier. Zero does not accept a modifier. For OpenVPN UDP over
+CONNECT-IP H2 or H3, Usque independently caps TCP MSS to allow for nested
+encapsulation, including when `mssfix 0` is present.
 
 TUN, TLS 1.2 or newer and server-certificate verification are required. TAP,
 external certificate/key/credential files, scripts, plugins, compression,
@@ -450,9 +462,9 @@ remote 候选；保留各端点的地址族限制。默认按文件顺序尝试�
 
 纯用户名/密码配置可以不带客户端证书；支持精确的 `setenv CLIENT_CERT 0/1`，
 与证书矛盾时拒绝。`mssfix 0` 关闭 OpenVPN Core 自身的 MSS 修改；正数范围为
-576–65535，支持可选的 `mtu` 或 `fixed` 修饰符。H3 搭配 UDP 链式出口时，Usque
-另按嵌套封装开销限制 TCP MSS，此上限也适用于 `mssfix 0`。仍不支持 TAP、外部
-文件、脚本、插件或 MFA/SSO。
+576–65535，支持可选的 `mtu` 或 `fixed` 修饰符。OpenVPN UDP 通过 CONNECT-IP H2
+或 H3 连接时，Usque 另按嵌套封装开销限制 TCP MSS，此上限也适用于 `mssfix 0`。
+仍不支持 TAP、外部文件、脚本、插件或 MFA/SSO。
 WireGuard 首版支持标准单 Peer 和部分 AllowedIPs；范围之外的代理流量被拒绝，
 显式直连规则仍生效。局部网络配置不能访问公网探测服务时，出口信息可能不可用，
 这不等同于连接失败。
@@ -536,24 +548,27 @@ separate policy. Endpoint resolution through the WARP tunnel is also separate.
 WireGuard defaults to inner MTU 1280, with explicit MTU in the project's 1280–9000
 range. Its imported MTU controls the final interface; it is not capped by the WARP
 interface's MTU. The WARP stack for a chain uses MTU 1280 separately from the final interface.
-For OpenVPN UDP and WireGuard over H3, TCP SYN/SYN-ACK MSS
-is capped in both directions so ordinary TCP data fits the 1280-byte WARP
-packet budget after outer IP/UDP headers and protocol overhead. WireGuard
-includes the peer's 16-byte padding; OpenVPN reserves 128 bytes for its supported
-data-channel crypto modes. Smaller MSS values are preserved. Interface MTU,
-stored configuration, direct rules, H2 and TCP exits are unchanged. New TCP
-connections use the current outer transport; existing connections retain their
-negotiated MSS after a transport change. Authenticated TCP options and fragmented
-SYN packets are not rewritten. This TCP mitigation does not eliminate the need
-for UDP fragmentation or prove every external path's MTU.
 
-H3 搭配 OpenVPN UDP 或 WireGuard 时，Usque 会在两个方向上限制
-TCP SYN/SYN-ACK 的 MSS，为外层 IP/UDP、协议加密及 WireGuard 填充预留空间。
-较小的 MSS 保持不变；不降低接口 MTU，不改写保存的配置，也不影响直连规则、H2
-或 TCP 出口。外层传输切换后，现有 TCP 连接仍使用建连时的 MSS；新连接使用当前
-传输的策略。带 TCP 认证选项或分片的 SYN 不改写。此修复针对 TCP 首次访问延迟，
-不表示所有 UDP 大包问题均已解决。遇到旧版本的 H3 链式首次访问延迟，可将 WARP
-外层切到 CONNECT-IP H2 并应用后重试。
+For OpenVPN UDP and WireGuard, CONNECT-IP H2 and H3 apply the same TCP MSS
+ceiling to SYN and SYN-ACK packets in both directions. With an IPv4 or IPv6 exit
+endpoint, respectively, WireGuard allows 1,216 or 1,200 bytes for the complete
+inner IP packet, accounting for padding to a 16-byte boundary. OpenVPN allows
+1,124 or 1,104 bytes, reserving 128 bytes for data-channel overhead. The TCP
+payload limit also subtracts the inner IP and TCP headers. Smaller segments
+can avoid outer fragmentation but may increase the number of TCP segments.
+
+Usque preserves smaller MSS values and skips authenticated or fragmented SYN
+packets. Existing connections keep their negotiated MSS. This leaves the final
+interface MTU, saved settings, direct rules, TCP exits and ordinary UDP unchanged.
+
+OpenVPN UDP 和 WireGuard 在 CONNECT-IP H2、H3 下采用相同的 TCP MSS 上限，
+双向处理 SYN 和 SYN-ACK。出口服务器使用 IPv4 或 IPv6 时，WireGuard 为完整
+内层 IP 包分别保留 1,216 或 1,200 字节，已考虑按 16 字节对齐的填充。OpenVPN
+为数据通道开销预留 128 字节，完整内层 IP 包上限分别为 1,124 或 1,104 字节。
+TCP 载荷还需扣除内层 IP 和 TCP 头。较小的分段能减少外层分片，也可能增加 TCP 段数。
+
+Usque 保留更小的 MSS，跳过带 TCP 认证选项或已分片的 SYN。已建立的连接继续采用
+协商好的 MSS。最终接口 MTU、保存的设置、直连规则、TCP 出口及普通 UDP 均不受影响。
 
 When a protocol UDP datagram exceeds the private WARP MTU, IPv4 uses smoltcp
 fragmentation and IPv6 uses Usque's private UDP fragmentation path. Enabling
@@ -561,10 +576,16 @@ a chain reconnects an existing WARP session if its MTU differs.
 
 | Resource | Limit and behavior |
 | --- | --- |
-| IPv4 reassembly | Each userspace stack has eight reassembly slots. Incomplete datagrams expire after 60 seconds. The separate transmit fragmentation buffer holds 16 KiB. |
+| IPv4 reassembly | Each userspace stack has eight slots with a 60-second lifetime. One 16 KiB transmit buffer serves one fragmented datagram at a time. Small packets from other sockets can still progress. |
 | Private IPv6 UDP reassembly | Each receiver can track 32 IDs for up to 10 seconds, with at most 64 chunks per ID. All IDs share a limit of 1,024 chunks and 1,048,560 payload bytes. Overlapping chunks invalidate the group. |
 | WireGuard packet queues | Each input direction holds 24 packets. IP output has 23 queued packets and one pending packet. Network output has 22 queued packets, one pending send and one reserved protocol reply. |
-| OpenVPN over TCP, including VPN Gate TCP nodes | Each connection adds a 16 KiB reader and a 16 KiB writer. The reader can fetch several frames at once. The writer can combine the two-byte length with the payload and flushes each frame immediately. The maximum payload remains 65,535 bytes. |
+| OpenVPN over TCP, including VPN Gate TCP nodes | Each connection has a 16 KiB reader and a 16 KiB writer. Frame decoding reuses up to 16 KiB of scratch space. Larger records use temporary storage up to the 65,535-byte payload limit. |
+
+When a fragment ID is reused, a delayed tail can arrive after the new first
+fragment. If a reassembled UDP checksum fails, the IPv4 stack and the private
+IPv6 receiver can keep the non-overlapping prefix for one replacement tail,
+for at most one second within the original lifetime. This cannot resolve every
+ambiguous ID reuse, especially IPv4 UDP with the checksum omitted.
 
 WireGuard can continue delivering decrypted IP packets while an upload
 waits for the network. If decryption generates a reply, that reply waits
@@ -572,7 +593,8 @@ behind the pending upload. The session pauses further decryption until it
 can drain the reply. Restart discards pending outputs from the old generation.
 The [packet mux](network-quality-metrics.md#packet-mux-mapping-bounds) and
 [parallel sender](network-quality-metrics.md#parallel-connect-ip-sends) also
-track fragment ownership independently. A full table can still cause loss.
+track fragment ownership independently. At capacity they can recycle fully
+covered UDP mappings. New IDs can still be dropped if no slot is eligible.
 
 协议 UDP 数据报超过 WARP 私有网络栈的 MTU 时，IPv4 使用 smoltcp 分片，
 IPv6 使用应用内的 UDP 分片与重组。启用链式出口时，如果已有 WARP 会话的
@@ -580,14 +602,40 @@ MTU 不同，应用会重新连接。
 
 | 资源 | 限制与行为 |
 | --- | --- |
-| IPv4 重组 | 每个用户态网络栈有 8 个重组槽，未完成的数据报在 60 秒后过期。发送分片缓冲区单独占用 16 KiB。 |
+| IPv4 重组 | 每个用户态网络栈有 8 个重组槽，有效期为 60 秒。16 KiB 发送缓冲区一次服务一组分片，其他套接字的小包仍可发送。 |
 | 私有 IPv6 UDP 重组 | 每个接收器最多跟踪 32 个标识，每组保留至多 10 秒、最多 64 片。所有组共用 1,024 片和 1,048,560 字节的载荷上限。分片重叠会使整组失效。 |
 | WireGuard 包队列 | 两个输入方向各容纳 24 个包。IP 输出可排队 23 个包，另有 1 个待交付包。网络输出可排队 22 个包，另有 1 个待发送包和 1 个协议回复预留槽。 |
-| OpenVPN TCP，包括 VPN Gate TCP 节点 | 每个连接各增加 16 KiB 的读、写缓冲区。可以一次读取多帧，发送时可以合并两字节长度和载荷，每帧立即刷新。单帧载荷上限仍为 65,535 字节。 |
+| OpenVPN TCP，包括 VPN Gate TCP 节点 | 每个连接的读、写缓冲区各为 16 KiB。解帧时最多复用 16 KiB 临时空间，较大帧单独分配，用后释放。单帧载荷上限仍为 65,535 字节。 |
+
+分片标识重复使用时，旧尾片可能在新首片之后到达。若重组后 UDP 校验和有误，
+IPv4 栈和私有 IPv6 接收器可在原有期限内保留互不重叠的前段，最多等 1 秒，
+允许替换尾片一次。这无法消除标识复用的所有歧义，尤其是省略校验和的 IPv4 UDP。
 
 WireGuard 上行等待发送时仍可向应用交付解密后的 IP 包。如果解密产生协议
 回复，回复会排在待发送包之后，后续解密暂停到回复送入队列。重启时丢弃
-旧代次尚未入队的输出。分流器与并行发送器各自记录分片归属，表满时仍可能丢包。
+旧代次尚未入队的输出。分流器与并行发送器各自记录分片归属。表满时可以回收
+已覆盖全部字节的 UDP 映射，找不到可回收槽位时仍可能丢弃新标识的分片。
+
+### Read-ahead and batching / 预读与批量收发
+
+HTTP CONNECT reads up to 4 KiB at a time. If the final response and application
+data arrive together, Usque delivers the extra bytes first and counts them once.
+OpenVPN and WireGuard send up to 16 ready packets or 16 KiB from one connection
+generation at a time. OpenVPN TCP includes the two-byte length per frame in
+that budget and flushes after each batch. A larger legal frame travels alone.
+Control frames end the batch. A single frame never waits for a second one.
+These limits reduce repeated work when data is already queued. Actual throughput
+and latency depend on the path, peer and backpressure. See the
+[TCP buffer tiers](network-quality-metrics.md#chain-tcp-buffers) for memory costs.
+
+HTTP CONNECT 每次最多读取 4 KiB。最终响应与应用数据一同到达时，Usque 会先交付
+多读的应用字节，且只计入流量一次。OpenVPN 与 WireGuard 每批只发送同一连接代次
+已经就绪的数据，最多 16 包或 16 KiB。OpenVPN TCP 的每帧两字节长度也计入上限，
+每批结束立即刷新，超过批次上限的合法大帧单独发送。控制帧会结束当前批次，单帧
+不会等待下一帧。这些措施可减少已有积压时的重复操作，实际吞吐和延迟仍取决于
+网络路径、对端和背压。内存占用见 [TCP 缓冲区档位](network-quality-metrics.md#chain-tcp-buffers)。
+
+### Connection and failure handling / 连接与故障处理
 
 VPN protocol sources use WARP connection, authenticated protocol negotiation, final
 platform-network configuration, then traffic admission. Applying another exit

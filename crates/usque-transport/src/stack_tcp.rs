@@ -147,16 +147,32 @@ impl StackTcpStream {
         local: SocketAddr,
         remote: SocketAddr,
     ) -> Result<Self, ts_netstack_smoltcp::netcore::Error> {
-        match channel
-            .request(
-                None,
-                tcp::stream::Command::Connect {
-                    local_endpoint: local,
-                    remote_endpoint: remote,
-                },
-            )
-            .await?
-        {
+        Self::connect_for_class(channel, local, remote, crate::tcp::FlowClass::Business).await
+    }
+
+    pub(crate) async fn connect_for_class(
+        channel: Channel,
+        local: SocketAddr,
+        remote: SocketAddr,
+        class: crate::tcp::FlowClass,
+    ) -> Result<Self, ts_netstack_smoltcp::netcore::Error> {
+        use crate::tcp::FlowClass;
+        use tcp::stream::Command;
+        let command = match class {
+            FlowClass::UdpControl => Command::ConnectControl {
+                local_endpoint: local,
+                remote_endpoint: remote,
+            },
+            FlowClass::TunnelCarrier => Command::ConnectCarrier {
+                local_endpoint: local,
+                remote_endpoint: remote,
+            },
+            FlowClass::Business | FlowClass::Dns => Command::Connect {
+                local_endpoint: local,
+                remote_endpoint: remote,
+            },
+        };
+        match channel.request(None, command).await? {
             Response::TcpStream(tcp::stream::Response::Connected { handle }) => Ok(Self {
                 listener: None,
                 channel,

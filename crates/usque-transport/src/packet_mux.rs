@@ -4,6 +4,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::application_traffic::ApplicationTrafficPolicy;
+mod fragments;
+pub(crate) use fragments::FragmentTable;
+#[cfg(test)]
+pub(crate) mod fragment_tests;
 
 const MAX_FLOWS: usize = 65_536;
 const MAX_FRAGMENTS: usize = 8_192;
@@ -112,11 +116,33 @@ struct OriginFragmentKey {
     fragment: FragmentKey,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, PartialEq, Eq)]
 struct FragmentMapping {
     wire: FragmentKey,
-    last_seen: Instant,
+    binding: FragmentBinding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FragmentBinding {
+    origin: PacketOrigin,
+    local_id: u16,
+    remote_id: u16,
     application_quic: bool,
+}
+
+impl FragmentBinding {
+    fn new(origin: PacketOrigin, tuple: PacketTuple, application_quic: bool) -> Self {
+        Self {
+            origin,
+            local_id: tuple.local_id,
+            remote_id: tuple.remote_id,
+            application_quic,
+        }
+    }
+
+    fn allowed(self, policy: &ApplicationTrafficPolicy) -> bool {
+        self.origin != PacketOrigin::Tunnel || !self.application_quic || !policy.blocks_udp(443)
+    }
 }
 
 #[derive(Debug)]
@@ -124,14 +150,12 @@ pub(crate) struct PacketMuxTable {
     traffic_policy: Arc<ApplicationTrafficPolicy>,
     forward: HashMap<FlowKey, FlowMapping>,
     reverse: HashMap<WireKey, ReverseMapping>,
-    outgoing_fragments: HashMap<OriginFragmentKey, FragmentMapping>,
+    outgoing_fragments: FragmentTable<OriginFragmentKey, FragmentMapping>,
     wire_fragments: HashMap<FragmentKey, OriginFragmentKey>,
-    incoming_fragments: HashMap<FragmentKey, (PacketOrigin, Instant, bool)>,
+    incoming_fragments: FragmentTable<FragmentKey, FragmentBinding>,
     next_id: u16,
     next_fragment_id: u32,
     flow_scan: VecDeque<FlowKey>,
-    outgoing_fragment_scan: VecDeque<OriginFragmentKey>,
-    incoming_fragment_scan: VecDeque<FragmentKey>,
     flow_limit: usize,
     outgoing_fragment_limit: usize,
     incoming_fragment_limit: usize,
@@ -158,14 +182,12 @@ impl Default for PacketMuxTable {
             traffic_policy: Arc::default(),
             forward: HashMap::new(),
             reverse: HashMap::new(),
-            outgoing_fragments: HashMap::new(),
+            outgoing_fragments: FragmentTable::new(),
             wire_fragments: HashMap::new(),
-            incoming_fragments: HashMap::new(),
+            incoming_fragments: FragmentTable::new(),
             next_id: 49_152,
             next_fragment_id: 0x8000_0000,
             flow_scan: VecDeque::new(),
-            outgoing_fragment_scan: VecDeque::new(),
-            incoming_fragment_scan: VecDeque::new(),
             flow_limit: MAX_FLOWS,
             outgoing_fragment_limit: MAX_FRAGMENTS,
             incoming_fragment_limit: MAX_FRAGMENTS,
@@ -201,12 +223,13 @@ impl PacketMuxTable {
                 self.retire_previous_tcp(origin, *tuple, packet);
                 self.forward.contains_key(&flow_key(origin, *tuple))
             }
-            Some(ParsedPacket::Fragment(fragment)) => {
-                self.outgoing_fragments.contains_key(&OriginFragmentKey {
+            Some(ParsedPacket::Fragment(fragment)) => self
+                .outgoing_fragments
+                .get(&OriginFragmentKey {
                     origin,
                     fragment: fragment.clone(),
                 })
-            }
+                .is_some(),
             None => false,
         };
         OutgoingPacketInspection {
@@ -266,30 +289,36 @@ impl PacketMuxTable {
             }
         };
         let application_quic = tuple.protocol == 17 && tuple.remote_id == 443;
-        if origin == PacketOrigin::Tunnel && application_quic && self.traffic_policy.blocks_udp(443)
-        {
+        let binding = FragmentBinding::new(origin, tuple, application_quic);
+        if !binding.allowed(&self.traffic_policy) {
             // Invalidate an older allowed classification if an IP fragment ID
             // is reused. Do not allocate state for blocked new datagrams.
-            if let Some(fragment) = &fragment
-                && let Some(mapping) = self.outgoing_fragments.get_mut(&OriginFragmentKey {
-                    origin,
-                    fragment: fragment.clone(),
-                })
-            {
-                mapping.application_quic = true;
+            if let Some(fragment) = fragment {
+                let key = OriginFragmentKey { origin, fragment };
+                if self
+                    .outgoing_fragments
+                    .get(&key)
+                    .is_some_and(|mapping| mapping.binding != binding)
+                {
+                    self.outgoing_fragments.invalidate(&key);
+                }
             }
             return false;
         }
         self.retire_previous_tcp(origin, tuple, packet);
         let flow = flow_key(origin, tuple);
         if !self.forward.contains_key(&flow) && self.forward.len() >= self.flow_limit {
+            if let Some(fragment) = fragment {
+                self.outgoing_fragments
+                    .invalidate(&OriginFragmentKey { origin, fragment });
+            }
             self.rejections[0] = self.rejections[0].saturating_add(1);
             return false;
         }
         // Preflight every associated index before changing packet bytes or
         // publishing a flow. A full fragment table cannot leave half a mapping.
         let prepared_fragment = if let Some(fragment) = fragment {
-            let Some(prepared) = self.prepare_outgoing_fragment(origin, fragment) else {
+            let Some(prepared) = self.prepare_outgoing_fragment(binding, fragment) else {
                 return false;
             };
             Some(prepared)
@@ -305,8 +334,8 @@ impl PacketMuxTable {
             if mapping.wire.local_id != mapping.original_id {
                 rewrite_identifier(packet, &tuple, mapping.wire.local_id);
             }
-            if let Some((key, wire)) = prepared_fragment {
-                self.commit_outgoing_fragment(packet, key, wire, now, application_quic);
+            if let Some((key, mapping)) = prepared_fragment {
+                self.commit_outgoing_fragment(packet, key, mapping, now);
             }
             return true;
         }
@@ -338,8 +367,8 @@ impl PacketMuxTable {
             },
         );
         self.reverse.insert(wire, ReverseMapping { flow });
-        if let Some((key, wire)) = prepared_fragment {
-            self.commit_outgoing_fragment(packet, key, wire, now, application_quic);
+        if let Some((key, mapping)) = prepared_fragment {
+            self.commit_outgoing_fragment(packet, key, mapping, now);
         }
         true
     }
@@ -383,15 +412,13 @@ impl PacketMuxTable {
         let (tuple, fragment) = match parsed {
             ParsedPacket::Flow { tuple, fragment } => (tuple, fragment),
             ParsedPacket::Fragment(fragment) => {
-                let mapping = self.incoming_fragments.get_mut(&fragment)?;
-                if mapping.0 == PacketOrigin::Tunnel
-                    && mapping.2
-                    && self.traffic_policy.blocks_udp(443)
-                {
-                    return None;
-                }
-                mapping.1 = Instant::now();
-                return Some((mapping.0, None));
+                let binding = self.incoming_fragments.follow(
+                    &fragment,
+                    packet,
+                    Some(Instant::now()),
+                    |binding, _| binding.allowed(&self.traffic_policy),
+                )?;
+                return Some((binding.origin, None));
             }
         };
         let wire = WireKey {
@@ -401,24 +428,21 @@ impl PacketMuxTable {
             remote_address: tuple.remote_address,
             remote_id: tuple.remote_id,
         };
+        let Some(reverse) = self.reverse.get(&wire) else {
+            if let Some(fragment) = &fragment {
+                self.incoming_fragments.invalidate(fragment);
+            }
+            return None;
+        };
+        let flow = reverse.flow.clone();
+        let application_quic = flow.protocol == 17 && flow.remote_id == 443;
+        let binding = FragmentBinding::new(flow.origin, tuple, application_quic);
         if let Some(fragment) = &fragment
-            && (!self.reverse.contains_key(&wire) || !self.admit_incoming_fragment(fragment))
+            && !self.admit_incoming_fragment(fragment, binding)
         {
             return None;
         }
-        let reverse = self.reverse.get(&wire)?;
-        let flow = reverse.flow.clone();
-        let application_quic = flow.protocol == 17 && flow.remote_id == 443;
-        if flow.origin == PacketOrigin::Tunnel
-            && application_quic
-            && self.traffic_policy.blocks_udp(443)
-        {
-            if let Some(fragment) = &fragment
-                && let Some(mapping) = self.incoming_fragments.get_mut(fragment)
-            {
-                mapping.0 = flow.origin;
-                mapping.2 = true;
-            }
+        if !binding.allowed(&self.traffic_policy) {
             return None;
         }
         let rewrite = (wire.local_id != flow.local_id).then_some(IncomingRewrite::Identifier {
@@ -432,24 +456,34 @@ impl PacketMuxTable {
                 .observe(tuple.tcp_segment(packet), Direction::Incoming);
         }
         if let Some(fragment) = fragment {
-            self.record_incoming_fragment(fragment, flow.origin, Instant::now(), application_quic);
+            self.record_incoming_fragment(fragment, binding, packet);
         }
         Some((flow.origin, rewrite))
     }
 
     fn prepare_outgoing_fragment(
         &mut self,
-        origin: PacketOrigin,
+        binding: FragmentBinding,
         fragment: FragmentKey,
-    ) -> Option<(OriginFragmentKey, FragmentKey)> {
+    ) -> Option<(OriginFragmentKey, FragmentMapping)> {
         let key = OriginFragmentKey {
-            origin,
+            origin: binding.origin,
             fragment: fragment.clone(),
         };
         if let Some(mapping) = self.outgoing_fragments.get(&key) {
-            return Some((key, mapping.wire.clone()));
+            let next = FragmentMapping {
+                wire: mapping.wire.clone(),
+                binding,
+            };
+            return self
+                .outgoing_fragments
+                .same_owner(&key, &next)
+                .then_some((key, next));
         }
-        if self.outgoing_fragments.len() >= self.outgoing_fragment_limit {
+        if !self
+            .outgoing_fragments
+            .has_room(&key, self.outgoing_fragment_limit)
+        {
             self.rejections[1] = self.rejections[1].saturating_add(1);
             return None;
         }
@@ -459,59 +493,60 @@ impl PacketMuxTable {
             let identifier = self.allocate_fragment_identifier(&wire)?;
             wire.identifier = identifier;
         }
-        Some((key, wire))
+        Some((key, FragmentMapping { wire, binding }))
     }
 
     fn commit_outgoing_fragment(
         &mut self,
         packet: &mut [u8],
         key: OriginFragmentKey,
-        wire: FragmentKey,
+        mapping: FragmentMapping,
         now: Instant,
-        application_quic: bool,
     ) {
+        let wire = mapping.wire.clone();
         if wire.identifier != key.fragment.identifier {
             rewrite_fragment_identifier(packet, &key.fragment, wire.identifier);
         }
-        if let Some(mapping) = self.outgoing_fragments.get_mut(&key) {
-            mapping.last_seen = now;
-            mapping.application_quic = application_quic;
-            return;
-        }
-        self.outgoing_fragment_scan.push_back(key.clone());
-        self.outgoing_fragments.insert(
+        if let Some(retired) = self.outgoing_fragments.start(
             key.clone(),
-            FragmentMapping {
-                wire: wire.clone(),
-                last_seen: now,
-                application_quic,
-            },
-        );
+            mapping,
+            packet,
+            now,
+            self.outgoing_fragment_limit,
+        ) {
+            self.wire_fragments.remove(&retired.wire);
+        }
         self.wire_fragments.insert(wire, key);
     }
 
-    fn admit_incoming_fragment(&mut self, fragment: &FragmentKey) -> bool {
-        if !self.incoming_fragments.contains_key(fragment)
-            && self.incoming_fragments.len() >= self.incoming_fragment_limit
+    fn admit_incoming_fragment(
+        &mut self,
+        fragment: &FragmentKey,
+        binding: FragmentBinding,
+    ) -> bool {
+        if !self
+            .incoming_fragments
+            .has_room(fragment, self.incoming_fragment_limit)
         {
             self.rejections[2] = self.rejections[2].saturating_add(1);
             return false;
         }
-        true
+        self.incoming_fragments.same_owner(fragment, &binding)
     }
 
     fn record_incoming_fragment(
         &mut self,
         fragment: FragmentKey,
-        origin: PacketOrigin,
-        now: Instant,
-        application_quic: bool,
+        binding: FragmentBinding,
+        packet: &[u8],
     ) {
-        if !self.incoming_fragments.contains_key(&fragment) {
-            self.incoming_fragment_scan.push_back(fragment.clone());
-        }
-        self.incoming_fragments
-            .insert(fragment, (origin, now, application_quic));
+        self.incoming_fragments.start(
+            fragment,
+            binding,
+            packet,
+            Instant::now(),
+            self.incoming_fragment_limit,
+        );
     }
 
     fn route_outgoing_fragment(
@@ -524,18 +559,16 @@ impl PacketMuxTable {
             origin,
             fragment: fragment.clone(),
         };
-        let Some(mapping) = self.outgoing_fragments.get_mut(&key) else {
+        let Some(mapping) =
+            self.outgoing_fragments
+                .follow(&key, packet, Some(Instant::now()), |mapping, _| {
+                    mapping.binding.allowed(&self.traffic_policy)
+                })
+        else {
             // A non-initial fragment that arrived before its first fragment is
             // intentionally dropped because it cannot be attributed safely.
             return false;
         };
-        if origin == PacketOrigin::Tunnel
-            && mapping.application_quic
-            && self.traffic_policy.blocks_udp(443)
-        {
-            return false;
-        }
-        mapping.last_seen = Instant::now();
         if mapping.wire.identifier != fragment.identifier {
             rewrite_fragment_identifier(packet, &fragment, mapping.wire.identifier);
         }
@@ -604,13 +637,19 @@ impl PacketMuxTable {
             remote_address: tuple.remote_address,
             remote_id: tuple.remote_id,
         };
+        let Some(reverse) = self.reverse.get(&wire) else {
+            if let Some(fragment) = &network.fragment {
+                self.incoming_fragments.invalidate(fragment);
+            }
+            return None;
+        };
+        let flow = reverse.flow.clone();
+        let binding = FragmentBinding::new(flow.origin, tuple, false);
         if let Some(fragment) = &network.fragment
-            && (!self.reverse.contains_key(&wire) || !self.admit_incoming_fragment(fragment))
+            && !self.admit_incoming_fragment(fragment, binding)
         {
             return None;
         }
-        let reverse = self.reverse.get(&wire)?;
-        let flow = reverse.flow.clone();
         let rewrite = (wire.local_id != flow.local_id).then_some(IncomingRewrite::Quoted {
             tuple,
             inner_offset,
@@ -621,7 +660,7 @@ impl PacketMuxTable {
             forward.last_seen = Instant::now();
         }
         if let Some(fragment) = network.fragment {
-            self.record_incoming_fragment(fragment, flow.origin, Instant::now(), false);
+            self.record_incoming_fragment(fragment, binding, packet);
         }
         Some((flow.origin, rewrite))
     }
@@ -643,51 +682,20 @@ impl PacketMuxTable {
                 self.flow_scan.push_back(key);
             }
         }
-        for _ in 0..self.outgoing_fragment_scan.len().min(MAINTENANCE_ITEMS) {
-            let key = self
-                .outgoing_fragment_scan
-                .pop_front()
-                .expect("bounded fragment scan");
-            if self
-                .outgoing_fragments
-                .get(&key)
-                .is_some_and(|m| now.saturating_duration_since(m.last_seen) > FLOW_IDLE)
-            {
-                if let Some(mapping) = self.outgoing_fragments.remove(&key) {
-                    self.wire_fragments.remove(&mapping.wire);
-                }
-            } else {
-                self.outgoing_fragment_scan.push_back(key);
-            }
-        }
-        for _ in 0..self.incoming_fragment_scan.len().min(MAINTENANCE_ITEMS) {
-            let key = self
-                .incoming_fragment_scan
-                .pop_front()
-                .expect("bounded incoming scan");
-            if self
-                .incoming_fragments
-                .get(&key)
-                .is_some_and(|(_, seen, _)| now.saturating_duration_since(*seen) > FLOW_IDLE)
-            {
-                self.incoming_fragments.remove(&key);
-            } else {
-                self.incoming_fragment_scan.push_back(key);
-            }
-        }
+        let expired = |seen| now.saturating_duration_since(seen) > FLOW_IDLE;
+        self.outgoing_fragments
+            .maintain(MAINTENANCE_ITEMS, expired, |mapping| {
+                self.wire_fragments.remove(&mapping.wire);
+            });
+        self.incoming_fragments
+            .maintain(MAINTENANCE_ITEMS, expired, |_| {});
         if self.forward.is_empty() {
             self.forward = HashMap::new();
             self.reverse = HashMap::new();
             self.flow_scan = VecDeque::new();
         }
-        if self.outgoing_fragments.is_empty() {
-            self.outgoing_fragments = HashMap::new();
+        if self.wire_fragments.is_empty() {
             self.wire_fragments = HashMap::new();
-            self.outgoing_fragment_scan = VecDeque::new();
-        }
-        if self.incoming_fragments.is_empty() {
-            self.incoming_fragments = HashMap::new();
-            self.incoming_fragment_scan = VecDeque::new();
         }
         if self.rejections != self.reported_rejections
             && now.saturating_duration_since(self.last_report) >= Duration::from_secs(30)
@@ -1202,7 +1210,7 @@ mod tests {
         assert!(!table.route_outgoing(PacketOrigin::Tunnel, &mut first));
         assert_eq!(first, original);
         assert!(table.forward.is_empty() && table.reverse.is_empty() && table.flow_scan.is_empty());
-        assert!(table.outgoing_fragments.is_empty() && table.wire_fragments.is_empty());
+        assert!(table.outgoing_fragments.len() == 0 && table.wire_fragments.is_empty());
         assert!(table.route_outgoing(PacketOrigin::Tunnel, &mut udp_packet(50_000, 443, false)));
         assert!(table.route_outgoing(PacketOrigin::Proxy, &mut udp_packet(50_000, 443, false)));
         assert!(!table.route_outgoing(PacketOrigin::Proxy, &mut first));
@@ -1261,8 +1269,8 @@ mod tests {
         );
         assert_eq!(
             (
-                table.outgoing_fragment_scan.len(),
-                table.incoming_fragment_scan.len()
+                table.outgoing_fragments.scan_len(),
+                table.incoming_fragments.scan_len()
             ),
             (1, 1)
         );
@@ -1356,12 +1364,8 @@ mod tests {
             );
         }
         let observed = Instant::now();
-        for mapping in table.outgoing_fragments.values_mut() {
-            mapping.last_seen = observed;
-        }
-        for (_, seen, _) in table.incoming_fragments.values_mut() {
-            *seen = observed;
-        }
+        table.outgoing_fragments.set_seen(observed);
+        table.incoming_fragments.set_seen(observed);
         table.maintain(observed + FLOW_IDLE + Duration::from_secs(1));
         assert_eq!(
             (
@@ -1372,17 +1376,13 @@ mod tests {
             (1, 1, 1)
         );
         // Refresh the remaining entries between maintenance rounds.
-        for mapping in table.outgoing_fragments.values_mut() {
-            mapping.last_seen = observed + FLOW_IDLE;
-        }
-        for (_, seen, _) in table.incoming_fragments.values_mut() {
-            *seen = observed + FLOW_IDLE;
-        }
+        table.outgoing_fragments.set_seen(observed + FLOW_IDLE);
+        table.incoming_fragments.set_seen(observed + FLOW_IDLE);
         table.maintain(observed + FLOW_IDLE + Duration::from_secs(2));
         assert_eq!(
             (
-                table.outgoing_fragment_scan.len(),
-                table.incoming_fragment_scan.len()
+                table.outgoing_fragments.scan_len(),
+                table.incoming_fragments.scan_len()
             ),
             (1, 1)
         );
@@ -1397,8 +1397,8 @@ mod tests {
         );
         assert_eq!(
             (
-                table.outgoing_fragment_scan.capacity(),
-                table.incoming_fragment_scan.capacity()
+                table.outgoing_fragments.scan_capacity(),
+                table.incoming_fragments.scan_capacity()
             ),
             (0, 0)
         );

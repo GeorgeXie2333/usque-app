@@ -564,7 +564,7 @@ async fn serve_udp_association(
     send_reply(&mut control, REPLY_SUCCEEDED, relay_address).await?;
 
     let packet_limit = if dns.is_some() {
-        16 * 1024 - 48
+        crate::chain_udp::MAX_PAYLOAD
     } else {
         MAX_UDP_DATAGRAM
     };
@@ -859,10 +859,9 @@ async fn serve_udp_association(
                 let Some(client_endpoint) = client_endpoint else {
                     continue;
                 };
-                let mut packet = vec![0, 0, 0];
-                crate::proxy_exit::encode_target(&response.source, &mut packet);
-                if packet.len() + response.payload.len() > packet_limit { continue; }
-                packet.extend_from_slice(&response.payload);
+                let Ok(packet) = crate::proxy_udp::encode_datagram(
+                    &response.source, &response.payload, packet_limit,
+                ) else { continue; };
                 if response.route == GeoRoute::Direct && response.network_generation != context.protector.network_generation() { continue; }
                 if let Err(error) = relay.send_to(&packet, client_endpoint).await {
                     break Err(TransportError::Io(error));
