@@ -60,9 +60,28 @@ impl PacketBatch {
         self.packets.iter()
     }
 
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&Bytes) -> bool) {
+        self.packets.retain(|packet| {
+            if keep(packet) {
+                true
+            } else {
+                self.bytes -= packet.len();
+                false
+            }
+        });
+    }
+
     pub(crate) fn can_accept(&self, packet_bytes: usize) -> bool {
         self.packets.len() < MAX_PACKET_BATCH_PACKETS
             && self.bytes.saturating_add(packet_bytes) <= MAX_PACKET_BATCH_BYTES
+    }
+
+    /// Keep a FIFO prefix without allocating a second batch. The caller accounts
+    /// for the discarded tail at the sole nonblocking TUN delivery boundary.
+    pub(crate) fn trim_to(&mut self, packets: usize, bytes: usize) {
+        while self.len() > packets || self.bytes > bytes {
+            self.bytes -= self.packets.pop_back().expect("nonempty overflow").len();
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -87,6 +106,23 @@ pub(crate) struct PacketBatchResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_filter_retains_order_and_releases_only_rejected_bytes() {
+        let mut batch = PacketBatch::new();
+        for n in 1..=64u8 {
+            batch
+                .push_back(Bytes::from(vec![n; usize::from(n)]))
+                .unwrap();
+        }
+        batch.retain(|p| p[0] % 2 == 1);
+        assert_eq!(batch.len(), 32);
+        assert_eq!(batch.bytes(), 1024);
+        for n in (1..=64u8).step_by(2) {
+            assert_eq!(batch.pop_front().unwrap()[0], n);
+        }
+        assert_eq!(batch.bytes(), 0);
+    }
 
     #[test]
     fn batch_preserves_order_and_packet_limit() {

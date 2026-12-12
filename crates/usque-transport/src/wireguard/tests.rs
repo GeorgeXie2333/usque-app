@@ -366,3 +366,152 @@ async fn transport_loss_rehandshakes_without_closing_packet_channels() {
     .unwrap();
     session.shutdown().await.unwrap();
 }
+
+// Hold the network consumer completely still. With one more upload than
+// channel slots, consuming the final input must leave one pending output.
+async fn fill_transport(input: &Input, transport: &mpsc::Receiver<Event>) -> Vec<Vec<u8>> {
+    let mut sent = Vec::new();
+    for n in 0..=transport.max_capacity() {
+        let mut bytes = packet([10, 8, 0, 2], [10, 8, 0, 1], 1280);
+        bytes[28] = n as u8;
+        input.push(2, GENERATION, &bytes).await.unwrap();
+        sent.push(bytes);
+    }
+    timeout(Duration::from_secs(2), async {
+        while transport.len() != transport.max_capacity()
+            || input.plaintext.capacity() != input.plaintext.max_capacity()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a full network queue must retain the last upload");
+    sent
+}
+
+async fn request_rekey_while_blocked(input: &Input, peer: &mut Tunn) {
+    let mut buf = vec![0; MAX_PACKET + 256];
+    let TunnResult::WriteToNetwork(hello) = peer.format_handshake_initiation(&mut buf, true) else {
+        panic!("peer must initiate a rekey");
+    };
+    input.push(1, GENERATION, hello).await.unwrap();
+    timeout(Duration::from_secs(2), async {
+        while input.encrypted.capacity() != input.encrypted.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the pending reply slot must allow decapsulation");
+}
+
+#[tokio::test]
+async fn blocked_uplink_allows_downlink_and_preserves_rekey_reply_order() {
+    let (mut session, mut peer) = setup();
+    connect(&mut session, &mut peer).await;
+    let (mut transport, mut packets) = session.split_packet_outputs().unwrap();
+    let input = session.input();
+    let sent = fill_transport(&input, &transport).await;
+    let mut buf = vec![0; MAX_PACKET + 256];
+    let downlink = |n| {
+        let mut bytes = packet([10, 8, 0, 1], [10, 8, 0, 2], 1280);
+        bytes[28] = n;
+        bytes
+    };
+    for n in 0..16 {
+        let TunnResult::WriteToNetwork(ciphertext) = peer.encapsulate(&downlink(n), &mut buf)
+        else {
+            panic!("peer must produce authenticated data");
+        };
+        input.push(1, GENERATION, ciphertext).await.unwrap();
+    }
+    timeout(Duration::from_secs(2), async {
+        for n in 0..16 {
+            let Event::IpPacket { generation, packet } = packets.recv().await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(generation, GENERATION);
+            assert_eq!(packet, downlink(n));
+        }
+    })
+    .await
+    .expect("downlink must not need the blocked network consumer");
+    request_rekey_while_blocked(&input, &mut peer).await;
+    timeout(Duration::from_secs(2), async {
+        for expected in sent {
+            let Event::TransportPacket { generation, packet } = transport.recv().await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(generation, GENERATION);
+            assert_eq!(
+                peer_receive(&mut peer, &packet, &input).await,
+                vec![expected]
+            );
+        }
+        let Event::TransportPacket { generation, packet } = transport.recv().await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(generation, GENERATION);
+        assert!(packet.starts_with(&[2, 0, 0, 0]));
+        assert!(peer_receive(&mut peer, &packet, &input).await.is_empty());
+        let TunnResult::WriteToNetwork(ciphertext) = peer.encapsulate(&downlink(16), &mut buf)
+        else {
+            panic!()
+        };
+        input.push(1, GENERATION, ciphertext).await.unwrap();
+        let Event::IpPacket { generation, packet } = packets.recv().await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(generation, GENERATION);
+        assert_eq!(packet, downlink(16));
+        assert!(transport.is_empty());
+    })
+    .await
+    .expect("the peer must resume after receiving its ordered reply");
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn blocked_upload_and_reply_are_discarded_on_restart_or_shutdown() {
+    for restart in [false, true] {
+        let (mut session, mut peer) = setup();
+        connect(&mut session, &mut peer).await;
+        let (mut transport, packets) = session.split_packet_outputs().unwrap();
+        let input = session.input();
+        let _sent = fill_transport(&input, &transport).await;
+        request_rekey_while_blocked(&input, &mut peer).await;
+        timeout(Duration::from_secs(2), async {
+            if restart {
+                input.push(4, GENERATION, &[]).await.unwrap();
+                assert!(matches!(session.next_event().await.unwrap(), Event::State { name, .. } if name == "RECONNECTING"));
+                let Event::Dial { generation } = session.next_event().await.unwrap() else {
+                    panic!()
+                };
+                assert_eq!(generation, GENERATION + 1);
+                assert_eq!(input.push(1, GENERATION, &[]).await, Err(Error::InvalidPacket));
+                input.push(3, generation, &[]).await.unwrap();
+            }
+            // The transport owner filters the packets already admitted to
+            // the old generation. Neither pending output may follow them.
+            if !restart {
+                session.shutdown().await.unwrap();
+            }
+            for _ in 0..transport.max_capacity() {
+                assert!(matches!(transport.recv().await, Some(Event::TransportPacket { generation: GENERATION, .. })));
+            }
+            if restart {
+                let Event::TransportPacket { generation, packet } = transport.recv().await.unwrap() else {
+                    panic!()
+                };
+                assert_eq!(generation, GENERATION + 1);
+                assert!(packet.starts_with(&[1, 0, 0, 0]));
+                session.shutdown().await.unwrap();
+            }
+            assert!(transport.recv().await.is_none());
+            assert!(packets.is_closed());
+            assert!(input.encrypted.is_closed() && input.plaintext.is_closed());
+        })
+        .await
+        .expect("blocked outputs must not prevent a restart or shutdown");
+    }
+}

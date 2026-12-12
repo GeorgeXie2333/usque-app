@@ -258,6 +258,49 @@ async fn rejection_and_cancellation_are_stream_local() {
 }
 
 #[tokio::test]
+async fn short_reads_bound_queued_blocks_and_resume_without_new_data() {
+    let mut peer = Peer::new();
+    let (flow, response) = peer.open("slow-reader.test");
+    let id = peer.request();
+    peer.respond(id, b"200");
+    peer.pump();
+    let mut stream = response.await.unwrap().unwrap();
+    for index in 0..64u8 {
+        assert_eq!(
+            peer.peer
+                .send_body(&mut peer.server, id, &[index; 1024], index == 63)
+                .unwrap(),
+            1024
+        );
+        peer.pump();
+    }
+    let queued = flow.lock().incoming.len();
+    assert_eq!(queued, 2 * super::FLOW_BUFFER / super::pool::BLOCK);
+    assert!(flow.lock().read_pending);
+    let mut received = Vec::new();
+    for _ in 0..=64 {
+        let bytes = tokio::time::timeout(
+            Duration::from_secs(1),
+            std::future::poll_fn(|cx| stream.poll_read_owned(cx)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        if bytes.is_empty() {
+            break;
+        }
+        received.extend_from_slice(&bytes);
+        drop(bytes);
+        peer.pump();
+    }
+    assert_eq!(received.len(), 64 * 1024);
+    for (index, chunk) in received.chunks_exact(1024).enumerate() {
+        assert_eq!(chunk, &[index as u8; 1024]);
+    }
+    assert!(flow.lock().read_finished);
+}
+
+#[tokio::test]
 async fn owned_reads_reuse_pool_without_adapter_copy_and_keep_final_data_before_eof() {
     let mut peer = Peer::new();
     let (_, response) = peer.open("download.test");

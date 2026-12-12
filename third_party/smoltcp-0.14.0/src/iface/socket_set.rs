@@ -90,6 +90,12 @@ impl<'a> SocketSet<'a> {
         }
     }
 
+    /// Look up the current socket without panicking on an empty, out-of-range
+    /// or differently typed slot. Handles are indices, not lifetime tokens.
+    pub fn try_get<T: AnySocket<'a>>(&self, handle: SocketHandle) -> Option<&T> {
+        T::downcast(&self.sockets.get(handle.0)?.inner.as_ref()?.socket)
+    }
+
     /// Get a socket from the set by its handle, as mutable.
     ///
     /// # Panics
@@ -148,4 +154,29 @@ impl<'a> SocketSet<'a> {
     pub(crate) fn items_mut(&mut self) -> impl Iterator<Item = &mut Item<'a>> + '_ {
         self.sockets.iter_mut().filter_map(|x| x.inner.as_mut())
     }
+}
+
+#[cfg(all(test, feature = "socket-tcp"))]
+#[test]
+fn checked_socket_lookup_rejects_unknown_and_removed_handles() {
+    use crate::socket::tcp;
+
+    let mut rx = [0; 32];
+    let mut tx = [0; 32];
+    let mut storage = [SocketStorage::EMPTY];
+    let mut sockets = SocketSet::new(&mut storage[..]);
+    let handle = sockets.add(tcp::Socket::new(
+        tcp::SocketBuffer::new(&mut rx[..]),
+        tcp::SocketBuffer::new(&mut tx[..]),
+    ));
+    assert!(sockets.try_get::<tcp::Socket>(handle).is_some());
+    #[cfg(feature = "socket-udp")]
+    assert!(
+        sockets
+            .try_get::<crate::socket::udp::Socket>(handle)
+            .is_none()
+    );
+    sockets.remove(handle);
+    assert!(sockets.try_get::<tcp::Socket>(handle).is_none());
+    assert!(sockets.try_get::<tcp::Socket>(SocketHandle(1)).is_none());
 }

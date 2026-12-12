@@ -24,6 +24,9 @@ use crate::tunnel::{
     BatchSendFuture, MasqueDriver, MasqueReceiveHalf, MasqueSendHalf, MasqueTunnel,
 };
 
+/// At most 256 packets / 1 MiB across pending batches. The supervisor
+/// applies the same bound. Each member is driven by just one active send.
+pub(crate) const PIPELINE: usize = 4;
 const FRAGMENTS: usize = 1024;
 const FRAGMENT_IDLE: Duration = Duration::from_secs(60);
 
@@ -273,14 +276,19 @@ impl ParallelTunnel {
         let manager_cancel = cancel.clone();
         let task = tokio::spawn(async move {
             let mut router = FlowRouter::new(sends.len());
-            let mut commands = commands;
-            let result = loop {
-                let path = allowed_families(
+            let mut commands: mpsc::Receiver<SendRequest> = commands;
+            let mut waiting = Vec::with_capacity(PIPELINE);
+            let controls = Arc::new(controls);
+            let live_path = move || {
+                allowed_families(
                     controls.iter().map(|rx| rx.borrow().clone()),
                     transport,
                     self.family,
                     self.addresses,
-                );
+                )
+            };
+            let result = loop {
+                let path = live_path();
                 self.control.send_if_modified(|state| {
                     let next = control_for(path, self.addresses);
                     if *state == next {
@@ -304,29 +312,21 @@ impl ParallelTunnel {
                     _ = manager_cancel.cancelled() => break Ok(()),
                     child = children.join_next() => break child_failure(child),
                     _ = changed.notified() => {},
-                    request = commands.recv() => {
-                        let Some(SendRequest { batch, completion }) = request else { break Ok(()); };
-                        let path = allowed_families(
-                            controls.iter().map(|rx| rx.borrow().clone()),
-                            transport,
-                            self.family,
-                            self.addresses,
-                        );
-                        let send = send_batch(&sends, &mut router, batch, path);
-                        tokio::pin!(send);
-                        let result = tokio::select! {
-                            biased;
-                            _ = manager_cancel.cancelled() => Err(TransportError::TunnelClosed),
-                            child = children.join_next() => child_failure(child).map(|()| PacketBatchResult::default()),
-                            result = &mut send => result,
-                        };
-                        let failed = result.is_err();
-                        let _ = completion.send(result);
-                        if failed { break Err(TransportError::TunnelClosed); }
+                    sent = poll_fn(|cx| poll_pending(&mut waiting, &sends, &live_path, cx)), if !waiting.is_empty() => {
+                        if let Err(e) = sent { break Err(e); }
+                    }
+                    request = commands.recv(), if waiting.len() < PIPELINE => {
+                        let Some(request) = request else { break Ok(()); };
+                        if request.completion.is_closed() {continue;}
+                        match prepare_batch(sends.len(), &mut router, request, live_path()) {
+                            Ok(pending) => waiting.push(pending),
+                            Err(e) => break Err(e),
+                        }
                     }
                 }
             };
             manager_cancel.cancel();
+            drop(waiting);
             for send in &mut sends {
                 send.close();
             }
@@ -369,20 +369,39 @@ fn child_failure(
     }
 }
 
-async fn send_batch(
-    sends: &[MasqueSendHalf],
+enum LaneSend {
+    Waiting(PacketBatch),
+    Active(BatchSendFuture),
+}
+
+struct PendingBatch {
+    lanes: Vec<Option<LaneSend>>,
+    result: PacketBatchResult,
+    completion: Arc<oneshot::Sender<Result<PacketBatchResult, TransportError>>>,
+}
+
+fn permitted(packet: &[u8], path: RuntimePath) -> bool {
+    match packet.first().map(|b| b >> 4) {
+        Some(4) => path.ipv4_available,
+        Some(6) => path.ipv6_available,
+        _ => false,
+    }
+}
+
+fn prepare_batch(
+    count: usize,
     router: &mut FlowRouter,
-    mut batch: PacketBatch,
+    request: SendRequest,
     path: RuntimePath,
-) -> Result<PacketBatchResult, TransportError> {
-    let mut lanes: Vec<Option<PacketBatch>> = (0..sends.len()).map(|_| None).collect();
+) -> Result<PendingBatch, TransportError> {
+    let SendRequest {
+        mut batch,
+        completion,
+    } = request;
+    let mut lanes: Vec<Option<PacketBatch>> = (0..count).map(|_| None).collect();
     let now = Instant::now();
     while let Some(packet) = batch.pop_front() {
-        if !match packet.first().map(|b| b >> 4) {
-            Some(4) => path.ipv4_available,
-            Some(6) => path.ipv6_available,
-            _ => false,
-        } {
+        if !permitted(&packet, path) {
             continue;
         }
         if let Some(lane) = router.lane(&packet, now)
@@ -394,34 +413,80 @@ async fn send_batch(
             return Err(TransportError::TunnelClosed);
         }
     }
-    let mut pending: Vec<_> = sends
-        .iter()
-        .zip(lanes)
-        .map(|(send, batch)| batch.map(|batch| send.start_owned_batch(batch)))
-        .collect();
-    let mut result = PacketBatchResult::default();
-    poll_fn(|cx| {
-        for future in &mut pending {
-            if let Some(send) = future
-                && let Poll::Ready(value) = send.as_mut().poll(cx)
-            {
-                match value {
-                    Ok(mut value) => {
-                        result.accepted_bytes += value.accepted_bytes;
-                        result.oversized.append(&mut value.oversized);
-                    }
-                    Err(error) => return Poll::Ready(Err(error)),
+    Ok(PendingBatch {
+        lanes: lanes
+            .into_iter()
+            .map(|batch| batch.map(LaneSend::Waiting))
+            .collect(),
+        result: PacketBatchResult::default(),
+        completion: Arc::new(completion),
+    })
+}
+
+// Visit requests oldest first. Only the head of each member FIFO is polled,
+// so a blocked member can neither hold the other members nor be overtaken.
+fn poll_pending(
+    waiting: &mut Vec<PendingBatch>,
+    sends: &[MasqueSendHalf],
+    live_path: &(impl Fn() -> RuntimePath + Clone + Send + 'static),
+    cx: &mut std::task::Context<'_>,
+) -> Poll<Result<(), TransportError>> {
+    let mut busy = [false; usque_core::MAX_MASQUE_CONNECTIONS as usize];
+    for (index, batch) in waiting.iter_mut().enumerate() {
+        for (lane, slot) in batch.lanes.iter_mut().enumerate() {
+            if busy[lane] {
+                continue;
+            }
+            if matches!(slot, Some(LaneSend::Waiting(_))) {
+                let Some(LaneSend::Waiting(packets)) = slot.take() else {
+                    unreachable!()
+                };
+                if batch.completion.is_closed() {
+                    continue;
                 }
-                *future = None;
+                // A member's channel reservation can itself yield. Check the
+                // live controls after that wait, immediately before publishing.
+                let current = live_path.clone();
+                let completion = batch.completion.clone();
+                let admit = move |packets: &mut PacketBatch| {
+                    if completion.is_closed() {
+                        return false;
+                    }
+                    let path = current();
+                    packets.retain(|p| permitted(p, path));
+                    !packets.is_empty()
+                };
+                let send = match &sends[lane] {
+                    MasqueSendHalf::Http2(send) => send.start_checked_batch(packets, admit),
+                    MasqueSendHalf::Http3(send) => send.start_checked_batch(packets, admit),
+                    MasqueSendHalf::Parallel(_) => {
+                        return Poll::Ready(Err(TransportError::TunnelClosed));
+                    }
+                };
+                *slot = Some(LaneSend::Active(send));
+            }
+            let Some(LaneSend::Active(send)) = slot else {
+                continue;
+            };
+            match send.as_mut().poll(cx) {
+                Poll::Pending => busy[lane] = true,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Ok(mut result)) => {
+                    batch.result.accepted_bytes += result.accepted_bytes;
+                    batch.result.oversized.append(&mut result.oversized);
+                    *slot = None;
+                }
             }
         }
-        if pending.iter().all(Option::is_none) {
-            Poll::Ready(Ok(std::mem::take(&mut result)))
-        } else {
-            Poll::Pending
+        if batch.lanes.iter().all(Option::is_none) {
+            let done = waiting.remove(index);
+            let completion = Arc::into_inner(done.completion)
+                .expect("completed lanes released their admission checks");
+            let _ = completion.send(Ok(done.result));
+            return Poll::Ready(Ok(()));
         }
-    })
-    .await
+    }
+    Poll::Pending
 }
 
 struct SendRequest {

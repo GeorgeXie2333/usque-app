@@ -22,6 +22,8 @@ mod portable;
 #[cfg(test)]
 mod portable_readiness_contract_tests;
 pub(crate) mod receive_observation;
+#[cfg(any(test, target_os = "android", target_os = "linux"))]
+mod receive_reservation;
 mod segment;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod unix_batch;
@@ -216,14 +218,6 @@ impl PooledUdpBuffer {
         self.storage
             .as_deref_mut()
             .expect("pooled UDP storage remains present until drop")
-    }
-
-    #[cfg(any(target_os = "android", target_os = "linux"))]
-    pub(crate) fn batch_storage_mut(&mut self) -> &mut [u8] {
-        &mut self
-            .storage
-            .as_deref_mut()
-            .expect("pooled UDP storage remains present until drop")[..UDP_RECEIVE_SLOT_SIZE]
     }
 }
 
@@ -870,6 +864,94 @@ mod tests {
             destination,
             due_at,
         }
+    }
+
+    #[test]
+    fn receive_reservation_recycles_unused_slots_and_separates_live_datagrams() {
+        use super::receive_reservation::ReceiveReservation;
+        let quality = NetworkQualityTelemetry::default();
+        let pool = Arc::new(UdpBufferPool::new());
+        let mut held = Vec::new();
+        for received in [0, 1, 4, UDP_BATCH_SIZE] {
+            let mut slots = ReceiveReservation::new(&pool, &quality, UDP_BATCH_SIZE).unwrap();
+            assert_eq!(slots.remaining(), UDP_BATCH_SIZE);
+            for index in 0..received {
+                let buffer = slots.storage_mut(index).unwrap();
+                assert_eq!(buffer.len(), UDP_RECEIVE_SLOT_SIZE);
+                buffer[0] = held.len() as u8;
+                held.push(slots.take(index));
+            }
+            drop(slots);
+            assert_eq!(
+                pool.slots.available_permits(),
+                RECEIVE_POOL_LIMIT - held.len()
+            );
+        }
+        for (index, buffer) in held.iter().enumerate() {
+            assert_eq!(buffer.as_slice(1), &[index as u8]);
+        }
+        drop(held);
+        assert_eq!(pool.slots.available_permits(), RECEIVE_POOL_LIMIT);
+        assert_eq!(pool.free_count(), UDP_BATCH_SIZE + 5);
+    }
+
+    #[test]
+    fn receive_reservation_respects_shared_budget_and_skipped_slots() {
+        use super::receive_reservation::ReceiveReservation;
+        let quality = NetworkQualityTelemetry::default();
+        let pool = Arc::new(UdpBufferPool::new());
+        let held: Vec<_> = (0..RECEIVE_POOL_LIMIT - 2)
+            .map(|_| pool.acquire(&quality).unwrap())
+            .collect();
+        let mut slots = ReceiveReservation::new(&pool, &quality, UDP_BATCH_SIZE).unwrap();
+        assert_eq!(slots.remaining(), 2);
+        assert!(slots.storage_mut(2).is_none());
+        assert!(ReceiveReservation::new(&pool, &quality, UDP_BATCH_SIZE).is_none());
+        // Simulate a truncated first datagram followed by a valid one.
+        let second = slots.take(1);
+        assert_eq!(slots.remaining(), 1);
+        drop(slots);
+        assert_eq!(pool.slots.available_permits(), 1);
+        drop(second);
+        drop(held);
+        assert_eq!(pool.free_count(), RECEIVE_POOL_LIMIT);
+        assert_eq!(pool.slots.available_permits(), RECEIVE_POOL_LIMIT);
+        let metrics = NetworkQualitySampler::new(quality).sample().allocations;
+        assert_eq!(metrics.fresh_allocations, RECEIVE_POOL_LIMIT as u64);
+        assert_eq!(metrics.buffer_recycles, RECEIVE_POOL_LIMIT as u64);
+        // One incomplete reservation plus one attempt while entirely full.
+        assert_eq!(
+            metrics.packet_buffer_pool_misses,
+            metrics.fresh_allocations + 2
+        );
+    }
+
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[tokio::test]
+    async fn empty_recvmmsg_returns_all_reserved_slots_on_would_block() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let quality = NetworkQualityTelemetry::default();
+        let pool = Arc::new(UdpBufferPool::new());
+        let mut batch = RecvBatch::new(pool.clone());
+        for _ in 0..2 {
+            let error = unix_batch::try_recv_batch(
+                &socket,
+                socket.local_addr().unwrap(),
+                &mut batch,
+                &quality,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            assert!(batch.is_empty());
+            assert_eq!(pool.slots.available_permits(), RECEIVE_POOL_LIMIT);
+            assert_eq!(pool.free_count(), UDP_BATCH_SIZE);
+        }
+        let metrics = NetworkQualitySampler::new(quality).sample().allocations;
+        assert_eq!(metrics.fresh_allocations, UDP_BATCH_SIZE as u64);
+        assert_eq!(metrics.packet_buffer_pool_misses, UDP_BATCH_SIZE as u64);
+        assert_eq!(metrics.packet_buffer_pool_hits, UDP_BATCH_SIZE as u64);
+        assert_eq!(metrics.buffer_recycles, 2 * UDP_BATCH_SIZE as u64);
     }
 
     #[test]

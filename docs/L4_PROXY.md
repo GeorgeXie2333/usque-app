@@ -139,14 +139,17 @@ and authentication. Local TCP listeners, half-opens and accepted sockets share
 the allocator; a one-shot listener does not allocate a spare accept socket.
 The internal `stack_tcp` adapter owns the listener and accepted stream together;
 FIN, abort and deferred cleanup retain that ownership even when the command
-queue is full. L4 uses this shared adapter with its existing buffer tiers and
-performance observer.
+queue is full. The local stack polls persistent listeners for new connections.
+An explicit accept request drives each one-shot listener. The stack checks
+the socket type and slot on TCP I/O and deferred close, and keeps the
+one-shot ownership token until cleanup.
 
 The local packet device reserves a bounded TX slot for every packet before
 handing smoltcp a transmit token. It never performs a blocking queue send or
-discards accepted TCP data on a full queue. Android retains at most one pending
-packet per direction while continuing reverse I/O, health sampling and control
-handling. See the [backpressure and stop follow-up](L4_BACKPRESSURE_FIX.md).
+discards accepted TCP data on a full queue.
+Android can stage up to 2,048 upload packets or 4 MiB, whichever comes first,
+alongside one pending upload batch of up to 64 packets and one pending
+download packet. See [packet queue accounting](network-quality-metrics.md#bounded-queue-map).
 
 | Limit | Desktop | Android 64-bit | Android 32-bit |
 | --- | ---: | ---: | ---: |
@@ -172,6 +175,19 @@ packet and TCP-stack reservations are charged to the application budget.
 Fixed admission reservations leave one eighth of the budget (up to 16 MiB)
 available for DATA progress. Filling all relay/listener reservations must not
 leave every accepted stream unable to read or write its next chunk.
+
+Each stream's incoming DATA queue stops reading when it holds 256 KiB of
+payload or 16 chunks. A short read still occupies an entire 32 KiB pool block,
+so the queue can retain up to 512 KiB of storage. The actor keeps its read
+pending and resumes when the consumer frees space. The shared budget also
+covers blocks in use by the relay and blocks cached for reuse. The idle cache
+holds at most 512 KiB on 32-bit Android and 2 MiB on other platforms.
+
+The TUN TCP bridge reserves both relay directions before dialing. When the
+tunnel stream can transfer ownership of its DATA chunks, the bridge releases
+the download reservation and forwards one charged pool block at a time. It
+retains the upload reservation. Other streams, including physical DIRECT
+connections, keep both relay buffers.
 
 Active and draining sessions share a **connection count + 1** hard cap.
 The existing eight-candidate startup cap is shared across the pool; only one
@@ -224,11 +240,27 @@ still share the existing memory budget; exhausted memory remains a bounded
 failure rather than permission to exceed that budget or bypass the final exit.
 
 The local SOCKS5 UDP relay converts at most four DNS queries concurrently per
-association, including replies waiting for delivery. A slow query does not block
-other queries or ordinary UDP on that association. Each query reserves bounded
-request/response memory; excess queries receive SERVFAIL immediately. Replies
+association, including replies waiting for delivery. Each query reserves
+memory for the request and reply. Excess queries receive SERVFAIL. Replies
 retain their query IDs and resolver addresses even when they complete out of
 order. Closing the control connection cancels and joins the outstanding work.
+
+Where the final data plane supports ordinary SOCKS5 UDP, the shared frontend
+uses up to four separate send workers per association. Each target stays on
+one FIFO queue, so a slow send can delay targets sharing that worker.
+The four queues together, including active sends, can hold at most 64 packets
+and 256 KiB of reservations. A datagram with payload length `n` bytes costs
+`max(4096, 2 × n + 1024)` bytes of association capacity. The shared admission
+budget normally reserves the same amount. When UDP and stream DNS are both
+configured, the shared budget reserves `5 × n + 4096` bytes instead to cover
+SOCKS framing and possible IPv6 fragmentation, even for a DIRECT request
+that might need the final exit. Failure to reserve drops the new datagram.
+
+TCP DNS conversion keeps its own four query slots. Control and DNS replies
+take priority, then ordinary requests and replies compete fairly. A physical
+network change retires the old workers. Queued sends check the tunnel
+generation before using the upstream association, including a DIRECT request
+that needs tunnel fallback. L4 alone still accepts only DNS on this relay.
 
 ### Observability and safety
 

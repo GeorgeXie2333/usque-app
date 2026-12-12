@@ -20,9 +20,9 @@ mod tests;
 
 const GENERATION: u64 = 1;
 const MAX_PACKET: usize = 65535;
-// Two input queues total 48 packets; two output queues plus pending packets
-// total 48. Private protocol UDP readers independently bound their receive
-// ring and persistent packet channel.
+// Two 24-packet input queues. On output, IP uses 23 queued + 1 pending
+// and transport uses 22 queued + 1 pending + 1 possible protocol reply.
+// Private UDP readers independently bound their receive ring and channel.
 const PACKET_QUEUE: usize = 23;
 #[derive(Clone)]
 pub(crate) struct Input {
@@ -84,7 +84,7 @@ impl Session {
         let (plaintext, plaintext_rx) = mpsc::channel(PACKET_QUEUE + 1);
         let (control, control_rx) = mpsc::channel(2);
         let (events, output) = mpsc::channel(4);
-        let (network, transport) = mpsc::channel(PACKET_QUEUE);
+        let (network, transport) = mpsc::channel(PACKET_QUEUE - 1);
         let (ip, packets) = mpsc::channel(PACKET_QUEUE);
         let generation = Arc::new(AtomicU64::new(GENERATION));
         let ready = Arc::new(AtomicBool::new(false));
@@ -215,6 +215,10 @@ async fn run(
     let mut transport_ready = false;
     let mut watch = HandshakeWatch::default();
     let mut pending_network = None;
+    // Decapsulation can produce a handshake response instead of an IP
+    // packet. Keep space for that result behind an unsent upload so a full
+    // transport queue can still admit ordinary downlink traffic.
+    let mut pending_reply = None;
     let mut pending_ip = None;
     let mut drain = false;
     let mut batch = 0usize;
@@ -239,6 +243,7 @@ async fn run(
             connected = false;
             transport_ready = false;
             pending_network = None;
+            pending_reply = None;
             pending_ip = None;
             drain = false;
             watch = HandshakeWatch::default();
@@ -255,6 +260,7 @@ async fn run(
         let result = tokio::select! {
             permit = network.reserve(), if pending_network.is_some() => {
                 permit.map_err(|_| Error::Closed)?.send(pending_network.take().expect("pending output"));
+                pending_network = pending_reply.take();
                 continue;
             },
             permit = ip.reserve(), if pending_ip.is_some() => {
@@ -270,7 +276,7 @@ async fn run(
                 watch.initiated(Instant::now());
                 tunnel.format_handshake_initiation(&mut buffer, false)
             },
-            bytes = encrypted.recv(), if transport_ready && pending_network.is_none() && pending_ip.is_none() && !drain => {
+            bytes = encrypted.recv(), if transport_ready && pending_reply.is_none() && pending_ip.is_none() && !drain => {
                 let (packet_generation, bytes) = bytes.ok_or(Error::Closed)?;
                 if packet_generation != generation { continue; }
                 draining_result = true;
@@ -303,7 +309,16 @@ async fn run(
         }
         match result {
             TunnResult::WriteToNetwork(bytes) => {
-                pending_network = Some(Event::TransportPacket {
+                let slot = if pending_network.is_none() {
+                    &mut pending_network
+                } else if draining_result && pending_reply.is_none() {
+                    &mut pending_reply
+                } else {
+                    // Only decapsulation may run behind a pending network
+                    // output. Never overwrite a packet on an invariant failure.
+                    return Err(Error::Worker);
+                };
+                *slot = Some(Event::TransportPacket {
                     generation,
                     packet: Bytes::copy_from_slice(bytes),
                 })

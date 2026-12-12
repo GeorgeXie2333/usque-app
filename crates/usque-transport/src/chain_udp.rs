@@ -54,10 +54,18 @@ fn checksum(source: Ipv6Addr, destination: Ipv6Addr, bytes: &[u8]) -> u16 {
     }
     !(sum as u16)
 }
+// Allow more sparse groups without increasing the original 16 full groups'
+// aggregate payload or chunk budgets.
+const MAX_GROUPS: usize = 32;
+const MAX_GROUP_CHUNKS: usize = 64;
+const MAX_PENDING_CHUNKS: usize = 16 * MAX_GROUP_CHUNKS;
+const MAX_PENDING_BYTES: usize = 16 * u16::MAX as usize;
+
 struct Assembly {
     created: Instant,
     chunks: BTreeMap<usize, Bytes>,
     end: Option<usize>,
+    bytes: usize,
     rejected: bool,
 }
 #[derive(Default)]
@@ -72,8 +80,16 @@ impl Reassembler {
         remote: SocketAddrV6,
     ) -> Option<Bytes> {
         let now = Instant::now();
-        self.pending
-            .retain(|_, entry| now.duration_since(entry.created) < Duration::from_secs(10));
+        let mut held = 0;
+        let mut chunks = 0;
+        self.pending.retain(|_, entry| {
+            if now.duration_since(entry.created) >= Duration::from_secs(10) {
+                return false;
+            }
+            held += entry.bytes;
+            chunks += entry.chunks.len();
+            true
+        });
         if packet.len() < 49
             || packet[0] >> 4 != 6
             || packet[6] != 44
@@ -97,19 +113,21 @@ impl Reassembler {
             self.pending.remove(&id);
             return None;
         }
-        if !self.pending.contains_key(&id) && self.pending.len() >= 16 {
+        let no_room = held + payload.len() > MAX_PENDING_BYTES || chunks >= MAX_PENDING_CHUNKS;
+        if (no_room || self.pending.len() >= MAX_GROUPS) && !self.pending.contains_key(&id) {
             return None;
         }
         let entry = self.pending.entry(id).or_insert_with(|| Assembly {
             created: now,
             chunks: BTreeMap::new(),
             end: None,
+            bytes: 0,
             rejected: false,
         });
         if entry.rejected {
             return None;
         }
-        if entry.chunks.len() >= 64
+        if entry.chunks.len() >= MAX_GROUP_CHUNKS
             || entry.chunks.iter().any(|(start, bytes)| {
                 *start < offset + payload.len() && offset < start + bytes.len()
             })
@@ -118,9 +136,14 @@ impl Reassembler {
             })
         {
             entry.chunks.clear();
+            entry.bytes = 0;
             entry.rejected = true;
             return None;
         }
+        if no_room {
+            return None;
+        }
+        entry.bytes += payload.len();
         if !more {
             entry.end = Some(offset + payload.len());
         }
@@ -183,6 +206,54 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn incomplete_small_datagrams_leave_bounded_room_for_complete_groups() {
+        let a = "[2001:db8::1]:40000".parse().unwrap();
+        let b = "[2001:db8::2]:51820".parse().unwrap();
+        let mut r = Reassembler::default();
+        for id in 1..=16 {
+            let packets = fragments(a, b, &[42; 1312], id).unwrap();
+            assert!(r.receive(&packets[0], b, a).is_none());
+        }
+        let packets = fragments(a, b, &[43; 1312], 17).unwrap();
+        assert!(r.receive(&packets[0], b, a).is_none());
+        assert_eq!(r.receive(&packets[1], b, a).unwrap().as_ref(), &[43; 1312]);
+        for id in 18..=64 {
+            let packets = fragments(a, b, &[42; 1312], id).unwrap();
+            assert!(r.receive(&packets[0], b, a).is_none());
+        }
+        assert_eq!(r.pending.len(), 32);
+        assert!(r.pending.values().map(|e| e.bytes).sum::<usize>() <= 16 * 65_535);
+    }
+
+    #[test]
+    fn aggregate_limits_reject_without_claiming_a_new_id_and_recover_after_expiry() {
+        let a = "[2001:db8::1]:40000".parse().unwrap();
+        let b = "[2001:db8::2]:51820".parse().unwrap();
+        for (size, chunks) in [(8u16, 64u16), (65_520, 1)] {
+            let mut r = Reassembler::default();
+            for id in 1..=16 {
+                let mut p = fragments(a, b, &[42; 1312], id).unwrap().remove(0);
+                p.resize(48 + usize::from(size), 0);
+                p[4..6].copy_from_slice(&(size + 8).to_be_bytes());
+                for i in 0..chunks {
+                    p[42..44].copy_from_slice(&((i * size) | 1).to_be_bytes());
+                    assert!(r.receive(&p, b, a).is_none());
+                }
+                assert_eq!(r.pending[&id].chunks.len(), usize::from(chunks));
+            }
+            let packets = fragments(a, b, &[43; 1312], 17).unwrap();
+            assert!(r.receive(&packets[0], b, a).is_none());
+            assert!(!r.pending.contains_key(&17));
+            for entry in r.pending.values_mut() {
+                entry.created -= Duration::from_secs(11);
+            }
+            assert!(r.receive(&packets[0], b, a).is_none());
+            assert_eq!(r.receive(&packets[1], b, a).unwrap().as_ref(), &[43; 1312]);
+            assert!(r.pending.is_empty());
+        }
+    }
+
     #[test]
     fn overlaps_and_foreign_endpoints_cannot_complete_a_datagram() {
         let a = "[2001:db8::1]:40000".parse().unwrap();

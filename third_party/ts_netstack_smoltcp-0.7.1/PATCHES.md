@@ -65,6 +65,11 @@ socket slot is not recycled until that unique listener token is released;
 late stream cleanup therefore cannot abort a different socket that reused its
 index. Cancelled response delivery also reclaims the allocated listener/socket.
 
+The accept pump counts persistent listeners and leaves one-shot owners alone.
+Explicit Accept commands still drive one-shot sockets. TCP commands and pending
+closes check the current slot through smoltcp's typed lookup, preserving the
+existing cancellation and ownership checks.
+
 L4 cleanup uses the additive `try_request_nonblocking` entry point. It reports
 queue saturation as `TryRequestError::Full`, distinct from a closed stack;
 the legacy best-effort entry point remains source-compatible. This lets the

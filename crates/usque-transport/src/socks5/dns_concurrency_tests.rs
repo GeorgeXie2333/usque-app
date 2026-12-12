@@ -161,6 +161,10 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(udp_available: bool) -> Self {
+        Self::with_udp(udp_available.then(|| Arc::new(EchoFactory) as Arc<dyn UdpFactory>)).await
+    }
+
+    async fn with_udp(udp: Option<Arc<dyn UdpFactory>>) -> Self {
         let cancellation = CancellationToken::new();
         let (started_tx, started) = mpsc::unbounded_channel();
         let dialer = Arc::new(DnsPeer {
@@ -206,7 +210,7 @@ impl Fixture {
                 32,
             ))),
             dialer,
-            udp: udp_available.then(|| Arc::new(EchoFactory) as Arc<dyn UdpFactory>),
+            udp,
             resolver: Resolver::for_streams(
                 dns.clone(),
                 vec![],
@@ -361,6 +365,84 @@ async fn slow_dns_does_not_block_same_association_dns_or_udp_and_replies_match_i
         drop(control);
         fixture.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn saturated_udp_keeps_replies_and_dns_live_and_cancels_the_queue_on_control_eof() {
+    struct Stalled {
+        started: tokio::sync::Notify,
+        cancelled: CancellationToken,
+        replies: Mutex<mpsc::Receiver<(TcpTarget, Bytes)>>,
+    }
+    struct Factory(Arc<Stalled>);
+    #[async_trait]
+    impl UdpFactory for Factory {
+        async fn open(
+            &self,
+            _: &CancellationToken,
+            _: Instant,
+        ) -> Result<Arc<dyn UdpAssociation>, DialError> {
+            Ok(self.0.clone())
+        }
+    }
+    #[async_trait]
+    impl UdpAssociation for Stalled {
+        async fn send(&self, _: &TcpTarget, _: &[u8]) -> Result<(), DialError> {
+            let _guard = self.cancelled.clone().drop_guard();
+            self.started.notify_one();
+            std::future::pending().await
+        }
+        async fn recv(&self) -> Result<(TcpTarget, Bytes), DialError> {
+            self.replies
+                .lock()
+                .await
+                .recv()
+                .await
+                .ok_or(DialError::Closed)
+        }
+    }
+    let (replies, rx) = mpsc::channel(1);
+    let stalled = Arc::new(Stalled {
+        started: tokio::sync::Notify::new(),
+        cancelled: CancellationToken::new(),
+        replies: Mutex::new(rx),
+    });
+    let mut fixture = Fixture::with_udp(Some(Arc::new(Factory(stalled.clone())))).await;
+    let (control, udp, relay) = fixture.associate().await;
+    let target = TcpTarget::address("203.0.113.8:9000".parse().unwrap());
+    let data = datagram(&target, b"x");
+    let initial = fixture.budget.available();
+    udp.send_to(&data, relay).await.unwrap();
+    timeout(Duration::from_secs(2), stalled.started.notified())
+        .await
+        .unwrap();
+    // A one-byte request retains a queue slot plus the stream-backed
+    // exit's framing and fragmentation allowance. Include the active send.
+    let full = initial - 64 * (4096 + 5);
+    timeout(Duration::from_secs(2), async {
+        while fixture.budget.available() > full {
+            udp.send_to(&data, relay).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fixture.budget.available(), full);
+    replies
+        .send((target.clone(), Bytes::from_static(b"reverse")))
+        .await
+        .unwrap();
+    assert_eq!(receive(&udp, relay).await, (target, b"reverse".to_vec()));
+    send_query(&udp, relay, "fast.example", 7).await;
+    fixture.started(7).await;
+    expect_dns(&udp, relay, "fast.example", 7, 0).await;
+    assert!(!stalled.cancelled.is_cancelled());
+    drop(control);
+    timeout(Duration::from_secs(2), stalled.cancelled.cancelled())
+        .await
+        .unwrap();
+    fixture.full_budget().await;
+    fixture.shutdown().await;
 }
 
 #[tokio::test]

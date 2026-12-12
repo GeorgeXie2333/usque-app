@@ -56,6 +56,50 @@ mod l4_tests {
     }
 
     #[test]
+    fn one_shot_owners_are_not_persistent_accept_work() {
+        let (mut stack, metrics) = bounded_stack();
+        let Response::TcpListen(TcpListenResponse::Listening { handle: once }) = stack
+            .process_tcp_listen(
+                TcpListenCommand::ListenOnce {
+                    local_endpoint: ([127, 0, 0, 1], 10000).into(),
+                },
+                None,
+            )
+        else {
+            panic!("one-shot listener");
+        };
+        assert_eq!(stack.persistent_listener_count, 0);
+        let old_handle = stack.tcp_listeners[&once].current_socket_handle;
+        stack.pump_tcp_accept();
+        let Response::TcpListen(TcpListenResponse::Listening { handle: regular }) = stack
+            .process_tcp_listen(
+                TcpListenCommand::Listen {
+                    local_endpoint: ([127, 0, 0, 1], 10001).into(),
+                },
+                None,
+            )
+        else {
+            panic!("persistent listener");
+        };
+        assert_eq!(stack.persistent_listener_count, 1);
+        stack.pump_tcp_accept();
+        assert_eq!(stack.tcp_listeners[&once].current_socket_handle, old_handle);
+        assert!(stack.tcp_listeners.contains_key(&regular));
+        drop(stack.process_tcp_listen(TcpListenCommand::Close { handle: regular }, None));
+        assert_eq!(stack.persistent_listener_count, 0);
+        stack.pump_tcp_accept();
+        drop(stack.process_tcp_listen(TcpListenCommand::Close { handle: once }, None));
+        assert_eq!(metrics.snapshot().total_bytes, 0);
+        assert!(matches!(
+            stack.process_tcp_stream(
+                crate::netcore::tcp::stream::Command::Abort,
+                Some(old_handle),
+            ),
+            Response::Error(_)
+        ));
+    }
+
+    #[test]
     fn one_shot_listeners_share_the_socket_budget_and_close_reclaims_it() {
         let (mut stack, metrics) = bounded_stack();
         let listen = |stack: &mut Netstack, port| {
@@ -233,6 +277,9 @@ impl Netstack {
 
                 let listener_handle = ListenerHandle(self.next_tcp_listener_id);
                 self.next_tcp_listener_id += 1;
+                if !once {
+                    self.persistent_listener_count += 1;
+                }
 
                 self.tcp_listeners.insert(
                     listener_handle,
@@ -393,6 +440,9 @@ impl Netstack {
                     tracing::error!(?handle, "listener does not exist");
                     return Error::missing_listener().into();
                 };
+                if !listener.once {
+                    self.persistent_listener_count -= 1;
+                }
 
                 if (listener.once || !listener.transferred) && !listener.suspended {
                     let sock = self
@@ -435,6 +485,11 @@ impl Netstack {
     /// Attempt to accept a TCP connection for all TCP listeners.
     #[tracing::instrument(skip_all)]
     pub(crate) fn pump_tcp_accept(&mut self) {
+        // ListenOnce is driven by the explicit Accept command. Its token
+        // remains in the map while the stream is owned, even after transfer.
+        if self.persistent_listener_count == 0 {
+            return;
+        }
         if self.config.tcp_listener_budgeted {
             self.pump_bounded_tcp_accept();
             return;
@@ -517,17 +572,13 @@ impl Netstack {
     fn pump_bounded_tcp_accept(&mut self) {
         let handles = self
             .tcp_listeners
-            .keys()
-            .copied()
+            .iter()
+            .filter_map(|(&handle, listener)| (!listener.once).then_some(handle))
             .collect::<alloc::vec::Vec<_>>();
         for handle in handles {
             let Some(mut listener) = self.tcp_listeners.remove(&handle) else {
                 continue;
             };
-            if listener.once {
-                self.tcp_listeners.insert(handle, listener);
-                continue;
-            }
             if !listener.suspended {
                 let socket = self
                     .socket_set

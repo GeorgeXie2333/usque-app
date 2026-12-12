@@ -555,9 +555,39 @@ TCP SYN/SYN-ACK 的 MSS，为外层 IP/UDP、协议加密及 WireGuard 填充预
 不表示所有 UDP 大包问题均已解决。遇到旧版本的 H3 链式首次访问延迟，可将 WARP
 外层切到 CONNECT-IP H2 并应用后重试。
 
-Protocol UDP larger than this uses IPv4 fragmentation or the private IPv6 UDP
-fragment/reassembly path; its buffers and queues are bounded. An existing WARP
-session with another MTU is reconnected when first enabling a chain.
+When a protocol UDP datagram exceeds the private WARP MTU, IPv4 uses smoltcp
+fragmentation and IPv6 uses Usque's private UDP fragmentation path. Enabling
+a chain reconnects an existing WARP session if its MTU differs.
+
+| Resource | Limit and behavior |
+| --- | --- |
+| IPv4 reassembly | Each userspace stack has eight reassembly slots. Incomplete datagrams expire after 60 seconds. The separate transmit fragmentation buffer holds 16 KiB. |
+| Private IPv6 UDP reassembly | Each receiver can track 32 IDs for up to 10 seconds, with at most 64 chunks per ID. All IDs share a limit of 1,024 chunks and 1,048,560 payload bytes. Overlapping chunks invalidate the group. |
+| WireGuard packet queues | Each input direction holds 24 packets. IP output has 23 queued packets and one pending packet. Network output has 22 queued packets, one pending send and one reserved protocol reply. |
+| OpenVPN over TCP, including VPN Gate TCP nodes | Each connection adds a 16 KiB reader and a 16 KiB writer. The reader can fetch several frames at once. The writer can combine the two-byte length with the payload and flushes each frame immediately. The maximum payload remains 65,535 bytes. |
+
+WireGuard can continue delivering decrypted IP packets while an upload
+waits for the network. If decryption generates a reply, that reply waits
+behind the pending upload. The session pauses further decryption until it
+can drain the reply. Restart discards pending outputs from the old generation.
+The [packet mux](network-quality-metrics.md#packet-mux-mapping-bounds) and
+[parallel sender](network-quality-metrics.md#parallel-connect-ip-sends) also
+track fragment ownership independently. A full table can still cause loss.
+
+协议 UDP 数据报超过 WARP 私有网络栈的 MTU 时，IPv4 使用 smoltcp 分片，
+IPv6 使用应用内的 UDP 分片与重组。启用链式出口时，如果已有 WARP 会话的
+MTU 不同，应用会重新连接。
+
+| 资源 | 限制与行为 |
+| --- | --- |
+| IPv4 重组 | 每个用户态网络栈有 8 个重组槽，未完成的数据报在 60 秒后过期。发送分片缓冲区单独占用 16 KiB。 |
+| 私有 IPv6 UDP 重组 | 每个接收器最多跟踪 32 个标识，每组保留至多 10 秒、最多 64 片。所有组共用 1,024 片和 1,048,560 字节的载荷上限。分片重叠会使整组失效。 |
+| WireGuard 包队列 | 两个输入方向各容纳 24 个包。IP 输出可排队 23 个包，另有 1 个待交付包。网络输出可排队 22 个包，另有 1 个待发送包和 1 个协议回复预留槽。 |
+| OpenVPN TCP，包括 VPN Gate TCP 节点 | 每个连接各增加 16 KiB 的读、写缓冲区。可以一次读取多帧，发送时可以合并两字节长度和载荷，每帧立即刷新。单帧载荷上限仍为 65,535 字节。 |
+
+WireGuard 上行等待发送时仍可向应用交付解密后的 IP 包。如果解密产生协议
+回复，回复会排在待发送包之后，后续解密暂停到回复送入队列。重启时丢弃
+旧代次尚未入队的输出。分流器与并行发送器各自记录分片归属，表满时仍可能丢包。
 
 VPN protocol sources use WARP connection, authenticated protocol negotiation, final
 platform-network configuration, then traffic admission. Applying another exit
@@ -651,7 +681,7 @@ The explicit clear-all-data workflow removes these objects after disconnecting.
 | [X25519 Dalek](../third_party/x25519-dalek-2.0.1/USQUE-PATCH.md) | `2.0.1` wrapper with a manifest-only override to resolve `curve25519-dalek =5.1.0` | BSD-3-Clause |
 | OpenVPN 3 Core + Mbed TLS | Existing embedded native bridge; TCP and UDP | OpenVPN 3 Core used under MPL-2.0 (offered as AGPL-3.0-only or MPL-2.0); Mbed TLS used under Apache-2.0; see [native source notices](VPN_GATE.md#sources-licenses-and-validation) |
 | [flutter_svg](https://pub.dev/packages/flutter_svg/versions/2.5.1) | `2.5.1`, local SVG assets | MIT |
-| smoltcp | `=0.14.0`, existing stack with 16 KiB fragmentation buffer | 0BSD |
+| smoltcp | `=0.14.0`, 16 KiB transmit fragmentation buffer and eight IPv4 reassembly slots | 0BSD |
 
 Cargo and Flutter lockfiles contain transitive versions and checksums. BoringTun's
 CLI, OS tunnel/device layer, JNI and C FFI features are not enabled. The

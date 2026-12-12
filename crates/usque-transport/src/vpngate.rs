@@ -1450,7 +1450,7 @@ impl Connection {
                     .transport_connected(generation)
                     .await
                     .map_err(|_| std::io::ErrorKind::ConnectionAborted)?;
-                let (mut reader, mut writer) = tokio::io::split(stream);
+                let (mut reader, mut writer) = framed_io(tokio::io::split(stream));
                 let sent_frames = std::sync::atomic::AtomicU64::new(0);
                 let received_frames = std::sync::atomic::AtomicU64::new(0);
                 let receive = async {
@@ -1506,6 +1506,19 @@ impl Connection {
         let _ = self.task.await;
     }
 }
+// A stack read or write is a request/response transaction. Read across
+// consecutive records and combine each short prefix with its payload. The
+// existing per-frame flush still publishes a handshake without waiting for
+// another packet. Larger records use the usual partial I/O fallback.
+fn framed_io<R: AsyncRead, W: AsyncWrite>(
+    (reader, writer): (R, W),
+) -> (tokio::io::BufReader<R>, tokio::io::BufWriter<W>) {
+    (
+        tokio::io::BufReader::with_capacity(16 * 1024, reader),
+        tokio::io::BufWriter::with_capacity(16 * 1024, writer),
+    )
+}
+
 async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
     let length = usize::from(reader.read_u16().await?);
     if length == 0 {
@@ -1805,7 +1818,7 @@ mod tests {
     }
     #[tokio::test]
     async fn framing_survives_partial_writes_and_consecutive_frames() {
-        let (mut writer, mut reader) = tokio::io::duplex(3);
+        let (mut reader, mut writer) = framed_io(tokio::io::duplex(3));
         let sender = tokio::spawn(async move {
             write_frame(&mut writer, &[7; 100]).await.unwrap();
             write_frame(&mut writer, &[8; 9]).await.unwrap();
@@ -1814,6 +1827,23 @@ mod tests {
         assert_eq!(read_frame(&mut reader).await.unwrap(), vec![8; 9]);
         sender.await.unwrap();
         assert!(read_frame(&mut reader).await.is_err());
+    }
+    #[tokio::test]
+    async fn buffered_frames_preserve_the_maximum_record_and_flush_the_first_record() {
+        let (mut reader, mut writer) = framed_io(tokio::io::duplex(128 * 1024));
+        write_frame(&mut writer, &[7; 14]).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), read_frame(&mut reader))
+                .await
+                .unwrap()
+                .unwrap(),
+            vec![7; 14]
+        );
+        let oversized = vec![1; usize::from(u16::MAX) + 1];
+        assert!(write_frame(&mut writer, &oversized).await.is_err());
+        let maximum = &oversized[1..];
+        write_frame(&mut writer, maximum).await.unwrap();
+        assert_eq!(read_frame(&mut reader).await.unwrap(), maximum);
     }
     #[tokio::test]
     async fn rejects_empty_and_truncated_frames() {

@@ -76,12 +76,12 @@ oldest age, close, and cancellation state are process-local numeric data.
 | Queue kind | Actual boundary | Bound and accounting |
 | --- | --- | --- |
 | `TunToTransport` | Platform TUN attach to the packet mux | 1,024 packets; explicit 67,107,840-byte ceiling, which does not tighten the existing valid-IP size bound |
-| `ProxyToTransport` | smoltcp proxy pipe drained by the single packet mux actor | Existing 1,024-packet pipe; logical actor handoff time and bytes are tracked because the locked dependency does not expose its private flume depth |
+| `ProxyToTransport` | smoltcp proxy pipe drained by the single packet mux actor | The pipe holds 1,024 packets. Accounting starts when the mux removes a packet for routing. |
 | `TransportOutgoingPackets` | Managed runtime into the reconnecting transport supervisor | 1,024 packets and 67,107,840 bytes |
 | `H3DatagramSend` | quiche DATAGRAM send queue | 1,024 datagrams and a family-specific bound: 1,507,328 bytes for IPv4 or 1,486,848 for IPv6; a bounded metadata shadow is reconciled to quiche's public queue length |
 | `H3WireSend` | Pacing-aware QUIC wire deque | 64 datagrams and a family-specific bound: 94,208 bytes for IPv4 or 92,928 for IPv6; entries complete only after a full UDP send |
 | `TransportToTun` | Managed/final TUN batch sink | 1,024 logical packets and 4 MiB, independent of batch grouping; a re-attach atomically replaces the old tracked sink |
-| `TransportToProxy` | Packet mux into the smoltcp proxy pipe | Existing 1,024-packet pipe; logical actor handoff time and bytes are tracked for the same locked-dependency reason |
+| `TransportToProxy` | Packet mux into the smoltcp proxy pipe | The pipe holds 1,024 packets. Accounting covers delivery from the mux to the pipe. |
 | `DirectDnsRequests` | Active GeoSite direct DNS queries | System mode: 512 requests and 33,553,920 bytes (512 × 65,535). DoH/DoT: 64 requests and 4,194,240 bytes (64 × 65,535). Semaphore rejection is a queue drop and returns SERVFAIL |
 | `FinalDnsRequests` | Active encrypted WARP / final-exit DNS queries (`final_dns`) | DoH/DoT: 64 requests and 4,194,240 bytes (64 × 65,535). Semaphore rejection is a queue drop and fails the query without plaintext fallback |
 
@@ -95,20 +95,29 @@ queue slot without copying the payload. Borrowed callers retain a copying
 convenience path. Both interfaces preserve queue capacity, cancellation and
 the device's per-TxToken reservation; this does not remove QUIC or kernel copies.
 
+On CONNECT-IP upload, the TUN attachment and the mux can reserve channel
+slots, packet permits and byte permits together for a ready group of 2–64
+validated packets. Each published packet gets its own entry and permits.
+The sender releases any unused reservation, including on attachment
+cancellation. If the group cannot be reserved immediately, the normal
+cancellable per-packet path runs in order. The unsuccessful reservation
+itself adds neither a wait nor a drop. A receiver that prefetches a packet
+keeps its permits until consumption or disposal.
+
 Other pre-existing bounded structures are deliberately not separate quality
 queues:
 
 | Structure | Why it is not another quality queue |
 | --- | --- |
 | H2 writer channel | Capacity is one encoded batch, and `TransportOutgoingPackets` measures the owning supervisor boundary; each `PacketBatch` is already capped at 64 packets and 256 KiB. |
-| H3 actor outgoing/incoming channels | The outgoing capacity is one bounded `PacketBatch`; the incoming side is represented by `TransportToTun`/`TransportToProxy`, while `H3DatagramSend` measures the next protocol queue. |
+| H3 actor outgoing/incoming channels | One outgoing batch. The 1,024-packet inbound budget covers 13 queued batches, one batch each in the actor and receive half, and 64 quiche DATAGRAMs. A blocked actor retains its batch until it reserves a delivery slot. |
 | Direct-gateway inbound channel | It carries explicitly bypassed direct traffic rather than the managed transport path and remains bounded at 1,024 packets. |
-| Per-association SOCKS UDP response channel | It is frontend-local, bounded, and downstream of the `TransportToProxy` handoff already represented in the model. |
+| Local SOCKS5 UDP workers and replies | The [frontend limits](L4_PROXY.md#resource-and-recovery-contract) apply per association. The reply channel has 16 slots when stream DNS is configured and 128 otherwise. |
 | Split-DNS UDP response channel | It is a bounded delivery queue after the measured `DirectDnsRequests` operation; counting it again would double-count one DNS request. |
-| Supervisor ICMP return deque | Control flow permits at most one bounded `PacketBatch`; outgoing reads pause until it is delivered. |
+| Supervisor ICMP return queue | Up to 32 synthetic replies including the one in delivery. [Packet Too Big feedback](h3-client-reliability.md#pmtu-and-fragmentation) has its own drop accounting. |
 
 Android reads TUN packets into eight-slot slabs and transfers disjoint
-`BytesMut` views through `TunPacketIo::start_send_mut_packet`. CONNECT-IP keeps
+`BytesMut` views through `TunPacketIo::start_send_mut_batch`. CONNECT-IP keeps
 these views mutable across the TUN queue, mux/NAT edits and supervisor queue.
 It freezes each view only after validation, TTL/Hop Limit decrement and checksum
 repair, so live neighboring slab packets do not force a whole-packet copy.
@@ -116,6 +125,11 @@ The existing `Bytes` entry points remain available and copy only when a shared
 allocation needs mutation. L4 still receives its existing immutable packet
 representation. The VPN Gate external boundary freezes for native delivery
 without adding another TTL decrement.
+
+The Android and Unix TUN pumps stage up to 2,048 packets or 4 MiB before
+admission, whichever comes first. They can continue reading while one batch
+of up to 64 packets waits for admission. These staging limits are separate
+from `TunToTransport`. The Windows shared-memory pump uses its own ring.
 
 Memory-only regressions compile the actual Android slab producer and check
 pointer identity across 130 packets, batching, both IP families, NAT collisions,
@@ -128,12 +142,36 @@ The H2 ADDRESS_REQUEST rejection path is no longer unbounded. Both its pending
 control deque and writer channel are capped at 64 capsules, with a 256 KiB byte
 budget. Saturation fails closed with `SendQueueFull`.
 
+Linux and Android reserve up to 32 receive buffers per `recvmmsg` call
+from a pool of 192 slots shared by the active, candidate and retiring paths.
+A short reservation can proceed immediately. Each delivered datagram holds
+one permit until its buffer returns. Unused slots, including those skipped
+after truncation or a `WouldBlock` result, return to the pool on exit from
+the call. A short or failed reservation counts one pool miss. Each fresh
+allocation also counts a miss. A pool miss alone does not indicate packet
+loss. The [OS socket buffers](UDP_RECEIVE_BUFFER.md) have separate limits.
+
 UDP receive truncation is a per-datagram drop, not a connection failure. Both
 receive backends discard and count payloads above the 2048-byte bound while
 preserving valid datagrams in the same drain. Discarded datagrams count toward
 the 64-datagram actor budget; an all-discarded drain yields before retrying so
 cancellation and other tasks remain responsive. Prefetched channel entries
 retain both item and byte permits until actual consumption.
+
+## Parallel CONNECT-IP sends
+
+The supervisor admits one pending batch on a single connection. For
+[parallel connections](NETWORK_SETTINGS.md#parallel-masque-connections)
+it can have four batches in flight across the set, up to 256 packets or
+1 MiB of input. Each member has at most one active send. A blocked member
+keeps its place in order while other members can progress within that limit.
+Delayed sends recheck the address families still permitted by all members.
+Member failure still closes the set and cleanup waits for the drivers.
+
+Flow hashing keeps a single flow on one member. The parallel sender records
+up to 1,024 first-fragment associations for 60 seconds. It drops later
+fragments without a live mapping and refuses new IDs at capacity. These
+limits are independent of mux attribution and [chain reassembly](CHAIN_PROXY.md).
 
 ## Packet mux mapping bounds
 
@@ -225,6 +263,12 @@ owned by the receiver across cancellation, receive capacity is returned once
 per consumed frame, and a lookahead failure is reported on the next receive
 after delivering the already-completed batch.
 
+For a one-byte DATAGRAM capsule type, the framer can return a slice of a
+single DATA frame containing the complete payload even when the header
+crosses frames. The assembly-copy counter then covers only the header bytes
+copied during parsing. Split payloads still require assembly. Length checks
+and IP validation apply on both paths.
+
 One protocol PING may be outstanding at a time. The interval is five seconds.
 The PONG deadline is three seconds before the first sample, then four times
 smoothed RTT clamped to three through ten seconds. RTT and variance retain their
@@ -253,12 +297,14 @@ floor until a probe succeeds; the ceiling is used only as the optimistic probe
 bound. Each active address pair has independent publication and revalidation
 state.
 
-An `EMSGSIZE` drops the already-generated wire queue, records
-`pmtu_send_too_large_count`, and suppresses sends for one second. If quiche has a
-completed PMTU result, it starts one `revalidate_pmtu()` round; three invalidated
-completed results inside ten seconds terminate the H3 path. While discovery is
-already incomplete, a send error is only a failed size probe: quiche continues
-its existing loss-based search without restarting it. A separate 30-error budget
+An `EMSGSIZE` increments `pmtu_send_too_large_count`. If quiche confirms the
+rejected packet is an outstanding [discovery probe](h3-client-reliability.md#pmtu-and-fragmentation)
+above the ordinary send limit, the actor keeps the unsent tail and can
+continue sending smaller datagrams. Other rejections clear the generated
+wire queue and suppress sends for one second during automatic discovery.
+If quiche has a completed PMTU result, the controller starts one
+`revalidate_pmtu()` round. Three invalidated completed results inside ten
+seconds terminate the H3 path. A separate 30-error budget
 covers the locked search's ten bounded sizes with three attempts each, then
 terminates with `PMTU_REVALIDATION_EXHAUSTED`. The typed reason survives startup
 as well as an established driver failure and permits the existing safe fallback.
@@ -354,11 +400,23 @@ No packet data, destinations, credentials, or automatic upload are added.
 
 ## DIRECT gateway diagnostics
 
-The shared TUN sink charges each batch for its packet count and bytes. A
-single-packet DIRECT return and a 64-packet tunnel batch consume the same
-per-packet budget. Receiver prefetch retains both permits until delivery;
-cancellation, replacement and closure release them. Batch bounds remain 64
-packets and 256 KiB, with a 4 MiB sink byte ceiling.
+The shared TUN sink charges each batch for its packet count and bytes.
+A single-packet DIRECT return and a 64-packet tunnel batch draw from the
+same 1,024-packet and 4 MiB budget. Each batch holds at most 64 packets
+and 256 KiB. If only a prefix fits, the mux offers that prefix in FIFO
+order and counts the discarded tail in `drop_items` and `drop_bytes`.
+If the first packet cannot fit, the mux attempts the normal nonblocking
+send and counts the entire batch on capacity rejection. It never skips a
+large packet to admit a smaller one behind it. If the receiver closes
+during a reattach, cleanup removes only the matching sink. A replacement
+sink stays active.
+
+For an admitted DIRECT UDP flow, the gateway keeps separate upload and
+download operations alive. A physical reply can progress while a userspace
+receive is pending, even if the stack has already removed that datagram
+from its queue. Cancellation or a terminal I/O error retires both directions
+and the egress lease. If the stack command queue is full, socket cleanup
+retries the close when space returns.
 
 The packet mux keeps at most one pending DIRECT setup. Physical authorization
 does not block DIRECT or tunnel return delivery, proxy traffic or maintenance.
@@ -367,7 +425,8 @@ this does not provide concurrent setup for all TUN flows. Attachment cancellatio
 retires the pending setup and its uncommitted mapping without discarding the
 runtime's established DIRECT flows.
 
-The Windows shared-memory pump keeps at most one pending packet per direction.
+The Windows shared-memory pump keeps at most one pending upload batch and
+one pending download packet.
 A full ring defers that direction while the other can progress. Published batches
 stop at 64 packets or one quarter of the ring, and any completed prefix signals
 its consumer before a blocked suffix is retried. These bounds and deterministic

@@ -275,14 +275,28 @@ impl H2SendHalf {
         batch: PacketBatch,
     ) -> Pin<Box<dyn Future<Output = Result<PacketBatchResult, TransportError>> + Send + 'static>>
     {
+        self.start_checked_batch(batch, |_| true)
+    }
+
+    pub(crate) fn start_checked_batch(
+        &self,
+        mut batch: PacketBatch,
+        admit: impl FnOnce(&mut PacketBatch) -> bool + Send + 'static,
+    ) -> crate::tunnel::BatchSendFuture {
         let sender = self.sender.clone();
         let liveness_failed = self.liveness_failed.clone();
         Box::pin(async move {
             if batch.is_empty() {
                 return Ok(PacketBatchResult::default());
             }
+            let permit = Self::reserve(&sender)
+                .await
+                .map_err(|error| h2_termination_error(&liveness_failed, error))?;
+            if !admit(&mut batch) {
+                return Ok(PacketBatchResult::default());
+            }
             let (encoded, accepted_bytes) = encode_datagram_batch(&batch)?;
-            let accepted_bytes = Self::send_encoded(sender, encoded, accepted_bytes)
+            let accepted_bytes = Self::send_reserved(permit, encoded, accepted_bytes)
                 .await
                 .map_err(|error| h2_termination_error(&liveness_failed, error))?;
             Ok(PacketBatchResult {
@@ -293,23 +307,32 @@ impl H2SendHalf {
     }
 
     async fn send_capsule_inner(&self, capsule: Bytes) -> Result<(), TransportError> {
-        Self::send_encoded(self.sender.clone(), capsule, 0)
+        let permit = Self::reserve(&self.sender)
+            .await
+            .map_err(|error| h2_termination_error(&self.liveness_failed, error))?;
+        Self::send_reserved(permit, capsule, 0)
             .await
             .map_err(|error| h2_termination_error(&self.liveness_failed, error))?;
         Ok(())
     }
 
-    async fn send_encoded(
-        sender: Option<mpsc::Sender<H2Outgoing>>,
+    async fn reserve(
+        sender: &Option<mpsc::Sender<H2Outgoing>>,
+    ) -> Result<mpsc::Permit<'_, H2Outgoing>, TransportError> {
+        sender
+            .as_ref()
+            .ok_or(TransportError::TunnelClosed)?
+            .reserve()
+            .await
+            .map_err(|_| TransportError::TunnelClosed)
+    }
+
+    async fn send_reserved(
+        permit: mpsc::Permit<'_, H2Outgoing>,
         bytes: Bytes,
         accepted_bytes: usize,
     ) -> Result<usize, TransportError> {
         let (completion_tx, completion_rx) = oneshot::channel();
-        let sender = sender.ok_or(TransportError::TunnelClosed)?;
-        let permit = sender
-            .reserve()
-            .await
-            .map_err(|_| TransportError::TunnelClosed)?;
         permit.send(H2Outgoing {
             bytes,
             accepted_bytes,
@@ -453,10 +476,10 @@ impl H2ReceiveHalf {
             if let ConnectIpCapsule::Unknown {
                 capsule_type: DATAGRAM_CAPSULE_TYPE,
                 payload,
-            } = &capsule
+            } = capsule
             {
-                validate_ip_packet(payload)?;
-                self.packets.push_back(payload.clone());
+                validate_ip_packet(&payload)?;
+                self.packets.push_back(payload);
                 continue;
             }
             self.control.apply(&capsule)?;
@@ -2071,6 +2094,38 @@ mod tests {
         assert_eq!(second.as_ref(), packet_v6);
     }
 
+    #[tokio::test]
+    async fn h2_rechecks_batch_admission_after_writer_capacity_returns() {
+        let (sender, mut rx) = mpsc::channel(1);
+        let held = sender.clone().reserve_owned().await.unwrap();
+        let send = H2SendHalf {
+            sender: Some(sender),
+            _writer: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
+            liveness_failed: Arc::new(AtomicBool::new(false)),
+        };
+        let allowed = Arc::new(AtomicBool::new(true));
+        let check = allowed.clone();
+        let mut ip = [0u8; 20];
+        ip[0] = 0x45;
+        ip[2..4].copy_from_slice(&20u16.to_be_bytes());
+        let batch = PacketBatch::single(Bytes::copy_from_slice(&ip));
+        let mut pending = send.start_checked_batch(batch, move |_| check.load(Ordering::Acquire));
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        allowed.store(false, Ordering::Release);
+        drop(held);
+        let result = timeout(Duration::from_secs(1), pending)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.accepted_bytes, 0);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(rx.capacity(), 1);
+    }
+
     #[test]
     fn h2_batch_preserves_packet_order_and_capsule_wire_format() {
         let mut ipv4 = vec![0u8; 20];
@@ -2643,6 +2698,36 @@ mod tests {
                 .unwrap(),
             Err(TransportError::TunnelClosed)
         ));
+    }
+
+    #[tokio::test]
+    async fn h2_split_datagram_header_still_rejects_a_malformed_ip_payload() {
+        let mut loopback = connect_h2_loopback().await;
+        // DATAGRAM length 20 encoded as a two-byte varint. The whole IP
+        // payload is on the second DATA, but its IPv4 length field is zero.
+        loopback
+            .receive
+            .framing
+            .feed(Bytes::from_static(&[0, 0x40]));
+        loopback.receive.drain_ready_capsules().unwrap();
+        let mut tail = vec![0; 21];
+        tail[0] = 20;
+        tail[1] = 0x45;
+        loopback.receive.framing.feed(Bytes::from(tail));
+        assert!(matches!(
+            loopback.receive.drain_ready_capsules(),
+            Err(TransportError::MalformedIpPacket)
+        ));
+        assert!(loopback.receive.packets.is_empty());
+        assert_eq!(
+            loopback
+                .quality
+                .performance()
+                .h2
+                .snapshot()
+                .assembly_copy_bytes,
+            3
+        );
     }
 
     #[tokio::test]

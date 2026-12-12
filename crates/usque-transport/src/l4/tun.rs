@@ -722,8 +722,11 @@ async fn run_tcp(
         tokio::select! { _ = cancellation.cancelled() => {}, _ = tokio::time::sleep(Duration::from_secs(2)) => {} }
         return Ok(());
     }
-    let _relay = budget
-        .reserve_admission(Limits::platform().relay * 2)
+    let upload = budget
+        .reserve_admission(Limits::platform().relay)
+        .ok_or(())?;
+    let download = budget
+        .reserve_admission(Limits::platform().relay)
         .ok_or(())?;
     let mut remote = tokio::select! {
         _ = cancellation.cancelled() => return Err(()),
@@ -731,11 +734,16 @@ async fn run_tcp(
     };
     guard.outbound(&remote);
     let transfer = async {
+        let _upload = upload;
         if let RoutedTcpStream::Tunnel(stream) = &mut remote
             && stream.has_owned_read()
         {
+            // This direction holds a separately budgeted pool block. It
+            // never allocates the generic relay's second buffer.
+            drop(download);
             super::relay::copy_owned(&mut local, stream.as_mut(), Limits::platform().relay).await
         } else {
+            let _download = download;
             tokio::io::copy_bidirectional_with_sizes(
                 &mut local,
                 &mut remote,

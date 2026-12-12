@@ -7,6 +7,7 @@ use std::ptr;
 use tokio::net::UdpSocket;
 
 use super::receive_observation::{ControlBuffer, ReceiveObservation, parse_control};
+use super::receive_reservation::ReceiveReservation;
 use super::segment::{SegmentedSend, segment_run};
 use super::{
     ReceiveDrainBudget, ReceivedDatagram, RecvBatch, SendDatagram, UDP_ACTOR_DRAIN_LIMIT,
@@ -24,32 +25,23 @@ pub(super) fn try_recv_batch(
     let mut budget = ReceiveDrainBudget::default();
     while budget.remaining() > 0 {
         let maximum = UDP_BATCH_SIZE.min(budget.remaining());
-        let mut buffers: [Option<super::PooledUdpBuffer>; UDP_BATCH_SIZE] =
-            std::array::from_fn(|_| None);
-        let mut requested = 0;
-        for slot in buffers.iter_mut().take(maximum) {
-            let Some(buffer) = output.acquire_buffer(quality) else {
-                break;
-            };
-            *slot = Some(buffer);
-            requested += 1;
-        }
-        if requested == 0 {
+        let Some(mut buffers) = ReceiveReservation::new(&output.pool, quality, maximum) else {
             return if output.is_empty() {
                 Err(receive_pool_exhausted_error())
             } else {
                 Ok(output.len())
             };
-        }
+        };
+        let requested = buffers.remaining();
         let mut addresses: [libc::sockaddr_storage; UDP_BATCH_SIZE] =
             std::array::from_fn(|_| zeroed_sockaddr_storage());
         let mut controls = observation
             .filter(|o| o.overflow_enabled())
             .map(|_| [ControlBuffer([0; 32]); UDP_BATCH_SIZE]);
         let mut iovecs: [libc::iovec; UDP_BATCH_SIZE] =
-            std::array::from_fn(|index| match buffers[index].as_mut() {
+            std::array::from_fn(|index| match buffers.storage_mut(index) {
                 Some(buffer) => libc::iovec {
-                    iov_base: buffer.batch_storage_mut().as_mut_ptr().cast(),
+                    iov_base: buffer.as_mut_ptr().cast(),
                     iov_len: UDP_RECEIVE_SLOT_SIZE,
                 },
                 None => libc::iovec {
@@ -147,9 +139,7 @@ pub(super) fn try_recv_batch(
             }
             let source = sockaddr_to_socket_addr(&addresses[index], message.msg_hdr.msg_namelen)?;
             output.push(ReceivedDatagram {
-                buffer: buffers[index]
-                    .take()
-                    .expect("received UDP buffer remains initialized"),
+                buffer: buffers.take(index),
                 length: message.msg_len as usize,
                 source,
                 destination: local_address,

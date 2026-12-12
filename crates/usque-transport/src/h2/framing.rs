@@ -1,5 +1,7 @@
 //! HTTP/2 DATA ownership is separate from the shared CONNECT-IP control plane.
-use super::{ConnectIpCapsule, MAX_CAPSULE_PAYLOAD, TransportError, decode_varint};
+use super::{
+    ConnectIpCapsule, DATAGRAM_CAPSULE_TYPE, MAX_CAPSULE_PAYLOAD, TransportError, decode_varint,
+};
 use bytes::{Buf, Bytes, BytesMut};
 
 #[derive(Default)]
@@ -25,22 +27,45 @@ impl H2CapsuleFramer {
                 if self.data.is_empty() {
                     return Ok(None);
                 }
-                let (required, framed) = required_bytes(&self.data)?;
-                if framed && self.data.len() >= required {
+                let (required, header) = required_bytes(&self.data)?;
+                if let Some(header) = header
+                    && self.data.len() >= required
+                {
+                    if self.data[0] == DATAGRAM_CAPSULE_TYPE as u8 {
+                        self.data.advance(header);
+                        return Ok(Some(self.take_datagram(required - header)));
+                    }
                     return decode_frame(self.data.split_to(required)).map(Some);
                 }
                 // The entire DATA is part of this incomplete capsule. Complete
                 // later capsules in the next DATA will keep that DATA's storage.
                 self.copy_prefix(self.data.len());
             }
-            let (required, framed) = required_bytes(&self.partial)?;
-            if framed && self.partial.len() >= required {
+            let (required, header) = required_bytes(&self.partial)?;
+            if header.is_some() && self.partial.len() >= required {
                 return decode_frame(self.partial.split_to(required).freeze()).map(Some);
             }
             if self.data.is_empty() {
                 return Ok(None);
             }
+            // A header may span DATA frames even when the payload does not.
+            // Keep the entire payload on the new DATA allocation in this case.
+            if header == Some(self.partial.len())
+                && self.partial[0] == DATAGRAM_CAPSULE_TYPE as u8
+                && self.data.len() >= required - self.partial.len()
+            {
+                let size = required - self.partial.len();
+                self.partial.clear();
+                return Ok(Some(self.take_datagram(size)));
+            }
             self.copy_prefix((required - self.partial.len()).min(self.data.len()));
+        }
+    }
+
+    fn take_datagram(&mut self, length: usize) -> ConnectIpCapsule {
+        ConnectIpCapsule::Unknown {
+            capsule_type: DATAGRAM_CAPSULE_TYPE,
+            payload: self.data.split_to(length),
         }
     }
 
@@ -52,26 +77,27 @@ impl H2CapsuleFramer {
     }
 }
 
-// Return the next framing milestone, without speculative copying. Even an
-// eight-byte type and length require at most sixteen header bytes.
-fn required_bytes(bytes: &[u8]) -> Result<(usize, bool), TransportError> {
+// Return the next framing milestone and the header size once both varints
+// and the payload bound are known. Only a one-byte DATAGRAM type bypasses
+// the shared capsule decoder. Its IP payload is still validated by the caller.
+fn required_bytes(bytes: &[u8]) -> Result<(usize, Option<usize>), TransportError> {
     let Some(&first) = bytes.first() else {
-        return Ok((1, false));
+        return Ok((1, None));
     };
     let type_len = 1usize << (first >> 6);
     if bytes.len() <= type_len {
-        return Ok((type_len + 1, false));
+        return Ok((type_len + 1, None));
     }
     let length_len = 1usize << (bytes[type_len] >> 6);
     let header = type_len + length_len;
     if bytes.len() < header {
-        return Ok((header, false));
+        return Ok((header, None));
     }
     let (payload, _) = decode_varint(&bytes[type_len..])?.expect("complete length varint");
     if payload > MAX_CAPSULE_PAYLOAD as u64 {
         return Err(TransportError::CapsuleTooLarge);
     }
-    Ok((header + payload as usize, true))
+    Ok((header + payload as usize, Some(header)))
 }
 
 fn decode_frame(mut frame: Bytes) -> Result<ConnectIpCapsule, TransportError> {
@@ -108,6 +134,62 @@ mod tests {
             panic!("unexpected capsule");
         };
         payload
+    }
+
+    #[test]
+    fn datagram_contiguous_payload_survives_every_header_split() {
+        for length_width in [1, 2, 4, 8] {
+            let mut frame = vec![0];
+            varint(&mut frame, 23, length_width);
+            let header = frame.len();
+            frame.extend_from_slice(&[7; 23]);
+            let mut data = BytesMut::from(frame.as_slice());
+            data.extend_from_slice(&unknown(&[8; 17], 1, 1));
+            let data = data.freeze();
+            for split in 0..=header {
+                let mut framer = H2CapsuleFramer::default();
+                framer.feed(data.slice(..split));
+                assert!(framer.next().unwrap().is_none());
+                framer.feed(data.slice(split..));
+                let Some(ConnectIpCapsule::Unknown {
+                    capsule_type: 0,
+                    payload: packet,
+                }) = framer.next().unwrap()
+                else {
+                    panic!("expected a datagram")
+                };
+                assert_eq!(packet.as_ptr(), data.as_ptr().wrapping_add(header));
+                assert_eq!(packet, &[7; 23][..]);
+                assert_eq!(
+                    framer.take_copied_bytes(),
+                    if split == 0 { 0 } else { header as u64 }
+                );
+                assert_eq!(payload(framer.next().unwrap().unwrap()), &[8; 17][..]);
+                assert!(framer.next().unwrap().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_datagram_is_rejected_at_every_header_split() {
+        for length_width in [4, 8] {
+            let mut frame = vec![0];
+            varint(&mut frame, MAX_CAPSULE_PAYLOAD as u64 + 1, length_width);
+            let header = frame.len();
+            frame.extend_from_slice(&[0x45; 20]);
+            let data = Bytes::from(frame);
+            for split in 0..header {
+                let mut framer = H2CapsuleFramer::default();
+                framer.feed(data.slice(..split));
+                assert!(framer.next().unwrap().is_none());
+                framer.feed(data.slice(split..));
+                assert!(matches!(
+                    framer.next(),
+                    Err(TransportError::CapsuleTooLarge)
+                ));
+                assert!(framer.take_copied_bytes() <= header as u64);
+            }
+        }
     }
 
     #[test]

@@ -19,10 +19,7 @@ impl Netstack {
     ) -> Response {
         // A cancelled/aborted owner can race a queued Close or I/O request.
         if let Some(handle) = handle
-            && !self
-                .socket_set
-                .iter()
-                .any(|(candidate, _)| candidate == handle)
+            && self.socket_set.try_get::<tcp::Socket>(handle).is_none()
         {
             return Response::Error(Error::invalid_socket_state());
         }
@@ -140,17 +137,10 @@ impl Netstack {
     pub(crate) fn drain_tcp_closes(&mut self) {
         let pending = core::mem::take(&mut self.pending_tcp_closes);
         for handle in pending {
-            if !self
-                .socket_set
-                .iter()
-                .any(|(candidate, _)| candidate == handle)
-            {
+            let Some(sock) = self.socket_set.try_get::<tcp::Socket>(handle) else {
                 continue;
-            }
-            let state = {
-                let sock = self.socket_set.get::<tcp::Socket>(handle);
-                sock.state()
             };
+            let state = sock.state();
 
             let should_remove = state == tcp::State::Closed && !self.owned_by_once_listener(handle);
             if should_remove {
