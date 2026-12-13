@@ -53,6 +53,26 @@ impl std::fmt::Debug for v1::ProtonVpnResponse {
     }
 }
 
+// Redact at the message boundary so nested Control request/response debug
+// output cannot reintroduce paths, the installed application list or receipts.
+macro_rules! redact_local_message {
+    ($($message:ident),+ $(,)?) => {
+        $(impl std::fmt::Debug for v1::$message {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(concat!(stringify!($message), " { [REDACTED] }"))
+            }
+        })+
+    };
+}
+
+redact_local_message!(
+    PerAppProxySettings,
+    InstalledAppEntry,
+    InstalledAppsResponse,
+    SavePerAppDraftRequest,
+    PerAppDraft,
+);
+
 pub const MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
 
 pub fn encode_frame<M: Message>(message: &M) -> Result<Bytes, FrameError> {

@@ -21,6 +21,16 @@ fn main() {
     for field in [
         ".usque.v1.ProtonVpnRequest.sensitive_input",
         ".usque.v1.ProtonVpnResponse.sensitive_handoff",
+        // Application identities and receipts belong only on the local wire.
+        ".usque.v1.PerAppProxySettings.included_apps",
+        ".usque.v1.PerAppProxySettings.excluded_apps",
+        ".usque.v1.InstalledAppEntry.id",
+        ".usque.v1.InstalledAppEntry.label",
+        ".usque.v1.InstalledAppsResponse.apps",
+        ".usque.v1.SavePerAppDraftRequest.expected_revision",
+        ".usque.v1.SavePerAppDraftRequest.operation_id",
+        ".usque.v1.PerAppDraft.revision",
+        ".usque.v1.PerAppDraft.operation_id",
     ] {
         config.field_attribute(field, "#[serde(skip)]");
     }
@@ -28,6 +38,11 @@ fn main() {
         ".usque.v1.SensitiveClipboardValue",
         ".usque.v1.ProtonVpnRequest",
         ".usque.v1.ProtonVpnResponse",
+        ".usque.v1.PerAppProxySettings",
+        ".usque.v1.InstalledAppEntry",
+        ".usque.v1.InstalledAppsResponse",
+        ".usque.v1.SavePerAppDraftRequest",
+        ".usque.v1.PerAppDraft",
     ]);
     for message in ["RecoveryObservation", "RecoveryResourceObservation"] {
         config.type_attribute(format!(".usque.agent.v1.{message}"), "#[serde(default)]");

@@ -8,6 +8,51 @@ fn service(dir: &tempfile::TempDir) -> ControlService {
     ControlService::open_with_vault(store, Arc::new(MemoryVault::default())).unwrap()
 }
 
+#[test]
+fn per_app_diagnostics_exclude_paths_catalog_and_receipts() {
+    let settings = v1::PerAppProxySettings {
+        mode: v1::PerAppMode::Include as i32,
+        included_apps: vec!["sensitive-executable".into()],
+        excluded_apps: vec!["sensitive-excluded".into()],
+    };
+    let request = v1::ControlRequest {
+        request_id: "request".into(),
+        payload: Some(Payload::SavePerAppDraft(v1::SavePerAppDraftRequest {
+            settings: Some(settings.clone()),
+            expected_revision: "sensitive-revision".into(),
+            operation_id: "sensitive-operation".into(),
+        })),
+    };
+    assert!(!format!("{request:?}").contains("sensitive"));
+    assert!(
+        !serde_json::to_string(&request)
+            .unwrap()
+            .contains("sensitive")
+    );
+    for payload in [
+        Response::PerAppDraft(v1::PerAppDraft {
+            settings: Some(settings),
+            revision: "sensitive-revision".into(),
+            operation_id: "sensitive-operation".into(),
+        }),
+        Response::InstalledApps(v1::InstalledAppsResponse {
+            apps: vec![v1::InstalledAppEntry {
+                label: "sensitive-label".into(),
+                id: "sensitive-id".into(),
+                is_system: false,
+            }],
+            next_offset: 0,
+        }),
+    ] {
+        let reply = v1::ControlResponse {
+            payload: Some(payload),
+            ..Default::default()
+        };
+        assert!(!format!("{reply:?}").contains("sensitive"));
+        assert!(!serde_json::to_string(&reply).unwrap().contains("sensitive"));
+    }
+}
+
 fn save(revision: &str) -> v1::SavePerAppDraftRequest {
     let path = if cfg!(windows) {
         r"C:\Program Files\Example\app.exe"
