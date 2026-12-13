@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -557,11 +558,18 @@ class PerAppProxySettings {
 
   static const int maxPackages = 1024;
   static const int maxPackageLength = 256;
-  static const int maxDesktopPathLength = 4096;
+  static const int maxDesktopEntries = 512;
+  static const int maxDesktopPathBytes = 4096;
+  static const int maxDesktopListBytes = 256 * 1024;
   static final RegExp packageNamePattern = RegExp(
     r'^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$',
   );
   static final RegExp _windowsDrivePattern = RegExp(r'^[A-Za-z]:[\\/]');
+  static final RegExp _windowsInvalidChars = RegExp(r'[<>:"|?*]');
+  static final RegExp _windowsDevice = RegExp(
+    r'^(?:CON|AUX|NUL|PRN|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$',
+    caseSensitive: false,
+  );
 
   final PerAppMode mode;
 
@@ -598,30 +606,71 @@ class PerAppProxySettings {
     );
   }
 
-  static bool isValidDesktopPath(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty || trimmed.length > maxDesktopPathLength) {
+  /// Only a syntax check for a saved selection. The OS must establish identity
+  /// independently before a path can ever receive a network permission.
+  static bool isValidDesktopPath(String raw, {TargetPlatform? platform}) {
+    if (raw.isEmpty || raw.trim() != raw || raw.length > maxDesktopPathBytes) {
       return false;
     }
-    for (final unit in trimmed.codeUnits) {
-      if (unit == 0 || unit < 0x20 || unit == 0x7f) {
+    final bytes = utf8.encode(raw);
+    if (bytes.length > maxDesktopPathBytes ||
+        utf8.decode(bytes) != raw ||
+        raw.codeUnits.any(
+          (unit) => unit < 0x20 || (unit >= 0x7f && unit <= 0x9f),
+        )) {
+      return false;
+    }
+    bool validSegment(String part) =>
+        part.isNotEmpty && part != '.' && part != '..';
+    switch (platform ?? defaultTargetPlatform) {
+      case TargetPlatform.windows:
+        var path = raw.replaceAll('/', r'\');
+        if (path.startsWith(r'\\?\')) path = path.substring(4);
+        if (!_windowsDrivePattern.hasMatch(path) ||
+            !path.toLowerCase().endsWith('.exe')) {
+          return false;
+        }
+        final parts = path.substring(3).split(r'\');
+        return parts.last.length > 4 &&
+            parts.every(
+              (part) =>
+                  validSegment(part) &&
+                  !part.endsWith('.') &&
+                  !part.endsWith(' ') &&
+                  !_windowsDevice.hasMatch(part.split('.').first.trimRight()) &&
+                  !part.contains(_windowsInvalidChars),
+            );
+      case TargetPlatform.linux:
+      case TargetPlatform.macOS:
+        return raw.startsWith('/') &&
+            raw.substring(1).split('/').every(validSegment);
+      default:
         return false;
-      }
     }
-    final isPosix = trimmed.startsWith('/') && trimmed.length > 1;
-    final isWindowsDrive =
-        _windowsDrivePattern.hasMatch(trimmed) && trimmed.length > 3;
-    final isUnc = trimmed.startsWith(r'\\') && trimmed.length > 3;
-    if (!isPosix && !isWindowsDrive && !isUnc) {
-      return false;
+  }
+
+  static String desktopPathKey(String path) {
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      path = path.replaceAll('/', r'\');
+      if (path.startsWith(r'\\?\')) path = path.substring(4);
+      path = path[0].toUpperCase() + path.substring(1);
     }
-    return !trimmed.split(RegExp(r'[/\\]')).any((part) => part == '..');
+    return path;
+  }
+
+  bool sameDesktopSelection(PerAppProxySettings other) {
+    bool samePaths(List<String> left, List<String> right) => setEquals(
+      left.map(desktopPathKey).toSet(),
+      right.map(desktopPathKey).toSet(),
+    );
+    return mode == other.mode &&
+        samePaths(packageNames, other.packageNames) &&
+        samePaths(bypassPackageNames, other.bypassPackageNames);
   }
 
   static List<String> sanitizePackages(
     Iterable<String> names, {
     String? selfPackage,
-    bool desktopPaths = false,
   }) {
     final sanitized = names
         .map((name) => name.trim())
@@ -629,10 +678,8 @@ class PerAppProxySettings {
           (name) =>
               name.isNotEmpty &&
               name != selfPackage &&
-              (desktopPaths
-                  ? isValidDesktopPath(name)
-                  : name.length <= maxPackageLength &&
-                        packageNamePattern.hasMatch(name)),
+              name.length <= maxPackageLength &&
+              packageNamePattern.hasMatch(name),
         )
         .toSet()
         .toList();
@@ -641,6 +688,38 @@ class PerAppProxySettings {
   }
 
   String? validationError({String? selfPackage, bool desktopPaths = false}) {
+    if (desktopPaths) {
+      var bytes = 0;
+      for (final names in [packageNames, bypassPackageNames]) {
+        if (names.length > maxDesktopEntries) return 'PER_APP_LIMIT';
+        for (final path in names) {
+          if (!isValidDesktopPath(path)) return 'PER_APP_INVALID_PATH';
+          bytes += utf8.encode(path).length;
+          if (bytes > maxDesktopListBytes) return 'PER_APP_LIMIT';
+        }
+      }
+      if (enabled && activePackages.isEmpty) return 'PER_APP_EMPTY';
+      // Storage caps the entire compact v2 document. Each receipt UUID has
+      // the same encoded length, even before the first versioned save.
+      const token = '00000000-0000-0000-0000-000000000000';
+      final encoded = jsonEncode({
+        'schema_version': 2,
+        'settings': {
+          'mode': mode.name,
+          'included_apps': packageNames.map(desktopPathKey).toSet().toList(),
+          'excluded_apps': bypassPackageNames
+              .map(desktopPathKey)
+              .toSet()
+              .toList(),
+        },
+        'revision': token,
+        'expected_revision': token,
+        'operation_id': token,
+      });
+      return utf8.encode(encoded).length > maxDesktopListBytes
+          ? 'PER_APP_LIMIT'
+          : null;
+    }
     for (final names in [packageNames, bypassPackageNames]) {
       if (names.length > maxPackages) {
         return 'INVALID_ARGUMENT';
@@ -649,20 +728,14 @@ class PerAppProxySettings {
         final name = raw.trim();
         return name.isNotEmpty &&
             name != selfPackage &&
-            (desktopPaths
-                ? !isValidDesktopPath(name)
-                : name.length > maxPackageLength ||
-                      !packageNamePattern.hasMatch(name));
+            (name.length > maxPackageLength ||
+                !packageNamePattern.hasMatch(name));
       });
       if (invalid) {
         return 'INVALID_ARGUMENT';
       }
     }
-    final active = sanitizePackages(
-      activePackages,
-      selfPackage: selfPackage,
-      desktopPaths: desktopPaths,
-    );
+    final active = sanitizePackages(activePackages, selfPackage: selfPackage);
     if (mode != PerAppMode.off && active.isEmpty) {
       return 'ANDROID_PER_APP_EMPTY';
     }
@@ -705,6 +778,33 @@ class PerAppProxySettings {
     Object.hashAll(packageNames),
     Object.hashAll(bypassPackageNames),
   );
+}
+
+/// Durable desktop intent only. A save receipt never establishes active routing.
+class DesktopPerAppDraft {
+  const DesktopPerAppDraft({
+    required this.settings,
+    required this.revision,
+    this.operationId,
+  });
+
+  final PerAppProxySettings settings;
+  final String revision;
+  final String? operationId;
+
+  static final operationIdPattern = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  );
+
+  bool confirms(
+    PerAppProxySettings requested,
+    String expected,
+    String operation,
+  ) =>
+      revision.trim().isNotEmpty &&
+      revision != expected &&
+      operationId == operation &&
+      requested.sameDesktopSelection(settings);
 }
 
 class InstalledAppInfo {
@@ -2336,6 +2436,8 @@ class EngineCapabilities {
     this.endpointSubscriptionConnectedTunProbe = false,
     this.warpConfigImport = false,
     this.perAppProxy = false,
+    this.desktopPerAppDrafts = false,
+    this.desktopPerAppEnforcement = false,
   });
 
   factory EngineCapabilities.fromMap(
@@ -2411,6 +2513,8 @@ class EngineCapabilities {
         map['endpoint_subscription_connected_tun_probe'] == true,
     warpConfigImport: map['warp_config_import'] == true,
     perAppProxy: map['per_app_proxy'] == true,
+    desktopPerAppDrafts: map['desktop_per_app_drafts'] == true,
+    desktopPerAppEnforcement: map['desktop_per_app_enforcement'] == true,
   );
 
   final bool vpn;
@@ -2478,8 +2582,13 @@ class EngineCapabilities {
   /// Consumer and Zero Trust accounts.
   final bool warpConfigImport;
 
-  /// The Engine supports device-scoped desktop per-app split tunneling.
+  /// Legacy capability 65 is informational only. Never authorize with it.
   final bool perAppProxy;
+  final bool desktopPerAppDrafts;
+  final bool desktopPerAppEnforcement;
+
+  bool get supportsDesktopPerApp =>
+      desktopPerAppDrafts && desktopPerAppEnforcement;
 
   @override
   bool operator ==(Object other) =>
@@ -2537,7 +2646,9 @@ class EngineCapabilities {
           endpointSubscriptionConnectedTunProbe ==
               other.endpointSubscriptionConnectedTunProbe &&
           warpConfigImport == other.warpConfigImport &&
-          perAppProxy == other.perAppProxy;
+          perAppProxy == other.perAppProxy &&
+          desktopPerAppDrafts == other.desktopPerAppDrafts &&
+          desktopPerAppEnforcement == other.desktopPerAppEnforcement;
 
   @override
   int get hashCode => Object.hash(
@@ -2592,6 +2703,8 @@ class EngineCapabilities {
       endpointSubscriptionConnectedTunProbe,
       warpConfigImport,
       perAppProxy,
+      desktopPerAppDrafts,
+      desktopPerAppEnforcement,
     ),
   );
 }

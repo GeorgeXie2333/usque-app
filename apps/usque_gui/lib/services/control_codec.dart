@@ -210,10 +210,12 @@ class ControlCodec {
       ProtonVpnResult? protonVpn;
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
-      PerAppProxySettings? perAppProxy;
-      List<InstalledAppInfo>? installedApps;
+      DesktopPerAppDraft? perAppDraft;
+      DesktopAppPage? installedApps;
+      var payloadCount = 0;
       while (!reader.isDone) {
         final field = reader.field();
+        if (field.number >= 10 && field.number <= 33) payloadCount++;
         switch (field.number) {
           case 1:
             requestId = reader.string(field);
@@ -255,10 +257,10 @@ class ControlCodec {
             scenario = _decodeChainJson(reader.message(field));
           case 30:
             endpointSubscription = _decodeChainJson(reader.message(field));
-          case 31:
-            perAppProxy = _decodePerAppProxy(reader.message(field));
           case 32:
             installedApps = _decodeInstalledApps(reader.message(field));
+          case 33:
+            perAppDraft = _decodeDesktopPerAppDraft(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -286,6 +288,9 @@ class ControlCodec {
           retryable: error.retryable,
         );
       }
+      if ((perAppDraft != null || installedApps != null) && payloadCount != 1) {
+        throw const FormatException('Conflicting desktop per-app payloads');
+      }
       return ControlResponse(
         snapshot,
         update,
@@ -305,7 +310,7 @@ class ControlCodec {
         protonVpn: protonVpn,
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
-        perAppProxy: perAppProxy,
+        perAppDraft: perAppDraft,
         installedApps: installedApps,
       );
     } on FormatException catch (error) {
@@ -461,7 +466,7 @@ class ControlResponse {
     this.protonVpn,
     this.initialIdentityState,
     this.sensitiveClipboard,
-    this.perAppProxy,
+    this.perAppDraft,
     this.installedApps,
   });
 
@@ -483,51 +488,109 @@ class ControlResponse {
   final ProtonVpnResult? protonVpn;
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;
-  final PerAppProxySettings? perAppProxy;
-  final List<InstalledAppInfo>? installedApps;
+  final DesktopPerAppDraft? perAppDraft;
+  final DesktopAppPage? installedApps;
+}
+
+DesktopPerAppDraft _decodeDesktopPerAppDraft(_ProtoReader reader) {
+  PerAppProxySettings? settings;
+  String? revision;
+  String? operationId;
+  while (!reader.isDone) {
+    final field = reader.field();
+    switch (field.number) {
+      case 1:
+        if (settings != null) {
+          throw const FormatException('Duplicate selection');
+        }
+        settings = _decodePerAppProxy(reader.message(field));
+      case 2:
+        if (revision != null) throw const FormatException('Duplicate revision');
+        revision = reader.string(field);
+      case 3:
+        if (operationId != null) {
+          throw const FormatException('Duplicate operation');
+        }
+        operationId = reader.string(field);
+      default:
+        reader.skip(field);
+    }
+  }
+  if (settings == null ||
+      revision == null ||
+      revision.trim().isEmpty ||
+      (operationId != null &&
+          operationId.isNotEmpty &&
+          !DesktopPerAppDraft.operationIdPattern.hasMatch(operationId))) {
+    throw const FormatException('Incomplete desktop per-app response');
+  }
+  return DesktopPerAppDraft(
+    settings: settings,
+    revision: revision,
+    operationId: operationId,
+  );
 }
 
 PerAppProxySettings _decodePerAppProxy(_ProtoReader reader) {
-  var mode = PerAppMode.off;
+  PerAppMode? mode;
   final included = <String>[];
   final excluded = <String>[];
   while (!reader.isDone) {
     final field = reader.field();
     switch (field.number) {
       case 1:
+        if (mode != null) throw const FormatException('Duplicate per-app mode');
         mode = switch (reader.varint(field)) {
+          1 => PerAppMode.off,
           2 => PerAppMode.include,
           3 => PerAppMode.exclude,
-          _ => PerAppMode.off,
+          _ => throw const FormatException('Invalid per-app mode'),
         };
       case 2:
-        included.add(reader.string(field));
       case 3:
-        excluded.add(reader.string(field));
+        final paths = field.number == 2 ? included : excluded;
+        if (paths.length >= PerAppProxySettings.maxDesktopEntries) {
+          throw const FormatException('Too many desktop applications');
+        }
+        paths.add(reader.string(field));
       default:
         reader.skip(field);
     }
   }
-  return PerAppProxySettings(
+  if (mode == null) throw const FormatException('Missing per-app mode');
+  final settings = PerAppProxySettings(
     mode: mode,
     packageNames: List<String>.unmodifiable(included),
     bypassPackageNames: List<String>.unmodifiable(excluded),
   );
+  if (settings.validationError(desktopPaths: true) != null) {
+    throw const FormatException('Invalid desktop selection');
+  }
+  return settings;
 }
 
-List<InstalledAppInfo> _decodeInstalledApps(_ProtoReader reader) {
+typedef DesktopAppPage = ({List<InstalledAppInfo> apps, int nextOffset});
+
+DesktopAppPage _decodeInstalledApps(_ProtoReader reader) {
+  if (reader._bytes.length > 128 * 1024) {
+    throw const FormatException('Oversized desktop application page');
+  }
+  int? nextOffset;
   final apps = <InstalledAppInfo>[];
   while (!reader.isDone) {
     final field = reader.field();
     if (field.number == 1) {
       final entry = reader.message(field);
-      var id = '';
+      String? id;
       var label = '';
       var isSystem = false;
       while (!entry.isDone) {
         final item = entry.field();
         switch (item.number) {
           case 1:
+            if (id != null) {
+              throw const FormatException('Duplicate application ID');
+            }
             id = entry.string(item);
           case 2:
             label = entry.string(item);
@@ -537,21 +600,29 @@ List<InstalledAppInfo> _decodeInstalledApps(_ProtoReader reader) {
             entry.skip(item);
         }
       }
-      if (id.isNotEmpty) {
-        apps.add(
-          InstalledAppInfo(
-            packageName: id,
-            label: label.isEmpty ? id : label,
-            isSystem: isSystem,
-            hasInternet: true,
-          ),
-        );
+      if (apps.length >= 64 ||
+          id == null ||
+          !PerAppProxySettings.isValidDesktopPath(id)) {
+        throw const FormatException('Invalid desktop application list');
       }
+      apps.add(
+        InstalledAppInfo(
+          packageName: id,
+          label: label.isEmpty ? id : label,
+          isSystem: isSystem,
+          hasInternet: true,
+        ),
+      );
+    } else if (field.number == 2) {
+      if (nextOffset != null) {
+        throw const FormatException('Duplicate page offset');
+      }
+      nextOffset = reader.varint(field);
     } else {
       reader.skip(field);
     }
   }
-  return List<InstalledAppInfo>.unmodifiable(apps);
+  return (apps: apps, nextOffset: nextOffset ?? 0);
 }
 
 class SensitiveClipboardValue {
@@ -2036,6 +2107,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var endpointSubscriptionConnectedTunProbe = false;
   var warpConfigImport = false;
   var perAppProxy = false;
+  var desktopPerAppDrafts = false;
+  var desktopPerAppEnforcement = false;
   while (!reader.isDone) {
     final field = reader.field();
     switch (field.number) {
@@ -2147,6 +2220,10 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         warpConfigImport = reader.varint(field) != 0;
       case 65:
         perAppProxy = reader.varint(field) != 0;
+      case 66:
+        desktopPerAppDrafts = reader.varint(field) == 1;
+      case 67:
+        desktopPerAppEnforcement = reader.varint(field) == 1;
       case 24:
         final values = field.wireType == 2 ? reader.message(field) : null;
         if (values != null && values.isDone) break;
@@ -2215,6 +2292,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         endpointSubscriptionConnectedTunProbe,
     warpConfigImport: warpConfigImport,
     perAppProxy: perAppProxy,
+    desktopPerAppDrafts: desktopPerAppDrafts,
+    desktopPerAppEnforcement: desktopPerAppEnforcement,
   );
 }
 

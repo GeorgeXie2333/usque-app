@@ -1,0 +1,91 @@
+# Desktop per-app routing / 桌面分应用代理
+
+**Status: prototype.** The desktop settings entry stays hidden. No Windows,
+Linux or macOS application receives a physical-network exception from a saved
+selection. Existing [routing rules](ROUTING.md), DNS, Kill Switch, proxy
+frontends and Android per-app behavior continue to apply.
+
+**当前为原型阶段。** 桌面设置入口暂不显示。保存列表只生成本机草稿，不会让应用绕过隧道。
+现有分流、DNS、Kill Switch、代理输出和 Android 分应用设置保持原行为。
+
+## Storage and compatibility
+
+The authenticated Control API separates draft support (capability 66) from
+enforcement (67). The current Engine reports enforcement as false. The
+desktop editor requires both capabilities. Legacy capability 65 is false,
+and requests 55 and 56 return `PER_APP_UPGRADE_REQUIRED`. A v1 list is at
+most a draft. It is never loaded on the connection or resume path.
+
+1. Read the draft with request 58. A missing file produces Off with an opaque
+   revision. Malformed or unreadable data produces an error. The editor must
+   not replace a failed read with an empty selection.
+2. Save with request 59, the revision just read and a fresh UUID v4 operation
+   ID. Response 33 confirms storage only. Within the same Engine epoch the
+   latest identical save can be retried. Conflicting edits require a reread.
+   Unconfirmed replies never count as a successful save.
+3. Clear All Data invalidates the old revision epoch and removes the draft.
+   An earlier write cannot recreate the file through an old revision in
+   the same Engine. Restarting the Engine also requires a fresh read.
+
+The per-user draft is shared across accounts. Lists are separate, each has a
+512-entry limit, paths have a 4,096-byte UTF-8 limit, and the document has a
+256 KiB cap. Path syntax is checked without resolving network shares. The
+Windows catalog (request 57, response 32) is an on-demand, bounded listing of
+local candidates, with at most 64 entries per page. Its results are display
+hints only. A path, launcher, process ID, socket table row or cached UDP tuple
+cannot establish ingress ownership. Keep path lists out of logs and exports.
+
+## Proposed enforcement contract
+
+These rules apply to the decision model and tests. They do not alter the
+ordinary router. Before activation a future client must disclose conflicts
+with LAN exceptions, existing DIRECT rules, DNS and proxy outputs.
+
+| Situation | Required result in the strict policy |
+| --- | --- |
+| Ordinary ingress A, including unattributable traffic | VPN or reject. A destination hint alone cannot grant direct access. |
+| Exclude mode | Only a positively verified listed application can enter the restricted ingress B. |
+| Include mode | Only confirmed eligible applications outside the protected and reserved sets may enter B. Newly installed, shared and unknown owners stay protected. |
+| IP REJECT, stale admission, retired queue or protection outage | Drop before allocating a socket or consulting a previous NAT authorization. |
+| DNS and UDP/443 | Keep internal DNS in the protected resolver. Reject external 53/853 and enforce an enabled application UDP/443 block on both lanes. |
+| Explicit PROXY on B | Reject if safe forwarding to the intended tunnel cannot be established. |
+| Other eligible traffic on B | Require the current protected egress lease. No MASQUE fallback on setup failure. |
+
+Each authorization domain needs an isolated gateway, return path and
+generation. After every asynchronous preparation, recheck the service epoch,
+owner, operation, session, network, policy, routing and ingress versions.
+The model also checks mapping ID, grant and both endpoints before reuse.
+A successful Control write is never evidence that an ingress is active.
+An authenticated disconnect that releases protection is distinct from a
+tunnel failure or a late packet on a retired ingress.
+
+## What has to be proved on each platform
+
+- **Windows.** The read-only test probes the exports of
+  [Connection Policy](https://learn.microsoft.com/en-us/windows/win32/api/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0).
+  Export availability is insufficient. The first trial has one user and one
+  Win32 image. Independently confirm the image cannot be replaced by an
+  untrusted user. Verify that outbound TCP, connected and unconnected UDP,
+  IPv6 and mapped addresses reach the intended interface without a global
+  default route for B. Prove that a different user or explicitly bound
+  application cannot enter B. Exclude all virtual interfaces from physical
+  selection. Require actual policy readback, safe revocation and recovery.
+- **Linux.** Verify a controlled launch scope before the first socket is
+  created, including single-instance apps, inherited sockets, cgroup identity
+  changes, nftables readback and final egress after policy routing. A desktop
+  launcher path cannot grant its interpreter or shared host a bypass.
+- **macOS.** Establish verifiable flow identity, signing and distribution,
+  extension approval, protection on loss of permissions, compatibility with
+  the [existing Agent](MACOS_TUN_AGENT.md), and behavior of shared helpers.
+- **All platforms.** Exercise both directions, existing UDP tuple reuse,
+  delayed replies, DNS, explicit rules, address-family loss, sleep, interface
+  changes, Engine and Agent faults, upgrade and cleanup. Confirm support
+  separately for CONNECT-IP, L4 and every final chain frontend. Never infer
+  platform support from a successful save or a loopback test.
+
+The workstation prototype uses synthetic observations and loopback sockets.
+No operating system selection rule, additional TUN, WFP session or physical
+route is installed by the tests. Real platform isolation and external leak
+observations remain `not_run`. Follow the existing
+[reliability evidence rules](RELIABILITY_TESTING.md). Protected runs remain
+supplemental to the project's publication process.

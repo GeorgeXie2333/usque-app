@@ -2,6 +2,13 @@
 /// Bypass, Network quality and onboarding.
 const kUxRefinementCatalogs = <String, Map<String, String>>{
   'en': {
+    'desktop_per_app_selection':
+        'Saving this VPN selection leaves current traffic unchanged.',
+    'desktop_per_app_saved': 'Selection saved. Traffic is unchanged.',
+    'desktop_per_app_unconfirmed':
+        'Could not confirm the saved selection. Reload it before saving.',
+    'desktop_per_app_invalid':
+        'Check the application paths and the size of both lists.',
     'vpn_permission_request_failed':
         'Android could not open or verify the VPN permission request. Try again.',
     'vpn_permission_request_busy':
@@ -32,6 +39,10 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Run diagnostics to find the cause.',
   },
   'zh_CN': {
+    'desktop_per_app_selection': '保存 VPN 应用选择不会改变当前流量的走向。',
+    'desktop_per_app_saved': '已保存应用选择，当前流量走向未改变。',
+    'desktop_per_app_unconfirmed': '无法确认已保存的选择。请先重新读取再保存。',
+    'desktop_per_app_invalid': '请检查应用路径和两份列表的大小。',
     'vpn_permission_request_failed': 'Android 无法打开或确认 VPN 权限请求。请再试一次。',
     'vpn_permission_request_busy': '已有 VPN 权限请求待处理。请先完成该请求，再重试。',
     'retry_disconnect': '重试断开连接',
@@ -56,6 +67,10 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '运行诊断以定位原因。',
   },
   'zh_TW': {
+    'desktop_per_app_selection': '儲存 VPN 應用程式選項不會變更目前的流量路徑。',
+    'desktop_per_app_saved': '已儲存選項，目前的流量路徑未變更。',
+    'desktop_per_app_unconfirmed': '無法確認已儲存的選項。請先重新載入再儲存。',
+    'desktop_per_app_invalid': '請檢查應用程式路徑及兩份清單的大小。',
     'vpn_permission_request_failed': 'Android 無法開啟或確認 VPN 權限要求。請再試一次。',
     'vpn_permission_request_busy': '已有 VPN 權限要求待處理。請先完成該要求，再試一次。',
     'retry_disconnect': '重試中斷連線',
@@ -80,6 +95,10 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '執行診斷以找出原因。',
   },
   'zh_HK': {
+    'desktop_per_app_selection': '儲存 VPN 應用程式選項不會更改目前的流量路徑。',
+    'desktop_per_app_saved': '已儲存選項，目前的流量路徑未有更改。',
+    'desktop_per_app_unconfirmed': '無法確認已儲存的選項。請先重新載入再儲存。',
+    'desktop_per_app_invalid': '請檢查應用程式路徑及兩份清單的大小。',
     'vpn_permission_request_failed': 'Android 未能開啟或確認 VPN 權限要求。請再試一次。',
     'vpn_permission_request_busy': '已有 VPN 權限要求待處理。請先完成該要求，再試一次。',
     'retry_disconnect': '重試中斷連線',
@@ -104,6 +123,10 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '執行診斷以找出原因。',
   },
   'ja': {
+    'desktop_per_app_selection': 'VPN のアプリ選択を保存しても現在の通信経路は変わりません。',
+    'desktop_per_app_saved': '選択を保存しました。通信経路は変わりません。',
+    'desktop_per_app_unconfirmed': '保存済みの選択を確認できません。再読み込みしてから保存してください。',
+    'desktop_per_app_invalid': 'アプリのパスと両方のリストのサイズを確認してください。',
     'vpn_permission_request_failed':
         'Android で VPN 権限の要求を開くか確認することができませんでした。もう一度お試しください。',
     'vpn_permission_request_busy': 'VPN 権限の要求が開いています。操作を完了してから再試行してください。',
@@ -129,6 +152,10 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '診断を実行して原因を調べます。',
   },
   'ko': {
+    'desktop_per_app_selection': 'VPN 앱 선택을 저장해도 현재 트래픽 경로는 바뀌지 않습니다.',
+    'desktop_per_app_saved': '선택을 저장했습니다. 트래픽 경로는 그대로입니다.',
+    'desktop_per_app_unconfirmed': '저장된 선택을 확인할 수 없습니다. 다시 불러온 후 저장하세요.',
+    'desktop_per_app_invalid': '앱 경로와 두 목록의 크기를 확인하세요.',
     'vpn_permission_request_failed':
         'Android에서 VPN 권한 요청을 열거나 확인할 수 없습니다. 다시 시도하세요.',
     'vpn_permission_request_busy': '이미 열린 VPN 권한 요청을 완료한 후 다시 시도하세요.',
@@ -154,6 +181,14 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '진단을 실행해 원인을 찾으세요.',
   },
   'es': {
+    'desktop_per_app_selection':
+        'Guardar esta selección de VPN no cambia la ruta del tráfico actual.',
+    'desktop_per_app_saved':
+        'Selección guardada. El tráfico sigue la misma ruta.',
+    'desktop_per_app_unconfirmed':
+        'No se pudo confirmar la selección guardada. Vuelve a cargarla antes de guardar.',
+    'desktop_per_app_invalid':
+        'Comprueba las rutas de las aplicaciones y el tamaño de ambas listas.',
     'vpn_permission_request_failed':
         'Android no pudo abrir o verificar la solicitud de permiso de VPN. Vuelve a intentarlo.',
     'vpn_permission_request_busy':
@@ -184,6 +219,13 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Ejecuta el diagnóstico para encontrar la causa.',
   },
   'pt': {
+    'desktop_per_app_selection':
+        'Salvar esta seleção de VPN não altera a rota do tráfego atual.',
+    'desktop_per_app_saved': 'Seleção salva. A rota do tráfego não mudou.',
+    'desktop_per_app_unconfirmed':
+        'Não foi possível confirmar a seleção salva. Recarregue antes de salvar.',
+    'desktop_per_app_invalid':
+        'Verifique os caminhos dos aplicativos e o tamanho das duas listas.',
     'vpn_permission_request_failed':
         'O Android não conseguiu abrir ou verificar a solicitação de permissão de VPN. Tente novamente.',
     'vpn_permission_request_busy':
@@ -214,6 +256,14 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Execute o diagnóstico para encontrar a causa.',
   },
   'fr': {
+    'desktop_per_app_selection':
+        'Enregistrer cette sélection VPN ne change pas le routage actuel.',
+    'desktop_per_app_saved':
+        'Sélection enregistrée. Le routage reste inchangé.',
+    'desktop_per_app_unconfirmed':
+        'Impossible de confirmer la sélection enregistrée. Rechargez-la avant d’enregistrer.',
+    'desktop_per_app_invalid':
+        'Vérifiez les chemins des applications et la taille des deux listes.',
     'vpn_permission_request_failed':
         'Android n’a pas pu ouvrir ou vérifier la demande d’autorisation VPN. Réessayez.',
     'vpn_permission_request_busy':
@@ -245,6 +295,14 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Lancez le diagnostic pour en trouver la cause.',
   },
   'de': {
+    'desktop_per_app_selection':
+        'Das Speichern dieser VPN-Auswahl ändert den aktuellen Datenverkehr nicht.',
+    'desktop_per_app_saved':
+        'Auswahl gespeichert. Der Datenverkehr bleibt unverändert.',
+    'desktop_per_app_unconfirmed':
+        'Die gespeicherte Auswahl konnte nicht bestätigt werden. Lade sie vor dem Speichern erneut.',
+    'desktop_per_app_invalid':
+        'Prüfe die Anwendungspfade und die Größe beider Listen.',
     'vpn_permission_request_failed':
         'Android konnte die VPN-Berechtigungsanfrage nicht öffnen oder prüfen. Versuche es erneut.',
     'vpn_permission_request_busy':
@@ -276,6 +334,14 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Starte die Diagnose, um die Ursache zu finden.',
   },
   'nl': {
+    'desktop_per_app_selection':
+        'Deze VPN-selectie opslaan verandert de huidige verkeersroute niet.',
+    'desktop_per_app_saved':
+        'Selectie opgeslagen. De verkeersroute is ongewijzigd.',
+    'desktop_per_app_unconfirmed':
+        'De opgeslagen selectie kon niet worden bevestigd. Laad deze opnieuw voordat je opslaat.',
+    'desktop_per_app_invalid':
+        'Controleer de app-paden en de grootte van beide lijsten.',
     'vpn_permission_request_failed':
         'Android kon het verzoek om VPN-toestemming niet openen of controleren. Probeer het opnieuw.',
     'vpn_permission_request_busy':
@@ -306,6 +372,14 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Voer de diagnose uit om de oorzaak te vinden.',
   },
   'it': {
+    'desktop_per_app_selection':
+        'Salvare questa selezione VPN non modifica il percorso del traffico attuale.',
+    'desktop_per_app_saved':
+        'Selezione salvata. Il percorso del traffico non è cambiato.',
+    'desktop_per_app_unconfirmed':
+        'Impossibile confermare la selezione salvata. Ricaricala prima di salvare.',
+    'desktop_per_app_invalid':
+        'Verifica i percorsi delle app e le dimensioni di entrambi gli elenchi.',
     'vpn_permission_request_failed':
         'Android non ha potuto aprire o verificare la richiesta di autorizzazione VPN. Riprova.',
     'vpn_permission_request_busy':
@@ -336,6 +410,13 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Esegui la diagnostica per trovare la causa.',
   },
   'ru': {
+    'desktop_per_app_selection':
+        'Сохранение этого списка приложений VPN не изменит текущий маршрут трафика.',
+    'desktop_per_app_saved': 'Выбор сохранён. Маршрут трафика не изменился.',
+    'desktop_per_app_unconfirmed':
+        'Не удалось подтвердить сохранённый выбор. Перед сохранением загрузите его заново.',
+    'desktop_per_app_invalid':
+        'Проверьте пути к приложениям и размер обоих списков.',
     'vpn_permission_request_failed':
         'Android не удалось открыть или проверить запрос разрешения на VPN. Попробуйте ещё раз.',
     'vpn_permission_request_busy':
@@ -366,6 +447,13 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Запустите диагностику, чтобы найти причину.',
   },
   'uk': {
+    'desktop_per_app_selection':
+        'Збереження вибраних програм VPN не змінить поточний маршрут трафіку.',
+    'desktop_per_app_saved': 'Вибір збережено. Маршрут трафіку не змінився.',
+    'desktop_per_app_unconfirmed':
+        'Не вдалося підтвердити збережений вибір. Перед збереженням завантажте його знову.',
+    'desktop_per_app_invalid':
+        'Перевірте шляхи до програм і розмір обох списків.',
     'vpn_permission_request_failed':
         'Android не вдалося відкрити або перевірити запит дозволу на VPN. Спробуйте ще раз.',
     'vpn_permission_request_busy':
@@ -396,6 +484,12 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Запустіть діагностику, щоб знайти причину.',
   },
   'pl': {
+    'desktop_per_app_selection':
+        'Zapisanie wyboru aplikacji VPN nie zmieni bieżącej trasy ruchu.',
+    'desktop_per_app_saved': 'Zapisano wybór. Trasa ruchu pozostaje bez zmian.',
+    'desktop_per_app_unconfirmed':
+        'Nie udało się potwierdzić zapisanego wyboru. Wczytaj go ponownie przed zapisaniem.',
+    'desktop_per_app_invalid': 'Sprawdź ścieżki aplikacji i rozmiar obu list.',
     'vpn_permission_request_failed':
         'Android nie mógł otworzyć ani sprawdzić prośby o zgodę na VPN. Spróbuj ponownie.',
     'vpn_permission_request_busy':
@@ -426,6 +520,13 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Uruchom diagnostykę, aby znaleźć przyczynę.',
   },
   'fa': {
+    'desktop_per_app_selection':
+        'ذخیرهٔ این انتخاب VPN مسیر فعلی ترافیک را تغییر نمی‌دهد.',
+    'desktop_per_app_saved': 'انتخاب ذخیره شد. مسیر ترافیک تغییری نکرد.',
+    'desktop_per_app_unconfirmed':
+        'تأیید انتخاب ذخیره‌شده ممکن نیست. پیش از ذخیره دوباره بارگیری کنید.',
+    'desktop_per_app_invalid':
+        'مسیر برنامه‌ها و اندازهٔ هر دو فهرست را بررسی کنید.',
     'vpn_permission_request_failed':
         'اندروید نتوانست درخواست مجوز VPN را باز یا بررسی کند. دوباره تلاش کنید.',
     'vpn_permission_request_busy':
@@ -456,6 +557,12 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'برای یافتن علت، عیب‌یابی را اجرا کنید.',
   },
   'ar': {
+    'desktop_per_app_selection':
+        'لن يغيّر حفظ اختيار تطبيقات VPN مسار الزيارات الحالي.',
+    'desktop_per_app_saved': 'تم حفظ الاختيار. لم يتغير مسار الزيارات.',
+    'desktop_per_app_unconfirmed':
+        'تعذر تأكيد الاختيار المحفوظ. أعد تحميله قبل الحفظ.',
+    'desktop_per_app_invalid': 'تحقق من مسارات التطبيقات وحجم القائمتين.',
     'vpn_permission_request_failed':
         'تعذّر على Android فتح طلب إذن VPN أو التحقق منه. حاول مجددًا.',
     'vpn_permission_request_busy':
@@ -486,6 +593,13 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'شغّل التشخيص لمعرفة السبب.',
   },
   'id': {
+    'desktop_per_app_selection':
+        'Menyimpan pilihan aplikasi VPN tidak mengubah jalur lalu lintas saat ini.',
+    'desktop_per_app_saved': 'Pilihan disimpan. Jalur lalu lintas tetap sama.',
+    'desktop_per_app_unconfirmed':
+        'Pilihan yang disimpan tidak dapat dikonfirmasi. Muat ulang sebelum menyimpan.',
+    'desktop_per_app_invalid':
+        'Periksa jalur aplikasi dan ukuran kedua daftar.',
     'vpn_permission_request_failed':
         'Android tidak dapat membuka atau memverifikasi permintaan izin VPN. Coba lagi.',
     'vpn_permission_request_busy':
@@ -516,6 +630,14 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Jalankan diagnostik untuk menemukan penyebabnya.',
   },
   'vi': {
+    'desktop_per_app_selection':
+        'Lưu lựa chọn ứng dụng VPN không làm thay đổi đường đi của lưu lượng hiện tại.',
+    'desktop_per_app_saved':
+        'Đã lưu lựa chọn. Đường đi của lưu lượng không thay đổi.',
+    'desktop_per_app_unconfirmed':
+        'Không thể xác nhận lựa chọn đã lưu. Hãy tải lại trước khi lưu.',
+    'desktop_per_app_invalid':
+        'Kiểm tra đường dẫn ứng dụng và kích thước của cả hai danh sách.',
     'vpn_permission_request_failed':
         'Android không thể mở hoặc xác minh yêu cầu cấp quyền VPN. Hãy thử lại.',
     'vpn_permission_request_busy':
@@ -546,6 +668,13 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Chạy chẩn đoán để tìm nguyên nhân.',
   },
   'tr': {
+    'desktop_per_app_selection':
+        'Bu VPN seçimini kaydetmek mevcut trafiğin yolunu değiştirmez.',
+    'desktop_per_app_saved': 'Seçim kaydedildi. Trafiğin yolu değişmedi.',
+    'desktop_per_app_unconfirmed':
+        'Kayıtlı seçim doğrulanamadı. Kaydetmeden önce yeniden yükleyin.',
+    'desktop_per_app_invalid':
+        'Uygulama yollarını ve her iki listenin boyutunu kontrol edin.',
     'vpn_permission_request_failed':
         'Android VPN izin isteğini açamadı veya doğrulayamadı. Yeniden deneyin.',
     'vpn_permission_request_busy':
@@ -576,6 +705,13 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Nedeni bulmak için tanılamayı çalıştırın.',
   },
   'th': {
+    'desktop_per_app_selection':
+        'การบันทึกแอป VPN ที่เลือกจะไม่เปลี่ยนเส้นทางการรับส่งข้อมูลปัจจุบัน',
+    'desktop_per_app_saved':
+        'บันทึกการเลือกแล้ว เส้นทางการรับส่งข้อมูลไม่เปลี่ยนแปลง',
+    'desktop_per_app_unconfirmed':
+        'ยืนยันการเลือกที่บันทึกไว้ไม่ได้ โปรดโหลดใหม่ก่อนบันทึก',
+    'desktop_per_app_invalid': 'ตรวจสอบเส้นทางแอปและขนาดของทั้งสองรายการ',
     'vpn_permission_request_failed':
         'Android เปิดหรือตรวจสอบคำขอสิทธิ์ VPN ไม่ได้ โปรดลองอีกครั้ง',
     'vpn_permission_request_busy':

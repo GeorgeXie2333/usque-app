@@ -194,18 +194,11 @@ rules still apply to traffic entering its engine. LAN/system exclusions,
 Android apps outside the VPN (apps left unselected by **Proxy only selected
 apps** or selected by **Bypass selected apps**) and tunnel control traffic
 never enter the engine, so these rules, Ads and Usque DNS do not apply to them.
-On Windows, macOS, and Linux, **Settings → Per-app proxy** offers the same
-**All apps use the VPN**, **Proxy only selected apps**, and **Bypass selected
-apps** modes using canonical executable or `.app` bundle paths (stored per
-device in `per-app-proxy.json`, independent of accounts). Desktop per-app
-filtering attributes new TCP and UDP TUN flows to their owning executable via
-userspace socket-owner lookup (Windows IP Helper API, macOS `libproc`, Linux
-`/proc/net` + `/proc`) and routes bypassed apps through the protected direct
-gateway without kernel drivers or Apple Network Extension entitlements. Flows
-whose owner cannot be attributed fail closed into the tunnel; system DNS
-daemons (`Dnscache`, `mDNSResponder`, `systemd-resolved`) do not preserve
-originating app identity, and non-TCP/UDP protocols retain the tunnel path.
 This is not a system-wide firewall or TLS inspection feature.
+
+Desktop per-app routing is under development. The desktop setting remains
+hidden. A [per-app draft](DESKTOP_PER_APP.md) cannot change the current
+session, authorize direct traffic or change DNS on a later connection.
 
 Configuration schema 24 migrates legacy domain/CIDR bypass targets to DIRECT
 rules and retains countries. Those CIDRs no longer install physical routes or
@@ -304,3 +297,6 @@ Ads 误拦截可通过自定义域名 DIRECT／PROXY 放行。Ads 默认关闭�
 直连支持 TCP/UDP，其他协议沿用隧道能力。应用自行使用加密 DNS、系统局域网绕过仍有上述可见性边界；
 Android 不经过 VPN 的应用（“仅代理选中的应用”中未勾选的应用，或“绕过选中的应用”中勾选的应用）
 不进入引擎，分流规则、Ads 和 Usque DNS 对其不生效。不能将此功能视为全系统防火墙。
+
+桌面分应用代理仍在开发，设置入口暂不显示。[分应用草稿](DESKTOP_PER_APP.md)不会变更当前连接，
+也不会在后续连接时授权直连或更改 DNS。

@@ -30,6 +30,7 @@ export 'control_codec.dart'
 class DesktopEngineClient
     implements
         EngineClient,
+        DesktopPerAppClient,
         StartupProfileClient,
         VpnGateClient,
         ChainProfileClient,
@@ -562,6 +563,8 @@ class DesktopEngineClient
   Future<void> _requestTail = Future<void>.value();
   int _connectionIntent = 0;
   bool _continuousConnection = false;
+  bool _desktopPerAppEnabled = false;
+  String? _desktopPerAppRevision;
   String? _lastObservedErrorSignature;
   int _nonErrorObservationEpoch = 0;
 
@@ -593,6 +596,10 @@ class DesktopEngineClient
         handleData: (Uint8List value, EventSink<EngineSnapshotEvent> sink) {
           try {
             final event = _codec.decodeEvent(value);
+            if (event.capabilities?.supportsDesktopPerApp == false) {
+              _desktopPerAppEnabled = false;
+              _desktopPerAppRevision = null;
+            }
             _observeSnapshot(event.snapshot);
             sink.add(event);
           } on Object catch (error) {
@@ -895,36 +902,106 @@ class DesktopEngineClient
     'Recent task visibility is only supported on Android.',
   );
 
+  static const _perAppUnavailable = EngineException(
+    'PER_APP_UNAVAILABLE',
+    'Versioned desktop per-app settings are unavailable.',
+  );
+  static const _invalidPerAppReply = EngineException(
+    'ENGINE_IPC_INVALID_RESPONSE',
+    'Invalid desktop per-app response.',
+  );
+
+  // Never send the experimental unversioned requests, even to an engine
+  // advertising legacy capability 65.
   @override
-  Future<PerAppProxySettings> perAppProxy() => _serialized(() async {
-    final response = await _request(55, Uint8List(0));
-    return response.perAppProxy ?? const PerAppProxySettings();
+  Future<PerAppProxySettings> perAppProxy() async => throw _perAppUnavailable;
+
+  @override
+  Future<PerAppProxySettings> setPerAppProxy(
+    PerAppProxySettings settings,
+  ) async => throw _perAppUnavailable;
+
+  @override
+  Future<DesktopPerAppDraft> readDesktopPerAppDraft() => _serialized(() async {
+    _desktopPerAppRevision = null;
+    if (!_desktopPerAppEnabled) throw _perAppUnavailable;
+    final response = await _request(58, Uint8List(0));
+    final draft = response.perAppDraft;
+    if (draft == null || !_desktopPerAppEnabled) throw _invalidPerAppReply;
+    _desktopPerAppRevision = draft.revision;
+    return draft;
   });
 
   @override
-  Future<PerAppProxySettings> setPerAppProxy(PerAppProxySettings settings) =>
-      _serialized(() async {
-        final wireMode = switch (settings.mode) {
-          PerAppMode.off => 1,
-          PerAppMode.include => 2,
-          PerAppMode.exclude => 3,
-        };
-        final inner = ControlPayloadWriter()..enumeration(1, wireMode);
-        for (final app in settings.packageNames) {
-          inner.string(2, app);
-        }
-        for (final app in settings.bypassPackageNames) {
-          inner.string(3, app);
-        }
-        final payload = ControlPayloadWriter()..message(1, inner.takeBytes());
-        final response = await _request(56, payload.takeBytes());
-        return response.perAppProxy ?? settings;
-      });
+  Future<DesktopPerAppDraft> saveDesktopPerAppDraft(
+    PerAppProxySettings settings, {
+    required String expectedRevision,
+    required String operationId,
+  }) => _serialized(() async {
+    if (!_desktopPerAppEnabled || _desktopPerAppRevision != expectedRevision) {
+      throw _perAppUnavailable;
+    }
+    if (settings.validationError(desktopPaths: true) != null ||
+        !DesktopPerAppDraft.operationIdPattern.hasMatch(operationId)) {
+      throw const EngineException(
+        'INVALID_ARGUMENT',
+        'Invalid desktop selection.',
+      );
+    }
+    final wireMode = switch (settings.mode) {
+      PerAppMode.off => 1,
+      PerAppMode.include => 2,
+      PerAppMode.exclude => 3,
+    };
+    final inner = ControlPayloadWriter()..enumeration(1, wireMode);
+    for (final app in settings.packageNames) {
+      inner.string(2, app);
+    }
+    for (final app in settings.bypassPackageNames) {
+      inner.string(3, app);
+    }
+    final payload = ControlPayloadWriter()
+      ..message(1, inner.takeBytes())
+      ..string(2, expectedRevision)
+      ..string(3, operationId);
+    // An uncertain write cannot be retried until the stored revision is read.
+    _desktopPerAppRevision = null;
+    final response = await _request(59, payload.takeBytes());
+    final draft = response.perAppDraft;
+    if (!_desktopPerAppEnabled ||
+        draft == null ||
+        !draft.confirms(settings, expectedRevision, operationId)) {
+      throw _invalidPerAppReply;
+    }
+    _desktopPerAppRevision = draft.revision;
+    return draft;
+  });
 
   @override
   Future<List<InstalledAppInfo>> listInstalledApps() => _serialized(() async {
-    final response = await _request(57, Uint8List(0));
-    return response.installedApps ?? const <InstalledAppInfo>[];
+    final apps = <InstalledAppInfo>[];
+    final ids = <String>{};
+    while (true) {
+      if (!_desktopPerAppEnabled) throw _perAppUnavailable;
+      final payload = ControlPayloadWriter()..unsigned(1, apps.length);
+      final page = (await _request(57, payload.takeBytes())).installedApps;
+      if (page == null || !_desktopPerAppEnabled) throw _invalidPerAppReply;
+      for (final app in page.apps) {
+        if (apps.length >= PerAppProxySettings.maxDesktopEntries ||
+            !ids.add(PerAppProxySettings.desktopPathKey(app.packageName))) {
+          throw _invalidPerAppReply;
+        }
+        apps.add(app);
+      }
+      if (page.nextOffset == 0) {
+        return List<InstalledAppInfo>.unmodifiable(apps);
+      }
+      if (page.apps.isEmpty ||
+          page.nextOffset != apps.length ||
+          page.nextOffset >= PerAppProxySettings.maxDesktopEntries) {
+        throw _invalidPerAppReply;
+      }
+    }
   });
 
   @override
@@ -1005,8 +1082,15 @@ class DesktopEngineClient
   @override
   Future<EngineCapabilities?> getCapabilities() {
     return _serialized(() async {
-      final response = await _request(24, Uint8List(0));
-      return response.capabilities;
+      _desktopPerAppEnabled = false;
+      try {
+        final response = await _request(24, Uint8List(0));
+        _desktopPerAppEnabled =
+            response.capabilities?.supportsDesktopPerApp == true;
+        return response.capabilities;
+      } finally {
+        if (!_desktopPerAppEnabled) _desktopPerAppRevision = null;
+      }
     });
   }
 
@@ -1311,6 +1395,7 @@ class DesktopEngineClient
   @override
   Future<void> clearAllData({required bool confirmed}) {
     return _serialized(() async {
+      _desktopPerAppRevision = null;
       final payload = ControlPayloadWriter()..boolean(1, confirmed);
       await _request(22, payload.takeBytes());
       await _transport.resetEventStream();

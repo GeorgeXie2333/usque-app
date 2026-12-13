@@ -807,6 +807,7 @@ class AppController extends ChangeNotifier {
   EngineCapabilities? get engineCapabilities => _engineCapabilities;
   set engineCapabilities(EngineCapabilities? value) {
     _engineCapabilities = value;
+    if (value?.supportsDesktopPerApp != true) _desktopPerAppRevision = null;
     scenarios.setSupported(value?.connectionScenarios ?? false);
     endpointSubscriptions.setCapabilities(value);
     _syncScenarioVisibility();
@@ -1199,8 +1200,7 @@ class AppController extends ChangeNotifier {
         lastError = strings.get('hide_recents_failed');
       }
     }
-    if (defaultTargetPlatform == TargetPlatform.android ||
-        (engineCapabilities?.perAppProxy ?? false)) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
       try {
         final perApp = await _engine.perAppProxy();
         if (_disposed || dataGeneration != _dataGeneration) return;
@@ -1208,8 +1208,6 @@ class AppController extends ChangeNotifier {
       } on Object {
         perAppProxy = const PerAppProxySettings();
       }
-    } else {
-      perAppProxy = const PerAppProxySettings();
     }
     if (_engine.supportsSnapshotEvents) {
       unawaited(_subscribeToSnapshotEvents());
@@ -1454,20 +1452,7 @@ class AppController extends ChangeNotifier {
           !_clearing &&
           value != null) {
         engineCapabilities = value;
-        if (defaultTargetPlatform != TargetPlatform.android &&
-            value.perAppProxy) {
-          try {
-            final perApp = await _engine.perAppProxy();
-            if (!_disposed && generation == _dataGeneration && !_clearing) {
-              perAppProxy = perApp;
-            }
-          } on Object {
-            // Keep default per-app state when an older engine omits the RPC.
-          }
-        }
-        if (!_disposed && generation == _dataGeneration && !_clearing) {
-          _notifyListeners();
-        }
+        _notifyListeners();
       }
     } on Object {
       // Older engines have no optional quality surface.
@@ -2992,6 +2977,7 @@ class AppController extends ChangeNotifier {
     _onboardingPollTimer?.cancel();
     _connectionIntent++;
     _perAppSaveToken = null;
+    _desktopPerAppRevision = null;
     _identityReconnectIntents.clear();
     _activeOperations = 0;
     _bootstrapGeneration++;
@@ -3394,12 +3380,87 @@ class AppController extends ChangeNotifier {
   }
 
   Object? _perAppSaveToken;
+  String? _desktopPerAppRevision;
 
-  /// The result confirms persisted policy. Runtime application is asynchronous.
+  bool get supportsDesktopPerApp =>
+      !_disposed &&
+      !_clearing &&
+      _engine is DesktopPerAppClient &&
+      engineCapabilities?.supportsDesktopPerApp == true &&
+      const {
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+        TargetPlatform.linux,
+      }.contains(defaultTargetPlatform);
+
+  /// Application paths are read only while editing, never at startup.
+  Future<DesktopPerAppDraft> readDesktopPerAppDraft() async {
+    if (!supportsDesktopPerApp || _perAppSaveToken != null) {
+      throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
+    }
+    final generation = _dataGeneration;
+    _desktopPerAppRevision = null;
+    final draft = await (_engine as DesktopPerAppClient)
+        .readDesktopPerAppDraft();
+    if (!supportsDesktopPerApp ||
+        generation != _dataGeneration ||
+        draft.revision.trim().isEmpty ||
+        draft.settings.validationError(desktopPaths: true) != null) {
+      throw const EngineException(
+        'ENGINE_IPC_INVALID_RESPONSE',
+        'Invalid selection',
+      );
+    }
+    _desktopPerAppRevision = draft.revision;
+    return draft;
+  }
+
+  Future<DesktopPerAppDraft> saveDesktopPerAppDraft(
+    PerAppProxySettings value,
+    String expectedRevision,
+  ) async {
+    if (!supportsDesktopPerApp ||
+        _perAppSaveToken != null ||
+        _desktopPerAppRevision != expectedRevision ||
+        value.validationError(desktopPaths: true) != null) {
+      throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
+    }
+    final generation = _dataGeneration;
+    final operationId = _newUuidV4();
+    final token = Object();
+    _perAppSaveToken = token;
+    _desktopPerAppRevision = null;
+    try {
+      final result = await (_engine as DesktopPerAppClient)
+          .saveDesktopPerAppDraft(
+            value,
+            expectedRevision: expectedRevision,
+            operationId: operationId,
+          );
+      if (!supportsDesktopPerApp ||
+          generation != _dataGeneration ||
+          result.settings.validationError(desktopPaths: true) != null ||
+          !result.confirms(value, expectedRevision, operationId)) {
+        throw const EngineException(
+          'ENGINE_IPC_INVALID_RESPONSE',
+          'Invalid save receipt',
+        );
+      }
+      _desktopPerAppRevision = result.revision;
+      return result;
+    } finally {
+      if (identical(_perAppSaveToken, token)) _perAppSaveToken = null;
+    }
+  }
+
+  /// Android only. The result confirms persistence, not runtime application.
   Future<({bool saved, String? error})> setPerAppProxy(
     PerAppProxySettings value,
   ) async {
-    if (_clearing || _disposed || _perAppSaveToken != null) {
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        _clearing ||
+        _disposed ||
+        _perAppSaveToken != null) {
       return (saved: false, error: strings.get('operation_failed'));
     }
     final generation = _dataGeneration;

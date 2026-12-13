@@ -9,277 +9,510 @@ import 'package:usque/screens/settings_screen.dart';
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/services/desktop_engine_client.dart';
 import 'package:usque/services/desktop_engine_transport.dart';
+import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
 
 import 'app_test.dart' show FakeEngineClient;
 
-Uint8List _frame(Uint8List payload) {
-  final header = ByteData(4)..setUint32(0, payload.length, Endian.big);
-  return Uint8List.fromList(<int>[...header.buffer.asUint8List(), ...payload]);
+const _caps = EngineCapabilities(
+  desktopPerAppDrafts: true,
+  desktopPerAppEnforcement: true,
+);
+const _selection = PerAppProxySettings(
+  mode: PerAppMode.exclude,
+  packageNames: ['/opt/protected'],
+  bypassPackageNames: ['/opt/direct'],
+);
+const _op = '55555555-5555-4555-b555-555555555555';
+const _codec = ControlCodec();
+
+Uint8List _settings({int mode = 3}) =>
+    (ControlPayloadWriter()
+          ..enumeration(1, mode)
+          ..string(2, '/opt/protected')
+          ..string(3, '/opt/direct'))
+        .takeBytes();
+
+Uint8List _draft({int mode = 3, String revision = 'old', String op = ''}) =>
+    (ControlPayloadWriter()
+          ..message(1, _settings(mode: mode))
+          ..string(2, revision)
+          ..string(3, op))
+        .takeBytes();
+
+Uint8List _page(List<String> paths, {int next = 0}) {
+  final writer = ControlPayloadWriter();
+  for (final path in paths) {
+    writer.message(1, (ControlPayloadWriter()..string(1, path)).takeBytes());
+  }
+  writer.unsigned(2, next);
+  return writer.takeBytes();
 }
 
-String _extractRequestId(Uint8List frame) {
-  var offset = 4;
-  while (offset < frame.length) {
-    final tag = frame[offset++];
-    final field = tag >> 3;
-    final wire = tag & 0x07;
-    if (wire == 2) {
-      var length = 0;
-      var shift = 0;
-      while (true) {
-        final byte = frame[offset++];
-        length |= (byte & 0x7f) << shift;
-        if ((byte & 0x80) == 0) break;
-        shift += 7;
-      }
-      final slice = frame.sublist(offset, offset + length);
-      offset += length;
-      if (field == 1) {
-        return String.fromCharCodes(slice);
-      }
-    } else {
-      break;
-    }
+// Compare the complete request, including the expected revision, both lists
+// and operation id, instead of echoing a fixture regardless of the payload.
+class _Exchange {
+  final requests = <Uint8List>[];
+  final replies = <Uint8List>[];
+  late final client = DesktopEngineClient.forTest(
+    transport: DesktopEngineTransport.forTest(
+      requestIdFactory: () => 'test',
+      exchange: (request) async {
+        requests.add(request);
+        return replies.removeAt(0);
+      },
+    ),
+  );
+
+  void reply(int field, Uint8List body) {
+    replies.add(
+      _codec.frame(
+        (ControlPayloadWriter()
+              ..string(1, 'test')
+              ..message(field, body))
+            .takeBytes(),
+      ),
+    );
   }
-  throw StateError('missing request_id');
+
+  Future<void> negotiate({bool drafts = true, bool enforcement = true}) async {
+    reply(
+      15,
+      (ControlPayloadWriter()
+            ..boolean(65, true)
+            ..boolean(66, drafts)
+            ..boolean(67, enforcement))
+          .takeBytes(),
+    );
+    final caps = await client.getCapabilities();
+    expect(caps?.perAppProxy, isTrue);
+    expect(caps?.supportsDesktopPerApp, drafts && enforcement);
+  }
+
+  Future<DesktopPerAppDraft> save() => client.saveDesktopPerAppDraft(
+    _selection,
+    expectedRevision: 'old',
+    operationId: _op,
+  );
+
+  void expectRequest(int index, int field, [Uint8List? payload]) {
+    expect(
+      requests[index],
+      _codec.buildRequestFrame(
+        requestId: 'test',
+        payloadField: field,
+        payload: payload ?? Uint8List(0),
+      ),
+    );
+  }
+}
+
+class _DraftEngine extends FakeEngineClient implements DesktopPerAppClient {
+  int reads = 0;
+  bool failRead = false;
+  bool staleReceipt = false;
+  String? savedOperation;
+  PerAppProxySettings? saved;
+
+  @override
+  Future<EngineCapabilities?> getCapabilities() async => _caps;
+
+  @override
+  Future<DesktopPerAppDraft> readDesktopPerAppDraft() async {
+    reads++;
+    if (failRead) throw StateError('private path');
+    return const DesktopPerAppDraft(settings: _selection, revision: 'old');
+  }
+
+  @override
+  Future<DesktopPerAppDraft> saveDesktopPerAppDraft(
+    PerAppProxySettings settings, {
+    required String expectedRevision,
+    required String operationId,
+  }) async {
+    if (expectedRevision != 'old') throw StateError('wrong revision');
+    savedOperation = operationId;
+    saved = settings;
+    return DesktopPerAppDraft(
+      settings: settings,
+      revision: 'new',
+      operationId: staleReceipt ? 'wrong' : operationId,
+    );
+  }
 }
 
 void main() {
-  test('PerAppProxySettings validates canonical desktop paths per OS', () {
+  final ipcError = throwsA(
+    isA<EngineException>().having(
+      (error) => error.code,
+      'code',
+      'ENGINE_IPC_INVALID_RESPONSE',
+    ),
+  );
+  final unavailable = throwsA(
+    isA<EngineException>().having(
+      (error) => error.code,
+      'code',
+      'PER_APP_UNAVAILABLE',
+    ),
+  );
+
+  test('validates local desktop paths and UTF-8 boundaries per platform', () {
+    bool windows(String path) => PerAppProxySettings.isValidDesktopPath(
+      path,
+      platform: TargetPlatform.windows,
+    );
+    expect(windows(r'C:\Program Files\App\app.exe'), isTrue);
+    expect(windows(r'\\?\c:\Apps\app.EXE'), isTrue);
+    for (final path in [
+      '/usr/bin/curl',
+      r'\\server\share\app.exe',
+      r'\\.\c:\app.exe',
+      r'\\?\UNC\server\share\app.exe',
+      r'C:\bad\.\app.exe',
+      r'C:\bad\..\app.exe',
+      r'C:\path\\app.exe',
+      r'C:\App\CON.exe',
+      r'C:\App\.exe',
+      r'C:\App\app.cmd',
+      r'C:\Apps\app:other.exe',
+      r'C:\App.\tool.exe',
+    ]) {
+      expect(windows(path), isFalse, reason: path);
+    }
+    bool posix(String path) => PerAppProxySettings.isValidDesktopPath(
+      path,
+      platform: TargetPlatform.linux,
+    );
+    expect(posix('/usr/bin/curl'), isTrue);
     expect(
       PerAppProxySettings.isValidDesktopPath(
-        r'C:\Program Files\Mozilla Firefox\firefox.exe',
+        '/Applications/App.app',
+        platform: TargetPlatform.macOS,
       ),
       isTrue,
     );
-    expect(
-      PerAppProxySettings.isValidDesktopPath('/Applications/Firefox.app'),
-      isTrue,
-    );
-    expect(PerAppProxySettings.isValidDesktopPath('/usr/bin/curl'), isTrue);
-    expect(PerAppProxySettings.isValidDesktopPath('firefox.exe'), isFalse);
-    expect(PerAppProxySettings.isValidDesktopPath('/usr/../bin/curl'), isFalse);
-
-    const settings = PerAppProxySettings(
-      mode: PerAppMode.include,
-      packageNames: <String>['/usr/bin/curl', '/Applications/Firefox.app'],
-    );
-    expect(settings.validationError(desktopPaths: true), isNull);
-    expect(settings.validationError(desktopPaths: false), 'INVALID_ARGUMENT');
+    expect(posix('/${'界' * 1365}'), isTrue);
+    expect(posix('/${'界' * 1365}a'), isFalse);
+    for (final path in [
+      r'C:\app.exe',
+      '/a/../b',
+      '//app',
+      '/a/./b',
+      '/a/',
+      '/a\u0000b',
+      '/a\u0085b',
+      '/a\ud800',
+    ]) {
+      expect(posix(path), isFalse);
+    }
+    expect(_selection.validationError(), 'INVALID_ARGUMENT');
   });
 
-  test(
-    'DesktopEngineClient roundtrips per-app IPC and capability 65',
-    () async {
-      final seenPayloads = <int>[];
-      final client = DesktopEngineClient.forTest(
-        transport: DesktopEngineTransport.forTest(
-          exchange: (frame) async {
-            final reqId = _extractRequestId(frame);
-            var offset = 4;
-            var payloadField = 0;
-            while (offset < frame.length) {
-              var tag = 0;
-              var shift = 0;
-              while (true) {
-                final byte = frame[offset++];
-                tag |= (byte & 0x7f) << shift;
-                if ((byte & 0x80) == 0) break;
-                shift += 7;
-              }
-              final field = tag >> 3;
-              final wire = tag & 0x07;
-              if (wire == 2) {
-                var length = 0;
-                shift = 0;
-                while (true) {
-                  final byte = frame[offset++];
-                  length |= (byte & 0x7f) << shift;
-                  if ((byte & 0x80) == 0) break;
-                  shift += 7;
-                }
-                offset += length;
-                if (field != 1) payloadField = field;
-              }
-            }
-            seenPayloads.add(payloadField);
+  group('desktop IPC', () {
+    setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.linux);
+    tearDown(() => debugDefaultTargetPlatformOverride = null);
 
-            final reply = ControlPayloadWriter()..string(1, reqId);
-            if (payloadField == 24) {
-              final caps = ControlPayloadWriter()
-                ..boolean(1, true)
-                ..boolean(65, true);
-              reply.message(15, caps.takeBytes());
-            } else if (payloadField == 55 || payloadField == 56) {
-              final perApp = ControlPayloadWriter()
-                ..enumeration(1, 3)
-                ..string(3, '/usr/bin/curl');
-              reply.message(31, perApp.takeBytes());
-            } else if (payloadField == 57) {
-              final entry = ControlPayloadWriter()
-                ..string(1, '/usr/bin/firefox')
-                ..string(2, 'Firefox')
-                ..boolean(3, false);
-              final list = ControlPayloadWriter()
-                ..message(1, entry.takeBytes());
-              reply.message(32, list.takeBytes());
-            }
-            return _frame(reply.takeBytes());
-          },
-        ),
+    test('bounds both lists before encoding, including inactive entries', () {
+      final items = List.generate(512, (i) => '/app$i');
+      expect(
+        _selection
+            .copyWith(packageNames: items)
+            .validationError(desktopPaths: true),
+        isNull,
       );
-
-      final caps = await client.getCapabilities();
-      expect(caps?.perAppProxy, isTrue);
-
-      final loaded = await client.perAppProxy();
-      expect(loaded.mode, PerAppMode.exclude);
-      expect(loaded.bypassPackageNames, const <String>['/usr/bin/curl']);
-
-      final saved = await client.setPerAppProxy(
-        const PerAppProxySettings(
-          mode: PerAppMode.exclude,
-          bypassPackageNames: <String>['/usr/bin/curl'],
-        ),
+      expect(
+        _selection
+            .copyWith(packageNames: [...items, '/one-more'])
+            .validationError(desktopPaths: true),
+        'PER_APP_LIMIT',
       );
-      expect(saved.mode, PerAppMode.exclude);
-      expect(saved.bypassPackageNames, const <String>['/usr/bin/curl']);
+      final long = List.generate(40, (i) => '/app$i${'界' * 1300}');
+      expect(
+        _selection
+            .copyWith(packageNames: long, bypassPackageNames: long)
+            .validationError(desktopPaths: true),
+        'PER_APP_LIMIT',
+      );
+      // The selection alone fits. Once the v2 receipt is included it exceeds
+      // the storage budget and should be rejected before sending the RPC.
+      final nearLimit = List.generate(
+        64,
+        (i) => '/${i.toString().padLeft(2, '0')}${'a' * 4087}',
+      );
+      expect(
+        _selection
+            .copyWith(packageNames: nearLimit)
+            .validationError(desktopPaths: true),
+        'PER_APP_LIMIT',
+      );
+      expect(
+        _selection
+            .copyWith(packageNames: ['invalid'])
+            .validationError(desktopPaths: true),
+        'PER_APP_INVALID_PATH',
+      );
+    });
 
-      final apps = await client.listInstalledApps();
-      expect(apps, hasLength(1));
-      expect(apps.single.packageName, '/usr/bin/firefox');
-      expect(apps.single.label, 'Firefox');
-      expect(seenPayloads, const <int>[24, 55, 56, 57]);
-    },
-  );
-
-  testWidgets(
-    'Desktop Settings shows Per-app proxy when capability is enabled',
-    (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-      try {
-        SharedPreferences.setMockInitialValues(<String, Object>{
-          'onboarding_complete': true,
-        });
-        final engine = FakeEngineClient();
-        final controller = AppController(engine);
-        await controller.initialize();
-        addTearDown(controller.dispose);
-
-        controller.engineCapabilities = const EngineCapabilities(
-          perAppProxy: false,
-        );
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: UsqueTheme.light(),
-            home: SettingsScreen(controller: controller),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('Per-app proxy'), findsNothing);
-
-        controller.engineCapabilities = const EngineCapabilities(
-          perAppProxy: true,
-        );
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: UsqueTheme.light(),
-            home: SettingsScreen(controller: controller),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('Per-app proxy'), findsOneWidget);
-      } finally {
-        debugDefaultTargetPlatformOverride = null;
+    test('old and partial capabilities cannot list, read, or write', () async {
+      for (final flags in [(false, false), (true, false), (false, true)]) {
+        final x = _Exchange();
+        await x.negotiate(drafts: flags.$1, enforcement: flags.$2);
+        await expectLater(x.client.perAppProxy(), unavailable);
+        await expectLater(x.client.setPerAppProxy(_selection), unavailable);
+        await expectLater(x.client.listInstalledApps(), unavailable);
+        await expectLater(x.client.readDesktopPerAppDraft(), unavailable);
+        await expectLater(x.save(), unavailable);
+        expect(x.requests, hasLength(1));
+        x.expectRequest(0, 24);
       }
-    },
-  );
+    });
 
-  testWidgets('Desktop PerAppProxyScreen adds custom paths and saves', (
+    test(
+      'versioned save requires a confirmed read, both lists and a receipt',
+      () async {
+        final x = _Exchange();
+        await x.negotiate();
+        await expectLater(x.save(), unavailable);
+        x.reply(33, _draft());
+        expect((await x.client.readDesktopPerAppDraft()).settings, _selection);
+        x.reply(33, _draft(revision: 'new', op: _op));
+        expect((await x.save()).revision, 'new');
+        x.expectRequest(1, 58);
+        x.expectRequest(
+          2,
+          59,
+          (ControlPayloadWriter()
+                ..message(1, _settings())
+                ..string(2, 'old')
+                ..string(3, _op))
+              .takeBytes(),
+        );
+        await expectLater(x.save(), unavailable);
+        expect(x.requests, hasLength(3));
+      },
+    );
+
+    test('capability loss retires a previously confirmed revision', () async {
+      final x = _Exchange();
+      await x.negotiate();
+      x.reply(33, _draft());
+      await x.client.readDesktopPerAppDraft();
+      await expectLater(
+        x.client.saveDesktopPerAppDraft(
+          _selection,
+          expectedRevision: 'old',
+          operationId: _op.toUpperCase(),
+        ),
+        throwsA(
+          isA<EngineException>().having(
+            (e) => e.code,
+            'code',
+            'INVALID_ARGUMENT',
+          ),
+        ),
+      );
+      await x.negotiate(enforcement: false);
+      await x.negotiate();
+      await expectLater(x.save(), unavailable);
+      expect(x.requests, hasLength(4));
+    });
+
+    test(
+      'absent, legacy, incomplete and unknown-mode reads cannot authorize saves',
+      () async {
+        final x = _Exchange();
+        await x.negotiate();
+        for (final bad in [
+          (31, _settings()),
+          (33, Uint8List(0)),
+          (33, _draft(mode: 0)),
+          (33, _draft(mode: 99)),
+          (33, _draft(revision: '')),
+          (33, _draft(op: 'invalid')),
+        ]) {
+          x.reply(bad.$1, bad.$2);
+          await expectLater(x.client.readDesktopPerAppDraft(), ipcError);
+          await expectLater(x.save(), unavailable);
+        }
+      },
+    );
+
+    test(
+      'wrong operation, stale revision and mismatched content never confirm a save',
+      () async {
+        final x = _Exchange();
+        await x.negotiate();
+        for (final bad in [
+          (31, _settings()),
+          (33, _draft(revision: 'new')),
+          (33, _draft(op: _op)),
+          (33, _draft(revision: 'new', op: 'wrong')),
+          (33, _draft(revision: 'new', op: _op, mode: 2)),
+        ]) {
+          x.reply(33, _draft());
+          await x.client.readDesktopPerAppDraft();
+          x.reply(bad.$1, bad.$2);
+          await expectLater(x.save(), ipcError);
+          await expectLater(x.save(), unavailable);
+        }
+      },
+    );
+
+    test(
+      'paged discovery verifies offsets, response payload and page bound',
+      () async {
+        final x = _Exchange();
+        await x.negotiate();
+        x.reply(32, _page(['/a'], next: 1));
+        x.reply(32, _page(['/b']));
+        expect((await x.client.listInstalledApps()).map((a) => a.packageName), [
+          '/a',
+          '/b',
+        ]);
+        x.expectRequest(1, 57);
+        x.expectRequest(
+          2,
+          57,
+          (ControlPayloadWriter()..unsigned(1, 1)).takeBytes(),
+        );
+        for (final bad in [
+          (31, _settings()),
+          (32, _page([], next: 1)),
+          (32, _page(['/a'], next: 2)),
+          (32, _page(List.generate(65, (i) => '/app$i'))),
+          (32, _page(List.generate(40, (i) => '/app$i${'a' * 3400}'))),
+        ]) {
+          x.reply(bad.$1, bad.$2);
+          await expectLater(x.client.listInstalledApps(), ipcError);
+        }
+      },
+    );
+  });
+
+  testWidgets('settings require both capabilities and do not preload paths', (
     tester,
   ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     try {
-      SharedPreferences.setMockInitialValues(<String, Object>{
-        'onboarding_complete': true,
-      });
-      final engine = _DesktopPerAppFakeEngineClient()
-        ..installedApps = const <InstalledAppInfo>[
-          InstalledAppInfo(
-            packageName: '/Applications/Safari.app',
-            label: 'Safari',
-            isSystem: false,
-            hasInternet: true,
-          ),
-        ];
-      final controller = AppController(engine)
-        ..engineCapabilities = const EngineCapabilities(perAppProxy: true);
-      await controller.initialize();
-      addTearDown(controller.dispose);
-
+      SharedPreferences.setMockInitialValues({'onboarding_complete': true});
+      final engine = _DraftEngine();
+      final app = AppController(engine);
+      addTearDown(app.dispose);
+      await app.initialize();
       await tester.pumpWidget(
         MaterialApp(
           theme: UsqueTheme.light(),
-          home: PerAppProxyScreen(controller: controller),
+          home: SettingsScreen(controller: app),
+        ),
+      );
+      expect(find.text('Per-app proxy'), findsOneWidget);
+      expect(find.text('All apps use the VPN'), findsNothing);
+      expect(engine.reads, 0);
+      app.engineCapabilities = const EngineCapabilities(
+        perAppProxy: true,
+        desktopPerAppDrafts: true,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: UsqueTheme.light(),
+          home: SettingsScreen(controller: app),
         ),
       );
       await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Proxy only selected apps'));
-      await tester.pumpAndSettle();
-
-      // Android Lockdown warning is hidden on desktop.
-      expect(
-        find.text(controller.strings.get('per_app_proxy_lockdown_help')),
-        findsNothing,
-      );
-
-      await tester.enterText(
-        find.byKey(const ValueKey('per-app-add-path-input')),
-        '/Applications/Firefox.app',
-      );
-      await tester.tap(find.byKey(const ValueKey('per-app-add-path-button')));
-      await tester.pumpAndSettle();
-
-      expect(find.text('/Applications/Firefox.app'), findsOneWidget);
-
-      await tester.ensureVisible(find.text('Save'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Save'));
-      await tester.pumpAndSettle();
-
-      expect(engine.storedPerAppProxy.mode, PerAppMode.include);
-      expect(engine.storedPerAppProxy.packageNames, const <String>[
-        '/Applications/Firefox.app',
-      ]);
+      expect(find.text('Per-app proxy'), findsNothing);
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
   });
-}
 
-class _DesktopPerAppFakeEngineClient extends FakeEngineClient {
-  @override
-  Future<PerAppProxySettings> setPerAppProxy(
-    PerAppProxySettings settings,
-  ) async {
-    calls.add('setPerAppProxy');
-    final error = settings.validationError(desktopPaths: true);
-    if (error != null) {
-      throw StateError(error);
-    }
-    storedPerAppProxy = PerAppProxySettings(
-      mode: settings.mode,
-      packageNames: PerAppProxySettings.sanitizePackages(
-        settings.packageNames,
-        desktopPaths: true,
-      ),
-      bypassPackageNames: PerAppProxySettings.sanitizePackages(
-        settings.bypassPackageNames,
-        desktopPaths: true,
-      ),
+  for (final stale in [true, false]) {
+    testWidgets(
+      'failed read requires retry and saves only a selection, stale=$stale',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        try {
+          SharedPreferences.setMockInitialValues({'onboarding_complete': true});
+          final engine = _DraftEngine()
+            ..failRead = true
+            ..staleReceipt = stale;
+          final app = AppController(engine);
+          addTearDown(app.dispose);
+          await app.initialize();
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: UsqueTheme.light(),
+              home: PerAppProxyScreen(controller: app),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('All apps use the VPN'), findsNothing);
+          expect(find.text('Save'), findsNothing);
+          expect(find.text('private path'), findsNothing);
+          expect(
+            find.text(app.strings.get('desktop_per_app_unconfirmed')),
+            findsOneWidget,
+          );
+          engine.failRead = false;
+          await tester.tap(find.text('Retry'));
+          await tester.pumpAndSettle();
+          expect(
+            find.text(app.strings.get('per_app_bypass_scope')),
+            findsNothing,
+          );
+          expect(
+            find.text(app.strings.get('per_app_bypass_lockdown_help')),
+            findsNothing,
+          );
+          await tester.enterText(
+            find.byKey(const ValueKey('per-app-add-path-input')),
+            '/opt/new',
+          );
+          await tester.tap(
+            find.byKey(const ValueKey('per-app-add-path-button')),
+          );
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(find.text('Save'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Save'));
+          await tester.pumpAndSettle();
+          expect(engine.saved?.packageNames, ['/opt/protected']);
+          expect(engine.saved?.bypassPackageNames, ['/opt/direct', '/opt/new']);
+          expect(
+            engine.savedOperation,
+            matches(
+              RegExp(
+                r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+              ),
+            ),
+          );
+          expect(engine.calls, isNot(contains('setPerAppProxy')));
+          expect(
+            find.text(app.strings.get('desktop_per_app_saved')),
+            stale ? findsNothing : findsOneWidget,
+          );
+          if (stale) {
+            expect(
+              find.text(app.strings.get('desktop_per_app_unconfirmed')),
+              findsOneWidget,
+            );
+            expect(
+              tester
+                  .widget<FilledButton>(
+                    find.widgetWithText(FilledButton, 'Save'),
+                  )
+                  .onPressed,
+              isNull,
+            );
+            await tester.tap(find.text(app.strings.get('settings_refresh')));
+            await tester.pumpAndSettle();
+            expect(find.text('/opt/new'), findsOneWidget);
+            expect(engine.reads, 3);
+          }
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
     );
-    return storedPerAppProxy;
   }
 }

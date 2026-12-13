@@ -159,28 +159,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         GeoDirectSettingsScreen(controller: controller),
                       ),
                     ),
-                    if (android ||
-                        (controller.engineCapabilities?.perAppProxy ?? false))
+                    if (android || controller.supportsDesktopPerApp)
                       LinkRow(
                         icon: LucideIcons.layers3,
                         title: strings.get('per_app_proxy'),
-                        subtitle: switch (controller.perAppProxy.mode) {
-                          PerAppMode.off => strings.get('per_app_proxy_off'),
-                          PerAppMode.include =>
-                            strings
-                                .get('per_app_proxy_on')
-                                .replaceAll(
-                                  '{count}',
-                                  '${controller.perAppProxy.packageNames.length}',
+                        subtitle: !android
+                            ? strings.get('desktop_per_app_selection')
+                            : switch (controller.perAppProxy.mode) {
+                                PerAppMode.off => strings.get(
+                                  'per_app_proxy_off',
                                 ),
-                          PerAppMode.exclude =>
-                            strings
-                                .get('per_app_bypass_on')
-                                .replaceAll(
-                                  '{count}',
-                                  '${controller.perAppProxy.bypassPackageNames.length}',
-                                ),
-                        },
+                                PerAppMode.include =>
+                                  strings
+                                      .get('per_app_proxy_on')
+                                      .replaceAll(
+                                        '{count}',
+                                        '${controller.perAppProxy.packageNames.length}',
+                                      ),
+                                PerAppMode.exclude =>
+                                  strings
+                                      .get('per_app_bypass_on')
+                                      .replaceAll(
+                                        '{count}',
+                                        '${controller.perAppProxy.bypassPackageNames.length}',
+                                      ),
+                              },
                         onTap: () => _open(
                           context,
                           PerAppProxyScreen(controller: controller),

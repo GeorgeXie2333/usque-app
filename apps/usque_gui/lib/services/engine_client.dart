@@ -443,6 +443,17 @@ abstract interface class EngineClient {
   void dispose();
 }
 
+/// Versioned, device-local selections. Android's package APIs remain separate.
+abstract interface class DesktopPerAppClient {
+  Future<DesktopPerAppDraft> readDesktopPerAppDraft();
+
+  Future<DesktopPerAppDraft> saveDesktopPerAppDraft(
+    PerAppProxySettings settings, {
+    required String expectedRevision,
+    required String operationId,
+  });
+}
+
 abstract interface class AdsRulesClient {
   Future<List<GeoRulesUpdateResult>> updateAdsRules();
 }
