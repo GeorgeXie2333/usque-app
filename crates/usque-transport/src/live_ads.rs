@@ -67,6 +67,12 @@ impl LiveAds {
         self.cache_dir.is_some()
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn while_disabled<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let state = self.state.read().ok()?;
+        (!state.enabled).then(action)
+    }
+
     pub(crate) fn set_enabled(&self, enabled: bool) {
         self.state
             .write()

@@ -1,0 +1,218 @@
+use super::*;
+use crate::direct_gateway::{
+    FIRST_DYNAMIC_PORT, LAST_DYNAMIC_PORT, MAX_DIRECT_FLOWS, NatReservation,
+};
+use tokio::net::UdpSocket;
+
+#[derive(Default)]
+pub(super) struct Workers {
+    pub(super) running: JoinSet<Completion>,
+    tcp: std::collections::HashMap<u64, TcpReset>,
+}
+
+pub(super) struct Completion {
+    id: u64,
+    reset: Option<FlowKey>,
+}
+
+impl Workers {
+    pub(super) fn finish(
+        &mut self,
+        result: Completion,
+        flows: &Flows,
+        gate: &Gate,
+        device: &impl RestrictedDevice,
+    ) -> Result<(), IngressError> {
+        let last = self.tcp.remove(&result.id);
+        if let Some(flow) = result.reset
+            && let Some(packet) = last.and_then(|meta| meta.response())
+        {
+            let table = flows.lock().map_err(|_| IngressError::Unavailable)?;
+            // Do not send a late reset to a replacement on the same tuple.
+            if !table.forward.contains_key(&flow) {
+                deliver(gate, device, flow.remote, &packet)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn forward(
+    gate: &Arc<Gate>,
+    flows: &Flows,
+    channel: &Channel,
+    tx: &PacketSender,
+    workers: &mut Workers,
+    mut packet: BytesMut,
+) -> Result<(), IngressError> {
+    let Some((meta, flow)) = gate.inspect(&packet) else {
+        return Ok(());
+    };
+    let generation = Some(gate.binding.ticket.network.get());
+    let (mapping, fresh) = {
+        let mut table = flows.lock().map_err(|_| IngressError::Unavailable)?;
+        if let Some(existing) = table.existing(&flow, generation) {
+            (existing, false)
+        } else {
+            // Only a real initial SYN can reserve a new listener. Do not let
+            // an ACK, RST or arbitrary data packet consume the TCP budget.
+            if meta.protocol == 6 && !TcpReset::from_packet(&packet, &meta).is_some_and(|r| r.syn())
+            {
+                return Ok(());
+            }
+            if workers.running.len() >= MAX_DIRECT_FLOWS {
+                return Ok(());
+            }
+            // A queued stack reply carries a gateway port but no mapping ID.
+            // Never recycle a port on this ring, even after a worker exits.
+            if table.next_id > u64::from(LAST_DYNAMIC_PORT - FIRST_DYNAMIC_PORT + 1) {
+                return Err(IngressError::Exhausted);
+            }
+            let Some(mapping) = table.reserve(flow.clone(), generation, &gate.cancel) else {
+                return Ok(());
+            };
+            (mapping, true)
+        }
+    };
+    if fresh {
+        let reservation = NatReservation::new(flows, &flow, mapping.id);
+        let setup = async {
+            match flow.protocol {
+                6 => OnceListener::bind(channel.clone(), mapping.gateway)
+                    .await
+                    .ok()
+                    .map(Worker::Tcp),
+                // The bounded local stack can buffer the first datagrams
+                // while a separate worker waits for the Agent. Never stall
+                // an established connection on another peer's lease.
+                17 => StackUdpSocket::bind(channel.clone(), mapping.gateway)
+                    .await
+                    .ok()
+                    .map(Worker::Udp),
+                _ => None,
+            }
+        };
+        let Ok(Some(socket)) = timeout(SETUP_TIMEOUT, setup).await else {
+            return Ok(());
+        };
+        gate.current(Some(flow.remote), || ())
+            .ok_or(IngressError::Retired)?;
+        let gate = Arc::clone(gate);
+        let owned = mapping.clone();
+        let key = flow.clone();
+        workers.running.spawn(async move {
+            // The reservation is the lifetime owner. Dropping it, including
+            // on cancellation or panic, removes this exact mapping only.
+            let _reservation = reservation;
+            let reset = tokio::select! {
+                biased;
+                _ = owned.cancel.cancelled() => None,
+                result = serve(socket, &gate, &key, &owned.cancel) => {
+                    (key.protocol == 6 && result.is_none() && !owned.cancel.is_cancelled()).then_some(key)
+                }
+            };
+            Completion { id: owned.id, reset }
+        });
+    }
+    if let Some(reset) = TcpReset::from_packet(&packet, &meta) {
+        workers.tcp.insert(mapping.id, reset);
+    }
+    if mapping.cancel.is_cancelled() || !rewrite_destination(&mut packet, &meta, mapping.gateway) {
+        return Ok(());
+    }
+    // Even a full stack queue cannot complete an old admission after revoke.
+    match gate
+        .guarded(flow.remote, tx.send_owned_checked(packet.freeze()))
+        .await
+    {
+        None => Err(IngressError::Retired),
+        Some(false) => Err(IngressError::Unavailable),
+        Some(true) => Ok(()),
+    }
+}
+
+enum Worker {
+    Tcp(OnceListener),
+    Udp(StackUdpSocket),
+}
+
+async fn open_udp(gate: &Gate, flow: &FlowKey) -> Option<(UdpSocket, DirectEgressLease)> {
+    let remote = flow.remote;
+    let generation = gate.binding.ticket.network.get();
+    let (socket, lease) = gate
+        .protector
+        .prepare_udp(remote, PhysicalSocketPurpose::Direct, generation)
+        .await
+        .ok()?;
+    if !lease.holds_authorization(generation) {
+        return None;
+    }
+    let physical = UdpSocket::from_std(socket).ok()?;
+    gate.guarded(remote, physical.connect(remote)).await?.ok()?;
+    if physical.peer_addr().ok()? != remote {
+        return None;
+    }
+    Some((physical, lease))
+}
+
+async fn serve(
+    socket: Worker,
+    gate: &Gate,
+    flow: &FlowKey,
+    cancel: &CancellationToken,
+) -> Option<()> {
+    let peer = flow.remote;
+    match socket {
+        Worker::Udp(local) => {
+            gate.current(Some(peer), || ())?;
+            let (physical, lease) = timeout(SETUP_TIMEOUT, open_udp(gate, flow)).await.ok()??;
+            gate.guarded(peer, run_udp_flow(local, physical, lease, flow, cancel))
+                .await?
+                .ok()
+        }
+        Worker::Tcp(listener) => {
+            // The local TCP handshake grants no physical access. Only the
+            // platform lease can authorize the remote SYN, even for a retry.
+            let mut local = timeout(SETUP_TIMEOUT, listener.accept(flow.client))
+                .await
+                .ok()?
+                .ok()?;
+            let generation = gate.binding.ticket.network.get();
+            gate.current(Some(peer), || ())?;
+            let (socket, lease) = timeout(
+                SETUP_TIMEOUT,
+                gate.protector
+                    .prepare_tcp(peer, PhysicalSocketPurpose::Direct, generation),
+            )
+            .await
+            .ok()?
+            .ok()?;
+            if !lease.holds_authorization(generation)
+                || !matches!(socket, PreparedTcpSocket::Unconnected(_))
+            {
+                return None;
+            }
+            let mut physical = timeout(SETUP_TIMEOUT, gate.guarded(peer, socket.connect(peer)))
+                .await
+                .ok()??
+                .ok()?;
+            if physical.peer_addr().ok()? != peer {
+                return None;
+            }
+            gate.guarded(
+                peer,
+                crate::relay::copy_bidirectional(&mut local, &mut physical),
+            )
+            .await?
+            .ok()?;
+            // Close the physical socket before releasing the permit. Keep the
+            // one-shot local listener and reverse mapping alive for delayed
+            // FIN/ACKs. Dropping that listener immediately aborts the stack.
+            drop(physical);
+            drop(lease);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(local);
+            Some(())
+        }
+    }
+}

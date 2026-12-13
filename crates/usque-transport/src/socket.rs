@@ -125,6 +125,9 @@ impl DirectProtocol {
 pub struct DirectEgressLease {
     _resource: Option<Box<dyn Send + Sync>>,
     generation: Option<u64>,
+    // The generic adapter also tags legacy leases with a generation. Only
+    // the issuing authority can attest an exact-generation resource.
+    issued_for_generation: bool,
 }
 
 impl DirectEgressLease {
@@ -132,6 +135,7 @@ impl DirectEgressLease {
         Self {
             _resource: Some(Box::new(resource)),
             generation: None,
+            issued_for_generation: false,
         }
     }
 
@@ -139,6 +143,7 @@ impl DirectEgressLease {
         Self {
             _resource: None,
             generation: Some(generation),
+            issued_for_generation: false,
         }
     }
 
@@ -146,6 +151,7 @@ impl DirectEgressLease {
         Self {
             _resource: Some(Box::new(resource)),
             generation: Some(generation),
+            issued_for_generation: true,
         }
     }
 
@@ -153,7 +159,15 @@ impl DirectEgressLease {
         self.generation
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn holds_authorization(&self, generation: u64) -> bool {
+        self.issued_for_generation
+            && self._resource.is_some()
+            && self.generation == Some(generation)
+    }
+
     fn with_generation(mut self, generation: u64) -> Self {
+        self.issued_for_generation &= self.generation == Some(generation);
         self.generation = Some(generation);
         self
     }

@@ -204,6 +204,31 @@ impl GeoDirectPolicy {
         self.with_current_routing(revision, || ()).is_some()
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn matches_restricted_profile(&self, profile: &usque_core::Profile) -> bool {
+        // Match the actual immutable table. Equal counters in different
+        // runtimes must not suffice to bind a profile to the wrong rules.
+        let snapshot = self.routing_snapshot();
+        !self.has_direct_routes()
+            && !self.ads_enabled
+            && self.ads.while_disabled(|| ()).is_some()
+            && !snapshot.settings.has_domain_rules()
+            && !profile.routing.ads_enabled
+            && profile
+                .routing
+                .normalized()
+                .is_ok_and(|rules| rules == snapshot.settings)
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn with_restricted_routing<T>(
+        &self,
+        revision: u64,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        self.with_current_routing(revision, || self.ads.while_disabled(action))?
+    }
+
     pub(crate) fn with_current_routing<T>(
         &self,
         revision: u64,

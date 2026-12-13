@@ -25,6 +25,9 @@ use crate::split_dns::{
 };
 use crate::stack_tcp::OnceListener;
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod restricted;
+
 const GATEWAY_IPV4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 const GATEWAY_IPV6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
 const FIRST_DYNAMIC_PORT: u16 = 49_152;
