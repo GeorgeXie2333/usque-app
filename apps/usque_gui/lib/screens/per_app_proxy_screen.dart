@@ -274,7 +274,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                           Row(
                             children: <Widget>[
                               Expanded(
-                                child: TextField(
+                                child: tvTextField(
                                   key: const ValueKey('per-app-add-path-input'),
                                   controller: _customPath,
                                   enabled: !_saving,

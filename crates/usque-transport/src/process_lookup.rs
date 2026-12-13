@@ -765,4 +765,54 @@ mod tests {
             Some(11111)
         );
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_lookup_resolves_live_bound_tcp_and_udp_sockets() {
+        use usque_core::{PerAppPathStyle, normalize_app_path};
+
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_addr = tcp.local_addr().unwrap();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_addr = udp.local_addr().unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let expected = normalize_app_path(exe.to_str().unwrap(), PerAppPathStyle::Windows)
+            .unwrap()
+            .to_ascii_lowercase();
+        let lookup = platform_socket_owner_lookup();
+        let tcp_raw = lookup.lookup_executable(6, tcp_addr).unwrap();
+        let udp_raw = lookup.lookup_executable(17, udp_addr).unwrap();
+        let tcp_norm = normalize_app_path(&tcp_raw, PerAppPathStyle::Windows)
+            .unwrap()
+            .to_ascii_lowercase();
+        let udp_norm = normalize_app_path(&udp_raw, PerAppPathStyle::Windows)
+            .unwrap()
+            .to_ascii_lowercase();
+        assert_eq!(tcp_norm, expected);
+        assert_eq!(udp_norm, expected);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_lookup_resolves_live_bound_tcp_and_udp_sockets() {
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_addr = tcp.local_addr().unwrap();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_addr = udp.local_addr().unwrap();
+
+        let expected = std::fs::canonicalize(std::env::current_exe().unwrap())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let lookup = platform_socket_owner_lookup();
+        assert_eq!(
+            lookup.lookup_executable(6, tcp_addr).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(
+            lookup.lookup_executable(17, udp_addr).as_deref(),
+            Some(expected.as_str())
+        );
+    }
 }

@@ -100,7 +100,7 @@ fn discover_linux_apps() -> Vec<v1::InstalledAppEntry> {
     finalize_discovered(apps)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn parse_desktop_entry(
     contents: &str,
     path_env: &std::ffi::OsStr,
@@ -163,7 +163,7 @@ fn parse_desktop_entry(
     })
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn extract_exec_command(exec: &str) -> Option<String> {
     let tokens = split_desktop_exec(exec);
     let mut iter = tokens.into_iter().peekable();
@@ -187,7 +187,7 @@ fn extract_exec_command(exec: &str) -> Option<String> {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn split_desktop_exec(exec: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -221,7 +221,7 @@ fn split_desktop_exec(exec: &str) -> Vec<String> {
     tokens
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn resolve_posix_executable(cmd: &str, path_env: &std::ffi::OsStr) -> Option<String> {
     let candidate = if cmd.starts_with('/') {
         std::path::PathBuf::from(cmd)
@@ -399,6 +399,7 @@ mod tests {
         assert!(from_proto(Some(bad)).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn desktop_entry_parser_extracts_exec_and_filters_hidden() {
         let dir = tempfile::tempdir().unwrap();
@@ -421,6 +422,28 @@ mod tests {
             bin.display()
         );
         assert!(parse_desktop_entry(&hidden, std::ffi::OsStr::new("")).is_none());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_exe_collector_finds_apps_and_skips_uninstallers() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("MyApp.exe");
+        std::fs::write(&app, b"").unwrap();
+        std::fs::write(dir.path().join("unins000.exe"), b"").unwrap();
+        std::fs::write(dir.path().join("CrashReporter.exe"), b"").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"").unwrap();
+
+        let mut apps = BTreeMap::new();
+        collect_windows_exes(dir.path(), 0, false, &mut apps);
+        let list = finalize_discovered(apps);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].label, "MyApp");
+        assert!(!list[0].is_system);
+        assert_eq!(
+            list[0].id,
+            normalize_app_path(app.to_str().unwrap(), PerAppPathStyle::Windows).unwrap()
+        );
     }
 
     #[tokio::test]
