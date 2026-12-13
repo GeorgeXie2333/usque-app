@@ -47,15 +47,28 @@ fn policy(p: &Profile) -> GeoDirectPolicy {
 }
 
 struct Device {
+    identity: watch::Receiver<IngressBinding>,
     rx: tokio::sync::Mutex<PacketReceiver>,
     tx: PacketSender,
     writes: Arc<AtomicUsize>,
 }
 
+impl Device {
+    fn detached(actual: IngressBinding) -> Self {
+        let (pipe, _) = crate::packet_pipe::PacketPipe::bounded(1);
+        Self {
+            identity: watch::channel(actual).1,
+            rx: tokio::sync::Mutex::new(pipe.rx),
+            tx: pipe.tx,
+            writes: Arc::default(),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl RestrictedDevice for Device {
     fn binding(&self) -> IngressBinding {
-        binding()
+        *self.identity.borrow()
     }
     async fn read_packet(&self) -> Option<BytesMut> {
         self.rx
@@ -81,6 +94,7 @@ impl Drop for Lease {
 #[derive(Clone, Copy)]
 enum LeaseKind {
     Current,
+    Unmonitored,
     Unversioned,
     WrongGeneration,
     NoResource,
@@ -93,6 +107,8 @@ struct Protector {
     release: Semaphore,
     ends: Arc<AtomicUsize>,
     kind: LeaseKind,
+    tcp_loss: CancellationToken,
+    udp_loss: CancellationToken,
 }
 
 impl Protector {
@@ -110,7 +126,16 @@ impl Protector {
             release: Semaphore::new(permits),
             ends: Arc::default(),
             kind,
+            tcp_loss: CancellationToken::new(),
+            udp_loss: CancellationToken::new(),
         })
+    }
+
+    fn loss(&self, protocol: DirectProtocol) -> &CancellationToken {
+        match protocol {
+            DirectProtocol::Tcp => &self.tcp_loss,
+            DirectProtocol::Udp => &self.udp_loss,
+        }
     }
 }
 
@@ -136,7 +161,7 @@ impl SocketProtector for Protector {
         &self,
         _: SocketHandle,
         peer: SocketAddr,
-        _: DirectProtocol,
+        protocol: DirectProtocol,
     ) -> Result<DirectEgressLease, String> {
         // The only physical sockets in this suite must stay on loopback.
         assert!(peer.ip().is_loopback());
@@ -144,9 +169,24 @@ impl SocketProtector for Protector {
         self.release.acquire().await.unwrap().forget();
         let live = || Lease(self.ends.clone());
         match self.kind {
-            LeaseKind::Current => Ok(DirectEgressLease::hold_for_generation(live(), 7)),
+            LeaseKind::Current | LeaseKind::WrongGeneration => {
+                let resource = live();
+                let generation = if matches!(self.kind, LeaseKind::Current) {
+                    7
+                } else {
+                    6
+                };
+                let mut lost = Box::pin(self.loss(protocol).clone().cancelled_owned());
+                Ok(DirectEgressLease::hold_monitored_for_generation(
+                    generation,
+                    move |cx| {
+                        let _hold = &resource;
+                        lost.as_mut().poll(cx)
+                    },
+                ))
+            }
+            LeaseKind::Unmonitored => Ok(DirectEgressLease::hold_for_generation(live(), 7)),
             LeaseKind::Unversioned => Ok(DirectEgressLease::hold(live())),
-            LeaseKind::WrongGeneration => Ok(DirectEgressLease::hold_for_generation(live(), 6)),
             LeaseKind::NoResource => Ok(DirectEgressLease::for_generation(7)),
             LeaseKind::Denied => Err("denied".into()),
         }
@@ -155,6 +195,7 @@ impl SocketProtector for Protector {
 
 struct Fixture {
     channel: Channel,
+    identity: watch::Sender<IngressBinding>,
     authority: watch::Sender<Option<IngressBinding>>,
     task: AbortOnDropHandle<Result<(), IngressError>>,
     _stack: AbortOnDropHandle<()>,
@@ -171,17 +212,22 @@ impl Fixture {
             .await
             .unwrap();
         let writes = Arc::new(AtomicUsize::new(0));
+        let (identity, observed) = watch::channel(binding());
         let device = Device {
+            identity: observed,
             rx: tokio::sync::Mutex::new(pipe.rx),
             tx: pipe.tx,
             writes: writes.clone(),
         };
         let (authority, rx) = watch::channel(Some(binding()));
+        let (send_ready, ready) = oneshot::channel();
         let task = AbortOnDropHandle::new(tokio::spawn(async move {
-            run_restricted_ingress(device, rx, &p, &rules, protector).await
+            run_restricted_ingress_with_ready(device, rx, &p, &rules, protector, send_ready).await
         }));
+        assert!(timeout(WAIT, ready).await.unwrap().unwrap() == binding());
         Self {
             channel,
+            identity,
             authority,
             task,
             _stack: stack,
@@ -198,6 +244,103 @@ impl Fixture {
     }
 }
 
+struct Unstarted(watch::Receiver<IngressBinding>);
+
+#[async_trait::async_trait]
+impl RestrictedDevice for Unstarted {
+    fn binding(&self) -> IngressBinding {
+        *self.0.borrow()
+    }
+    async fn read_packet(&self) -> Option<BytesMut> {
+        panic!("read without a successful startup")
+    }
+    fn try_write_packet(&self, _: &[u8]) -> bool {
+        panic!("write without a successful startup")
+    }
+}
+
+#[tokio::test]
+async fn failed_preflight_closes_readiness_without_device_io() {
+    let mut p = profile();
+    p.frontends.socks5 = true;
+    let (_authority, rx) = watch::channel(Some(binding()));
+    let (tx, ready) = oneshot::channel();
+    let result = run_restricted_ingress_with_ready(
+        Unstarted(watch::channel(binding()).1),
+        rx,
+        &p,
+        &policy(&p),
+        Protector::new(LeaseKind::Current, 0),
+        tx,
+    )
+    .await;
+    assert_eq!(result, Err(IngressError::Unsupported));
+    assert!(ready.await.is_err());
+}
+
+#[tokio::test]
+async fn admission_is_rechecked_before_publishing_readiness() {
+    use tokio::sync::oneshot::error::TryRecvError;
+
+    enum Change {
+        Device,
+        Authority,
+        Network,
+        Policy,
+        Receiver,
+    }
+    for change in [
+        Change::Device,
+        Change::Authority,
+        Change::Network,
+        Change::Policy,
+        Change::Receiver,
+    ] {
+        let p = profile();
+        let rules = policy(&p);
+        let protector = Protector::new(LeaseKind::Current, 0);
+        let (identity, observed) = watch::channel(binding());
+        let (authority, rx) = watch::channel(Some(binding()));
+        let (tx, mut ready) = oneshot::channel();
+        let mut pump = std::pin::pin!(run_restricted_ingress_with_ready(
+            Unstarted(observed),
+            rx,
+            &p,
+            &rules,
+            protector.clone(),
+            tx,
+        ));
+        // A single poll on this current-thread runtime queues set_ips but
+        // cannot run the newly spawned stack to complete that request.
+        poll_fn(|cx| {
+            assert!(pump.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert!(matches!(ready.try_recv(), Err(TryRecvError::Empty)));
+        match change {
+            Change::Device => identity.send_modify(|b| b.ticket.ingress = 77.try_into().unwrap()),
+            Change::Authority => {
+                authority.send_replace(None);
+                authority.send_replace(Some(binding()));
+            }
+            Change::Network => protector.network.send_modify(|n| n.generation += 1),
+            Change::Policy => {
+                rules.update_ads_enabled(true);
+            }
+            Change::Receiver => ready.close(),
+        }
+        let expected = if matches!(change, Change::Receiver) {
+            IngressError::Unavailable
+        } else {
+            IngressError::Retired
+        };
+        assert_eq!(timeout(WAIT, pump).await.unwrap(), Err(expected));
+        assert!(ready.await.is_err());
+        assert_eq!(protector.attempted.available_permits(), 0);
+    }
+}
+
 fn local(v6: bool) -> SocketAddr {
     if v6 {
         (binding().ipv6, 51007).into()
@@ -206,7 +349,7 @@ fn local(v6: bool) -> SocketAddr {
     }
 }
 
-async fn roundtrip(v6: bool) {
+async fn roundtrip(v6: bool, lost: Option<DirectProtocol>) {
     let p = profile();
     let protector = Protector::new(LeaseKind::Current, 2);
     let client = Fixture::start(protector.clone(), p.clone(), policy(&p)).await;
@@ -238,7 +381,14 @@ async fn roundtrip(v6: bool) {
     assert_eq!(&bytes[..4], b"echo");
     assert_eq!(protector.attempted.available_permits(), 2);
     let writes = client.writes.clone();
-    client.stop().await;
+    if let Some(protocol) = lost {
+        // Neither socket has pending traffic. The permit reader alone must
+        // wake the pump and retire the still-healthy sibling as well.
+        protector.loss(protocol).cancel();
+        assert_eq!(client.task.await.unwrap(), Err(IngressError::Retired));
+    } else {
+        client.stop().await;
+    }
     assert_eq!(protector.ends.load(Ordering::SeqCst), 2);
     let at_revoke = writes.load(Ordering::SeqCst);
     udp.send_to(b"late", source).await.unwrap();
@@ -250,10 +400,42 @@ async fn roundtrip(v6: bool) {
 #[tokio::test]
 async fn dual_stack_tcp_udp_roundtrip_and_revoke_both_workers() {
     for v6 in [false, true] {
-        timeout(WAIT, roundtrip(v6))
+        timeout(WAIT, roundtrip(v6, None))
             .await
             .expect("restricted loopback pump");
     }
+}
+
+#[tokio::test]
+async fn loss_of_either_idle_permit_retires_and_joins_all_workers() {
+    for lost in [DirectProtocol::Tcp, DirectProtocol::Udp] {
+        timeout(WAIT, roundtrip(false, Some(lost)))
+            .await
+            .expect("idle lease loss");
+    }
+}
+
+#[tokio::test]
+async fn a_revoked_permit_wins_over_the_first_datagram() {
+    let p = profile();
+    let protector = Protector::new(LeaseKind::Current, 1);
+    protector.udp_loss.cancel();
+    let client = Fixture::start(protector.clone(), p.clone(), policy(&p)).await;
+    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    timeout(WAIT, async {
+        let udp = client.channel.udp_bind(local(false)).await.unwrap();
+        udp.send_to(server.local_addr().unwrap(), b"first")
+            .await
+            .unwrap();
+        assert_eq!(client.task.await.unwrap(), Err(IngressError::Retired));
+    })
+    .await
+    .unwrap();
+    assert_eq!(protector.ends.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        server.try_recv(&mut [0; 20]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[tokio::test]
@@ -295,6 +477,7 @@ async fn stale_pending_admission_cannot_publish_after_aba_or_network_loss() {
 #[tokio::test]
 async fn an_unleased_or_wrong_generation_socket_cannot_deliver() {
     for kind in [
+        LeaseKind::Unmonitored,
         LeaseKind::Unversioned,
         LeaseKind::WrongGeneration,
         LeaseKind::NoResource,
@@ -435,7 +618,7 @@ fn unsupported_profiles_and_mismatched_device_bindings_fail_before_io() {
     let (auth, rx) = watch::channel(Some(binding()));
     let open = |p: &Profile, rules: &GeoDirectPolicy, actual| {
         Gate::open(
-            actual,
+            Device::detached(actual),
             rx.clone(),
             p,
             rules,
@@ -485,7 +668,14 @@ fn deny_rules_dns_quic_and_invalid_packets_precede_socket_setup() {
     let protector = Protector::new(LeaseKind::Current, 0);
     let (_tx, rx) = watch::channel(Some(binding()));
     let rules = policy(&p);
-    let gate = Gate::open(binding(), rx, &p, &rules, protector.clone()).unwrap();
+    let gate = Gate::open(
+        Device::detached(binding()),
+        rx,
+        &p,
+        &rules,
+        protector.clone(),
+    )
+    .unwrap();
     let packet = |peer: &str| {
         crate::l4::tun_wire::udp_response(
             &NatPacket {
@@ -522,4 +712,168 @@ fn deny_rules_dns_quic_and_invalid_packets_precede_socket_setup() {
     rules.update_ads_enabled(true);
     assert!(gate.inspect(&valid).is_none());
     assert_eq!(protector.attempted.available_permits(), 0);
+}
+
+#[test]
+fn a_reused_address_cannot_restore_a_retired_device() {
+    let p = profile();
+    let device = Device::detached(binding());
+    let writes = device.writes.clone();
+    let (tx, rx) = watch::channel(binding());
+    let device = Device {
+        identity: rx,
+        ..device
+    };
+    let (_auth, authority) = watch::channel(Some(binding()));
+    let gate = Gate::open(
+        device,
+        authority,
+        &p,
+        &policy(&p),
+        Protector::new(LeaseKind::Current, 0),
+    )
+    .unwrap();
+    let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 4242));
+    // Observe a successor with the same source addresses before the owner
+    // publishes its watch update. The old queue must stay closed even if
+    // another observation looks identical to the original.
+    tx.send_modify(|actual| actual.ticket.ingress = 32.try_into().unwrap());
+    assert_eq!(deliver(&gate, peer, b"late"), Err(IngressError::Retired));
+    tx.send_replace(binding());
+    assert_eq!(deliver(&gate, peer, b"late"), Err(IngressError::Retired));
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn device_replacement_during_udp_preparation_cannot_send_on_the_old_grant() {
+    let p = profile();
+    let protector = Protector::new(LeaseKind::Current, 0);
+    let client = Fixture::start(protector.clone(), p.clone(), policy(&p)).await;
+    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    timeout(WAIT, async {
+        let udp = client.channel.udp_bind(local(false)).await.unwrap();
+        udp.send_to(server.local_addr().unwrap(), b"first")
+            .await
+            .unwrap();
+        protector.attempted.acquire().await.unwrap().forget();
+        client
+            .identity
+            .send_modify(|actual| actual.grant = GrantId(42.try_into().unwrap()));
+        protector.release.add_permits(1);
+        assert_eq!(client.task.await.unwrap(), Err(IngressError::Retired));
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        server.try_recv(&mut [0; 20]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn changed_device_rejects_a_live_worker_reply_and_releases_its_lease() {
+    let p = profile();
+    let protector = Protector::new(LeaseKind::Current, 1);
+    let client = Fixture::start(protector.clone(), p.clone(), policy(&p)).await;
+    timeout(WAIT, async {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let udp = client.channel.udp_bind(local(false)).await.unwrap();
+        udp.send_to(server.local_addr().unwrap(), b"first")
+            .await
+            .unwrap();
+        let (_, source) = server.recv_from(&mut [0; 20]).await.unwrap();
+        let before = client.writes.load(Ordering::SeqCst);
+        client
+            .identity
+            .send_modify(|actual| actual.ticket.operation = 33.try_into().unwrap());
+        server.send_to(b"late", source).await.unwrap();
+        assert_eq!(client.task.await.unwrap(), Err(IngressError::Retired));
+        assert_eq!(client.writes.load(Ordering::SeqCst), before);
+        assert_eq!(protector.ends.load(Ordering::SeqCst), 1);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_sweep_does_not_restart_a_pending_native_read() {
+    struct WaitingDevice {
+        reads: Arc<Semaphore>,
+        checked: Arc<Semaphore>,
+    }
+
+    #[async_trait::async_trait]
+    impl RestrictedDevice for WaitingDevice {
+        fn binding(&self) -> IngressBinding {
+            if self.reads.available_permits() > 0 {
+                self.checked.add_permits(1);
+            }
+            binding()
+        }
+        async fn read_packet(&self) -> Option<BytesMut> {
+            self.reads.add_permits(1);
+            std::future::pending().await
+        }
+        fn try_write_packet(&self, _: &[u8]) -> bool {
+            panic!("unexpected write")
+        }
+    }
+
+    let reads = Arc::new(Semaphore::new(0));
+    let checked = Arc::new(Semaphore::new(0));
+    let device = WaitingDevice {
+        reads: reads.clone(),
+        checked: checked.clone(),
+    };
+    let (authority, rx) = watch::channel(Some(binding()));
+    let task = AbortOnDropHandle::new(tokio::spawn(async move {
+        let p = profile();
+        run_restricted_ingress(
+            device,
+            rx,
+            &p,
+            &policy(&p),
+            Protector::new(LeaseKind::Current, 0),
+        )
+        .await
+    }));
+    // Only the periodic sweep can call binding() after this idle read starts.
+    timeout(SWEEP_INTERVAL * 2, checked.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    authority.send_replace(None);
+    assert_eq!(
+        timeout(WAIT, task).await.unwrap().unwrap(),
+        Err(IngressError::Retired)
+    );
+    assert_eq!(reads.available_permits(), 1);
+}
+
+#[tokio::test]
+async fn unchanged_network_generation_still_retires_live_leases_after_offline() {
+    let p = profile();
+    let protector = Protector::new(LeaseKind::Current, 1);
+    let client = Fixture::start(protector.clone(), p.clone(), policy(&p)).await;
+    timeout(WAIT, async {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let udp = client.channel.udp_bind(local(false)).await.unwrap();
+        udp.send_to(server.local_addr().unwrap(), b"first")
+            .await
+            .unwrap();
+        let (_, source) = server.recv_from(&mut [0; 20]).await.unwrap();
+        let before = client.writes.load(Ordering::SeqCst);
+        let previous = *protector.network.borrow();
+        protector
+            .network
+            .send_modify(|n| n.availability = PhysicalNetworkAvailability::Offline);
+        protector.network.send_replace(previous);
+        server.send_to(b"late", source).await.unwrap();
+        assert_eq!(client.task.await.unwrap(), Err(IngressError::Retired));
+        assert_eq!(client.writes.load(Ordering::SeqCst), before);
+        assert_eq!(protector.ends.load(Ordering::SeqCst), 1);
+    })
+    .await
+    .unwrap();
 }

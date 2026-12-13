@@ -888,7 +888,17 @@ async fn run_tcp_flow(
 async fn run_udp_flow(
     local: StackUdpSocket,
     physical: tokio::net::UdpSocket,
-    _lease: DirectEgressLease,
+    lease: DirectEgressLease,
+    flow: &FlowKey,
+    cancellation: &CancellationToken,
+) -> Result<(), String> {
+    let leased = (physical, lease);
+    relay_udp_flow(local, &leased.0, flow, cancellation).await
+}
+
+async fn relay_udp_flow(
+    local: StackUdpSocket,
+    physical: &tokio::net::UdpSocket,
     flow: &FlowKey,
     cancellation: &CancellationToken,
 ) -> Result<(), String> {

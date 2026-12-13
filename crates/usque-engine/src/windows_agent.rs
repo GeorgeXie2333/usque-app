@@ -592,7 +592,7 @@ impl WindowsVpnSocketProtector {
             Ok(acquired) => acquired,
             Err(error) => {
                 return Err(self
-                    .handle_socket_setup_error("ACQUIRE_DIRECT_EGRESS", error)
+                    .handle_lease_setup_error("ACQUIRE_DIRECT_EGRESS", error, expected_generation)
                     .await);
             }
         };
@@ -635,7 +635,7 @@ impl WindowsVpnSocketProtector {
             Err(error) => {
                 drop(pipe);
                 return Err(self
-                    .handle_socket_setup_error("VERIFY_PHYSICAL_NETWORK", error)
+                    .handle_lease_setup_error("VERIFY_PHYSICAL_NETWORK", error, expected_generation)
                     .await);
             }
         };
@@ -649,6 +649,14 @@ impl WindowsVpnSocketProtector {
             return Err(STALE_GENERATION_REASON.to_owned());
         }
         self.verify_generation(expected_generation, agent_generation)?;
+        if purpose == agent_v1::DirectEgressPurpose::Unspecified {
+            // The generation readback above was the last request on this
+            // dedicated pipe. Only the restricted pump polls for revocation.
+            return Ok(DirectEgressLease::hold_monitored_for_generation(
+                expected_generation,
+                move |cx| poll_direct_lease_loss(&mut pipe, cx),
+            ));
+        }
         Ok(DirectEgressLease::hold_for_generation(
             pipe,
             expected_generation,
@@ -768,6 +776,30 @@ impl WindowsVpnSocketProtector {
             }
             Err(_) => {}
         }
+    }
+
+    async fn handle_lease_setup_error(
+        &self,
+        stage: &'static str,
+        error: WindowsVpnError,
+        expected: u64,
+    ) -> String {
+        // A topology change can revoke the pipe during the readback that
+        // discovered it. Never retry the mutation or authorize that socket.
+        // Preserve a genuine transport failure if the snapshot hasn't changed.
+        if matches!(&error, WindowsVpnError::Io(e) if matches!(
+            e.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::ConnectionReset
+        )) {
+            self.refresh_physical_snapshot_after_stale().await;
+            if self.egress_generation(expected).is_err() {
+                return STALE_GENERATION_REASON.to_owned();
+            }
+        }
+        self.handle_socket_setup_error(stage, error).await
     }
 
     async fn handle_socket_setup_error(
@@ -1129,6 +1161,25 @@ fn bind_socket_to_interface(
     } else {
         Ok(())
     }
+}
+
+/// The lease pipe is silent while valid. EOF, unexpected bytes and errors
+/// all invalidate it. The owning flow retains the pipe until socket close.
+fn poll_direct_lease_loss(
+    pipe: &mut (impl tokio::io::AsyncRead + Unpin),
+    cx: &mut std::task::Context<'_>,
+) -> std::task::Poll<()> {
+    // A cooperative yield is also Pending. Do not mistake it for a silent
+    // pipe before issuing socket I/O. Exempt exactly one one-byte probe.
+    let probe = std::future::poll_fn(|cx| {
+        tokio::io::AsyncRead::poll_read(
+            std::pin::Pin::new(&mut *pipe),
+            cx,
+            &mut tokio::io::ReadBuf::new(&mut [0; 1]),
+        )
+        .map(|_| ())
+    });
+    std::pin::pin!(tokio::task::unconstrained(probe)).poll(cx)
 }
 
 fn direct_egress_interface_matches(
@@ -5234,6 +5285,43 @@ impl WindowsVpnError {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn exhausted_io_budget_cannot_hide_an_already_closed_lease() {
+        tokio::spawn(async {
+            let (mut reader, server) = tokio::io::duplex(1);
+            drop(server);
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::consume_budget().await;
+            }
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(poll_direct_lease_loss(&mut reader, &mut cx).is_ready());
+            assert!(!tokio::task::coop::has_budget_remaining());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_lease_monitor_wakes_on_eof_or_unsolicited_data() {
+        for eof in [true, false] {
+            let (mut reader, mut server) = tokio::io::duplex(4);
+            let mut loss = std::future::poll_fn(|cx| poll_direct_lease_loss(&mut reader, cx));
+            tokio::select! {
+                biased;
+                () = &mut loss => panic!("a silent lease was rejected"),
+                () = std::future::ready(()) => {}
+            }
+            if eof {
+                drop(server);
+            } else {
+                server.write_all(&[1]).await.unwrap();
+            }
+            timeout(Duration::from_secs(2), loss)
+                .await
+                .expect("lease loss");
+        }
+    }
+
     #[test]
     fn custom_exit_with_no_upstream_dns_still_advertises_the_internal_resolver() {
         let profile = Profile {

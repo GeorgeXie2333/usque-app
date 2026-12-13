@@ -7,7 +7,7 @@ use super::{
     Channel, DirectEgressLease, FlowKey, GATEWAY_IPV4, GATEWAY_IPV6, GeoDirectPolicy, GeoRoute,
     HasChannel, NatPacket, NatTable, NetstackControl, OnceListener, Profile, SWEEP_INTERVAL,
     SocketProtector, StackUdpSocket, bounded_piped, direct_netstack_config,
-    is_split_dns_client_packet, read_u16, rewrite_destination, rewrite_source, run_udp_flow,
+    is_split_dns_client_packet, read_u16, relay_udp_flow, rewrite_destination, rewrite_source,
 };
 use crate::{
     PhysicalNetworkAvailability, PhysicalNetworkSnapshot, PhysicalSocketPurpose, PreparedTcpSocket,
@@ -22,7 +22,11 @@ use std::{
     task::Poll,
     time::Duration,
 };
-use tokio::{sync::watch, task::JoinSet, time::timeout};
+use tokio::{
+    sync::{oneshot, watch},
+    task::JoinSet,
+    time::timeout,
+};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use usque_core::{
     DataPlaneMode, DnsMode, PerAppMode,
@@ -48,8 +52,11 @@ pub struct IngressBinding {
 /// Neither an app catalog item nor a caller-supplied packet constitutes proof.
 #[async_trait::async_trait]
 pub trait RestrictedDevice: Send + Sync {
+    /// Return the current immutable device identity. This runs on the I/O
+    /// path and must not block or re-enter the authorization watches.
     fn binding(&self) -> IngressBinding;
-    /// Return None on device loss. Only one reader is ever active.
+    /// Return None on device loss. Only one reader is ever active. Dropping
+    /// this future during shutdown must not leave an unowned reader behind.
     async fn read_packet(&self) -> Option<BytesMut>;
     /// Nonblocking write to this device only. Fail on a closed or full ring.
     /// Must not call back into authorization or configuration while writing.
@@ -69,6 +76,7 @@ pub enum IngressError {
 }
 
 struct Gate {
+    device: Box<dyn RestrictedDevice>,
     binding: IngressBinding,
     authority: watch::Receiver<Option<IngressBinding>>,
     physical: watch::Receiver<PhysicalNetworkSnapshot>,
@@ -81,12 +89,13 @@ struct Gate {
 
 impl Gate {
     fn open(
-        binding: IngressBinding,
+        device: impl RestrictedDevice + 'static,
         authority: watch::Receiver<Option<IngressBinding>>,
         profile: &Profile,
         policy: &GeoDirectPolicy,
         protector: Arc<dyn SocketProtector>,
     ) -> Result<Arc<Self>, IngressError> {
+        let binding = device.binding();
         let policy = policy.freeze_routing();
         if !profile.frontends.tunnel
             || profile.frontends.socks5
@@ -115,6 +124,7 @@ impl Gate {
             .subscribe_physical_network()
             .ok_or(IngressError::Unavailable)?;
         let gate = Arc::new(Self {
+            device: Box::new(device),
             binding,
             authority,
             physical,
@@ -134,25 +144,33 @@ impl Gate {
     fn current<T>(&self, remote: Option<SocketAddr>, action: impl FnOnce() -> T) -> Option<T> {
         let ticket = self.binding.ticket;
         if self.cancel.is_cancelled()
+            || self.device.binding() != self.binding
             || !self.protector.tun_direct_available()
             || self.protector.network_generation() != Some(ticket.network.get())
-            || remote
-                .is_some_and(|peer| self.protector.endpoint_family_available(peer) != Some(true))
             || !matches!(self.authority.has_changed(), Ok(false))
             || !matches!(self.physical.has_changed(), Ok(false))
         {
+            // A worker may see a mismatch before the driver notices it.
+            // A subsequent healthy observation cannot revive this epoch.
+            self.cancel.cancel();
+            return None;
+        }
+        if remote.is_some_and(|peer| self.protector.endpoint_family_available(peer) != Some(true)) {
             return None;
         }
         let authorization = self.authority.borrow();
         let network = self.physical.borrow();
-        if *authorization != Some(self.binding)
+        if self.cancel.is_cancelled()
+            || *authorization != Some(self.binding)
             || authorization.has_changed()
             || network.has_changed()
             || network.generation != ticket.network.get()
         {
+            self.cancel.cancel();
             return None;
         }
         let PhysicalNetworkAvailability::Online { ipv4, ipv6 } = network.availability else {
+            self.cancel.cancel();
             return None;
         };
         if !remote.map_or(
@@ -161,15 +179,34 @@ impl Gate {
         ) {
             return None;
         }
-        self.policy
-            .with_restricted_routing(ticket.routing.get(), action)
+        let result = self
+            .policy
+            .with_restricted_routing(ticket.routing.get(), action);
+        if result.is_none() {
+            self.cancel.cancel();
+        }
+        result
     }
 
     // Do not hold a read guard across Pending. The outer driver independently
     // listens for revocation so even idle TCP streams and paused setup exit.
-    async fn guarded<F: Future>(&self, peer: SocketAddr, operation: F) -> Option<F::Output> {
+    async fn guarded<F: Future>(
+        &self,
+        peer: SocketAddr,
+        mut lease: Option<&mut DirectEgressLease>,
+        operation: F,
+    ) -> Option<F::Output> {
         let mut operation = std::pin::pin!(operation);
         poll_fn(|cx| {
+            // Poll the lease in the socket task, never in a detached reader.
+            // A lost permit wins even if connect or a buffered write is also
+            // ready. Only the local stack queue may run without a lease.
+            if let Some(lease) = lease.as_mut()
+                && lease.poll_revoked(cx).is_ready()
+            {
+                self.cancel.cancel();
+                return Poll::Ready(None);
+            }
             self.current(Some(peer), || operation.as_mut().poll(cx).map(Some))
                 .unwrap_or(Poll::Ready(None))
         })
@@ -252,15 +289,51 @@ type Flows = Arc<Mutex<NatTable>>;
 /// Drive one exclusive device. Admission is one-shot, including when a sender
 /// closes or republishes an identical value. A replacement needs a new device,
 /// authorization, stack and return queue. Authorizing a draft is never enough.
-/// The Agent remains responsible for revoking the OS rules on all exit paths.
+///
+/// To stop, publish `None` through the original authority sender, then await
+/// this future. Every return path waits for the owned socket workers and
+/// private network stack to stop. Aborting or dropping the future does not
+/// confirm teardown. The platform must still drain its queues, confirm
+/// external permit release and revoke its OS rules on all exit paths.
 pub async fn run_restricted_ingress(
-    device: impl RestrictedDevice,
+    device: impl RestrictedDevice + 'static,
     authority: watch::Receiver<Option<IngressBinding>>,
     profile: &Profile,
     policy: &GeoDirectPolicy,
     protector: Arc<dyn SocketProtector>,
 ) -> Result<(), IngressError> {
-    let gate = Gate::open(device.binding(), authority, profile, policy, protector)?;
+    run_ingress(device, authority, profile, policy, protector, None).await
+}
+
+/// Drive an ingress with a one-shot startup receipt. The receiver gets the
+/// exact binding after stack setup and admission revalidation, before the
+/// first device read. A closed channel is a failed startup. Dropping the
+/// receiver before publication prevents this pump from forwarding.
+///
+/// The receipt only acknowledges readiness at publication time. Compare it
+/// with the still-current operation before reporting success. Keep watching
+/// the pump and use the shutdown sequence in [`run_restricted_ingress`] even
+/// if the receipt never arrives.
+pub async fn run_restricted_ingress_with_ready(
+    device: impl RestrictedDevice + 'static,
+    authority: watch::Receiver<Option<IngressBinding>>,
+    profile: &Profile,
+    policy: &GeoDirectPolicy,
+    protector: Arc<dyn SocketProtector>,
+    ready: oneshot::Sender<IngressBinding>,
+) -> Result<(), IngressError> {
+    run_ingress(device, authority, profile, policy, protector, Some(ready)).await
+}
+
+async fn run_ingress(
+    device: impl RestrictedDevice + 'static,
+    authority: watch::Receiver<Option<IngressBinding>>,
+    profile: &Profile,
+    policy: &GeoDirectPolicy,
+    protector: Arc<dyn SocketProtector>,
+    ready: Option<oneshot::Sender<IngressBinding>>,
+) -> Result<(), IngressError> {
+    let gate = Gate::open(device, authority, profile, policy, protector)?;
     let _cancel_on_drop = gate.cancel.clone().drop_guard();
     let mut auth = gate.authority.clone();
     let mut network = gate.physical.clone();
@@ -274,7 +347,21 @@ pub async fn run_restricted_ingress(
             .set_ips([IpAddr::V4(GATEWAY_IPV4), IpAddr::V6(GATEWAY_IPV6)])
             .await
             .map_err(|_| IngressError::Unavailable)?;
+        // Publish inside the same synchronous barrier as return packets.
+        // A check before set_ips or a separate check-then-send would let a
+        // concurrent replacement acknowledge a retired device.
+        let delivered = gate
+            .current(None, || {
+                ready.is_none_or(|tx| tx.send(gate.binding).is_ok())
+            })
+            .ok_or(IngressError::Retired)?;
+        if !delivered {
+            return Err(IngressError::Unavailable);
+        }
         let mut interval = tokio::time::interval(SWEEP_INTERVAL);
+        // A timer tick or completed worker must not cancel a pending device
+        // read and discard a packet that has already left the OS queue.
+        let mut incoming = gate.device.read_packet();
         loop {
             tokio::select! {
                 _ = interval.tick() => {
@@ -283,37 +370,48 @@ pub async fn run_restricted_ingress(
                 }
                 completed = workers.running.join_next(), if !workers.running.is_empty() => {
                     let completion = completed.and_then(Result::ok).ok_or(IngressError::Unavailable)?;
-                    workers.finish(completion, &flows, &gate, &device)?;
+                    workers.finish(completion, &flows, &gate)?;
                 }
-                packet = device.read_packet() => {
+                packet = &mut incoming => {
                     let packet = packet.ok_or(IngressError::Unavailable)?;
                     gate.current(None, || ()).ok_or(IngressError::Retired)?;
                     forward(&gate, &flows, &channel, &pipe.tx, &mut workers, packet).await?;
+                    // A native ring may always be ready, even if every packet
+                    // is rejected before any of Tokio's cooperative I/O.
+                    tokio::task::coop::consume_budget().await;
+                    incoming = gate.device.read_packet();
                 }
             }
         }
     };
     let result = tokio::select! {
-        _ = auth.changed() => Err(IngressError::Retired),
-        _ = network.changed() => Err(IngressError::Retired),
-        _ = &mut stack => Err(IngressError::Unavailable),
-        result = replies(&gate, &device, &flows, pipe.rx) => result,
-        result = driver => result,
+        biased;
+        _ = auth.changed() => Some(Err(IngressError::Retired)),
+        _ = network.changed() => Some(Err(IngressError::Retired)),
+        _ = gate.cancel.cancelled() => Some(Err(IngressError::Retired)),
+        _ = &mut stack => None,
+        result = replies(&gate, &flows, pipe.rx) => Some(result),
+        result = driver => Some(result),
     };
     gate.cancel.cancel();
     if let Ok(mut flows) = flows.lock() {
         flows.cancel_all();
     }
     workers.running.shutdown().await;
+    let Some(result) = result else {
+        // The select already joined this handle. Do not poll it again.
+        return Err(IngressError::Unavailable);
+    };
+    stack.abort();
+    if let Err(error) = stack.await
+        && !error.is_cancelled()
+    {
+        return Err(IngressError::Unavailable);
+    }
     result
 }
 
-async fn replies(
-    gate: &Gate,
-    device: &impl RestrictedDevice,
-    flows: &Flows,
-    mut rx: PacketReceiver,
-) -> Result<(), IngressError> {
+async fn replies(gate: &Gate, flows: &Flows, mut rx: PacketReceiver) -> Result<(), IngressError> {
     while let Some(packet) = rx.recv_async().await {
         let mut packet = packet
             .try_into_mut()
@@ -331,19 +429,14 @@ async fn replies(
                 .is_some_and(|m| !m.cancel.is_cancelled())
             && rewrite_source(&mut packet, &meta, flow.remote)
         {
-            deliver(gate, device, flow.remote, &packet)?;
+            deliver(gate, flow.remote, &packet)?;
         }
     }
     Err(IngressError::Unavailable)
 }
 
-fn deliver(
-    gate: &Gate,
-    device: &impl RestrictedDevice,
-    peer: SocketAddr,
-    packet: &[u8],
-) -> Result<(), IngressError> {
-    match gate.current(Some(peer), || device.try_write_packet(packet)) {
+fn deliver(gate: &Gate, peer: SocketAddr, packet: &[u8]) -> Result<(), IngressError> {
+    match gate.current(Some(peer), || gate.device.try_write_packet(packet)) {
         None => Err(IngressError::Retired),
         Some(false) => Err(IngressError::Unavailable),
         Some(true) => Ok(()),

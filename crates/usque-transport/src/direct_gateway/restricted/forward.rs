@@ -21,7 +21,6 @@ impl Workers {
         result: Completion,
         flows: &Flows,
         gate: &Gate,
-        device: &impl RestrictedDevice,
     ) -> Result<(), IngressError> {
         let last = self.tcp.remove(&result.id);
         if let Some(flow) = result.reset
@@ -30,7 +29,7 @@ impl Workers {
             let table = flows.lock().map_err(|_| IngressError::Unavailable)?;
             // Do not send a late reset to a replacement on the same tuple.
             if !table.forward.contains_key(&flow) {
-                deliver(gate, device, flow.remote, &packet)?;
+                deliver(gate, flow.remote, &packet)?;
             }
         }
         Ok(())
@@ -122,7 +121,7 @@ pub(super) async fn forward(
     }
     // Even a full stack queue cannot complete an old admission after revoke.
     match gate
-        .guarded(flow.remote, tx.send_owned_checked(packet.freeze()))
+        .guarded(flow.remote, None, tx.send_owned_checked(packet.freeze()))
         .await
     {
         None => Err(IngressError::Retired),
@@ -139,20 +138,22 @@ enum Worker {
 async fn open_udp(gate: &Gate, flow: &FlowKey) -> Option<(UdpSocket, DirectEgressLease)> {
     let remote = flow.remote;
     let generation = gate.binding.ticket.network.get();
-    let (socket, lease) = gate
+    let mut prepared = gate
         .protector
         .prepare_udp(remote, PhysicalSocketPurpose::Direct, generation)
         .await
         .ok()?;
-    if !lease.holds_authorization(generation) {
+    if !prepared.1.holds_authorization(generation) {
         return None;
     }
-    let physical = UdpSocket::from_std(socket).ok()?;
-    gate.guarded(remote, physical.connect(remote)).await?.ok()?;
+    let physical = UdpSocket::from_std(prepared.0).ok()?;
+    gate.guarded(remote, Some(&mut prepared.1), physical.connect(remote))
+        .await?
+        .ok()?;
     if physical.peer_addr().ok()? != remote {
         return None;
     }
-    Some((physical, lease))
+    Some((physical, prepared.1))
 }
 
 async fn serve(
@@ -165,10 +166,17 @@ async fn serve(
     match socket {
         Worker::Udp(local) => {
             gate.current(Some(peer), || ())?;
-            let (physical, lease) = timeout(SETUP_TIMEOUT, open_udp(gate, flow)).await.ok()??;
-            gate.guarded(peer, run_udp_flow(local, physical, lease, flow, cancel))
-                .await?
-                .ok()
+            // A tuple drops in field order. Keep it intact so cancellation,
+            // an I/O error and normal completion all close the physical
+            // socket before releasing its permit, outside the watch locks.
+            let mut leased = timeout(SETUP_TIMEOUT, open_udp(gate, flow)).await.ok()??;
+            gate.guarded(
+                peer,
+                Some(&mut leased.1),
+                relay_udp_flow(local, &leased.0, flow, cancel),
+            )
+            .await?
+            .ok()
         }
         Worker::Tcp(listener) => {
             // The local TCP handshake grants no physical access. Only the
@@ -179,7 +187,7 @@ async fn serve(
                 .ok()?;
             let generation = gate.binding.ticket.network.get();
             gate.current(Some(peer), || ())?;
-            let (socket, lease) = timeout(
+            let mut prepared = timeout(
                 SETUP_TIMEOUT,
                 gate.protector
                     .prepare_tcp(peer, PhysicalSocketPurpose::Direct, generation),
@@ -187,20 +195,24 @@ async fn serve(
             .await
             .ok()?
             .ok()?;
-            if !lease.holds_authorization(generation)
-                || !matches!(socket, PreparedTcpSocket::Unconnected(_))
+            if !prepared.1.holds_authorization(generation)
+                || !matches!(prepared.0, PreparedTcpSocket::Unconnected(_))
             {
                 return None;
             }
-            let mut physical = timeout(SETUP_TIMEOUT, gate.guarded(peer, socket.connect(peer)))
-                .await
-                .ok()??
-                .ok()?;
+            let mut physical = timeout(
+                SETUP_TIMEOUT,
+                gate.guarded(peer, Some(&mut prepared.1), prepared.0.connect(peer)),
+            )
+            .await
+            .ok()??
+            .ok()?;
             if physical.peer_addr().ok()? != peer {
                 return None;
             }
             gate.guarded(
                 peer,
+                Some(&mut prepared.1),
                 crate::relay::copy_bidirectional(&mut local, &mut physical),
             )
             .await?
@@ -209,7 +221,7 @@ async fn serve(
             // one-shot local listener and reverse mapping alive for delayed
             // FIN/ACKs. Dropping that listener immediately aborts the stack.
             drop(physical);
-            drop(lease);
+            drop(prepared.1);
             tokio::time::sleep(Duration::from_secs(5)).await;
             drop(local);
             Some(())
