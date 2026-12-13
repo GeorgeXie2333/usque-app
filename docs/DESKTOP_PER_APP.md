@@ -89,3 +89,32 @@ route is installed by the tests. Real platform isolation and external leak
 observations remain `not_run`. Follow the existing
 [reliability evidence rules](RELIABILITY_TESTING.md). Protected runs remain
 supplemental to the project's publication process.
+
+## Current implementation boundary
+
+The desktop transport exposes `run_restricted_ingress` for one independently
+verified Exclude device. The Engine has no production provider for that
+device yet. No preference, command-line option, IPC request or app catalog
+entry can create one. The upstream owner must bind the actual device handle
+to the Agent's admission, invalidate the watch before a policy or health
+transition, and drain the old ring before releasing OS resources.
+
+The pump owns its own userspace stack and NAT table. It accepts CONNECT-IP
+with tunnel DNS and no LAN, domain routing, Ads, proxy listeners, chain or
+DIRECT exceptions. Unsupported combinations are refused. IP REJECT and
+explicit PROXY cannot reach a physical socket. TCP and UDP each need a live
+endpoint lease issued for the exact network generation. There is no tunnel
+fallback on this ingress. Queue closure, lost authority or network changes
+end the pump. After 16,383 allocations the next new flow requires a fresh
+device epoch so delayed packets cannot be matched to recycled gateway ports.
+The backend must handle that replacement before advertising support.
+
+The Windows Agent checks physical candidates against the operation's managed
+interfaces, including index/LUID agreement. Existing recovery records still
+own only the primary adapter. The Windows identity experiment checks a held
+path from the volume root to a Win32 executable and compares the SDK App ID
+with its NT name. It runs in tests only. It does not verify real application
+admission, prevent shared-host traffic, install Connection Policy or create
+an additional adapter. Do not enable capability 67 on the strength of these
+tests. Native readback, exclusive delivery, teardown and restoration are
+still outstanding.
