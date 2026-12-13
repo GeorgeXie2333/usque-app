@@ -83,10 +83,35 @@ tunnel failure or a late packet on a retired ingress.
   separately for CONNECT-IP, L4 and every final chain frontend. Never infer
   platform support from a successful save or a loopback test.
 
-The workstation prototype uses synthetic observations and loopback sockets.
-No operating system selection rule, additional TUN, WFP session or physical
-route is installed by the tests. Real platform isolation and external leak
-observations remain `not_run`. Follow the existing
+The workstation tests use synthetic observations and loopback sockets.
+They install no selection rule, additional TUN, WFP session or physical
+route. The offline Windows trial keeps rule readback separate from delivery.
+For each address family it checks TCP, connected UDP and unconnected UDP
+from the selected image and a control image. Missing samples, a repeated
+family, stale scope or an unexpected interface require cleanup. A delivery
+match in this model cannot enable the backend.
+
+### Windows feasibility finding
+
+An isolated Windows 11 x64 experiment against the design at
+`431c63a78a8845d007bec66174929ab8e86dea21` used separate SDK test programs
+and a second VM observing two private links. The application, protocol and
+user conditions and the requested interface could be read back. Fresh TCP
+and UDP traffic from the selected application still reached the ordinary
+link. This also happened with a newly started process. Explicit binding
+could reach the other link. Testing an additional Wintun adapter did not
+establish automatic delivery either.
+
+Keep the second-ingress design disabled. Before reconsidering it, reproduce
+automatic delivery to the restricted device with an independent observer,
+then verify exclusion of other users, explicit binds and revocation of
+existing flows. Blocking a control process does not demonstrate steering.
+Do not grant a direct route based on a successful API call.
+
+The experiment tested one Windows environment with disposable probes.
+It did not exercise an integrated VPN client or a signed release candidate.
+Public network leak checks and protected release runs remain `not_run`.
+Follow the existing
 [reliability evidence rules](RELIABILITY_TESTING.md). Protected runs remain
 supplemental to the project's publication process.
 

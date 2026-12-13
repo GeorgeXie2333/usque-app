@@ -189,9 +189,31 @@ fn prepare<'a>(
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     Prepared,
-    Verified,
+    RulesMatched,
+    DeliveryMatched,
     CleanupRequired,
     Retired,
+}
+
+// Synthetic observations from the independent receiver. A successful connect,
+// a local source address or a matching provider context cannot fill these in.
+// Each pair records the selected image and a distinct control image.
+#[derive(Clone, Copy)]
+struct Delivery<'a> {
+    scope: Scope<'a>,
+    family: AddressFamily,
+    tcp: (u64, u64),
+    connected_udp: (u64, u64),
+    unconnected_udp: (u64, u64),
+}
+
+impl Delivery<'_> {
+    fn matches(self, scope: Scope<'_>, family: AddressFamily) -> bool {
+        let expected = (scope.restricted, scope.primary);
+        self.scope == scope
+            && self.family == family
+            && [self.tcp, self.connected_udp, self.unconnected_udp] == [expected; 3]
+    }
 }
 
 struct Trial<'a> {
@@ -213,7 +235,29 @@ impl Trial<'_> {
                     && actual.rules.len() == expected.len()
                     && expected.iter().all(|rule| actual.rules.contains(rule))
             }) {
-            State::Verified
+            State::RulesMatched
+        } else {
+            State::CleanupRequired
+        };
+    }
+
+    // A complete measurement for this operation must follow readback. Even a
+    // match here says nothing about explicit binds, revocation or other users.
+    fn observe_delivery(
+        &mut self,
+        current: Scope<'_>,
+        ipv4: Option<Delivery<'_>>,
+        ipv6: Option<Delivery<'_>>,
+    ) {
+        if matches!(self.state, State::CleanupRequired | State::Retired) {
+            return;
+        }
+        self.state = if self.state == State::RulesMatched
+            && current == self.plan.scope
+            && ipv4.is_some_and(|sample| sample.matches(current, AddressFamily::V4))
+            && ipv6.is_some_and(|sample| sample.matches(current, AddressFamily::V6))
+        {
+            State::DeliveryMatched
         } else {
             State::CleanupRequired
         };
@@ -297,7 +341,7 @@ fn reject_unconfirmed_identity_and_ambiguous_interfaces() {
 }
 
 #[test]
-fn exact_per_family_guards_are_required_before_verification() {
+fn exact_per_family_guards_are_required_for_rule_readback() {
     let scope = fixture();
     let mut check = trial();
     let mut actual = check.plan.clone();
@@ -330,10 +374,83 @@ fn exact_per_family_guards_are_required_before_verification() {
     }
     actual.rules.reverse();
     check.observe(scope, Some(&actual));
-    assert_eq!(check.state, State::Verified);
+    assert_eq!(check.state, State::RulesMatched);
     actual.rules[0] = actual.rules[1];
     check.observe(scope, Some(&actual));
     assert_eq!(check.state, State::CleanupRequired);
+}
+
+#[test]
+fn matching_rules_cannot_substitute_for_independent_delivery() {
+    let scope = fixture();
+    let pair = (scope.restricted, scope.primary);
+    let both_on_primary = (scope.primary, scope.primary);
+    let expected = |family| Delivery {
+        scope,
+        family,
+        tcp: pair,
+        connected_udp: pair,
+        unconnected_udp: pair,
+    };
+    let v4 = Some(expected(AddressFamily::V4));
+    let v6 = Some(expected(AddressFamily::V6));
+    let mut check = trial();
+    let rules = check.plan.clone();
+    check.observe_delivery(scope, v4, v6);
+    assert_eq!(check.state, State::CleanupRequired);
+
+    let mut check = trial();
+    check.observe(scope, Some(&rules));
+    check.observe_delivery(scope, v4, v6);
+    assert_eq!(check.state, State::DeliveryMatched);
+    check.observe(scope, Some(&rules));
+    assert_eq!(check.state, State::RulesMatched);
+    let mut stale = scope;
+    stale.ingress += 1;
+    check.observe_delivery(stale, v4, v6);
+    assert_eq!(check.state, State::CleanupRequired);
+
+    for family in [AddressFamily::V4, AddressFamily::V6] {
+        let sample = expected(family);
+        let other = if family == AddressFamily::V4 { v6 } else { v4 };
+        for incomplete in [
+            None,
+            other,
+            Some(Delivery {
+                scope: stale,
+                ..sample
+            }),
+            Some(Delivery {
+                tcp: both_on_primary,
+                ..sample
+            }),
+            Some(Delivery {
+                connected_udp: both_on_primary,
+                ..sample
+            }),
+            Some(Delivery {
+                unconnected_udp: both_on_primary,
+                ..sample
+            }),
+            Some(Delivery {
+                tcp: (scope.restricted, scope.restricted),
+                ..sample
+            }),
+        ] {
+            let mut check = trial();
+            check.observe(scope, Some(&rules));
+            assert_eq!(check.state, State::RulesMatched);
+            let (first, second) = match family {
+                AddressFamily::V4 => (incomplete, v6),
+                AddressFamily::V6 => (v4, incomplete),
+            };
+            check.observe_delivery(scope, first, second);
+            assert_eq!(check.state, State::CleanupRequired);
+            check.observe(scope, Some(&rules));
+            check.observe_delivery(scope, v4, v6);
+            assert_eq!(check.state, State::CleanupRequired);
+        }
+    }
 }
 
 #[test]
@@ -381,7 +498,7 @@ fn stale_snapshot_or_uncertain_cleanup_never_reopens_a_trial() {
         late_reply.observe(scope, Some(&stale));
         assert_eq!(late_reply.state, State::CleanupRequired);
         check.observe(scope, Some(&actual));
-        assert_eq!(check.state, State::Verified);
+        assert_eq!(check.state, State::RulesMatched);
         check.observe(changed, Some(&actual));
         assert_eq!(check.state, State::CleanupRequired);
         check.observe(scope, Some(&actual));
@@ -399,6 +516,7 @@ fn stale_snapshot_or_uncertain_cleanup_never_reopens_a_trial() {
         }));
         assert_eq!(check.state, State::Retired);
         check.observe(scope, Some(&actual));
+        check.observe_delivery(scope, None, None);
         assert_eq!(check.state, State::Retired);
     }
     let mut check = trial();
