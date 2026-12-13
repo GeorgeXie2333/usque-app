@@ -184,41 +184,55 @@ fn available(pipe: &impl AsRawHandle) -> io::Result<Option<usize>> {
     }
 }
 
-// Support only the observed English format. Never infer a positive value
-// from an exit code, a translated substring or a partial/truncated record.
+// netsh can use a different language without a console. Require the active
+// store header and its matching label. Never infer a positive value from
+// a successful exit, the persistent store or an arbitrary translated value.
 fn parse(bytes: &[u8]) -> RoutePolicyStatus {
     use RoutePolicyStatus::{Disabled, Enabled, Unknown};
-    if bytes.len() > MAX_BYTES
-        || !bytes.ends_with(b"\n")
-        || !bytes
-            .iter()
-            .all(|b| b.is_ascii_graphic() || b" \t\r\n".contains(b))
-    {
+    if bytes.len() > MAX_BYTES || !bytes.ends_with(b"\n") {
         return Unknown;
     }
     let Ok(output) = std::str::from_utf8(bytes) else {
         return Unknown;
     };
+    if output
+        .lines()
+        .any(|line| line.chars().any(|c| c.is_control() && c != '\t'))
+    {
+        return Unknown;
+    }
+    let mut lines = output.lines().filter(|line| !line.trim_ascii().is_empty());
+    let Some(header) = lines.next() else {
+        return Unknown;
+    };
+    let label = match header.trim_matches([' ', '\t']) {
+        "Querying active state..." if output.is_ascii() => "Route Policies",
+        "查询活动状态..." => "路由策略",
+        _ => return Unknown,
+    };
     let mut found = None;
-    for line in output.lines() {
-        let lowercase = line
+    for line in lines {
+        let compact = line
             .split_ascii_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+            .collect::<String>()
             .to_ascii_lowercase();
-        if lowercase.contains("persistent") || line.contains('\r') {
+        if compact.contains("persistent")
+            || compact.contains("querying")
+            || compact.contains("持久")
+            || compact.contains("查询活动状态")
+        {
             return Unknown;
         }
-        if !lowercase.contains("route policies") {
+        if !compact.contains("routepolicies") && !compact.contains("路由策略") {
             continue;
         }
         let Some((name, value)) = line.split_once(':') else {
             return Unknown;
         };
-        if found.is_some() || !name.trim().eq_ignore_ascii_case("Route Policies") {
+        if found.is_some() || !name.trim_ascii().eq_ignore_ascii_case(label) {
             return Unknown;
         }
-        found = match value.trim() {
+        found = match value.trim_ascii() {
             v if v.eq_ignore_ascii_case("enabled") => Some(Enabled),
             v if v.eq_ignore_ascii_case("disabled") => Some(Disabled),
             _ => return Unknown,
@@ -252,12 +266,14 @@ mod tests {
 
     #[test]
     fn require_a_single_unambiguous_active_value() {
+        let header = b"Querying active state...\r\n";
+        let english = |body: &[u8]| parse(&[header.as_slice(), body].concat());
         assert_eq!(
-            parse(b"Route Policies                      : disabled\r\n"),
+            english(b"Route Policies                      : disabled\r\n"),
             Disabled
         );
         assert_eq!(
-            parse(b"Source Routing Behavior : dontforward\r\nRoute Policies : enabled\r\n"),
+            english(b"Source Routing Behavior : dontforward\r\nRoute Policies : enabled\r\n"),
             Enabled
         );
         for invalid in [
@@ -277,11 +293,35 @@ mod tests {
             b"Route Policies : enabled\n\xff\n",
             "路由策略 : 启用\n".as_bytes(),
         ] {
-            assert_eq!(parse(invalid), Unknown);
+            assert_eq!(english(invalid), Unknown);
         }
         let mut too_large = vec![b' '; MAX_BYTES];
         too_large.extend_from_slice(b"Route Policies : enabled\n");
-        assert_eq!(parse(&too_large), Unknown);
+        assert_eq!(english(&too_large), Unknown);
+    }
+
+    #[test]
+    fn require_matching_active_header_and_label_even_without_a_console() {
+        for (value, expected) in [("enabled", Enabled), ("disabled", Disabled)] {
+            let body = format!(
+                "查询活动状态...\r\n\r\n常规全局参数\r\n路由策略                      : {value}\r\n当前全局统计数据\r\n"
+            );
+            assert_eq!(parse(body.as_bytes()), expected);
+        }
+        for invalid in [
+            "Route Policies : enabled\n",
+            "查询持久存储...\n路由策略 : enabled\n",
+            "查询活动状态...\n路由策略 : 已启用\n",
+            "查询活动状态...\nRoute Policies : enabled\n",
+            "查询活动状态...\n路由策略 : enabled\nRoute Policies : disabled\n",
+            "查询活动状态...\n路由策略 : enabled\n路 由 策 略 : disabled\n",
+            "Querying active state...\n路由策略 : enabled\n",
+            "Querying active state...\nRoute Policies : enabled\nQuerying active state...\n",
+            "查询活动状态...\n路由策略 : enabled\n查询持久存储...\n",
+            "查询活动状态...\n路由策略 : enabled\n\u{0b}\n",
+        ] {
+            assert_eq!(parse(invalid.as_bytes()), Unknown, "{invalid:?}");
+        }
     }
 
     // Re-enter only this fixture in the unit test binary. No host networking
@@ -300,7 +340,9 @@ mod tests {
             return;
         };
         let mut output = io::stdout().lock();
-        output.write_all(b"\nRoute Policies : enabled\n").unwrap();
+        output
+            .write_all(b"\nQuerying active state...\nRoute Policies : enabled\n")
+            .unwrap();
         match mode.as_str() {
             "ok" => {}
             "stderr" => eprintln!("simulated query error"),
@@ -324,7 +366,9 @@ mod tests {
         };
         let budget = Duration::from_secs(5);
         let bytes = run(fixture("ok"), budget).expect("read complete child output");
-        assert_eq!(parse(&bytes), Enabled);
+        // libtest adds its own banner before the fixture's stdout.
+        let start = bytes.windows(8).position(|w| w == b"Querying").unwrap();
+        assert_eq!(parse(&bytes[start..]), Enabled);
         for mode in ["failed", "stderr", "overflow"] {
             assert!(run(fixture(mode), budget).is_none(), "{mode}");
         }

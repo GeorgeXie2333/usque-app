@@ -150,9 +150,11 @@ for the restricted packet ring. There is no automatic selection rule.
    ownership and write access, and compares the SDK App ID with the NT
    path. These checks cannot identify the origin of a shared host's traffic.
 2. The Agent queries the active IPv4 and IPv6 stores through the protected
-   system copy of `netsh.exe`. Both must report enabled in the recognized
-   English format. Localized, missing, conflicting, oversized or late output
-   fails closed. The Agent never changes either global setting.
+   system copy of `netsh.exe`. Both must report enabled. The parser requires
+   an active-store header with a matching English or UTF-8 Simplified Chinese
+   field label. A hidden process may use a different language from a console
+   on the same machine. Unsupported, missing, conflicting, oversized or late
+   output fails closed. The Agent never changes either global setting.
 3. Staging requires the active operation, matching journal generation,
    managed primary device and live packet and tunnel leases. It refuses
    outstanding egress permits, probes and endpoint candidate sets. Keeping
@@ -167,6 +169,14 @@ for the restricted packet ring. There is no automatic selection rule.
    the service mutation lock. The old lease cannot retire a successor even
    if Windows reuses numeric interface identifiers. See the
    [recovery journal contract](windows-lifecycle.md#restricted-device-recovery).
+
+To check the actual read-only preflight, build the Windows tests with the
+[Windows Rust helper](../CONTRIBUTING.md#windows-rust-and-msi-authoring).
+Run the Agent library test executable printed by that command with
+`--ignored --exact windows::server::tests::pipe_reuse_tests::authenticated_preflight_matches_both_active_stores`.
+It uses a local test pipe and the system `where.exe` as a file fixture. It
+does not execute that image or require enabling policy routing. Avoid running
+the entire ignored suite on a workstation. Other fixtures require isolation.
 
 ### Transport and revocation
 

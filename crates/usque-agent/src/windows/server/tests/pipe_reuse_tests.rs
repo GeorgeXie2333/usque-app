@@ -4,6 +4,43 @@ use tokio::time::timeout;
 
 const TEST_WAIT: Duration = Duration::from_secs(5);
 
+// Explicit, read-only integration fixture. Run alone to avoid competing with
+// tests of the single preflight worker. No Wintun library or VPN is started.
+#[tokio::test]
+#[ignore = "requires a supported active-store locale, protected System32 and a local account SID"]
+async fn authenticated_preflight_matches_both_active_stores() {
+    use crate::windows::wfp::connection_policy::{
+        PreflightError, RoutePolicyStatus, preflight, route_policies,
+    };
+    let name = format!("{AGENT_PIPE_NAME}.preflight-{}", Uuid::new_v4());
+    let server = create_agent_pipe(&name, true).unwrap();
+    let client = ClientOptions::new().open(&name).unwrap();
+    server.connect().await.unwrap();
+    let policy = CallerPolicy::new(vec![std::env::current_exe().unwrap()], None, true).unwrap();
+    let owner = authenticate_named_pipe(server.as_raw_handle(), &policy).expect("test pipe caller");
+    let path = format!(
+        r"{}\System32\where.exe",
+        std::env::var("SystemRoot").unwrap()
+    );
+    let expected = route_policies().await;
+    assert_ne!(expected.ipv4, RoutePolicyStatus::Unknown);
+    assert_ne!(expected.ipv6, RoutePolicyStatus::Unknown);
+    if expected.ipv4 == RoutePolicyStatus::Enabled && expected.ipv6 == RoutePolicyStatus::Enabled {
+        let candidate = preflight(&owner, &path).await.unwrap();
+        candidate.recheck().await.unwrap();
+    } else {
+        assert_eq!(
+            preflight(&owner, &path).await.err(),
+            Some(PreflightError::RoutePolicies(expected))
+        );
+    }
+    assert_eq!(
+        preflight(&owner, r"C:\invalid\..\test.exe").await.err(),
+        Some(PreflightError::Image)
+    );
+    drop(client);
+}
+
 #[tokio::test]
 async fn forced_device_retirement_invalidates_grants_even_if_the_mutation_later_fails() {
     for tunnel_eof in [false, true] {
