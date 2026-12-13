@@ -194,6 +194,17 @@ rules still apply to traffic entering its engine. LAN/system exclusions,
 Android apps outside the VPN (apps left unselected by **Proxy only selected
 apps** or selected by **Bypass selected apps**) and tunnel control traffic
 never enter the engine, so these rules, Ads and Usque DNS do not apply to them.
+On Windows, macOS, and Linux, **Settings → Per-app proxy** offers the same
+**All apps use the VPN**, **Proxy only selected apps**, and **Bypass selected
+apps** modes using canonical executable or `.app` bundle paths (stored per
+device in `per-app-proxy.json`, independent of accounts). Desktop per-app
+filtering attributes new TCP and UDP TUN flows to their owning executable via
+userspace socket-owner lookup (Windows IP Helper API, macOS `libproc`, Linux
+`/proc/net` + `/proc`) and routes bypassed apps through the protected direct
+gateway without kernel drivers or Apple Network Extension entitlements. Flows
+whose owner cannot be attributed fail closed into the tunnel; system DNS
+daemons (`Dnscache`, `mDNSResponder`, `systemd-resolved`) do not preserve
+originating app identity, and non-TCP/UDP protocols retain the tunnel path.
 This is not a system-wide firewall or TLS inspection feature.
 
 Configuration schema 24 migrates legacy domain/CIDR bypass targets to DIRECT

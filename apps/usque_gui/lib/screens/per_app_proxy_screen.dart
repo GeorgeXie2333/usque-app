@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -22,6 +22,7 @@ class PerAppProxyScreen extends StatefulWidget {
 
 class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   final TextEditingController _search = TextEditingController();
+  final TextEditingController _customPath = TextEditingController();
   // Each mode edits its own draft; switching modes never moves a selection.
   final Set<String> _included = <String>{};
   final Set<String> _bypassed = <String>{};
@@ -33,6 +34,8 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   String? _loadError;
   bool _saving = false;
   String? _saveError;
+
+  bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
 
   @override
   void initState() {
@@ -47,6 +50,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   @override
   void dispose() {
     _search.dispose();
+    _customPath.dispose();
     super.dispose();
   }
 
@@ -58,8 +62,10 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         _apps = apps;
         _loading = false;
       });
-      for (final app in apps) {
-        unawaited(_loadIcon(app.packageName));
+      if (_isAndroid) {
+        for (final app in apps) {
+          unawaited(_loadIcon(app.packageName));
+        }
       }
     } on Object catch (error) {
       if (!mounted) return;
@@ -78,7 +84,19 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
 
   List<InstalledAppInfo> get _visible {
     final query = _search.text.trim().toLowerCase();
-    return _apps
+    final known = <String>{for (final app in _apps) app.packageName};
+    final customEntries = <InstalledAppInfo>[
+      if (!_isAndroid)
+        for (final path in _selected)
+          if (!known.contains(path))
+            InstalledAppInfo(
+              packageName: path,
+              label: _basenameOf(path),
+              isSystem: false,
+              hasInternet: true,
+            ),
+    ]..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+    return <InstalledAppInfo>[...customEntries, ..._apps]
         .where((app) {
           if (!app.hasInternet) return false;
           if (!_showSystem && app.isSystem) return false;
@@ -89,6 +107,14 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         .toList(growable: false);
   }
 
+  static String _basenameOf(String path) {
+    final parts = path
+        .split(RegExp(r'[/\\]'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+    return parts.isEmpty ? path : parts.last;
+  }
+
   bool get _enabled => _mode != PerAppMode.off;
 
   /// The draft the selected mode edits; OFF edits no list.
@@ -97,7 +123,10 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
 
   bool get _canSave {
     if (!_enabled) return true;
-    return PerAppProxySettings.sanitizePackages(_selected).isNotEmpty;
+    return PerAppProxySettings.sanitizePackages(
+      _selected,
+      desktopPaths: !_isAndroid,
+    ).isNotEmpty;
   }
 
   String _modeHelp(PerAppMode mode) =>
@@ -107,14 +136,36 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         PerAppMode.exclude => 'per_app_bypass_help',
       });
 
+  void _addCustomDesktopPath() {
+    final candidate = _customPath.text.trim();
+    if (!PerAppProxySettings.isValidDesktopPath(candidate)) {
+      setState(() {
+        _saveError = widget.controller.strings.get('error_generic');
+      });
+      return;
+    }
+    setState(() {
+      _selected.add(candidate);
+      _customPath.clear();
+      _saveError = null;
+    });
+  }
+
   Future<void> _save() async {
     if (_saving) return;
+    final desktopPaths = !_isAndroid;
     final next = PerAppProxySettings(
       mode: _mode,
-      packageNames: PerAppProxySettings.sanitizePackages(_included),
-      bypassPackageNames: PerAppProxySettings.sanitizePackages(_bypassed),
+      packageNames: PerAppProxySettings.sanitizePackages(
+        _included,
+        desktopPaths: desktopPaths,
+      ),
+      bypassPackageNames: PerAppProxySettings.sanitizePackages(
+        _bypassed,
+        desktopPaths: desktopPaths,
+      ),
     );
-    if (next.validationError() != null) {
+    if (next.validationError(desktopPaths: desktopPaths) != null) {
       return;
     }
     setState(() {
@@ -181,18 +232,19 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                   )
                 : null,
           ),
-          BannerSlot(
-            child: _enabled
-                ? WarningBanner(
-                    title: strings.get('lockdown'),
-                    message: strings.get(
-                      _mode == PerAppMode.exclude
-                          ? 'per_app_bypass_lockdown_help'
-                          : 'per_app_proxy_lockdown_help',
-                    ),
-                  )
-                : null,
-          ),
+          if (_isAndroid)
+            BannerSlot(
+              child: _enabled
+                  ? WarningBanner(
+                      title: strings.get('lockdown'),
+                      message: strings.get(
+                        _mode == PerAppMode.exclude
+                            ? 'per_app_bypass_lockdown_help'
+                            : 'per_app_proxy_lockdown_help',
+                      ),
+                    )
+                  : null,
+            ),
           PanelStack(
             children: <Widget>[
               // Rows and fields use the shared row inset, so they line up
@@ -217,6 +269,43 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                           ),
                           onChanged: (_) => setState(() {}),
                         ),
+                        if (!_isAndroid) ...<Widget>[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: TextField(
+                                  key: const ValueKey('per-app-add-path-input'),
+                                  controller: _customPath,
+                                  enabled: !_saving,
+                                  decoration: InputDecoration(
+                                    hintText:
+                                        defaultTargetPlatform ==
+                                            TargetPlatform.windows
+                                        ? r'C:\Program Files\App\app.exe'
+                                        : defaultTargetPlatform ==
+                                              TargetPlatform.macOS
+                                        ? '/Applications/App.app'
+                                        : '/usr/bin/app',
+                                    prefixIcon: const Icon(
+                                      LucideIcons.folderPlus,
+                                    ),
+                                  ),
+                                  onSubmitted: (_) => _addCustomDesktopPath(),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton.tonalIcon(
+                                key: const ValueKey('per-app-add-path-button'),
+                                onPressed: _saving
+                                    ? null
+                                    : _addCustomDesktopPath,
+                                icon: const Icon(LucideIcons.plus),
+                                label: Text(strings.get('routing_add')),
+                              ),
+                            ],
+                          ),
+                        ],
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text(strings.get('per_app_show_system')),

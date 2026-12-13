@@ -297,6 +297,7 @@ pub(crate) struct DirectGatewayRouter {
     dns_hints: Arc<DnsRouteCache>,
     rejection_tx: mpsc::Sender<Bytes>,
     rejector: crate::routing_reject::RoutingRejector,
+    process_lookup: Arc<dyn crate::process_lookup::SocketOwnerLookup>,
     #[cfg(test)]
     tcp_metrics: ts_netstack_smoltcp::netcore::TcpBufferMetrics,
 }
@@ -388,6 +389,7 @@ impl DirectGatewayRouter {
                     dns_hints: Arc::new(DnsRouteCache::default()),
                     rejection_tx,
                     rejector: Default::default(),
+                    process_lookup: crate::process_lookup::platform_socket_owner_lookup(),
                     #[cfg(test)]
                     tcp_metrics: Default::default(),
                 },
@@ -493,11 +495,20 @@ impl DirectGatewayRouter {
                 dns_hints,
                 rejection_tx,
                 rejector: Default::default(),
+                process_lookup: crate::process_lookup::platform_socket_owner_lookup(),
                 #[cfg(test)]
                 tcp_metrics: _tcp_metrics,
             },
             incoming_rx,
         ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_process_lookup(
+        &mut self,
+        lookup: Arc<dyn crate::process_lookup::SocketOwnerLookup>,
+    ) {
+        self.process_lookup = lookup;
     }
 
     /// Returns true when the packet was consumed by the direct gateway.
@@ -519,8 +530,19 @@ impl DirectGatewayRouter {
         let admitted_flow = existing.is_some();
         let internal_dns =
             self.split_dns.is_some() && parsed.as_ref().is_some_and(is_split_dns_client_packet);
+        let per_app_direct = existing.is_none()
+            && !internal_dns
+            && parsed.as_ref().is_some_and(|parsed| {
+                matches!(parsed.protocol, 6 | 17)
+                    && routing.per_app_route(
+                        parsed.protocol,
+                        SocketAddr::new(parsed.source, parsed.source_port),
+                        self.process_lookup.as_ref(),
+                    ) == usque_core::PerAppRouteDecision::Direct
+            });
         if existing.is_none()
             && !internal_dns
+            && !per_app_direct
             && crate::routing_reject::destination(packet).is_some_and(|ip| routing.rejects_ip(ip))
         {
             if let Some(reply) = self.rejector.reply(packet) {
@@ -545,7 +567,7 @@ impl DirectGatewayRouter {
             return false;
         }
         let split_dns_client = self.split_dns.is_some() && is_split_dns_client_packet(&parsed);
-        let route = if existing.is_some() {
+        let route = if existing.is_some() || per_app_direct {
             GeoRoute::Direct
         } else {
             self.dns_hints.route_ip(
@@ -1931,6 +1953,80 @@ mod tests {
         assert_eq!(snapshot.fallback_unsupported_target, 0);
         assert_eq!(snapshot.flow_failures, 0);
         assert!(gateway.flows.lock().unwrap().forward.is_empty());
+    }
+
+    #[tokio::test]
+    async fn per_app_include_and_exclude_route_via_direct_gateway() {
+        use std::sync::Mutex as StdMutex;
+        use usque_core::{PerAppMode, PerAppProxySettings, RoutingAction::Reject};
+
+        struct StubLookup(StdMutex<Option<String>>);
+        impl crate::process_lookup::SocketOwnerLookup for StubLookup {
+            fn lookup_executable(&self, _protocol: u8, _local: SocketAddr) -> Option<String> {
+                self.0.lock().unwrap().clone()
+            }
+        }
+
+        let app_a = if cfg!(windows) {
+            r"C:\Program Files\Browser\browser.exe".to_owned()
+        } else {
+            "/usr/bin/browser".to_owned()
+        };
+        let app_b = if cfg!(windows) {
+            r"C:\Program Files\Other\other.exe".to_owned()
+        } else {
+            "/usr/bin/other".to_owned()
+        };
+
+        let (mut gateway, protector, _incoming) =
+            diagnostic_gateway(&[("198.51.100.5/32", Reject)], true).await;
+        let lookup = Arc::new(StubLookup(StdMutex::new(Some(app_a.clone()))));
+        gateway.set_process_lookup(lookup.clone());
+
+        // Exclude mode: app_a bypasses tunnel (even past an IP REJECT rule), hitting protector.
+        gateway
+            .policy
+            .update_per_app(&PerAppProxySettings {
+                mode: PerAppMode::Exclude,
+                included_apps: vec![],
+                excluded_apps: vec![app_a.clone()],
+            })
+            .unwrap();
+        let mut pkt = diagnostic_datagram("198.51.100.5:443".parse().unwrap());
+        let _ = gateway.route_outgoing(&mut pkt).await;
+        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 1);
+
+        // Non-excluded app_b stays in normal rules (gets rejected by 198.51.100.5/32).
+        *lookup.0.lock().unwrap() = Some(app_b.clone());
+        let mut pkt = diagnostic_datagram("198.51.100.5:443".parse().unwrap());
+        assert!(gateway.route_outgoing(&mut pkt).await);
+        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 1);
+
+        // Include mode: only app_a uses VPN; app_b goes direct via protector.
+        gateway
+            .policy
+            .update_per_app(&PerAppProxySettings {
+                mode: PerAppMode::Include,
+                included_apps: vec![app_a.clone()],
+                excluded_apps: vec![],
+            })
+            .unwrap();
+        *lookup.0.lock().unwrap() = Some(app_b);
+        let mut pkt = diagnostic_datagram("203.0.113.10:443".parse().unwrap());
+        let _ = gateway.route_outgoing(&mut pkt).await;
+        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 2);
+
+        // Selected app_a stays in tunnel (no direct protect call).
+        *lookup.0.lock().unwrap() = Some(app_a);
+        let mut pkt = diagnostic_datagram("203.0.113.10:443".parse().unwrap());
+        assert!(!gateway.route_outgoing(&mut pkt).await);
+        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 2);
+
+        // Unattributable socket fails closed into tunnel (no direct protect call).
+        *lookup.0.lock().unwrap() = None;
+        let mut pkt = diagnostic_datagram("203.0.113.10:443".parse().unwrap());
+        assert!(!gateway.route_outgoing(&mut pkt).await);
+        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

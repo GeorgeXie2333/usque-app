@@ -220,7 +220,7 @@ impl ControlService {
         let mut ads_revision = String::new();
         let result = async {
             let selected = self.prepare_gate_selection(profile)?;
-            let policy = Arc::new(crate::load_geo_direct_policy(profile, &self.cache_dir)?);
+            let policy = Arc::new(self.load_runtime_geo_policy(profile)?);
             ads_revision = policy.ads_revision().unwrap_or_default().to_owned();
             match &mut active.runtime {
                 #[cfg(target_os = "macos")]

@@ -159,7 +159,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         GeoDirectSettingsScreen(controller: controller),
                       ),
                     ),
-                    if (android)
+                    if (android ||
+                        (controller.engineCapabilities?.perAppProxy ?? false))
                       LinkRow(
                         icon: LucideIcons.layers3,
                         title: strings.get('per_app_proxy'),

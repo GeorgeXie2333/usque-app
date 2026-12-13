@@ -28,6 +28,12 @@ impl ProxyRuntime {
     pub fn update_ads_enabled(&self, enabled: bool) {
         self.inner().update_ads_enabled(enabled);
     }
+    pub fn update_per_app(
+        &self,
+        settings: &usque_core::PerAppProxySettings,
+    ) -> Result<(), usque_core::PerAppError> {
+        self.inner().update_per_app(settings)
+    }
     pub fn prepare_routing_update(
         &self,
         profile: &Profile,

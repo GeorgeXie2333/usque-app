@@ -795,6 +795,21 @@ impl ActiveRuntime {
         }
     }
 
+    pub(crate) fn update_per_app(
+        &self,
+        settings: &usque_core::PerAppProxySettings,
+    ) -> Result<(), usque_core::PerAppError> {
+        match self {
+            Self::Proxy(r) => r.runtime.update_per_app(settings),
+            #[cfg(target_os = "macos")]
+            Self::MacVpn(_) => Ok(()),
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            Self::Vpn(r) => r.update_per_app(settings),
+            #[cfg(test)]
+            Self::Harness(r) => r.routing_policy.update_per_app(settings),
+        }
+    }
+
     pub(crate) fn prepare_routing_update(
         &self,
         profile: &Profile,

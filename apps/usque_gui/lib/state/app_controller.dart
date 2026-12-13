@@ -1193,11 +1193,16 @@ class AppController extends ChangeNotifier {
         lastError = strings.get('hide_recents_failed');
       }
     }
-    try {
-      final perApp = await _engine.perAppProxy();
-      if (_disposed || dataGeneration != _dataGeneration) return;
-      perAppProxy = perApp;
-    } on Object {
+    if (defaultTargetPlatform == TargetPlatform.android ||
+        (engineCapabilities?.perAppProxy ?? false)) {
+      try {
+        final perApp = await _engine.perAppProxy();
+        if (_disposed || dataGeneration != _dataGeneration) return;
+        perAppProxy = perApp;
+      } on Object {
+        perAppProxy = const PerAppProxySettings();
+      }
+    } else {
       perAppProxy = const PerAppProxySettings();
     }
     if (_engine.supportsSnapshotEvents) {
@@ -1443,7 +1448,20 @@ class AppController extends ChangeNotifier {
           !_clearing &&
           value != null) {
         engineCapabilities = value;
-        _notifyListeners();
+        if (defaultTargetPlatform != TargetPlatform.android &&
+            value.perAppProxy) {
+          try {
+            final perApp = await _engine.perAppProxy();
+            if (!_disposed && generation == _dataGeneration && !_clearing) {
+              perAppProxy = perApp;
+            }
+          } on Object {
+            // Keep default per-app state when an older engine omits the RPC.
+          }
+        }
+        if (!_disposed && generation == _dataGeneration && !_clearing) {
+          _notifyListeners();
+        }
       }
     } on Object {
       // Older engines have no optional quality surface.

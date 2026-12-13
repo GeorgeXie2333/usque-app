@@ -47,6 +47,7 @@ mod path_socket;
 mod pin_refresh;
 mod pmtu;
 mod port_allocator;
+pub mod process_lookup;
 mod proxy;
 mod proxy_exit;
 mod proxy_udp;

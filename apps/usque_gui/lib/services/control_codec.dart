@@ -210,6 +210,8 @@ class ControlCodec {
       ProtonVpnResult? protonVpn;
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
+      PerAppProxySettings? perAppProxy;
+      List<InstalledAppInfo>? installedApps;
       while (!reader.isDone) {
         final field = reader.field();
         switch (field.number) {
@@ -253,6 +255,10 @@ class ControlCodec {
             scenario = _decodeChainJson(reader.message(field));
           case 30:
             endpointSubscription = _decodeChainJson(reader.message(field));
+          case 31:
+            perAppProxy = _decodePerAppProxy(reader.message(field));
+          case 32:
+            installedApps = _decodeInstalledApps(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -299,6 +305,8 @@ class ControlCodec {
         protonVpn: protonVpn,
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
+        perAppProxy: perAppProxy,
+        installedApps: installedApps,
       );
     } on FormatException catch (error) {
       throw _invalidIpcResponse(error);
@@ -453,6 +461,8 @@ class ControlResponse {
     this.protonVpn,
     this.initialIdentityState,
     this.sensitiveClipboard,
+    this.perAppProxy,
+    this.installedApps,
   });
 
   final EngineSnapshot? snapshot;
@@ -473,6 +483,75 @@ class ControlResponse {
   final ProtonVpnResult? protonVpn;
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;
+  final PerAppProxySettings? perAppProxy;
+  final List<InstalledAppInfo>? installedApps;
+}
+
+PerAppProxySettings _decodePerAppProxy(_ProtoReader reader) {
+  var mode = PerAppMode.off;
+  final included = <String>[];
+  final excluded = <String>[];
+  while (!reader.isDone) {
+    final field = reader.field();
+    switch (field.number) {
+      case 1:
+        mode = switch (reader.varint(field)) {
+          2 => PerAppMode.include,
+          3 => PerAppMode.exclude,
+          _ => PerAppMode.off,
+        };
+      case 2:
+        included.add(reader.string(field));
+      case 3:
+        excluded.add(reader.string(field));
+      default:
+        reader.skip(field);
+    }
+  }
+  return PerAppProxySettings(
+    mode: mode,
+    packageNames: List<String>.unmodifiable(included),
+    bypassPackageNames: List<String>.unmodifiable(excluded),
+  );
+}
+
+List<InstalledAppInfo> _decodeInstalledApps(_ProtoReader reader) {
+  final apps = <InstalledAppInfo>[];
+  while (!reader.isDone) {
+    final field = reader.field();
+    if (field.number == 1) {
+      final entry = reader.message(field);
+      var id = '';
+      var label = '';
+      var isSystem = false;
+      while (!entry.isDone) {
+        final item = entry.field();
+        switch (item.number) {
+          case 1:
+            id = entry.string(item);
+          case 2:
+            label = entry.string(item);
+          case 3:
+            isSystem = entry.varint(item) != 0;
+          default:
+            entry.skip(item);
+        }
+      }
+      if (id.isNotEmpty) {
+        apps.add(
+          InstalledAppInfo(
+            packageName: id,
+            label: label.isEmpty ? id : label,
+            isSystem: isSystem,
+            hasInternet: true,
+          ),
+        );
+      }
+    } else {
+      reader.skip(field);
+    }
+  }
+  return List<InstalledAppInfo>.unmodifiable(apps);
 }
 
 class SensitiveClipboardValue {
@@ -1956,6 +2035,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var endpointSubscriptionProbe = false;
   var endpointSubscriptionConnectedTunProbe = false;
   var warpConfigImport = false;
+  var perAppProxy = false;
   while (!reader.isDone) {
     final field = reader.field();
     switch (field.number) {
@@ -2065,6 +2145,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         endpointSubscriptionConnectedTunProbe = reader.varint(field) != 0;
       case 64:
         warpConfigImport = reader.varint(field) != 0;
+      case 65:
+        perAppProxy = reader.varint(field) != 0;
       case 24:
         final values = field.wireType == 2 ? reader.message(field) : null;
         if (values != null && values.isDone) break;
@@ -2132,6 +2214,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     endpointSubscriptionConnectedTunProbe:
         endpointSubscriptionConnectedTunProbe,
     warpConfigImport: warpConfigImport,
+    perAppProxy: perAppProxy,
   );
 }
 

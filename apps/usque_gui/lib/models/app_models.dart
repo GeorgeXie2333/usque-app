@@ -557,9 +557,11 @@ class PerAppProxySettings {
 
   static const int maxPackages = 1024;
   static const int maxPackageLength = 256;
+  static const int maxDesktopPathLength = 4096;
   static final RegExp packageNamePattern = RegExp(
     r'^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$',
   );
+  static final RegExp _windowsDrivePattern = RegExp(r'^[A-Za-z]:[\\/]');
 
   final PerAppMode mode;
 
@@ -596,9 +598,30 @@ class PerAppProxySettings {
     );
   }
 
+  static bool isValidDesktopPath(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed.length > maxDesktopPathLength) {
+      return false;
+    }
+    for (final unit in trimmed.codeUnits) {
+      if (unit == 0 || unit < 0x20 || unit == 0x7f) {
+        return false;
+      }
+    }
+    final isPosix = trimmed.startsWith('/') && trimmed.length > 1;
+    final isWindowsDrive =
+        _windowsDrivePattern.hasMatch(trimmed) && trimmed.length > 3;
+    final isUnc = trimmed.startsWith(r'\\') && trimmed.length > 3;
+    if (!isPosix && !isWindowsDrive && !isUnc) {
+      return false;
+    }
+    return !trimmed.split(RegExp(r'[/\\]')).any((part) => part == '..');
+  }
+
   static List<String> sanitizePackages(
     Iterable<String> names, {
     String? selfPackage,
+    bool desktopPaths = false,
   }) {
     final sanitized = names
         .map((name) => name.trim())
@@ -606,8 +629,10 @@ class PerAppProxySettings {
           (name) =>
               name.isNotEmpty &&
               name != selfPackage &&
-              name.length <= maxPackageLength &&
-              packageNamePattern.hasMatch(name),
+              (desktopPaths
+                  ? isValidDesktopPath(name)
+                  : name.length <= maxPackageLength &&
+                        packageNamePattern.hasMatch(name)),
         )
         .toSet()
         .toList();
@@ -615,7 +640,7 @@ class PerAppProxySettings {
     return List<String>.unmodifiable(sanitized);
   }
 
-  String? validationError({String? selfPackage}) {
+  String? validationError({String? selfPackage, bool desktopPaths = false}) {
     for (final names in [packageNames, bypassPackageNames]) {
       if (names.length > maxPackages) {
         return 'INVALID_ARGUMENT';
@@ -624,14 +649,20 @@ class PerAppProxySettings {
         final name = raw.trim();
         return name.isNotEmpty &&
             name != selfPackage &&
-            (name.length > maxPackageLength ||
-                !packageNamePattern.hasMatch(name));
+            (desktopPaths
+                ? !isValidDesktopPath(name)
+                : name.length > maxPackageLength ||
+                      !packageNamePattern.hasMatch(name));
       });
       if (invalid) {
         return 'INVALID_ARGUMENT';
       }
     }
-    final active = sanitizePackages(activePackages, selfPackage: selfPackage);
+    final active = sanitizePackages(
+      activePackages,
+      selfPackage: selfPackage,
+      desktopPaths: desktopPaths,
+    );
     if (mode != PerAppMode.off && active.isEmpty) {
       return 'ANDROID_PER_APP_EMPTY';
     }
@@ -2304,6 +2335,7 @@ class EngineCapabilities {
     this.endpointSubscriptionProbe = false,
     this.endpointSubscriptionConnectedTunProbe = false,
     this.warpConfigImport = false,
+    this.perAppProxy = false,
   });
 
   factory EngineCapabilities.fromMap(
@@ -2378,6 +2410,7 @@ class EngineCapabilities {
     endpointSubscriptionConnectedTunProbe:
         map['endpoint_subscription_connected_tun_probe'] == true,
     warpConfigImport: map['warp_config_import'] == true,
+    perAppProxy: map['per_app_proxy'] == true,
   );
 
   final bool vpn;
@@ -2445,6 +2478,9 @@ class EngineCapabilities {
   /// Consumer and Zero Trust accounts.
   final bool warpConfigImport;
 
+  /// The Engine supports device-scoped desktop per-app split tunneling.
+  final bool perAppProxy;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -2500,7 +2536,8 @@ class EngineCapabilities {
           endpointSubscriptionProbe == other.endpointSubscriptionProbe &&
           endpointSubscriptionConnectedTunProbe ==
               other.endpointSubscriptionConnectedTunProbe &&
-          warpConfigImport == other.warpConfigImport;
+          warpConfigImport == other.warpConfigImport &&
+          perAppProxy == other.perAppProxy;
 
   @override
   int get hashCode => Object.hash(
@@ -2554,6 +2591,7 @@ class EngineCapabilities {
       endpointSubscriptionProbe,
       endpointSubscriptionConnectedTunProbe,
       warpConfigImport,
+      perAppProxy,
     ),
   );
 }

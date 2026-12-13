@@ -896,17 +896,36 @@ class DesktopEngineClient
   );
 
   @override
-  Future<PerAppProxySettings> perAppProxy() async =>
-      const PerAppProxySettings();
+  Future<PerAppProxySettings> perAppProxy() => _serialized(() async {
+    final response = await _request(55, Uint8List(0));
+    return response.perAppProxy ?? const PerAppProxySettings();
+  });
 
   @override
-  Future<PerAppProxySettings> setPerAppProxy(
-    PerAppProxySettings settings,
-  ) async => const PerAppProxySettings();
+  Future<PerAppProxySettings> setPerAppProxy(PerAppProxySettings settings) =>
+      _serialized(() async {
+        final wireMode = switch (settings.mode) {
+          PerAppMode.off => 1,
+          PerAppMode.include => 2,
+          PerAppMode.exclude => 3,
+        };
+        final inner = ControlPayloadWriter()..enumeration(1, wireMode);
+        for (final app in settings.packageNames) {
+          inner.string(2, app);
+        }
+        for (final app in settings.bypassPackageNames) {
+          inner.string(3, app);
+        }
+        final payload = ControlPayloadWriter()..message(1, inner.takeBytes());
+        final response = await _request(56, payload.takeBytes());
+        return response.perAppProxy ?? settings;
+      });
 
   @override
-  Future<List<InstalledAppInfo>> listInstalledApps() async =>
-      const <InstalledAppInfo>[];
+  Future<List<InstalledAppInfo>> listInstalledApps() => _serialized(() async {
+    final response = await _request(57, Uint8List(0));
+    return response.installedApps ?? const <InstalledAppInfo>[];
+  });
 
   @override
   Future<Uint8List?> getAppIcon(String packageName) async => null;

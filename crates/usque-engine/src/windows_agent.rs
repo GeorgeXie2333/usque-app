@@ -2066,6 +2066,16 @@ impl WindowsVpnRuntime {
         }
     }
 
+    pub(crate) fn update_per_app(
+        &self,
+        settings: &usque_core::PerAppProxySettings,
+    ) -> Result<(), usque_core::PerAppError> {
+        if let Some(tunnel) = &self.tunnel {
+            tunnel.update_per_app(settings)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn prepare_routing_update(
         &self,
         profile: &Profile,
