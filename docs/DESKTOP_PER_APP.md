@@ -93,24 +93,45 @@ match in this model cannot enable the backend.
 
 ### Windows feasibility finding
 
-An isolated Windows 11 x64 experiment against the design at
-`431c63a78a8845d007bec66174929ab8e86dea21` used separate SDK test programs
-and a second VM observing two private links. The application, protocol and
-user conditions and the requested interface could be read back. Fresh TCP
-and UDP traffic from the selected application still reached the ordinary
-link. This also happened with a newly started process. Explicit binding
-could reach the other link. Testing an additional Wintun adapter did not
-establish automatic delivery either.
+The initial Windows 11 x64 experiment on the design at
+`431c63a78a8845d007bec66174929ab8e86dea21` saw ordinary delivery despite
+successful policy readback. That run omitted the global policy-routing
+state. Its IPv4 variants with extra address settings also used the wrong
+byte order. Do not infer that Windows cannot steer application traffic.
 
-Keep the second-ingress design disabled. Before reconsidering it, reproduce
-automatic delivery to the restricted device with an independent observer,
-then verify exclusion of other users, explicit binds and revocation of
-existing flows. Blocking a control process does not demonstrate steering.
-Do not grant a direct route based on a successful API call.
+The [Microsoft SDK source](https://github.com/MicrosoftDocs/sdk-api/blob/656e9656bfaef34dd29cd7ee9e1146aec17e924c/sdk-api-src/content/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0.md#L115-L125)
+requires policy routing for each address family. Optional source and
+next-hop addresses use network byte order. The
+[global settings](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-interface)
+are shared with other applications. Closing a dynamic WFP session does
+not restore them. The current client leaves them unchanged. A backend
+depending on these settings must fail closed if their active state is
+unknown.
 
-The experiment tested one Windows environment with disposable probes.
-It did not exercise an integrated VPN client or a signed release candidate.
-Public network leak checks and protected release runs remain `not_run`.
+A follow-up on the design at `928911375df09b55b68da4d8a0c09a020f469cae`
+used disposable SDK probes and an independent VM observing two private
+links. The test VM initially had both settings disabled. Only the active
+settings were varied. With the same application, protocol, user and
+interface selection, TCP, connected UDP and unconnected UDP followed the
+requested link for each enabled family. Disabled families and the control
+application used the ordinary link. With a less preferred route to the
+test destination, a separate Wintun adapter also received TCP and UDP for
+both families. This tested specific destinations without a default route
+on the restricted interface.
+
+**Removing the policy did not revoke an existing UDP socket.** After the
+policy owner exited, independent readback confirmed that the object was
+gone. A fresh socket used the ordinary link. The original socket still
+reached the other link. In a separate run a temporary block interrupted
+that traffic, then the same socket resumed sending on the restricted link
+after removal of the block.
+
+Keep enforcement disabled. Retire forwarding authority before removing
+rules, drain the old device and prove that existing sockets cannot use a
+successor. Verify other users, explicit binds and changes by other network
+software independently. These experiments did not exercise an integrated
+VPN client or a signed release candidate. Public network leak checks and
+protected release runs remain `not_run`.
 Follow the existing
 [reliability evidence rules](RELIABILITY_TESTING.md). Protected runs remain
 supplemental to the project's publication process.
