@@ -116,6 +116,11 @@ pub struct Interface {
     pub(crate) inner: InterfaceInner,
     fragments: FragmentsBuffer,
     fragmenter: Fragmenter,
+    // Resume at the first blocked socket, or one past the owner of an
+    // unfinished fragment sequence. This is never a lifetime token.
+    next_frag_turn: usize,
+    #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+    prefer_small: bool,
 }
 
 /// The device independent part of an Ethernet network interface.
@@ -269,6 +274,9 @@ impl Interface {
                 reassembly_timeout: Duration::from_secs(60),
             },
             fragmenter: Fragmenter::new(),
+            next_frag_turn: 0,
+            #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+            prefer_small: true,
             inner: InterfaceInner {
                 now,
                 caps,
@@ -523,6 +531,33 @@ impl Interface {
     ) -> PollResult {
         self.inner.now = timestamp;
 
+        // Interleave a socket pass with fragment continuation on a constrained
+        // IP device. Never run two socket passes for a single egress poll.
+        #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+        if self.inner.caps.medium == Medium::Ip && !self.fragmenter.finished() {
+            let before = self.fragmenter.sent_bytes;
+            let small_first = self.prefer_small;
+            let mut observed = PollResult::None;
+            if small_first {
+                observed = self.socket_egress(device, sockets);
+            }
+            self.ipv4_egress(device);
+            let advanced = self.fragmenter.sent_bytes > before;
+            if advanced {
+                self.prefer_small = true;
+            } else if observed == PollResult::SocketStateChanged {
+                self.prefer_small = false;
+            }
+            if !small_first {
+                observed = self.socket_egress(device, sockets);
+            }
+            return if advanced {
+                PollResult::SocketStateChanged
+            } else {
+                observed
+            };
+        }
+
         match self.inner.caps.medium {
             #[cfg(feature = "medium-ieee802154")]
             Medium::Ieee802154 => {
@@ -717,12 +752,23 @@ impl Interface {
         let _caps = device.capabilities();
 
         enum EgressError {
+            #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+            FragmentBusy,
             Exhausted,
             Dispatch,
         }
 
         let mut result = PollResult::None;
-        for item in sockets.items_mut() {
+        for (_slot, item) in sockets.egress_from(self.next_frag_turn) {
+            // Even an unfragmented datagram must not pass an earlier one on
+            // the same socket. Other sockets retain progress under pressure.
+            #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+            if self.inner.caps.medium == Medium::Ip
+                && !self.fragmenter.finished()
+                && self.next_frag_turn == _slot + 1
+            {
+                continue;
+            }
             if !item
                 .meta
                 .egress_permitted(self.inner.now, |ip_addr| self.inner.has_neighbor(&ip_addr))
@@ -732,6 +778,17 @@ impl Interface {
 
             let mut neighbor_addr = None;
             let mut respond = |inner: &mut InterfaceInner, meta: PacketMeta, response: Packet| {
+                // The IP device owns a single in-flight IPv4 fragment sequence.
+                // Defer only another oversized datagram. Leave the packet at the
+                // head of its socket and allow unrelated small frames to progress.
+                #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+                let fragmented = inner.caps.medium == Medium::Ip
+                    && matches!(response.ip_repr(), IpRepr::Ipv4(_))
+                    && response.ip_repr().buffer_len() > inner.caps.ip_mtu();
+                #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+                if fragmented && !self.fragmenter.finished() {
+                    return Err(EgressError::FragmentBusy);
+                }
                 neighbor_addr = Some(response.ip_repr().dst_addr());
                 let t = device.transmit(inner.now).ok_or_else(|| {
                     net_debug!("failed to transmit IP: device exhausted");
@@ -742,6 +799,11 @@ impl Interface {
                     .dispatch_ip(t, meta, response, &mut self.fragmenter)
                     .map_err(|_| EgressError::Dispatch)?;
 
+                #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+                if fragmented && !self.fragmenter.finished() {
+                    self.next_frag_turn = _slot + 1;
+                    self.prefer_small = true;
+                }
                 result = PollResult::SocketStateChanged;
 
                 Ok(())
@@ -808,7 +870,17 @@ impl Interface {
             };
 
             match result {
-                Err(EgressError::Exhausted) => break, // Device buffer full.
+                #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+                Err(EgressError::FragmentBusy) => continue,
+                Err(EgressError::Exhausted) => {
+                    // Under a single-slot TX budget a permanently busy socket
+                    // must not prevent a later socket from starting a group.
+                    #[cfg(all(feature = "proto-ipv4-fragmentation", feature = "medium-ip"))]
+                    if self.inner.caps.medium == Medium::Ip && self.fragmenter.finished() {
+                        self.next_frag_turn = _slot;
+                    }
+                    break;
+                }
                 Err(EgressError::Dispatch) => {
                     // `NeighborCache` already takes care of rate limiting the neighbor discovery
                     // requests from the socket. However, without an additional rate limiting

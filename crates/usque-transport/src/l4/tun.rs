@@ -322,7 +322,8 @@ impl TunBridge {
                     }
                     packet = packets.recv() => match packet { Some(p) => p.into_bytes(), None => break },
                 };
-                let internal_dns = NatPacket::parse(&packet).is_some_and(|meta| {
+                let parsed = NatPacket::parse(&packet);
+                let internal_dns = parsed.is_some_and(|meta| {
                     meta.destination_port == 53
                         && matches!(
                             meta.destination,
@@ -330,7 +331,7 @@ impl TunBridge {
                         )
                 });
                 let routing = services.geo_policy.freeze_routing();
-                let existing_tcp = NatPacket::parse(&packet).is_some_and(|meta| {
+                let existing_tcp = parsed.is_some_and(|meta| {
                     meta.protocol == 6
                         && flows
                             .lock()
@@ -341,13 +342,15 @@ impl TunBridge {
                                 remote: SocketAddr::new(meta.destination, meta.destination_port),
                             })
                 });
-                let ordinary_udp = NatPacket::parse(&packet)
-                    .is_some_and(|meta| meta.protocol == 17 && udp_flows.has_source(&meta))
-                    && !internal_dns;
+                let existing_udp =
+                    parsed.is_some_and(|meta| meta.protocol == 17 && udp_flows.has_source(&meta));
+                let ordinary_udp = existing_udp && !internal_dns;
                 if !internal_dns
                     && !existing_tcp
                     && !ordinary_udp
-                    && crate::routing_reject::destination(&packet)
+                    && parsed
+                        .map(|meta| meta.destination)
+                        .or_else(|| crate::routing_reject::destination(&packet))
                         .is_some_and(|ip| routing.rejects_ip(ip))
                 {
                     if let Some(reply) = routing_rejector.reply(&packet) {
@@ -355,7 +358,7 @@ impl TunBridge {
                     }
                     continue;
                 }
-                let Some(meta) = NatPacket::parse(&packet) else {
+                let Some(meta) = parsed else {
                     pump_metrics.update(|m| m.unsupported_packets += 1);
                     continue;
                 };
@@ -406,7 +409,7 @@ impl TunBridge {
                             let wire = udp_response(&meta, &response);
                             tokio::select! { _ = cancel.cancelled() => {}, _ = replies.send(wire) => {} }
                         }));
-                    } else if !udp_flows.has_source(&meta)
+                    } else if !existing_udp
                         && services.traffic_policy.blocks_udp(meta.destination_port)
                         && resolver.hints().route_ip(
                             meta.destination,
@@ -560,7 +563,10 @@ impl TunBridge {
                     .try_into_mut()
                     .unwrap_or_else(|p| BytesMut::from(p.as_ref()));
                 if rewrite_destination(&mut packet, &meta, gateway) {
-                    tokio::select! { _ = task_cancel.cancelled() => break, _ = stack_incoming.send_async(&packet) => {} }
+                    tokio::select! {
+                        _ = task_cancel.cancelled() => break,
+                        sent = stack_incoming.send_owned_checked(packet.freeze()) => if !sent { break; },
+                    }
                 }
             }
             task_cancel.cancel();
@@ -722,8 +728,11 @@ async fn run_tcp(
         tokio::select! { _ = cancellation.cancelled() => {}, _ = tokio::time::sleep(Duration::from_secs(2)) => {} }
         return Ok(());
     }
-    let _relay = budget
-        .reserve_admission(Limits::platform().relay * 2)
+    let upload = budget
+        .reserve_admission(Limits::platform().relay)
+        .ok_or(())?;
+    let download = budget
+        .reserve_admission(Limits::platform().relay)
         .ok_or(())?;
     let mut remote = tokio::select! {
         _ = cancellation.cancelled() => return Err(()),
@@ -731,11 +740,16 @@ async fn run_tcp(
     };
     guard.outbound(&remote);
     let transfer = async {
+        let _upload = upload;
         if let RoutedTcpStream::Tunnel(stream) = &mut remote
             && stream.has_owned_read()
         {
+            // This direction holds a separately budgeted pool block. It
+            // never allocates the generic relay's second buffer.
+            drop(download);
             super::relay::copy_owned(&mut local, stream.as_mut(), Limits::platform().relay).await
         } else {
+            let _download = download;
             tokio::io::copy_bidirectional_with_sizes(
                 &mut local,
                 &mut remote,

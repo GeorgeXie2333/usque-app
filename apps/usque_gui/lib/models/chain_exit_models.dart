@@ -257,6 +257,7 @@ class ChainExitStatus {
     this.generation = 0,
     this.currentProfile,
     this.failure,
+    this.failureSource,
     this.dnsUnavailable = false,
     this.attemptingEndpoint,
     this.activeEndpoint,
@@ -270,6 +271,9 @@ class ChainExitStatus {
   final int generation;
   final ChainProfileSummary? currentProfile;
   final String? failure;
+
+  /// The failed step of this attempt, independent of WARP's live state.
+  final String? failureSource;
   final bool dnsUnavailable;
   final ChainEndpoint? attemptingEndpoint;
   final String? activeEndpoint;
@@ -286,6 +290,12 @@ class ChainExitStatus {
         ? ChainProfileSummary.fromMap(map['current_profile'] as Map)
         : null,
     failure: _gateFailure(map['failure']),
+    failureSource: switch (map['failure_source']) {
+      'warp' => 'warp',
+      'proxy_node' => 'proxy_node',
+      'local' => 'local',
+      _ => null,
+    },
     dnsUnavailable: map['dns_unavailable'] == true,
     attemptingEndpoint: map['attempting_endpoint'] is Map
         ? ChainEndpoint.fromMap(map['attempting_endpoint'] as Map)
@@ -309,6 +319,7 @@ class ChainExitStatus {
       generation == other.generation &&
       currentProfile == other.currentProfile &&
       failure == other.failure &&
+      failureSource == other.failureSource &&
       dnsUnavailable == other.dnsUnavailable &&
       attemptingEndpoint == other.attemptingEndpoint &&
       activeEndpoint == other.activeEndpoint &&
@@ -325,6 +336,7 @@ class ChainExitStatus {
     generation,
     currentProfile,
     failure,
+    failureSource,
     dnsUnavailable,
     attemptingEndpoint,
     activeEndpoint,

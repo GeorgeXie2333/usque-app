@@ -1665,7 +1665,11 @@ impl ControlService {
                 &active.profile,
                 active.runtime.health().path().endpoint_family,
             ));
-            self.gate_status.send_replace(gate.clone());
+            // Protection can outlive the failed session, including when a
+            // replacement failed before installing the new runtime.
+            if !active.runtime.failure_retained() {
+                self.gate_status.send_replace(gate.clone());
+            }
             state.update_data_plane(active.profile.data_plane, active.runtime.l4_snapshot());
             if !platform_recovery_pending
                 && active.session_generation
@@ -3259,6 +3263,9 @@ impl ControlService {
                         // activation fails after preferences were applied.
                         // The queued shutdown retains a failed proxy guard
                         // instead of discarding its rollback result.
+                        if profile.chain_enabled() && !startup_cancel.is_cancelled() {
+                            self.gate_status.send_replace(runtime.gate_status());
+                        }
                         #[cfg(target_os = "macos")]
                         self.queue_runtime_shutdown(
                             ActiveRuntime::Proxy(Box::new(ActiveProxyRuntime {

@@ -1,7 +1,9 @@
 //! Bounded per-client datagram associations for stack and SOCKS5 final exits.
-use crate::tcp::{DialError, FlowClass, TcpTarget};
+use crate::chain_udp::MAX_PAYLOAD as SOCKS_RELAY_LIMIT;
+use crate::tcp::{DialError, TcpTarget};
 use async_trait::async_trait;
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
@@ -159,7 +161,11 @@ impl UdpAssociation for LazyAssociation {
             .map(|(_, a)| a.clone())
             .ok_or(DialError::Closed)?;
         let result = association.send(target, payload).await;
-        if let Err(error) = result {
+        // A single target can be too large after the final SOCKS header
+        // is added. No bytes were sent and the control stream is still valid.
+        if let Err(error) = result
+            && error != DialError::InvalidTarget
+        {
             self.invalidate(&association, error).await;
         }
         result
@@ -302,7 +308,7 @@ struct SocksAssociation {
     cancel: CancellationToken,
     _permit: tokio::sync::OwnedSemaphorePermit,
     _lease: crate::l4::stream::BufferLease,
-    targets: Mutex<std::collections::HashMap<String, Instant>>,
+    targets: Mutex<HashMap<String, Instant>>,
 }
 #[async_trait]
 impl UdpFactory for SocksFactory {
@@ -340,8 +346,7 @@ impl UdpFactory for SocksFactory {
             .reserve_admission(16 * 16 * 1024 * 2)
             .ok_or(DialError::Budget)?;
         let work = async {
-            let (mut control, address) =
-                proxy.server(deadline, cancel, FlowClass::Business).await?;
+            let (mut control, address) = proxy.control_server(deadline, cancel).await?;
             proxy.authenticate(&mut control, deadline, cancel).await?;
             let (host, port) = crate::proxy_exit::socks_command(
                 &mut control,
@@ -407,7 +412,7 @@ impl UdpFactory for SocksFactory {
                 };
                 match result {
                     Ok(packet) => {
-                        if let Ok(value) = decode(&packet) {
+                        if let Ok(value) = decode(packet) {
                             tokio::select! { _ = reader_token.cancelled() => break, _ = caller.cancelled() => break, r = tx.send(Ok(value)) => if r.is_err() { break; } }
                         }
                     }
@@ -428,27 +433,61 @@ impl UdpFactory for SocksFactory {
         }))
     }
 }
+pub(crate) fn encode_datagram(
+    target: &TcpTarget,
+    payload: &[u8],
+    limit: usize,
+) -> Result<Vec<u8>, DialError> {
+    // RSV, FRAG, ATYP, address (including domain length), port.
+    let header = match target.socket_address() {
+        Some(SocketAddr::V4(_)) => 10,
+        Some(SocketAddr::V6(_)) => 22,
+        None => 7 + target.host_port().0.len(),
+    };
+    let len = payload
+        .len()
+        .checked_add(header)
+        .filter(|&len| len <= limit)
+        .ok_or(DialError::InvalidTarget)?;
+    let mut packet = Vec::with_capacity(len);
+    packet.extend_from_slice(&[0, 0, 0]);
+    crate::proxy_exit::encode_target(target, &mut packet);
+    packet.extend_from_slice(payload);
+    debug_assert_eq!(packet.len(), len);
+    Ok(packet)
+}
+
+fn record_target(targets: &mut HashMap<String, Instant>, authority: &str) -> Result<(), DialError> {
+    let now = Instant::now();
+    if let Some(last) = targets.get_mut(authority) {
+        *last = now;
+        return Ok(());
+    }
+    // Only a new key needs the capacity check. Keep hot destinations O(1).
+    targets.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_secs(60));
+    if targets.len() >= 256 {
+        return Err(DialError::Budget);
+    }
+    targets.insert(authority.into(), now);
+    Ok(())
+}
+
 #[async_trait]
 impl UdpAssociation for SocksAssociation {
     fn accounts_traffic(&self) -> bool {
         false
     }
     async fn send(&self, target: &TcpTarget, payload: &[u8]) -> Result<(), DialError> {
-        let mut packet = vec![0, 0, 0];
-        crate::proxy_exit::encode_target(target, &mut packet);
-        if packet.len() + payload.len() > 16 * 1024 - 48 {
-            return Err(DialError::Protocol);
-        }
+        let packet = encode_datagram(target, payload, SOCKS_RELAY_LIMIT)?;
         {
             let mut targets = self.targets.lock().await;
-            targets.retain(|_, t| t.elapsed() < std::time::Duration::from_secs(60));
-            if targets.len() >= 256 && !targets.contains_key(target.authority()) {
-                return Err(DialError::Budget);
-            }
-            targets.insert(target.authority().into(), Instant::now());
+            record_target(&mut targets, target.authority())?;
         }
-        packet.extend_from_slice(payload);
-        tokio::select! { _ = self.cancel.cancelled() => Err(DialError::Closed), r = self.udp.send(&packet) => r }
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(DialError::Closed),
+            r = self.udp.send_owned(Bytes::from(packet)) => r,
+        }
     }
     async fn recv(&self) -> Result<(TcpTarget, Bytes), DialError> {
         tokio::select! { _ = self.cancel.cancelled() => Err(DialError::Closed), r = async { self.received.lock().await.recv().await } => r.unwrap_or(Err(DialError::Closed)) }
@@ -461,8 +500,8 @@ impl Drop for SocksAssociation {
     }
 }
 
-pub(crate) fn decode(packet: &[u8]) -> Result<(TcpTarget, Bytes), DialError> {
-    if packet.len() > 16 * 1024 - 48 || packet.get(..3) != Some(&[0, 0, 0]) {
+fn decode(mut packet: Bytes) -> Result<(TcpTarget, Bytes), DialError> {
+    if packet.len() > SOCKS_RELAY_LIMIT || packet.get(..3) != Some(&[0, 0, 0]) {
         return Err(DialError::Protocol);
     }
     let kind = *packet.get(3).ok_or(DialError::Protocol)?;
@@ -477,26 +516,133 @@ pub(crate) fn decode(packet: &[u8]) -> Result<(TcpTarget, Bytes), DialError> {
         .get(start + size..start + size + 2)
         .ok_or(DialError::Protocol)?;
     let port = u16::from_be_bytes([port[0], port[1]]);
-    let host =
-        match kind {
-            1 => Ipv4Addr::from(<[u8; 4]>::try_from(body).map_err(|_| DialError::Protocol)?)
-                .to_string(),
-            4 => Ipv6Addr::from(<[u8; 16]>::try_from(body).map_err(|_| DialError::Protocol)?)
-                .to_string(),
-            _ => std::str::from_utf8(body)
-                .map_err(|_| DialError::Protocol)?
-                .to_owned(),
-        };
-    Ok((
-        TcpTarget::new(&host, port)?,
-        Bytes::copy_from_slice(&packet[start + size + 2..]),
-    ))
+    if port == 0 {
+        return Err(DialError::InvalidTarget);
+    }
+    let target = match kind {
+        1 => TcpTarget::address(SocketAddr::from((
+            <[u8; 4]>::try_from(body).map_err(|_| DialError::Protocol)?,
+            port,
+        ))),
+        4 => TcpTarget::address(SocketAddr::from((
+            <[u8; 16]>::try_from(body).map_err(|_| DialError::Protocol)?,
+            port,
+        ))),
+        _ => TcpTarget::new(
+            std::str::from_utf8(body).map_err(|_| DialError::Protocol)?,
+            port,
+        )?,
+    };
+    let header = start + size + 2;
+    packet.advance(header);
+    // Tiny responses should not pin a larger domain header in the queue.
+    if packet.len() < header {
+        packet = Bytes::copy_from_slice(&packet);
+    }
+    Ok((target, packet))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn relay_frame_limits_include_the_header_and_preserve_owned_payloads() {
+        for (host, header) in [("192.0.2.1", 10), ("2001:db8::1", 22), ("example.test", 19)] {
+            let target = TcpTarget::new(host, 9000).unwrap();
+            for n in [0, 1, 1200, SOCKS_RELAY_LIMIT - header] {
+                let data = vec![0x51; n];
+                let packet =
+                    Bytes::from(encode_datagram(&target, &data, SOCKS_RELAY_LIMIT).unwrap());
+                assert_eq!(packet.len(), n + header);
+                let payload_ptr = packet[header..].as_ptr();
+                let (decoded, body) = decode(packet).unwrap();
+                assert_eq!(decoded, target);
+                assert_eq!(&body[..], data);
+                if n >= header {
+                    assert_eq!(body.as_ptr(), payload_ptr);
+                }
+            }
+            let oversized = vec![0; SOCKS_RELAY_LIMIT - header + 1];
+            assert_eq!(
+                encode_datagram(&target, &oversized, SOCKS_RELAY_LIMIT),
+                Err(DialError::InvalidTarget)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relay_target_hits_refresh_only_that_key_and_new_admissions_prune_expired_entries() {
+        let mut targets = HashMap::new();
+        for port in 1..=256 {
+            record_target(&mut targets, &format!("example.test:{port}")).unwrap();
+        }
+        assert_eq!(
+            record_target(&mut targets, "new.test:1"),
+            Err(DialError::Budget)
+        );
+        tokio::time::advance(std::time::Duration::from_secs(59)).await;
+        record_target(&mut targets, "example.test:1").unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        record_target(&mut targets, "new.test:1").unwrap();
+        assert_eq!(targets.len(), 2);
+        assert!(targets.contains_key("example.test:1"));
+        assert!(targets.contains_key("new.test:1"));
+    }
+
+    #[tokio::test]
+    async fn local_size_error_preserves_the_association_but_peer_protocol_errors_are_terminal() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Default)]
+        struct Factory(AtomicUsize);
+        #[async_trait]
+        impl UdpFactory for Factory {
+            async fn open(
+                &self,
+                _: &CancellationToken,
+                _: Instant,
+            ) -> Result<Arc<dyn UdpAssociation>, DialError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(Arc::new(Self::default()))
+            }
+        }
+        #[async_trait]
+        impl UdpAssociation for Factory {
+            async fn send(&self, target: &TcpTarget, payload: &[u8]) -> Result<(), DialError> {
+                encode_datagram(target, payload, SOCKS_RELAY_LIMIT)?;
+                if payload == b"peer-error" {
+                    return Err(DialError::Protocol);
+                }
+                Ok(())
+            }
+            async fn recv(&self) -> Result<(TcpTarget, Bytes), DialError> {
+                unreachable!()
+            }
+        }
+        let factory = Arc::new(Factory::default());
+        let association = LazyAssociation::new(factory.clone(), CancellationToken::new());
+        let target = TcpTarget::new("2001:db8::1", 1234).unwrap();
+        let payload = vec![0; SOCKS_RELAY_LIMIT - 22 + 1];
+        association
+            .send(&target, &payload[..payload.len() - 1])
+            .await
+            .unwrap();
+        assert_eq!(
+            association.send(&target, &payload).await,
+            Err(DialError::InvalidTarget)
+        );
+        association.send(&target, b"still usable").await.unwrap();
+        assert_eq!(
+            association.send(&target, b"peer-error").await,
+            Err(DialError::Protocol)
+        );
+        assert_eq!(
+            association.send(&target, b"closed").await,
+            Err(DialError::Protocol)
+        );
+        assert_eq!(factory.0.load(Ordering::Relaxed), 1);
+    }
 
     #[tokio::test]
     async fn local_association_survives_failed_open_and_upstream_eof() {
@@ -582,11 +728,11 @@ mod tests {
             let mut bytes = vec![0, 0, 0];
             crate::proxy_exit::encode_target(&target, &mut bytes);
             bytes.extend_from_slice(b"payload");
-            let (decoded, payload) = decode(&bytes).unwrap();
+            let (decoded, payload) = decode(bytes.clone().into()).unwrap();
             assert_eq!(decoded, target);
             assert_eq!(payload, b"payload"[..]);
             bytes[2] = 1;
-            assert!(decode(&bytes).is_err());
+            assert!(decode(bytes.into()).is_err());
         }
     }
 
@@ -604,7 +750,7 @@ mod tests {
         let mut encoded = vec![0, 0, 0];
         crate::proxy_exit::encode_target(&target, &mut encoded);
         assert_eq!(&encoded[3..5], &[3, 253]);
-        assert_eq!(decode(&encoded).unwrap().0, target);
+        assert_eq!(decode(encoded.into()).unwrap().0, target);
         assert_eq!(
             TcpTarget::new(&format!("{host}d"), 443),
             Err(DialError::InvalidTarget)
@@ -622,13 +768,13 @@ mod tests {
     proptest! {
         #[test]
         fn arbitrary_datagrams_are_bounded_and_never_panic(bytes in prop::collection::vec(any::<u8>(),0..17000)) {
-            if let Ok((target,body)) = decode(&bytes) {
+            if let Ok((target,body)) = decode(bytes.into()) {
                 prop_assert!(body.len() < 16384);
                 prop_assert!(target.host_port().1 > 0);
                 let mut encoded = vec![0,0,0];
                 crate::proxy_exit::encode_target(&target,&mut encoded);
                 encoded.extend_from_slice(&body);
-                prop_assert_eq!(decode(&encoded).unwrap(),(target,body));
+                prop_assert_eq!(decode(encoded.into()).unwrap(),(target,body));
             }
         }
     }

@@ -6,6 +6,8 @@ use smoltcp::{phy::Medium, time::Instant};
 
 extern crate std;
 
+mod roles;
+
 #[test]
 fn concurrent_response_handoff_never_reclaims_the_received_socket() {
     for iteration in 0..256 {
@@ -68,6 +70,16 @@ fn command(kind: usize) -> Command {
             protocol: smoltcp::wire::IpProtocol::Ipv6Frag,
         }
         .into(),
+        4 => tcp::stream::Command::ConnectControl {
+            local_endpoint: local,
+            remote_endpoint: "172.16.0.3:443".parse().unwrap(),
+        }
+        .into(),
+        5 => tcp::stream::Command::ConnectCarrier {
+            local_endpoint: local,
+            remote_endpoint: "172.16.0.3:443".parse().unwrap(),
+        }
+        .into(),
         _ => tcp::listen::Command::ListenOnce {
             local_endpoint: local,
         }
@@ -77,7 +89,7 @@ fn command(kind: usize) -> Command {
 
 #[test]
 fn cancellation_before_admission_after_allocation_and_with_a_full_queue_reclaims_creations() {
-    for kind in 0..4 {
+    for kind in 0..6 {
         for stage in 0..3 {
             let (mut stack, metrics) = stack();
             let channel = stack.command_channel();
@@ -154,7 +166,10 @@ fn received_response_survives_tracking_cleanup_and_slot_reuse() {
 
 #[test]
 fn cancelled_connected_response_is_reclaimed_without_touching_a_received_winner() {
-    for consume in [false, true] {
+    for (kind, consume) in [0, 4, 5]
+        .into_iter()
+        .flat_map(|kind| [false, true].map(|consume| (kind, consume)))
+    {
         let (mut client, metrics) = stack();
         let (mut server, _) = stack();
         assert!(server.direct_set_ips(["172.16.0.3".parse().unwrap()]));
@@ -177,7 +192,7 @@ fn cancelled_connected_response_is_reclaimed_without_touching_a_received_winner(
         );
         assert!(matches!(listener, Response::TcpListen(_)));
         let channel = client.command_channel();
-        let mut request = Box::pin(channel.request(None, command(0)));
+        let mut request = Box::pin(channel.request(None, command(kind)));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(request.as_mut().poll(&mut cx).is_pending());
         client.process_cmds();

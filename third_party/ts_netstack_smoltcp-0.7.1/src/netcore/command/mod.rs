@@ -64,8 +64,11 @@ impl Command {
     pub(crate) fn creates_socket(&self) -> bool {
         matches!(
             self,
-            Self::TcpStream(tcp::stream::Command::Connect { .. })
-                | Self::Udp(udp::Command::Bind { .. })
+            Self::TcpStream(
+                tcp::stream::Command::Connect { .. }
+                    | tcp::stream::Command::ConnectControl { .. }
+                    | tcp::stream::Command::ConnectCarrier { .. }
+            ) | Self::Udp(udp::Command::Bind { .. })
                 | Self::Udp(udp::Command::BindWithReceiveBuffer { .. })
                 | Self::Raw(raw::Command::Open { .. })
                 | Self::TcpListen(

@@ -214,6 +214,15 @@ impl ControlService {
             .await
             .take()
             .expect("serialized protected session");
+        // A failed handoff can leave the old runtime owning protection. Its
+        // status describes the previous attempt, not the new target.
+        self.gate_status.send_replace(GateStatus {
+            current_server: selected.as_ref().map(|(server, _)| server.clone()),
+            current_profile: selected
+                .as_ref()
+                .and_then(|(_, profile)| profile.summary.clone()),
+            ..Default::default()
+        });
         #[cfg(target_os = "linux")]
         {
             active.session_generation = self.next_session_generation();
@@ -320,10 +329,18 @@ impl ControlService {
                 active.profile_id = target.id;
                 active.frontends = target.frontends;
             }
-            active.runtime.fail_gate(GateFailure::Transport).await;
-            let mut status = active.runtime.gate_status();
-            status.stage = GateStage::Error;
-            status.failure.get_or_insert(GateFailure::Transport);
+            let mut status = self.gate_status.borrow().clone();
+            let reason = match &error {
+                ControlServiceError::Transport(usque_transport::TransportError::VpnGate(
+                    reason,
+                )) => *reason,
+                _ => status.failure.unwrap_or(GateFailure::Transport),
+            };
+            active.runtime.fail_gate(reason).await;
+            if status.stage != GateStage::Error {
+                status.mark_error(reason, Some(usque_core::vpngate::GateFailureSource::Local));
+            }
+            status.warp_stage = Some("disconnected".into());
             status.network = None;
             *self.data_plane.lock().await = Some(active);
             self.stop_gate_connection_locked(status.clone(), &error)
@@ -419,6 +436,7 @@ impl ControlService {
         #[cfg(windows)]
         self.clear_windows_connection_intent().await;
         status.stage = GateStage::Error;
+        status.warp_stage = Some("disconnected".into());
         status.network = None;
         self.gate_status.send_replace(status);
         self.mark_connection_error(error).await;

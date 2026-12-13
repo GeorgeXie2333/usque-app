@@ -303,6 +303,7 @@ Zero Trust 端点初始使用注册地址。在高级网络设置中选择 **编
 | 通过 WARP 隧道连接 Proton VPN | [WireGuard over MASQUE 教程](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE-zh-CN) |
 | 本地网络质量检查 | [Network Doctor](docs/network-doctor.md) |
 | 安全地构建和测试改动 | [贡献指南](CONTRIBUTING.md) |
+| 使用 Codex 或 Claude Code 参与开发 | [Usque App 开发技能](plugins/usque-app/README.md) |
 | 实现与验证状态 | [实现进度](docs/IMPLEMENTATION.md) |
 | 维护正式发布 | [发布流程](docs/RELEASE.md) |
 

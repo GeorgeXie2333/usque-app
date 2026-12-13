@@ -302,6 +302,7 @@ Zero Trust는 처음에 등록된 주소를 사용합니다. 고급 네트워크
 | WARP를 통해 Proton VPN에 연결 | [WireGuard over MASQUE 튜토리얼](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) |
 | 로컬 품질 검사의 의미 | [Network Doctor](docs/network-doctor.md) |
 | 변경 사항의 안전한 빌드 및 테스트 | [기여 안내](CONTRIBUTING.md) |
+| Codex 또는 Claude Code로 개발에 참여하기 | [Usque App 개발 스킬](plugins/usque-app/README.md) |
 | 구현 및 검증 상태 | [구현 현황](docs/IMPLEMENTATION.md) |
 | 공식 릴리스 관리 | [릴리스 절차](docs/RELEASE.md) |
 

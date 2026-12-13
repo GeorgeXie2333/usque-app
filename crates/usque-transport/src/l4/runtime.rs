@@ -470,6 +470,7 @@ impl L4Runtime {
                 let state = health.borrow_and_update().clone();
                 match &state {
                     RuntimeHealth::Failed { .. } => {
+                        proxy.status.send_modify(|s| s.warp_stage = Some("error".into()));
                         final_health.send_replace(state);
                         proxy.fail(GateFailure::Transport);
                         break;
@@ -493,13 +494,19 @@ impl L4Runtime {
                                 Ok(()) => { ever_ready = true; generation = network.session_generation(); final_health.send_replace(state); },
                                 Err(crate::tcp::DialError::Rejected(407)) => { proxy.fail(GateFailure::Authentication); break; },
                                 Err(crate::tcp::DialError::Protocol | crate::tcp::DialError::InvalidTarget) => { proxy.fail(GateFailure::Protocol); break; },
-                                Err(_) => {},
+                                Err(_) => {
+                                    proxy.status.send_modify(|s| {
+                                        crate::vpngate::node_progress(s, &state, GateStage::Reconnecting);
+                                    });
+                                },
                             }
                         } else { final_health.send_replace(state); }
                     }
                     _ => {
                         proxy.verified.store(false, Ordering::Release);
-                        proxy.status.send_modify(|s| s.stage = GateStage::Reconnecting);
+                        proxy.status.send_modify(|s| {
+                            crate::vpngate::node_progress(s, &state, GateStage::Reconnecting);
+                        });
                         final_health.send_replace(state);
                     }
                 }

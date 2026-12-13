@@ -243,6 +243,8 @@ async fn first_failed_startup_transfers_guard_ownership_before_returning_error()
                 let mut runtime = active_runtime::HarnessRuntime::from_profile(&profile, vpn, 0);
                 runtime.gate_status.stage = GateStage::Error;
                 runtime.gate_status.failure = Some(GateFailure::Authentication);
+                runtime.gate_status.failure_source =
+                    Some(usque_core::vpngate::GateFailureSource::ProxyNode);
                 let stopped = runtime.stopped.clone();
                 let result = service
                     .accept_gate_runtime(ActiveRuntime::Harness(Box::new(runtime)), &profile)
@@ -253,6 +255,12 @@ async fn first_failed_startup_transfers_guard_ownership_before_returning_error()
                     ConnectionPhase::Error
                 );
                 if vpn && kill_switch {
+                    let gate = service.gate_status.borrow().clone();
+                    assert_eq!(
+                        gate.failure_source,
+                        Some(usque_core::vpngate::GateFailureSource::ProxyNode)
+                    );
+                    assert_eq!(gate.warp_stage.as_deref(), Some("disconnected"));
                     let active = service.data_plane.lock().await;
                     let active = active.as_ref().expect("startup guard must have an owner");
                     assert_eq!(active.profile_id, profile.id);

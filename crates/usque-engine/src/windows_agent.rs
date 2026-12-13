@@ -1485,6 +1485,22 @@ struct WarpBootstrap {
     status: usque_core::vpngate::GateStatus,
 }
 
+/// A platform setup failure can happen before either hop is attempted.
+/// Do not reuse the previous session's transport error during a replacement.
+fn pending_chain_status(
+    selected: Option<&(
+        usque_core::vpngate::ServerSummary,
+        usque_core::vpngate::PreparedProfile,
+    )>,
+) -> usque_core::vpngate::GateStatus {
+    usque_core::vpngate::GateStatus {
+        current_server: selected.map(|(server, _)| server.clone()),
+        current_profile: selected.and_then(|(_, profile)| profile.summary.clone()),
+        failure_source: Some(usque_core::vpngate::GateFailureSource::Local),
+        ..Default::default()
+    }
+}
+
 #[derive(Clone)]
 struct WindowsPumpFailure {
     message: String,
@@ -1577,13 +1593,13 @@ impl WindowsVpnRuntime {
         error: &TransportError,
     ) -> Self {
         let failure = error.failure(None, None);
-        bootstrap.status.failure = Some(match error {
+        let reason = match error {
             TransportError::VpnGate(reason) => *reason,
             _ if !failure.retryable => usque_core::vpngate::GateFailure::Configuration,
             _ => usque_core::vpngate::GateFailure::Transport,
-        });
-        bootstrap.status.stage = usque_core::vpngate::GateStage::Error;
-        bootstrap.status.warp_stage = Some("error".into());
+        };
+        bootstrap.status.mark_error(reason, None);
+        bootstrap.status.warp_stage = Some("disconnected".into());
         let path = RuntimePath {
             transport: failure.transport.unwrap_or(usque_core::Transport::Http2),
             endpoint_family: failure
@@ -1676,7 +1692,7 @@ impl WindowsVpnRuntime {
                     identity: identity.clone(),
                     refresher: pin_refresher.clone(),
                     registration_api,
-                    status: status.borrow().clone(),
+                    status: pending_chain_status(gate.selected.as_ref()),
                 },
                 None,
                 &TransportError::TunnelClosed,
@@ -1727,9 +1743,8 @@ impl WindowsVpnRuntime {
             .await
             {
                 if let Some(bootstrap) = runtime.bootstrap.as_mut() {
-                    bootstrap.status.stage = usque_core::vpngate::GateStage::Error;
-                    bootstrap.status.failure = Some(error.gate_failure());
-                    bootstrap.status.warp_stage = Some("error".into());
+                    bootstrap.status.mark_error(error.gate_failure(), None);
+                    bootstrap.status.warp_stage = Some("disconnected".into());
                 }
                 runtime.startup_error = Some(error);
             }
@@ -1788,13 +1803,7 @@ impl WindowsVpnRuntime {
             identity: identity.clone(),
             refresher: pin_refresher.clone(),
             registration_api: registration_api.clone(),
-            status: usque_core::vpngate::GateStatus {
-                stage: usque_core::vpngate::GateStage::Error,
-                warp_stage: Some("error".into()),
-                current_server: gate.selected.as_ref().map(|(server, _)| server.clone()),
-                failure: Some(usque_core::vpngate::GateFailure::Transport),
-                ..Default::default()
-            },
+            status: pending_chain_status(gate.selected.as_ref()),
         });
         let preparation = prepare_vpn_protector(&agent, operation_id, registration_api, profile);
         let preparation = if profile.chain_enabled() {
@@ -1827,6 +1836,7 @@ impl WindowsVpnRuntime {
         };
         let transport_protector: Arc<dyn SocketProtector> = protector.clone();
 
+        let progress = gate.status.clone();
         let startup = Box::pin(DataPlaneRuntime::start_with_vpngate(
             profile,
             identity,
@@ -1843,7 +1853,12 @@ impl WindowsVpnRuntime {
         let mut tunnel = match startup {
             Ok(tunnel) => tunnel,
             Err(error) => {
-                if let Some(bootstrap) = bootstrap {
+                if let Some(mut bootstrap) = bootstrap {
+                    // Only the transport which attempted these hops knows where it failed.
+                    bootstrap.status = progress
+                        .as_ref()
+                        .map(|tx| tx.borrow().clone())
+                        .unwrap_or_default();
                     return Ok(Self::blocked_chain(
                         agent,
                         operation_id,
@@ -2148,7 +2163,8 @@ impl WindowsVpnRuntime {
         if self.mapping.is_some() {
             self.agent.close_packet_session(self.operation_id).await?;
         }
-        if let Some(bootstrap) = &self.bootstrap {
+        if let Some(bootstrap) = &mut self.bootstrap {
+            bootstrap.status = pending_chain_status(selected.as_ref());
             if self.socket_protector.is_none() {
                 self.socket_protector = Some(
                     prepare_vpn_protector(
@@ -2174,14 +2190,17 @@ impl WindowsVpnRuntime {
                 usque_transport::VpnGateStart {
                     continuous: self.monitor.tunnel.continuous_connection(),
                     selected,
-                    status: Some(status),
+                    status: Some(status.clone()),
                     cancellation: startup_cancel.clone(),
                     deadline: Some(deadline),
                 },
             ));
             let tunnel =
                 await_prepared_gate_startup(startup_cancel, &mut self.startup_lease, startup)
-                    .await?;
+                    .await
+                    .inspect_err(|_| {
+                        bootstrap.status = status.borrow().clone();
+                    })?;
             self.monitor.tunnel = tunnel.monitor();
             self.tunnel = Some(tunnel);
             self.bootstrap = None;
@@ -2355,7 +2374,11 @@ impl WindowsVpnRuntime {
                 self.protection_committed |= self.target_committed;
             }
             let reason = error.gate_failure();
-            tunnel.fail_gate(reason).await;
+            if matches!(error, WindowsVpnError::Transport(_)) {
+                tunnel.fail_gate(reason).await;
+            } else {
+                tunnel.fail_local_gate(reason).await;
+            }
             let path = tunnel.path();
             self.pump_failure_tx.send_replace(Some(match error {
                 WindowsVpnError::Transport(error) => {
@@ -2396,7 +2419,8 @@ impl WindowsVpnRuntime {
             tunnel.fail_gate(reason).await;
         }
         if let Some(bootstrap) = &mut self.bootstrap {
-            bootstrap.status.failure = Some(reason);
+            bootstrap.status.mark_error(reason, None);
+            bootstrap.status.warp_stage = Some("disconnected".into());
         }
     }
 

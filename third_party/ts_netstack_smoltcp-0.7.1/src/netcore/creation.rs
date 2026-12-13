@@ -83,7 +83,11 @@ impl Netstack {
     pub(crate) fn cancel_creation(&mut self, command: &Command, handle: Option<SocketHandle>) {
         if matches!(
             command,
-            Command::TcpStream(tcp::stream::Command::Connect { .. })
+            Command::TcpStream(
+                tcp::stream::Command::Connect { .. }
+                    | tcp::stream::Command::ConnectControl { .. }
+                    | tcp::stream::Command::ConnectCarrier { .. }
+            )
         ) && let Some(handle) = handle
         {
             self.reclaim_creation(CreatedSocket::Tcp(handle));

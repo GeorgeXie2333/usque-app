@@ -32,6 +32,8 @@ typedef _HeroView = ({
   bool chainEnabled,
   String chainStage,
   String gateStage,
+  String? warpStage,
+  String? failureSource,
   bool chainProfile,
   bool gateServer,
 });
@@ -51,6 +53,10 @@ _HeroView _heroView(AppController controller) => (
   chainEnabled: controller.activeProfile.chainEnabled,
   chainStage: controller.snapshot.chainExit.stage,
   gateStage: controller.snapshot.vpnGate.stage,
+  warpStage:
+      controller.snapshot.chainExit.warpStage ??
+      controller.snapshot.vpnGate.warpStage,
+  failureSource: controller.snapshot.chainExit.failureSource,
   chainProfile: controller.snapshot.chainExit.currentProfile != null,
   gateServer: controller.snapshot.vpnGate.server != null,
 );
@@ -104,6 +110,8 @@ class HomeConnectionHero extends StatelessWidget {
       chainEnabled: view.chainEnabled,
       chainStage: view.chainStage,
       gateStage: view.gateStage,
+      warpStage: view.warpStage,
+      failureSource: view.failureSource,
       hasCurrentProfile: view.chainProfile,
       hasGateServer: view.gateServer,
     );

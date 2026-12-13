@@ -198,7 +198,7 @@ async fn worker(
                 if services.traffic_policy.blocks_udp(remote.port()) {
                     rejector.reject(&packet, &meta); continue;
                 }
-                let Some(quote) = budget.copy_admission(&packet) else {
+                let Some(quote) = budget.copy_admission(super::tun_wire::udp_quote(&packet, &meta)) else {
                     rejector.reject(&packet, &meta); continue;
                 };
                 if association.is_none() {

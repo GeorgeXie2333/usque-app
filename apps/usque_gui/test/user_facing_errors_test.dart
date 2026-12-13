@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/core/app_strings.dart';
+import 'package:usque/core/chain_strings.dart';
 import 'package:usque/core/user_facing_errors.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/screens/proxy_screen.dart';
@@ -48,6 +49,70 @@ class _LockedAccountEngine extends FakeEngineClient {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('chain errors keep the failed hop after cleanup and dismissal', () {
+    for (final locale in [
+      LocalePreference.english,
+      LocalePreference.simplifiedChinese,
+    ]) {
+      final app = AppController(FakeEngineClient())..localePreference = locale;
+      addTearDown(app.dispose);
+      EngineSnapshot failed(String? source, String reason, String? code) =>
+          EngineSnapshot.fromMap({
+            'phase': 'error',
+            'error_code': ?code,
+            'warning': code == null ? null : _privateError,
+            'vpn_gate': {
+              'stage': 'error',
+              'warp_stage': 'disconnected',
+              'failure': reason,
+              'failure_source': ?source,
+            },
+          });
+      const auth = 'AUTHENTICATION_FAILED';
+      final node = failed('proxy_node', 'authentication', auth);
+      app.snapshot = node;
+      expect(app.lastError, app.strings.chain('node_auth_error'));
+      expect(app.lastError, isNot(contains(_privateError)));
+      app.clearError();
+      app.snapshot = node;
+      expect(app.lastError, isNull);
+      app.snapshot = failed('warp', 'transport', auth);
+      expect(
+        app.lastError,
+        app.strings.get('diag_fix_refresh_or_replace_identity'),
+      );
+      app.snapshot = failed(null, 'authentication', auth);
+      expect(app.lastError, app.strings.chain('unknown_chain_error'));
+      app.snapshot = failed(
+        'proxy_node',
+        'certificate',
+        'ENDPOINT_PIN_MISMATCH',
+      );
+      expect(app.lastError, app.strings.chain('node_certificate_error'));
+      app.snapshot = failed('proxy_node', 'protocol', 'CONFIGURATION_INVALID');
+      expect(app.lastError, app.strings.chain('node_protocol_error'));
+      app.snapshot = failed('proxy_node', 'transport', null);
+      expect(app.lastError, app.strings.chain('node_error'));
+      app.snapshot = const EngineSnapshot(
+        phase: ConnectionPhase.reconnecting,
+        chainExit: ChainExitStatus(
+          stage: 'connecting_server',
+          warpStage: 'connected',
+        ),
+      );
+      expect(app.lastError, isNull);
+      for (final code in [
+        'PROTON_AUTHENTICATION_FAILED',
+        'DISCONNECT_CLEANUP_FAILED',
+      ]) {
+        app.snapshot = failed('proxy_node', 'authentication', code);
+        expect(app.lastError, userFacingFailure(app.strings, code: code));
+      }
+      app.snapshot = const EngineSnapshot();
+      expect(app.lastError, isNull);
+    }
+  });
 
   test(
     'unusable H3 datagrams suggest HTTP/2 without exposing backend text',

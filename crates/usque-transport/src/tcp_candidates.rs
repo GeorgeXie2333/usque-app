@@ -14,7 +14,16 @@ use crate::h2::TransportError;
 use crate::tcp::{DialError, FlowClass, TcpDialer, TcpStream, TcpTarget};
 
 const STAGGER: Duration = Duration::from_millis(250);
+// A private proxy endpoint historically preferred IPv4 after *both* replies.
+// Preserve the preference on close replies without waiting for a silent A.
+const PROXY_A_GRACE: Duration = Duration::from_millis(25);
 const MAX_CANDIDATES: usize = 16;
+
+#[derive(Clone, Copy)]
+pub(crate) enum DialPlan {
+    Application,
+    ProxyEndpoint(FlowClass),
+}
 
 #[derive(Debug)]
 pub(crate) enum CandidateDialError {
@@ -33,15 +42,10 @@ struct Attempt {
 }
 
 impl Attempt {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each address attempt retains its deadline, cancellation and admission class"
-    )]
     fn new(
         dialer: Arc<dyn TcpDialer>,
-        address: IpAddr,
+        remote: SocketAddr,
         ordinal: usize,
-        port: u16,
         deadline: Instant,
         parent: &CancellationToken,
         class: FlowClass,
@@ -49,19 +53,14 @@ impl Attempt {
         let cancellation = parent.child_token();
         let token = cancellation.clone();
         Self {
-            family: family(address),
-            remote: SocketAddr::new(address, port),
+            family: family(remote.ip()),
+            remote,
             ordinal,
             cancellation,
             armed: true,
             future: Box::pin(async move {
                 dialer
-                    .connect(
-                        TcpTarget::address(SocketAddr::new(address, port)),
-                        deadline,
-                        &token,
-                        class,
-                    )
+                    .connect(TcpTarget::address(remote), deadline, &token, class)
                     .await
             }),
         }
@@ -195,26 +194,30 @@ pub(crate) async fn connect_candidates_with_address(
     deadline: Instant,
     cancellation: &CancellationToken,
 ) -> Result<(TcpStream, SocketAddr), CandidateDialError> {
-    connect_candidates_with_address_for_class(
+    race_candidates(
         dialer,
         resolution,
         port,
         deadline,
         cancellation,
-        FlowClass::Business,
+        DialPlan::Application,
     )
     .await
 }
 
 /// Private final-exit DNS keeps its reserved class through every address race.
-pub(crate) async fn connect_candidates_with_address_for_class(
+pub(crate) async fn race_candidates(
     dialer: Arc<dyn TcpDialer>,
     resolution: CandidateResolution,
     port: u16,
     deadline: Instant,
     cancellation: &CancellationToken,
-    class: FlowClass,
+    plan: DialPlan,
 ) -> Result<(TcpStream, SocketAddr), CandidateDialError> {
+    let class = match plan {
+        DialPlan::Application => FlowClass::Business,
+        DialPlan::ProxyEndpoint(class) => class,
+    };
     let mut resolution = Some(resolution);
     let mut candidates = Candidates::default();
     let mut attempts: [Option<Attempt>; 2] = [None, None];
@@ -246,9 +249,8 @@ pub(crate) async fn connect_candidates_with_address_for_class(
                 .expect("bounded race slot");
             *slot = Some(Attempt::new(
                 dialer.clone(),
-                address,
+                SocketAddr::new(address, port),
                 ordinal,
-                port,
                 deadline,
                 cancellation,
                 class,
@@ -278,10 +280,37 @@ pub(crate) async fn connect_candidates_with_address_for_class(
             _ = sleep_until(next_launch), if launch.is_some() => continue,
         };
         match event {
-            Event::Addresses(Some(Ok(addresses))) => {
-                candidates.add(addresses, pending_families(&resolution))
+            Event::Addresses(Some(Ok(mut addresses))) => {
+                let pending = pending_families(&resolution);
+                if matches!(plan, DialPlan::ProxyEndpoint(_)) {
+                    addresses.retain(|ip| {
+                        !ip.is_unspecified() && !ip.is_multicast() && !ip.is_loopback()
+                    });
+                    if addresses.iter().any(IpAddr::is_ipv4) {
+                        // A late A answer should race an already pending IPv6
+                        // attempt immediately, without another 250 ms delay.
+                        candidates.preferred = Some(0);
+                        next_launch = Instant::now();
+                    } else if pending[0]
+                        && !addresses.is_empty()
+                        && Instant::now() + PROXY_A_GRACE < deadline
+                    {
+                        next_launch = Instant::now() + PROXY_A_GRACE;
+                    } else if attempts.iter().all(Option::is_none) {
+                        // A negative reply ends any outstanding grace period.
+                        next_launch = Instant::now();
+                    }
+                }
+                candidates.add(addresses, pending)
             }
-            Event::Addresses(Some(Err(error))) => last_dns = Some(error),
+            Event::Addresses(Some(Err(error))) => {
+                if matches!(plan, DialPlan::ProxyEndpoint(_))
+                    && attempts.iter().all(Option::is_none)
+                {
+                    next_launch = Instant::now();
+                }
+                last_dns = Some(error);
+            }
             Event::Addresses(None) => {
                 resolution.take();
             }

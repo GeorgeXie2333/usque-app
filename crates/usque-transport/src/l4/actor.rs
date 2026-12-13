@@ -352,9 +352,14 @@ impl L4Actor {
                 }
             }
             if state.read_pending && state.accepted && units != 0 {
+                // Even a short DATA read retains an entire pool block. Bound
+                // resident bytes as well as payload without copying short reads.
+                // Both read adapters notify us on consumption, so keep the
+                // edge-triggered read pending until space returns.
                 let size =
                     super::CHUNK_SIZE.min(super::FLOW_BUFFER.saturating_sub(state.incoming_bytes));
                 if size > 0
+                    && state.incoming.len() < 2 * super::FLOW_BUFFER / super::pool::BLOCK
                     && let Some(mut buffer) = self.pool.take().or_else(|| {
                         self.receive_waiter.arm(None);
                         let buffer = self.pool.take();

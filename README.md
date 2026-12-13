@@ -304,6 +304,7 @@ Start with the [Wiki](https://github.com/GeorgeXie2333/usque-app/wiki/Home) for 
 | Connect to Proton VPN through the WARP tunnel | [WireGuard over MASQUE tutorial](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) |
 | Understand local quality checks | [Network Doctor](docs/network-doctor.md) |
 | Build and test changes safely | [Contributing](CONTRIBUTING.md) |
+| Use Codex or Claude Code on this repository | [Usque App developer skills](plugins/usque-app/README.md) |
 | Understand implementation and verification status | [Implementation](docs/IMPLEMENTATION.md) |
 | Maintain an official release | [Release process](docs/RELEASE.md) |
 

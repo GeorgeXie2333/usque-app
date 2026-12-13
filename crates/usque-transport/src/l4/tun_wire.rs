@@ -81,6 +81,13 @@ pub(crate) fn udp_response(meta: &NatPacket, body: &[u8]) -> Bytes {
     ip_packet(meta.destination, meta.source, 17, udp)
 }
 
+/// IPv4 quotes its base header plus UDP. IPv6 leaves room for the new IPv6
+/// and ICMPv6 headers in the 1280-byte minimum MTU.
+pub(super) fn udp_quote<'a>(packet: &'a [u8], meta: &NatPacket) -> &'a [u8] {
+    let limit = if meta.version == 4 { 28 } else { 1232 };
+    &packet[..packet.len().min(limit)]
+}
+
 pub(crate) fn udp_unreachable(packet: &[u8], meta: &NatPacket) -> Option<Bytes> {
     if !reply_allowed(meta) {
         return None;
@@ -95,8 +102,7 @@ pub(crate) fn udp_unreachable(packet: &[u8], meta: &NatPacket) -> Option<Bytes> 
         icmp[1] = 4;
         58
     };
-    let quote = if meta.version == 4 { 28 } else { 1232 };
-    icmp.extend_from_slice(&packet[..packet.len().min(quote)]);
+    icmp.extend_from_slice(udp_quote(packet, meta));
     Some(ip_packet(meta.destination, meta.source, protocol, icmp))
 }
 
@@ -187,6 +193,28 @@ fn pseudo_checksum(source: IpAddr, destination: IpAddr, protocol: u8, body: &[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retained_udp_prefix_produces_the_same_icmp_reply_as_the_full_packet() {
+        for (a, b, limit) in [
+            ("192.0.2.1", "203.0.113.2", 28),
+            ("2001:db8::1", "2001:db8::2", 1232),
+        ] {
+            for n in [8_u16, 512, 1192, 1193, 1400, 8900] {
+                let mut udp = vec![0; usize::from(n)];
+                udp[..2].copy_from_slice(&10000u16.to_be_bytes());
+                udp[2..4].copy_from_slice(&9000u16.to_be_bytes());
+                udp[4..6].copy_from_slice(&n.to_be_bytes());
+                let packet = ip_packet(a.parse().unwrap(), b.parse().unwrap(), 17, udp);
+                let meta = NatPacket::parse(&packet).unwrap();
+                let quote = udp_quote(&packet, &meta);
+                assert_eq!(quote.len(), packet.len().min(limit));
+                let parsed = NatPacket::parse(quote).unwrap();
+                let expected = udp_unreachable(&packet, &meta).unwrap();
+                assert_eq!(udp_unreachable(quote, &parsed).unwrap(), expected);
+                assert_eq!(&expected[meta.transport_offset + 8..], quote);
+            }
+        }
+    }
     #[test]
     fn dns_response_checksums_and_udp_rejection_are_valid_for_both_families() {
         for (a, b) in [("10.0.0.1", "1.1.1.1"), ("fd00::2", "2606:4700:4700::1111")] {

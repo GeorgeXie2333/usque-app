@@ -123,7 +123,7 @@ class _AccountChip extends StatelessWidget {
 
 /// Phone summary of the chain above the connection control. The ring and
 /// headline below already carry the overall status, so this names the path,
-/// the chosen exit and the WARP hop only.
+/// the chosen exit and the progress of the two hops.
 class HomeChainSummary extends StatelessWidget {
   const HomeChainSummary({
     required this.controller,
@@ -155,6 +155,9 @@ class HomeChainSummary extends StatelessWidget {
             chainEnabled: app.activeProfile.chainEnabled,
             chainStage: snapshot.chainExit.stage,
             gateStage: snapshot.vpnGate.stage,
+            warpStage:
+                snapshot.chainExit.warpStage ?? snapshot.vpnGate.warpStage,
+            failureSource: snapshot.chainExit.failureSource,
             hasCurrentProfile: snapshot.chainExit.currentProfile != null,
             hasGateServer: snapshot.vpnGate.server != null,
           );
@@ -218,7 +221,8 @@ class HomeChainSummary extends StatelessWidget {
                             ],
                             const SizedBox(height: 2),
                             Text(
-                              'WARP: ${warpKey == null ? '—' : strings.get(warpKey)}',
+                              chain.nodeSummary(strings) ??
+                                  'WARP: ${warpKey == null ? '—' : strings.get(warpKey)}',
                               key: const ValueKey('home-chain-warp-status'),
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: muted,

@@ -9,6 +9,12 @@ mod stream;
 
 pub use listener::{ListenerHandle, TcpListenerState};
 
+enum SocketRole {
+    Ordinary,
+    Control,
+    Carrier,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TcpBufferAllocation {
     bytes: usize,
@@ -32,7 +38,13 @@ impl Netstack {
     pub(crate) fn new_outbound_tcp_socket(
         &mut self,
     ) -> Result<(tcp::Socket<'static>, TcpBufferAllocation), Error> {
-        let Some(policy) = self.config.tcp_buffer_policy else {
+        self.new_tcp_for_role(SocketRole::Ordinary)
+    }
+    fn new_tcp_for_role(
+        &mut self,
+        role: SocketRole,
+    ) -> Result<(tcp::Socket<'static>, TcpBufferAllocation), Error> {
+        let Some(mut policy) = self.config.tcp_buffer_policy else {
             let mut socket = tcp::Socket::new(self.tcp_buffer(), self.tcp_buffer());
             socket.set_nagle_enabled(self.config.tcp_nagle_enabled);
             return Ok((
@@ -44,6 +56,34 @@ impl Netstack {
             ));
         };
 
+        match role {
+            SocketRole::Control => {
+                // The command channel carries only negotiation and EOF. Count
+                // its allocation against the shared non-preferred budget.
+                policy.preferred_budget = 0;
+                policy.fallback.transmit = policy.fallback.transmit.min(64 * 1024);
+                policy.fallback.receive = policy.fallback.receive.min(64 * 1024);
+            }
+            SocketRole::Carrier => {
+                // Try the larger tier before the regular preferred tier so
+                // this hint alone can never force a socket down to fallback.
+                let mut carrier = policy.preferred;
+                carrier.transmit = carrier.transmit.max(carrier.receive.min(4 * 1024 * 1024));
+                if carrier.total().is_some_and(|bytes| {
+                    bytes
+                        <= policy
+                            .preferred_budget
+                            .saturating_sub(self.tcp_buffer_usage.preferred_bytes)
+                        && bytes
+                            <= policy
+                                .total_budget
+                                .saturating_sub(self.tcp_buffer_usage.total_bytes)
+                }) {
+                    policy.preferred = carrier;
+                }
+            }
+            SocketRole::Ordinary => {}
+        }
         let preferred_bytes = policy.preferred.total();
         let fallback_bytes = policy.fallback.total();
         let selected = preferred_bytes

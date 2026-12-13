@@ -48,6 +48,7 @@ async fn authentication_retries_can_succeed_without_visible_errors_or_added_back
                         status,
                         GateFailure::Authentication,
                         Some(StartupAttempt::Authentication(attempt)),
+                        &connected_warp(),
                     );
                     assert!(!observed.has_changed().unwrap());
                     assert_eq!(observed.borrow().stage, GateStage::Negotiating);
@@ -83,6 +84,7 @@ async fn second_authentication_rejection_is_terminal_and_visible() {
             &status,
             event_failure("AUTH_FAILED"),
             Some(StartupAttempt::Authentication(attempt)),
+            &connected_warp(),
         );
         if attempt < AUTHENTICATION_RETRIES {
             assert!(!observed.has_changed().unwrap());
@@ -99,6 +101,10 @@ async fn second_authentication_rejection_is_terminal_and_visible() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(observed.borrow().stage, GateStage::Error);
     assert_eq!(observed.borrow().failure, Some(GateFailure::Authentication));
+    assert_eq!(
+        observed.borrow().failure_source,
+        Some(GateFailureSource::ProxyNode)
+    );
 }
 
 #[tokio::test]
@@ -117,6 +123,7 @@ async fn other_failures_do_not_receive_authentication_retries() {
                 &status,
                 reason,
                 Some(StartupAttempt::Authentication(attempt)),
+                &connected_warp(),
             );
             std::future::ready(Err::<(), _>(TransportError::VpnGate(reason)))
         })
@@ -163,10 +170,19 @@ fn authentication_failure_after_startup_is_always_visible() {
         }),
         ..Default::default()
     });
-    publish_failure(&status, GateFailure::Authentication, None);
+    publish_failure(
+        &status,
+        GateFailure::Authentication,
+        None,
+        &connected_warp(),
+    );
     assert_eq!(observed.borrow().stage, GateStage::Error);
     assert_eq!(observed.borrow().failure, Some(GateFailure::Authentication));
     assert_eq!(observed.borrow().network, None);
+    assert_eq!(
+        observed.borrow().failure_source,
+        Some(GateFailureSource::ProxyNode)
+    );
     // This local setup policy must not enable generic session recovery.
     assert!(!GateFailure::Authentication.retryable());
 }

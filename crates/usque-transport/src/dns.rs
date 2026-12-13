@@ -605,6 +605,50 @@ impl QuerySocket {
             .to_ok()
     }
 
+    /// The stack removes only the accepted prefix. A cancelled owner drops
+    /// the command and its suffix together, never replaying a partial send.
+    pub(crate) async fn send_ready(
+        &self,
+        endpoint: SocketAddr,
+        packets: &mut std::collections::VecDeque<bytes::Bytes>,
+    ) -> Result<(), ts_netstack_smoltcp::netcore::Error> {
+        use ts_netstack_smoltcp::netcore::{Error, HasChannel, Response, udp};
+        while !packets.is_empty() {
+            let count = packets.len();
+            let send = udp::Command::SendReady {
+                endpoint,
+                packets: std::mem::take(packets),
+            };
+            match self.channel.request(Some(self.handle), send).await? {
+                Response::Udp(udp::Response::Unsent(rest)) if rest.len() < count => *packets = rest,
+                Response::Error(error) => return Err(error),
+                _ => return Err(Error::wrong_type()),
+            }
+        }
+        Ok(())
+    }
+
+    /// For persistent transport readers only. DNS exchanges still read one reply.
+    pub(crate) async fn recv_ready(
+        &self,
+    ) -> Result<
+        impl Iterator<Item = (SocketAddr, bytes::Bytes)> + use<>,
+        ts_netstack_smoltcp::netcore::Error,
+    > {
+        use ts_netstack_smoltcp::netcore::{Error, HasChannel, Response, udp};
+        match self
+            .channel
+            .request(Some(self.handle), udp::Command::RecvReady)
+            .await?
+        {
+            Response::Udp(udp::Response::Received(first, rest)) => {
+                Ok(std::iter::once(first).chain(rest))
+            }
+            Response::Error(error) => Err(error),
+            _ => Err(Error::wrong_type()),
+        }
+    }
+
     pub(crate) async fn recv_from_bytes(
         &self,
     ) -> Result<(SocketAddr, bytes::Bytes), ts_netstack_smoltcp::netcore::Error> {

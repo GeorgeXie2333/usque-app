@@ -478,6 +478,27 @@ const Map<String, String> kChainId = <String, String>{
   'file_busy': 'Pemilih berkas sudah terbuka.',
   'connected': 'Terhubung',
   'connecting': 'Menghubungkan',
+  'connecting_warp': 'Menghubungkan ke WARP',
+  'connecting_node': 'Menghubungkan ke simpul proksi',
+  'configuring_network': 'Mengatur jaringan',
+  'reconnecting_warp': 'Menghubungkan ulang ke WARP',
+  'reconnecting_node': 'Menghubungkan ulang ke simpul proksi',
+  'warp_failed': 'Gagal terhubung ke WARP',
+  'node_failed': 'Gagal terhubung ke simpul proksi',
+  'node_progress': 'WARP terhubung · Menghubungkan ke simpul proksi',
+  'node_retry': 'WARP terhubung · Menghubungkan ulang ke simpul proksi',
+  'node_failure_summary':
+      'Koneksi WARP berhasil · Koneksi ke simpul proksi gagal',
+  'node_error':
+      'Koneksi ke WARP berhasil, tetapi koneksi ke simpul proksi gagal. Periksa pengaturan simpul atau pilih simpul lain.',
+  'node_auth_error':
+      'Koneksi ke WARP berhasil, tetapi autentikasi di simpul proksi gagal. Periksa informasi masuk untuk simpul tersebut.',
+  'node_certificate_error':
+      'Koneksi ke WARP berhasil, tetapi sertifikat simpul proksi tidak dapat diverifikasi. Periksa pengaturan simpul.',
+  'node_protocol_error':
+      'Koneksi ke WARP berhasil, tetapi negosiasi dengan simpul proksi gagal. Periksa protokol dan pengaturan simpul.',
+  'unknown_chain_error':
+      'Tahap yang gagal tidak dapat ditentukan. Jalankan diagnostik.',
   'error': 'Koneksi gagal',
   'no_selection': 'Belum ada konfigurasi yang dipilih',
   'l4': 'Konfigurasi ini memerlukan UDP, yang tidak didukung L4.',

@@ -480,6 +480,12 @@ async fn ipv4_and_ipv6_tcp_round_trip_restores_original_remote() {
             let mut bytes = [0; 18];
             stream.read_exact(&mut bytes).await.unwrap();
             assert_eq!(&bytes, b"TUN TCP round trip");
+            // The fixture's owned reader needs only the upload allocation.
+            let limits = Limits::platform();
+            assert_eq!(
+                metrics.snapshot().buffer_bytes,
+                (limits.buffers / 4 + limits.buffers / 8 + limits.relay) as u64,
+            );
         })
         .await
         .unwrap();

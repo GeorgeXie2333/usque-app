@@ -493,6 +493,26 @@ const Map<String, String> kChainIt = <String, String>{
   'file_busy': 'Un selettore di file è già aperto.',
   'connected': 'Connesso',
   'connecting': 'Connessione in corso',
+  'connecting_warp': 'Connessione a WARP',
+  'connecting_node': 'Connessione al nodo proxy',
+  'configuring_network': 'Configurazione della rete',
+  'reconnecting_warp': 'Riconnessione a WARP',
+  'reconnecting_node': 'Riconnessione al nodo proxy',
+  'warp_failed': 'Connessione a WARP non riuscita',
+  'node_failed': 'Connessione al nodo proxy non riuscita',
+  'node_progress': 'WARP connesso · Connessione al nodo proxy',
+  'node_retry': 'WARP connesso · Riconnessione al nodo proxy',
+  'node_failure_summary': 'Connessione a WARP riuscita · Errore del nodo proxy',
+  'node_error':
+      'La connessione a WARP è riuscita, ma quella al nodo proxy è fallita. Controlla le impostazioni del nodo o scegline un altro.',
+  'node_auth_error':
+      'La connessione a WARP è riuscita, ma l’autenticazione sul nodo proxy è fallita. Controlla le credenziali del nodo.',
+  'node_certificate_error':
+      'La connessione a WARP è riuscita, ma non è stato possibile verificare il certificato del nodo proxy. Controlla le impostazioni del nodo.',
+  'node_protocol_error':
+      'La connessione a WARP è riuscita, ma la negoziazione con il nodo proxy è fallita. Controlla il protocollo e le impostazioni del nodo.',
+  'unknown_chain_error':
+      'Impossibile determinare in quale fase si è verificato l’errore. Avvia la diagnostica.',
   'error': 'Connessione non riuscita',
   'no_selection': 'Nessuna configurazione selezionata',
   'l4': 'Questa configurazione richiede UDP, che L4 non supporta.',

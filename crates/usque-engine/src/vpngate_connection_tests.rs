@@ -166,6 +166,8 @@ async fn failed_gate_startup_cancels_warp_and_releases_the_runtime() {
             };
             runtime.vpn = vpn;
             runtime.gate_status.failure = Some(reason);
+            runtime.gate_status.failure_source =
+                Some(usque_core::vpngate::GateFailureSource::ProxyNode);
             let stopped = runtime.stopped.clone();
             let stop_requested = runtime.stop_requested.clone();
             assert!(
@@ -187,6 +189,10 @@ async fn failed_gate_startup_cancels_warp_and_releases_the_runtime() {
                     .all(|frontend| frontend.phase != FrontendPhase::Active)
             );
             assert_eq!(service.gate_status.borrow().failure, Some(reason));
+            assert_eq!(
+                service.gate_status.borrow().failure_source,
+                Some(usque_core::vpngate::GateFailureSource::ProxyNode)
+            );
             assert_eq!(
                 service.gate_status.borrow().warp_stage.as_deref(),
                 Some("disconnected")

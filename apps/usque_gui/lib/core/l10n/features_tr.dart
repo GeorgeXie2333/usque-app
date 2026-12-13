@@ -471,6 +471,27 @@ const Map<String, String> kChainTr = <String, String>{
   'file_busy': 'Bir dosya seçici zaten açık.',
   'connected': 'Bağlandı',
   'connecting': 'Bağlanıyor',
+  'connecting_warp': 'WARP’a bağlanılıyor',
+  'connecting_node': 'Proxy düğümüne bağlanılıyor',
+  'configuring_network': 'Ağ yapılandırılıyor',
+  'reconnecting_warp': 'WARP’a yeniden bağlanılıyor',
+  'reconnecting_node': 'Proxy düğümüne yeniden bağlanılıyor',
+  'warp_failed': 'WARP bağlantısı başarısız',
+  'node_failed': 'Proxy düğümü bağlantısı başarısız',
+  'node_progress': 'WARP bağlı · Proxy düğümüne bağlanılıyor',
+  'node_retry': 'WARP bağlı · Proxy düğümüne yeniden bağlanılıyor',
+  'node_failure_summary':
+      'WARP bağlantısı başarılı · Proxy düğümü bağlantısı başarısız',
+  'node_error':
+      'WARP bağlantısı kuruldu ancak proxy düğümüne bağlanılamadı. Düğüm ayarlarını kontrol edin veya başka bir düğüm seçin.',
+  'node_auth_error':
+      'WARP bağlantısı kuruldu ancak proxy düğümünde kimlik doğrulanamadı. Düğümün oturum açma bilgilerini kontrol edin.',
+  'node_certificate_error':
+      'WARP bağlantısı kuruldu ancak proxy düğümünün sertifikası doğrulanamadı. Düğüm ayarlarını kontrol edin.',
+  'node_protocol_error':
+      'WARP bağlantısı kuruldu ancak proxy düğümüyle anlaşma sağlanamadı. Düğümün protokolünü ve ayarlarını kontrol edin.',
+  'unknown_chain_error':
+      'Hangi adımın başarısız olduğu belirlenemedi. Tanılamayı çalıştırın.',
   'error': 'Bağlantı başarısız',
   'no_selection': 'Yapılandırma seçilmedi',
   'l4': 'Bu yapılandırma UDP gerektirir; L4 UDP’yi desteklemez.',

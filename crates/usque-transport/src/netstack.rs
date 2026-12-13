@@ -674,6 +674,28 @@ pub struct ManagedTunnelSender {
 }
 
 impl ManagedTunnelSender {
+    pub(crate) fn try_reserve_ready<'a>(
+        &self,
+        packets: impl ExactSizeIterator<Item = &'a [u8]>,
+    ) -> Option<crate::queue_metrics::ReadyReservations<'_, OutboundPacket>> {
+        let count = packets.len();
+        if count < 2 || count > self.outgoing.capacity() {
+            return None;
+        }
+        let mut bytes = 0;
+        for packet in packets {
+            crate::h2::validate_ip_packet(packet).ok()?;
+            bytes += packet.len();
+        }
+        let reserved = self.outgoing.try_reserve_ready(count, bytes)?;
+        let queued = self
+            .outgoing
+            .max_capacity()
+            .saturating_sub(self.outgoing.capacity());
+        self.telemetry.observe_queue_depth(queued.saturating_sub(1));
+        Some(reserved)
+    }
+
     /// Borrowed convenience path for low-frequency callers. Packet pumps use
     /// [`Self::send_owned_packet`] to retain the source allocation.
     pub async fn send_packet(&self, packet: &[u8]) -> Result<(), TransportError> {
@@ -2387,11 +2409,17 @@ fn start_timed_batch_send(future: BatchSendFuture) -> TimedBatchSendFuture {
     Box::pin(timeout(PACKET_SEND_TIMEOUT, future))
 }
 
-async fn wait_for_batch_send(pending: &mut Option<TimedBatchSendFuture>) -> TimedBatchSendResult {
-    pending
-        .as_mut()
-        .expect("pending batch send is present while selected")
-        .await
+async fn wait_for_batch_send(pending: &mut Vec<TimedBatchSendFuture>) -> TimedBatchSendResult {
+    std::future::poll_fn(|cx| {
+        for (index, send) in pending.iter_mut().enumerate() {
+            if let std::task::Poll::Ready(result) = send.as_mut().poll(cx) {
+                drop(pending.remove(index));
+                return std::task::Poll::Ready(result);
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
 
 async fn wait_for_incoming_delivery(pending: &mut Option<IncomingDeliveryFuture>) -> bool {
@@ -3158,7 +3186,12 @@ async fn pump_active_tunnel(
         } else {
             None
         };
-    let mut pending_send: Option<TimedBatchSendFuture> = None;
+    let pipeline = if matches!(&send, crate::tunnel::MasqueSendHalf::Parallel(_)) {
+        crate::parallel_tunnel::PIPELINE
+    } else {
+        1
+    };
+    let mut pending_send = Vec::with_capacity(pipeline);
     let mut pending_incoming: Option<IncomingDeliveryFuture> = None;
     let mut feedback = feedback::IcmpFeedback::default();
     let mut pending_migration: Option<PendingNetworkMigration> = None;
@@ -3264,8 +3297,7 @@ async fn pump_active_tunnel(
                 );
                 break ActiveOutcome::Reconnect(network_change_failure(active_path));
             }
-            result = wait_for_batch_send(&mut pending_send), if pending_send.is_some() => {
-                pending_send.take();
+            result = wait_for_batch_send(&mut pending_send), if !pending_send.is_empty() => {
                 match result {
                     Ok(Ok(PacketBatchResult { accepted_bytes, oversized })) => {
                         if accepted_bytes != 0 {
@@ -3306,10 +3338,10 @@ async fn pump_active_tunnel(
                     }
                     Ok(Err(error)) => {
                         tracing::debug!(%error, "active MASQUE packet send failed");
-                        if active_transport == Transport::Http3
+                        if (active_transport == Transport::Http3 || pipeline > 1)
                             && matches!(error, TransportError::TunnelClosed)
                         {
-                            break wait_for_h3_driver_shutdown(
+                            break wait_for_transport_driver_shutdown(
                                 driver_wait.as_mut(), cancellation, active_path,
                             ).await;
                         }
@@ -3342,7 +3374,7 @@ async fn pump_active_tunnel(
                     break ActiveOutcome::Shutdown;
                 }
             }
-            batch = packet_io.receive_outgoing_batch(), if pending_send.is_none() => {
+            batch = packet_io.receive_outgoing_batch(), if pending_send.len() < pipeline => {
                 let Some(mut batch) = batch else {
                     break ActiveOutcome::Shutdown;
                 };
@@ -3362,7 +3394,7 @@ async fn pump_active_tunnel(
                 if allowed.is_empty() {
                     continue;
                 }
-                pending_send = Some(start_timed_batch_send(send.start_owned_batch(allowed)));
+                pending_send.push(start_timed_batch_send(send.start_owned_batch(allowed)));
             }
             result = receive.receive_batch(), if pending_incoming.is_none() => {
                 match result {
@@ -3392,10 +3424,10 @@ async fn pump_active_tunnel(
                     }
                     Err(error) => {
                         tracing::debug!(%error, "active MASQUE packet receive failed");
-                        if active_transport == Transport::Http3
+                        if (active_transport == Transport::Http3 || pipeline > 1)
                             && matches!(error, TransportError::TunnelClosed)
                         {
-                            break wait_for_h3_driver_shutdown(
+                            break wait_for_transport_driver_shutdown(
                                 driver_wait.as_mut(), cancellation, active_path,
                             ).await;
                         }
@@ -3445,8 +3477,8 @@ async fn pump_active_tunnel(
                         });
                     }
                     Err(()) => {
-                        if active_transport == Transport::Http3 {
-                            break wait_for_h3_driver_shutdown(
+                        if active_transport == Transport::Http3 || pipeline > 1 {
+                            break wait_for_transport_driver_shutdown(
                                 driver_wait.as_mut(), cancellation, active_path,
                             ).await;
                         }
@@ -3525,11 +3557,11 @@ async fn pump_active_tunnel(
     outcome
 }
 
-/// H3 drops its packet/control channels before asynchronous path cleanup has
+/// H3 and parallel drivers can drop their packet/control channels before cleanup has
 /// finished. Those closures are not the cause of failure: join the same driver
 /// future used by the pump to retain PMTU, authentication and protection errors.
 /// No further packets are injected while closing, and cancellation still wins.
-async fn wait_for_h3_driver_shutdown(
+async fn wait_for_transport_driver_shutdown(
     driver_wait: impl Future<Output = Result<(), TransportError>>,
     cancellation: &CancellationToken,
     active_path: RuntimePath,
@@ -4525,7 +4557,7 @@ mod tests {
     #[tokio::test]
     async fn pending_batch_send_does_not_mask_other_events_or_cancellation() {
         let stalled: BatchSendFuture = Box::pin(std::future::pending());
-        let mut pending_send = Some(start_timed_batch_send(stalled));
+        let mut pending_send = vec![start_timed_batch_send(stalled)];
         let (event_tx, event_rx) = oneshot::channel();
         event_tx.send("control").unwrap();
         tokio::select! {
@@ -4534,7 +4566,7 @@ mod tests {
             }
             event = event_rx => assert_eq!(event.unwrap(), "control"),
         }
-        assert!(pending_send.is_some());
+        assert_eq!(pending_send.len(), 1);
 
         let cancellation = CancellationToken::new();
         cancellation.cancel();

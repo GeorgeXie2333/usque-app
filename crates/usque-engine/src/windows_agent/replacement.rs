@@ -336,7 +336,7 @@ impl WindowsVpnRuntime {
             identity,
             refresher,
             registration_api,
-            status: status.borrow().clone(),
+            status: super::pending_chain_status(selected.as_ref()),
         });
         let result = self
             .replace_gate(profile, selected, policy, status, cancellation)
@@ -438,7 +438,7 @@ impl WindowsVpnRuntime {
             identity,
             refresher,
             registration_api,
-            status: status.borrow().clone(),
+            status: super::pending_chain_status(selected.as_ref()),
         });
         // Keep old liveness/startup pipes until acknowledgement. Premature EOF
         // can otherwise run the old operation's orphan cleanup before install.

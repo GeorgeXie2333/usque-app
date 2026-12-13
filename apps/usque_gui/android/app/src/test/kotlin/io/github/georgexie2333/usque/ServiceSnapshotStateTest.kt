@@ -11,6 +11,33 @@ import org.junit.Test
 
 class ServiceSnapshotStateTest {
     @Test
+    fun nativeStartupFailureReplacesProgressAndRetainsTheFailedHopOnTheWire() {
+        for (hop in listOf("warp", "proxy_node")) {
+            val snapshot = state()
+            snapshot.reset("connectingH3")
+            val gate = JSONObject().put("stage", "connecting_warp").put("warp_stage", "connecting")
+            val native = JSONObject().put("phase", "preparing").put("vpn_gate", gate)
+            snapshot.vpnGateJson = VpnGateFields.startupProgress(native)
+            assertEquals("connectingH3", snapshot.phase)
+            assertNull(snapshot.connectedAt)
+
+            val failure = JSONObject().put("code", "AUTHENTICATION_FAILED").put("stage", "tls_handshake")
+            native.put("phase", "error").put("error_code", "AUTHENTICATION_FAILED").put("failure", failure)
+            gate.put("stage", "error").put("failure", "authentication").put("failure_source", hop)
+            val reason = ConnectionFailure.fromNativeStartResult(NativeEngine.ERROR_TRANSPORT_FAILURE, native)
+            assertNotNull(reason.details)
+            val stopped = VpnGateFields.stoppedStatus(JSONObject(requireNotNull(reason.gateStatus)))
+            snapshot.retainFailure(reason.copy(gateStatus = stopped))
+            val wire = snapshot.wireEntries(platform())
+            val decoded = VpnGateFields.decodeStatus(wire[ServiceSnapshotState.WireKeys.VPN_GATE] as String)!!
+            assertEquals("error", wire[ServiceSnapshotState.WireKeys.PHASE])
+            assertEquals("disconnected", decoded["warp_stage"])
+            assertEquals("authentication", decoded["failure"])
+            assertEquals(hop, decoded["failure_source"])
+        }
+    }
+
+    @Test
     fun presetEndpointSourceIsObservedAllowlistedAndCleared() {
         val snapshot = state()
         for (source in listOf("preset_ipv6", "manual_ipv4_fallback")) {

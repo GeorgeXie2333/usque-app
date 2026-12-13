@@ -417,7 +417,59 @@ impl<T> Clone for TrackedSender<T> {
     }
 }
 
+/// Reserve the three finite budgets once, then transfer one permit to
+/// each published packet. Unused permits return on cancellation or drop.
+pub(crate) struct ReadyReservations<'a, T> {
+    channel: mpsc::PermitIterator<'a, TrackedItem<T>>,
+    slots: OwnedSemaphorePermit,
+    bytes: OwnedSemaphorePermit,
+    metrics: &'a Arc<QueueMetrics>,
+}
+
+impl<T> ReadyReservations<'_, T> {
+    pub(crate) fn send(&mut self, value: T, bytes: usize) {
+        let channel = self.channel.next().expect("reserved packet slot");
+        let slot = self.slots.split(1).expect("reserved queue item");
+        let byte_permit = self.bytes.split(bytes).expect("reserved packet bytes");
+        channel.send(TrackedItem {
+            value: Some(value),
+            entry: Some(self.metrics.start_entry(bytes)),
+            _item_permit: slot,
+            _byte_permit: byte_permit,
+        });
+    }
+}
+
 impl<T> TrackedSender<T> {
+    /// Speculative only. Failure does not publish, count a drop or hold any
+    /// capacity. The caller must retry via ordinary cancellable admission.
+    pub(crate) fn try_reserve_ready(
+        &self,
+        count: usize,
+        bytes: usize,
+    ) -> Option<ReadyReservations<'_, T>> {
+        if count < 2 || count > self.capacity() {
+            return None;
+        }
+        let channel = self.inner.try_reserve_many(count).ok()?;
+        let slots = self
+            .item_budget
+            .clone()
+            .try_acquire_many_owned(count.try_into().ok()?)
+            .ok()?;
+        let bytes = self
+            .byte_budget
+            .clone()
+            .try_acquire_many_owned(self.permit_count(bytes).ok()?)
+            .ok()?;
+        Some(ReadyReservations {
+            channel,
+            slots,
+            bytes,
+            metrics: &self.metrics,
+        })
+    }
+
     pub async fn send(&self, value: T, bytes: usize) -> Result<(), TrackedSendError> {
         self.send_inner(value, bytes, None).await
     }
@@ -516,6 +568,21 @@ impl<T> TrackedSender<T> {
             _item_permit: slot,
         });
         Ok(())
+    }
+
+    /// Only used by the single mux producer. Receives may increase the available
+    /// capacity concurrently. The final weighted reservation still enforces both
+    /// limits and accounts for a closed receiver.
+    pub(crate) fn available_budgets(&self) -> (usize, usize) {
+        (self.capacity(), self.byte_budget.available_permits())
+    }
+
+    pub(crate) fn record_tail_drop(&self, bytes: usize, items: usize) {
+        self.metrics.record_rejected_weighted(bytes, items);
+    }
+
+    pub(crate) fn same_channel(&self, other: &Self) -> bool {
+        self.inner.same_channel(&other.inner)
     }
 
     pub fn capacity(&self) -> usize {
@@ -899,6 +966,31 @@ mod tests {
             batch.push_back(Bytes::from(vec![0; packet_bytes])).unwrap();
         }
         batch
+    }
+
+    #[tokio::test]
+    async fn ready_reservations_roll_back_and_keep_prefetched_items_charged() {
+        let metrics = QueueMetrics::new(QueueKind::TunToTransport, 4, 100);
+        let (tx, mut rx) = tracked_channel(metrics.clone());
+        assert!(tx.try_reserve_ready(4, 101).is_none());
+        assert_eq!(tx.available_budgets(), (4, 100));
+        {
+            let mut permits = tx.try_reserve_ready(4, 100).unwrap();
+            permits.send(1, 30);
+            permits.send(2, 40);
+            assert_eq!(tx.available_budgets(), (0, 0));
+        }
+        assert_eq!(tx.available_budgets(), (2, 30));
+        assert!(tx.try_reserve_ready(2, 31).is_none());
+        assert_eq!(rx.recv().await, Some(1));
+        assert_eq!(tx.available_budgets(), (3, 60));
+        assert_eq!(rx.try_recv(), Ok(2));
+        assert_eq!(tx.available_budgets(), (4, 100));
+        let state = metrics.snapshot(Instant::now());
+        assert_eq!((state.drop_items, state.current_bytes), (0, 0));
+        assert_eq!((state.enqueue_count, state.dequeue_count), (2, 2));
+        rx.close();
+        assert!(tx.try_reserve_ready(2, 10).is_none());
     }
 
     #[test]

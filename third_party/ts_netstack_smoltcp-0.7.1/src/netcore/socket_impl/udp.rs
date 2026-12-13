@@ -8,7 +8,7 @@ use crate::{
     netcore,
     netcore::command::{
         Error, Response,
-        udp::{Command as UdpCommand, Response as UdpResponse},
+        udp::{Command as UdpCommand, READY_LIMIT, Response as UdpResponse, SEND_BYTES},
     },
 };
 
@@ -135,6 +135,66 @@ impl netcore::Netstack {
                         unreachable!()
                     }
                 }
+            }
+            UdpCommand::SendReady {
+                endpoint,
+                mut packets,
+            } => {
+                let id = unwrap_handle!(handle);
+                let sock = self.socket_set.get_mut::<udp::Socket>(id);
+                let ipv4 = sock
+                    .endpoint()
+                    .addr
+                    .is_some_and(|ep| ep.version() == IpVersion::Ipv4);
+                if endpoint.is_ipv4() != ipv4 {
+                    return Response::Error(Error::wrong_ip_version());
+                }
+                if packets.is_empty()
+                    || packets.len() > READY_LIMIT
+                    || packets
+                        .iter()
+                        .any(|p| p.len() > SEND_BYTES || p.len() > sock.payload_send_capacity())
+                    || packets.iter().map(|p| p.len()).sum::<usize>() > SEND_BYTES
+                {
+                    return Response::Error(Error::big_packet());
+                }
+                let mut accepted = 0;
+                for p in &packets {
+                    match sock.send_slice(p, endpoint) {
+                        Ok(()) => accepted += 1,
+                        Err(udp::SendError::BufferFull) => break,
+                        Err(udp::SendError::Unaddressable) => {
+                            return Response::Error(Error::unaddressable());
+                        }
+                    }
+                }
+                if accepted > 0 {
+                    packets.drain(..accepted);
+                    UdpResponse::Unsent(packets).into()
+                } else {
+                    Response::WouldBlock {
+                        handle,
+                        command: UdpCommand::SendReady { endpoint, packets }.into(),
+                    }
+                }
+            }
+            UdpCommand::RecvReady => {
+                let sock = self
+                    .socket_set
+                    .get_mut::<udp::Socket>(unwrap_handle!(handle));
+                let mut read = || {
+                    let (bytes, meta) = sock.recv().ok()?;
+                    let addr = SocketAddr::new(meta.endpoint.addr.into(), meta.endpoint.port);
+                    Some((addr, Bytes::copy_from_slice(bytes)))
+                };
+                let Some(first) = read() else {
+                    return Response::WouldBlock {
+                        handle,
+                        command: UdpCommand::RecvReady.into(),
+                    };
+                };
+                let rest = core::iter::from_fn(read).take(READY_LIMIT - 1).collect();
+                UdpResponse::Received(first, rest).into()
             }
             UdpCommand::Close => {
                 // NOTE(npry): smoltcp supports socket reuse via `socket.close()`, which puts the

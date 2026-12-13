@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../models/app_models.dart';
 import '../services/engine_client.dart';
 import 'app_strings.dart';
+import 'chain_strings.dart';
 import 'proton_strings.dart';
 
 /// Translate structured failure codes, never backend messages or exception text.
@@ -25,6 +27,52 @@ String userFacingError(AppStrings strings, Object error) {
     ),
     _ => strings.get('operation_failed'),
   };
+}
+
+/// A node and WARP can report the same transport code. Only the attempt's
+/// structured evidence can justify recommending changes to either one.
+String userFacingConnectionFailure(
+  AppStrings strings,
+  EngineSnapshot snapshot,
+) {
+  final chain = snapshot.chainExit;
+  final code = snapshot.errorCode;
+  final failedChain =
+      chain.stage == 'error' ||
+      (chain.stage == 'disabled' && snapshot.vpnGate.stage == 'error');
+  // Preserve specific platform, protection, cleanup and Proton advice.
+  if (failedChain &&
+      const {
+        null,
+        'AUTHENTICATION_FAILED',
+        'AUTHENTICATIONFAILED',
+        'PACKET_RECEIVE_FAILED',
+        'ENDPOINT_PIN_MISMATCH',
+        'CONFIGURATION_INVALID',
+        'ADDRESS_ASSIGNMENT_INVALID',
+        'INTERNAL',
+      }.contains(code)) {
+    final reason = chain.failure ?? snapshot.vpnGate.failure;
+    final proton = protonGateFailure(strings, reason);
+    if (proton != null) return proton;
+    if (chain.failureSource == 'proxy_node') {
+      return strings.chain(switch (reason) {
+        'authentication' => 'node_auth_error',
+        'certificate' => 'node_certificate_error',
+        'protocol' => 'node_protocol_error',
+        _ => 'node_error',
+      });
+    }
+    if (chain.failureSource == null) {
+      return strings.chain('unknown_chain_error');
+    }
+  }
+  return userFacingFailure(
+    strings,
+    code: code,
+    details: snapshot.warning,
+    protonContext: snapshot.failure?.sanitizedDetail,
+  );
 }
 
 String userFacingFailure(

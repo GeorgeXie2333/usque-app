@@ -105,11 +105,37 @@ impl MasqueTunIo {
         packets: Vec<P>,
     ) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + use<P>
     where
-        P: Into<OutboundPacket> + Send + 'static,
+        P: Into<OutboundPacket> + AsRef<[u8]> + Send + 'static,
     {
         let outgoing = self.outgoing.clone();
         let cancellation = self.cancellation.clone();
         async move {
+            if (2..=MAX_PACKET_BATCH_PACKETS).contains(&packets.len()) {
+                tokio::task::coop::consume_budget().await;
+                let size = packets.iter().try_fold(0usize, |sum, packet| {
+                    let bytes = packet.as_ref();
+                    crate::h2::validate_ip_packet(bytes).ok()?;
+                    Some(sum + bytes.len())
+                });
+                if let Some(mut ready) =
+                    size.and_then(|bytes| outgoing.try_reserve_ready(packets.len(), bytes))
+                {
+                    for packet in packets {
+                        if cancellation.is_cancelled() {
+                            return Err(TransportError::TunnelClosed);
+                        }
+                        let bytes = packet.as_ref().len();
+                        ready.send(
+                            TunOutbound {
+                                packet: packet.into(),
+                                attachment: cancellation.clone(),
+                            },
+                            bytes,
+                        );
+                    }
+                    return Ok(());
+                }
+            }
             for packet in packets {
                 send_tun_outbound(&outgoing, &cancellation, packet.into()).await?;
             }
@@ -1364,6 +1390,30 @@ async fn send_mux_batch(
     sender: crate::netstack::ManagedTunnelSender,
     batch: Vec<MuxOutbound>,
 ) -> Option<Result<(), TransportError>> {
+    if batch.len() > 1 {
+        tokio::task::coop::consume_budget().await;
+        if let Some(mut ready) = sender.try_reserve_ready(batch.iter().map(|p| p.packet.as_ref())) {
+            for MuxOutbound {
+                packet,
+                attachment,
+                entry,
+            } in batch
+            {
+                if attachment
+                    .as_ref()
+                    .is_some_and(CancellationToken::is_cancelled)
+                {
+                    continue;
+                }
+                let bytes = packet.len();
+                ready.send(OutboundPacket::Mutable(packet), bytes);
+                if let Some(entry) = entry {
+                    entry.complete();
+                }
+            }
+            return Some(Ok(()));
+        }
+    }
     for outbound in batch {
         match send_mux_packet(&sender, outbound).await {
             // A detached TUN attachment discards only its own packets.
@@ -1445,18 +1495,51 @@ fn dispatch_tun_incoming_batch(
     let Some(sink) = sink else {
         return 0;
     };
+    let mut batch = batch;
+    let original = batch.len();
+    let original_bytes = batch.bytes();
+    if original > 1 {
+        let (items, bytes) = sink.available_budgets();
+        // With no usable prefix let the ordinary path account for the failure.
+        if items > 0 && batch.front().is_some_and(|packet| packet.len() <= bytes) {
+            batch.trim_to(items, bytes);
+        }
+    }
     let bytes = batch.bytes();
     let packets = batch.len();
+    let dropped = original - packets;
+    if dropped > 0 {
+        sink.record_tail_drop(original_bytes - bytes, dropped);
+    }
     match sink.try_send_weighted(batch, bytes, packets) {
-        Ok(()) => 0,
+        Ok(()) => dropped,
         Err(error) => match error.kind {
-            TrackedSendErrorKind::Full | TrackedSendErrorKind::ByteLimit => error.value.len(),
+            TrackedSendErrorKind::Full | TrackedSendErrorKind::ByteLimit => {
+                dropped + error.value.len()
+            }
             TrackedSendErrorKind::Closed | TrackedSendErrorKind::Cancelled => {
-                tun_sink.send_replace(None);
+                clear_closed_sink(tun_sink, &sink);
                 0
             }
         },
     }
+}
+
+fn clear_closed_sink(
+    tun_sink: &watch::Sender<Option<TrackedSender<PacketBatch>>>,
+    closed: &TrackedSender<PacketBatch>,
+) {
+    // A replacement attachment can arrive between the snapshot and try_send.
+    tun_sink.send_if_modified(|current| {
+        if current
+            .as_ref()
+            .is_some_and(|sink| sink.same_channel(closed))
+        {
+            *current = None;
+            return true;
+        }
+        false
+    });
 }
 
 fn record_tun_sink_drop(dropped: usize, batches: &mut u64, packets: &mut u64) {
@@ -1996,6 +2079,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_closed_sink_cannot_detach_its_replacement() {
+        let (old, rx) = tracked_batches(QueueKind::TransportToTun, 4);
+        drop(rx);
+        let (next, mut rx) = tracked_batches(QueueKind::TransportToTun, 4);
+        let (sink, _watch) = watch::channel(Some(next));
+        clear_closed_sink(&sink, &old);
+        assert_eq!(dispatch_tun_incoming(&sink, Bytes::from_static(b"next")), 0);
+        assert_eq!(rx.recv().await.unwrap().pop_front().unwrap(), "next");
+    }
+
+    #[tokio::test]
+    async fn tun_sink_keeps_the_fitting_prefix_and_accounts_only_the_discarded_tail() {
+        for (items, bytes) in [(3, 100), (8, 7)] {
+            let metrics = QueueMetrics::new(QueueKind::TransportToTun, items, bytes);
+            let (tx, mut rx) = tracked_channel(metrics.clone());
+            let (sink, _watch) = watch::channel(Some(tx));
+            assert_eq!(dispatch_tun_incoming(&sink, Bytes::from_static(b"ab")), 0);
+            let mut burst = PacketBatch::new();
+            for body in ["cd", "efg", "hi", "j"] {
+                burst.push_back(Bytes::from(body)).unwrap();
+            }
+            assert_eq!(dispatch_tun_incoming_batch(&sink, burst), 2);
+            let state = metrics.snapshot(tokio::time::Instant::now());
+            assert_eq!((state.current_items, state.current_bytes), (3, 7));
+            assert_eq!((state.drop_items, state.drop_bytes), (2, 3));
+            assert_eq!(rx.recv().await.unwrap().pop_front().unwrap(), "ab");
+            let mut batch = rx.recv().await.unwrap();
+            assert_eq!(batch.pop_front().unwrap(), "cd");
+            assert_eq!(batch.pop_front().unwrap(), "efg");
+            assert!(batch.is_empty());
+            assert_eq!(
+                metrics.snapshot(tokio::time::Instant::now()).current_items,
+                0
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn tun_sink_counts_singletons_and_batches_against_the_same_packet_budget() {
         for packets_per_batch in [1, MAX_PACKET_BATCH_PACKETS] {
             let metrics = QueueMetrics::new(
@@ -2121,6 +2242,17 @@ mod tests {
 
     fn source_port(packet: &[u8]) -> u16 {
         u16::from_be_bytes([packet[20], packet[21]])
+    }
+
+    #[tokio::test]
+    async fn ready_tun_batch_returns_all_permits_on_detach() {
+        let (io, mut outgoing, _incoming) = test_tun_io(64, 1);
+        let initial = io.outgoing.available_budgets();
+        let send = io.start_send_batch(mutable_udp_packets(1000..1064));
+        io.cancellation.cancel();
+        assert!(matches!(send.await, Err(TransportError::TunnelClosed)));
+        assert!(outgoing.try_recv().is_err());
+        assert_eq!(io.outgoing.available_budgets(), initial);
     }
 
     #[tokio::test]
