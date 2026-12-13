@@ -1,0 +1,406 @@
+//! Windows W0: a read-only export probe and an offline, single-image Exclude plan.
+//!
+//! This module is test-only. It opens no BFE session and cannot publish filters,
+//! routes, a device or an Agent capability. Symbol presence says nothing about
+//! delivery to a second Wintun, exclusive access, or reply isolation.
+
+use std::{ffi::CStr, io, ptr};
+
+use uuid::Uuid;
+use windows_sys::Win32::{
+    Foundation::{FreeLibrary, HMODULE},
+    Networking::WinSock::{IPPROTO_TCP, IPPROTO_UDP},
+    System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+};
+
+use super::AddressFamily;
+
+mod native;
+
+const ADD: &CStr = c"FwpmConnectionPolicyAdd0";
+const DELETE: &CStr = c"FwpmConnectionPolicyDeleteByKey0";
+
+#[derive(Debug, Eq, PartialEq)]
+enum Preflight {
+    MissingAdd,
+    MissingDelete,
+    ExportsOnly,
+}
+
+fn check_exports(has: impl Fn(&CStr) -> bool) -> Preflight {
+    if !has(ADD) {
+        Preflight::MissingAdd
+    } else if !has(DELETE) {
+        Preflight::MissingDelete
+    } else {
+        Preflight::ExportsOnly
+    }
+}
+
+fn probe_system_exports() -> io::Result<Preflight> {
+    struct Module(HMODULE);
+    impl Drop for Module {
+        fn drop(&mut self) {
+            // SAFETY: this owns exactly one successful LoadLibraryExW reference.
+            unsafe { FreeLibrary(self.0) };
+        }
+    }
+
+    // SAFETY: constant UTF-16 DLL name, no file handle, System32 search only.
+    let handle = unsafe {
+        LoadLibraryExW(
+            windows_sys::core::w!("fwpuclnt.dll"),
+            ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let module = Module(handle);
+    Ok(check_exports(|name| {
+        // SAFETY: the module is live and the export name is NUL-terminated.
+        // No function address escapes the module lifetime or is invoked.
+        unsafe { GetProcAddress(module.0, name.as_ptr().cast()) }.is_some()
+    }))
+}
+
+// The VM harness must supply these from authenticated Agent state and a pinned
+// local Win32 executable under non-replaceable parents. An App ID identifies a
+// path, not the file at that path. Never construct this from a GUI pathname.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VerifiedImage<'a> {
+    app_id: &'a str,
+    user_sid: &'a str,
+    volume: u64,
+    file_id: u128,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Scope<'a> {
+    service: Uuid,
+    operation: Uuid,
+    session: u64,
+    network: u64,
+    policy: u64,
+    routing: u64,
+    ingress: u64,
+    image: VerifiedImage<'a>,
+    primary: u64,
+    restricted: u64,
+}
+
+// Semantic predicates for comparing normalized readback. In WFP the user
+// constraint needs an ALE_USER_ID security descriptor scoped to this SID.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Selector<'a> {
+    family: AddressFamily,
+    protocol: u8,
+    app_id: &'a str,
+    user_sid: &'a str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule<'a> {
+    // Connection policy, initially testing NEXT_HOP_INTERFACE alone.
+    SelectInterface {
+        selector: Selector<'a>,
+        next_hop_luid: u64,
+    },
+    // Independent ALE guard. A matching image must use B as *both* the
+    // local address interface and the next hop. No physical permit is built.
+    AdmitOutbound {
+        selector: Selector<'a>,
+        local_luid: u64,
+        next_hop_luid: u64,
+    },
+    // Lower-priority terminal guards, including other users and protocols.
+    DenyLocal(AddressFamily, u64),
+    DenyNextHop(AddressFamily, u64),
+    DenyUnsolicitedInbound(AddressFamily, u64),
+}
+
+#[derive(Clone)]
+struct ExcludePlan<'a> {
+    scope: Scope<'a>,
+    rules: Vec<Rule<'a>>,
+}
+
+fn prepare<'a>(
+    scope: Scope<'a>,
+    authenticated_sid: &str,
+    physical_luids: &[u64],
+) -> Option<ExcludePlan<'a>> {
+    let image = scope.image;
+    let b = scope.restricted;
+    if scope.service.is_nil()
+        || scope.operation.is_nil()
+        || [
+            scope.session,
+            scope.network,
+            scope.policy,
+            scope.routing,
+            scope.ingress,
+            scope.primary,
+            b,
+            image.volume,
+        ]
+        .contains(&0)
+        || image.file_id == 0
+        || image.app_id.is_empty()
+        || authenticated_sid.is_empty()
+        || authenticated_sid != image.user_sid
+        || scope.primary == b
+        || physical_luids.is_empty()
+        || physical_luids
+            .iter()
+            .any(|luid| [0, scope.primary, b].contains(luid))
+    {
+        return None;
+    }
+
+    let mut rules = Vec::new();
+    for family in [AddressFamily::V4, AddressFamily::V6] {
+        for protocol in [IPPROTO_TCP as u8, IPPROTO_UDP as u8] {
+            let selector = Selector {
+                family,
+                protocol,
+                app_id: image.app_id,
+                user_sid: image.user_sid,
+            };
+            rules.push(Rule::SelectInterface {
+                selector,
+                next_hop_luid: b,
+            });
+            rules.push(Rule::AdmitOutbound {
+                selector,
+                local_luid: b,
+                next_hop_luid: b,
+            });
+        }
+        rules.push(Rule::DenyLocal(family, b));
+        rules.push(Rule::DenyNextHop(family, b));
+        rules.push(Rule::DenyUnsolicitedInbound(family, b));
+    }
+    Some(ExcludePlan { scope, rules })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum State {
+    Prepared,
+    Verified,
+    CleanupRequired,
+    Retired,
+}
+
+struct Trial<'a> {
+    plan: ExcludePlan<'a>,
+    state: State,
+}
+
+impl Trial<'_> {
+    // Readback is complete for this operation or unavailable. There are
+    // exactly fourteen distinct expected rules; enumeration order can vary.
+    fn observe(&mut self, current: Scope<'_>, readback: Option<&ExcludePlan<'_>>) {
+        if matches!(self.state, State::CleanupRequired | State::Retired) {
+            return;
+        }
+        let expected = &self.plan.rules;
+        self.state = if current == self.plan.scope
+            && readback.is_some_and(|actual| {
+                actual.scope == current
+                    && actual.rules.len() == expected.len()
+                    && expected.iter().all(|rule| actual.rules.contains(rule))
+            }) {
+            State::Verified
+        } else {
+            State::CleanupRequired
+        };
+    }
+
+    // Close before cleanup. A missing response or absence observed on a
+    // successor's ingress cannot retire the original resource receipt.
+    fn revoke(&mut self, remaining: Option<&ExcludePlan<'_>>) {
+        if self.state != State::Retired {
+            self.state = if remaining
+                .is_some_and(|receipt| receipt.scope == self.plan.scope && receipt.rules.is_empty())
+            {
+                State::Retired
+            } else {
+                State::CleanupRequired
+            };
+        }
+    }
+}
+
+#[test]
+fn read_only_system_preflight() {
+    // Absence on older supported Windows versions is a valid outcome.
+    let result = probe_system_exports().expect("load system WFP client library");
+    eprintln!("connection policy preflight: {result:?}");
+}
+
+#[test]
+fn missing_either_symbol_fails_the_export_probe() {
+    assert_eq!(check_exports(|_| false), Preflight::MissingAdd);
+    assert_eq!(check_exports(|name| name == DELETE), Preflight::MissingAdd);
+    assert_eq!(check_exports(|name| name == ADD), Preflight::MissingDelete);
+    assert_eq!(check_exports(|_| true), Preflight::ExportsOnly);
+}
+
+fn fixture() -> Scope<'static> {
+    Scope {
+        service: Uuid::from_u128(1),
+        operation: Uuid::from_u128(2),
+        session: 3,
+        network: 4,
+        policy: 5,
+        routing: 6,
+        ingress: 7,
+        image: VerifiedImage {
+            app_id: r"\device\harddiskvolume8\fixtures\synthetic-app.exe",
+            user_sid: "S-1-5-21-1-2-3-1001",
+            volume: 8,
+            file_id: 9,
+        },
+        primary: 10,
+        restricted: 11,
+    }
+}
+
+fn trial() -> Trial<'static> {
+    let scope = fixture();
+    Trial {
+        plan: prepare(scope, scope.image.user_sid, &[12]).unwrap(),
+        state: State::Prepared,
+    }
+}
+
+#[test]
+fn reject_unconfirmed_identity_and_ambiguous_interfaces() {
+    let scope = fixture();
+    let sid = scope.image.user_sid;
+    for physical in [&[][..], &[0], &[10], &[12, 11]] {
+        assert!(prepare(scope, sid, physical).is_none());
+    }
+    assert!(prepare(scope, "S-1-5-21-1-2-3-1002", &[12]).is_none());
+    let mut invalid = scope;
+    invalid.image.app_id = "";
+    assert!(prepare(invalid, sid, &[12]).is_none());
+    invalid = scope;
+    invalid.restricted = scope.primary;
+    assert!(prepare(invalid, sid, &[12]).is_none());
+    invalid = scope;
+    invalid.ingress = 0;
+    assert!(prepare(invalid, sid, &[12]).is_none());
+}
+
+#[test]
+fn exact_per_family_guards_are_required_before_verification() {
+    let scope = fixture();
+    let mut check = trial();
+    let mut actual = check.plan.clone();
+    assert_eq!(actual.rules.len(), 14);
+    for family in [AddressFamily::V4, AddressFamily::V6] {
+        for protocol in [6, 17] {
+            let selector = Selector {
+                family,
+                protocol,
+                app_id: scope.image.app_id,
+                user_sid: scope.image.user_sid,
+            };
+            assert!(actual.rules.contains(&Rule::SelectInterface {
+                selector,
+                next_hop_luid: 11
+            }));
+            assert!(actual.rules.contains(&Rule::AdmitOutbound {
+                selector,
+                local_luid: 11,
+                next_hop_luid: 11
+            }));
+        }
+        assert!(actual.rules.contains(&Rule::DenyLocal(family, 11)));
+        assert!(actual.rules.contains(&Rule::DenyNextHop(family, 11)));
+        assert!(
+            actual
+                .rules
+                .contains(&Rule::DenyUnsolicitedInbound(family, 11))
+        );
+    }
+    actual.rules.reverse();
+    check.observe(scope, Some(&actual));
+    assert_eq!(check.state, State::Verified);
+    actual.rules[0] = actual.rules[1];
+    check.observe(scope, Some(&actual));
+    assert_eq!(check.state, State::CleanupRequired);
+}
+
+#[test]
+fn stale_snapshot_or_uncertain_cleanup_never_reopens_a_trial() {
+    let scope = fixture();
+    let mut other_image = scope;
+    other_image.image.file_id += 1;
+    for changed in [
+        other_image,
+        Scope {
+            service: Uuid::from_u128(9),
+            ..scope
+        },
+        Scope {
+            operation: Uuid::from_u128(9),
+            ..scope
+        },
+        Scope {
+            session: 9,
+            ..scope
+        },
+        Scope {
+            network: 9,
+            ..scope
+        },
+        Scope { policy: 9, ..scope },
+        Scope {
+            routing: 9,
+            ..scope
+        },
+        Scope {
+            ingress: 9,
+            ..scope
+        },
+        Scope {
+            restricted: 13,
+            ..scope
+        },
+    ] {
+        let mut check = trial();
+        let actual = check.plan.clone();
+        let mut stale = actual.clone();
+        stale.scope = changed;
+        let mut late_reply = trial();
+        late_reply.observe(scope, Some(&stale));
+        assert_eq!(late_reply.state, State::CleanupRequired);
+        check.observe(scope, Some(&actual));
+        assert_eq!(check.state, State::Verified);
+        check.observe(changed, Some(&actual));
+        assert_eq!(check.state, State::CleanupRequired);
+        check.observe(scope, Some(&actual));
+        assert_eq!(check.state, State::CleanupRequired);
+        stale.rules.clear();
+        check.revoke(Some(&stale));
+        assert_eq!(check.state, State::CleanupRequired);
+        check.revoke(None);
+        assert_eq!(check.state, State::CleanupRequired);
+        check.revoke(Some(&actual));
+        assert_eq!(check.state, State::CleanupRequired);
+        check.revoke(Some(&ExcludePlan {
+            scope,
+            rules: Vec::new(),
+        }));
+        assert_eq!(check.state, State::Retired);
+        check.observe(scope, Some(&actual));
+        assert_eq!(check.state, State::Retired);
+    }
+    let mut check = trial();
+    check.observe(scope, None);
+    assert_eq!(check.state, State::CleanupRequired);
+}
