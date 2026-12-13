@@ -324,6 +324,7 @@ async fn real_quic_rejection_allows_tls_http2_through_http_and_tcp_only_socks_ex
                 budget,
                 metrics.clone(),
                 crate::NetworkQualityTelemetry::default(),
+                super::tun::TunnelFamilies::DUAL_STACK,
             )
             .await
             .unwrap();

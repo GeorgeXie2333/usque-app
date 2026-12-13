@@ -220,6 +220,14 @@ Applications using the local HTTP proxy can also target IPv6 literals. Keep
 the brackets in CONNECT authorities and URLs, for example `[2001:db8::1]:443`
 and `http://[2001:db8::1]/`.
 
+HTTP and SOCKS5 are application-level relays, and a proxy can accept an IPv6
+CONNECT while having no IPv6 egress. The TUN for these exits therefore
+advertises only the underlay IPv4 address and IPv4 DNS, returns empty NODATA
+for tunnel-routed AAAA DNS queries, and rejects IPv6 tunnel packets immediately
+with TCP RST / ICMPv6 unreachable even when the OS assigns a link-local IPv6
+address to the TUN. Local HTTP and SOCKS5 clients can still request IPv6
+literals.
+
 HTTP and SOCKS5 exits automatically prefer TCP for web traffic by blocking
 application UDP/443 on the proxy path. The existing QUIC control shows that it
 is managed by the current connection; the saved manual preference is retained
@@ -315,6 +323,12 @@ URL 或嵌入凭据。展开 **DNS** 可选择传输方式；可选的 TCP DNS �
 
 使用本地 HTTP 代理的应用也可访问 IPv6 地址；CONNECT 目标及网址保留方括号，
 例如 `[2001:db8::1]:443` 和 `http://[2001:db8::1]/`。
+
+HTTP 与 SOCKS5 是应用层中继，代理可能接受 IPv6 CONNECT 却没有 IPv6 出口。
+因此这类出口的 TUN 只公布底层 IPv4 地址与 IPv4 DNS，对经代理隧道解析的 AAAA
+查询返回空应答（NODATA），并对任何经隧道发出的 IPv6 流量立即返回 TCP RST /
+ICMPv6 不可达（即使系统为 TUN 自动分配了链路本地 IPv6 地址），确保应用直接走
+IPv4 而不会被黑洞卡死。本地 HTTP 与 SOCKS5 客户端仍可请求 IPv6 字面量。
 
 HTTP 与 SOCKS5 出口会自动让网页优先使用 TCP，拦截代理路径上的应用 UDP/443。
 现有开关显示“由当前连接自动管理”，保留原手动设置，退出这两类出口后恢复原设置。

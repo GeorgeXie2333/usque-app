@@ -340,6 +340,8 @@ pub(crate) struct SplitDnsResolver {
     final_exit: bool,
     final_tcp: Option<Arc<crate::dns_stream::StreamDns>>,
     final_doh: Option<Arc<crate::encrypted_dns::FinalDohResolver>>,
+    tunnel_ipv4: bool,
+    tunnel_ipv6: bool,
     policy: Arc<GeoDirectPolicy>,
     protector: Arc<dyn SocketProtector>,
     hints: Arc<DnsRouteCache>,
@@ -365,6 +367,8 @@ impl SplitDnsResolver {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_ipv4: true,
+            tunnel_ipv6: true,
             tunnel_servers: servers.iter().map(|ip| SocketAddr::new(*ip, 53)).collect(),
             policy,
             protector,
@@ -382,6 +386,40 @@ impl SplitDnsResolver {
     ) -> Self {
         self.final_doh = doh;
         self
+    }
+
+    pub(crate) fn with_tunnel_families(mut self, ipv4: bool, ipv6: bool) -> Self {
+        self.tunnel_ipv4 = ipv4;
+        self.tunnel_ipv6 = ipv6;
+        self
+    }
+
+    fn tunnel_family_available(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(_) => self.tunnel_ipv4,
+            IpAddr::V6(_) => self.tunnel_ipv6,
+        }
+    }
+
+    fn tunnel_query_family_unavailable(&self, query: &ParsedQuery) -> bool {
+        !query.questions.is_empty()
+            && query.questions.iter().all(|question| {
+                question.query_class == 1
+                    && ((!self.tunnel_ipv6 && question.query_type == 28)
+                        || (!self.tunnel_ipv4 && question.query_type == 1))
+            })
+    }
+
+    pub(crate) fn unavailable_tunnel_nodata(&self, query_bytes: &[u8]) -> Option<Vec<u8>> {
+        let policy = self.policy.freeze_routing();
+        let query = parse_query(query_bytes).ok()?;
+        if classify_query(&query, &policy).ok()? == QueryRoute::Tunnel
+            && self.tunnel_query_family_unavailable(&query)
+        {
+            Some(error_response(query_bytes, 0))
+        } else {
+            None
+        }
     }
 
     pub(crate) fn hints(&self) -> Arc<DnsRouteCache> {
@@ -439,6 +477,12 @@ impl SplitDnsResolver {
             Ok(route) => route,
             Err(()) => return error_response(query_bytes, RCODE_SERVFAIL),
         };
+        if route == QueryRoute::Tunnel && self.tunnel_query_family_unavailable(&query) {
+            // NODATA avoids advertising a family the tunnel cannot carry (such
+            // as AAAA on an IPv4-only proxy exit) so applications immediately
+            // select the usable family without stalling on black-holed routes.
+            return error_response(query_bytes, 0);
+        }
         let system_metrics = route == QueryRoute::Direct && self.direct_queue.is_some();
         let mut direct_queue_entry: Option<QueueEntry> = (route == QueryRoute::Direct)
             .then(|| {
@@ -526,6 +570,17 @@ impl SplitDnsResolver {
                     // NODATA lets applications try their other family. Inspect
                     // the validated answer first: even without an Internet
                     // route, a local address or PROXY exception can be usable.
+                    response = error_response(query_bytes, 0);
+                }
+                if route == QueryRoute::Tunnel
+                    && !addresses.is_empty()
+                    && addresses.iter().all(|(ip, _)| {
+                        !self.tunnel_family_available(*ip)
+                            && query.questions.iter().all(|question| {
+                                policy.resolved_route(&question.name, *ip) == GeoRoute::Tunnel
+                            })
+                    })
+                {
                     response = error_response(query_bytes, 0);
                 }
                 if !self
@@ -976,6 +1031,8 @@ impl SplitDnsRuntime {
             }),
             final_exit: config.final_exit,
             final_doh: config.final_doh,
+            tunnel_ipv4: true,
+            tunnel_ipv6: true,
             tunnel_servers: config
                 .tunnel_dns_servers
                 .into_iter()
@@ -2412,6 +2469,8 @@ pub(crate) mod tests {
             tunnel_servers: vec![SocketAddr::new(server_ip.into(), 53)],
             final_exit: true,
             final_doh: None,
+            tunnel_ipv4: true,
+            tunnel_ipv6: true,
             final_tcp: Some(Arc::new(crate::dns_stream::StreamDns::over_stack(
                 client_channel.clone(),
                 client_ip,
@@ -2524,6 +2583,8 @@ pub(crate) mod tests {
             final_exit: true,
             final_tcp: None,
             final_doh: None,
+            tunnel_ipv4: true,
+            tunnel_ipv6: true,
             policy: Arc::new(GeoDirectPolicy::disabled()),
             protector: Arc::new(crate::socket::NoopSocketProtector),
             hints: Arc::new(DnsRouteCache::default()),
@@ -2561,6 +2622,8 @@ pub(crate) mod tests {
             final_exit: true,
             final_tcp: None,
             final_doh: None,
+            tunnel_ipv4: true,
+            tunnel_ipv6: true,
             policy: Arc::new(GeoDirectPolicy::disabled()),
             protector: Arc::new(crate::socket::NoopSocketProtector),
             hints: Arc::new(DnsRouteCache::default()),
@@ -2650,6 +2713,8 @@ pub(crate) mod tests {
                 final_exit: false,
                 final_tcp: None,
                 final_doh: None,
+                tunnel_ipv4: true,
+                tunnel_ipv6: true,
                 policy: Arc::new(policy()),
                 protector: Arc::new(LocalDnsProtector {
                     server: udp_addr,
@@ -2731,6 +2796,8 @@ pub(crate) mod tests {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_ipv4: true,
+            tunnel_ipv6: true,
             policy: Arc::new(policy()),
             protector,
             hints: Arc::new(DnsRouteCache::default()),
@@ -3169,6 +3236,8 @@ pub(crate) mod tests {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_ipv4: true,
+            tunnel_ipv6: true,
             policy: Arc::new(policy),
             protector: Arc::new(crate::socket::NoopSocketProtector),
             hints: Arc::new(DnsRouteCache::default()),
@@ -3605,6 +3674,8 @@ pub(crate) mod tests {
                 final_exit: false,
                 final_tcp: None,
                 final_doh: None,
+                tunnel_ipv4: true,
+                tunnel_ipv6: true,
                 policy: policy.clone(),
                 protector: Arc::new(LocalDnsProtector {
                     server: server_address,
@@ -3689,6 +3760,8 @@ pub(crate) mod tests {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_ipv4: true,
+            tunnel_ipv6: true,
             policy: Arc::new(policy().with_custom_rules(&profile).unwrap()),
             protector,
             hints: Arc::default(),

@@ -1970,6 +1970,24 @@ async fn proxy_exit_doh_uses_the_stream_exit_candidate_budget() {
         *candidate_limit,
         crate::final_dns::STREAM_EXIT_DOH_CANDIDATE_LIMIT
     );
+    let ipv4_only = FinalDohResolver::for_families(
+        (true, false),
+        harness.dialer.clone(),
+        harness.protector.clone(),
+        harness.quality.clone(),
+        &harness.cancel,
+        harness.budget.clone(),
+    )
+    .unwrap();
+    assert!(
+        !ipv4_only.inner.settings.bootstrap_ips.is_empty()
+            && ipv4_only
+                .inner
+                .settings
+                .bootstrap_ips
+                .iter()
+                .all(IpAddr::is_ipv4)
+    );
 }
 
 #[tokio::test]

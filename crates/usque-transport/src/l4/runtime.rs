@@ -221,7 +221,8 @@ impl L4Runtime {
             .as_ref()
             .filter(|proxy| proxy.config.uses_doh(profile))
             .map(|_| {
-                crate::encrypted_dns::FinalDohResolver::new(
+                crate::encrypted_dns::FinalDohResolver::for_families(
+                    (!ipv4.is_unspecified(), !ipv6.is_unspecified()),
                     dialer.clone(),
                     protector.clone(),
                     quality.clone(),
@@ -315,6 +316,7 @@ impl L4Runtime {
                     client.budget.clone(),
                     client.metrics.clone(),
                     quality,
+                    super::tun::TunnelFamilies::from_assigned(ipv4, ipv6),
                 )
                 .await?,
             )
@@ -764,6 +766,10 @@ impl L4Runtime {
                     self.client.budget.clone(),
                     self.client.metrics.clone(),
                     self.monitor.network_quality_telemetry(),
+                    super::tun::TunnelFamilies::from_assigned(
+                        self.assigned_ipv4,
+                        self.assigned_ipv6,
+                    ),
                 )
                 .await?,
             );

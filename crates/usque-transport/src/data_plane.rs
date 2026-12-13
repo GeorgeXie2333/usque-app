@@ -727,11 +727,7 @@ impl DataPlaneRuntime {
         if let Some(usque_core::chain_exit::ValidatedProfile::Proxy(config)) =
             prepared.custom.as_deref()
         {
-            let mut network = self.warp_network.clone();
-            network.mtu = profile.mtu;
-            if !config.dns_servers.is_empty() {
-                network.dns_servers = config.dns_servers.clone();
-            }
+            let network = proxy_exit_network(profile, &self.warp_network, config);
             let effective = proxy_exit_profile(profile, &network, config);
             let mut frontend = L4Runtime::start_proxy(
                 &effective,
@@ -1597,6 +1593,46 @@ fn final_mtu(profile: &Profile, negotiated: u16) -> u16 {
         profile.mtu.min(negotiated)
     }
 }
+/// Final network exposed to the platform for an HTTP CONNECT or SOCKS5 exit.
+///
+/// The WARP underlay owns an IPv6 identity, but the final HTTP/SOCKS proxy is
+/// an application-level relay rather than a packet tunnel: a SOCKS5 server can
+/// accept an IPv6 CONNECT reply even when its egress cannot carry IPv6 bytes.
+/// Advertising the WARP IPv6 address and IPv6 DNS then makes applications
+/// prefer a family that the chain black-holes, while the TUN still ACKs the
+/// SYN, so TLS stalls until the application's own timeout. A proxy exit
+/// therefore exposes only the underlay IPv4 identity and IPv4 DNS. The
+/// platform keeps the `::/0` route as a leak guard, and because some kernels
+/// (including Android) still auto-assign a link-local IPv6 address to the TUN,
+/// the L4 TUN bridge and split DNS resolver also enforce IPv4-only for tunnel
+/// traffic (NODATA for tunnel AAAA queries and immediate TCP RST / ICMPv6
+/// unreachable for IPv6 tunnel packets).
+fn proxy_exit_network(
+    profile: &Profile,
+    warp: &FinalNetworkParameters,
+    config: &usque_core::chain_exit::ProxyProfile,
+) -> FinalNetworkParameters {
+    let mut network = warp.clone();
+    network.mtu = profile.mtu;
+    if !config.dns_servers.is_empty() {
+        network.dns_servers = config.dns_servers.clone();
+    }
+    network.ipv6 = None;
+    filter_final_dns(&mut network, &profile.dns_servers, None);
+    if network.dns_servers.is_empty() {
+        // An explicitly configured IPv6-only chain DNS cannot be advertised
+        // next to an IPv4-only interface. Fall back to the profile resolvers
+        // rather than leaving the platform without DNS.
+        network.dns_servers = profile
+            .dns_servers
+            .iter()
+            .copied()
+            .filter(IpAddr::is_ipv4)
+            .collect();
+    }
+    network
+}
+
 fn final_profile(profile: &Profile, network: &FinalNetworkParameters) -> Profile {
     let mut final_profile = profile.clone();
     final_profile.warp_dns = usque_core::WarpDnsSettings::default();
@@ -1919,6 +1955,71 @@ mod tests {
                 retained
             );
         }
+    }
+
+    #[test]
+    fn proxy_exit_network_does_not_inherit_the_warp_ipv6_identity() {
+        use usque_core::chain_exit::{
+            ChainProtocol, Endpoint, ProxyAuthMode, ProxyDnsTransport, ProxyProfile,
+        };
+        let profile = Profile::default();
+        let warp = FinalNetworkParameters {
+            ipv4: Some("172.16.0.2".parse().unwrap()),
+            ipv6: Some("2606:4700:110:81ce:342b:3a45:d050:c359".parse().unwrap()),
+            dns_servers: vec![
+                "1.1.1.1".parse().unwrap(),
+                "2606:4700:4700::1111".parse().unwrap(),
+            ],
+            mtu: 1280,
+        };
+        let proxy = |dns_servers: Vec<IpAddr>| ProxyProfile {
+            protocol: ChainProtocol::Socks5,
+            endpoint: Endpoint::parse("192.0.2.10", "1080", 0).unwrap(),
+            auth_mode: ProxyAuthMode::None,
+            dns_servers,
+            dns_transport: ProxyDnsTransport::Auto,
+        };
+
+        let network = proxy_exit_network(&profile, &warp, &proxy(vec![]));
+        assert_eq!(network.ipv4, warp.ipv4);
+        assert_eq!(network.ipv6, None);
+        assert_eq!(
+            network.dns_servers,
+            vec!["1.1.1.1".parse::<IpAddr>().unwrap()]
+        );
+
+        // Explicit IPv4 chain DNS is retained; IPv6 entries cannot be
+        // advertised next to an IPv4-only interface.
+        let network = proxy_exit_network(
+            &profile,
+            &warp,
+            &proxy(vec![
+                "9.9.9.9".parse().unwrap(),
+                "2620:fe::fe".parse().unwrap(),
+            ]),
+        );
+        assert_eq!(
+            network.dns_servers,
+            vec!["9.9.9.9".parse::<IpAddr>().unwrap()]
+        );
+
+        // An IPv6-only chain DNS falls back to the profile's IPv4 resolver so
+        // the platform is never left without DNS.
+        let network = proxy_exit_network(
+            &profile,
+            &warp,
+            &proxy(vec!["2620:fe::fe".parse().unwrap()]),
+        );
+        assert_eq!(
+            network.dns_servers,
+            profile
+                .dns_servers
+                .iter()
+                .copied()
+                .filter(IpAddr::is_ipv4)
+                .collect::<Vec<_>>()
+        );
+        assert!(!network.dns_servers.is_empty());
     }
 
     fn slab_udp(slab: &mut crate::tun_pump::TunReadSlab, mtu: usize) -> BytesMut {

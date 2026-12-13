@@ -163,6 +163,23 @@ async fn bridge_with_protector(
     policy: Arc<crate::geo_direct::GeoDirectPolicy>,
     protector: Arc<dyn crate::socket::SocketProtector>,
 ) -> (TunBridge, Arc<MemoryDialer>, Arc<L4Metrics>) {
+    bridge_with_options(
+        mtu,
+        enable_udp,
+        policy,
+        protector,
+        super::tun::TunnelFamilies::DUAL_STACK,
+    )
+    .await
+}
+
+async fn bridge_with_options(
+    mtu: u16,
+    enable_udp: bool,
+    policy: Arc<crate::geo_direct::GeoDirectPolicy>,
+    protector: Arc<dyn crate::socket::SocketProtector>,
+    tunnel_families: super::tun::TunnelFamilies,
+) -> (TunBridge, Arc<MemoryDialer>, Arc<L4Metrics>) {
     let profile = super::test_options::TestOptions::TunMtu(mtu).profile(Profile {
         data_plane: if enable_udp {
             DataPlaneMode::ConnectIp
@@ -219,6 +236,7 @@ async fn bridge_with_protector(
         budget,
         metrics.clone(),
         crate::NetworkQualityTelemetry::default(),
+        tunnel_families,
     )
     .await
     .unwrap();
@@ -888,4 +906,109 @@ async fn sustained_owned_download_progresses_with_16_and_32_background_connectio
         drop(bridge);
         assert_eq!(metrics.snapshot().buffer_bytes, 0);
     }
+}
+
+#[tokio::test]
+async fn ipv4_only_tunnel_rejects_ipv6_traffic_and_returns_nodata_for_tunnel_aaaa() {
+    let policy = Arc::new(crate::geo_direct::routing_test_policy(&[(
+        "blocked.test",
+        usque_core::RoutingAction::Reject,
+    )]));
+    let (mut bridge, dialer, _) = bridge_with_options(
+        1280,
+        true,
+        policy,
+        Arc::new(NoopSocketProtector),
+        super::tun::TunnelFamilies {
+            ipv4: true,
+            ipv6: false,
+        },
+    )
+    .await;
+    let mut io = bridge.attach().unwrap();
+
+    // Even when the OS assigns a link-local IPv6 address (fe80::...) to an
+    // IPv4-only TUN, IPv6 SYN packets must be rejected immediately with TCP RST
+    // before smoltcp acknowledges the handshake or dials the upstream proxy.
+    let v6_source: SocketAddr = "[fe80::d4b3:2f5c:8f30:3fca]:46614".parse().unwrap();
+    let v6_target: SocketAddr = "[2606:4700:4700::1111]:443".parse().unwrap();
+    let mut tcp = vec![0; 20];
+    tcp[..2].copy_from_slice(&v6_source.port().to_be_bytes());
+    tcp[2..4].copy_from_slice(&v6_target.port().to_be_bytes());
+    tcp[12] = 0x50;
+    tcp[13] = 2;
+    io.send_owned_packet(ip_packet(v6_source.ip(), v6_target.ip(), 6, tcp))
+        .await
+        .unwrap();
+    let reply = timeout(Duration::from_secs(1), io.receive_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    let meta = NatPacket::parse(&reply).unwrap();
+    assert_eq!(meta.protocol, 6);
+    assert_ne!(reply[meta.transport_offset + 13] & 4, 0);
+    assert!(valid_transport(&reply, &meta));
+
+    // Tunnel IPv6 UDP (e.g. QUIC) is rejected with ICMPv6 Destination Unreachable.
+    io.send_owned_packet(udp(v6_source, v6_target, b"quic"))
+        .await
+        .unwrap();
+    let reply = timeout(Duration::from_secs(1), io.receive_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply[6], 58);
+
+    // Tunnel AAAA queries return NODATA (RCODE=0, ANCOUNT=0) without dialing upstream.
+    let mut aaaa = vec![
+        0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    for label in ["example", "test"] {
+        aaaa.push(label.len() as u8);
+        aaaa.extend_from_slice(label.as_bytes());
+    }
+    aaaa.extend_from_slice(&[0x00, 0x00, 0x1c, 0x00, 0x01]);
+    let v4_source: SocketAddr = "172.16.0.2:41234".parse().unwrap();
+    for dns_server in ["198.18.0.1:53", "8.8.8.8:53"] {
+        io.send_owned_packet(udp(v4_source, dns_server.parse().unwrap(), &aaaa))
+            .await
+            .unwrap();
+        let reply = timeout(Duration::from_secs(1), io.receive_packet())
+            .await
+            .unwrap()
+            .unwrap();
+        let meta = NatPacket::parse(&reply).unwrap();
+        assert_eq!(meta.protocol, 17);
+        let payload = &reply[meta.transport_offset + 8..];
+        assert_eq!(payload[0..2], [0x12, 0x34]);
+        assert_eq!(payload[3] & 0x0f, 0);
+        assert_eq!(u16::from_be_bytes([payload[6], payload[7]]), 0);
+    }
+
+    // Blocked domain AAAA still returns REFUSED (RCODE=5).
+    let mut blocked_aaaa = vec![
+        0x56, 0x78, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    for label in ["blocked", "test"] {
+        blocked_aaaa.push(label.len() as u8);
+        blocked_aaaa.extend_from_slice(label.as_bytes());
+    }
+    blocked_aaaa.extend_from_slice(&[0x00, 0x00, 0x1c, 0x00, 0x01]);
+    io.send_owned_packet(udp(
+        v4_source,
+        "198.18.0.1:53".parse().unwrap(),
+        &blocked_aaaa,
+    ))
+    .await
+    .unwrap();
+    let reply = timeout(Duration::from_secs(1), io.receive_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    let meta = NatPacket::parse(&reply).unwrap();
+    let payload = &reply[meta.transport_offset + 8..];
+    assert_eq!(payload[3] & 0x0f, 5);
+
+    assert!(dialer.targets.lock().unwrap().is_empty());
+    bridge.shutdown().await;
 }

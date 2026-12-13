@@ -354,6 +354,7 @@ impl Fixture {
             budget.clone(),
             metrics.clone(),
             crate::NetworkQualityTelemetry::default(),
+            super::super::tun::TunnelFamilies::DUAL_STACK,
         )
         .await
         .unwrap();
@@ -597,6 +598,7 @@ async fn issue_138_expired_udp_target_observes_live_rules_before_the_next_sweep(
             Arc::new(crate::split_dns::DnsRouteCache::default()),
             replies,
             rejector,
+            super::super::tun::TunnelFamilies::DUAL_STACK,
             budget,
             &cancellation,
             Duration::from_secs(10),
@@ -930,6 +932,7 @@ async fn failed_relay_open_rejects_the_current_and_sixteen_queued_datagrams() {
             Arc::new(crate::split_dns::DnsRouteCache::default()),
             replies,
             rejector,
+            super::super::tun::TunnelFamilies::DUAL_STACK,
             budget,
             &cancellation,
             Duration::from_secs(60),
