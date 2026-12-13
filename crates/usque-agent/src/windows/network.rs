@@ -63,6 +63,117 @@ const MAX_RECOVERY_INTERFACES: usize = 4_096;
 const MAX_ADAPTER_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ADAPTER_DNS_SERVERS: usize = 64;
 
+/// Virtual interfaces owned by this operation. These are exclusions only:
+/// membership does not authorize a route, an application or an egress lease.
+/// Today's journal and live adapter owner produce only the primary interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ManagedInterfaces {
+    primary: u64,
+    auxiliary: Option<u64>,
+}
+
+impl ManagedInterfaces {
+    pub(super) fn primary(luid: u64) -> Result<Self, NetworkError> {
+        require_luid(luid)?;
+        Ok(Self {
+            primary: luid,
+            auxiliary: None,
+        })
+    }
+
+    pub(super) fn include(&mut self, luid: u64) -> Result<(), NetworkError> {
+        require_luid(luid)?;
+        if self.physical(luid) {
+            if self.auxiliary.is_some() {
+                return Err(NetworkError::AdapterIdentity);
+            }
+            self.auxiliary = Some(luid);
+        }
+        Ok(())
+    }
+
+    pub(super) fn from_adapter(receipt: &MutationReceipt) -> Result<Self, NetworkError> {
+        let MutationReceipt::WintunAdapter { interface_luid, .. } = receipt else {
+            return Err(NetworkError::AdapterIdentity);
+        };
+        Self::primary(*interface_luid)
+    }
+
+    pub(super) fn from_journal(journal: &RecoveryJournal) -> Result<Self, NetworkError> {
+        use crate::journal::{DeviceState, MutationKind, OperationKind};
+        if journal.operation_kind != Some(OperationKind::Tunnel)
+            || journal.operation_id.is_none()
+            || journal.device_binding != journal.device.as_ref().map(|device| device.binding())
+            || journal.device.as_ref().is_some_and(|device| {
+                device.state != DeviceState::InUse
+                    || journal.owner_sid.as_deref() != Some(device.owner_sid.as_str())
+            })
+        {
+            return Err(NetworkError::AdapterIdentity);
+        }
+        let mut managed = Self::from_adapter(
+            journal
+                .adapter_receipt()
+                .ok_or(NetworkError::AdapterIdentity)?,
+        )?;
+        // A replacement's old plan, a route row or a client-supplied index
+        // cannot establish ownership. Only use this operation's adapter receipts.
+        for step in &journal.steps {
+            if step.kind == MutationKind::WintunAdapter {
+                if step.state != MutationState::Applied {
+                    return Err(NetworkError::AdapterIdentity);
+                }
+                managed.include(Self::from_adapter(&step.receipt)?.primary)?;
+            }
+        }
+        Ok(managed)
+    }
+
+    pub(super) fn physical(self, luid: u64) -> bool {
+        luid != 0 && luid != self.primary && self.auxiliary != Some(luid)
+    }
+
+    // The primary owns the VPN defaults and synthetic resolvers. The
+    // auxiliary must never own any of these or a physical split exclusion.
+    fn default_route_allowed(self, route: &RouteReceipt) -> bool {
+        match route.destination.as_str() {
+            "0.0.0.0/0" | "::/0" => route.interface_luid == self.primary,
+            "198.18.0.1/32" | "fd00::1/128" if route.interface_luid == self.primary => true,
+            _ => self.physical(route.interface_luid),
+        }
+    }
+
+    pub(super) fn check_routes(self, receipt: &MutationReceipt) -> Result<(), NetworkError> {
+        let valid = match receipt {
+            MutationReceipt::EndpointBypass { created } => {
+                created.iter().all(|r| self.physical(r.interface_luid))
+            }
+            MutationReceipt::DefaultRoutes { created, replaced } => {
+                created.iter().all(|r| self.default_route_allowed(r))
+                    && replaced.iter().all(|r| self.physical(r.interface_luid))
+            }
+            _ => false,
+        };
+        valid.then_some(()).ok_or(NetworkError::AdapterIdentity)
+    }
+
+    fn verify_physical_row(
+        self,
+        expected_luid: u64,
+        expected_index: u32,
+        row: &MIB_IPFORWARD_ROW2,
+    ) -> Result<(), NetworkError> {
+        if !self.physical(expected_luid)
+            || expected_index == 0
+            || luid_value(row.InterfaceLuid) != expected_luid
+            || row.InterfaceIndex != expected_index
+        {
+            return Err(NetworkError::RouteSnapshotChanged);
+        }
+        Ok(())
+    }
+}
+
 /// Uses IP Helper only: opening Wintun itself may enqueue orphan-device
 /// cleanup, so it is not an appropriate read-only startup probe.
 pub fn inspect_adapter_identity(receipt: &MutationReceipt) -> Result<bool, NetworkError> {
@@ -174,6 +285,7 @@ impl Drop for InterfaceTableGuard {
 /// Checks expected interface values and exact route keys, without repairing
 /// anything. Missing resources require a new transaction, not blind resume.
 pub fn tunnel_configuration_present(journal: &RecoveryJournal) -> Result<bool, NetworkError> {
+    let managed = ManagedInterfaces::from_journal(journal)?;
     let plan = journal
         .plan
         .as_ref()
@@ -188,6 +300,9 @@ pub fn tunnel_configuration_present(journal: &RecoveryJournal) -> Result<bool, N
                 created_addresses,
                 ..
             } => {
+                if *interface_luid != managed.primary {
+                    return Err(NetworkError::AdapterIdentity);
+                }
                 for family in [AF_INET, AF_INET6] {
                     if (family == AF_INET && plan.assigned_ipv4.is_some())
                         || (family == AF_INET6 && plan.assigned_ipv6.is_some())
@@ -208,6 +323,11 @@ pub fn tunnel_configuration_present(journal: &RecoveryJournal) -> Result<bool, N
                 true
             }
             MutationReceipt::Dns { interface_guid, .. } => {
+                if !matches!(journal.adapter_receipt(),
+                    Some(MutationReceipt::WintunAdapter { adapter_guid, .. }) if adapter_guid == interface_guid)
+                {
+                    return Err(NetworkError::AdapterIdentity);
+                }
                 let mut expected = plan.dns_servers.clone();
                 expected.sort();
                 expected.dedup();
@@ -215,6 +335,7 @@ pub fn tunnel_configuration_present(journal: &RecoveryJournal) -> Result<bool, N
             }
             MutationReceipt::EndpointBypass { created }
             | MutationReceipt::DefaultRoutes { created, .. } => {
+                managed.check_routes(&step.receipt)?;
                 for receipt in created {
                     if !route_exists(receipt)? {
                         return Ok(false);
@@ -242,7 +363,7 @@ pub struct PhysicalInterfaceInfo {
 
 /// Reads only numeric link metadata for a physical interface already selected
 /// by the endpoint-bypass planner. It never inspects DNS queries or names.
-pub fn physical_interface_info(interface_luid: u64) -> Result<PhysicalInterfaceInfo, NetworkError> {
+fn physical_interface_info(interface_luid: u64) -> Result<PhysicalInterfaceInfo, NetworkError> {
     require_luid(interface_luid)?;
     let mut interface_index = 0_u32;
     // SAFETY: both pointers reference initialized stack values that remain
@@ -273,11 +394,10 @@ pub fn physical_dns_route_available(
     target: SocketAddr,
     interface_luid: u64,
     interface_index: u32,
-    tunnel_luid: u64,
+    managed: ManagedInterfaces,
 ) -> Result<bool, NetworkError> {
     require_luid(interface_luid)?;
-    require_luid(tunnel_luid)?;
-    if interface_luid == tunnel_luid || interface_index == 0 {
+    if !managed.physical(interface_luid) || interface_index == 0 {
         return Ok(false);
     }
     let scope = match target {
@@ -339,26 +459,10 @@ fn physical_dns_route_matches(
 /// selection so their old interface cannot mask a newly preferred adapter.
 pub fn current_physical_interface(
     target: SocketAddr,
-    tunnel_luid: u64,
+    managed: ManagedInterfaces,
     owned_bypasses: &[RouteReceipt],
 ) -> Result<PhysicalInterfaceInfo, NetworkError> {
-    require_luid(tunnel_luid)?;
-    let family = if target.is_ipv4() { AF_INET } else { AF_INET6 };
-    let mut table = ptr::null_mut();
-    // SAFETY: `table` is initialized writable pointer storage. The successful
-    // allocation is immediately placed in an RAII owner using FreeMibTable.
-    check("GetIpForwardTable2", unsafe {
-        GetIpForwardTable2(family, &mut table)
-    })?;
-    let table = ObservedRouteTable(NonNull::new(table).ok_or(NetworkError::RouteSnapshotMissing)?);
-    let (route, interface) = select_current_physical_route(
-        table.rows()?,
-        target.ip(),
-        tunnel_luid,
-        owned_bypasses,
-        get_interface,
-    )?
-    .ok_or(NetworkError::NoReachableEndpoint)?;
+    let (route, interface) = observed_physical_route(target.ip(), managed, owned_bypasses)?;
     let interface_luid = luid_value(route.InterfaceLuid);
     let destination = sockaddr_from_ip(target.ip());
     let mut selected_route = MIB_IPFORWARD_ROW2::default();
@@ -376,9 +480,7 @@ pub fn current_physical_interface(
             &mut source,
         )
     })?;
-    if luid_value(selected_route.InterfaceLuid) != interface_luid {
-        return Err(NetworkError::RouteSnapshotChanged);
-    }
+    managed.verify_physical_row(interface_luid, interface.InterfaceIndex, &selected_route)?;
     let (source_ip, source_scope) = ip_from_sockaddr(&source)?;
     if source_ip.is_unspecified()
         || source_ip.is_multicast()
@@ -393,6 +495,29 @@ pub fn current_physical_interface(
     info.address_family_mask = if target.is_ipv4() { 1 } else { 2 };
     info.route_fingerprint = route_fingerprint(source_ip, source_scope, &route, &interface)?;
     Ok(info)
+}
+
+fn observed_physical_route(
+    target: IpAddr,
+    managed: ManagedInterfaces,
+    owned_bypasses: &[RouteReceipt],
+) -> Result<(MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW), NetworkError> {
+    let family = if target.is_ipv4() { AF_INET } else { AF_INET6 };
+    let mut table = ptr::null_mut();
+    // SAFETY: `table` is initialized writable pointer storage. The successful
+    // allocation is immediately placed in an RAII owner using FreeMibTable.
+    check("GetIpForwardTable2", unsafe {
+        GetIpForwardTable2(family, &mut table)
+    })?;
+    let table = ObservedRouteTable(NonNull::new(table).ok_or(NetworkError::RouteSnapshotMissing)?);
+    select_current_physical_route(
+        table.rows()?,
+        target,
+        managed,
+        owned_bypasses,
+        get_interface,
+    )?
+    .ok_or(NetworkError::NoReachableEndpoint)
 }
 
 /// Computes an Agent-local fingerprint for the already selected physical route.
@@ -447,7 +572,7 @@ impl Drop for ObservedRouteTable {
 fn select_current_physical_route(
     routes: &[MIB_IPFORWARD_ROW2],
     target: IpAddr,
-    tunnel_luid: u64,
+    managed: ManagedInterfaces,
     owned_bypasses: &[RouteReceipt],
     mut lookup_interface: impl FnMut(u64, ADDRESS_FAMILY) -> Result<MIB_IPINTERFACE_ROW, NetworkError>,
 ) -> Result<Option<(MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW)>, NetworkError> {
@@ -460,11 +585,7 @@ fn select_current_physical_route(
     let mut selected_rank = None;
     for route in routes {
         let interface_luid = luid_value(route.InterfaceLuid);
-        if interface_luid == 0
-            || interface_luid == tunnel_luid
-            || route.Loopback
-            || route.ValidLifetime == 0
-        {
+        if !managed.physical(interface_luid) || route.Loopback || route.ValidLifetime == 0 {
             continue;
         }
         let (prefix, _) = ip_from_sockaddr(&route.DestinationPrefix.Prefix)?;
@@ -492,6 +613,11 @@ fn select_current_physical_route(
         if !interface.Connected || interface.InterfaceIndex == 0 || interface.NlMtu == 0 {
             continue;
         }
+        managed.verify_physical_row(
+            luid_value(interface.InterfaceLuid),
+            interface.InterfaceIndex,
+            route,
+        )?;
         let rank = (
             Reverse(network.prefix_len()),
             u64::from(route.Metric) + u64::from(interface.Metric),
@@ -527,12 +653,11 @@ fn owned_bypass_matches(
 pub fn plan_endpoint_bypass(
     endpoint_candidates: &[SocketAddr],
     control_api_candidates: &[SocketAddr],
+    managed: ManagedInterfaces,
 ) -> Result<MutationReceipt, NetworkError> {
-    plan_endpoint_bypass_with(
-        endpoint_candidates,
-        control_api_candidates,
-        plan_physical_route,
-    )
+    plan_endpoint_bypass_with(endpoint_candidates, control_api_candidates, |destination| {
+        plan_physical_route(destination, managed)
+    })
 }
 
 fn plan_endpoint_bypass_with(
@@ -576,15 +701,16 @@ fn plan_candidate_route(
     destination: IpNet,
     lookup: &mut impl FnMut(IpNet) -> Result<RouteReceipt, NetworkError>,
 ) -> Result<Option<RouteReceipt>, NetworkError> {
+    // A changed index/LUID pair invalidates this observation, not every
+    // candidate. Never treat a changed snapshot as proof of absence in recovery.
+    let retryable = |error: &NetworkError| {
+        error.is_interface_churn() || matches!(error, NetworkError::RouteSnapshotChanged)
+    };
     match lookup(destination) {
         Ok(receipt) => Ok(Some(receipt)),
-        Err(error) if error.is_interface_churn() => match lookup(destination) {
+        Err(error) if retryable(&error) => match lookup(destination) {
             Ok(receipt) => Ok(Some(receipt)),
-            Err(retry_error)
-                if retry_error.is_interface_churn() || retry_error.is_candidate_unavailable() =>
-            {
-                Ok(None)
-            }
+            Err(error) if retryable(&error) || error.is_candidate_unavailable() => Ok(None),
             Err(retry_error) => Err(retry_error),
         },
         Err(error) if error.is_candidate_unavailable() => Ok(None),
@@ -592,7 +718,11 @@ fn plan_candidate_route(
     }
 }
 
-pub fn apply_endpoint_bypass(receipt: &mut MutationReceipt) -> Result<(), NetworkError> {
+pub fn apply_endpoint_bypass(
+    receipt: &mut MutationReceipt,
+    managed: ManagedInterfaces,
+) -> Result<(), NetworkError> {
+    managed.check_routes(receipt)?;
     let MutationReceipt::EndpointBypass { created } = receipt else {
         return Err(NetworkError::ReceiptKind("endpoint bypass"));
     };
@@ -602,15 +732,30 @@ pub fn apply_endpoint_bypass(receipt: &mut MutationReceipt) -> Result<(), Networ
     Ok(())
 }
 
-pub fn restore_endpoint_bypass(receipt: &MutationReceipt) -> Result<(), NetworkError> {
+pub fn restore_endpoint_bypass(
+    receipt: &MutationReceipt,
+    managed: Option<ManagedInterfaces>,
+) -> Result<(), NetworkError> {
+    restore_endpoint_bypass_with(receipt, managed, route_exists, restore_route)
+}
+
+fn restore_endpoint_bypass_with(
+    receipt: &MutationReceipt,
+    managed: Option<ManagedInterfaces>,
+    exists: impl FnMut(&RouteReceipt) -> Result<bool, NetworkError>,
+    remove: impl FnMut(&RouteReceipt) -> Result<(), NetworkError>,
+) -> Result<(), NetworkError> {
     let MutationReceipt::EndpointBypass { created } = receipt else {
         return Err(NetworkError::ReceiptKind("endpoint bypass"));
     };
-    let mut first_error = None;
-    for route in created.iter().rev() {
-        retain_first_error(&mut first_error, restore_route(route));
-    }
-    first_error.map_or(Ok(()), Err)
+    restore_routes_guarded(
+        created,
+        &[],
+        |route| managed.is_none_or(|interfaces| !interfaces.physical(route.interface_luid)),
+        exists,
+        remove,
+        |_| Err(NetworkError::AdapterIdentity),
+    )
 }
 
 pub fn plan_interface_configuration(
@@ -755,10 +900,10 @@ pub fn restore_dns(receipt: &MutationReceipt) -> Result<(), NetworkError> {
 }
 
 pub fn plan_default_routes(
-    interface_luid: u64,
+    managed: ManagedInterfaces,
     plan: &ValidatedTunnelPlan,
 ) -> Result<MutationReceipt, NetworkError> {
-    require_luid(interface_luid)?;
+    let interface_luid = managed.primary;
     let mut routes = Vec::new();
     if plan.assigned_ipv4.is_some() {
         routes.push(plan_route(
@@ -801,7 +946,7 @@ pub fn plan_default_routes(
     exclusions.extend(plan.split_exclusions.iter().copied());
     for exclusion in exclusions {
         if family_is_available(exclusion, plan) {
-            routes.push(plan_physical_route(exclusion)?);
+            routes.push(plan_physical_route(exclusion, managed)?);
         }
     }
     Ok(MutationReceipt::DefaultRoutes {
@@ -810,7 +955,11 @@ pub fn plan_default_routes(
     })
 }
 
-pub fn apply_default_routes(receipt: &mut MutationReceipt) -> Result<(), NetworkError> {
+pub fn apply_default_routes(
+    receipt: &mut MutationReceipt,
+    managed: ManagedInterfaces,
+) -> Result<(), NetworkError> {
+    managed.check_routes(receipt)?;
     let MutationReceipt::DefaultRoutes { created, .. } = receipt else {
         return Err(NetworkError::ReceiptKind("default routes"));
     };
@@ -823,19 +972,22 @@ pub fn apply_default_routes(receipt: &mut MutationReceipt) -> Result<(), Network
 pub fn restore_default_routes(
     receipt: &MutationReceipt,
     adapter: &MutationReceipt,
+    managed: ManagedInterfaces,
 ) -> Result<(), NetworkError> {
     let MutationReceipt::DefaultRoutes { created, replaced } = receipt else {
         return Err(NetworkError::ReceiptKind("default routes"));
     };
-    let MutationReceipt::WintunAdapter { interface_luid, .. } = adapter else {
+    if ManagedInterfaces::from_adapter(adapter)?.primary != managed.primary {
         return Err(NetworkError::AdapterIdentity);
-    };
-    require_luid(*interface_luid)?;
-    let retired_luid = (!inspect_adapter_identity(adapter)?).then_some(*interface_luid);
+    }
+    let primary_present = inspect_adapter_identity(adapter)?;
     restore_routes_guarded(
         created,
         replaced,
-        retired_luid,
+        |route| {
+            !managed.default_route_allowed(route)
+                || (!primary_present && route.interface_luid == managed.primary)
+        },
         route_exists,
         restore_route,
         create_route,
@@ -845,7 +997,7 @@ pub fn restore_default_routes(
 fn restore_routes_guarded(
     created: &[RouteReceipt],
     replaced: &[RouteReceipt],
-    retired_luid: Option<u64>,
+    requires_absence: impl Fn(&RouteReceipt) -> bool,
     mut exists: impl FnMut(&RouteReceipt) -> Result<bool, NetworkError>,
     mut remove: impl FnMut(&RouteReceipt) -> Result<(), NetworkError>,
     mut create: impl FnMut(&RouteReceipt) -> Result<(), NetworkError>,
@@ -854,7 +1006,7 @@ fn restore_routes_guarded(
     for route in created.iter().rev() {
         let result = if !route.owned {
             Ok(())
-        } else if retired_luid == Some(route.interface_luid) {
+        } else if requires_absence(route) {
             // Absence of the adapter does NOT prove absence of a route. If a
             // replacement interface now has the same route key, ownership is
             // ambiguous: preserve it and the receipt, never delete by LUID.
@@ -871,7 +1023,7 @@ fn restore_routes_guarded(
         retain_first_error(&mut first_error, result);
     }
     for route in replaced {
-        let result = if retired_luid == Some(route.interface_luid) {
+        let result = if requires_absence(route) {
             Err(NetworkError::AdapterIdentity)
         } else {
             create(route)
@@ -888,9 +1040,12 @@ fn family_is_available(network: IpNet, plan: &ValidatedTunnelPlan) -> bool {
     }
 }
 
-fn plan_physical_route(destination: IpNet) -> Result<RouteReceipt, NetworkError> {
+fn plan_physical_route(
+    destination: IpNet,
+    managed: ManagedInterfaces,
+) -> Result<RouteReceipt, NetworkError> {
     let lookup = representative_ip(destination);
-    let best = best_route(lookup)?;
+    let best = best_route(lookup, managed)?;
     let (next_hop_address, next_hop_scope_id) = ip_from_sockaddr(&best.NextHop)?;
     let next_hop = if next_hop_address.is_unspecified() {
         None
@@ -1014,8 +1169,11 @@ fn route_row(receipt: &RouteReceipt) -> Result<MIB_IPFORWARD_ROW2, NetworkError>
     Ok(row)
 }
 
-fn best_route(destination: IpAddr) -> Result<MIB_IPFORWARD_ROW2, NetworkError> {
-    let destination = sockaddr_from_ip(destination);
+fn best_route(
+    target: IpAddr,
+    managed: ManagedInterfaces,
+) -> Result<MIB_IPFORWARD_ROW2, NetworkError> {
+    let destination = sockaddr_from_ip(target);
     let mut interface_index = 0_u32;
     // SAFETY: SOCKADDR_INET begins with the same family field as SOCKADDR and
     // remains alive for the call.
@@ -1035,6 +1193,15 @@ fn best_route(destination: IpAddr) -> Result<MIB_IPFORWARD_ROW2, NetworkError> {
             &mut interface_luid,
         )
     })?;
+    require_luid(luid_value(interface_luid))?;
+    if !managed.physical(luid_value(interface_luid)) {
+        // Keep the OS choice in the ordinary case. If a managed route wins
+        // during (re)planning, rank the remaining routes and constrain the
+        // subsequent source/next-hop lookup to the selected physical NIC.
+        let (selected, _) = observed_physical_route(target, managed, &[])?;
+        interface_luid = selected.InterfaceLuid;
+        interface_index = selected.InterfaceIndex;
+    }
     let mut route = MIB_IPFORWARD_ROW2::default();
     let mut source = SOCKADDR_INET::default();
     // SAFETY: all input/output pointers are valid for the duration of the call.
@@ -1049,6 +1216,7 @@ fn best_route(destination: IpAddr) -> Result<MIB_IPFORWARD_ROW2, NetworkError> {
             &mut source,
         )
     })?;
+    managed.verify_physical_row(luid_value(interface_luid), interface_index, &route)?;
     Ok(route)
 }
 
@@ -1635,14 +1803,15 @@ impl NetworkError {
     const fn is_candidate_unavailable(&self) -> bool {
         matches!(
             self,
-            Self::Windows {
-                code: ERROR_NO_NETWORK
-                    | ERROR_NOT_SUPPORTED
-                    | ERROR_NETWORK_UNREACHABLE
-                    | ERROR_HOST_UNREACHABLE
-                    | ERROR_PROTOCOL_UNREACHABLE,
-                ..
-            }
+            Self::NoReachableEndpoint
+                | Self::Windows {
+                    code: ERROR_NO_NETWORK
+                        | ERROR_NOT_SUPPORTED
+                        | ERROR_NETWORK_UNREACHABLE
+                        | ERROR_HOST_UNREACHABLE
+                        | ERROR_PROTOCOL_UNREACHABLE,
+                    ..
+                }
         )
     }
 
@@ -1695,8 +1864,11 @@ mod tests {
             );
         }
         // These admission failures return before invoking IP Helper.
-        assert!(!physical_dns_route_available(target, 111, 11, 111).unwrap());
-        assert!(!physical_dns_route_available(target, 111, 0, 222).unwrap());
+        let mut managed = ManagedInterfaces::primary(111).unwrap();
+        managed.include(222).unwrap();
+        assert!(!physical_dns_route_available(target, 111, 11, managed).unwrap());
+        assert!(!physical_dns_route_available(target, 222, 22, managed).unwrap());
+        assert!(!physical_dns_route_available(target, 333, 0, managed).unwrap());
     }
 
     #[test]
@@ -1715,7 +1887,7 @@ mod tests {
             let result = restore_routes_guarded(
                 &[physical.clone(), tunnel.clone()],
                 &[],
-                Some(7),
+                |route| route.interface_luid == 7,
                 |route| {
                     inspected.push(route.interface_luid);
                     Ok(route_survives)
@@ -1738,7 +1910,7 @@ mod tests {
             restore_routes_guarded(
                 std::slice::from_ref(&tunnel),
                 &[],
-                Some(7),
+                |route| route.interface_luid == 7,
                 |_| Err(NetworkError::windows("GetIpForwardEntry2", 5)),
                 |_| panic!("unknown route ownership"),
                 |_| panic!("no replaced routes"),
@@ -1749,7 +1921,7 @@ mod tests {
             restore_routes_guarded(
                 &[],
                 &[tunnel],
-                Some(7),
+                |route| route.interface_luid == 7,
                 |_| panic!("no created routes"),
                 |_| panic!("no created routes"),
                 |_| panic!("must not recreate on a reused LUID"),
@@ -1947,6 +2119,81 @@ mod tests {
     }
 
     #[test]
+    fn both_managed_interfaces_are_ineligible_before_ranking_and_on_readback() {
+        let mut managed = ManagedInterfaces::primary(7).unwrap();
+        assert!(managed.include(0).is_err());
+        for duplicate in [7, 8, 8, 7] {
+            managed.include(duplicate).unwrap();
+        }
+        assert!(managed.include(9).is_err());
+        for (target, host, default) in [
+            ("203.0.113.9", "203.0.113.9/32", "0.0.0.0/0"),
+            ("2001:db8::9", "2001:db8::9/128", "::/0"),
+        ] {
+            let target = target.parse().unwrap();
+            let routes = [
+                observed_route(host, 7, 0),
+                observed_route(host, 8, 0),
+                observed_route(default, 9, 50),
+            ];
+            let select = |rows: &[MIB_IPFORWARD_ROW2]| {
+                select_current_physical_route(rows, target, managed, &[], |candidate, family| {
+                    assert_eq!(candidate, 9);
+                    Ok(observed_interface(candidate, family))
+                })
+            };
+            let (selected, _) = select(&routes).unwrap().unwrap();
+            assert_eq!(luid_value(selected.InterfaceLuid), 9);
+            assert!(select(&routes[..2]).unwrap().is_none());
+            assert!(managed.verify_physical_row(9, 9, &routes[1]).is_err());
+            assert!(managed.verify_physical_row(8, 8, &routes[1]).is_err());
+            assert!(managed.verify_physical_row(9, 8, &selected).is_err());
+            assert!(matches!(
+                select_current_physical_route(&routes, target, managed, &[], |_, family| {
+                    Ok(observed_interface(8, family))
+                }),
+                Err(NetworkError::RouteSnapshotChanged)
+            ));
+        }
+    }
+
+    #[test]
+    fn physical_receipts_cannot_mutate_or_restore_an_auxiliary_interface() {
+        let mut managed = ManagedInterfaces::primary(7).unwrap();
+        managed.include(8).unwrap();
+        let default = fake_route("0.0.0.0/0".parse().unwrap());
+        let mut auxiliary = fake_route("192.0.2.9/32".parse().unwrap());
+        auxiliary.interface_luid = 8;
+        assert!(managed.default_route_allowed(&default));
+        assert!(!managed.default_route_allowed(&auxiliary));
+        for receipt in [
+            MutationReceipt::EndpointBypass {
+                created: vec![auxiliary.clone()],
+            },
+            MutationReceipt::DefaultRoutes {
+                created: vec![default, auxiliary.clone()],
+                replaced: vec![],
+            },
+        ] {
+            assert!(matches!(
+                managed.check_routes(&receipt),
+                Err(NetworkError::AdapterIdentity)
+            ));
+        }
+        for still_present in [true, false] {
+            let result = restore_routes_guarded(
+                std::slice::from_ref(&auxiliary),
+                &[],
+                |route| !managed.physical(route.interface_luid),
+                |_| Ok(still_present),
+                |_| panic!("ambiguous surviving endpoint must not be deleted"),
+                |_| panic!("no replacements expected"),
+            );
+            assert_eq!(result.is_err(), still_present);
+        }
+    }
+
+    #[test]
     fn physical_route_observation_excludes_tun_owned_bypass_and_disconnected_interfaces() {
         let mut loopback = observed_route("203.0.113.9/32", 12, 0);
         loopback.Loopback = true;
@@ -1969,7 +2216,7 @@ mod tests {
         let (selected, _) = select_current_physical_route(
             &routes,
             "203.0.113.9".parse().unwrap(),
-            7,
+            ManagedInterfaces::primary(7).unwrap(),
             &owned,
             |interface_luid, family| {
                 let mut interface = observed_interface(interface_luid, family);
@@ -1999,7 +2246,7 @@ mod tests {
         let (selected, _) = select_current_physical_route(
             &routes,
             "203.0.113.9".parse().unwrap(),
-            7,
+            ManagedInterfaces::primary(7).unwrap(),
             &preexisting,
             |interface_luid, family| Ok(observed_interface(interface_luid, family)),
         )
@@ -2015,7 +2262,7 @@ mod tests {
             select_current_physical_route(
                 &routes,
                 "203.0.113.9".parse().unwrap(),
-                7,
+                ManagedInterfaces::primary(7).unwrap(),
                 &[],
                 |_, _| panic!("oversized snapshot must fail before interface lookup")
             ),
@@ -2028,7 +2275,7 @@ mod tests {
             select_current_physical_route(
                 &routes,
                 "203.0.113.9".parse().unwrap(),
-                7,
+                ManagedInterfaces::primary(7).unwrap(),
                 &[],
                 |interface_luid, family| Ok(observed_interface(interface_luid, family))
             ),
@@ -2128,24 +2375,34 @@ mod tests {
         let routes = [wifi_route, ethernet_route];
         let target: IpAddr = "203.0.113.9".parse().unwrap();
 
-        let (before_route, before_interface) =
-            select_current_physical_route(&routes, target, 7, &[], |interface_luid, family| {
+        let (before_route, before_interface) = select_current_physical_route(
+            &routes,
+            target,
+            ManagedInterfaces::primary(7).unwrap(),
+            &[],
+            |interface_luid, family| {
                 let mut interface = observed_interface(interface_luid, family);
                 interface.Metric = if interface_luid == 9 { 20 } else { 35 };
                 Ok(interface)
-            })
-            .unwrap()
-            .unwrap();
+            },
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(luid_value(before_route.InterfaceLuid), 9);
 
-        let (after_route, after_interface) =
-            select_current_physical_route(&routes, target, 7, &[], |interface_luid, family| {
+        let (after_route, after_interface) = select_current_physical_route(
+            &routes,
+            target,
+            ManagedInterfaces::primary(7).unwrap(),
+            &[],
+            |interface_luid, family| {
                 let mut interface = observed_interface(interface_luid, family);
                 interface.Metric = if interface_luid == 9 { 40 } else { 35 };
                 Ok(interface)
-            })
-            .unwrap()
-            .unwrap();
+            },
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(luid_value(after_route.InterfaceLuid), 10);
 
         let source_ip: IpAddr = "192.0.2.10".parse().unwrap();
@@ -2432,6 +2689,75 @@ mod tests {
         };
         assert_eq!(created.len(), 4);
         assert!(!first_ipv4_endpoint_lookup);
+    }
+
+    #[test]
+    fn missing_adapter_only_allows_verified_absence_or_non_owned_bypasses() {
+        let mut inherited = fake_route("192.0.2.8/32".parse().unwrap());
+        inherited.owned = false;
+        let receipt = MutationReceipt::EndpointBypass {
+            created: vec![inherited, fake_route("192.0.2.9/32".parse().unwrap())],
+        };
+        let check = |observation: Result<bool, NetworkError>| {
+            let mut observation = Some(observation);
+            let result = restore_endpoint_bypass_with(
+                &receipt,
+                None,
+                |route| {
+                    assert!(route.owned);
+                    observation.take().expect("only one owned route")
+                },
+                |_| panic!("no adapter proof for route removal"),
+            );
+            assert!(observation.is_none());
+            result
+        };
+        check(Ok(false)).unwrap();
+        assert!(matches!(
+            check(Ok(true)),
+            Err(NetworkError::AdapterIdentity)
+        ));
+        assert!(matches!(
+            check(Err(NetworkError::RouteSnapshotChanged)),
+            Err(NetworkError::RouteSnapshotChanged)
+        ));
+    }
+
+    #[test]
+    fn endpoint_snapshot_change_retries_once_and_keeps_only_verified_candidates() {
+        let (endpoints, control) = candidates();
+        let mut attempts = BTreeMap::new();
+        let receipt = plan_endpoint_bypass_with(&endpoints, &control, |destination| {
+            let count = attempts.entry(destination).or_insert(0);
+            *count += 1;
+            if *count == 1 || destination.addr().is_ipv6() {
+                return Err(NetworkError::RouteSnapshotChanged);
+            }
+            Ok(fake_route(destination))
+        })
+        .unwrap();
+        assert_eq!(attempts.len(), 4);
+        assert!(attempts.values().all(|count| *count == 2));
+        let MutationReceipt::EndpointBypass { created } = receipt else {
+            panic!("endpoint receipt");
+        };
+        assert_eq!(created.len(), 2);
+        assert!(created.iter().all(|r| r.destination.ends_with("/32")));
+        assert!(matches!(
+            plan_endpoint_bypass_with(&endpoints, &control, |_| {
+                Err(NetworkError::RouteSnapshotChanged)
+            }),
+            Err(NetworkError::NoReachableEndpoint)
+        ));
+        let mut first = true;
+        let result = plan_candidate_route(host_network(endpoints[0].ip()), &mut |_| {
+            if std::mem::take(&mut first) {
+                Err(NetworkError::RouteSnapshotChanged)
+            } else {
+                Err(NetworkError::AdapterIdentity)
+            }
+        });
+        assert!(matches!(result, Err(NetworkError::AdapterIdentity)));
     }
 
     #[test]

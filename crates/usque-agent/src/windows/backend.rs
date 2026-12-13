@@ -232,6 +232,7 @@ impl PrivilegedBackend for WindowsBackend {
             MutationKind::EndpointBypass => network::plan_endpoint_bypass(
                 &plan.endpoint_candidates,
                 &plan.control_api_candidates,
+                live_interfaces(&self.inner)?,
             )
             .map_err(network_backend_error),
             MutationKind::KillSwitch => {
@@ -250,8 +251,7 @@ impl PrivilegedBackend for WindowsBackend {
                     .map_err(|error| backend_error(error.to_string()))
             }
             MutationKind::DefaultRoutes => {
-                let interface_luid = current_adapter_luid(&self.inner)?;
-                network::plan_default_routes(interface_luid, plan)
+                network::plan_default_routes(live_interfaces(&self.inner)?, plan)
                     .map_err(|error| backend_error(error.to_string()))
             }
             MutationKind::SystemProxy => Err(unavailable("system proxy")),
@@ -454,7 +454,10 @@ fn apply_sync(
             ring_capacity,
         } => apply_packet_session(inner, session_id, ring_capacity, caller),
         other @ MutationReceipt::EndpointBypass { .. } => {
-            apply_enriched(other, network::apply_endpoint_bypass)
+            let managed = live_interfaces(inner)?;
+            apply_enriched(other, |receipt| {
+                network::apply_endpoint_bypass(receipt, managed)
+            })
         }
         other @ MutationReceipt::InterfaceConfiguration { .. } => {
             apply_enriched(other, |receipt| {
@@ -467,7 +470,10 @@ fn apply_sync(
             Ok((receipt, StepOutput::default()))
         }
         other @ MutationReceipt::DefaultRoutes { .. } => {
-            apply_enriched(other, network::apply_default_routes)
+            let managed = live_interfaces(inner)?;
+            apply_enriched(other, |receipt| {
+                network::apply_default_routes(receipt, managed)
+            })
         }
         other @ MutationReceipt::KillSwitch { .. } => {
             let interface_luid = current_adapter_luid(inner)?;
@@ -713,7 +719,22 @@ fn restore_sync(
             result
         }
         receipt @ MutationReceipt::EndpointBypass { .. } => {
-            network::restore_endpoint_bypass(receipt).map_err(network_backend_error)
+            // A missing adapter receipt permits absence checks only. A
+            // malformed receipt still fails before any route operation.
+            let managed = adapter_identity
+                .map(network::ManagedInterfaces::from_adapter)
+                .transpose()
+                .map_err(network_backend_error)?;
+            network::restore_endpoint_bypass(receipt, managed).map_err(network_backend_error)
+        }
+        receipt @ MutationReceipt::DefaultRoutes { .. } => {
+            // A restarted service may have no live handle. Only the recovery
+            // transaction's own recorded adapter can establish its identity.
+            let adapter = adapter_identity.ok_or(BackendError::AdapterIdentity)?;
+            let managed =
+                network::ManagedInterfaces::from_adapter(adapter).map_err(network_backend_error)?;
+            network::restore_default_routes(receipt, adapter, managed)
+                .map_err(network_backend_error)
         }
         receipt @ MutationReceipt::InterfaceConfiguration { .. } => {
             if !restore_adapter_settings_required(receipt, adapter_identity)? {
@@ -727,11 +748,6 @@ fn restore_sync(
             }
             network::restore_dns(receipt).map_err(network_backend_error)
         }
-        receipt @ MutationReceipt::DefaultRoutes { .. } => network::restore_default_routes(
-            receipt,
-            adapter_identity.ok_or(BackendError::AdapterIdentity)?,
-        )
-        .map_err(network_backend_error),
         receipt @ MutationReceipt::KillSwitch { .. } => {
             inner
                 .resources
@@ -852,6 +868,10 @@ fn current_adapter_luid(inner: &BackendInner) -> Result<u64, BackendError> {
     } else {
         Ok(interface_luid)
     }
+}
+
+fn live_interfaces(inner: &BackendInner) -> Result<network::ManagedInterfaces, BackendError> {
+    network::ManagedInterfaces::primary(current_adapter_luid(inner)?).map_err(network_backend_error)
 }
 
 fn apply_enriched(

@@ -952,21 +952,18 @@ where
     ) -> Result<agent_v1::PhysicalNetworkInfo, ServiceError> {
         let journal = self.state().await;
         let plan = validate_direct_context(&journal, operation_id, caller, false)?;
-        let (tunnel_luid, owned_bypasses) = physical_route_context(&journal)?;
+        let (managed, owned_bypasses) = physical_route_context(&journal)?;
         // Serialize observation with generation assignment. Native reads do
         // not await, so an older observation cannot overtake a newer one.
         let mut state = self.physical_generation.lock().await;
         let mut selected = BTreeMap::<u64, network::PhysicalInterfaceInfo>::new();
         for endpoint in &plan.endpoint_candidates {
-            let interface = match network::current_physical_interface(
-                *endpoint,
-                tunnel_luid,
-                &owned_bypasses,
-            ) {
-                Ok(interface) => interface,
-                Err(network::NetworkError::NoReachableEndpoint) => continue,
-                Err(error) => return Err(ServiceError::PhysicalNetwork(error.to_string())),
-            };
+            let interface =
+                match network::current_physical_interface(*endpoint, managed, &owned_bypasses) {
+                    Ok(interface) => interface,
+                    Err(network::NetworkError::NoReachableEndpoint) => continue,
+                    Err(error) => return Err(ServiceError::PhysicalNetwork(error.to_string())),
+                };
             if let Some(existing) = selected.get_mut(&interface.interface_luid) {
                 if existing.interface_index != interface.interface_index
                     || existing.dns_servers != interface.dns_servers
@@ -986,7 +983,7 @@ where
         if interfaces.is_empty() {
             return Err(ServiceError::PhysicalNetworkOffline);
         }
-        let fingerprint = physical_network_fingerprint(&interfaces);
+        let fingerprint = physical_network_fingerprint(operation_id, managed, &interfaces);
         let changed = state.fingerprint.is_some_and(|value| value != fingerprint);
         if state.fingerprint != Some(fingerprint) {
             state.fingerprint = Some(fingerprint);
@@ -1143,17 +1140,23 @@ where
             is_dns_lookup = remote.port() == 53 && !lease.targets.contains(&(remote, protocol));
             probe_lease_id = lease.lease_id;
         }
-        let interface =
-            select_direct_egress_interface_for(&physical, remote, is_dns_lookup, |interface| {
-                let (tunnel_luid, _) = physical_route_context(&journal)?;
+        let managed = network::ManagedInterfaces::from_journal(&journal)
+            .map_err(|_| ServiceError::DirectEgressState)?;
+        let interface = select_direct_egress_interface_for(
+            &physical,
+            managed,
+            remote,
+            is_dns_lookup,
+            |interface| {
                 network::physical_dns_route_available(
                     remote,
                     interface.interface_luid,
                     interface.interface_index,
-                    tunnel_luid,
+                    managed,
                 )
                 .map_err(|error| ServiceError::PhysicalNetwork(error.to_string()))
-            })?;
+            },
+        )?;
         let interface_luid = interface.interface_luid;
         let key = DirectEgressKey {
             operation_id,
@@ -1696,6 +1699,9 @@ where
             agent_request::Payload::GetPhysicalNetworkInfo(request) => {
                 let operation_id = parse_operation_id(&request.operation_id)
                     .map_err(|error| (request_id.clone(), error))?;
+                // Publish the observation under the same operation barrier as
+                // lease acquisition and replacement, including read-only RPCs.
+                let _gate = self.mutation_gate.lock().await;
                 agent_response::Payload::PhysicalNetworkInfo(
                     self.physical_network_info(operation_id, caller)
                         .await
@@ -2876,19 +2882,29 @@ fn select_direct_egress_interface(
 ) -> Result<&agent_v1::PhysicalInterface, ServiceError> {
     let is_dns_lookup =
         purpose.is_dns() || (purpose == EgressPurpose::EndpointProbe && remote.port() == 53);
-    select_direct_egress_interface_for(physical, remote, is_dns_lookup, dns_route_available)
+    select_direct_egress_interface_for(
+        physical,
+        network::ManagedInterfaces::primary(1).unwrap(),
+        remote,
+        is_dns_lookup,
+        dns_route_available,
+    )
 }
 
 /// `is_dns_lookup` selects the NIC that owns the DNS server instead of the
 /// first NIC with an Internet route for the address family.
 fn select_direct_egress_interface_for(
     physical: &agent_v1::PhysicalNetworkInfo,
+    managed: network::ManagedInterfaces,
     remote: SocketAddr,
     is_dns_lookup: bool,
     mut dns_route_available: impl FnMut(&agent_v1::PhysicalInterface) -> Result<bool, ServiceError>,
 ) -> Result<&agent_v1::PhysicalInterface, ServiceError> {
     let family_mask = if remote.is_ipv4() { 1 } else { 2 };
     for interface in &physical.interfaces {
+        if !managed.physical(interface.interface_luid) || interface.interface_index == 0 {
+            continue;
+        }
         if !is_dns_lookup {
             if interface.address_family_mask & family_mask != 0 {
                 return Ok(interface);
@@ -2945,19 +2961,13 @@ fn validate_direct_context<'a>(
 
 fn physical_route_context(
     journal: &RecoveryJournal,
-) -> Result<(u64, Vec<RouteReceipt>), ServiceError> {
-    let tunnel_luid = journal
-        .adapter_receipt()
-        .and_then(|receipt| match receipt {
-            MutationReceipt::WintunAdapter { interface_luid, .. } if *interface_luid != 0 => {
-                Some(*interface_luid)
-            }
-            _ => None,
-        })
-        .ok_or(ServiceError::DirectEgressState)?;
+) -> Result<(network::ManagedInterfaces, Vec<RouteReceipt>), ServiceError> {
+    let managed = network::ManagedInterfaces::from_journal(journal)
+        .map_err(|_| ServiceError::DirectEgressState)?;
     let bypasses = journal
         .steps
         .iter()
+        .filter(|step| step.state == MutationState::Applied)
         .filter_map(|step| match &step.receipt {
             MutationReceipt::EndpointBypass { created } => Some(created),
             _ => None,
@@ -2966,7 +2976,7 @@ fn physical_route_context(
         .filter(|route| route.owned)
         .cloned()
         .collect();
-    Ok((tunnel_luid, bypasses))
+    Ok((managed, bypasses))
 }
 
 fn validate_expected_generation(expected: u64, actual: u64) -> Result<(), ServiceError> {
@@ -2977,8 +2987,14 @@ fn validate_expected_generation(expected: u64, actual: u64) -> Result<(), Servic
     }
 }
 
-fn physical_network_fingerprint(interfaces: &[network::PhysicalInterfaceInfo]) -> u64 {
+fn physical_network_fingerprint(
+    operation_id: Uuid,
+    managed: network::ManagedInterfaces,
+    interfaces: &[network::PhysicalInterfaceInfo],
+) -> u64 {
     let mut hasher = DefaultHasher::new();
+    operation_id.hash(&mut hasher);
+    managed.hash(&mut hasher);
     for interface in interfaces {
         interface.interface_luid.hash(&mut hasher);
         interface.interface_index.hash(&mut hasher);
@@ -3586,6 +3602,99 @@ mod tests {
         registry.preset_candidates.insert(operation, candidates);
         registry.invalidate_before(43);
         assert!(!registry.preset_candidates.contains_key(&operation));
+    }
+
+    #[test]
+    fn physical_context_rejects_a_stale_or_foreign_device_binding() {
+        use crate::journal::{DeviceState, ManagedDevice, OperationKind};
+
+        let id = Uuid::new_v4();
+        let device = ManagedDevice {
+            device_id: id,
+            generation: 3,
+            agent_instance: Uuid::new_v4(),
+            owner_sid: "S-1-5-21-10".into(),
+            owner_process_id: 42,
+            state: DeviceState::InUse,
+            receipt: MutationReceipt::WintunAdapter {
+                adapter_name: ManagedDevice::name(id),
+                adapter_guid: id,
+                interface_luid: 7,
+            },
+        };
+        let mut journal = RecoveryJournal {
+            operation_kind: Some(OperationKind::Tunnel),
+            operation_id: Some(Uuid::new_v4()),
+            phase: RecoveryPhase::Prepared,
+            owner_sid: Some(device.owner_sid.clone()),
+            owner_process_id: Some(device.owner_process_id),
+            device_binding: Some(device.binding()),
+            device: Some(device),
+            plan: Some(egress_plan()),
+            ..Default::default()
+        };
+        let (managed, _) = physical_route_context(&journal).unwrap();
+        assert!(!managed.physical(7));
+        let mut stale = journal.clone();
+        stale.device_binding.as_mut().unwrap().generation += 1;
+        assert!(physical_route_context(&stale).is_err());
+        journal.owner_sid = Some("S-1-5-21-11".into());
+        assert!(physical_route_context(&journal).is_err());
+    }
+
+    #[test]
+    fn direct_and_dns_selection_ignore_both_managed_interfaces_and_retire_old_observations() {
+        let operation = Uuid::new_v4();
+        let mut managed = network::ManagedInterfaces::primary(111).unwrap();
+        let before = physical_network_fingerprint(operation, managed, &[]);
+        managed.include(222).unwrap();
+        let after = physical_network_fingerprint(operation, managed, &[]);
+        assert_ne!(before, after);
+        assert_ne!(
+            after,
+            physical_network_fingerprint(Uuid::new_v4(), managed, &[])
+        );
+        let mut physical = agent_v1::PhysicalNetworkInfo {
+            generation: 7,
+            interfaces: [111, 222, 333]
+                .into_iter()
+                .map(|luid| agent_v1::PhysicalInterface {
+                    interface_luid: luid,
+                    interface_index: luid as u32,
+                    address_family_mask: 3,
+                    dns_servers: vec!["192.0.2.53".into()],
+                })
+                .collect(),
+        };
+        for dns in [false, true] {
+            let target = if dns {
+                "192.0.2.53:53"
+            } else {
+                "198.51.100.1:443"
+            }
+            .parse()
+            .unwrap();
+            let selected =
+                select_direct_egress_interface_for(&physical, managed, target, dns, |interface| {
+                    assert_eq!(interface.interface_luid, 333);
+                    Ok(true)
+                })
+                .unwrap();
+            assert_eq!(selected.interface_luid, 333);
+        }
+        physical.interfaces.truncate(2);
+        for dns in [false, true] {
+            assert!(
+                select_direct_egress_interface_for(
+                    &physical,
+                    managed,
+                    "192.0.2.53:53".parse().unwrap(),
+                    dns,
+                    |_| panic!("virtual DNS owner reached the route lookup"),
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]
