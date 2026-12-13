@@ -1014,7 +1014,7 @@ impl ControlService {
                         vault: self.vault.clone(),
                         identity: tokio::sync::Mutex::new(identity),
                     });
-                    let policy = Arc::new(self.load_runtime_geo_policy(target)?);
+                    let policy = Arc::new(crate::load_geo_direct_policy(target, &self.cache_dir)?);
                     // Resume can change the guard even if this future loses its reply.
                     self.state
                         .lock()

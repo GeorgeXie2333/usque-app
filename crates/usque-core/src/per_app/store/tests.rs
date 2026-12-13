@@ -1,0 +1,226 @@
+use super::*;
+
+fn selection() -> PerAppProxySettings {
+    PerAppProxySettings {
+        mode: PerAppMode::Exclude,
+        included_apps: vec![],
+        excluded_apps: vec![if cfg!(windows) {
+            r"C:\Tools\private-app.exe".into()
+        } else {
+            "/usr/bin/private-app".into()
+        }],
+    }
+}
+
+fn fixture(store: &PerAppProxyStore, bytes: &[u8]) {
+    let mut file = private_temp(store.parent().unwrap()).unwrap();
+    file.write_all(bytes).unwrap();
+    file.persist(store.path()).unwrap();
+}
+
+#[test]
+fn compare_and_swap_and_retry_survive_reopen_without_replaying_a_stale_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PerAppProxyStore::in_directory(dir.path());
+    let initial = store.load_draft().unwrap();
+    assert!(!initial.revision.is_empty());
+    assert!(initial.operation_id.is_empty());
+    assert_eq!(initial.settings, PerAppProxySettings::default());
+    assert!(!store.path().exists());
+    store.remove().unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    let id = Uuid::new_v4().to_string();
+    assert_eq!(
+        store.save_draft(&selection(), &initial.revision.replace('-', ""), &id),
+        Err(PerAppError::RevisionConflict)
+    );
+    let saved = store
+        .save_draft(&selection(), &initial.revision, &id)
+        .unwrap();
+    assert_ne!(initial.revision, saved.revision);
+    assert_eq!(saved.operation_id, id);
+    assert!(valid_id(Uuid::parse_str(&saved.revision).unwrap()));
+    let reopened = PerAppProxyStore::in_directory(dir.path());
+    assert_eq!(reopened.load_draft().unwrap(), saved);
+    assert_eq!(
+        reopened
+            .save_draft(&selection(), &initial.revision, &id)
+            .unwrap(),
+        saved
+    );
+    for (settings, revision, operation) in [
+        (initial.settings.clone(), &initial.revision, id.clone()),
+        (selection(), &saved.revision, id.clone()),
+        (selection(), &initial.revision, Uuid::new_v4().to_string()),
+        (selection(), &saved.revision, Uuid::nil().to_string()),
+    ] {
+        assert_eq!(
+            reopened.save_draft(&settings, revision, &operation),
+            Err(PerAppError::RevisionConflict)
+        );
+    }
+    assert_eq!(store.load_draft().unwrap(), saved);
+    let off = store
+        .save_draft(
+            &initial.settings,
+            &saved.revision,
+            &Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+    assert_ne!(off.revision, saved.revision);
+    assert_eq!(
+        store.save_draft(&selection(), &initial.revision, &id),
+        Err(PerAppError::RevisionConflict)
+    );
+    assert_eq!(store.load_draft().unwrap(), off);
+
+    let debug = format!("{saved:?}");
+    assert!(!debug.contains("private-app"));
+    assert!(!debug.contains(&id));
+    assert!(!debug.contains(&saved.revision));
+    store.remove().unwrap();
+    store.remove().unwrap();
+    assert_eq!(store.load_draft().unwrap(), initial);
+}
+
+#[test]
+fn locked_or_over_budget_save_keeps_the_old_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PerAppProxyStore::in_directory(dir.path());
+    store.save(&selection()).unwrap();
+    let saved = store.load_draft().unwrap();
+    let operation = Uuid::new_v4().to_string();
+    let lock = store.lock().unwrap();
+    assert_eq!(
+        store.save_draft(&selection(), &saved.revision, &operation),
+        Err(PerAppError::Storage)
+    );
+    assert_eq!(store.remove(), Err(PerAppError::Storage));
+    drop(lock);
+    // Make the settings fit on their own, but leave no room for the receipt.
+    let mut large = selection();
+    let base = if cfg!(windows) { "C:/" } else { "/" };
+    large.excluded_apps = (0..64)
+        .map(|n| format!("{base}{n:02}{}.exe", "a".repeat(4080)))
+        .collect();
+    let remaining = MAX_PER_APP_SETTINGS_BYTES
+        - serde_json::to_vec(&large.normalized().unwrap())
+            .unwrap()
+            .len();
+    large
+        .included_apps
+        .push(format!("{base}{}.exe", "x".repeat(remaining - 20)));
+    assert!(large.normalized().is_ok());
+    assert_eq!(
+        store.save_draft(&large, &saved.revision, &operation),
+        Err(PerAppError::TooLarge)
+    );
+    assert_eq!(store.load_draft().unwrap(), saved);
+}
+
+#[test]
+fn legacy_document_is_read_only_until_a_versioned_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PerAppProxyStore::in_directory(dir.path());
+    let absent = store.load_draft().unwrap();
+    let legacy = serde_json::json!({
+        "schema_version": 1,
+        "mode": "exclude",
+        "included_apps": [],
+        "excluded_apps": selection().excluded_apps,
+    });
+    let bytes = serde_json::to_vec_pretty(&legacy).unwrap();
+    fixture(&store, &bytes);
+    let draft = store.load_draft().unwrap();
+    assert_eq!(draft.settings, selection());
+    assert_ne!(draft.revision, absent.revision);
+    assert!(draft.operation_id.is_empty());
+    assert_eq!(fs::read(store.path()).unwrap(), bytes);
+    let id = Uuid::new_v4().to_string();
+    assert_eq!(
+        store.save_draft(&selection(), &absent.revision, &id),
+        Err(PerAppError::RevisionConflict)
+    );
+    let saved = store
+        .save_draft(&selection(), &draft.revision, &id)
+        .unwrap();
+    assert_ne!(saved.revision, draft.revision);
+    let next: serde_json::Value = serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+    assert_eq!(next["schema_version"], 2);
+    assert_eq!(store.load_draft().unwrap(), saved);
+}
+
+#[test]
+fn malformed_and_future_documents_cannot_be_overwritten_by_an_ordinary_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PerAppProxyStore::in_directory(dir.path());
+    for bytes in [
+        br#"{}"#.as_slice(),
+        br#"{"schema_version":1,"mode":"off"}"#,
+        br#"{"schema_version":1,"mode":"private-app","included_apps":[],"excluded_apps":[]}"#,
+        br#"{"schema_version":1,"mode":"off","included_apps":[],"excluded_apps":[],"extra":1}"#,
+        br#"{"schema_version":2,"settings":{}}"#,
+        br#"{"schema_version":2,"schema_version":1}"#,
+    ] {
+        fixture(&store, bytes);
+        assert_eq!(store.load(), Err(PerAppError::InvalidDocument));
+        assert_eq!(store.save(&selection()), Err(PerAppError::InvalidDocument));
+        assert_eq!(fs::read(store.path()).unwrap(), bytes);
+    }
+    for found in [0, 3] {
+        fixture(
+            &store,
+            format!(r#"{{"schema_version":{found}}}"#).as_bytes(),
+        );
+        assert_eq!(
+            store.load(),
+            Err(PerAppError::UnsupportedSchema {
+                found,
+                supported: PER_APP_SCHEMA_VERSION
+            })
+        );
+    }
+    fixture(&store, &vec![b' '; MAX_PER_APP_SETTINGS_BYTES + 1]);
+    assert_eq!(store.load(), Err(PerAppError::TooLarge));
+    store.remove().unwrap();
+    assert_eq!(store.save(&selection()).unwrap(), selection());
+    let mut invalid = selection();
+    invalid.excluded_apps.clear();
+    assert_eq!(store.save(&invalid), Err(PerAppError::EmptyActiveList));
+    assert_eq!(store.load().unwrap(), selection());
+}
+
+#[test]
+fn directory_and_hard_links_are_never_treated_as_draft_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PerAppProxyStore::in_directory(dir.path());
+    store.save(&selection()).unwrap();
+    let link = dir.path().join("other");
+    fs::hard_link(store.path(), &link).unwrap();
+    assert_eq!(store.load(), Err(PerAppError::Storage));
+    store.remove().unwrap();
+    assert!(link.is_file());
+    fs::create_dir(store.path()).unwrap();
+    assert_eq!(store.load(), Err(PerAppError::Storage));
+}
+
+#[cfg(unix)]
+#[test]
+fn creates_private_directory_and_file_and_rejects_symlinks_and_public_reads() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private");
+    let store = PerAppProxyStore::in_directory(&path);
+    store.save(&selection()).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(store.path()).unwrap().mode() & 0o777, 0o600);
+    fs::set_permissions(store.path(), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(store.load(), Err(PerAppError::Storage));
+    store.remove().unwrap();
+    let target = path.join("elsewhere");
+    symlink(&target, store.path()).unwrap();
+    assert_eq!(store.load(), Err(PerAppError::Storage));
+    assert_eq!(store.save(&selection()), Err(PerAppError::Storage));
+    assert!(!target.exists());
+}

@@ -1331,7 +1331,7 @@ async fn route_mux_direct_packet(
     let consumed = tokio::select! {
         biased;
         () = routed.attachment.cancelled() => true,
-        consumed = router.route_outgoing(&mut routed.packet) => consumed,
+        outcome = router.route_packet(&mut routed.packet) => !outcome.legacy_tunnel(),
     };
     // On attachment cancellation return ownership of the gateway instead of
     // dropping its already-established flows. A new reservation is protected

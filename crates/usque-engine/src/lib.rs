@@ -190,6 +190,7 @@ pub struct ControlServiceState {
     cache_dir: PathBuf,
     profile_dir: PathBuf,
     per_app_store: usque_core::PerAppProxyStore,
+    per_app_epoch: Mutex<Uuid>,
     chain_cipher: Option<Arc<dyn usque_core::chain_exit::store::ProfileCipher>>,
     geo_progress_tx: tokio::sync::broadcast::Sender<v1::GeoRulesProgress>,
     gate_directory: usque_core::vpngate::DirectoryDownloader,
@@ -710,6 +711,7 @@ impl ControlService {
                 cache_dir,
                 profile_dir: profile_dir.clone(),
                 per_app_store: usque_core::PerAppProxyStore::in_directory(&profile_dir),
+                per_app_epoch: Mutex::new(Uuid::new_v4()),
                 chain_cipher,
                 geo_progress_tx,
                 network_quality_tx,
@@ -1254,14 +1256,19 @@ impl ControlService {
                     Box::pin(self.endpoint_subscription_command(request)).await?,
                 ))
             }
-            control_request::Payload::GetPerAppProxy(_) => Ok(
-                control_response::Payload::PerAppProxy(self.get_per_app_proxy().await?),
+            // Paths from the pre-release protocol cannot authorize any traffic.
+            control_request::Payload::GetPerAppProxy(_)
+            | control_request::Payload::SetPerAppProxy(_) => {
+                Err(ControlServiceError::PerAppUpgradeRequired)
+            }
+            control_request::Payload::GetPerAppDraft(_) => Ok(
+                control_response::Payload::PerAppDraft(self.get_per_app_draft().await?),
             ),
-            control_request::Payload::SetPerAppProxy(request) => Ok(
-                control_response::Payload::PerAppProxy(self.set_per_app_proxy(request).await?),
+            control_request::Payload::SavePerAppDraft(request) => Ok(
+                control_response::Payload::PerAppDraft(self.save_per_app_draft(request).await?),
             ),
-            control_request::Payload::ListInstalledApps(_) => Ok(
-                control_response::Payload::InstalledApps(self.list_installed_apps().await?),
+            control_request::Payload::ListInstalledApps(request) => Ok(
+                control_response::Payload::InstalledApps(self.list_installed_apps(request).await?),
             ),
             control_request::Payload::ProtonVpn(request) => {
                 Ok(control_response::Payload::ProtonVpn(
@@ -2874,7 +2881,7 @@ impl ControlService {
             vault: Arc::clone(&self.vault),
             identity: Mutex::new(warp_identity),
         });
-        let geo_policy = match self.load_runtime_geo_policy(&profile) {
+        let geo_policy = match load_geo_direct_policy(&profile, &self.cache_dir) {
             Ok(policy) => policy,
             Err(error) => {
                 if !startup_cancel.is_cancelled() {
@@ -3954,7 +3961,7 @@ impl ControlService {
         .await?;
         usque_core::chain_exit::store::clear_library(&self.profile_dir)
             .map_err(ControlServiceError::configuration)?;
-        self.per_app_store.remove()?;
+        self.clear_per_app_draft().await?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.vault
             .delete(desktop_chain::KEY_ID, SecretRecord::ChainEncryptionKey)
@@ -5673,48 +5680,6 @@ impl ControlService {
         }
         Ok(result)
     }
-
-    pub(crate) fn load_runtime_geo_policy(
-        &self,
-        profile: &Profile,
-    ) -> Result<GeoDirectPolicy, ControlServiceError> {
-        let per_app = self.per_app_store.load()?;
-        load_geo_direct_policy(profile, &self.cache_dir)?
-            .with_per_app(&per_app)
-            .map_err(ControlServiceError::PerApp)
-    }
-
-    async fn get_per_app_proxy(&self) -> Result<v1::PerAppProxySettings, ControlServiceError> {
-        let store = self.per_app_store.clone();
-        let settings = tokio::task::spawn_blocking(move || store.load())
-            .await
-            .map_err(|error| ControlServiceError::InvalidRequest(error.to_string()))??;
-        Ok(per_app::to_proto(&settings))
-    }
-
-    async fn set_per_app_proxy(
-        &self,
-        request: v1::SetPerAppProxyRequest,
-    ) -> Result<v1::PerAppProxySettings, ControlServiceError> {
-        let parsed = per_app::from_proto(request.settings)?;
-        let _mutation = self.mutation_lock.lock().await;
-        let store = self.per_app_store.clone();
-        let to_save = parsed.clone();
-        let saved = tokio::task::spawn_blocking(move || store.save(&to_save))
-            .await
-            .map_err(|error| ControlServiceError::InvalidRequest(error.to_string()))??;
-        if let Some(active) = self.data_plane.lock().await.as_ref() {
-            active.runtime.update_per_app(&saved)?;
-        }
-        Ok(per_app::to_proto(&saved))
-    }
-
-    async fn list_installed_apps(&self) -> Result<v1::InstalledAppsResponse, ControlServiceError> {
-        let apps = tokio::task::spawn_blocking(per_app::list_installed_apps)
-            .await
-            .map_err(|error| ControlServiceError::InvalidRequest(error.to_string()))?;
-        Ok(v1::InstalledAppsResponse { apps })
-    }
 }
 
 #[derive(Debug, Error)]
@@ -5725,6 +5690,8 @@ pub enum ControlServiceError {
     EndpointSubscription(#[from] usque_core::endpoint_subscriptions::SubscriptionError),
     #[error("{0}")]
     PerApp(#[from] usque_core::PerAppError),
+    #[error("desktop per-app requests require the versioned draft protocol")]
+    PerAppUpgradeRequired,
     #[error("{0}")]
     ScenarioUnavailable(&'static str),
     #[error("{0}")]
@@ -5895,6 +5862,7 @@ impl ControlServiceError {
                 ),
             ),
             Self::PerApp(error) => (error.code(), false),
+            Self::PerAppUpgradeRequired => ("PER_APP_UPGRADE_REQUIRED", false),
             Self::ScenarioUnavailable(code) => (*code, true),
             Self::InvalidRequest(_) | Self::InvalidConfiguration(_) => ("INVALID_ARGUMENT", false),
             Self::InvalidDirectDnsConfiguration { code, .. } => (*code, false),
@@ -7038,7 +7006,10 @@ fn current_capabilities() -> v1::Capabilities {
         license_management: true,
         warp_secret_export: true,
         warp_config_import: true,
-        per_app_proxy: cfg!(any(windows, target_os = "macos", target_os = "linux")),
+        per_app_proxy: false,
+        desktop_per_app_drafts: cfg!(any(windows, target_os = "macos", target_os = "linux")),
+        // An exported OS API does not prove that an exclusive ingress exists.
+        desktop_per_app_enforcement: false,
         diagnostics_sessions: true,
         connection_timeline: true,
         deep_diagnostics: true,

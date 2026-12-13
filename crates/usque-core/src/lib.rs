@@ -66,9 +66,9 @@ pub use l4::{
     L4WaitSnapshot, NativeBuildInfo,
 };
 pub use per_app::{
-    MAX_PER_APP_ENTRIES, MAX_PER_APP_PATH_BYTES, PER_APP_SCHEMA_VERSION, PerAppError, PerAppMode,
-    PerAppPathStyle, PerAppProxySettings, PerAppProxyStore, PerAppRouteDecision,
-    normalize_app_path,
+    MAX_PER_APP_ENTRIES, MAX_PER_APP_PATH_BYTES, MAX_PER_APP_SETTINGS_BYTES,
+    PER_APP_SCHEMA_VERSION, PerAppDraft, PerAppError, PerAppMode, PerAppPathStyle,
+    PerAppProxySettings, PerAppProxyStore, normalize_app_path,
 };
 pub use reconfigure::{ReconfigureClass, classify_reconfigure};
 pub use registration::{

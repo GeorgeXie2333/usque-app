@@ -1337,6 +1337,59 @@ mod tests {
     }
 
     #[test]
+    fn desktop_per_app_draft_wire_snapshot() {
+        use crate::v1::{self, control_request::Payload, control_response};
+
+        let capabilities = v1::Capabilities {
+            desktop_per_app_drafts: true,
+            desktop_per_app_enforcement: true,
+            ..Default::default()
+        };
+        assert_eq!(capabilities.encode_to_vec(), [0x90, 4, 1, 0x98, 4, 1]);
+        assert!(
+            !v1::Capabilities::decode([0x88, 4, 1].as_slice())
+                .unwrap()
+                .desktop_per_app_enforcement
+        );
+        let read = ControlRequest {
+            payload: Some(Payload::GetPerAppDraft(v1::GetPerAppDraftRequest {})),
+            ..Default::default()
+        };
+        assert_eq!(read.encode_to_vec(), [0xd2, 3, 0]);
+
+        // Short synthetic tokens keep these byte fixtures independent of UUID parsing.
+        let settings = Some(v1::PerAppProxySettings {
+            mode: v1::PerAppMode::Off as i32,
+            ..Default::default()
+        });
+        let save = ControlRequest {
+            payload: Some(Payload::SavePerAppDraft(v1::SavePerAppDraftRequest {
+                settings: settings.clone(),
+                expected_revision: "a".into(),
+                operation_id: "b".into(),
+            })),
+            ..Default::default()
+        };
+        let bytes = [0xda, 3, 10, 10, 2, 8, 1, 18, 1, b'a', 26, 1, b'b'];
+        assert_eq!(save.encode_to_vec(), bytes);
+        assert_eq!(ControlRequest::decode(bytes.as_slice()).unwrap(), save);
+        let response = v1::ControlResponse {
+            payload: Some(control_response::Payload::PerAppDraft(v1::PerAppDraft {
+                settings,
+                revision: "c".into(),
+                operation_id: "b".into(),
+            })),
+            ..Default::default()
+        };
+        let bytes = [0x8a, 2, 10, 10, 2, 8, 1, 18, 1, b'c', 26, 1, b'b'];
+        assert_eq!(response.encode_to_vec(), bytes);
+        assert_eq!(
+            v1::ControlResponse::decode(bytes.as_slice()).unwrap(),
+            response
+        );
+    }
+
+    #[test]
     fn v1_control_request_wire_snapshot_is_stable() {
         let decoded: ControlRequest =
             decode_frame(Bytes::from_static(GET_STATUS_V1_FRAME)).expect("decode snapshot");

@@ -604,8 +604,12 @@ message Capabilities {
   // Importing an upstream usque config.json, and exporting one for Consumer
   // and Zero Trust accounts. False for engines that predate it.
   bool warp_config_import = 64;
-  // Device-scoped desktop per-app split tunneling (Windows, macOS, Linux).
+  // Legacy desktop per-app RPCs. Never advertise unversioned writes.
   bool per_app_proxy = 65;
+  // A draft receipt acknowledges storage only. Runtime support requires
+  // independently verified application identity and ingress isolation.
+  bool desktop_per_app_drafts = 66;
+  bool desktop_per_app_enforcement = 67;
 }
 
 message FrontendStatus {
@@ -1437,10 +1441,31 @@ message InstalledAppEntry {
   bool is_system = 3;
 }
 
-message ListInstalledAppsRequest {}
+message ListInstalledAppsRequest {
+  uint32 offset = 1;
+}
 
 message InstalledAppsResponse {
   repeated InstalledAppEntry apps = 1;
+  // Zero terminates a best-effort enumeration.
+  uint32 next_offset = 2;
+}
+
+message GetPerAppDraftRequest {}
+
+message SavePerAppDraftRequest {
+  PerAppProxySettings settings = 1;
+  // Opaque, obtained by reading this Engine's current draft.
+  string expected_revision = 2;
+  // Client-generated UUID v4. Retry the same write with the same ID.
+  string operation_id = 3;
+}
+
+message PerAppDraft {
+  PerAppProxySettings settings = 1;
+  string revision = 2;
+  // Empty before the first versioned save.
+  string operation_id = 3;
 }
 
 message ControlRequest {
@@ -1495,6 +1520,8 @@ message ControlRequest {
     GetPerAppProxyRequest get_per_app_proxy = 55;
     SetPerAppProxyRequest set_per_app_proxy = 56;
     ListInstalledAppsRequest list_installed_apps = 57;
+    GetPerAppDraftRequest get_per_app_draft = 58;
+    SavePerAppDraftRequest save_per_app_draft = 59;
   }
 }
 
@@ -1559,6 +1586,7 @@ message ControlResponse {
     EndpointSubscriptionResponse endpoint_subscription = 30;
     PerAppProxySettings per_app_proxy = 31;
     InstalledAppsResponse installed_apps = 32;
+    PerAppDraft per_app_draft = 33;
   }
 }
 

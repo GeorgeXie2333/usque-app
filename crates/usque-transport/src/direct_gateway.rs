@@ -279,6 +279,22 @@ impl NatTable {
     }
 }
 
+/// Only the ordinary router can return an unsuccessful DIRECT attempt to
+/// MASQUE. A dedicated ingress must never reuse this fallback contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GatewayDisposition {
+    Tunnel,
+    DirectFailed,
+    Accepted,
+    Rejected,
+}
+
+impl GatewayDisposition {
+    pub(crate) fn legacy_tunnel(self) -> bool {
+        matches!(self, Self::Tunnel | Self::DirectFailed)
+    }
+}
+
 /// Owns the Android-safe userspace NAT used for IP-classified TUN flows.
 ///
 /// Platforms opt in through [`SocketProtector::tun_direct_available`]. An
@@ -298,7 +314,6 @@ pub(crate) struct DirectGatewayRouter {
     dns_hints: Arc<DnsRouteCache>,
     rejection_tx: mpsc::Sender<Bytes>,
     rejector: crate::routing_reject::RoutingRejector,
-    process_lookup: Arc<dyn crate::process_lookup::SocketOwnerLookup>,
     #[cfg(test)]
     tcp_metrics: ts_netstack_smoltcp::netcore::TcpBufferMetrics,
 }
@@ -390,7 +405,6 @@ impl DirectGatewayRouter {
                     dns_hints: Arc::new(DnsRouteCache::default()),
                     rejection_tx,
                     rejector: Default::default(),
-                    process_lookup: crate::process_lookup::platform_socket_owner_lookup(),
                     #[cfg(test)]
                     tcp_metrics: Default::default(),
                 },
@@ -496,7 +510,6 @@ impl DirectGatewayRouter {
                 dns_hints,
                 rejection_tx,
                 rejector: Default::default(),
-                process_lookup: crate::process_lookup::platform_socket_owner_lookup(),
                 #[cfg(test)]
                 tcp_metrics: _tcp_metrics,
             },
@@ -505,15 +518,11 @@ impl DirectGatewayRouter {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_process_lookup(
-        &mut self,
-        lookup: Arc<dyn crate::process_lookup::SocketOwnerLookup>,
-    ) {
-        self.process_lookup = lookup;
+    pub(crate) async fn route_outgoing(&mut self, packet: &mut BytesMut) -> bool {
+        !self.route_packet(packet).await.legacy_tunnel()
     }
 
-    /// Returns true when the packet was consumed by the direct gateway.
-    pub(crate) async fn route_outgoing(&mut self, packet: &mut BytesMut) -> bool {
+    pub(crate) async fn route_packet(&mut self, packet: &mut BytesMut) -> GatewayDisposition {
         let parsed = NatPacket::parse(packet);
         let network_generation = self.protector.network_generation();
         let routing = self.policy.freeze_routing();
@@ -531,25 +540,14 @@ impl DirectGatewayRouter {
         let admitted_flow = existing.is_some();
         let internal_dns =
             self.split_dns.is_some() && parsed.as_ref().is_some_and(is_split_dns_client_packet);
-        let per_app_direct = existing.is_none()
-            && !internal_dns
-            && parsed.as_ref().is_some_and(|parsed| {
-                matches!(parsed.protocol, 6 | 17)
-                    && routing.per_app_route(
-                        parsed.protocol,
-                        SocketAddr::new(parsed.source, parsed.source_port),
-                        self.process_lookup.as_ref(),
-                    ) == usque_core::PerAppRouteDecision::Direct
-            });
         if existing.is_none()
             && !internal_dns
-            && !per_app_direct
             && crate::routing_reject::destination(packet).is_some_and(|ip| routing.rejects_ip(ip))
         {
             if let Some(reply) = self.rejector.reply(packet) {
                 try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
             }
-            return true;
+            return GatewayDisposition::Rejected;
         }
         let worker_failed = self
             .stack_task
@@ -560,15 +558,15 @@ impl DirectGatewayRouter {
                 .as_ref()
                 .is_some_and(JoinHandle::is_finished);
         let Some(parsed) = parsed else {
-            return false;
+            return GatewayDisposition::Tunnel;
         };
         if !matches!(parsed.protocol, 6 | 17)
             || parsed.source.is_ipv4() != parsed.destination.is_ipv4()
         {
-            return false;
+            return GatewayDisposition::Tunnel;
         }
         let split_dns_client = self.split_dns.is_some() && is_split_dns_client_packet(&parsed);
-        let route = if existing.is_some() || per_app_direct {
+        let route = if existing.is_some() {
             GeoRoute::Direct
         } else {
             self.dns_hints.route_ip(
@@ -581,7 +579,7 @@ impl DirectGatewayRouter {
             if let Some(reply) = self.rejector.reply(packet) {
                 try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
             }
-            return true;
+            return GatewayDisposition::Rejected;
         }
         if !split_dns_client
             && route == GeoRoute::Direct
@@ -596,7 +594,7 @@ impl DirectGatewayRouter {
             if let Some(reply) = self.rejector.reply(packet) {
                 try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
             }
-            return true;
+            return GatewayDisposition::Rejected;
         }
         // Unsupported destinations cannot acquire a physical-egress lease.
         // Keep the existing tunnel fallback without repeatedly authenticating
@@ -618,7 +616,7 @@ impl DirectGatewayRouter {
                 if let Some(reply) = self.rejector.reply(packet) {
                     try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
                 }
-                return true;
+                return GatewayDisposition::Rejected;
             }
             // Never let an Engine-internal DNS query fall through into MASQUE
             // if its local listener or packet pump has failed.
@@ -626,31 +624,39 @@ impl DirectGatewayRouter {
                 self.diagnostics
                     .record_fallback(DirectFallbackReason::WorkerFailed);
             }
-            return split_dns_client;
+            return if split_dns_client {
+                GatewayDisposition::Rejected
+            } else if route == GeoRoute::Direct {
+                GatewayDisposition::DirectFailed
+            } else {
+                GatewayDisposition::Tunnel
+            };
         }
         let Some(channel) = self.channel.as_ref() else {
             if !split_dns_client && route == GeoRoute::Direct {
                 self.diagnostics
                     .record_fallback(DirectFallbackReason::Unavailable);
+                return GatewayDisposition::DirectFailed;
             }
-            return false;
+            return GatewayDisposition::Tunnel;
         };
         let Some(stack_incoming) = self.stack_incoming.as_ref() else {
             if !split_dns_client && route == GeoRoute::Direct {
                 self.diagnostics
                     .record_fallback(DirectFallbackReason::Unavailable);
+                return GatewayDisposition::DirectFailed;
             }
-            return false;
+            return GatewayDisposition::Tunnel;
         };
         if split_dns_client {
             stack_incoming.send_async(packet).await;
             self.counters.record_sent(packet.len());
-            return true;
+            return GatewayDisposition::Accepted;
         }
         // A prepared DNS listener does not authorize physical packet egress.
         // Keep the original TUN protection boundary after a hot attachment.
         if route != GeoRoute::Direct {
-            return false;
+            return GatewayDisposition::Tunnel;
         }
         if !self.protector.tun_direct_available() {
             return self.fallback(DirectFallbackReason::Unavailable);
@@ -715,7 +721,7 @@ impl DirectGatewayRouter {
                 if let Some(reply) = self.rejector.reply(packet) {
                     try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
                 }
-                return true;
+                return GatewayDisposition::Rejected;
             }
             return self.fallback(DirectFallbackReason::SetupFailed);
         }
@@ -727,7 +733,7 @@ impl DirectGatewayRouter {
                 if let Some(reply) = self.rejector.reply(packet) {
                     try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
                 }
-                return true;
+                return GatewayDisposition::Rejected;
             }
             return self.fallback(DirectFallbackReason::RewriteFailed);
         }
@@ -739,12 +745,12 @@ impl DirectGatewayRouter {
             reservation.commit();
         }
         self.counters.record_sent(packet.len());
-        true
+        GatewayDisposition::Accepted
     }
 
-    fn fallback(&self, reason: DirectFallbackReason) -> bool {
+    fn fallback(&self, reason: DirectFallbackReason) -> GatewayDisposition {
         self.diagnostics.record_fallback(reason);
-        false
+        GatewayDisposition::DirectFailed
     }
 
     async fn setup_udp(
@@ -1164,6 +1170,7 @@ fn write_u16(packet: &mut [u8], offset: usize, value: u16) {
 
 #[cfg(test)]
 mod tests {
+    mod guarded_ingress;
     #[tokio::test]
     async fn simultaneous_udp_reads_keep_both_directions_and_release_the_lease() {
         use tokio_util::task::AbortOnDropHandle;
@@ -2060,80 +2067,6 @@ mod tests {
         assert_eq!(snapshot.fallback_unsupported_target, 0);
         assert_eq!(snapshot.flow_failures, 0);
         assert!(gateway.flows.lock().unwrap().forward.is_empty());
-    }
-
-    #[tokio::test]
-    async fn per_app_include_and_exclude_route_via_direct_gateway() {
-        use std::sync::Mutex as StdMutex;
-        use usque_core::{PerAppMode, PerAppProxySettings, RoutingAction::Reject};
-
-        struct StubLookup(StdMutex<Option<String>>);
-        impl crate::process_lookup::SocketOwnerLookup for StubLookup {
-            fn lookup_executable(&self, _protocol: u8, _local: SocketAddr) -> Option<String> {
-                self.0.lock().unwrap().clone()
-            }
-        }
-
-        let app_a = if cfg!(windows) {
-            r"C:\Program Files\Browser\browser.exe".to_owned()
-        } else {
-            "/usr/bin/browser".to_owned()
-        };
-        let app_b = if cfg!(windows) {
-            r"C:\Program Files\Other\other.exe".to_owned()
-        } else {
-            "/usr/bin/other".to_owned()
-        };
-
-        let (mut gateway, protector, _incoming) =
-            diagnostic_gateway(&[("198.51.100.5/32", Reject)], true).await;
-        let lookup = Arc::new(StubLookup(StdMutex::new(Some(app_a.clone()))));
-        gateway.set_process_lookup(lookup.clone());
-
-        // Exclude mode: app_a bypasses tunnel (even past an IP REJECT rule), hitting protector.
-        gateway
-            .policy
-            .update_per_app(&PerAppProxySettings {
-                mode: PerAppMode::Exclude,
-                included_apps: vec![],
-                excluded_apps: vec![app_a.clone()],
-            })
-            .unwrap();
-        let mut pkt = diagnostic_datagram("198.51.100.5:443".parse().unwrap());
-        let _ = gateway.route_outgoing(&mut pkt).await;
-        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 1);
-
-        // Non-excluded app_b stays in normal rules (gets rejected by 198.51.100.5/32).
-        *lookup.0.lock().unwrap() = Some(app_b.clone());
-        let mut pkt = diagnostic_datagram("198.51.100.5:443".parse().unwrap());
-        assert!(gateway.route_outgoing(&mut pkt).await);
-        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 1);
-
-        // Include mode: only app_a uses VPN; app_b goes direct via protector.
-        gateway
-            .policy
-            .update_per_app(&PerAppProxySettings {
-                mode: PerAppMode::Include,
-                included_apps: vec![app_a.clone()],
-                excluded_apps: vec![],
-            })
-            .unwrap();
-        *lookup.0.lock().unwrap() = Some(app_b);
-        let mut pkt = diagnostic_datagram("203.0.113.10:443".parse().unwrap());
-        let _ = gateway.route_outgoing(&mut pkt).await;
-        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 2);
-
-        // Selected app_a stays in tunnel (no direct protect call).
-        *lookup.0.lock().unwrap() = Some(app_a);
-        let mut pkt = diagnostic_datagram("203.0.113.10:443".parse().unwrap());
-        assert!(!gateway.route_outgoing(&mut pkt).await);
-        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 2);
-
-        // Unattributable socket fails closed into tunnel (no direct protect call).
-        *lookup.0.lock().unwrap() = None;
-        let mut pkt = diagnostic_datagram("203.0.113.10:443".parse().unwrap());
-        assert!(!gateway.route_outgoing(&mut pkt).await);
-        assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

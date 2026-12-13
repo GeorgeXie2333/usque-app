@@ -193,7 +193,7 @@ impl ControlService {
             identity: tokio::sync::Mutex::new(warp_identity),
         });
         let selected = self.prepare_gate_selection(target)?;
-        let policy = std::sync::Arc::new(self.load_runtime_geo_policy(target)?);
+        let policy = std::sync::Arc::new(crate::load_geo_direct_policy(target, &self.cache_dir)?);
         let ads_revision = policy.ads_revision().unwrap_or_default().to_owned();
         if !target.geo_direct_countries.is_empty() && !policy.is_enabled() {
             return Err(ControlServiceError::GeoRules(

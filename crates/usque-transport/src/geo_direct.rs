@@ -95,7 +95,6 @@ pub struct GeoDirectPolicy {
     frozen_routing: Option<Arc<RoutingSnapshot>>,
     ads_enabled: bool,
     ads: Arc<crate::live_ads::LiveAds>,
-    per_app: Arc<std::sync::RwLock<Arc<usque_core::PerAppProxySettings>>>,
 }
 
 impl Default for GeoDirectPolicy {
@@ -117,9 +116,6 @@ impl GeoDirectPolicy {
             frozen_routing: None,
             ads_enabled: false,
             ads: Arc::default(),
-            per_app: Arc::new(std::sync::RwLock::new(Arc::new(
-                usque_core::PerAppProxySettings::default(),
-            ))),
         }
     }
 
@@ -166,9 +162,6 @@ impl GeoDirectPolicy {
             frozen_routing: None,
             ads_enabled: false,
             ads: Arc::default(),
-            per_app: Arc::new(std::sync::RwLock::new(Arc::new(
-                usque_core::PerAppProxySettings::default(),
-            ))),
         }
     }
 
@@ -272,56 +265,6 @@ impl GeoDirectPolicy {
         self.ads.set_enabled(enabled);
     }
 
-    /// Attach device-scoped desktop per-app split tunneling settings.
-    pub fn with_per_app(
-        mut self,
-        settings: &usque_core::PerAppProxySettings,
-    ) -> Result<Self, usque_core::PerAppError> {
-        let normalized = settings.normalized()?;
-        self.per_app = Arc::new(std::sync::RwLock::new(Arc::new(normalized)));
-        Ok(self)
-    }
-
-    /// Publish validated per-app split tunneling changes for new TUN flows.
-    pub fn update_per_app(
-        &self,
-        settings: &usque_core::PerAppProxySettings,
-    ) -> Result<(), usque_core::PerAppError> {
-        let normalized = settings.normalized()?;
-        *self
-            .per_app
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(normalized);
-        Ok(())
-    }
-
-    pub fn per_app_settings(&self) -> Arc<usque_core::PerAppProxySettings> {
-        Arc::clone(
-            &self
-                .per_app
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        )
-    }
-
-    pub fn has_per_app_rules(&self) -> bool {
-        self.per_app_settings().is_active()
-    }
-
-    pub fn per_app_route(
-        &self,
-        protocol: u8,
-        local: SocketAddr,
-        lookup: &dyn crate::process_lookup::SocketOwnerLookup,
-    ) -> usque_core::PerAppRouteDecision {
-        let settings = self.per_app_settings();
-        if !settings.is_active() {
-            return usque_core::PerAppRouteDecision::DeferToRules;
-        }
-        let executable = lookup.lookup_executable(protocol, local);
-        settings.decision_for_executable(executable.as_deref())
-    }
-
     pub fn supports_live_ads(&self) -> bool {
         self.ads.supported()
     }
@@ -343,7 +286,6 @@ impl GeoDirectPolicy {
             || !self.networks.is_empty()
             || !self.domains.is_empty()
             || self.routing_snapshot().has_direct_rules()
-            || self.has_per_app_rules()
     }
     pub(crate) fn has_ip_rules(&self) -> bool {
         self.allow_lan || self.routing_snapshot().has_ip_rules()
@@ -385,14 +327,13 @@ impl GeoDirectPolicy {
         &self.countries
     }
 
-    /// Returns whether LAN bypass, application routing, per-app filtering or Ads was configured.
+    /// Returns whether LAN bypass, application routing or Ads was configured.
     pub fn is_enabled(&self) -> bool {
         self.allow_lan
             || (self.classifier.is_some() && !self.countries.is_empty())
             || !self.networks.is_empty()
             || !self.domains.is_empty()
             || !self.routing_snapshot().settings.rules.is_empty()
-            || self.has_per_app_rules()
             || self.supports_live_ads()
             || self.ads_enabled
     }
