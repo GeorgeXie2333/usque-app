@@ -15,6 +15,8 @@ use windows_sys::Win32::{
 
 use super::AddressFamily;
 
+mod acl;
+mod identity;
 mod native;
 
 const ADD: &CStr = c"FwpmConnectionPolicyAdd0";
@@ -65,9 +67,8 @@ fn probe_system_exports() -> io::Result<Preflight> {
     }))
 }
 
-// The VM harness must supply these from authenticated Agent state and a pinned
-// local Win32 executable under non-replaceable parents. An App ID identifies a
-// path, not the file at that path. Never construct this from a GUI pathname.
+// The native path borrows this from identity::PinnedImage. Synthetic values
+// below are only for checking failure paths without changing system policy.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VerifiedImage<'a> {
     app_id: &'a str,

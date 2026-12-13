@@ -12,7 +12,7 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWPM_PROVIDER_CONTEXT3, FWPM_PROVIDER_CONTEXT3_0,
 };
 
-use super::{AddressFamily, Rule, fixture, trial};
+use super::{AddressFamily, ExcludePlan, Rule, trial};
 use crate::windows::{
     state_security::with_test_descriptor,
     wfp::{CompiledConditions, ConditionSpec, guid_from_uuid, uuid_from_guid, wide},
@@ -20,10 +20,13 @@ use crate::windows::{
 
 #[test]
 fn round_trip_native_selection_arguments() {
-    let plan = trial().plan;
-    let expected = fixture();
+    check_selections(&trial().plan);
+}
+
+pub(super) fn check_selections(plan: &ExcludePlan<'_>) {
+    let expected = plan.scope;
     let mut pairs = Vec::new();
-    for rule in plan.rules {
+    for &rule in &plan.rules {
         let Rule::SelectInterface {
             selector,
             mut next_hop_luid,
@@ -35,7 +38,7 @@ fn round_trip_native_selection_arguments() {
             AddressFamily::V4 => FWP_IP_VERSION_V4,
             AddressFamily::V6 => FWP_IP_VERSION_V6,
         };
-        // This is a synthetic NT image name, never a request to resolve a file.
+        // Rebuild the bounded SDK blob from the pinned NT name or test fixture.
         let mut path = wide(selector.app_id);
         let mut app = FWP_BYTE_BLOB {
             size: u32::try_from(std::mem::size_of_val(path.as_slice())).unwrap(),
@@ -108,10 +111,10 @@ fn round_trip_native_selection_arguments() {
                 assert_eq!(condition.matchType, FWP_MATCH_EQUAL);
                 assert_eq!(condition.conditionValue.r#type, kind);
             }
-            assert_eq!(path, wide(expected.image.app_id));
+            assert!(path == wide(expected.image.app_id));
             assert_eq!(app.data, path.as_mut_ptr().cast::<u8>());
             assert_eq!(app.size as usize, path.len() * 2);
-            assert_eq!(sddl, "D:P(A;;0x1;;;S-1-5-21-1-2-3-1001)");
+            assert!(sddl == format!("D:P(A;;0x1;;;{})", expected.image.user_sid));
             assert_eq!(user.data, descriptor.cast::<u8>());
             assert_eq!(user.size, size);
             // SAFETY: all discriminants checked above and all values initialized
