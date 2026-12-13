@@ -8,6 +8,10 @@ use thiserror::Error;
 
 pub mod policy;
 mod store;
+#[cfg(windows)]
+mod windows_acl;
+#[cfg(windows)]
+pub use windows_acl::immutable_application_node;
 
 pub use store::{PerAppDraft, PerAppProxyStore};
 

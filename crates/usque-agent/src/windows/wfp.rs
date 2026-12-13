@@ -51,8 +51,7 @@ use windows_sys::{
 
 use crate::{journal::MutationReceipt, plan::ValidatedTunnelPlan};
 
-#[cfg(test)]
-mod connection_policy;
+pub mod connection_policy;
 mod replacement;
 pub use replacement::{
     acquire_replacement_control_permit, apply_replacement_guard, plan_replacement_guard,

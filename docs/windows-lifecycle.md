@@ -5,8 +5,8 @@ uninstall. User steps are in [Installation and removal](INSTALLATION.md).
 Development-machine limits and isolated test requirements remain in
 [Contributing](../CONTRIBUTING.md#development-machines).
 
-Current recovery journals use schema 7. Schemas 2–6 migrate conservatively;
-older Agents cannot read schema 7. Agent protocol remains 3 and requires an
+Ordinary recovery journals use schema 7. Schemas 2–6 migrate conservatively.
+Agents reject unsupported newer schemas. Agent protocol remains 3 and requires an
 explicit capability for protected tunnel replacement. During HTTP/SOCKS VPN
 settings or account replacement, the Agent journals a separate persistent WFP
 guard before restoring the old operation and retains it until the successor
@@ -14,6 +14,22 @@ commits. An uncertain cleanup or RPC reply cannot authorize an unprotected
 replacement. Explicit disconnect uses the authenticated abort path. Read the
 [protected replacement contract](NETWORK_SETTINGS.md#protected-windows-operation-replacement)
 for direct exceptions, failure handling and validation limits.
+
+## Restricted device recovery
+
+The internal [desktop per-app prototype](DESKTOP_PER_APP.md) uses schema 8
+only while a secondary device record exists. Schema 8 requires the record,
+and older schemas reject it. The record binds a fresh device GUID to the
+operation, primary device generation and packet session. Creation intent
+precedes the native call. Attachment adds the verified LUID and index.
+Neither number alone proves ownership.
+
+An interrupted operation may only retire that adapter. Recovery cannot
+resume it, pool it as an idle primary or replace a protected tunnel while
+it is present. Unconfirmed removal retains recovery evidence and protection
+for a retry. After confirmed removal the Agent saves schema 7 without the
+secondary record. An older Agent that supports only schema 7 cannot recover
+an outstanding schema 8 record. Use the matching Agent to finish cleanup.
 
 ## Installer language and contents
 

@@ -44,7 +44,8 @@ evidence requirements; [Release process](RELEASE.md) defines publication.
   alongside `SO_RCVBUF` on Windows and Android, batched TUN/proxy uploads across
   all platforms, unpaced Cubic/Reno wire-queue filling, and tiered DIRECT TCP
   socket buffers raising concurrent flow capacity.
-- Platform, chain and diagnostics fixes: Windows recovery journal schema 7,
+- Platform, chain and diagnostics fixes include Windows recovery journal schema
+  7 with [schema 8 during secondary device recovery](windows-lifecycle.md#restricted-device-recovery),
   uninstall/upgrade finishing unless WFP cleanup fails, mixed-DPI default window
   sizing; Linux overlay/hardlinked `/usr` and merged `/usr/sbin` (`nft`)
   support, Cinnamon/DDE system proxy, close-to-tray recovery after tray-host

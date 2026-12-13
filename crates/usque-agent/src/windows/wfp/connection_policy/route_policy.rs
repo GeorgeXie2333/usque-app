@@ -1,0 +1,333 @@
+//! Read the current stores explicitly. The persistent value can be missing or
+//! differ from the effective state. Never enable policy routing on a user's PC.
+
+use std::{
+    io::{self, Read},
+    os::windows::{io::AsRawHandle, process::CommandExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    ptr, thread,
+    time::{Duration, Instant},
+};
+
+use windows_sys::Win32::{
+    Foundation::ERROR_BROKEN_PIPE,
+    System::{
+        Pipes::PeekNamedPipe, SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
+    },
+};
+
+use super::{AddressFamily, identity::ProtectedImage, preflight::run_probe};
+
+const MAX_BYTES: usize = 16 * 1024;
+const FAMILY_TIMEOUT: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(10);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum RoutePolicyStatus {
+    Enabled,
+    Disabled,
+    /// Missing, unsupported output language/format, query failure or timeout.
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RoutePolicies {
+    pub ipv4: RoutePolicyStatus,
+    pub ipv6: RoutePolicyStatus,
+}
+
+impl RoutePolicies {
+    pub(super) fn both_enabled(self) -> bool {
+        self.ipv4 == RoutePolicyStatus::Enabled && self.ipv6 == RoutePolicyStatus::Enabled
+    }
+}
+
+/// Read-only diagnostics. A positive result alone cannot authorize a device.
+/// The two system queries are separate snapshots, not an atomic observation.
+pub async fn route_policies() -> RoutePolicies {
+    run_probe(|| Ok(read())).await.unwrap_or_default()
+}
+
+pub(super) fn read() -> RoutePolicies {
+    let Some(path) = system_netsh() else {
+        return RoutePolicies::default();
+    };
+    // Pin the trusted executable and all ancestors through both invocations.
+    let Some(image) = path.to_str().and_then(ProtectedImage::open) else {
+        return RoutePolicies::default();
+    };
+    let query = |family| {
+        if image.recheck().is_none() {
+            return RoutePolicyStatus::Unknown;
+        }
+        command(&path, family)
+            .and_then(|cmd| run(cmd, FAMILY_TIMEOUT))
+            .map_or(RoutePolicyStatus::Unknown, |bytes| parse(&bytes))
+    };
+    let ipv4 = query(AddressFamily::V4);
+    let ipv6 = query(AddressFamily::V6);
+    if image.recheck().is_none() {
+        return RoutePolicies::default();
+    }
+    RoutePolicies { ipv4, ipv6 }
+}
+
+fn system_netsh() -> Option<PathBuf> {
+    let mut buffer = [0_u16; 512];
+    // SAFETY: Windows writes into this live buffer using its UTF-16 capacity.
+    let n = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if n == 0 || n >= buffer.len() {
+        return None;
+    }
+    let directory = PathBuf::from(String::from_utf16(&buffer[..n]).ok()?);
+    if !directory.is_absolute() || !directory.file_name()?.eq_ignore_ascii_case("System32") {
+        return None;
+    }
+    Some(directory.join("netsh.exe"))
+}
+
+fn command(path: &Path, family: AddressFamily) -> Option<Command> {
+    let system = path.parent()?;
+    let windows = system.parent()?;
+    let family = match family {
+        AddressFamily::V4 => "ipv4",
+        AddressFamily::V6 => "ipv6",
+    };
+    let mut cmd = Command::new(path);
+    cmd.env_clear()
+        .env("SystemRoot", windows)
+        .env("WINDIR", windows)
+        .env("PATH", system)
+        .current_dir(system)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["interface", family, "show", "global", "store=active"]);
+    Some(cmd)
+}
+
+fn run(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let output = collect(&mut child, deadline);
+    if output.is_none() {
+        // Drop both readers first. An oversized writer must not pin this
+        // worker or leave a reader thread waiting for a descendant's handle.
+        drop(child.stdout.take());
+        drop(child.stderr.take());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    output
+}
+
+fn collect(child: &mut Child, deadline: Instant) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while Instant::now() < deadline {
+        let status = child.try_wait().ok()?;
+        if status.is_some_and(|s| !s.success()) {
+            return None;
+        }
+        let errors = available(child.stderr.as_ref()?).ok()?;
+        if errors.is_some_and(|n| n != 0) {
+            return None;
+        }
+        let stdout = child.stdout.as_mut()?;
+        match available(stdout).ok()? {
+            None if status.is_some() && errors.is_none() => return Some(bytes),
+            None | Some(0) => thread::sleep(POLL),
+            Some(n) => {
+                let old = bytes.len();
+                let new = old.checked_add(n)?;
+                if new > MAX_BYTES {
+                    return None;
+                }
+                bytes.resize(new, 0);
+                // Only this worker owns the reader. Never ask for bytes which
+                // were not already buffered when the pipe was polled.
+                stdout.read_exact(&mut bytes[old..]).ok()?;
+            }
+        }
+    }
+    None
+}
+
+// None means all writers are closed and no buffered bytes remain.
+fn available(pipe: &impl AsRawHandle) -> io::Result<Option<usize>> {
+    let mut bytes = 0;
+    // SAFETY: pipe owns the sole reader, with no other I/O pending on it.
+    // No data is copied and the available-byte count points to a live DWORD.
+    if unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            &mut bytes,
+            ptr::null_mut(),
+        )
+    } != 0
+    {
+        Ok(Some(bytes as usize))
+    } else {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    }
+}
+
+// Support only the observed English format. Never infer a positive value
+// from an exit code, a translated substring or a partial/truncated record.
+fn parse(bytes: &[u8]) -> RoutePolicyStatus {
+    use RoutePolicyStatus::{Disabled, Enabled, Unknown};
+    if bytes.len() > MAX_BYTES
+        || !bytes.ends_with(b"\n")
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_graphic() || b" \t\r\n".contains(b))
+    {
+        return Unknown;
+    }
+    let Ok(output) = std::str::from_utf8(bytes) else {
+        return Unknown;
+    };
+    let mut found = None;
+    for line in output.lines() {
+        let lowercase = line
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        if lowercase.contains("persistent") || line.contains('\r') {
+            return Unknown;
+        }
+        if !lowercase.contains("route policies") {
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return Unknown;
+        };
+        if found.is_some() || !name.trim().eq_ignore_ascii_case("Route Policies") {
+            return Unknown;
+        }
+        found = match value.trim() {
+            v if v.eq_ignore_ascii_case("enabled") => Some(Enabled),
+            v if v.eq_ignore_ascii_case("disabled") => Some(Disabled),
+            _ => return Unknown,
+        };
+    }
+    found.unwrap_or(Unknown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use RoutePolicyStatus::*;
+
+    #[test]
+    fn commands_are_fixed_system_queries_without_shell_or_inherited_path() {
+        let path = Path::new(r"C:\Windows\System32\netsh.exe");
+        for (family, name) in [(AddressFamily::V4, "ipv4"), (AddressFamily::V6, "ipv6")] {
+            let cmd = command(path, family).unwrap();
+            assert_eq!(cmd.get_program(), path);
+            assert_eq!(cmd.get_current_dir(), path.parent());
+            assert!(
+                cmd.get_args()
+                    .eq(["interface", name, "show", "global", "store=active"])
+            );
+            assert!(
+                cmd.get_envs()
+                    .any(|(k, v)| k == "PATH" && v == path.parent().map(Path::as_os_str))
+            );
+        }
+    }
+
+    #[test]
+    fn require_a_single_unambiguous_active_value() {
+        assert_eq!(
+            parse(b"Route Policies                      : disabled\r\n"),
+            Disabled
+        );
+        assert_eq!(
+            parse(b"Source Routing Behavior : dontforward\r\nRoute Policies : enabled\r\n"),
+            Enabled
+        );
+        for invalid in [
+            &b""[..],
+            b"Route Policies : enabled",
+            b"Route Policies : enabled\0\n",
+            b"Route Policies : default\n",
+            b"Routing Policy : enabled\n",
+            b"Route Policies : enabled : disabled\n",
+            b"Route Policies : enabled\nRoute Policies : disabled\n",
+            b"Route Policies : enabled\nroute policies : enabled\n",
+            b"Route Policies : enabled\nRoute\t Policies : disabled\n",
+            b"Route Policies : enabled\nRoute Policies missing\n",
+            b"Querying persistent storage...\nRoute Policies : enabled\n",
+            b"Routing enabled\n",
+            b"Fake Route Policies : enabled\n",
+            b"Route Policies : enabled\n\xff\n",
+            "路由策略 : 启用\n".as_bytes(),
+        ] {
+            assert_eq!(parse(invalid), Unknown);
+        }
+        let mut too_large = vec![b' '; MAX_BYTES];
+        too_large.extend_from_slice(b"Route Policies : enabled\n");
+        assert_eq!(parse(&too_large), Unknown);
+    }
+
+    // Re-enter only this fixture in the unit test binary. No host networking
+    // query runs, even when testing the actual process and pipe lifecycle.
+    const FIXTURE: &str = "windows::wfp::connection_policy::route_policy::tests::reader_fixture";
+    const MODE: &str = "USQUE_TEST_ROUTE_READER_FIXTURE";
+
+    #[test]
+    fn reader_fixture() {
+        use std::io::Write;
+
+        if !std::env::args().any(|arg| arg == FIXTURE) {
+            return;
+        }
+        let Ok(mode) = std::env::var(MODE) else {
+            return;
+        };
+        let mut output = io::stdout().lock();
+        output.write_all(b"\nRoute Policies : enabled\n").unwrap();
+        match mode.as_str() {
+            "ok" => {}
+            "stderr" => eprintln!("simulated query error"),
+            "failed" => std::process::exit(1),
+            "overflow" => {
+                // A broken pipe here is the expected result.
+                let _ = output.write_all(&[b'x'; MAX_BYTES * 2]);
+            }
+            "timeout" => thread::sleep(Duration::from_secs(10)),
+            _ => panic!("unexpected fixture mode"),
+        }
+    }
+
+    #[test]
+    fn child_output_requires_a_successful_bounded_query() {
+        let fixture = |mode: &str| {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", FIXTURE, "--nocapture"])
+                .env(MODE, mode);
+            cmd
+        };
+        let budget = Duration::from_secs(5);
+        let bytes = run(fixture("ok"), budget).expect("read complete child output");
+        assert_eq!(parse(&bytes), Enabled);
+        for mode in ["failed", "stderr", "overflow"] {
+            assert!(run(fixture(mode), budget).is_none(), "{mode}");
+        }
+        assert!(run(fixture("timeout"), Duration::from_millis(100)).is_none());
+    }
+}

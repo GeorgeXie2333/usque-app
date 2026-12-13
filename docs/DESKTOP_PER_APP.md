@@ -61,7 +61,7 @@ tunnel failure or a late packet on a retired ingress.
 
 ## What has to be proved on each platform
 
-- **Windows.** The read-only test probes the exports of
+- **Windows.** The read-only Agent preflight probes the exports of
   [Connection Policy](https://learn.microsoft.com/en-us/windows/win32/api/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0).
   Export availability is insufficient. The first trial has one user and one
   Win32 image. Independently confirm the image cannot be replaced by an
@@ -138,12 +138,43 @@ supplemental to the project's publication process.
 
 ## Current implementation boundary
 
-The desktop transport exposes `run_restricted_ingress` for one independently
-verified Exclude device. The Engine has no production provider for that
-device yet. No preference, command-line option, IPC request or app catalog
-entry can create one. The upstream owner must bind the actual device handle
-to the Agent's admission, invalidate the watch before a policy or health
-transition, and drain the old ring before releasing OS resources.
+Capability 67 stays disabled. The Windows Agent library can stage a separate
+unconfigured Wintun adapter. No preference, command-line option, IPC request
+or catalog entry calls this path. The Engine still has no production provider
+for the restricted packet ring. There is no automatic selection rule.
+
+### Windows prerequisites and ownership
+
+1. The read-only preflight rechecks the authenticated Engine process object,
+   pins a Win32 image and its ancestors on a local fixed volume, verifies
+   ownership and write access, and compares the SDK App ID with the NT
+   path. These checks cannot identify the origin of a shared host's traffic.
+2. The Agent queries the active IPv4 and IPv6 stores through the protected
+   system copy of `netsh.exe`. Both must report enabled in the recognized
+   English format. Localized, missing, conflicting, oversized or late output
+   fails closed. The Agent never changes either global setting.
+3. Staging requires the active operation, matching journal generation,
+   managed primary device and live packet and tunnel leases. It refuses
+   outstanding egress permits, probes and endpoint candidate sets. Keeping
+   a connected primary endpoint authorized across a topology change still
+   needs integration and testing.
+4. The Agent records a fresh GUID before native creation. It verifies the
+   device and excludes both managed adapters from physical route and DNS
+   selection. The staged device has no assigned tunnel addresses, application
+   policy, routes or packet session. Its receipt grants no forwarding rights.
+5. Cancellation, explicit retirement and primary shutdown all retire the
+   same device. A changed device record invalidates physical grants inside
+   the service mutation lock. The old lease cannot retire a successor even
+   if Windows reuses numeric interface identifiers. See the
+   [recovery journal contract](windows-lifecycle.md#restricted-device-recovery).
+
+### Transport and revocation
+
+The transport exposes `run_restricted_ingress` for a verified Exclude device.
+The `run_restricted_ingress_with_ready` variant acknowledges the expected
+binding after stack initialization and a fresh authority check. The caller
+must still verify the binding against the live operation and monitor the
+pump. Dropping the future does not confirm shutdown.
 
 The pump owns its own userspace stack and NAT table. It accepts CONNECT-IP
 with tunnel DNS and no LAN, domain routing, Ads, proxy listeners, chain or
@@ -155,12 +186,17 @@ end the pump. After 16,383 allocations the next new flow requires a fresh
 device epoch so delayed packets cannot be matched to recycled gateway ports.
 The backend must handle that replacement before advertising support.
 
-The Windows Agent checks physical candidates against the operation's managed
-interfaces, including index/LUID agreement. Existing recovery records still
-own only the primary adapter. The Windows identity experiment checks a held
-path from the volume root to a Win32 executable and compares the SDK App ID
-with its NT name. It runs in tests only. It does not verify real application
-admission, prevent shared-host traffic, install Connection Policy or create
-an additional adapter. Do not enable capability 67 on the strength of these
-tests. Native readback, exclusive delivery, teardown and restoration are
-still outstanding.
+Restricted sockets require independently monitored leases. On Windows the
+Engine reuses the dedicated authorization pipe for its final physical-network
+check. Pipe closure, errors or unexpected bytes during forwarding invalidate
+the lease. A disconnect during setup permits a bounded read-only refresh.
+The rejected socket never gains authorization from that refresh. A delayed
+pipe close can release only the original registry entry.
+
+Before any live integration, bind the real device and application admission
+to one authority. On withdrawal, invalidate that authority, wait for socket
+workers and the stack, drain the ring, and independently confirm release of
+permits and removal of OS policy. Verify exclusive delivery, coverage beyond
+the fixed lab destinations, late UDP, other users, explicit binds, network
+changes and crash recovery against the integrated build. A pipe EOF alone
+cannot prove those properties.

@@ -204,15 +204,39 @@ impl PacketPump {
     }
 
     pub fn stop(mut self) -> Result<(), PacketSessionError> {
-        self.signal_shutdown();
+        self.signal_shutdown()?;
         self.join()
     }
 
-    fn signal_shutdown(&self) {
-        // SAFETY: mapping owns this live event handle.
-        unsafe {
-            SetEvent(self.mapping.shutdown_event());
+    /// Recovery needs proof that forwarding has stopped. A worker's terminal
+    /// result describes the old session, not whether its thread is still live.
+    pub(super) fn stop_for_recovery(&mut self) -> Result<(), PacketSessionError> {
+        self.signal_shutdown()?;
+        // join() only reports the joined worker's result or panic. Neither
+        // payload is safe to log, and neither should strand a recovery lease.
+        match self.join() {
+            Ok(()) => {}
+            Err(PacketSessionError::PumpPanicked) => {
+                tracing::warn!("joined packet pump after a worker panic");
+            }
+            Err(_) => tracing::warn!("joined packet pump after a worker error"),
         }
+        Ok(())
+    }
+
+    fn signal_shutdown(&self) -> Result<(), PacketSessionError> {
+        // SAFETY: mapping owns this live event handle.
+        if unsafe { SetEvent(self.mapping.shutdown_event()) } == 0 {
+            let error = last_error("SetEvent");
+            if self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn join(&mut self) -> Result<(), PacketSessionError> {
@@ -228,7 +252,7 @@ impl PacketPump {
 
 impl Drop for PacketPump {
     fn drop(&mut self) {
-        self.signal_shutdown();
+        let _ = self.signal_shutdown();
         let _ = self.join();
     }
 }
@@ -524,6 +548,33 @@ pub enum PacketSessionError {
 mod tests {
     use super::*;
     use usque_platform::packet_ring::MIN_RING_CAPACITY;
+
+    #[test]
+    fn recovery_confirms_shutdown_after_joining_a_failed_or_panicked_worker() {
+        for panic_worker in [false, true] {
+            // SAFETY: this test uses only local mapping and event handles.
+            let process = unsafe { GetCurrentProcess() };
+            let (mapping, handles) =
+                PacketMapping::create(MIN_RING_CAPACITY, process).expect("mapping");
+            close_remote_packet_handles(process, &handles);
+            let worker = thread::spawn(move || {
+                assert!(!panic_worker, "simulated packet worker panic");
+                Err(PacketSessionError::Windows(
+                    "WaitForMultipleObjects",
+                    io::Error::from_raw_os_error(6),
+                ))
+            });
+            let mut pump = PacketPump {
+                mapping,
+                thread: Some(worker),
+                terminal_error: Arc::new(Mutex::new(None)),
+            };
+            pump.stop_for_recovery().expect("worker joined");
+            assert!(pump.thread.is_none());
+            assert!(shutdown_requested(&pump.mapping).unwrap());
+            pump.stop_for_recovery().expect("already stopped");
+        }
+    }
 
     #[test]
     fn mapping_handles_are_duplicated_and_share_packet_bytes() {

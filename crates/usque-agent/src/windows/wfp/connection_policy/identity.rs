@@ -1,4 +1,4 @@
-//! Read-only image pinning for the single-application Windows experiment.
+//! Read-only image pinning for Windows connection policy preflight.
 //! The caller is the Agent's authenticated pipe peer. No path, process table
 //! lookup or App ID alone grants access. Keep every handle until revocation.
 
@@ -25,21 +25,29 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{ExcludePlan, Scope, VerifiedImage, acl, prepare};
+#[cfg(test)]
+use super::{ExcludePlan, Scope, VerifiedImage, prepare};
+#[cfg(test)]
+use crate::windows::network::ManagedInterfaces;
 use crate::{
     AuthenticatedCaller,
-    windows::network::ManagedInterfaces,
     windows::wfp::{ApplicationId, wide},
 };
+use usque_core::per_app::immutable_application_node;
 
+#[cfg(test)]
 mod tests;
 
 const DRIVE_FIXED: u32 = 3; // WinBase.h
 const MAX_COMPONENTS: usize = 32;
 const MAX_UNITS: usize = 8192;
 
-struct PinnedImage<'a> {
-    owner: &'a AuthenticatedCaller,
+pub(super) struct PinnedImage {
+    user_sid: String,
+    file: ProtectedImage,
+}
+
+pub(super) struct ProtectedImage {
     path: String,
     app_id: String,
     nodes: Vec<File>,
@@ -47,14 +55,9 @@ struct PinnedImage<'a> {
     file_id: u128,
 }
 
-impl<'a> PinnedImage<'a> {
-    fn open(raw: &str, owner: &'a AuthenticatedCaller) -> Option<Self> {
+impl ProtectedImage {
+    pub(super) fn open(raw: &str) -> Option<Self> {
         let path = candidate(raw)?;
-        let engine =
-            normalize_app_path(owner.executable_path.to_str()?, PerAppPathStyle::Windows).ok()?;
-        if !account_sid(&owner.user_sid) || path.eq_ignore_ascii_case(&engine) {
-            return None;
-        }
         let device = fixed_device(&path)?;
         let mut nodes = Vec::new();
         let mut chain = Path::new(&path).ancestors().collect::<Vec<_>>();
@@ -68,7 +71,7 @@ impl<'a> PinnedImage<'a> {
             let node = open_node(component, directory)?;
             let expected = format!("{device}{}", &component.to_str()?[2..]);
             if !nt_path(&node)?.eq_ignore_ascii_case(&expected)
-                || !acl::immutable(&node, index == 0)
+                || !immutable_application_node(&node, index == 0)
             {
                 return None;
             }
@@ -88,7 +91,6 @@ impl<'a> PinnedImage<'a> {
         }
         let app_id = sdk_app_id(Path::new(&path), leaf)?;
         Some(Self {
-            owner,
             path,
             app_id,
             nodes,
@@ -97,8 +99,53 @@ impl<'a> PinnedImage<'a> {
         })
     }
 
+    pub(super) fn recheck(&self) -> Option<()> {
+        let leaf = self.nodes.last()?;
+        let device = fixed_device(&self.path)?;
+        let mut chain = Path::new(&self.path).ancestors().collect::<Vec<_>>();
+        chain.reverse();
+        if chain.len() != self.nodes.len() {
+            return None;
+        }
+        for (index, (node, component)) in self.nodes.iter().zip(chain).enumerate() {
+            let expected = format!("{device}{}", &component.to_str()?[2..]);
+            if !nt_path(node)?.eq_ignore_ascii_case(&expected)
+                || !regular_node(node, index + 1 != self.nodes.len())
+                || !immutable_application_node(node, index == 0)
+            {
+                return None;
+            }
+        }
+        (identity(leaf)? == (self.volume, self.file_id)
+            && is_executable(leaf)
+            && sdk_app_id(Path::new(&self.path), leaf)? == self.app_id)
+            .then_some(())
+    }
+}
+
+impl PinnedImage {
+    pub(super) fn open(raw: &str, owner: &AuthenticatedCaller) -> Option<Self> {
+        let engine =
+            normalize_app_path(owner.executable_path.to_str()?, PerAppPathStyle::Windows).ok()?;
+        if !account_sid(&owner.user_sid) || raw.eq_ignore_ascii_case(&engine) {
+            return None;
+        }
+        Some(Self {
+            user_sid: owner.user_sid.clone(),
+            file: ProtectedImage::open(raw)?,
+        })
+    }
+
+    pub(super) fn recheck(&self, sid: &str) -> Option<()> {
+        if self.user_sid != sid {
+            return None;
+        }
+        self.file.recheck()
+    }
+
     // The resulting selector borrows self, so callers cannot drop the handles
     // while a plan still refers to the verified identity. Recheck before commit.
+    #[cfg(test)]
     fn plan<'s>(
         &'s self,
         scope: Scope<'_>,
@@ -108,39 +155,29 @@ impl<'a> PinnedImage<'a> {
         if !interfaces_match(scope, observed, physical) {
             return None;
         }
-        let leaf = self.nodes.last()?;
-        if scope.image.user_sid != self.owner.user_sid
-            || scope.image.volume != self.volume
-            || scope.image.file_id != self.file_id
-            || scope.image.app_id != self.app_id
-            || identity(leaf)? != (self.volume, self.file_id)
-            || !self
-                .nodes
-                .iter()
-                .enumerate()
-                .all(|(i, node)| acl::immutable(node, i == 0))
-            || fixed_device(&self.path)? != nt_path(self.nodes.first()?)?.trim_end_matches('\\')
-            || sdk_app_id(Path::new(&self.path), leaf)? != self.app_id
-        {
+        if scope.image != self.image() {
             return None;
         }
+        self.recheck(&self.user_sid)?;
         let scope = Scope {
             image: self.image(),
             ..scope
         };
-        prepare(scope, &self.owner.user_sid, physical)
+        prepare(scope, &self.user_sid, physical)
     }
 
+    #[cfg(test)]
     fn image(&self) -> VerifiedImage<'_> {
         VerifiedImage {
-            app_id: &self.app_id,
-            user_sid: &self.owner.user_sid,
-            volume: self.volume,
-            file_id: self.file_id,
+            app_id: &self.file.app_id,
+            user_sid: &self.user_sid,
+            volume: self.file.volume,
+            file_id: self.file.file_id,
         }
     }
 }
 
+#[cfg(test)]
 fn interfaces_match(scope: Scope<'_>, observed: ManagedInterfaces, physical: &[u64]) -> bool {
     let Ok(mut expected) = ManagedInterfaces::primary(scope.primary) else {
         return false;
@@ -152,7 +189,7 @@ fn interfaces_match(scope: Scope<'_>, observed: ManagedInterfaces, physical: &[u
         && physical.iter().all(|&luid| observed.physical(luid))
 }
 
-fn account_sid(sid: &str) -> bool {
+pub(super) fn account_sid(sid: &str) -> bool {
     // Only canonical numeric account SID syntax from an authenticated peer.
     // This format check cannot authenticate the caller or determine token type.
     let Some(parts) = sid.strip_prefix("S-1-5-21-") else {
@@ -168,7 +205,7 @@ fn account_sid(sid: &str) -> bool {
     }) && fields.next().is_none()
 }
 
-fn candidate(raw: &str) -> Option<String> {
+pub(super) fn candidate(raw: &str) -> Option<String> {
     let path = normalize_app_path(raw, PerAppPathStyle::Windows).ok()?;
     // W0 excludes 8.3 aliases, alternate namespaces and ambiguous Unicode
     // case folding. This is intentionally narrower than draft validation.
@@ -214,7 +251,14 @@ fn open_node(path: &Path, directory: bool) -> Option<File> {
         )
         .open(path)
         .ok()?;
-    let attrs = file.metadata().ok()?.file_attributes();
+    regular_node(&file, directory).then_some(file)
+}
+
+fn regular_node(file: &File, directory: bool) -> bool {
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    let attrs = metadata.file_attributes();
     // SAFETY: the borrowed file handle remains open throughout the query.
     if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
         || (attrs & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
@@ -225,7 +269,7 @@ fn open_node(path: &Path, directory: bool) -> Option<File> {
                 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
             != 0
     {
-        return None;
+        return false;
     }
     if directory {
         let mut info = FILE_CASE_SENSITIVE_INFO::default();
@@ -240,10 +284,10 @@ fn open_node(path: &Path, directory: bool) -> Option<File> {
         } == 0
             || info.Flags != 0
         {
-            return None;
+            return false;
         }
     }
-    Some(file)
+    true
 }
 
 fn identity(file: &File) -> Option<(u64, u128)> {

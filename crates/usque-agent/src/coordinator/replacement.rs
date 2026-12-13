@@ -54,6 +54,9 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         }
         let mut journal = self.journal.lock().await;
         self.require_device_owner(&caller, Some(key))?;
+        if journal.restricted_device.is_some() {
+            return Err(CoordinatorError::RecoveryBusy);
+        }
         let previous = journal.replacement.clone();
         let same_request = previous.as_ref().is_some_and(|replacement| {
             replacement.operation_id == operation_id
@@ -489,7 +492,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         if self.backend.inspect_replacement_guard(receipt).await? {
             return Err(CoordinatorError::ReplacementGuardUnavailable);
         }
-        let mut clean = journal.disconnected();
+        let mut clean = journal.disconnected()?;
         let replacement = clean.replacement.as_mut().expect("replacement");
         replacement.guard.state = MutationState::Restored;
         replacement.phase = ReplacementPhase::Aborted;

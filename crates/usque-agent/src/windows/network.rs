@@ -65,11 +65,13 @@ const MAX_ADAPTER_DNS_SERVERS: usize = 64;
 
 /// Virtual interfaces owned by this operation. These are exclusions only:
 /// membership does not authorize a route, an application or an egress lease.
-/// Today's journal and live adapter owner produce only the primary interface.
+/// A restricted device is one-shot. Its GUID must participate in physical
+/// generation changes even when Windows recycles both its LUID and index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ManagedInterfaces {
     primary: u64,
     auxiliary: Option<u64>,
+    restricted_id: Option<Uuid>,
 }
 
 impl ManagedInterfaces {
@@ -78,6 +80,7 @@ impl ManagedInterfaces {
         Ok(Self {
             primary: luid,
             auxiliary: None,
+            restricted_id: None,
         })
     }
 
@@ -99,7 +102,23 @@ impl ManagedInterfaces {
         Self::primary(*interface_luid)
     }
 
-    pub(super) fn from_journal(journal: &RecoveryJournal) -> Result<Self, NetworkError> {
+    pub(super) fn include_restricted(
+        &mut self,
+        device: &crate::journal::RestrictedDevice,
+    ) -> Result<(), NetworkError> {
+        if device.state != crate::journal::RestrictedDeviceState::Attached
+            || device.device_id.is_nil()
+            || device.interface_index == 0
+            || !self.physical(device.interface_luid)
+        {
+            return Err(NetworkError::AdapterIdentity);
+        }
+        self.include(device.interface_luid)?;
+        self.restricted_id = Some(device.device_id);
+        Ok(())
+    }
+
+    pub(crate) fn from_journal(journal: &RecoveryJournal) -> Result<Self, NetworkError> {
         use crate::journal::{DeviceState, MutationKind, OperationKind};
         if journal.operation_kind != Some(OperationKind::Tunnel)
             || journal.operation_id.is_none()
@@ -126,10 +145,16 @@ impl ManagedInterfaces {
                 managed.include(Self::from_adapter(&step.receipt)?.primary)?;
             }
         }
+        if let Some(device) = &journal.restricted_device {
+            device
+                .validate(journal)
+                .map_err(|_| NetworkError::AdapterIdentity)?;
+            managed.include_restricted(device)?;
+        }
         Ok(managed)
     }
 
-    pub(super) fn physical(self, luid: u64) -> bool {
+    pub(crate) fn physical(self, luid: u64) -> bool {
         luid != 0 && luid != self.primary && self.auxiliary != Some(luid)
     }
 
@@ -181,6 +206,7 @@ pub fn inspect_adapter_identity(receipt: &MutationReceipt) -> Result<bool, Netwo
 }
 
 pub struct AdapterInterfaceState {
+    pub interface_index: u32,
     pub oper_status: u32,
     pub admin_status: u32,
     pub media_connect_state: u32,
@@ -220,6 +246,7 @@ pub fn inspect_adapter_state(
         .find(|row| uuid_from_guid(row.InterfaceGuid) == *adapter_guid)
         .ok_or(NetworkError::AdapterIdentity)?;
     Ok(Some(AdapterInterfaceState {
+        interface_index: row.InterfaceIndex,
         oper_status: row.OperStatus as u32,
         admin_status: row.AdminStatus as u32,
         media_connect_state: row.MediaConnectState as u32,
@@ -241,7 +268,7 @@ fn inspect_adapter_rows(
     if adapter_guid.is_nil() {
         return Err(NetworkError::AdapterIdentity);
     }
-    let mut found = false;
+    let mut found = None;
     for row in rows {
         let end = row
             .Alias
@@ -262,15 +289,26 @@ fn inspect_adapter_rows(
             if !guid_matches
                 || !name_matches
                 || actual_luid == 0
+                || row.InterfaceIndex == 0
                 || (*interface_luid != 0 && !luid_matches)
-                || found
+                || found.is_some()
             {
                 return Err(NetworkError::AdapterIdentity);
             }
-            found = true;
+            found = Some((actual_luid, row.InterfaceIndex));
         }
     }
-    Ok(found)
+    if let Some((luid, index)) = found {
+        if rows.iter().any(|row| {
+            uuid_from_guid(row.InterfaceGuid) != *adapter_guid
+                && (luid_value(row.InterfaceLuid) == luid || row.InterfaceIndex == index)
+        }) {
+            return Err(NetworkError::AdapterIdentity);
+        }
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 struct InterfaceTableGuard(NonNull<MIB_IF_TABLE2>);
@@ -2063,12 +2101,14 @@ mod tests {
         let mut row = MIB_IF_ROW2 {
             InterfaceGuid: guid_from_uuid(guid),
             InterfaceLuid: luid(7),
+            InterfaceIndex: 3,
             ..Default::default()
         };
         for (target, unit) in row.Alias.iter_mut().zip(name.encode_utf16()) {
             *target = unit;
         }
         assert!(inspect_adapter_rows(&receipt, &[row]).unwrap());
+        let original = row;
         assert!(!inspect_adapter_rows(&receipt, &[]).unwrap());
         row.InterfaceGuid = guid_from_uuid(Uuid::new_v4());
         assert!(matches!(
@@ -2091,6 +2131,16 @@ mod tests {
         // must not be mistaken for a conflicting instance of our old adapter.
         row.InterfaceGuid = guid_from_uuid(Uuid::new_v4());
         assert!(!inspect_adapter_rows(&receipt, &[row]).unwrap());
+        for (other_luid, other_index) in [(7, 9), (9, 3), (7, 3)] {
+            row.InterfaceLuid = luid(other_luid);
+            row.InterfaceIndex = other_index;
+            for rows in [[original, row], [row, original]] {
+                assert!(matches!(
+                    inspect_adapter_rows(&receipt, &rows),
+                    Err(NetworkError::AdapterIdentity)
+                ));
+            }
+        }
     }
 
     fn observed_route(network: &str, interface_luid: u64, metric: u32) -> MIB_IPFORWARD_ROW2 {

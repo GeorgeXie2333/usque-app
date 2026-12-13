@@ -10,15 +10,12 @@ use std::path::Path;
 use std::ptr;
 
 use windows_sys::Win32::{
-    Foundation::{INVALID_HANDLE_VALUE, LocalFree},
+    Foundation::INVALID_HANDLE_VALUE,
     Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAce,
-        Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, InitializeAcl,
-        InitializeSecurityDescriptor, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID,
-        SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorControl,
-        SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER, TokenUser,
-        WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        ACL, ACL_REVISION, AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
+        InitializeSecurityDescriptor, IsValidSid, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+        SECURITY_DESCRIPTOR, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+        SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ALL_ACCESS,
@@ -29,9 +26,6 @@ use windows_sys::Win32::{
 };
 
 use super::PerAppError;
-
-const ALLOW_ACE: u8 = 0;
-const DENY_ACE: u8 = 1;
 
 // TOKEN_USER and the largest legal SID fit in this pointer-aligned buffer.
 // The SID points into the buffer, so keep its storage fixed in the caller.
@@ -121,66 +115,19 @@ pub(super) fn verify_private(file: &File) -> Result<(), PerAppError> {
     }
     let mut user = [0usize; 64];
     let current = current_sid(&mut user)?;
-    let mut descriptor = ptr::null_mut();
-    let mut owner = ptr::null_mut();
-    let mut acl = ptr::null_mut();
-    // SAFETY: output pointers are writable and the file remains borrowed.
-    let status = unsafe {
-        GetSecurityInfo(
-            file.as_raw_handle(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
-            ptr::null_mut(),
-            &mut acl,
-            ptr::null_mut(),
-            &mut descriptor,
-        )
-    };
-    if status != 0 {
-        return Err(PerAppError::Storage);
-    }
-    // SAFETY: owner and acl belong to descriptor, current belongs to user.
-    // Both allocations remain live until validation completes.
-    let result = unsafe { validate_acl(owner, acl, current) };
-    // SAFETY: GetSecurityInfo allocated this descriptor with LocalAlloc.
-    unsafe { LocalFree(descriptor) };
-    result
-}
-
-unsafe fn validate_acl(owner: PSID, acl: *const ACL, current: PSID) -> Result<(), PerAppError> {
-    let trusted = |sid: PSID| {
-        // SAFETY: non-null SIDs come from the OS-provided owner, standard
-        // access-allowed ACE, or current token, all borrowed for this call.
-        !sid.is_null()
-            && unsafe {
-                EqualSid(sid, current) != 0
-                    || IsWellKnownSid(sid, WinLocalSystemSid) != 0
-                    || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
-            }
-    };
-    if !trusted(owner) || acl.is_null() {
-        return Err(PerAppError::Storage);
-    }
-    // SAFETY: acl was returned by GetSecurityInfo and is non-null.
-    for index in 0..u32::from(unsafe { (*acl).AceCount }) {
-        let mut ace = ptr::null_mut();
-        // SAFETY: index is in bounds and the output pointer is writable.
-        if unsafe { GetAce(acl, index, &mut ace) } == 0 || ace.is_null() {
+    // SAFETY: the successful TokenUser query populated this SID in the
+    // caller-owned token buffer. Borrow only the validated SID bytes.
+    let sid = unsafe {
+        if current.is_null() || IsValidSid(current) == 0 {
             return Err(PerAppError::Storage);
         }
-        // SAFETY: every ACE starts with an ACE_HEADER.
-        match unsafe { (*ace.cast::<ACE_HEADER>()).AceType } {
-            DENY_ACE => continue,
-            ALLOW_ACE => {
-                // SAFETY: SidStart begins the SID of this standard allow ACE.
-                let sid = unsafe { &raw mut (*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart };
-                if !trusted(sid.cast()) {
-                    return Err(PerAppError::Storage);
-                }
-            }
-            _ => return Err(PerAppError::Storage),
+        let len = GetLengthSid(current) as usize;
+        if !(8..=68).contains(&len) {
+            return Err(PerAppError::Storage);
         }
-    }
-    Ok(())
+        std::slice::from_raw_parts(current.cast::<u8>(), len)
+    };
+    crate::per_app::windows_acl::private_to(file, sid)
+        .then_some(())
+        .ok_or(PerAppError::Storage)
 }

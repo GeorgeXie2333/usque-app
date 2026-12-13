@@ -922,8 +922,10 @@ The internal Agent capability `protected_tunnel_replacement` supports changing
 an operation while its applied Kill Switch is enabled. `ReplaceTunnel` checks
 the authenticated owner, device lease and journal generation, then installs a
 persistent WFP guard before restoring the old operation and preparing the new
-one. The guard has its own provider and sublayer. Journal schema 7 retains the
-replacement record introduced in schema 5 outside ordinary cleanup steps.
+one. The guard has its own provider and sublayer. Ordinary journals use schema
+7 and retain the replacement record introduced in schema 5 outside ordinary
+cleanup steps. A [staged secondary adapter](windows-lifecycle.md#restricted-device-recovery)
+requires schema 8 and blocks replacement until retirement.
 Compatible schemas 2–6 migrate conservatively without inventing replacement or
 preset authorization; older Agents reject newer journal schemas.
 

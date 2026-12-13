@@ -4,6 +4,131 @@ use tokio::time::timeout;
 
 const TEST_WAIT: Duration = Duration::from_secs(5);
 
+#[tokio::test]
+async fn forced_device_retirement_invalidates_grants_even_if_the_mutation_later_fails() {
+    for tunnel_eof in [false, true] {
+        let (_dir, coordinator, caller, device, lease) = crate::coordinator::staged_fixture().await;
+        let service = AgentService::new(coordinator, AgentCapabilities::default());
+        let key = DirectEgressKey {
+            operation_id: device.operation_id,
+            remote: "198.51.100.8:443".parse().unwrap(),
+            protocol: 6,
+            interface_luid: 17,
+            network_generation: 7,
+            purpose: EgressPurpose::Generic,
+            probe_lease_id: 0,
+        };
+        let stage = || async {
+            service.physical_generation.lock().await.fingerprint = Some(42);
+            let entry = DirectEgressEntry::new(1, None);
+            let receipt = entry.observe(key);
+            service
+                .direct_egress
+                .lock()
+                .await
+                .entries
+                .insert(key, entry);
+            Some(receipt)
+        };
+        let mut old = stage().await;
+        let result: Result<(), _> = service
+            .mutate(MutationPolicy::Cleanup, |c| async move {
+                if tunnel_eof {
+                    c.release_tunnel_lease(key.operation_id, &caller).await?;
+                    Ok(())
+                } else {
+                    c.close_packet_session(key.operation_id, &caller).await?;
+                    Err(CoordinatorError::RecoveryConflict)
+                }
+            })
+            .await;
+        assert_eq!(result.is_ok(), tunnel_eof);
+        assert!(service.state().await.restricted_device.is_none());
+        assert!(
+            service
+                .physical_generation
+                .lock()
+                .await
+                .fingerprint
+                .is_none()
+        );
+        assert!(service.direct_egress.lock().await.entries.is_empty());
+        assert!(
+            while_egress_live(&mut old, std::future::ready(Ok(())))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let mut successor = stage().await;
+        let retired = service
+            .mutate(MutationPolicy::Cleanup, |c| async move {
+                c.retire_matching_restricted(device).await
+            })
+            .await
+            .unwrap();
+        assert!(!retired);
+        lease.retire().await.unwrap();
+        service.release_direct_egress(old.unwrap()).await;
+        assert_eq!(
+            service.physical_generation.lock().await.fingerprint,
+            Some(42)
+        );
+        assert!(
+            while_egress_live(&mut successor, std::future::ready(Ok(())))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn lease_reply_cannot_use_a_successors_identical_registry_key() {
+    let key = DirectEgressKey {
+        operation_id: Uuid::new_v4(),
+        remote: "198.51.100.8:443".parse().unwrap(),
+        protocol: 6,
+        interface_luid: 17,
+        network_generation: 7,
+        purpose: EgressPurpose::Generic,
+        probe_lease_id: 0,
+    };
+    let name = format!("{AGENT_PIPE_NAME}.revocation-{}", Uuid::new_v4());
+    let mut pipe = create_agent_pipe(&name, true).unwrap();
+    let mut client = ClientOptions::new().open(&name).unwrap();
+    pipe.connect().await.unwrap();
+    let registry = Mutex::new(DirectEgressRegistry::default());
+    let mut locked = registry.lock().await;
+    locked.entries.insert(key, DirectEgressEntry::new(1, None));
+    let mut old = Some(locked.entries[&key].observe(key));
+    let mut send = Box::pin(write_lease_response(&registry, &mut pipe, &mut old, b"old"));
+    tokio::select! {
+        biased;
+        _ = &mut send => panic!("sent without checking the permit"),
+        () = std::future::ready(()) => {}
+    }
+    locked.entries.insert(key, DirectEgressEntry::new(1, None));
+    let mut current = Some(locked.entries[&key].observe(key));
+    drop(locked);
+    assert!(!timeout(TEST_WAIT, send).await.unwrap().unwrap());
+    assert!(
+        timeout(
+            TEST_WAIT,
+            write_lease_response(&registry, &mut pipe, &mut current, b"new")
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    );
+    let mut data = [0; 3];
+    timeout(TEST_WAIT, client.read_exact(&mut data))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&data, b"new");
+}
+
 async fn request(pipe: &mut NamedPipeClient, payload: agent_request::Payload) -> AgentResponse {
     let request = AgentRequest {
         request_id: Uuid::new_v4().to_string(),
@@ -57,13 +182,12 @@ async fn authenticated_read_only_connection_reuse_does_not_own_or_revoke_egress_
         probe_lease_id: 0,
     };
     // Memory-only registry: no WFP permit, routes, interface lookup or TUN.
-    service.direct_egress.lock().await.entries.insert(
-        key,
-        DirectEgressEntry {
-            references: 2,
-            _permit: None,
-        },
-    );
+    service
+        .direct_egress
+        .lock()
+        .await
+        .entries
+        .insert(key, DirectEgressEntry::new(2, None));
     let name = format!("{AGENT_PIPE_NAME}.readonly-reuse-{}", Uuid::new_v4());
     let pipe = create_agent_pipe(&name, true).unwrap();
     let policy =
@@ -107,12 +231,14 @@ async fn authenticated_read_only_connection_reuse_does_not_own_or_revoke_egress_
         2
     );
     // Explicit release still respects each independent lease reference.
-    service.release_direct_egress(key).await;
+    let first = service.direct_egress.lock().await.entries[&key].observe(key);
+    let second = service.direct_egress.lock().await.entries[&key].observe(key);
+    service.release_direct_egress(first).await;
     assert_eq!(
         service.direct_egress.lock().await.entries[&key].references,
         1
     );
-    service.release_direct_egress(key).await;
+    service.release_direct_egress(second).await;
     assert!(service.direct_egress.lock().await.entries.is_empty());
 }
 
@@ -215,13 +341,9 @@ async fn ending_an_engine_session_retires_only_its_probe_lease() {
     {
         let mut registry = service.direct_egress.lock().await;
         for (operation_id, lease_id) in [(ended, 1), (other, 2)] {
-            registry.entries.insert(
-                key(operation_id, lease_id),
-                DirectEgressEntry {
-                    references: 1,
-                    _permit: None,
-                },
-            );
+            registry
+                .entries
+                .insert(key(operation_id, lease_id), DirectEgressEntry::new(1, None));
             registry.probe_leases.insert(
                 operation_id,
                 ActiveProbeLease {
@@ -273,13 +395,9 @@ async fn closing_a_probe_pipe_retires_only_the_lease_it_acquired() {
     };
     {
         let mut registry = service.direct_egress.lock().await;
-        registry.entries.insert(
-            key,
-            DirectEgressEntry {
-                references: 1,
-                _permit: None,
-            },
-        );
+        registry
+            .entries
+            .insert(key, DirectEgressEntry::new(1, None));
         registry.probe_leases.insert(
             operation_id,
             ActiveProbeLease {

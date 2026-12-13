@@ -109,6 +109,8 @@ fn single_image_plan_rechecks_the_held_scope_and_interfaces() {
     let path = format!(r"{system}\System32\where.exe");
     let owner = synthetic_caller();
     let pinned = PinnedImage::open(&path, &owner).expect("protected Windows image");
+    assert!(pinned.recheck(&owner.user_sid).is_some());
+    assert!(pinned.recheck("S-1-5-21-1-2-3-1002").is_none());
     let mut scope = Scope {
         image: pinned.image(),
         ..fixture()

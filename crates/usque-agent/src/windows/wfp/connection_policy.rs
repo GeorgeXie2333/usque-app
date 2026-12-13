@@ -1,23 +1,29 @@
-//! Windows W0: a read-only export probe and an offline, single-image Exclude plan.
+//! Read-only Windows connection policy preflight for one local application.
 //!
-//! This module is test-only. It opens no BFE session and cannot publish filters,
-//! routes, a device or an Agent capability. Symbol presence says nothing about
-//! delivery to a second Wintun, exclusive access, or reply isolation.
+//! This module cannot publish filters, routes, a device or an Agent capability.
+//! Rule planning and observations of packet delivery remain test fixtures.
 
 use std::{ffi::CStr, io, ptr};
 
+#[cfg(test)]
 use uuid::Uuid;
+#[cfg(test)]
+use windows_sys::Win32::Networking::WinSock::{IPPROTO_TCP, IPPROTO_UDP};
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HMODULE},
-    Networking::WinSock::{IPPROTO_TCP, IPPROTO_UDP},
     System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
 };
 
 use super::AddressFamily;
 
-mod acl;
 mod identity;
+#[cfg(test)]
 mod native;
+mod preflight;
+mod route_policy;
+
+pub use preflight::{PinnedApplication, PreflightError, preflight};
+pub use route_policy::{RoutePolicies, RoutePolicyStatus, route_policies};
 
 const ADD: &CStr = c"FwpmConnectionPolicyAdd0";
 const DELETE: &CStr = c"FwpmConnectionPolicyDeleteByKey0";
@@ -69,6 +75,7 @@ fn probe_system_exports() -> io::Result<Preflight> {
 
 // The native path borrows this from identity::PinnedImage. Synthetic values
 // below are only for checking failure paths without changing system policy.
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VerifiedImage<'a> {
     app_id: &'a str,
@@ -77,6 +84,7 @@ struct VerifiedImage<'a> {
     file_id: u128,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Scope<'a> {
     service: Uuid,
@@ -93,6 +101,7 @@ struct Scope<'a> {
 
 // Semantic predicates for comparing normalized readback. In WFP the user
 // constraint needs an ALE_USER_ID security descriptor scoped to this SID.
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Selector<'a> {
     family: AddressFamily,
@@ -101,6 +110,7 @@ struct Selector<'a> {
     user_sid: &'a str,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rule<'a> {
     // Connection policy, initially testing NEXT_HOP_INTERFACE alone.
@@ -121,12 +131,14 @@ enum Rule<'a> {
     DenyUnsolicitedInbound(AddressFamily, u64),
 }
 
+#[cfg(test)]
 #[derive(Clone)]
 struct ExcludePlan<'a> {
     scope: Scope<'a>,
     rules: Vec<Rule<'a>>,
 }
 
+#[cfg(test)]
 fn prepare<'a>(
     scope: Scope<'a>,
     authenticated_sid: &str,
@@ -186,6 +198,7 @@ fn prepare<'a>(
     Some(ExcludePlan { scope, rules })
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     Prepared,
@@ -198,6 +211,7 @@ enum State {
 // Synthetic observations from the independent receiver. A successful connect,
 // a local source address or a matching provider context cannot fill these in.
 // Each pair records the selected image and a distinct control image.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct Delivery<'a> {
     scope: Scope<'a>,
@@ -207,6 +221,7 @@ struct Delivery<'a> {
     unconnected_udp: (u64, u64),
 }
 
+#[cfg(test)]
 impl Delivery<'_> {
     fn matches(self, scope: Scope<'_>, family: AddressFamily) -> bool {
         let expected = (scope.restricted, scope.primary);
@@ -216,11 +231,13 @@ impl Delivery<'_> {
     }
 }
 
+#[cfg(test)]
 struct Trial<'a> {
     plan: ExcludePlan<'a>,
     state: State,
 }
 
+#[cfg(test)]
 impl Trial<'_> {
     // Readback is complete for this operation or unavailable. There are
     // exactly fourteen distinct expected rules; enumeration order can vary.
@@ -293,6 +310,7 @@ fn missing_either_symbol_fails_the_export_probe() {
     assert_eq!(check_exports(|_| true), Preflight::ExportsOnly);
 }
 
+#[cfg(test)]
 fn fixture() -> Scope<'static> {
     Scope {
         service: Uuid::from_u128(1),
@@ -313,6 +331,7 @@ fn fixture() -> Scope<'static> {
     }
 }
 
+#[cfg(test)]
 fn trial() -> Trial<'static> {
     let scope = fixture();
     Trial {
