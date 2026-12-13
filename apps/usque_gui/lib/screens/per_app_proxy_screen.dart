@@ -213,11 +213,39 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       });
       return;
     }
-    setState(() {
-      _selected.add(PerAppProxySettings.desktopPathKey(candidate));
+    if (_addPaths([PerAppProxySettings.desktopPathKey(candidate)])) {
       _customPath.clear();
+    }
+  }
+
+  /// Validate the whole proposed change, including the inactive list, before
+  /// mutating either selection. A rejected batch never selects a partial set.
+  bool _addPaths(Iterable<String> paths) {
+    if (_isAndroid) {
+      setState(() => _selected.addAll(paths));
+      return true;
+    }
+    final proposed = {..._selected, ...paths};
+    final current = _selection;
+    final candidate = _mode == PerAppMode.exclude
+        ? current.copyWith(bypassPackageNames: proposed.toList())
+        : current.copyWith(packageNames: proposed.toList());
+    final error = candidate.validationError(desktopPaths: true);
+    if (error != null) {
+      setState(() {
+        _saveError = widget.controller.strings.get(
+          error == 'PER_APP_LIMIT'
+              ? 'desktop_per_app_limit'
+              : 'desktop_per_app_invalid',
+        );
+      });
+      return false;
+    }
+    setState(() {
+      _selected.addAll(proposed);
       _saveError = null;
     });
+    return true;
   }
 
   Future<void> _save() async {
@@ -284,7 +312,10 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       builder: (context, _) {
         if (!_reading &&
             _revision != null &&
-            widget.controller.supportsDesktopPerApp) {
+            widget.controller.supportsDesktopPerApp &&
+            (_saving ||
+                _unconfirmed ||
+                widget.controller.desktopPerAppRevisionConfirmed(_revision!))) {
           return _editor(context);
         }
         final strings = widget.controller.strings;
@@ -474,13 +505,9 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                                 TextButton(
                                   onPressed: visible.isEmpty || _saving
                                       ? null
-                                      : () => setState(() {
-                                          _selected.addAll(
-                                            visible.map(
-                                              (app) => app.packageName,
-                                            ),
-                                          );
-                                        }),
+                                      : () => _addPaths(
+                                          visible.map((app) => app.packageName),
+                                        ),
                                   child: Text(
                                     strings.get('per_app_select_visible'),
                                   ),
@@ -494,6 +521,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                                               (app) => app.packageName,
                                             ),
                                           );
+                                          if (!_isAndroid) _saveError = null;
                                         }),
                                   child: Text(
                                     strings.get('per_app_clear_visible'),
@@ -630,12 +658,13 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
           onChanged: _saving
               ? null
               : (checked) {
+                  if (checked ?? false) {
+                    _addPaths([app.packageName]);
+                    return;
+                  }
                   setState(() {
-                    if (checked ?? false) {
-                      _selected.add(app.packageName);
-                    } else {
-                      _selected.remove(app.packageName);
-                    }
+                    _selected.remove(app.packageName);
+                    if (!_isAndroid) _saveError = null;
                   });
                 },
           secondary: SizedBox(

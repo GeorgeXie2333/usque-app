@@ -2,6 +2,8 @@
 /// Bypass, Network quality and onboarding.
 const kUxRefinementCatalogs = <String, Map<String, String>>{
   'en': {
+    'desktop_per_app_limit':
+        'Use up to 512 apps per list and 256 KiB for both lists and settings combined.',
     'desktop_per_app_selection':
         'Saving this VPN selection leaves current traffic unchanged.',
     'desktop_per_app_saved': 'Selection saved. Traffic is unchanged.',
@@ -39,6 +41,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Run diagnostics to find the cause.',
   },
   'zh_CN': {
+    'desktop_per_app_limit': '每份列表最多 512 个应用，两份列表和设置合计不能超过 256 KiB。',
     'desktop_per_app_selection': '保存 VPN 应用选择不会改变当前流量的走向。',
     'desktop_per_app_saved': '已保存应用选择，当前流量走向未改变。',
     'desktop_per_app_unconfirmed': '无法确认已保存的选择。请先重新读取再保存。',
@@ -67,6 +70,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '运行诊断以定位原因。',
   },
   'zh_TW': {
+    'desktop_per_app_limit': '每份清單最多 512 個應用程式，兩份清單及設定合計不得超過 256 KiB。',
     'desktop_per_app_selection': '儲存 VPN 應用程式選項不會變更目前的流量路徑。',
     'desktop_per_app_saved': '已儲存選項，目前的流量路徑未變更。',
     'desktop_per_app_unconfirmed': '無法確認已儲存的選項。請先重新載入再儲存。',
@@ -95,6 +99,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '執行診斷以找出原因。',
   },
   'zh_HK': {
+    'desktop_per_app_limit': '每份清單最多 512 個應用程式，兩份清單連同設定合計不可超過 256 KiB。',
     'desktop_per_app_selection': '儲存 VPN 應用程式選項不會更改目前的流量路徑。',
     'desktop_per_app_saved': '已儲存選項，目前的流量路徑未有更改。',
     'desktop_per_app_unconfirmed': '無法確認已儲存的選項。請先重新載入再儲存。',
@@ -123,6 +128,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '執行診斷以找出原因。',
   },
   'ja': {
+    'desktop_per_app_limit':
+        '各リストは 512 アプリまでです。両方のリストと設定の合計を 256 KiB 以内にしてください。',
     'desktop_per_app_selection': 'VPN のアプリ選択を保存しても現在の通信経路は変わりません。',
     'desktop_per_app_saved': '選択を保存しました。通信経路は変わりません。',
     'desktop_per_app_unconfirmed': '保存済みの選択を確認できません。再読み込みしてから保存してください。',
@@ -152,6 +159,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '診断を実行して原因を調べます。',
   },
   'ko': {
+    'desktop_per_app_limit':
+        '목록당 최대 512개 앱을 선택할 수 있습니다. 두 목록과 설정의 합계는 256 KiB 이하여야 합니다.',
     'desktop_per_app_selection': 'VPN 앱 선택을 저장해도 현재 트래픽 경로는 바뀌지 않습니다.',
     'desktop_per_app_saved': '선택을 저장했습니다. 트래픽 경로는 그대로입니다.',
     'desktop_per_app_unconfirmed': '저장된 선택을 확인할 수 없습니다. 다시 불러온 후 저장하세요.',
@@ -181,6 +190,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': '진단을 실행해 원인을 찾으세요.',
   },
   'es': {
+    'desktop_per_app_limit':
+        'Elige hasta 512 aplicaciones por lista. Las dos listas y los ajustes juntos no pueden superar los 256 KiB.',
     'desktop_per_app_selection':
         'Guardar esta selección de VPN no cambia la ruta del tráfico actual.',
     'desktop_per_app_saved':
@@ -219,6 +230,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Ejecuta el diagnóstico para encontrar la causa.',
   },
   'pt': {
+    'desktop_per_app_limit':
+        'Escolha até 512 aplicativos por lista. As duas listas e as configurações juntas não podem exceder 256 KiB.',
     'desktop_per_app_selection':
         'Salvar esta seleção de VPN não altera a rota do tráfego atual.',
     'desktop_per_app_saved': 'Seleção salva. A rota do tráfego não mudou.',
@@ -256,6 +269,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Execute o diagnóstico para encontrar a causa.',
   },
   'fr': {
+    'desktop_per_app_limit':
+        'Chaque liste peut contenir 512 applications. Les deux listes et les réglages ne doivent pas dépasser 256 KiB au total.',
     'desktop_per_app_selection':
         'Enregistrer cette sélection VPN ne change pas le routage actuel.',
     'desktop_per_app_saved':
@@ -295,6 +310,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Lancez le diagnostic pour en trouver la cause.',
   },
   'de': {
+    'desktop_per_app_limit':
+        'Wähle bis zu 512 Apps pro Liste aus. Beide Listen und die Einstellungen dürfen zusammen höchstens 256 KiB belegen.',
     'desktop_per_app_selection':
         'Das Speichern dieser VPN-Auswahl ändert den aktuellen Datenverkehr nicht.',
     'desktop_per_app_saved':
@@ -334,6 +351,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Starte die Diagnose, um die Ursache zu finden.',
   },
   'nl': {
+    'desktop_per_app_limit':
+        'Kies maximaal 512 apps per lijst. Beide lijsten en de instellingen mogen samen niet groter zijn dan 256 KiB.',
     'desktop_per_app_selection':
         'Deze VPN-selectie opslaan verandert de huidige verkeersroute niet.',
     'desktop_per_app_saved':
@@ -372,6 +391,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Voer de diagnose uit om de oorzaak te vinden.',
   },
   'it': {
+    'desktop_per_app_limit':
+        'Scegli fino a 512 app per elenco. I due elenchi e le impostazioni non possono superare 256 KiB in totale.',
     'desktop_per_app_selection':
         'Salvare questa selezione VPN non modifica il percorso del traffico attuale.',
     'desktop_per_app_saved':
@@ -410,6 +431,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Esegui la diagnostica per trovare la causa.',
   },
   'ru': {
+    'desktop_per_app_limit':
+        'В каждом списке может быть до 512 приложений. Общий размер обоих списков и настроек не должен превышать 256 КиБ.',
     'desktop_per_app_selection':
         'Сохранение этого списка приложений VPN не изменит текущий маршрут трафика.',
     'desktop_per_app_saved': 'Выбор сохранён. Маршрут трафика не изменился.',
@@ -447,6 +470,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Запустите диагностику, чтобы найти причину.',
   },
   'uk': {
+    'desktop_per_app_limit':
+        'У кожному списку може бути до 512 програм. Загальний розмір обох списків і налаштувань не має перевищувати 256 КіБ.',
     'desktop_per_app_selection':
         'Збереження вибраних програм VPN не змінить поточний маршрут трафіку.',
     'desktop_per_app_saved': 'Вибір збережено. Маршрут трафіку не змінився.',
@@ -484,6 +509,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Запустіть діагностику, щоб знайти причину.',
   },
   'pl': {
+    'desktop_per_app_limit':
+        'Wybierz maksymalnie 512 aplikacji na listę. Łączny rozmiar obu list i ustawień nie może przekraczać 256 KiB.',
     'desktop_per_app_selection':
         'Zapisanie wyboru aplikacji VPN nie zmieni bieżącej trasy ruchu.',
     'desktop_per_app_saved': 'Zapisano wybór. Trasa ruchu pozostaje bez zmian.',
@@ -520,6 +547,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Uruchom diagnostykę, aby znaleźć przyczynę.',
   },
   'fa': {
+    'desktop_per_app_limit':
+        'در هر فهرست تا ۵۱۲ برنامه انتخاب کنید. حجم هر دو فهرست و تنظیمات در مجموع نباید بیش از ۲۵۶ کیبی‌بایت باشد.',
     'desktop_per_app_selection':
         'ذخیرهٔ این انتخاب VPN مسیر فعلی ترافیک را تغییر نمی‌دهد.',
     'desktop_per_app_saved': 'انتخاب ذخیره شد. مسیر ترافیک تغییری نکرد.',
@@ -557,6 +586,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'برای یافتن علت، عیب‌یابی را اجرا کنید.',
   },
   'ar': {
+    'desktop_per_app_limit':
+        'اختر ما يصل إلى 512 تطبيقًا في كل قائمة. يجب ألا يتجاوز الحجم الإجمالي للقائمتين والإعدادات 256 KiB.',
     'desktop_per_app_selection':
         'لن يغيّر حفظ اختيار تطبيقات VPN مسار الزيارات الحالي.',
     'desktop_per_app_saved': 'تم حفظ الاختيار. لم يتغير مسار الزيارات.',
@@ -593,6 +624,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'شغّل التشخيص لمعرفة السبب.',
   },
   'id': {
+    'desktop_per_app_limit':
+        'Pilih hingga 512 aplikasi per daftar. Ukuran total kedua daftar dan pengaturan tidak boleh lebih dari 256 KiB.',
     'desktop_per_app_selection':
         'Menyimpan pilihan aplikasi VPN tidak mengubah jalur lalu lintas saat ini.',
     'desktop_per_app_saved': 'Pilihan disimpan. Jalur lalu lintas tetap sama.',
@@ -630,6 +663,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Jalankan diagnostik untuk menemukan penyebabnya.',
   },
   'vi': {
+    'desktop_per_app_limit':
+        'Chọn tối đa 512 ứng dụng mỗi danh sách. Tổng dung lượng hai danh sách và cài đặt không được vượt quá 256 KiB.',
     'desktop_per_app_selection':
         'Lưu lựa chọn ứng dụng VPN không làm thay đổi đường đi của lưu lượng hiện tại.',
     'desktop_per_app_saved':
@@ -668,6 +703,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Chạy chẩn đoán để tìm nguyên nhân.',
   },
   'tr': {
+    'desktop_per_app_limit':
+        'Her liste için en fazla 512 uygulama seçin. İki listenin ve ayarların toplam boyutu 256 KiB’ı aşmamalıdır.',
     'desktop_per_app_selection':
         'Bu VPN seçimini kaydetmek mevcut trafiğin yolunu değiştirmez.',
     'desktop_per_app_saved': 'Seçim kaydedildi. Trafiğin yolu değişmedi.',
@@ -705,6 +742,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'nq_attention_hint': 'Nedeni bulmak için tanılamayı çalıştırın.',
   },
   'th': {
+    'desktop_per_app_limit':
+        'เลือกได้สูงสุด 512 แอปต่อรายการ ขนาดของทั้งสองรายการและการตั้งค่ารวมกันต้องไม่เกิน 256 KiB',
     'desktop_per_app_selection':
         'การบันทึกแอป VPN ที่เลือกจะไม่เปลี่ยนเส้นทางการรับส่งข้อมูลปัจจุบัน',
     'desktop_per_app_saved':

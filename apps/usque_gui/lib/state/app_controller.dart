@@ -1445,17 +1445,20 @@ class AppController extends ChangeNotifier {
 
   Future<void> _refreshCapabilities() async {
     final generation = _dataGeneration;
+    EngineCapabilities? value;
     try {
-      final value = await _engine.getCapabilities();
-      if (!_disposed &&
-          generation == _dataGeneration &&
-          !_clearing &&
-          value != null) {
-        engineCapabilities = value;
-        _notifyListeners();
-      }
+      value = await _engine.getCapabilities();
     } on Object {
       // Older engines have no optional quality surface.
+    }
+    if (_disposed || generation != _dataGeneration || _clearing) return;
+    if (value != null) {
+      engineCapabilities = value;
+      _notifyListeners();
+    } else if (_desktopPerAppRevision != null) {
+      // Keep the editor reachable for retry, but retire its write authority.
+      _desktopPerAppRevision = null;
+      _notifyListeners();
     }
   }
 
@@ -3381,6 +3384,9 @@ class AppController extends ChangeNotifier {
 
   Object? _perAppSaveToken;
   String? _desktopPerAppRevision;
+
+  bool desktopPerAppRevisionConfirmed(String revision) =>
+      supportsDesktopPerApp && _desktopPerAppRevision == revision;
 
   bool get supportsDesktopPerApp =>
       !_disposed &&

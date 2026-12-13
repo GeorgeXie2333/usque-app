@@ -564,6 +564,8 @@ class DesktopEngineClient
   int _connectionIntent = 0;
   bool _continuousConnection = false;
   bool _desktopPerAppEnabled = false;
+  bool _recheckPerAppOnRead = false;
+  int _perAppRevocations = 0;
   String? _desktopPerAppRevision;
   String? _lastObservedErrorSignature;
   int _nonErrorObservationEpoch = 0;
@@ -596,9 +598,16 @@ class DesktopEngineClient
         handleData: (Uint8List value, EventSink<EngineSnapshotEvent> sink) {
           try {
             final event = _codec.decodeEvent(value);
-            if (event.capabilities?.supportsDesktopPerApp == false) {
-              _desktopPerAppEnabled = false;
-              _desktopPerAppRevision = null;
+            if (event.capabilities case final caps?) {
+              if (!caps.supportsDesktopPerApp) {
+                _perAppRevocations++;
+                _desktopPerAppEnabled = false;
+                _desktopPerAppRevision = null;
+              }
+              // A recovered event can prompt an explicit handshake, but
+              // cannot, by itself, reopen access to saved application paths.
+              _recheckPerAppOnRead =
+                  caps.supportsDesktopPerApp && !_desktopPerAppEnabled;
             }
             _observeSnapshot(event.snapshot);
             sink.add(event);
@@ -924,6 +933,7 @@ class DesktopEngineClient
   @override
   Future<DesktopPerAppDraft> readDesktopPerAppDraft() => _serialized(() async {
     _desktopPerAppRevision = null;
+    if (_recheckPerAppOnRead) await _queryCapabilities();
     if (!_desktopPerAppEnabled) throw _perAppUnavailable;
     final response = await _request(58, Uint8List(0));
     final draft = response.perAppDraft;
@@ -1080,18 +1090,29 @@ class DesktopEngineClient
   }
 
   @override
-  Future<EngineCapabilities?> getCapabilities() {
-    return _serialized(() async {
-      _desktopPerAppEnabled = false;
-      try {
-        final response = await _request(24, Uint8List(0));
-        _desktopPerAppEnabled =
-            response.capabilities?.supportsDesktopPerApp == true;
-        return response.capabilities;
-      } finally {
-        if (!_desktopPerAppEnabled) _desktopPerAppRevision = null;
+  Future<EngineCapabilities?> getCapabilities() =>
+      _serialized(_queryCapabilities);
+
+  // Called only inside the serialized transport queue, including editor retry.
+  Future<EngineCapabilities?> _queryCapabilities() async {
+    final revocations = _perAppRevocations;
+    _recheckPerAppOnRead = _desktopPerAppEnabled || _recheckPerAppOnRead;
+    _desktopPerAppEnabled = false;
+    try {
+      final response = await _request(24, Uint8List(0));
+      final caps = response.capabilities;
+      // Ordinary engines send a disabled per-app event during startup.
+      // It must not discard the concurrent reply for unrelated features.
+      if (caps == null ||
+          (caps.supportsDesktopPerApp && revocations != _perAppRevocations)) {
+        return null;
       }
-    });
+      _desktopPerAppEnabled = caps.supportsDesktopPerApp;
+      _recheckPerAppOnRead = false;
+      return caps;
+    } finally {
+      if (!_desktopPerAppEnabled) _desktopPerAppRevision = null;
+    }
   }
 
   @override

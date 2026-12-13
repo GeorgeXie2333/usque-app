@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -52,13 +54,18 @@ Uint8List _page(List<String> paths, {int next = 0}) {
 // Compare the complete request, including the expected revision, both lists
 // and operation id, instead of echoing a fixture regardless of the payload.
 class _Exchange {
+  _Exchange({this.events});
+  final Stream<Uint8List>? events;
+  VoidCallback? duringRequest;
   final requests = <Uint8List>[];
   final replies = <Uint8List>[];
   late final client = DesktopEngineClient.forTest(
     transport: DesktopEngineTransport.forTest(
       requestIdFactory: () => 'test',
+      rawEventFrames: events,
       exchange: (request) async {
         requests.add(request);
+        duringRequest?.call();
         return replies.removeAt(0);
       },
     ),
@@ -108,6 +115,7 @@ class _Exchange {
 }
 
 class _DraftEngine extends FakeEngineClient implements DesktopPerAppClient {
+  PerAppProxySettings selection = _selection;
   int reads = 0;
   bool failRead = false;
   bool staleReceipt = false;
@@ -121,7 +129,7 @@ class _DraftEngine extends FakeEngineClient implements DesktopPerAppClient {
   Future<DesktopPerAppDraft> readDesktopPerAppDraft() async {
     reads++;
     if (failRead) throw StateError('private path');
-    return const DesktopPerAppDraft(settings: _selection, revision: 'old');
+    return DesktopPerAppDraft(settings: selection, revision: 'old');
   }
 
   @override
@@ -319,6 +327,105 @@ void main() {
     });
 
     test(
+      'restored capability event rechecks both flags before reading',
+      () async {
+        final events = StreamController<Uint8List>(sync: true);
+        final x = _Exchange(events: events.stream);
+        final subscription = x.client.snapshotEvents.listen((_) {});
+        addTearDown(() async {
+          await subscription.cancel();
+          await events.close();
+        });
+        void signal(bool supported) {
+          final caps = ControlPayloadWriter()
+            ..boolean(66, true)
+            ..boolean(67, supported);
+          final changed = ControlPayloadWriter()..message(1, caps.takeBytes());
+          events.add(
+            _codec.frame(
+              (ControlPayloadWriter()..message(14, changed.takeBytes()))
+                  .takeBytes(),
+            ),
+          );
+        }
+
+        await x.negotiate();
+        x.reply(33, _draft());
+        await x.client.readDesktopPerAppDraft();
+        signal(false);
+        await expectLater(x.client.readDesktopPerAppDraft(), unavailable);
+        signal(true);
+        await expectLater(x.save(), unavailable);
+        expect(x.requests, hasLength(2));
+        x.reply(
+          15,
+          (ControlPayloadWriter()
+                ..boolean(66, true)
+                ..boolean(67, true))
+              .takeBytes(),
+        );
+        x.reply(33, _draft(revision: 'recovered'));
+        expect((await x.client.readDesktopPerAppDraft()).revision, 'recovered');
+        x.expectRequest(2, 24);
+        x.expectRequest(3, 58);
+
+        // A revocation racing an earlier handshake must win. A response that
+        // agrees with the revocation still carries other useful capabilities.
+        x.duringRequest = () => signal(false);
+        x.reply(
+          15,
+          (ControlPayloadWriter()
+                ..boolean(66, true)
+                ..boolean(67, true))
+              .takeBytes(),
+        );
+        expect(await x.client.getCapabilities(), isNull);
+        await expectLater(x.client.readDesktopPerAppDraft(), unavailable);
+        x.reply(
+          15,
+          (ControlPayloadWriter()
+                ..boolean(25, true)
+                ..boolean(66, true))
+              .takeBytes(),
+        );
+        expect(
+          (await x.client.getCapabilities())?.networkSettingsApplication,
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'capability failure retires the write and permits a fresh handshake on retry',
+      () async {
+        final x = _Exchange();
+        await x.negotiate();
+        x.reply(33, _draft());
+        await x.client.readDesktopPerAppDraft();
+        x.reply(
+          2,
+          (ControlPayloadWriter()..string(1, 'TEMPORARY')).takeBytes(),
+        );
+        await expectLater(
+          x.client.getCapabilities(),
+          throwsA(isA<EngineException>()),
+        );
+        await expectLater(x.save(), unavailable);
+        x.reply(
+          15,
+          (ControlPayloadWriter()
+                ..boolean(66, true)
+                ..boolean(67, true))
+              .takeBytes(),
+        );
+        x.reply(33, _draft(revision: 'fresh'));
+        expect((await x.client.readDesktopPerAppDraft()).revision, 'fresh');
+        x.expectRequest(3, 24);
+        x.expectRequest(4, 58);
+      },
+    );
+
+    test(
       'absent, legacy, incomplete and unknown-mode reads cannot authorize saves',
       () async {
         final x = _Exchange();
@@ -425,6 +532,110 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     }
   });
+
+  testWidgets('restored support requires new read before showing Save', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    try {
+      final engine = _DraftEngine();
+      final app = AppController(engine)..engineCapabilities = _caps;
+      addTearDown(app.dispose);
+      Future<void> show() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: UsqueTheme.light(),
+            home: PerAppProxyScreen(controller: app),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await show();
+      expect(find.text('Save'), findsOneWidget);
+      app.engineCapabilities = const EngineCapabilities(
+        desktopPerAppDrafts: true,
+      );
+      await show();
+      expect(find.text('Save'), findsNothing);
+      app.engineCapabilities = _caps;
+      await show();
+      expect(find.text('Save'), findsNothing);
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(engine.reads, 2);
+      expect(find.text('Save'), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets(
+    'desktop additions are atomic at the list limit and Off stays saveable',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      try {
+        final existing = List.generate(511, (i) => '/opt/system$i');
+        final engine = _DraftEngine()
+          ..selection = _selection.copyWith(bypassPackageNames: existing)
+          ..installedApps = [
+            for (final path in existing)
+              InstalledAppInfo(
+                packageName: path,
+                label: path,
+                isSystem: true,
+                hasInternet: true,
+              ),
+            for (final path in ['/a', '/b'])
+              InstalledAppInfo(
+                packageName: path,
+                label: path,
+                isSystem: false,
+                hasInternet: true,
+              ),
+          ];
+        final app = AppController(engine)..engineCapabilities = _caps;
+        addTearDown(app.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: UsqueTheme.light(),
+            home: PerAppProxyScreen(controller: app),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Future<void> tap(Finder target) async {
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        final error = find.text(app.strings.get('desktop_per_app_limit'));
+        await tap(find.text(app.strings.get('per_app_select_visible')));
+        expect(error, findsOneWidget);
+        expect(find.text('511 selected'), findsOneWidget);
+        await tap(find.byType(CheckboxListTile).first);
+        expect(find.text('512 selected'), findsOneWidget);
+        expect(error, findsNothing);
+        await tap(find.byType(CheckboxListTile).last);
+        expect(error, findsOneWidget);
+        expect(find.text('512 selected'), findsOneWidget);
+        await tester.enterText(
+          find.byKey(const ValueKey('per-app-add-path-input')),
+          '/extra',
+        );
+        await tap(find.byKey(const ValueKey('per-app-add-path-button')));
+        expect(error, findsOneWidget);
+        expect(find.text('512 selected'), findsOneWidget);
+        await tap(find.text('Off'));
+        await tap(find.text('Save'));
+        expect(engine.saved?.mode, PerAppMode.off);
+        expect(engine.saved?.bypassPackageNames, [...existing, '/a']);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
 
   for (final stale in [true, false]) {
     testWidgets(
