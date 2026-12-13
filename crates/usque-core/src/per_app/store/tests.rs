@@ -1,5 +1,15 @@
 use super::*;
 
+fn private_directory() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.prefix("per-app-").tempdir().unwrap()
+}
+
 fn selection() -> PerAppProxySettings {
     PerAppProxySettings {
         mode: PerAppMode::Exclude,
@@ -20,7 +30,7 @@ fn fixture(store: &PerAppProxyStore, bytes: &[u8]) {
 
 #[test]
 fn compare_and_swap_and_retry_survive_reopen_without_replaying_a_stale_write() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_directory();
     let store = PerAppProxyStore::in_directory(dir.path());
     let initial = store.load_draft().unwrap();
     assert!(!initial.revision.is_empty());
@@ -86,7 +96,7 @@ fn compare_and_swap_and_retry_survive_reopen_without_replaying_a_stale_write() {
 
 #[test]
 fn locked_or_over_budget_save_keeps_the_old_receipt() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_directory();
     let store = PerAppProxyStore::in_directory(dir.path());
     store.save(&selection()).unwrap();
     let saved = store.load_draft().unwrap();
@@ -121,7 +131,7 @@ fn locked_or_over_budget_save_keeps_the_old_receipt() {
 
 #[test]
 fn legacy_document_is_read_only_until_a_versioned_save() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_directory();
     let store = PerAppProxyStore::in_directory(dir.path());
     let absent = store.load_draft().unwrap();
     let legacy = serde_json::json!({
@@ -153,7 +163,7 @@ fn legacy_document_is_read_only_until_a_versioned_save() {
 
 #[test]
 fn malformed_and_future_documents_cannot_be_overwritten_by_an_ordinary_save() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_directory();
     let store = PerAppProxyStore::in_directory(dir.path());
     for bytes in [
         br#"{}"#.as_slice(),
@@ -193,7 +203,7 @@ fn malformed_and_future_documents_cannot_be_overwritten_by_an_ordinary_save() {
 
 #[test]
 fn directory_and_hard_links_are_never_treated_as_draft_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_directory();
     let store = PerAppProxyStore::in_directory(dir.path());
     store.save(&selection()).unwrap();
     let link = dir.path().join("other");
@@ -203,6 +213,31 @@ fn directory_and_hard_links_are_never_treated_as_draft_files() {
     assert!(link.is_file());
     fs::create_dir(store.path()).unwrap();
     assert_eq!(store.load(), Err(PerAppError::Storage));
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_skips_an_absent_draft_but_cannot_modify_a_shared_directory() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = private_directory();
+    let shared = dir.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o775)).unwrap();
+    let store = PerAppProxyStore::in_directory(&shared);
+    store.remove().unwrap();
+    assert_eq!(store.load(), Err(PerAppError::Storage));
+    assert_eq!(store.save(&selection()), Err(PerAppError::Storage));
+    assert_eq!(fs::read_dir(&shared).unwrap().count(), 0);
+    let alias = dir.path().join("alias");
+    symlink(&shared, &alias).unwrap();
+    assert_eq!(
+        PerAppProxyStore::in_directory(alias).remove(),
+        Err(PerAppError::Storage)
+    );
+    fixture(&store, b"existing");
+    assert_eq!(store.remove(), Err(PerAppError::Storage));
+    assert_eq!(fs::read(store.path()).unwrap(), b"existing");
+    assert_eq!(fs::read_dir(&shared).unwrap().count(), 1);
 }
 
 #[cfg(unix)]

@@ -246,13 +246,18 @@ impl PerAppProxyStore {
     }
 
     pub fn remove(&self) -> Result<(), PerAppError> {
-        if !self.directory_exists()? {
+        // A profile used only by other features may have a different Unix
+        // permissions policy. Inspect the final directory without following
+        // links. Only an existing draft requires a private directory and lock.
+        if self.directory_metadata()?.is_none() {
             return Ok(());
         }
-        // Clearing an unused feature must not create a new lock file.
-        if fs::symlink_metadata(&self.path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-            return Ok(());
+        match fs::symlink_metadata(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
         }
+        // lock() must verify ownership and permissions before any mutation.
         let _lock = self.lock()?;
         match fs::remove_file(&self.path) {
             Ok(()) => self.sync_parent(),
@@ -265,15 +270,24 @@ impl PerAppProxyStore {
         self.path.parent().ok_or(PerAppError::Storage)
     }
 
-    fn directory_exists(&self) -> Result<bool, PerAppError> {
+    fn directory_metadata(&self) -> Result<Option<fs::Metadata>, PerAppError> {
         let metadata = match fs::symlink_metadata(self.parent()?) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         if !metadata.is_dir() || is_link(&metadata) {
             return Err(PerAppError::Storage);
         }
+        Ok(Some(metadata))
+    }
+
+    fn directory_exists(&self) -> Result<bool, PerAppError> {
+        let Some(metadata) = self.directory_metadata()? else {
+            return Ok(false);
+        };
+        #[cfg(not(unix))]
+        let _ = metadata;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;

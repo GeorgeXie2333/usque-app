@@ -4,6 +4,11 @@ use std::sync::Arc;
 use usque_ipc::v1::{control_request::Payload, control_response::Payload as Response};
 
 fn service(dir: &tempfile::TempDir) -> ControlService {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let store = usque_core::storage::ConfigStore::new(dir.path().join("config.json"));
     ControlService::open_with_vault(store, Arc::new(MemoryVault::default())).unwrap()
 }
