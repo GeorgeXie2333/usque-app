@@ -710,6 +710,47 @@ async fn tcp_half_close_preserves_the_final_response_and_eof() {
 }
 
 #[test]
+fn app_routing_requires_the_current_ads_switch_and_the_exact_rule_table() {
+    let cache = tempfile::tempdir().unwrap();
+    let disabled = profile();
+    let mut enabled = disabled.clone();
+    enabled.routing.ads_enabled = true;
+    let unobserved = policy(&enabled);
+    assert!(!supports_ingress(&disabled, &unobserved));
+    let live = unobserved.with_ads(cache.path());
+    assert!(!supports_ingress(&enabled, &live));
+    assert!(!supports_ingress(&disabled, &live));
+    // An ads-only edit leaves the rules and their revision in place.
+    let revision = live.routing_revision();
+    let change = live.prepare_routing_update(&disabled).unwrap();
+    live.publish_routing_update(change).unwrap();
+    assert_eq!(live.routing_revision(), revision);
+    assert!(!supports_ingress(&disabled, &live));
+    live.update_ads_enabled(false);
+    assert!(supports_ingress(&disabled, &live));
+    assert!(!supports_ingress(&enabled, &live));
+    let mut different = disabled.clone();
+    different.routing = routing_test_profile(&[("192.0.2.0/24", RoutingAction::Reject)]).routing;
+    assert!(!supports_ingress(&different, &live));
+
+    let (_auth, authority) = watch::channel(Some(binding()));
+    let gate = Gate::open(
+        Device::detached(binding()),
+        authority,
+        &disabled,
+        &live,
+        Protector::new(LeaseKind::Current, 0),
+    )
+    .unwrap();
+    assert_eq!(gate.current(None, || ()), Some(()));
+    live.update_ads_enabled(true);
+    assert!(!supports_ingress(&disabled, &live));
+    assert_eq!(gate.current(None, || ()), None);
+    live.update_ads_enabled(false);
+    assert_eq!(gate.current(None, || ()), None);
+}
+
+#[test]
 fn unsupported_profiles_and_mismatched_device_bindings_fail_before_io() {
     let (auth, rx) = watch::channel(Some(binding()));
     let open = |p: &Profile, rules: &GeoDirectPolicy, actual| {
