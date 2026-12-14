@@ -1,8 +1,35 @@
 use super::*;
-use crate::direct_gateway::{
-    FIRST_DYNAMIC_PORT, LAST_DYNAMIC_PORT, MAX_DIRECT_FLOWS, NatReservation,
-};
+use crate::direct_gateway::{MAX_DIRECT_FLOWS, NatReservation};
 use tokio::net::UdpSocket;
+
+/// Encode the mapping ID into the peer visible *only* to this private stack.
+/// No packet carrying this address is written to a platform device or a
+/// physical socket. Using the same bounded gateway port again is safe only
+/// because both directions also verify this never-repeated peer. Retire the
+/// entire ingress before the last representable ID could wrap.
+pub(super) fn stack_client(id: u64, ipv6: bool) -> Result<SocketAddr, IngressError> {
+    let n = id.checked_sub(1).ok_or(IngressError::Exhausted)?;
+    let host = n / u64::from(u16::MAX);
+    let subnet = u16::try_from(host / 254).map_err(|_| IngressError::Exhausted)?;
+    let last = (host % 254) as u8 + 1;
+    let port = (n % u64::from(u16::MAX)) as u16 + 1;
+    let ip = if ipv6 {
+        IpAddr::V6(Ipv6Addr::new(
+            0xfd28,
+            0,
+            0,
+            0,
+            0,
+            0,
+            subnet,
+            u16::from(last),
+        ))
+    } else {
+        let [hi, lo] = subnet.to_be_bytes();
+        IpAddr::V4(Ipv4Addr::new(10, hi, lo, last))
+    };
+    Ok(SocketAddr::new(ip, port))
+}
 
 #[derive(Default)]
 pub(super) struct Workers {
@@ -62,12 +89,9 @@ pub(super) async fn forward(
             if workers.running.len() >= MAX_DIRECT_FLOWS {
                 return Ok(());
             }
-            // A queued stack reply carries a gateway port but no mapping ID.
-            // Never recycle a port on this ring, even after a worker exits.
-            if table.next_id > u64::from(LAST_DYNAMIC_PORT - FIRST_DYNAMIC_PORT + 1) {
-                return Err(IngressError::Exhausted);
-            }
-            let Some(mapping) = table.reserve(flow.clone(), generation, &gate.cancel) else {
+            let client = stack_client(table.next_id, flow.client.is_ipv6())?;
+            let Some(mapping) = table.reserve_as(flow.clone(), client, generation, &gate.cancel)
+            else {
                 return Ok(());
             };
             (mapping, true)
@@ -99,6 +123,10 @@ pub(super) async fn forward(
         let gate = Arc::clone(gate);
         let owned = mapping.clone();
         let key = flow.clone();
+        let stack_flow = FlowKey {
+            client: owned.stack_client,
+            ..key.clone()
+        };
         workers.running.spawn(async move {
             // The reservation is the lifetime owner. Dropping it, including
             // on cancellation or panic, removes this exact mapping only.
@@ -106,7 +134,7 @@ pub(super) async fn forward(
             let reset = tokio::select! {
                 biased;
                 _ = owned.cancel.cancelled() => None,
-                result = serve(socket, &gate, &key, &owned.cancel) => {
+                result = serve(socket, &gate, &stack_flow, &owned.cancel) => {
                     (key.protocol == 6 && result.is_none() && !owned.cancel.is_cancelled()).then_some(key)
                 }
             };
@@ -116,7 +144,10 @@ pub(super) async fn forward(
     if let Some(reset) = TcpReset::from_packet(&packet, &meta) {
         workers.tcp.insert(mapping.id, reset);
     }
-    if mapping.cancel.is_cancelled() || !rewrite_destination(&mut packet, &meta, mapping.gateway) {
+    if mapping.cancel.is_cancelled()
+        || !rewrite_destination(&mut packet, &meta, mapping.gateway)
+        || !rewrite_source(&mut packet, &meta, mapping.stack_client)
+    {
         return Ok(());
     }
     // Even a full stack queue cannot complete an old admission after revoke.

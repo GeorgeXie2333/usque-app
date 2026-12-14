@@ -16,6 +16,7 @@ use crate::{
 };
 use bytes::BytesMut;
 use std::{
+    collections::HashSet,
     future::{Future, poll_fn},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex},
@@ -55,6 +56,11 @@ pub trait RestrictedDevice: Send + Sync {
     /// Return the current immutable device identity. This runs on the I/O
     /// path and must not block or re-enter the authorization watches.
     fn binding(&self) -> IngressBinding;
+    /// Additional image-specific local addresses authenticated by this same
+    /// immutable grant. Any change requires retiring the entire binding.
+    fn additional_sources(&self) -> Vec<(Ipv4Addr, Ipv6Addr)> {
+        Vec::new()
+    }
     /// Return None on device loss. Only one reader is ever active. Dropping
     /// this future during shutdown must not leave an unowned reader behind.
     async fn read_packet(&self) -> Option<BytesMut>;
@@ -77,6 +83,7 @@ pub enum IngressError {
 
 struct Gate {
     device: Box<dyn RestrictedDevice>,
+    sources: HashSet<IpAddr>,
     binding: IngressBinding,
     authority: watch::Receiver<Option<IngressBinding>>,
     physical: watch::Receiver<PhysicalNetworkSnapshot>,
@@ -85,6 +92,22 @@ struct Gate {
     cancel: CancellationToken,
     block_quic: bool,
     mtu: usize,
+}
+
+/// A preflight for the active transport's actual routing table. Calling
+/// this does not create a device or authorize a socket.
+pub(crate) fn supports_ingress(profile: &Profile, policy: &GeoDirectPolicy) -> bool {
+    profile.frontends.tunnel
+        && !profile.frontends.socks5
+        && !profile.frontends.http
+        && !profile.proxy.system_proxy
+        && profile.data_plane == DataPlaneMode::ConnectIp
+        && !profile.chain_enabled()
+        && !profile.allow_lan
+        && profile.split_exclusions.is_empty()
+        && !profile.needs_domain_routing()
+        && profile.dns_mode == DnsMode::Tunnel
+        && policy.matches_restricted_profile(profile)
 }
 
 impl Gate {
@@ -96,35 +119,33 @@ impl Gate {
         protector: Arc<dyn SocketProtector>,
     ) -> Result<Arc<Self>, IngressError> {
         let binding = device.binding();
+        let extra = device.additional_sources();
         let policy = policy.freeze_routing();
-        if !profile.frontends.tunnel
-            || profile.frontends.socks5
-            || profile.frontends.http
-            || profile.proxy.system_proxy
-            || profile.data_plane != DataPlaneMode::ConnectIp
-            || profile.chain_enabled()
-            || profile.allow_lan
-            || !profile.split_exclusions.is_empty()
-            || profile.needs_domain_routing()
-            || profile.dns_mode != DnsMode::Tunnel
-            || !policy.matches_restricted_profile(profile)
+        if !supports_ingress(profile, &policy)
             || policy.routing_revision() != binding.ticket.routing.get()
             || protector.requires_owned_sockets()
             || !protector.tun_direct_available()
-            || binding.ipv4 == GATEWAY_IPV4
-            || binding.ipv6 == GATEWAY_IPV6
-            || !valid_address(binding.ipv4.into())
-            || !valid_address(binding.ipv6.into())
-            || binding.ipv4.is_loopback()
-            || binding.ipv6.is_loopback()
+            || extra.len() >= 16
         {
             return Err(IngressError::Unsupported);
+        }
+        let mut sources = HashSet::new();
+        for (v4, v6) in std::iter::once((binding.ipv4, binding.ipv6)).chain(extra) {
+            if v4 == GATEWAY_IPV4
+                || v6 == GATEWAY_IPV6
+                || [IpAddr::V4(v4), IpAddr::V6(v6)]
+                    .into_iter()
+                    .any(|ip| !valid_address(ip) || ip.is_loopback() || !sources.insert(ip))
+            {
+                return Err(IngressError::Unsupported);
+            }
         }
         let physical = protector
             .subscribe_physical_network()
             .ok_or(IngressError::Unavailable)?;
         let gate = Arc::new(Self {
             device: Box::new(device),
+            sources,
             binding,
             authority,
             physical,
@@ -220,15 +241,11 @@ impl Gate {
         } else {
             40 + usize::from(read_u16(packet, 4)?)
         };
-        let source = if meta.version == 4 {
-            IpAddr::V4(self.binding.ipv4)
-        } else {
-            IpAddr::V6(self.binding.ipv6)
-        };
+        let source = meta.source;
         if packet.len() > self.mtu
             || packet.len() != declared
-            || meta.source != source
-            || meta.destination == source
+            || !self.sources.contains(&source)
+            || self.sources.contains(&meta.destination)
             || !valid_address(meta.destination)
             || meta.source_port == 0
             || meta.destination_port == 0
@@ -423,11 +440,12 @@ async fn replies(gate: &Gate, flows: &Flows, mut rx: PacketReceiver) -> Result<(
         // worker cannot retire a mapping between reverse lookup and delivery.
         let mut table = flows.lock().map_err(|_| IngressError::Unavailable)?;
         if let Some(flow) = table.reverse(&meta)
-            && table
-                .forward
-                .get(&flow)
-                .is_some_and(|m| !m.cancel.is_cancelled())
+            && table.forward.get(&flow).is_some_and(|m| {
+                !m.cancel.is_cancelled()
+                    && forward::stack_client(m.id, flow.client.is_ipv6()) == Ok(m.stack_client)
+            })
             && rewrite_source(&mut packet, &meta, flow.remote)
+            && rewrite_destination(&mut packet, &meta, flow.client)
         {
             deliver(gate, flow.remote, &packet)?;
         }

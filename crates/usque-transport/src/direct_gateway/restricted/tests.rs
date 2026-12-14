@@ -47,6 +47,7 @@ fn policy(p: &Profile) -> GeoDirectPolicy {
 }
 
 struct Device {
+    extra: Vec<(Ipv4Addr, Ipv6Addr)>,
     identity: watch::Receiver<IngressBinding>,
     rx: tokio::sync::Mutex<PacketReceiver>,
     tx: PacketSender,
@@ -58,6 +59,7 @@ impl Device {
         let (pipe, _) = crate::packet_pipe::PacketPipe::bounded(1);
         Self {
             identity: watch::channel(actual).1,
+            extra: Vec::new(),
             rx: tokio::sync::Mutex::new(pipe.rx),
             tx: pipe.tx,
             writes: Arc::default(),
@@ -69,6 +71,9 @@ impl Device {
 impl RestrictedDevice for Device {
     fn binding(&self) -> IngressBinding {
         *self.identity.borrow()
+    }
+    fn additional_sources(&self) -> Vec<(Ipv4Addr, Ipv6Addr)> {
+        self.extra.clone()
     }
     async fn read_packet(&self) -> Option<BytesMut> {
         self.rx
@@ -215,6 +220,7 @@ impl Fixture {
         let (identity, observed) = watch::channel(binding());
         let device = Device {
             identity: observed,
+            extra: Vec::new(),
             rx: tokio::sync::Mutex::new(pipe.rx),
             tx: pipe.tx,
             writes: writes.clone(),
@@ -395,6 +401,96 @@ async fn roundtrip(v6: bool, lost: Option<DirectProtocol>) {
     tokio::task::yield_now().await;
     assert_eq!(writes.load(Ordering::SeqCst), at_revoke);
     assert_eq!(server.read(&mut bytes).await.unwrap_or(0), 0);
+}
+
+#[test]
+fn private_stack_client_covers_every_address_transition_without_wrapping() {
+    use forward::stack_client;
+    let last = u64::from(u16::MAX) * 254 * 65536;
+    for v6 in [false, true] {
+        let mut seen = std::collections::HashSet::new();
+        for id in [
+            1,
+            2,
+            65_535,
+            65_536,
+            65_537,
+            254 * 65_535,
+            254 * 65_535 + 1,
+            last - 1,
+            last,
+        ] {
+            let client = stack_client(id, v6).unwrap();
+            assert_ne!(client.port(), 0);
+            assert_eq!(client.is_ipv6(), v6);
+            assert!(seen.insert(client));
+        }
+        for invalid in [0, last + 1, u64::MAX] {
+            assert_eq!(stack_client(invalid, v6), Err(IngressError::Exhausted));
+        }
+    }
+}
+
+#[test]
+fn wrapping_the_gateway_range_cannot_revive_a_stale_reply_on_the_same_tuple() {
+    use crate::direct_gateway::{FIRST_DYNAMIC_PORT, LAST_DYNAMIC_PORT, Mapping};
+    let cancel = CancellationToken::new();
+    for ipv6 in [false, true] {
+        for protocol in [6, 17] {
+            let mut table = NatTable::default();
+            let flow = FlowKey {
+                protocol,
+                client: local(ipv6),
+                remote: if ipv6 {
+                    "[2001:db8::80]:8443"
+                } else {
+                    "192.0.2.1:8443"
+                }
+                .parse()
+                .unwrap(),
+            };
+            let reserve = |table: &mut NatTable| {
+                let client = forward::stack_client(table.next_id, ipv6).unwrap();
+                table
+                    .reserve_as(flow.clone(), client, Some(7), &cancel)
+                    .unwrap()
+            };
+            let reply = |m: &Mapping| NatPacket {
+                version: if ipv6 { 6 } else { 4 },
+                protocol,
+                source: m.gateway.ip(),
+                source_port: m.gateway.port(),
+                destination: m.stack_client.ip(),
+                destination_port: m.stack_client.port(),
+                transport_offset: if ipv6 { 40 } else { 20 },
+                checksum_offset: 0,
+                checksum_optional: false,
+            };
+            let first = reserve(&mut table);
+            assert_eq!(table.reverse(&reply(&first)), Some(flow.clone()));
+            table.remove_if(&flow, first.id);
+            for _ in FIRST_DYNAMIC_PORT..LAST_DYNAMIC_PORT {
+                let m = reserve(&mut table);
+                table.remove_if(&flow, m.id);
+            }
+            let current = reserve(&mut table);
+            assert_eq!(current.gateway, first.gateway);
+            assert_ne!(current.stack_client, first.stack_client);
+            assert!(table.reverse(&reply(&first)).is_none());
+            table.remove_if(&flow, first.id);
+            assert_eq!(table.reverse(&reply(&current)), Some(flow.clone()));
+            table.remove_if(&flow, current.id);
+            // Also repeat the synthetic source *port*. The address still
+            // distinguishes replies and a late worker from the first flow.
+            table.next_id = 65_536;
+            table.next_port = first.gateway.port();
+            let current = reserve(&mut table);
+            assert_eq!(current.stack_client.port(), first.stack_client.port());
+            assert_ne!(current.stack_client.ip(), first.stack_client.ip());
+            assert!(table.reverse(&reply(&first)).is_none());
+            assert_eq!(table.reverse(&reply(&current)), Some(flow));
+        }
+    }
 }
 
 #[tokio::test]
@@ -654,6 +750,77 @@ fn unsupported_profiles_and_mismatched_device_bindings_fail_before_io() {
     }
     drop(auth);
     assert!(open(&baseline, &policy(&baseline), binding()).is_err());
+}
+
+#[test]
+fn udp_port_reuse_between_apps_cannot_share_a_flow_key_or_retarget_another_label() {
+    let p = profile();
+    let rules = policy(&p);
+    let (_auth, authority) = watch::channel(Some(binding()));
+    let open = |extra| {
+        let mut device = Device::detached(binding());
+        device.extra = extra;
+        Gate::open(
+            device,
+            authority.clone(),
+            &p,
+            &rules,
+            Protector::new(LeaseKind::Current, 0),
+        )
+    };
+    let first = (binding().ipv4, binding().ipv6);
+    let second = (Ipv4Addr::new(10, 0, 0, 3), "fd00::3".parse().unwrap());
+    for malformed in [
+        vec![first],
+        vec![second, second],
+        vec![(second.0, first.1)],
+        vec![(first.0, second.1)],
+        vec![(GATEWAY_IPV4, second.1)],
+        vec![(second.0, Ipv6Addr::LOCALHOST)],
+        vec![second; 16],
+    ] {
+        assert!(open(malformed).is_err());
+    }
+    let gate = open(vec![second]).unwrap();
+    let packet = |client: IpAddr, peer: IpAddr| {
+        let offset = if client.is_ipv4() { 20 } else { 40 };
+        crate::l4::tun_wire::udp_response(
+            &NatPacket {
+                version: if client.is_ipv4() { 4 } else { 6 },
+                protocol: 17,
+                source: peer,
+                destination: client,
+                source_port: 8443,
+                destination_port: 40101,
+                transport_offset: offset,
+                checksum_offset: offset + 6,
+                checksum_optional: client.is_ipv4(),
+            },
+            b"body",
+        )
+    };
+    for (a, b, other, peer) in [
+        (
+            IpAddr::V4(first.0),
+            IpAddr::V4(second.0),
+            "10.0.0.4",
+            "127.0.0.1",
+        ),
+        (IpAddr::V6(first.1), IpAddr::V6(second.1), "fd00::4", "::1"),
+    ] {
+        let peer = peer.parse().unwrap();
+        let (_, left) = gate.inspect(&packet(a, peer)).unwrap();
+        let (_, right) = gate.inspect(&packet(b, peer)).unwrap();
+        assert_eq!(left.remote, right.remote);
+        assert_eq!(left.client.port(), right.client.port());
+        assert_ne!(left.client, right.client);
+        assert!(
+            gate.inspect(&packet(other.parse().unwrap(), peer))
+                .is_none()
+        );
+        assert!(gate.inspect(&packet(a, b)).is_none());
+        assert!(gate.inspect(&packet(b, a)).is_none());
+    }
 }
 
 #[test]

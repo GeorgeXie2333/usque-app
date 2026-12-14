@@ -240,6 +240,24 @@ impl GateFrontend {
 }
 
 impl DataPlaneRuntime {
+    /// Keep a reference to this connection's live routing and ad snapshots.
+    /// A separately reconstructed policy could outlive a settings change.
+    #[cfg(windows)]
+    pub fn application_policy(&self, profile: &Profile) -> Option<Arc<GeoDirectPolicy>> {
+        if self.stopped
+            || self.final_blocked
+            || self.prebound_frontends.is_some()
+            || self.pending_frontends.is_some()
+            || self.gate.is_some()
+            || !profile.kill_switch
+        {
+            return None;
+        }
+        let policy = self.ads_policy();
+        crate::direct_gateway::restricted::supports_ingress(profile, policy)
+            .then(|| Arc::new(policy.clone()))
+    }
+
     fn ads_policy(&self) -> &GeoDirectPolicy {
         if let Some(gate) = &self.gate {
             gate.frontend.ads_policy()

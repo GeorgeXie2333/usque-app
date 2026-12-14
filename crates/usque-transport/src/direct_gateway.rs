@@ -64,6 +64,9 @@ struct ReverseKey {
 struct Mapping {
     id: u64,
     gateway: SocketAddr,
+    // The ordinary gateway uses the original client. A restricted stack
+    // assigns each reservation a private, non-repeating return endpoint.
+    stack_client: SocketAddr,
     network_generation: Option<u64>,
     cancel: CancellationToken,
     last_seen: Instant,
@@ -151,8 +154,21 @@ impl NatTable {
         network_generation: Option<u64>,
         parent: &CancellationToken,
     ) -> Option<Mapping> {
+        let client = flow.client;
+        self.reserve_as(flow, client, network_generation, parent)
+    }
+
+    fn reserve_as(
+        &mut self,
+        flow: FlowKey,
+        stack_client: SocketAddr,
+        network_generation: Option<u64>,
+        parent: &CancellationToken,
+    ) -> Option<Mapping> {
         self.sweep_if_needed();
-        if self.forward.len() >= MAX_DIRECT_FLOWS
+        if stack_client.is_ipv4() != flow.client.is_ipv4()
+            || stack_client.port() == 0
+            || self.forward.len() >= MAX_DIRECT_FLOWS
             || flow.protocol == 17 && self.udp_flows >= MAX_DIRECT_UDP_FLOWS
         {
             return None;
@@ -166,6 +182,7 @@ impl NatTable {
         let mapping = Mapping {
             id,
             gateway,
+            stack_client,
             network_generation,
             cancel: parent.child_token(),
             last_seen: Instant::now(),
@@ -182,7 +199,7 @@ impl NatTable {
             ReverseKey {
                 protocol: flow.protocol,
                 gateway,
-                client: flow.client,
+                client: stack_client,
             },
             flow.clone(),
         );
@@ -201,7 +218,11 @@ impl NatTable {
             client: SocketAddr::new(packet.destination, packet.destination_port),
         };
         let flow = self.reverse.get(&key)?.clone();
-        self.forward.get_mut(&flow)?.last_seen = Instant::now();
+        let mapping = self.forward.get_mut(&flow)?;
+        if mapping.stack_client != key.client || mapping.gateway != key.gateway {
+            return None;
+        }
+        mapping.last_seen = Instant::now();
         Some(flow)
     }
 
@@ -223,7 +244,7 @@ impl NatTable {
         self.reverse.remove(&ReverseKey {
             protocol: flow.protocol,
             gateway: mapping.gateway,
-            client: flow.client,
+            client: mapping.stack_client,
         });
         self.ports.remove(&PortKey {
             protocol: flow.protocol,
@@ -1201,6 +1222,7 @@ mod tests {
         let mapping = Mapping {
             id: 1,
             gateway: SocketAddr::new(GATEWAY_IPV4.into(), 51002),
+            stack_client: flow.client,
             network_generation: Some(7),
             cancel: CancellationToken::new(),
             last_seen: Instant::now(),
