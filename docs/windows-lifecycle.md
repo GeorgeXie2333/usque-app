@@ -198,8 +198,15 @@ attempt, before DNS or VPN startup. It never recovers an active session or anoth
 user's transaction. Failed or timed-out recovery does not start a new tunnel;
 the journal is retained and the app displays a recovery-specific error. Older
 Agents without device-reuse capability require a matching application/Agent
-update; new TUN requests cannot fall back to the old per-connection device path. Do not delete the
-recovery journal to bypass an error.
+update. New TUN requests cannot fall back to the old per-connection device
+path. Do not delete the recovery journal to bypass an error.
+
+The active tunnel pipe can close before an intentional disconnect completes.
+Its 30-second reattachment timer ends early only when the Agent has verified
+network cleanup and durably recorded device retirement or a pending device
+removal that permits service exit. The next startup checks any pending device
+before accepting a new session. Pipe traffic alone cannot shorten or extend
+the timer. Unconfirmed network cleanup retains the normal recovery rules.
 
 Established CONNECT-IP reconnects reuse the physical-network observer described in
 [connection recovery](h3-client-reliability.md#continuous-connect-ip-recovery).

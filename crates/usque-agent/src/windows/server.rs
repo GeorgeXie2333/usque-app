@@ -2345,6 +2345,24 @@ where
         .await
     }
 
+    // The tunnel pipe can close before an explicit disconnect finishes.
+    // Once network cleanup and device retirement (including a durable
+    // deferral) allow idle exit, there is no longer a tunnel to reattach.
+    async fn wait_for_device_retirement(&self) {
+        loop {
+            // Subscribe before sampling so the last pipe closing cannot be missed.
+            let changed = self.activity.notify.notified();
+            tokio::pin!(changed);
+            let _ = changed.as_mut().enable();
+            if self.coordinator.device_retirement_allows_immediate_exit()
+                && self.coordinator.may_exit_idle().await
+            {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     async fn release_tunnel_lease(&self, operation_id: Uuid, caller: &AuthenticatedCaller) {
         let caller = caller.clone();
         let loss = match self
@@ -2369,7 +2387,15 @@ where
                 return;
             }
         };
-        tokio::time::sleep(ORPHANED_TUNNEL_RECOVERY_GRACE).await;
+        if tokio::time::timeout(
+            ORPHANED_TUNNEL_RECOVERY_GRACE,
+            self.wait_for_device_retirement(),
+        )
+        .await
+        .is_ok()
+        {
+            return;
+        }
         let _activity = self.activity.begin(ActivityKind::Background);
         match self
             .mutate(MutationPolicy::Cleanup, |coordinator| async move {

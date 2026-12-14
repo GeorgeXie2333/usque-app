@@ -161,10 +161,13 @@ pub(crate) async fn failed_detach_fixture() -> (
 }
 
 #[cfg(windows)]
-pub(crate) async fn staged_fixture() -> (
+pub(crate) async fn staged_fixture(
+    failed_restore: Option<MutationKind>,
+) -> (
     tempfile::TempDir,
     Arc<AgentCoordinator<impl PrivilegedBackend>>,
     AuthenticatedCaller,
+    DeviceLeaseKey,
     RestrictedDevice,
     restricted_device::Lifetime,
 ) {
@@ -173,7 +176,10 @@ pub(crate) async fn staged_fixture() -> (
         .reserve_restricted(op, c.state().await.generation, key, &caller())
         .await
         .unwrap();
-    (dir, c, caller(), device, lease)
+    if let Some(kind) = failed_restore {
+        c.backend.fail_restore.lock().await.insert(kind);
+    }
+    (dir, c, caller(), key, device, lease)
 }
 
 #[tokio::test]

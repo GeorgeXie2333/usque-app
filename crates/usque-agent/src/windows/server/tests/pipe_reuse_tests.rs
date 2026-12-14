@@ -63,10 +63,54 @@ async fn a_journal_failure_after_eof_cannot_shorten_the_reattachment_window() {
     assert_eq!(service.state().await.phase, RecoveryPhase::Clean);
 }
 
+#[tokio::test(start_paused = true)]
+async fn only_durable_device_retirement_releases_a_waiting_tunnel_pipe() {
+    for failure in [
+        Some(MutationKind::KillSwitch),
+        Some(MutationKind::WintunAdapter),
+        None,
+    ] {
+        let (_dir, coordinator, owner, key, device, lease) =
+            crate::coordinator::staged_fixture(failure).await;
+        let service = AgentService::new(coordinator.clone(), AgentCapabilities::default());
+        let loss = service.release_tunnel_lease(device.operation_id, &owner);
+        tokio::pin!(loss);
+        // EOF wins the race with a deliberate disconnect. An unrelated pipe
+        // opening or closing must neither release nor restart the grace timer.
+        for _ in 0..2 {
+            drop(service.connection_started());
+            assert!(timeout(Duration::from_secs(1), &mut loss).await.is_err());
+            assert_eq!(service.state().await.phase, RecoveryPhase::Active);
+        }
+        lease.retire().await.unwrap();
+        let pipe = service.connection_started();
+        let result = coordinator.release_device_lease(key, &owner).await;
+        drop(pipe);
+        if failure == Some(MutationKind::KillSwitch) {
+            assert!(result.is_err());
+            assert!(!coordinator.may_exit_idle().await);
+            assert!(timeout(Duration::from_secs(27), &mut loss).await.is_err());
+            timeout(Duration::from_millis(1100), &mut loss)
+                .await
+                .unwrap();
+        } else {
+            result.unwrap();
+            assert!(coordinator.may_exit_idle().await);
+            assert_eq!(coordinator.device_retirement_deferred(), failure.is_some());
+            let generation = service.state().await.generation;
+            timeout(Duration::from_millis(100), &mut loss)
+                .await
+                .expect("retired device must not hold a stale grace timer");
+            assert_eq!(service.state().await.generation, generation);
+        }
+    }
+}
+
 #[tokio::test]
 async fn forced_device_retirement_invalidates_grants_even_if_the_mutation_later_fails() {
     for tunnel_eof in [false, true] {
-        let (_dir, coordinator, caller, device, lease) = crate::coordinator::staged_fixture().await;
+        let (_dir, coordinator, caller, _key, device, lease) =
+            crate::coordinator::staged_fixture(None).await;
         let service = AgentService::new(coordinator, AgentCapabilities::default());
         let key = DirectEgressKey {
             operation_id: device.operation_id,
