@@ -208,22 +208,30 @@ fn parse(bytes: &[u8]) -> RoutePolicyStatus {
     let label = match header.trim_matches([' ', '\t']) {
         "Querying active state..." if output.is_ascii() => "Route Policies",
         "查询活动状态..." => "路由策略",
+        "正在查詢使用中的狀態..." => "路由原則",
         _ => return Unknown,
     };
     let mut found = None;
     for line in lines {
+        // Collapse whitespace only when looking for conflicting evidence.
+        // A positive result still needs the exact label and ASCII separator.
         let compact = line
-            .split_ascii_whitespace()
+            .split_whitespace()
             .collect::<String>()
             .to_ascii_lowercase();
         if compact.contains("persistent")
             || compact.contains("querying")
             || compact.contains("持久")
             || compact.contains("查询活动状态")
+            || compact.contains("永續")
+            || compact.contains("查詢使用中的狀態")
         {
             return Unknown;
         }
-        if !compact.contains("routepolicies") && !compact.contains("路由策略") {
+        if !compact.contains("routepolicies")
+            && !compact.contains("路由策略")
+            && !compact.contains("路由原則")
+        {
             continue;
         }
         let Some((name, value)) = line.split_once(':') else {
@@ -321,6 +329,43 @@ mod tests {
             "查询活动状态...\n路由策略 : enabled\n\u{0b}\n",
         ] {
             assert_eq!(parse(invalid.as_bytes()), Unknown, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn traditional_chinese_requires_the_matching_active_store_and_an_exact_value() {
+        let active = "正在查詢使用中的狀態...\r\n\r\n";
+        let persistent = "正在查詢永續性儲存體...\r\n";
+        for (value, expected) in [("enabled", Enabled), ("disabled", Disabled)] {
+            let row = format!("路由原則                            : {value}\r\n");
+            assert_eq!(parse(format!("{active}{row}").as_bytes()), expected);
+            for header in [
+                persistent,
+                "查询活动状态...\n",
+                "Querying active state...\n",
+            ] {
+                assert_eq!(parse(format!("{header}{row}").as_bytes()), Unknown);
+            }
+        }
+        for conflicting in [
+            "路由原則 : default\n",
+            "路由原則 : 已啟用\n",
+            "路由原則：enabled\n",
+            "路由策略 : enabled\n",
+            "Route Policies : enabled\n",
+            "路由原則 : enabled\n路由原則 : disabled\n",
+            "路由原則 : enabled\n路　由原則 : disabled\n",
+            "路由原則 : enabled\n路由策略 : disabled\n",
+            "路由原則 : enabled\n正在查詢使用中的狀態...\n",
+            "路由原則 : enabled\n正在查詢永續性儲存體...\n",
+            "路由原則 : enabled\n查询持久存储...\n",
+            "路由原則 : enabled\nQuerying persistent storage...\n",
+        ] {
+            assert_eq!(parse(format!("{active}{conflicting}").as_bytes()), Unknown);
+        }
+        for extra in [active, persistent, "路由原則 : disabled\n"] {
+            let mixed = format!("查询活动状态...\n路由策略 : enabled\n{extra}");
+            assert_eq!(parse(mixed.as_bytes()), Unknown);
         }
     }
 
