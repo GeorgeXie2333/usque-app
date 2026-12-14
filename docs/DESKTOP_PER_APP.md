@@ -38,6 +38,12 @@ Windows 可以在 VPN 连接期间让指定程序直连。即使启用 Kill Swit
    If retirement cannot be confirmed, disconnect the VPN and let the matching
    Agent finish recovery before retrying.
 
+If the Engine stops unexpectedly, application routing ends. The running
+Agent keeps the tunnel's protection during a 30-second reattachment
+window. If the Engine does not return, the Agent restores the previous
+network settings. Once restoration finishes, apps can use the regular
+network again. Disconnecting the VPN intentionally also ends protection.
+
 The Windows session accepts up to 16 direct and 16 protected executables,
 with 48 KiB of paths in total. The initial scope is classic Win32 programs
 with unambiguous ASCII paths on fixed local volumes. Paths with short names,
@@ -100,6 +106,10 @@ use these commands as a development workstation check.
    重新确认要直连的应用。计数表示获准的程序数，程序是否正在联网取决于它自己的行为。
    若无法确认停用，请先断开 VPN，让与当前版本配套的后台服务完成清理。
 
+Engine 意外退出会结束分应用代理。只要 Agent 仍在运行，它会在 30 秒的重新接管期内
+保留主隧道的网络保护。若 Engine 未能重新接管，Agent 将恢复原网络设置。
+恢复完成后，应用可以再次使用常规网络。主动断开 VPN 也会解除连接期间的保护。
+
 每次最多确认 16 个直连程序和 16 个受保护程序，路径合计不超过 48 KiB。
 支持固定本地磁盘上的传统 Win32 程序。当前要求 ASCII 路径，优先选择安装在
 Program Files 中的程序。共享运行环境、系统组件、短路径、重解析点、用户可改写的
@@ -136,7 +146,11 @@ handles stay out of diagnostic JSON and debug representations.
 
 The Windows Agent pins the authenticated process object, selected executables
 and protected ancestors, verifies file ownership, volume and file IDs, and
-checks each SDK App ID against the NT path. It rejects collisions across both
+checks each SDK App ID against the NT path. Some installed browsers use
+[conditional permission entries](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dtyp/a7a7c600-5a5f-4391-b6fe-d073ce8e8a77).
+For images and their ancestors, the Agent treats a conditional allow as
+always applicable and accepts only a read and execute mask. Private drafts
+keep their stricter access checks. The Agent rejects collisions across both
 lists. The privilege boundary uses an application ID and the authenticated
 user SID at WFP classification time. No process table, PID guess or cached
 UDP tuple grants direct access.
@@ -183,6 +197,9 @@ Network availability alone does not establish that the user's chosen path
 is unchanged. Consent binds the current tunnel operation, reconnection
 count, Engine and Agent network generations, routing revision and awake
 period. A delayed confirmation cannot start a grant on a later connection.
+Changing the ad blocking switch invalidates consent even if the ordered
+rule list and its revision stay the same. A new grant requires both the
+applied profile and the live ad blocking switch to have blocking off.
 
 The Agent arms [IP Helper route notifications](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-notifyroutechange2)
 before the first address write. Windows can deliver events in batches
@@ -206,6 +223,10 @@ An Agent-initiated withdrawal fences the queue and releases socket
 permissions before waiting for the Engine's final request. The original
 authenticated pipe stays open briefly to acknowledge verified cleanup.
 A closed pipe, a timeout or an unreadable record never confirms retirement.
+An interrupted session with an applied revision still has a grant to stop.
+An interrupted session without an applied revision means the Engine has no
+remaining grant and cannot verify cleanup. Disconnect the VPN in this case.
+The editor reloads after it observes the disconnect.
 
 ### Earlier Windows experiments
 
