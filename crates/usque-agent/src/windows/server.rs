@@ -2347,43 +2347,36 @@ where
 
     async fn release_tunnel_lease(&self, operation_id: Uuid, caller: &AuthenticatedCaller) {
         let caller = caller.clone();
-        let lease_epoch = match self
-            .mutate(MutationPolicy::Cleanup, move |coordinator| async move {
-                let detached = coordinator
-                    .release_tunnel_lease(operation_id, &caller)
-                    .await;
-                if detached.is_err() {
-                    // Keep the mutation barrier until the original operation
-                    // is reconciled. Do not reacquire it against a successor.
-                    let current = coordinator.state().await;
-                    if current.operation_id == Some(operation_id)
-                        && current.owner_process_id == Some(caller.process_id)
-                        && current.owner_sid.as_deref() == Some(caller.user_sid.as_str())
-                    {
-                        coordinator
-                            .recover_stale_with_egress(self.clear_direct_egress())
-                            .await?;
-                        return Ok(None);
-                    }
+        let loss = match self
+            .mutate(MutationPolicy::Cleanup, |coordinator| async move {
+                let loss = coordinator
+                    .detach_tunnel_lease(operation_id, &caller)
+                    .await?;
+                if loss.as_ref().is_some_and(|event| event.failure.is_some()) {
+                    // An unverified detach is still a loss of ownership. Revoke
+                    // egress under the same gate but preserve the Kill Switch.
+                    self.clear_direct_egress().await;
+                    warn!("tunnel detach incomplete, retaining protection during reattachment");
                 }
-                detached
+                Ok(loss)
             })
             .await
         {
-            Ok(Some(lease_epoch)) => lease_epoch,
+            Ok(Some(loss)) => loss,
             Ok(None) => return,
             Err(error) => {
-                warn!(
-                    %operation_id,
-                    %error,
-                    "failed to detach packet session after Engine tunnel lease disconnected"
-                );
+                warn!(%operation_id, %error, "failed to record tunnel lease loss");
                 return;
             }
         };
         tokio::time::sleep(ORPHANED_TUNNEL_RECOVERY_GRACE).await;
+        let _activity = self.activity.begin(ActivityKind::Background);
         match self
-            .recover_orphaned_tunnel(operation_id, lease_epoch)
+            .mutate(MutationPolicy::Cleanup, |coordinator| async move {
+                coordinator
+                    .recover_lost_tunnel(operation_id, loss, self.clear_direct_egress())
+                    .await
+            })
             .await
         {
             Ok(true) => warn!(

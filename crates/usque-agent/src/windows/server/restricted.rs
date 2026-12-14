@@ -93,21 +93,19 @@ impl AgentService<WindowsBackend> {
         Ok(RestrictedDeviceLease::staged(application, device, lifetime))
     }
 
-    /// An abandoned request must not leave an unobserved cleanup error behind.
-    /// Enter the normal guarded recovery path before releasing the mutation gate.
+    /// Retry only a matching incomplete secondary retirement. The primary
+    /// connection and its Kill Switch still belong to the tunnel lease.
     async fn recover_failed_retirement(
         &self,
         operation: Uuid,
         expected: Option<RestrictedDevice>,
     ) -> Result<(), CoordinatorError> {
-        if self.state().await.restricted_device.is_some_and(|current| {
+        if let Some(device) = self.state().await.restricted_device.filter(|current| {
             current.state == RestrictedDeviceState::Retiring
                 && current.operation_id == operation
                 && expected.is_none_or(|old| old.device_id == current.device_id)
         }) {
-            self.coordinator
-                .recover_stale_with_egress(self.clear_direct_egress())
-                .await?;
+            self.coordinator.retire_matching_restricted(device).await?;
         }
         Ok(())
     }

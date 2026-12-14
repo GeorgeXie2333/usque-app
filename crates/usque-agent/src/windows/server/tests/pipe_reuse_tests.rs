@@ -41,6 +41,28 @@ async fn authenticated_preflight_matches_both_active_stores() {
     drop(client);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_journal_failure_after_eof_cannot_shorten_the_reattachment_window() {
+    let (_dir, coordinator, owner, operation) = crate::coordinator::failed_detach_fixture().await;
+    let service = AgentService::new(coordinator, AgentCapabilities::default());
+    let loss = service.release_tunnel_lease(operation, &owner);
+    tokio::pin!(loss);
+    tokio::select! {
+        biased;
+        _ = &mut loss => panic!("lease loss completed before the grace period"),
+        _ = tokio::time::sleep(ORPHANED_TUNNEL_RECOVERY_GRACE - Duration::from_millis(1)) => {}
+    }
+    let held = service.state().await;
+    assert_eq!(held.phase, RecoveryPhase::Active);
+    assert!(!service.coordinator.tunnel_lease_attached());
+    assert!(!service.coordinator.packet_session_attached());
+    assert!(held.steps.iter().any(|step| {
+        step.kind == MutationKind::KillSwitch && step.state == MutationState::Applied
+    }));
+    loss.await;
+    assert_eq!(service.state().await.phase, RecoveryPhase::Clean);
+}
+
 #[tokio::test]
 async fn forced_device_retirement_invalidates_grants_even_if_the_mutation_later_fails() {
     for tunnel_eof in [false, true] {

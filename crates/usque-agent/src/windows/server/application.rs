@@ -150,20 +150,14 @@ impl<B: PrivilegedBackend + 'static> AgentService<B> {
         Ok(())
     }
 
-    // A partially retired owner remains visible in the durable journal. If
-    // retrying the ingress alone cannot succeed, quiesce the primary as well.
+    // A failed app cleanup is never a request to disconnect the primary
+    // VPN. Retry only the matching retiring ingress under the mutation gate.
+    // An unresolved record blocks reuse and survives for explicit recovery.
     async fn application_failure(&self, operation: Uuid) -> Result<(), CoordinatorError> {
-        if self
-            .state()
-            .await
-            .application_ingress
-            .is_some_and(|record| {
-                record.operation_id == operation && record.state == IngressState::Retiring
-            })
-        {
-            self.coordinator
-                .recover_stale_with_egress(self.clear_direct_egress())
-                .await?;
+        if let Some(record) = self.state().await.application_ingress.filter(|record| {
+            record.operation_id == operation && record.state == IngressState::Retiring
+        }) {
+            self.coordinator.retire_application(record).await?;
         }
         Ok(())
     }

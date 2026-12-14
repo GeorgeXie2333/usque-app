@@ -283,6 +283,14 @@ pub trait PrivilegedBackend: Send + Sync {
     }
 }
 
+/// An EOF can be authentic even when detaching a resource or recording it
+/// fails. Keep its reattachment window distinct from the cleanup result.
+pub(crate) struct TunnelLeaseLoss {
+    epoch: u64,
+    pending_packet_generation: Option<u64>,
+    pub(crate) failure: Option<CoordinatorError>,
+}
+
 pub struct AgentCoordinator<Backend> {
     diagnostic_sample_gate: Arc<Semaphore>,
     backend: Arc<Backend>,
@@ -1232,6 +1240,20 @@ where
         operation_id: Uuid,
         caller: &AuthenticatedCaller,
     ) -> Result<Option<u64>, CoordinatorError> {
+        let Some(loss) = self.detach_tunnel_lease(operation_id, caller).await? else {
+            return Ok(None);
+        };
+        match loss.failure {
+            Some(error) => Err(error),
+            None => Ok(Some(loss.epoch)),
+        }
+    }
+
+    pub(crate) async fn detach_tunnel_lease(
+        &self,
+        operation_id: Uuid,
+        caller: &AuthenticatedCaller,
+    ) -> Result<Option<TunnelLeaseLoss>, CoordinatorError> {
         validate_caller(caller)?;
         let mut journal = self.journal.lock().await;
         if !matches!(
@@ -1241,44 +1263,57 @@ where
             || journal.operation_id != Some(operation_id)
             || journal.owner_sid.as_deref() != Some(caller.user_sid.as_str())
             || journal.owner_process_id != Some(caller.process_id)
-            || !self.tunnel_lease_attached.load(Ordering::Acquire)
+            || !self.tunnel_lease_attached()
         {
             // A normal rollback may win the race with lease EOF. Never let a
             // stale lease mutate a newer transaction.
             return Ok(None);
         }
-        // Gate switching retains this lease while closing the old packet
-        // session and returning to Prepared. EOF must still arm recovery in
-        // both gaps, including when no replacement PacketSession exists yet.
-        self.retire_restricted_locked(&mut journal).await?;
-        if self.packet_session_attached.load(Ordering::Acquire) {
-            let index = journal
-                .steps
-                .iter()
-                .position(|step| {
-                    step.kind == MutationKind::PacketSession && step.state == MutationState::Applied
-                })
-                .ok_or(CoordinatorError::MissingAppliedStep(
-                    MutationKind::PacketSession,
-                ))?;
-            if let Err(error) = self
-                .backend
-                .restore_step_with_adapter(&journal.steps[index].receipt, journal.adapter_receipt())
-                .await
-            {
-                warn!(
-                    error = %error,
-                    "packet-session restore failed; keeping the tunnel phase unchanged"
-                );
-                return Err(error.into());
-            }
-        }
-        self.packet_session_attached.store(false, Ordering::Release);
+        // Stop the packet pump even if retiring an application failed. An
+        // error here cannot authorize removing routes, DNS or the Kill Switch.
+        let restricted = self.retire_restricted_locked(&mut journal).await;
+        let stopped = self.stop_detached_packet_session(&journal).await;
         self.tunnel_lease_attached.store(false, Ordering::Release);
-        self.store.save(&mut journal)?;
-        Ok(Some(
-            self.tunnel_lease_epoch.fetch_add(1, Ordering::AcqRel) + 1,
-        ))
+        let epoch = self.tunnel_lease_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let failure = restricted
+            .and(stopped)
+            .and_then(|()| {
+                self.store
+                    .save(&mut journal)
+                    .map_err(CoordinatorError::from)
+            })
+            .err();
+        Ok(Some(TunnelLeaseLoss {
+            epoch,
+            // Only this exact failed pump can be retried while attached.
+            // Opening or resuming another pump first advances the journal.
+            pending_packet_generation: self.packet_session_attached().then_some(journal.generation),
+            failure,
+        }))
+    }
+
+    async fn stop_detached_packet_session(
+        &self,
+        journal: &RecoveryJournal,
+    ) -> Result<(), CoordinatorError> {
+        if !self.packet_session_attached() {
+            // A Gate transition can lose its owner between packet sessions.
+            return Ok(());
+        }
+        let step = journal
+            .steps
+            .iter()
+            .find(|step| {
+                step.kind == MutationKind::PacketSession && step.state == MutationState::Applied
+            })
+            .ok_or(CoordinatorError::MissingAppliedStep(
+                MutationKind::PacketSession,
+            ))?;
+        self.backend
+            .restore_step_with_adapter(&step.receipt, journal.adapter_receipt())
+            .await?;
+        self.packet_session_attached.store(false, Ordering::Release);
+        Ok(())
     }
 
     /// Recovers Prepared, or the narrow post-Commit/pre-lease Active window,
@@ -1340,15 +1375,36 @@ where
         lease_epoch: u64,
         revoke_egress: impl std::future::Future<Output = ()> + Send,
     ) -> Result<bool, CoordinatorError> {
+        self.recover_lost_tunnel(
+            operation_id,
+            TunnelLeaseLoss {
+                epoch: lease_epoch,
+                pending_packet_generation: None,
+                failure: None,
+            },
+            revoke_egress,
+        )
+        .await
+    }
+
+    /// Only the service holding the original loss can retry a failed pump
+    /// shutdown after grace. A resumed pump or a new lease fences this wait.
+    pub(crate) async fn recover_lost_tunnel(
+        &self,
+        operation_id: Uuid,
+        loss: TunnelLeaseLoss,
+        revoke_egress: impl std::future::Future<Output = ()> + Send,
+    ) -> Result<bool, CoordinatorError> {
         let mut journal = self.journal.lock().await;
         if !matches!(
             journal.phase,
             RecoveryPhase::Active | RecoveryPhase::Prepared
         ) || journal.operation_kind != Some(OperationKind::Tunnel)
             || journal.operation_id != Some(operation_id)
-            || self.packet_session_attached.load(Ordering::Acquire)
-            || self.tunnel_lease_attached.load(Ordering::Acquire)
-            || self.tunnel_lease_epoch.load(Ordering::Acquire) != lease_epoch
+            || self.tunnel_lease_attached()
+            || self.tunnel_lease_epoch.load(Ordering::Acquire) != loss.epoch
+            || (self.packet_session_attached()
+                && loss.pending_packet_generation != Some(journal.generation))
         {
             return Ok(false);
         }
@@ -2439,7 +2495,7 @@ impl CoordinatorError {
 }
 
 #[cfg(all(test, windows))]
-pub(crate) use tests::restricted_tests::staged_fixture;
+pub(crate) use tests::restricted_tests::{failed_detach_fixture, staged_fixture};
 
 #[cfg(test)]
 mod tests {
@@ -4588,6 +4644,103 @@ mod tests {
             .await
             .expect("reattach");
         assert!(coordinator.packet_session_attached());
+    }
+
+    #[tokio::test]
+    async fn incomplete_packet_detach_keeps_protection_until_its_own_cleanup() {
+        let backend = Arc::new(MockBackend::default());
+        let (_dir, coordinator, op, owner) = active_tunnel(Arc::clone(&backend)).await;
+        coordinator.acquire_tunnel_lease(op, &owner).await.unwrap();
+        backend
+            .fail_restore
+            .lock()
+            .await
+            .insert(MutationKind::PacketSession);
+        let loss = coordinator
+            .detach_tunnel_lease(op, &owner)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&loss.failure, Some(CoordinatorError::Backend(_))));
+        let journal = coordinator.state().await;
+        assert_eq!(journal.phase, RecoveryPhase::Active);
+        assert!(coordinator.packet_session_attached());
+        assert!(!coordinator.tunnel_lease_attached());
+        assert_eq!(loss.pending_packet_generation, Some(journal.generation));
+        assert!(journal.steps.iter().any(|step| {
+            step.kind == MutationKind::KillSwitch && step.state == MutationState::Applied
+        }));
+        // A generic watchdog cannot treat an unverified pump as absent.
+        assert!(
+            !coordinator
+                .recover_orphaned_tunnel(op, loss.epoch)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            backend.restored.lock().await.as_slice(),
+            [MutationKind::PacketSession]
+        );
+
+        backend.fail_restore.lock().await.clear();
+        assert!(
+            coordinator
+                .recover_lost_tunnel(op, loss, async {})
+                .await
+                .unwrap()
+        );
+        assert_eq!(coordinator.state().await.phase, RecoveryPhase::Clean);
+        assert!(!coordinator.packet_session_attached());
+        assert_eq!(
+            &backend.restored.lock().await[..3],
+            [
+                MutationKind::PacketSession,
+                MutationKind::PacketSession,
+                MutationKind::KillSwitch
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_late_detach_error_cannot_recover_a_resumed_pump_before_its_lease() {
+        for pump_error in [false, true] {
+            let backend = Arc::new(MockBackend::default());
+            let (_dir, c, op, owner) = active_tunnel(Arc::clone(&backend)).await;
+            let profile = c
+                .acquire_tunnel_lease(op, &owner)
+                .await
+                .unwrap()
+                .plan
+                .unwrap()
+                .profile_id;
+            if pump_error {
+                backend
+                    .fail_restore
+                    .lock()
+                    .await
+                    .insert(MutationKind::PacketSession);
+            } else {
+                c.store.fail_next_active_save();
+            }
+            let loss = c.detach_tunnel_lease(op, &owner).await.unwrap().unwrap();
+            assert!(loss.failure.is_some());
+            if pump_error {
+                backend.fail_restore.lock().await.clear();
+                c.close_packet_session(op, &owner).await.unwrap();
+            }
+            c.resume_tunnel(op, profile, &owner).await.unwrap();
+            let restored = backend.restored.lock().await.clone();
+            assert!(
+                !c.recover_lost_tunnel(op, loss, async {
+                    panic!("a successor owns egress");
+                })
+                .await
+                .unwrap()
+            );
+            assert_eq!(*backend.restored.lock().await, restored);
+            assert!(c.packet_session_attached());
+            c.acquire_tunnel_lease(op, &owner).await.unwrap();
+        }
     }
 
     #[tokio::test]

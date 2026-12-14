@@ -149,6 +149,18 @@ async fn intent_precedes_creation_and_each_attachment_has_an_independent_guid() 
 }
 
 #[cfg(windows)]
+pub(crate) async fn failed_detach_fixture() -> (
+    tempfile::TempDir,
+    Arc<AgentCoordinator<impl PrivilegedBackend>>,
+    AuthenticatedCaller,
+    Uuid,
+) {
+    let (dir, coordinator, _key, operation) = active().await;
+    coordinator.store.fail_next_active_save();
+    (dir, coordinator, caller(), operation)
+}
+
+#[cfg(windows)]
 pub(crate) async fn staged_fixture() -> (
     tempfile::TempDir,
     Arc<AgentCoordinator<impl PrivilegedBackend>>,

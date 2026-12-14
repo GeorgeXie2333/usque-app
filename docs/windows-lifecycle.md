@@ -34,7 +34,10 @@ then removes only addresses it created and verifies WFP object removal.
 An Agent restart requires absence of the old aliases on the recorded
 adapter. It cannot adopt an unverified row after process death. Ambiguous
 ownership or failed retirement retains recovery state and protection.
-Finish cleanup with the matching Agent before downgrading.
+A failed app cleanup retries only its matching retiring ingress. The
+same rule applies to a staged secondary adapter. Neither owner can request
+a full tunnel rollback by failing to retire. Finish cleanup with the
+matching Agent before downgrading.
 
 The independent, unexposed secondary-adapter staging path uses schema 8
 only while a secondary device record exists. Schema 8 requires the record,
@@ -139,10 +142,17 @@ The service temporarily changes itself to automatic start before Usque records
 or applies privileged network state. This lets the next boot recover an
 interrupted VPN or system-proxy transaction. At startup it verifies the exact
 adapter identity and the network resources needed for reattachment. A surviving
-tunnel, or a lost Engine lease, gets a 30-second reattachment window. Missing
-resources are recovered instead of being treated as a live tunnel. If no Engine
-returns, the Agent restores Usque network state, changes back to demand start,
-and exits.
+tunnel, or a lost Engine lease, gets a 30-second reattachment window.
+When a live Engine lease ends unexpectedly, the Agent stops the packet
+pump and withdraws application access. An incomplete detach or journal
+write cannot shorten the protection window. The delayed cleanup checks
+the operation and lease epoch. If the pump could not be stopped, a retry on
+an attached pump also requires the exact journal generation at failure.
+Opening or resuming a pump advances that generation.
+
+At startup, missing resources require recovery before reattachment. If no
+Engine returns, the Agent restores Usque network state, changes back to
+demand start and exits.
 
 On confirmed shutdown/restart the Agent stops admitting operations, stops packet
 forwarding, and restores network state within a 30-second service preshutdown
