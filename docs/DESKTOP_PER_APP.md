@@ -18,6 +18,9 @@ Windows 可以在 VPN 连接期间让指定程序直连。即使启用 Kill Swit
    settings and the actual routing table must agree.
 2. In **Settings → Per-app proxy**, choose a program or enter its full
    executable path. Prefer installed, standalone programs in Program Files.
+   The list searches both Program Files folders to a depth of three
+   subfolders. If a program is missing, choose the folder icon to pick its
+   file, or type the path and select **Add app**.
    A browser and its updater, launcher or helper can have separate identities.
    One executable can serve several profiles. A selection covers all of that
    user's instances of the executable, including new connections in existing
@@ -31,9 +34,11 @@ Windows 可以在 VPN 连接期间让指定程序直连。即使启用 Kill Swit
    list and no exception can start. In either mode, unlisted programs and
    new installations stay on the protected path.
 4. Save, then choose **Use for this connection**. Confirm the exact direct
-   programs shown. The active count tells you how many programs have
-   permission. Reopen the apps to start new flows. Already open sockets
-   can keep their earlier path or close.
+   programs shown. If the saved selection changes before confirmation,
+   refresh the list, review the paths again and confirm the new selection.
+   The active count tells you how many programs have permission. Reopen
+   the apps to start new flows. Existing connections can keep their
+   earlier path or close.
 5. Choose **Stop app routing** before editing. A network change, sleep,
    hibernation, reconnection or loss of verified protection can interrupt
    app routing. Refresh the status and review the lists again.
@@ -50,8 +55,10 @@ before opening apps that must use it. The connection's Kill Switch does
 not cover early system startup.
 
 The Windows session accepts up to 16 direct and 16 protected executables,
-with 48 KiB of paths in total. The initial scope is classic Win32 programs
-with unambiguous ASCII paths on fixed local volumes. Paths with short names,
+with 48 KiB of paths in total. Use classic Win32 programs with unambiguous
+ASCII paths on fixed local volumes. Remove paths containing `~` and duplicate
+entries that differ only in letter case. You can save a list for later
+editing even if these checks prevent activation. Paths with short names,
 links, reparse points, writable program locations or case-sensitive directory
 components can be refused. Windows components and known shared runtimes are
 excluded. A path picker or catalog entry does not guarantee eligibility.
@@ -63,9 +70,11 @@ parent directories are held open during verification and use.
 The [Windows Connection Policy API](https://github.com/MicrosoftDocs/sdk-api/blob/656e9656bfaef34dd29cd7ee9e1146aec17e924c/sdk-api-src/content/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0.md#L115-L125)
 requires routing policies for each IP version. These are machine-wide
 settings. Usque only reads the active stores and leaves them unchanged.
-The checks require recognizable English or UTF-8 Simplified Chinese output
-from the protected system copy of `netsh.exe`. A disabled, unknown, conflicting
-or timed-out result prevents activation. The rest of the VPN can still run.
+The checks require recognizable English, Simplified Chinese or Traditional
+Chinese text in UTF-8 from the protected system copy of `netsh.exe`.
+The active-store heading must match the language of the route policy label.
+A disabled, unknown, conflicting or timed-out result prevents activation.
+The rest of the VPN can still run.
 When the operating system lacks the required exports or the connected
 Agent lacks application support, the editor still lets you save lists.
 
@@ -77,8 +86,11 @@ netsh interface ipv4 show global store=active
 netsh interface ipv6 show global store=active
 ```
 
-Look for **Route Policies** for each IP version. On a managed PC, ask the
-administrator to check compatibility with other VPNs and network policies.
+Look for **Route Policies**, **路由策略** or **路由原則** for each IP version.
+If both values already say `enabled`, leave the settings alone.
+A different output format or a failed query can also prevent verification.
+On a managed PC, ask the administrator to check compatibility with other
+VPNs and network policies.
 Only the administrator responsible for the machine should decide whether
 to enable these [global settings](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-interface).
 Before changing a managed configuration, record both original states and
@@ -101,6 +113,8 @@ use these commands as a development workstation check.
 1. 使用双栈 CONNECT-IP 隧道，选择隧道 DNS，并开启 Kill Switch。关闭本地和系统代理、
    局域网访问、链式代理、广告拦截、域名规则和其他直连规则。
 2. 在**设置 → 分应用代理**中选择本机安装的程序，或输入完整的 `.exe` 路径。
+   列表在两个 Program Files 目录下最多查找三层子目录。找不到程序时，请点按
+   输入框里的文件夹图标选择文件，或输入路径后选择**添加应用**。
    “直连”模式只允许直连名单中的程序直连。“代理”模式下，两份名单重叠时优先走隧道。
    在“编辑”处先选需要保护的程序，再切换到同一编辑区的“直连”名单，勾选允许直连的
    其他程序。两份名单重叠的程序不会出现在这里的直连候选或计数中。没有可直连程序时，
@@ -108,7 +122,7 @@ use these commands as a development workstation check.
    和未知流量仍受保护。启动器、更新程序和子进程按各自的可执行文件判断。
 3. 保存后选择**为本次连接启用**，核对完整路径并确认。等到页面显示已允许直连的应用数量，
    再重新打开相关程序。既有连接可能保持原路径或断开。同一用户使用同一可执行文件的
-   多个实例共享相同规则。
+   多个实例共享相同规则。若确认前保存的名单已变更，请重新读取，核对新名单后再确认。
 4. 编辑名单或更新所选程序前，请先**停用分应用代理**。切换网络、唤醒或重连后请检查状态，
    重新确认要直连的应用。计数表示获准的程序数，程序是否正在联网取决于它自己的行为。
    若无法确认停用，请先断开 VPN，让与当前版本配套的后台服务完成清理。
@@ -121,14 +135,17 @@ Engine 意外退出会结束分应用代理。只要 Agent 仍在运行，它会
 
 每次最多确认 16 个直连程序和 16 个受保护程序，路径合计不超过 48 KiB。
 支持固定本地磁盘上的传统 Win32 程序。当前要求 ASCII 路径，优先选择安装在
-Program Files 中的程序。共享运行环境、系统组件、短路径、重解析点、用户可改写的
+Program Files 中的程序。请移除包含 `~` 的路径，以及仅大小写不同的重复路径。
+这类名单仍可保存和修改。共享运行环境、系统组件、短路径、重解析点、用户可改写的
 目录和无法核验的程序可能无法启用。
 
 Windows 必须为 IPv4 和 IPv6 同时启用路由策略。上方的 `show global` 命令可只读查询。
 这是整台计算机共用的设置，由管理员决定是否调整。Usque 不会自动修改。
 临时启用时，管理员应先记录两项原值，核对其他 VPN 和组织策略。仅在提升权限的终端中
 为原本关闭的地址族执行上方的启用命令。断开后按原值恢复，并再次查询确认。
-当前只识别英文和 UTF-8 简体中文的有效配置输出。关闭、无法识别或查询超时都会阻止启用。
+当前可识别英文、简体中文和繁体中文的 UTF-8 输出。请分别查看“路由策略”、
+“路由原則”或“Route Policies”。若两项已是 `enabled`，请保留原值。查询失败、
+格式无法识别或超时也会阻止启用。
 
 ## Control and Agent contracts
 
@@ -150,6 +167,20 @@ Storage allows 512 entries per list, 4,096 UTF-8 bytes per path and a
 256 KiB document. Clearing data invalidates old revisions. Local details
 such as executable paths, local application catalogs, tokens and packet
 handles stay out of diagnostic JSON and debug representations.
+
+Each version 2 write stores a fresh random nonce. The revision returned
+to the editor binds the normalized mode, both lists and the receipt fields.
+Changing a program or the mode invalidates an earlier review even when
+the stored UUIDs stay the same.
+The Engine checks it on activation and the store compares it under the
+write lock. The revision detects changed content. The authenticated session
+and the platform checks still determine whether a grant can start.
+
+Each Windows catalog request has a three-second deadline and inspects
+at most 16,384 directory entries. Breadth-first discovery limits the queue
+to 1,024 directories. It skips reparse points and offline files, and uses
+the Agent's shared list of reserved executable names. Discovery is best
+effort. A missing application can still be selected with the file picker.
 
 ## Admission, routing and recovery
 

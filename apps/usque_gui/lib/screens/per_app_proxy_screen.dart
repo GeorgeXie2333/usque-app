@@ -336,7 +336,9 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         .where((app) {
           if (!app.hasInternet) return false;
           if (protected.isNotEmpty &&
-              protected.contains(app.packageName.toLowerCase())) {
+              protected.contains(
+                DesktopPerAppReview.comparisonKey(app.packageName),
+              )) {
             return false;
           }
           if (!_showSystem && app.isSystem) return false;
@@ -364,13 +366,15 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   Set<String> get _selected => _editingDirect ? _bypassed : _included;
 
   Set<String> get _protectedKeys =>
-      _included.map((s) => s.toLowerCase()).toSet();
+      _included.map(DesktopPerAppReview.comparisonKey).toSet();
 
   // An overlapping entry can still be stored for Direct mode. Never list
   // or count it as a direct exception when the protected list takes priority.
   int get _otherCount {
     final protected = _protectedKeys;
-    return _bypassed.where((s) => !protected.contains(s.toLowerCase())).length;
+    return _bypassed
+        .where((s) => !protected.contains(DesktopPerAppReview.comparisonKey(s)))
+        .length;
   }
 
   PerAppProxySettings get _selection => PerAppProxySettings(
@@ -454,7 +458,9 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
     }
     if (_editingOthers) {
       final protected = _protectedKeys;
-      if (paths.any((path) => protected.contains(path.toLowerCase()))) {
+      if (paths.any(
+        (path) => protected.contains(DesktopPerAppReview.comparisonKey(path)),
+      )) {
         setState(() {
           _saveError = widget.controller.strings.get('app_session_include');
         });

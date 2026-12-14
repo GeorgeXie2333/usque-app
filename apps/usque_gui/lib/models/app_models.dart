@@ -902,12 +902,31 @@ class DesktopPerAppReview {
   final List<String> protected;
   final List<String> direct;
 
+  // The Windows Agent currently admits only ASCII paths without short-name
+  // aliases. Unicode folding can merge an unsupported path with an ASCII app.
+  // Keep such paths visible for correction, including in the Direct editor.
+  static final _nonAscii = RegExp(r'[^\x00-\x7f]');
+  static String comparisonKey(String path) =>
+      _nonAscii.hasMatch(path) ? path : path.toLowerCase();
+
+  bool get hasUnsupportedPaths {
+    final seen = <String>{};
+    for (final path in protected.followedBy(direct)) {
+      if (_nonAscii.hasMatch(path) ||
+          path.contains('~') ||
+          !seen.add(path.toLowerCase())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static Iterable<String> _direct(PerAppProxySettings settings) {
     if (settings.mode == PerAppMode.off) return const <String>[];
     if (settings.mode == PerAppMode.exclude) return settings.bypassPackageNames;
-    final keys = settings.packageNames.map((s) => s.toLowerCase()).toSet();
+    final keys = settings.packageNames.map(comparisonKey).toSet();
     return settings.bypassPackageNames.where(
-      (s) => !keys.contains(s.toLowerCase()),
+      (s) => !keys.contains(comparisonKey(s)),
     );
   }
 
@@ -919,6 +938,7 @@ class DesktopPerAppReview {
       direct.isNotEmpty &&
       direct.length <= limit &&
       protected.length <= limit &&
+      !hasUnsupportedPaths &&
       [
             ...direct,
             ...protected,

@@ -5,7 +5,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'This version of Windows or the Usque Agent does not support app routing. You can still save lists and use the VPN.',
     'app_session_policy_check':
-        'Check both active settings in Windows Terminal. These commands only display the current values.',
+        'Run these read-only commands in Windows Terminal. Usque can read results in English, Simplified Chinese and Traditional Chinese.',
     'app_session_picker': 'Choose an application (.exe)',
     'app_session_add': 'Add app',
     'app_session_title': 'This connection',
@@ -22,6 +22,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Add apps under Direct and save. Apps on both lists stay in the tunnel in this mode.',
     'app_session_limit':
         'Use up to {count} apps per list and 48 KiB of paths in total for this connection.',
+    'app_session_paths':
+        'Use a different ASCII path for each app, without ~. Paths that differ only in letter case count as duplicates.',
     'app_session_review': 'Apps selected for direct access · {count}',
     'app_session_lifetime':
         'Applies to new connections only. Reopen the apps. A disconnect or network change ends app routing.',
@@ -33,7 +35,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'In this mode, Through Usque takes priority over Direct. Only the remaining apps on the Direct list can bypass the tunnel.',
     'app_session_policies':
-        'An administrator must enable Windows route policies for both IPv4 and IPv6. Usque leaves these system settings unchanged.',
+        'Usque could not confirm that Windows route policies are enabled for both IPv4 and IPv6. Ask an administrator to check them. Usque leaves these settings unchanged.',
     'app_session_image':
         'Could not verify every app. Choose installed programs in Program Files. Shared runtimes and user-writable locations are unsupported.',
     'app_session_stop_failed':
@@ -81,7 +83,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
   'zh_CN': {
     'app_session_unsupported':
         '当前 Windows 或 Usque Agent 版本不支持分应用代理。仍可保存名单并使用 VPN。',
-    'app_session_policy_check': '在 Windows 终端中检查两项路由策略。以下命令只会显示当前设置。',
+    'app_session_policy_check':
+        '在 Windows 终端中运行以下只读命令。Usque 可识别英文、简体中文和繁体中文的查询结果。',
     'app_session_picker': '选择应用程序 (.exe)',
     'app_session_add': '添加应用',
     'app_session_title': '本次连接',
@@ -94,6 +97,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_save': '请先保存名单，再为本次连接启用。',
     'app_session_empty': '请在“直连”中添加应用并保存。此模式下，两份名单中都有的应用走隧道。',
     'app_session_limit': '本次连接每份名单最多 {count} 个应用，路径合计不超过 48 KiB。',
+    'app_session_paths': '每个程序的路径都必须不同，只能使用 ASCII 字符，且不能包含 ~。仅大小写不同的路径视为重复。',
     'app_session_review': '将允许 {count} 个应用直连',
     'app_session_lifetime': '仅对新建连接生效。请重新打开相关应用。断开 VPN 或切换网络后，分应用代理将停用。',
     'app_session_stop': '停用分应用代理',
@@ -103,7 +107,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         '即使开启 Kill Switch，“直连”中的应用也能在 VPN 隧道外联网。网站能看到你的原始 IP 地址。其他应用仍走隧道。',
     'app_session_include': '此模式下，“代理”优先于“直连”。只有“直连”名单中未列入“代理”的应用会绕过隧道。',
     'app_session_policies':
-        '需要管理员为 IPv4 和 IPv6 启用 Windows 路由策略。Usque 不会更改这两项系统设置。',
+        '无法确认 Windows 是否已为 IPv4 和 IPv6 同时启用路由策略。请联系管理员核对。Usque 不会更改这两项设置。',
     'app_session_image':
         '部分应用未通过验证。请选择安装在 Program Files 下的程序。不支持共享运行环境或当前用户可改写的程序。',
     'app_session_stop_failed': '无法确认分应用代理已停用。请先断开 VPN，再重试。',
@@ -139,7 +143,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
   'zh_TW': {
     'app_session_unsupported':
         '目前的 Windows 或 Usque Agent 版本不支援個別應用程式代理。您仍可儲存清單並使用 VPN。',
-    'app_session_policy_check': '在 Windows 終端機檢查兩項路由原則。以下命令只會顯示目前設定。',
+    'app_session_policy_check':
+        '在 Windows 終端機執行以下唯讀命令。Usque 可辨識英文、簡體中文及繁體中文的查詢結果。',
     'app_session_picker': '選擇應用程式 (.exe)',
     'app_session_add': '新增應用程式',
     'app_session_title': '這次連線',
@@ -152,6 +157,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_save': '請先儲存清單，再為這次連線啟用。',
     'app_session_empty': '請在「直連」中新增應用程式並儲存。此模式下，兩份清單都有的應用程式會走通道。',
     'app_session_limit': '這次連線每份清單最多 {count} 個應用程式，路徑合計不得超過 48 KiB。',
+    'app_session_paths': '每個應用程式的路徑都必須不同，且只能使用 ASCII 字元，不可包含 ~。只有大小寫不同的路徑視為重複。',
     'app_session_review': '將允許 {count} 個應用程式直接連線',
     'app_session_lifetime': '僅適用於新連線。請重新開啟相關應用程式。中斷 VPN 或切換網路後會停用個別應用程式代理。',
     'app_session_stop': '停用個別應用程式代理',
@@ -161,7 +167,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         '即使已開啟 Kill Switch，「直連」中的應用程式仍可在 VPN 通道外連線。網站可以看到你的原始 IP 位址。其他應用程式仍走通道。',
     'app_session_include': '此模式下，「代理」優先於「直連」。只有「直連」清單中未列入「代理」的應用程式會略過通道。',
     'app_session_policies':
-        '需由系統管理員為 IPv4 和 IPv6 啟用 Windows 路由原則。Usque 不會變更這兩項系統設定。',
+        '無法確認 Windows 是否已為 IPv4 和 IPv6 同時啟用路由原則。請洽系統管理員確認。Usque 不會變更這兩項設定。',
     'app_session_image':
         '無法驗證所有應用程式。請選擇安裝在 Program Files 下的程式。不支援共用執行環境或目前使用者可改寫的程式。',
     'app_session_stop_failed': '無法確認個別應用程式代理已停用。請先中斷 VPN 再重試。',
@@ -197,7 +203,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
   'zh_HK': {
     'app_session_unsupported':
         '目前的 Windows 或 Usque Agent 版本不支援個別應用程式代理。你仍可儲存清單並使用 VPN。',
-    'app_session_policy_check': '在 Windows 終端機檢查兩項路由原則。以下指令只會顯示目前設定。',
+    'app_session_policy_check':
+        '在 Windows 終端機執行以下唯讀指令。Usque 可識別英文、簡體中文及繁體中文的查詢結果。',
     'app_session_picker': '選擇應用程式 (.exe)',
     'app_session_add': '加入應用程式',
     'app_session_title': '今次連線',
@@ -210,6 +217,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_save': '請先儲存清單，再為今次連線啟用。',
     'app_session_empty': '請在「直連」加入應用程式並儲存。此模式下，兩份清單均有的應用程式會經通道連線。',
     'app_session_limit': '今次連線每份清單最多可有 {count} 個應用程式，路徑合計不得超過 48 KiB。',
+    'app_session_paths': '每個應用程式的路徑必須不同，只可使用 ASCII 字元，且不可包含 ~。只有大小寫不同的路徑會視為重複。',
     'app_session_review': '將允許 {count} 個應用程式直連',
     'app_session_lifetime': '只適用於新連線。請重新開啟相關應用程式。中斷 VPN 或切換網絡後，按應用程式代理會停用。',
     'app_session_stop': '停用按應用程式代理',
@@ -219,7 +227,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         '即使已開啟 Kill Switch，「直連」內的應用程式仍可在 VPN 通道外連線。網站可以看見你的原有 IP 地址。其他應用程式仍經通道連線。',
     'app_session_include': '此模式下，「代理」優先於「直連」。只有「直連」清單中沒有列入「代理」的應用程式會繞過通道。',
     'app_session_policies':
-        '需要管理員為 IPv4 和 IPv6 啟用 Windows 路由原則。Usque 不會更改這兩項系統設定。',
+        '未能確認 Windows 是否已為 IPv4 和 IPv6 同時啟用路由原則。請聯絡管理員核對。Usque 不會更改這兩項設定。',
     'app_session_image':
         '未能驗證所有應用程式。請選擇安裝在 Program Files 內的程式。不支援共用執行環境或目前用戶可改寫的程式。',
     'app_session_stop_failed': '未能確認按應用程式代理已停用。請先中斷 VPN 再重試。',
@@ -256,7 +264,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'この Windows または Usque Agent のバージョンではアプリごとのプロキシを利用できません。リストの保存と VPN の利用は引き続き可能です。',
     'app_session_policy_check':
-        'Windows ターミナルで両方の設定を確認してください。次のコマンドは現在の値を表示するだけです。',
+        'Windows ターミナルで次の読み取り専用コマンドを実行してください。Usque は英語、簡体字中国語、繁体字中国語の結果を読み取れます。',
     'app_session_picker': 'アプリを選択 (.exe)',
     'app_session_add': 'アプリを追加',
     'app_session_title': '今回の接続',
@@ -270,6 +278,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_empty':
         '「直接接続」にアプリを追加して保存してください。このモードでは両方のリストにあるアプリはトンネルを通ります。',
     'app_session_limit': '今回は各リスト最大 {count} 個、パスの合計は 48 KiB までです。',
+    'app_session_paths':
+        'アプリごとに異なるパスを指定してください。使えるのは ~ を除く ASCII 文字のみです。大文字と小文字だけが異なるパスは重複と見なされます。',
     'app_session_review': '直接接続を許可するアプリ · {count} 個',
     'app_session_lifetime':
         '新しい接続にのみ適用されます。アプリを開き直してください。VPN を切断するかネットワークを変更すると終了します。',
@@ -281,7 +291,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'このモードでは「Usque 経由」が「直接接続」より優先されます。「直接接続」のみにあるアプリがトンネルを迂回します。',
     'app_session_policies':
-        '管理者が Windows の IPv4 と IPv6 の両方でルーティングポリシーを有効にする必要があります。Usque はこの設定を変更しません。',
+        'Windows の IPv4 と IPv6 の両方でルーティングポリシーが有効かどうかを確認できませんでした。管理者に確認を依頼してください。Usque がこれらの設定を変更することはありません。',
     'app_session_image':
         'すべてのアプリを確認できませんでした。Program Files にインストールされたプログラムを選んでください。共有ランタイムとユーザーが書き込める場所は対象外です。',
     'app_session_stop_failed': '停止を確認できませんでした。VPN を切断してから再度お試しください。',
@@ -320,7 +330,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         '현재 Windows 또는 Usque Agent 버전은 앱별 프록시를 지원하지 않습니다. 목록 저장과 VPN 사용은 가능합니다.',
     'app_session_policy_check':
-        'Windows 터미널에서 두 설정을 확인하세요. 다음 명령은 현재 값만 표시합니다.',
+        'Windows 터미널에서 다음 읽기 전용 명령을 실행하세요. Usque는 영어, 중국어 간체 및 번체로 표시된 결과를 인식합니다.',
     'app_session_picker': '앱 선택(.exe)',
     'app_session_add': '앱 추가',
     'app_session_title': '이번 연결',
@@ -334,6 +344,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_empty':
         '직접 연결에 앱을 추가하고 저장하세요. 이 모드에서는 두 목록에 모두 있는 앱이 터널을 사용합니다.',
     'app_session_limit': '이번 연결에서는 목록당 앱 {count}개까지, 전체 경로는 48 KiB까지 허용됩니다.',
+    'app_session_paths':
+        '앱마다 다른 경로를 지정하세요. ~를 제외한 ASCII 문자만 사용할 수 있습니다. 대소문자만 다른 경로는 중복으로 처리됩니다.',
     'app_session_review': '직접 연결을 허용할 앱 {count}개',
     'app_session_lifetime':
         '새 연결에만 적용됩니다. 앱을 다시 여세요. VPN 연결을 끊거나 네트워크를 변경하면 앱별 프록시가 종료됩니다.',
@@ -345,7 +357,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         '이 모드에서는 Usque 경유가 직접 연결보다 우선합니다. 직접 연결 목록에만 있는 앱이 터널을 우회합니다.',
     'app_session_policies':
-        '관리자가 Windows에서 IPv4 및 IPv6 라우팅 정책을 모두 켜야 합니다. Usque는 이 시스템 설정을 변경하지 않습니다.',
+        'Windows에서 IPv4와 IPv6 라우팅 정책이 모두 켜져 있는지 확인할 수 없습니다. 관리자에게 확인을 요청하세요. Usque는 이 설정을 변경하지 않습니다.',
     'app_session_image':
         '일부 앱을 확인하지 못했습니다. Program Files에 설치한 프로그램을 선택하세요. 공유 런타임과 사용자가 쓸 수 있는 위치는 지원하지 않습니다.',
     'app_session_stop_failed': '종료 여부를 확인할 수 없습니다. VPN 연결을 끊고 다시 시도하세요.',
@@ -384,7 +396,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Esta versión de Windows o del agente de Usque no admite el enrutamiento por aplicación. Puedes guardar listas y usar la VPN.',
     'app_session_policy_check':
-        'Comprueba ambos ajustes en Terminal de Windows. Estos comandos solo muestran los valores actuales.',
+        'Ejecuta estos comandos de solo lectura en Terminal de Windows. Usque reconoce los resultados en inglés, chino simplificado y chino tradicional.',
     'app_session_picker': 'Elegir aplicación (.exe)',
     'app_session_add': 'Añadir aplicación',
     'app_session_title': 'Esta conexión',
@@ -402,6 +414,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Añade aplicaciones a «Directo» y guarda. En este modo, las aplicaciones de ambas listas usan el túnel.',
     'app_session_limit':
         'Se admiten hasta {count} aplicaciones por lista y 48 KiB de rutas en total para esta conexión.',
+    'app_session_paths':
+        'Usa una ruta distinta para cada aplicación, solo con caracteres ASCII y sin ~. Las rutas que solo difieren en mayúsculas y minúsculas se consideran duplicadas.',
     'app_session_review':
         'Aplicaciones elegidas para conexión directa · {count}',
     'app_session_lifetime':
@@ -414,7 +428,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         '«A través de Usque» tiene prioridad. Solo las aplicaciones que estén exclusivamente en «Directo» omiten el túnel.',
     'app_session_policies':
-        'Un administrador debe activar las directivas de enrutamiento de Windows para IPv4 e IPv6. Usque conserva la configuración del sistema.',
+        'Usque no pudo confirmar si las directivas de enrutamiento de Windows están activadas para IPv4 e IPv6. Pide a un administrador que las revise. Usque no cambia estos ajustes.',
     'app_session_image':
         'No se pudieron verificar todas las aplicaciones. Elige programas instalados en Program Files. No se admiten entornos de ejecución compartidos ni ubicaciones donde el usuario pueda escribir.',
     'app_session_stop_failed':
@@ -464,7 +478,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Esta versão do Windows ou do Usque Agent não oferece roteamento por aplicativo. Você ainda pode salvar listas e usar a VPN.',
     'app_session_policy_check':
-        'Confira as duas configurações no Terminal do Windows. Estes comandos apenas exibem os valores atuais.',
+        'Execute estes comandos somente leitura no Terminal do Windows. O Usque reconhece os resultados em inglês, chinês simplificado e chinês tradicional.',
     'app_session_picker': 'Escolher aplicativo (.exe)',
     'app_session_add': 'Adicionar aplicativo',
     'app_session_title': 'Esta conexão',
@@ -482,6 +496,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Adicione aplicativos a “Direto” e salve. Neste modo, os aplicativos presentes nas duas listas usam o túnel.',
     'app_session_limit':
         'Use até {count} aplicativos por lista e 48 KiB de caminhos no total para esta conexão.',
+    'app_session_paths':
+        'Use um caminho diferente para cada aplicativo, apenas com caracteres ASCII e sem ~. Caminhos que diferem só por maiúsculas e minúsculas são considerados duplicados.',
     'app_session_review':
         'Aplicativos selecionados para conexão direta · {count}',
     'app_session_lifetime':
@@ -494,7 +510,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         '“Via Usque” tem prioridade. Somente os aplicativos que aparecem apenas em “Direto” ignoram o túnel.',
     'app_session_policies':
-        'Um administrador precisa ativar as políticas de roteamento do Windows para IPv4 e IPv6. O Usque mantém essas configurações do sistema.',
+        'O Usque não conseguiu confirmar se as políticas de roteamento do Windows estão ativadas para IPv4 e IPv6. Peça a um administrador que as confira. O Usque não altera essas configurações.',
     'app_session_image':
         'Não foi possível verificar todos os aplicativos. Escolha programas instalados em Program Files. Ambientes de execução compartilhados e locais em que o usuário pode gravar não são compatíveis.',
     'app_session_stop_failed':
@@ -543,7 +559,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Cette version de Windows ou de l’agent Usque ne gère pas le routage par application. Vous pouvez toujours enregistrer des listes et utiliser le VPN.',
     'app_session_policy_check':
-        'Vérifiez les deux paramètres dans le Terminal Windows. Ces commandes affichent uniquement les valeurs actuelles.',
+        'Exécutez ces commandes en lecture seule dans le Terminal Windows. Usque reconnaît les résultats en anglais, en chinois simplifié et en chinois traditionnel.',
     'app_session_picker': 'Choisir une application (.exe)',
     'app_session_add': 'Ajouter une application',
     'app_session_title': 'Cette connexion',
@@ -562,6 +578,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Ajoutez des applications à « Connexion directe » et enregistrez. Les applications des deux listes restent dans le tunnel dans ce mode.',
     'app_session_limit':
         'Pour cette connexion, limitez chaque liste à {count} applications et les chemins à 48 Kio au total.',
+    'app_session_paths':
+        'Utilisez un chemin distinct par application, avec uniquement des caractères ASCII et sans ~. Les chemins qui ne diffèrent que par la casse sont considérés comme identiques.',
     'app_session_review':
         'Applications choisies pour un accès direct · {count}',
     'app_session_lifetime':
@@ -574,7 +592,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         '« Via Usque » est prioritaire. Seules les applications figurant exclusivement dans « Connexion directe » contournent le tunnel.',
     'app_session_policies':
-        'Un administrateur doit activer les stratégies de routage Windows pour IPv4 et IPv6. Usque laisse ces paramètres système inchangés.',
+        'Usque n’a pas pu confirmer que les stratégies de routage Windows sont activées pour IPv4 et IPv6. Demandez à un administrateur de les vérifier. Usque ne modifie pas ces paramètres.',
     'app_session_image':
         'Impossible de vérifier toutes les applications. Choisissez des programmes installés dans Program Files. Les environnements d’exécution partagés et les dossiers modifiables par l’utilisateur ne sont pas pris en charge.',
     'app_session_stop_failed':
@@ -625,7 +643,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Diese Version von Windows oder Usque Agent unterstützt kein App-Routing. Listen lassen sich weiterhin speichern und das VPN bleibt nutzbar.',
     'app_session_policy_check':
-        'Prüfe beide Einstellungen im Windows-Terminal. Die folgenden Befehle zeigen nur die aktuellen Werte an.',
+        'Diese Befehle im Windows-Terminal zeigen nur die aktuellen Einstellungen an. Usque erkennt Ergebnisse auf Englisch sowie in vereinfachtem und traditionellem Chinesisch.',
     'app_session_picker': 'Anwendung auswählen (.exe)',
     'app_session_add': 'App hinzufügen',
     'app_session_title': 'Diese Verbindung',
@@ -644,6 +662,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Fügen Sie unter „Direkt“ Apps hinzu und speichern Sie. Apps auf beiden Listen nutzen in diesem Modus den Tunnel.',
     'app_session_limit':
         'Pro Liste sind bis zu {count} Apps möglich. Die Pfade dürfen insgesamt 48 KiB belegen.',
+    'app_session_paths':
+        'Verwende für jede App einen eigenen Pfad mit ASCII-Zeichen ohne ~. Pfade, die sich nur in der Groß- und Kleinschreibung unterscheiden, gelten als identisch.',
     'app_session_review': 'Apps für den Direktzugriff · {count}',
     'app_session_lifetime':
         'Gilt für neue Verbindungen. Öffnen Sie die Apps erneut. Eine VPN-Trennung oder ein Netzwerkwechsel beendet den Proxy pro App.',
@@ -655,7 +675,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         '„Über Usque“ hat Vorrang. Nur Apps, die ausschließlich unter „Direkt“ stehen, umgehen den Tunnel.',
     'app_session_policies':
-        'Ein Administrator muss die Windows-Routingrichtlinien für IPv4 und IPv6 aktivieren. Usque ändert diese Systemeinstellungen nicht.',
+        'Usque konnte nicht feststellen, ob die Windows-Routingrichtlinien für IPv4 und IPv6 aktiviert sind. Bitte einen Administrator, beide zu prüfen. Usque ändert diese Einstellungen nicht.',
     'app_session_image':
         'Einige Apps konnten nicht überprüft werden. Wählen Sie unter Program Files installierte Programme. Gemeinsame Laufzeitumgebungen und für Benutzer beschreibbare Ordner werden nicht unterstützt.',
     'app_session_stop_failed':
@@ -706,7 +726,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Deze versie van Windows of de Usque-agent ondersteunt geen routering per app. Je kunt nog steeds lijsten opslaan en de VPN gebruiken.',
     'app_session_policy_check':
-        'Controleer beide instellingen in Windows Terminal. Deze opdrachten tonen alleen de huidige waarden.',
+        'Voer deze opdrachten uit in Windows Terminal om de instellingen alleen te bekijken. Usque herkent resultaten in het Engels, vereenvoudigd Chinees en traditioneel Chinees.',
     'app_session_picker': 'Toepassing kiezen (.exe)',
     'app_session_add': 'App toevoegen',
     'app_session_title': 'Deze verbinding',
@@ -725,6 +745,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Voeg apps toe aan ‘Rechtstreeks’ en sla op. Apps op beide lijsten blijven in deze modus in de tunnel.',
     'app_session_limit':
         'Gebruik maximaal {count} apps per lijst en in totaal 48 KiB aan paden voor deze verbinding.',
+    'app_session_paths':
+        'Gebruik voor elke app een ander pad met alleen ASCII-tekens en zonder ~. Verschillen tussen hoofdletters en kleine letters tellen niet mee.',
     'app_session_review': 'Apps voor rechtstreekse toegang · {count}',
     'app_session_lifetime':
         'Geldt voor nieuwe verbindingen. Open de apps opnieuw. De proxy per app stopt als je de VPN verbreekt of van netwerk wisselt.',
@@ -736,7 +758,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         '‘Via Usque’ heeft voorrang. Alleen apps die uitsluitend onder ‘Rechtstreeks’ staan, omzeilen de tunnel.',
     'app_session_policies':
-        'Een beheerder moet het Windows-routeringsbeleid voor IPv4 en IPv6 inschakelen. Usque laat deze systeeminstellingen ongewijzigd.',
+        'Usque kon niet vaststellen of het Windows-routeringsbeleid voor zowel IPv4 als IPv6 is ingeschakeld. Vraag een beheerder dit te controleren. Usque wijzigt deze instellingen niet.',
     'app_session_image':
         'Sommige apps konden niet worden gecontroleerd. Kies programma’s die in Program Files zijn geïnstalleerd. Gedeelde runtimes en mappen waarin gebruikers kunnen schrijven worden niet ondersteund.',
     'app_session_stop_failed':
@@ -786,7 +808,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Questa versione di Windows o di Usque Agent non supporta il routing per app. Puoi comunque salvare gli elenchi e usare la VPN.',
     'app_session_policy_check':
-        'Controlla entrambe le impostazioni in Terminale Windows. Questi comandi mostrano solo i valori attuali.',
+        'Esegui questi comandi di sola lettura in Terminale Windows. Usque riconosce i risultati in inglese, cinese semplificato e cinese tradizionale.',
     'app_session_picker': 'Scegli applicazione (.exe)',
     'app_session_add': 'Aggiungi app',
     'app_session_title': 'Questa connessione',
@@ -804,6 +826,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Aggiungi app a «Diretto» e salva. In questa modalità le app presenti in entrambi gli elenchi restano nel tunnel.',
     'app_session_limit':
         'Usa fino a {count} app per elenco e 48 KiB di percorsi in totale per questa connessione.',
+    'app_session_paths':
+        'Usa un percorso diverso per ogni app, solo con caratteri ASCII e senza ~. I percorsi che differiscono solo per maiuscole e minuscole sono considerati duplicati.',
     'app_session_review': 'App scelte per la connessione diretta · {count}',
     'app_session_lifetime':
         'Si applica alle nuove connessioni. Riapri le app. Il proxy per app si disattiva se disconnetti la VPN o cambi rete.',
@@ -815,7 +839,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         '«Tramite Usque» ha la precedenza. Solo le app presenti esclusivamente in «Diretto» aggirano il tunnel.',
     'app_session_policies':
-        'Un amministratore deve abilitare i criteri di routing di Windows per IPv4 e IPv6. Usque lascia invariate queste impostazioni di sistema.',
+        'Usque non ha potuto verificare se i criteri di routing di Windows sono attivi per IPv4 e IPv6. Chiedi a un amministratore di controllarli. Usque non modifica queste impostazioni.',
     'app_session_image':
         'Impossibile verificare tutte le app. Scegli programmi installati in Program Files. Gli ambienti di esecuzione condivisi e le cartelle modificabili dall’utente non sono supportati.',
     'app_session_stop_failed':
@@ -865,7 +889,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Текущая версия Windows или агента Usque не поддерживает маршрутизацию по приложениям. Вы по-прежнему можете сохранять списки и пользоваться VPN.',
     'app_session_policy_check':
-        'Проверьте оба параметра в Терминале Windows. Эти команды только показывают текущие значения.',
+        'Выполните эти команды в Терминале Windows. Они только показывают настройки. Usque распознаёт результаты на английском и китайском языках, включая упрощённое и традиционное письмо.',
     'app_session_picker': 'Выбрать приложение (.exe)',
     'app_session_add': 'Добавить приложение',
     'app_session_title': 'Текущее подключение',
@@ -884,6 +908,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Добавьте приложения в «Напрямую» и сохраните. В этом режиме приложения из обоих списков используют туннель.',
     'app_session_limit':
         'До {count} приложений в каждом списке. Суммарный размер путей для этого подключения не должен превышать 48 КиБ.',
+    'app_session_paths':
+        'Для каждого приложения укажите отдельный путь, используя только символы ASCII без ~. Пути, различающиеся только регистром, считаются одинаковыми.',
     'app_session_review': 'Приложений для прямого подключения · {count}',
     'app_session_lifetime':
         'Действует для новых соединений. Перезапустите приложения. При отключении VPN или смене сети прокси по приложениям отключится.',
@@ -895,7 +921,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'Список «Через Usque» имеет приоритет. Только приложения, которые есть исключительно в списке «Напрямую», обходят туннель.',
     'app_session_policies':
-        'Администратор должен включить политики маршрутизации Windows для IPv4 и IPv6. Usque не меняет эти системные настройки.',
+        'Приложению Usque не удалось подтвердить, что в Windows включены политики маршрутизации для IPv4 и IPv6. Попросите администратора проверить их. Usque не меняет эти параметры.',
     'app_session_image':
         'Не удалось проверить все приложения. Выберите программы из Program Files. Общие среды выполнения и каталоги с правом записи для пользователя не поддерживаются.',
     'app_session_stop_failed':
@@ -944,7 +970,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Ця версія Windows або агента Usque не підтримує маршрутизацію за програмами. Ви можете зберігати списки й користуватися VPN.',
     'app_session_policy_check':
-        'Перевірте обидва параметри в Терміналі Windows. Ці команди лише показують поточні значення.',
+        'Виконайте ці команди в Терміналі Windows. Вони лише показують налаштування. Usque розпізнає результати англійською та китайською мовами зі спрощеним і традиційним письмом.',
     'app_session_picker': 'Вибрати програму (.exe)',
     'app_session_add': 'Додати програму',
     'app_session_title': 'Поточне з’єднання',
@@ -963,6 +989,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Додайте програми до списку «Напряму» й збережіть його. У цьому режимі програми з обох списків використовують тунель.',
     'app_session_limit':
         'До {count} програм у кожному списку. Загальний розмір шляхів для цього з’єднання не має перевищувати 48 КіБ.',
+    'app_session_paths':
+        'Для кожної програми вкажіть окремий шлях лише із символів ASCII без ~. Шляхи, що відрізняються лише регістром, вважаються однаковими.',
     'app_session_review': 'Програм для прямого з’єднання · {count}',
     'app_session_lifetime':
         'Діє для нових з’єднань. Перезапустіть програми. Після відключення VPN або зміни мережі проксі для окремих програм вимкнеться.',
@@ -974,7 +1002,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'Список «Через Usque» має пріоритет. Тунель обходять лише програми, які є тільки в списку «Напряму».',
     'app_session_policies':
-        'Адміністратор має ввімкнути політики маршрутизації Windows для IPv4 та IPv6. Usque не змінює ці системні налаштування.',
+        'Програмі Usque не вдалося підтвердити, що у Windows увімкнено політики маршрутизації для IPv4 та IPv6. Попросіть адміністратора перевірити їх. Usque не змінює ці налаштування.',
     'app_session_image':
         'Не вдалося перевірити всі програми. Виберіть програми з Program Files. Спільні середовища виконання й теки з правом запису для користувача не підтримуються.',
     'app_session_stop_failed':
@@ -1023,7 +1051,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Ta wersja systemu Windows lub agenta Usque nie obsługuje routingu dla aplikacji. Nadal możesz zapisywać listy i korzystać z VPN.',
     'app_session_policy_check':
-        'Sprawdź oba ustawienia w Terminalu Windows. Poniższe polecenia tylko wyświetlają bieżące wartości.',
+        'Uruchom te polecenia w Terminalu Windows. Służą tylko do odczytu. Usque rozpoznaje wyniki w języku angielskim oraz w uproszczonym i tradycyjnym języku chińskim.',
     'app_session_picker': 'Wybierz aplikację (.exe)',
     'app_session_add': 'Dodaj aplikację',
     'app_session_title': 'Bieżące połączenie',
@@ -1043,6 +1071,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Dodaj aplikacje do listy „Bezpośrednio” i zapisz. Aplikacje obecne na obu listach korzystają w tym trybie z tunelu.',
     'app_session_limit':
         'Limit na listę wynosi {count} aplikacji. Łączny rozmiar ścieżek dla tego połączenia to maksymalnie 48 KiB.',
+    'app_session_paths':
+        'Użyj osobnej ścieżki dla każdej aplikacji. Dozwolone są tylko znaki ASCII bez ~. Ścieżki różniące się wyłącznie wielkością liter są traktowane jako identyczne.',
     'app_session_review': 'Aplikacje do połączenia bezpośredniego · {count}',
     'app_session_lifetime':
         'Dotyczy nowych połączeń. Uruchom aplikacje ponownie. Rozłączenie VPN lub zmiana sieci wyłącza proxy według aplikacji.',
@@ -1054,7 +1084,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'Lista „Przez Usque” ma pierwszeństwo. Tunel omijają tylko aplikacje znajdujące się wyłącznie na liście „Bezpośrednio”.',
     'app_session_policies':
-        'Administrator musi włączyć zasady routingu systemu Windows dla IPv4 i IPv6. Usque nie zmienia tych ustawień systemu.',
+        'Usque nie może potwierdzić, czy zasady routingu systemu Windows są włączone dla IPv4 i IPv6. Poproś administratora o ich sprawdzenie. Usque nie zmienia tych ustawień.',
     'app_session_image':
         'Nie udało się zweryfikować wszystkich aplikacji. Wybierz programy z Program Files. Współdzielone środowiska uruchomieniowe i foldery z prawem zapisu dla użytkownika nie są obsługiwane.',
     'app_session_stop_failed':
@@ -1102,7 +1132,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'این نسخهٔ Windows یا عامل Usque از مسیریابی برنامه‌ها پشتیبانی نمی‌کند. همچنان می‌توانید فهرست‌ها را ذخیره و از VPN استفاده کنید.',
     'app_session_policy_check':
-        'هر دو تنظیم فعال را در Windows Terminal بررسی کنید. این دستورها فقط مقادیر فعلی را نمایش می‌دهند.',
+        'این دستورهای فقط‌خواندنی را در Windows Terminal اجرا کنید. Usque می‌تواند نتایج را به زبان انگلیسی، چینی ساده‌شده و چینی سنتی بخواند.',
     'app_session_picker': 'انتخاب برنامه (.exe)',
     'app_session_add': 'افزودن برنامه',
     'app_session_title': 'این اتصال',
@@ -1120,6 +1150,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'برنامه‌ها را به فهرست «مستقیم» اضافه و ذخیره کنید. در این حالت برنامه‌های مشترک هر دو فهرست از تونل استفاده می‌کنند.',
     'app_session_limit':
         'در هر فهرست حداکثر {count} برنامه قرار دهید. اندازه کل مسیرها برای این اتصال نباید بیشتر از ۴۸ کیبی‌بایت باشد.',
+    'app_session_paths':
+        'برای هر برنامه مسیر متفاوتی با نویسه‌های ASCII و بدون علامت ~ انتخاب کنید. مسیرهایی که فقط در بزرگی و کوچکی حروف تفاوت دارند تکراری محسوب می‌شوند.',
     'app_session_review': 'برنامه‌های انتخاب‌شده برای اتصال مستقیم · {count}',
     'app_session_lifetime':
         'فقط برای اتصال‌های جدید اعمال می‌شود. برنامه‌ها را دوباره باز کنید. با قطع VPN یا تغییر شبکه، پروکسی به‌ازای برنامه متوقف می‌شود.',
@@ -1131,7 +1163,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'اولویت با «از طریق Usque» است. فقط برنامه‌هایی که تنها در فهرست «مستقیم» هستند از تونل عبور نمی‌کنند.',
     'app_session_policies':
-        'مدیر سیستم باید سیاست‌های مسیریابی Windows را برای IPv4 و IPv6 فعال کند. Usque این تنظیمات سیستم را تغییر نمی‌دهد.',
+        'Usque نتوانست تأیید کند که سیاست‌های مسیریابی Windows برای هر دو پروتکل IPv4 و IPv6 فعال هستند. از مدیر سیستم بخواهید آن‌ها را بررسی کند. Usque این تنظیمات را تغییر نمی‌دهد.',
     'app_session_image':
         'تأیید همه برنامه‌ها ممکن نشد. برنامه‌های نصب‌شده در Program Files را انتخاب کنید. محیط‌های اجرای مشترک و پوشه‌های قابل‌نوشتن برای کاربر پشتیبانی نمی‌شوند.',
     'app_session_stop_failed':
@@ -1180,7 +1212,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'لا يدعم هذا الإصدار من Windows أو وكيل Usque التوجيه حسب التطبيق. لا يزال بإمكانك حفظ القوائم واستخدام VPN.',
     'app_session_policy_check':
-        'تحقّق من الإعدادين في Windows Terminal. تعرض هذه الأوامر القيم الحالية فقط.',
+        'شغّل أوامر القراءة فقط التالية في Windows Terminal. يتعرّف Usque على النتائج بالإنجليزية والصينية المبسطة والصينية التقليدية.',
     'app_session_picker': 'اختيار تطبيق (.exe)',
     'app_session_add': 'إضافة تطبيق',
     'app_session_title': 'هذا الاتصال',
@@ -1196,6 +1228,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'أضف تطبيقات إلى قائمة «مباشر» واحفظها. تبقى التطبيقات الموجودة في القائمتين داخل النفق في هذا الوضع.',
     'app_session_limit':
         'الحد الأقصى لكل قائمة هو {count} من التطبيقات، وحجم المسارات مجتمعة لهذا الاتصال لا يتجاوز 48 KiB.',
+    'app_session_paths':
+        'استخدم مسارًا مختلفًا لكل تطبيق بأحرف ASCII فقط من دون الرمز ~. تُعدّ المسارات التي تختلف في حالة الأحرف فقط مكررة.',
     'app_session_review': 'التطبيقات المحددة للاتصال المباشر · {count}',
     'app_session_lifetime':
         'ينطبق على الاتصالات الجديدة. أعد فتح التطبيقات. يتوقف الوكيل لكل تطبيق عند قطع اتصال VPN أو تغيير الشبكة.',
@@ -1207,7 +1241,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'الأولوية لقائمة «عبر Usque». لا يتجاوز النفق إلا التطبيقات الموجودة في قائمة «مباشر» وحدها.',
     'app_session_policies':
-        'يجب على المسؤول تفعيل سياسات التوجيه في Windows لكل من IPv4 وIPv6. يترك Usque إعدادات النظام هذه كما هي.',
+        'تعذّر على Usque التأكد من تفعيل سياسات التوجيه في Windows لكلّ من IPv4 وIPv6. اطلب من المسؤول التحقق منها. لا يغيّر Usque هذه الإعدادات.',
     'app_session_image':
         'تعذر التحقق من جميع التطبيقات. اختر برامج مثبّتة في Program Files. بيئات التشغيل المشتركة والمجلدات التي يملك المستخدم إذن الكتابة فيها غير مدعومة.',
     'app_session_stop_failed':
@@ -1255,7 +1289,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Versi Windows atau Agen Usque ini tidak mendukung perutean per aplikasi. Anda tetap dapat menyimpan daftar dan menggunakan VPN.',
     'app_session_policy_check':
-        'Periksa kedua pengaturan di Terminal Windows. Perintah berikut hanya menampilkan nilai saat ini.',
+        'Jalankan perintah baca saja berikut di Terminal Windows. Usque mengenali hasil dalam bahasa Inggris, Mandarin Sederhana, dan Mandarin Tradisional.',
     'app_session_picker': 'Pilih aplikasi (.exe)',
     'app_session_add': 'Tambah aplikasi',
     'app_session_title': 'Koneksi ini',
@@ -1274,6 +1308,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Tambahkan aplikasi ke daftar Langsung lalu simpan. Dalam mode ini, aplikasi yang ada di kedua daftar tetap melalui terowongan.',
     'app_session_limit':
         'Gunakan maksimal {count} aplikasi per daftar dengan total jalur berkas hingga 48 KiB untuk koneksi ini.',
+    'app_session_paths':
+        'Gunakan jalur berbeda untuk setiap aplikasi, hanya dengan karakter ASCII dan tanpa ~. Jalur yang hanya berbeda huruf besar dan kecil dianggap sama.',
     'app_session_review':
         'Aplikasi yang dipilih untuk koneksi langsung · {count}',
     'app_session_lifetime':
@@ -1286,7 +1322,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'Daftar Melalui Usque diutamakan. Hanya aplikasi yang tercantum di daftar Langsung saja yang melewati VPN secara langsung.',
     'app_session_policies':
-        'Administrator harus mengaktifkan kebijakan perutean Windows untuk IPv4 dan IPv6. Usque tidak mengubah pengaturan sistem ini.',
+        'Usque tidak dapat memastikan apakah kebijakan perutean Windows aktif untuk IPv4 dan IPv6. Minta administrator memeriksa keduanya. Usque tidak mengubah pengaturan ini.',
     'app_session_image':
         'Sebagian aplikasi tidak dapat diverifikasi. Pilih program yang terpasang di Program Files. Lingkungan eksekusi bersama dan lokasi yang bisa ditulisi pengguna tidak didukung.',
     'app_session_stop_failed':
@@ -1335,7 +1371,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Phiên bản Windows hoặc Usque Agent này không hỗ trợ định tuyến theo ứng dụng. Bạn vẫn có thể lưu danh sách và sử dụng VPN.',
     'app_session_policy_check':
-        'Kiểm tra cả hai cài đặt trong Windows Terminal. Các lệnh này chỉ hiển thị giá trị hiện tại.',
+        'Chạy các lệnh chỉ đọc sau trong Windows Terminal. Usque nhận diện được kết quả bằng tiếng Anh, tiếng Trung giản thể và tiếng Trung phồn thể.',
     'app_session_picker': 'Chọn ứng dụng (.exe)',
     'app_session_add': 'Thêm ứng dụng',
     'app_session_title': 'Kết nối này',
@@ -1352,6 +1388,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Thêm ứng dụng vào danh sách Trực tiếp rồi lưu. Ở chế độ này, ứng dụng có trong cả hai danh sách vẫn đi qua đường hầm.',
     'app_session_limit':
         'Mỗi danh sách có tối đa {count} ứng dụng và tổng dung lượng đường dẫn cho kết nối này không quá 48 KiB.',
+    'app_session_paths':
+        'Dùng đường dẫn riêng cho từng ứng dụng, chỉ chứa ký tự ASCII và không có dấu ~. Các đường dẫn chỉ khác nhau về chữ hoa và chữ thường được xem là trùng nhau.',
     'app_session_review': 'Ứng dụng được chọn để kết nối trực tiếp · {count}',
     'app_session_lifetime':
         'Áp dụng cho kết nối mới. Hãy mở lại ứng dụng. Proxy theo ứng dụng sẽ dừng khi ngắt VPN hoặc đổi mạng.',
@@ -1363,7 +1401,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'Danh sách Qua Usque được ưu tiên. Chỉ ứng dụng nằm riêng trong danh sách Trực tiếp mới đi ngoài đường hầm.',
     'app_session_policies':
-        'Quản trị viên cần bật chính sách định tuyến Windows cho cả IPv4 và IPv6. Usque giữ nguyên các cài đặt hệ thống này.',
+        'Usque không thể xác nhận chính sách định tuyến Windows đã được bật cho cả IPv4 và IPv6. Hãy nhờ quản trị viên kiểm tra. Usque không thay đổi các cài đặt này.',
     'app_session_image':
         'Không thể xác minh tất cả ứng dụng. Chọn chương trình đã cài trong Program Files. Không hỗ trợ môi trường chạy dùng chung và vị trí người dùng có thể ghi.',
     'app_session_stop_failed':
@@ -1413,7 +1451,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Bu Windows veya Usque Agent sürümü uygulama bazında yönlendirmeyi desteklemiyor. Yine de listeleri kaydedebilir ve VPN kullanabilirsiniz.',
     'app_session_policy_check':
-        'Windows Terminali’nde iki ayarı da kontrol edin. Bu komutlar yalnızca mevcut değerleri gösterir.',
+        'Bu salt okunur komutları Windows Terminali’nde çalıştırın. Usque İngilizce, Basitleştirilmiş Çince ve Geleneksel Çince sonuçları okuyabilir.',
     'app_session_picker': 'Uygulama seç (.exe)',
     'app_session_add': 'Uygulama ekle',
     'app_session_title': 'Bu bağlantı',
@@ -1430,6 +1468,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Doğrudan listesine uygulama ekleyip kaydedin. Bu modda her iki listede de olan uygulamalar tüneli kullanır.',
     'app_session_limit':
         'Her listede en fazla {count} uygulama olabilir. Bu bağlantıdaki yolların toplam boyutu 48 KiB’ı geçemez.',
+    'app_session_paths':
+        'Her uygulama için yalnızca ASCII karakterlerinden oluşan ve ~ içermeyen farklı bir yol kullanın. Yalnızca büyük ve küçük harf farkı olan yollar aynı kabul edilir.',
     'app_session_review':
         'Doğrudan bağlantı için seçilen uygulamalar · {count}',
     'app_session_lifetime':
@@ -1442,7 +1482,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'Usque üzerinden listesi önceliklidir. Yalnızca Doğrudan listesinde bulunan uygulamalar tüneli atlar.',
     'app_session_policies':
-        'Yönetici, IPv4 ve IPv6 için Windows yönlendirme ilkelerini etkinleştirmelidir. Usque bu sistem ayarlarını değiştirmez.',
+        'Usque, Windows yönlendirme ilkelerinin hem IPv4 hem de IPv6 için etkin olduğunu doğrulayamadı. Yöneticinizden iki ayarı da kontrol etmesini isteyin. Usque bu ayarları değiştirmez.',
     'app_session_image':
         'Tüm uygulamalar doğrulanamadı. Program Files altındaki programları seçin. Paylaşılan çalışma ortamları ve kullanıcının yazabildiği konumlar desteklenmez.',
     'app_session_stop_failed':
@@ -1491,7 +1531,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unsupported':
         'Windows หรือ Usque Agent เวอร์ชันนี้ไม่รองรับการกำหนดเส้นทางแยกตามแอป คุณยังบันทึกรายการและใช้ VPN ได้',
     'app_session_policy_check':
-        'ตรวจสอบการตั้งค่าทั้งสองใน Windows Terminal คำสั่งเหล่านี้จะแสดงค่าปัจจุบันเท่านั้น',
+        'เรียกใช้คำสั่งแบบอ่านอย่างเดียวต่อไปนี้ใน Windows Terminal โดย Usque อ่านผลลัพธ์ที่เป็นภาษาอังกฤษ ภาษาจีนตัวย่อ และภาษาจีนตัวเต็มได้',
     'app_session_picker': 'เลือกแอป (.exe)',
     'app_session_add': 'เพิ่มแอป',
     'app_session_title': 'การเชื่อมต่อนี้',
@@ -1507,6 +1547,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'เพิ่มแอปในรายการเชื่อมต่อตรงแล้วบันทึก ในโหมดนี้แอปที่อยู่ในทั้งสองรายการจะยังใช้อุโมงค์',
     'app_session_limit':
         'การเชื่อมต่อนี้รองรับไม่เกิน {count} แอปต่อรายการ และเส้นทางไฟล์ทั้งหมดรวมกันไม่เกิน 48 KiB',
+    'app_session_paths':
+        'ใช้พาธที่ต่างกันสำหรับแต่ละแอป โดยใช้เฉพาะอักขระ ASCII และไม่มีเครื่องหมาย ~ พาธที่ต่างกันแค่ตัวพิมพ์เล็กกับตัวพิมพ์ใหญ่จะถือว่าซ้ำกัน',
     'app_session_review': 'แอปที่เลือกให้เชื่อมต่อโดยตรง · {count} แอป',
     'app_session_lifetime':
         'ใช้กับการเชื่อมต่อใหม่ โปรดเปิดแอปอีกครั้ง พร็อกซีรายแอปจะหยุดเมื่อยกเลิกการเชื่อมต่อ VPN หรือเปลี่ยนเครือข่าย',
@@ -1518,7 +1560,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_include':
         'รายการผ่าน Usque มีลำดับความสำคัญสูงกว่า เฉพาะแอปที่อยู่ในรายการเชื่อมต่อตรงเพียงรายการเดียวเท่านั้นที่จะข้ามอุโมงค์',
     'app_session_policies':
-        'ผู้ดูแลระบบต้องเปิดใช้นโยบายการกำหนดเส้นทางของ Windows สำหรับทั้ง IPv4 และ IPv6 โดย Usque จะคงการตั้งค่าระบบเหล่านี้ไว้',
+        'Usque ยืนยันไม่ได้ว่า Windows เปิดใช้นโยบายการกำหนดเส้นทางสำหรับทั้ง IPv4 และ IPv6 แล้ว โปรดขอให้ผู้ดูแลระบบตรวจสอบ Usque จะไม่เปลี่ยนแปลงการตั้งค่าเหล่านี้',
     'app_session_image':
         'ยืนยันแอปบางรายการไม่ได้ เลือกโปรแกรมที่ติดตั้งใน Program Files ไม่รองรับรันไทม์ที่ใช้ร่วมกันหรือตำแหน่งที่ผู้ใช้เขียนไฟล์ได้',
     'app_session_stop_failed':

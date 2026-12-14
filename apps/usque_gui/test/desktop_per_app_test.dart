@@ -387,6 +387,37 @@ void main() {
       );
     });
 
+    test('a Windows review folds only eligible ASCII paths', () {
+      const protected = r'C:\Apps\Key.exe';
+      const duplicate = r'C:\APPS\KEY.EXE';
+      // U+212A is the Kelvin sign. Full Unicode lowercasing maps it to k.
+      const nonAscii = 'C:\\Apps\\\u212Aey.exe';
+
+      DesktopPerAppReview review(PerAppMode mode, List<String> apps) =>
+          DesktopPerAppReview(
+            DesktopPerAppDraft(
+              revision: 'saved',
+              settings: PerAppProxySettings(
+                mode: mode,
+                packageNames: apps,
+                bypassPackageNames: const [duplicate, _direct],
+              ),
+            ),
+          );
+
+      final overlap = review(PerAppMode.include, [protected]);
+      expect(overlap.direct, [_direct]);
+      expect(overlap.fits(16), isTrue);
+      final mixed = review(PerAppMode.include, [nonAscii]);
+      expect(mixed.direct, [duplicate, _direct]);
+      expect(mixed.fits(16), isFalse);
+      expect(
+        review(PerAppMode.include, [duplicate, protected]).fits(16),
+        isFalse,
+      );
+      expect(review(PerAppMode.exclude, [nonAscii]).fits(16), isTrue);
+    });
+
     test(
       'a saved list cannot activate without a fresh session receipt',
       () async {
@@ -980,31 +1011,49 @@ void main() {
       },
     );
 
-    sessionTest(
-      'policy guidance only shows read-only commands and never retries an action',
-      (tester) async {
-        final engine = _SessionEngine()..needsPolicies = true;
-        await open(tester, engine, locale: LocalePreference.arabic);
-        await click(tester, 'per-app-review');
-        await click(tester, 'per-app-confirm');
-        await tester.pump(const Duration(seconds: 4));
-        await tester.pumpAndSettle();
-        final hint = find.byWidgetPredicate(
-          (w) => w is SelectableText && w.data?.startsWith('netsh ') == true,
-        );
-        final text = tester.widget<SelectableText>(hint);
-        expect(text.textDirection, TextDirection.ltr);
-        expect(
-          text.data,
-          'netsh interface ipv4 show global store=active\nnetsh interface ipv6 show global store=active',
-        );
-        expect(engine.changes, 1);
-        expect(find.textContaining('private path'), findsNothing);
-        expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
-        expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
-      },
-    );
+    for (final locale in LocalePreference.values.where(
+      (s) => s != LocalePreference.system,
+    )) {
+      sessionTest(
+        'policy guidance in $locale is read-only and never retries an action',
+        (tester) async {
+          await tester.binding.setSurfaceSize(const Size(550, 850));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          final engine = _SessionEngine()..needsPolicies = true;
+          await open(tester, engine, locale: locale);
+          await click(tester, 'per-app-review');
+          await click(tester, 'per-app-confirm');
+          await tester.pump(const Duration(seconds: 4));
+          await tester.pumpAndSettle();
+          final strings = tester
+              .widget<PerAppProxyScreen>(find.byType(PerAppProxyScreen))
+              .controller
+              .strings;
+          expect(
+            find.text(strings.get('app_session_policies')),
+            findsOneWidget,
+          );
+          expect(
+            find.text(strings.get('app_session_policy_check')),
+            findsOneWidget,
+          );
+          final hint = find.byWidgetPredicate(
+            (w) => w is SelectableText && w.data?.startsWith('netsh ') == true,
+          );
+          final text = tester.widget<SelectableText>(hint);
+          expect(text.textDirection, TextDirection.ltr);
+          expect(
+            text.data,
+            'netsh interface ipv4 show global store=active\nnetsh interface ipv6 show global store=active',
+          );
+          expect(engine.changes, 1);
+          expect(find.textContaining('private path'), findsNothing);
+          expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
 
     sessionTest(
       'the Windows picker returns a path without enabling or saving',
@@ -1121,6 +1170,45 @@ void main() {
           await finish(active);
           expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
           expect(find.byKey(const ValueKey('per-app-review')), findsOneWidget);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+
+    for (final paths in [
+      [_direct, _direct.toUpperCase()],
+      [r'C:\PROGRA~1\Browser\client.exe'],
+      [r'C:\Program Files\程序\client.exe'],
+    ]) {
+      sessionTest(
+        'an unsupported Windows path stays editable for ${paths.last}',
+        (tester) async {
+          final engine = _SessionEngine()
+            ..selection = PerAppProxySettings(
+              mode: PerAppMode.exclude,
+              bypassPackageNames: paths,
+            );
+          await open(tester, engine);
+          expect(
+            tester
+                .widget<FilledButton>(
+                  find.byKey(const ValueKey('per-app-review')),
+                )
+                .onPressed,
+            isNull,
+          );
+          expect(find.textContaining('ASCII'), findsOneWidget);
+          expect(
+            tester
+                .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+                .onPressed,
+            isNotNull,
+          );
+          for (final path in paths) {
+            expect(find.text(path), findsOneWidget);
+          }
+          expect(engine.changes, 0);
+          expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
         },
       );

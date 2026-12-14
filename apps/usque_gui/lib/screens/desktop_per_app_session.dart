@@ -60,6 +60,8 @@ class DesktopPerAppSessionPanel extends StatelessWidget {
       DesktopPerAppPhase.ready when selection == null => strings.get(
         'app_session_save',
       ),
+      DesktopPerAppPhase.ready when selection!.hasUnsupportedPaths =>
+        strings.get('app_session_paths'),
       DesktopPerAppPhase.ready when selection!.direct.isEmpty => strings.get(
         'app_session_empty',
       ),

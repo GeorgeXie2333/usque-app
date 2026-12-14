@@ -35,6 +35,10 @@ lists from activation for one connection. In Through Usque mode, the editor
 can switch between protected and direct programs. A protected path is
 excluded from the displayed direct count, the editable direct list and
 the direct section of the review. The native picker returns a path only.
+Users can still edit and save a list containing non-ASCII paths, paths with
+`~` or case-only duplicates. These entries block activation when included
+in the review. A policy warning explains which Windows responses Usque
+can read and offers only read-only queries.
 The review dialog shows every direct path before activation. If the saved
 lists changed before confirmation, the editor requires a fresh read and a
 new review. A status refresh alone cannot repeat the action. If a list
