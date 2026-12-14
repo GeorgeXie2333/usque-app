@@ -199,6 +199,10 @@ fn write_diagnostic_bundle(
         })
     }).unwrap_or(serde_json::Value::Null);
     #[cfg(target_os = "linux")]
+    {
+        platform["service_at_export"] = serde_json::json!(crate::linux_service::observe());
+    }
+    #[cfg(target_os = "linux")]
     project_linux_platform(
         &mut platform,
         transport.linux_platform.as_ref(),
@@ -1162,6 +1166,8 @@ mod tests {
             }
             assert!(zip.contains("detail_availability"));
             assert!(zip.contains("startup_attempt"));
+            assert!(zip.contains("service_at_export"));
+            assert!(!zip.contains("/run/usque/"));
             assert!(zip.contains("platform-health.json"));
         }
     }

@@ -11,6 +11,7 @@ import 'package:usque/core/l10n/linux_desktop.dart';
 import 'package:usque/core/user_facing_errors.dart';
 import 'package:usque/core/usque_theme.dart';
 import 'package:usque/models/app_models.dart';
+import 'package:usque/models/diagnostics_models.dart';
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/services/desktop_engine_client.dart';
 import 'package:usque/services/desktop_engine_transport.dart';
@@ -280,6 +281,135 @@ void main() {
       expect(catalog.values.every((value) => value.trim().isNotEmpty), isTrue);
     }
   });
+
+  test(
+    'service hints survive snapshot readback without exposing arbitrary details',
+    () {
+      final controller = AppController(_ServiceEngine());
+      addTearDown(controller.dispose);
+      for (final locale in [
+        LocalePreference.english,
+        LocalePreference.simplifiedChinese,
+      ]) {
+        controller.localePreference = locale;
+        final strings = controller.strings;
+        for (final entry in const {
+          'LINUX_OSTREE_MANAGED': 'linux_ostree_hint',
+          'LINUX_SERVICE_NOT_INSTALLED': 'linux_service_install',
+          'LINUX_SERVICE_INCOMPATIBLE': 'linux_service_reinstall',
+          'LINUX_SERVICE_RUNTIME_MISSING': 'linux_service_runtime_missing',
+          'LINUX_SERVICE_SOCKET_MISSING': 'linux_service_socket_missing',
+          'LINUX_SERVICE_NOT_LISTENING': 'linux_service_not_listening',
+          'LINUX_SERVICE_HANDSHAKE': 'linux_service_handshake',
+          'LINUX_SERVICE_UNREACHABLE': 'diag_fail_AGENT_UNREACHABLE',
+        }.entries) {
+          controller.snapshot = EngineSnapshot(
+            phase: ConnectionPhase.error,
+            errorCode: 'LINUX_PLATFORM_FAILED',
+            failure: TransportFailureInfo(
+              code: 'LINUX_PLATFORM_FAILED',
+              stage: 'tunnel_startup',
+              sanitizedDetail: entry.key,
+            ),
+          );
+          final direct = userFacingError(
+            strings,
+            EngineException(entry.key, 'private detail'),
+          );
+          expect(controller.lastError, direct);
+          expect(direct, contains(strings.get(entry.value)));
+          expect(direct, isNot(contains('private detail')));
+        }
+        expect(
+          userFacingFailure(
+            strings,
+            code: 'LINUX_PLATFORM_FAILED',
+            sanitizedDetail: 'LINUX_SERVICE_SOCKET_MISSING /private/detail',
+          ),
+          strings.get('linux_platform_failed'),
+        );
+      }
+    },
+  );
+
+  test(
+    'OSTree update leaves the active connection and verified download intact',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final engine = _ServiceEngine()
+        ..state = const LinuxServiceState(ostree: true);
+      final controller = AppController(engine);
+      addTearDown(controller.dispose);
+      controller.snapshot = const EngineSnapshot(
+        phase: ConnectionPhase.connected,
+      );
+      controller.updateResult = UpdateCheckResult(
+        available: true,
+        version: 'v0.4.1',
+        package: UpdatePackage(
+          name: 'usque-v0.4.1-linux-amd64.rpm',
+          platform: 'linux',
+          installFormat: 'rpm',
+          variant: 'amd64',
+          size: 1024,
+          sha256: 'a5' * 32,
+          downloadUrl: 'https://example.invalid/usque.rpm',
+        ),
+      );
+      controller.downloadedUpdatePath = 'test-cache/usque.rpm';
+      controller.updatePhase = UpdateOperationPhase.ready;
+      await controller.installDownloadedUpdate();
+      expect(controller.snapshot.isConnected, isTrue);
+      expect(
+        controller.updateError,
+        controller.strings.get('linux_ostree_hint'),
+      );
+      expect(engine.calls, isNot(contains('installUpdatePackage')));
+      expect(engine.calls, isNot(contains('disconnect')));
+      expect(controller.downloadedUpdatePath, 'test-cache/usque.rpm');
+    },
+  );
+
+  testWidgets(
+    'OSTree has no AppImage install action and missing sockets are visible',
+    (tester) async {
+      final engine = _ServiceEngine();
+      final controller = AppController(engine);
+      addTearDown(controller.dispose);
+      for (final entry in [
+        ({'ostree': true, 'can_install': true}, 'linux_ostree_hint'),
+        (
+          {'compatible': true, 'socket_missing': true},
+          'linux_service_socket_missing',
+        ),
+        (
+          {'compatible': true, 'runtime_missing': true},
+          'linux_service_runtime_missing',
+        ),
+      ]) {
+        engine.state = LinuxServiceState.fromMap(entry.$1);
+        expect(engine.state.canInstall, isFalse);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: LinuxServiceSection(
+                key: ValueKey(entry.$2),
+                controller: controller,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(controller.strings.get(entry.$2)), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('linux-service-maintain')),
+          findsNothing,
+        );
+        expect(engine.attempts, 0);
+      }
+    },
+  );
 
   test('Linux output controls follow real capability updates', () {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;

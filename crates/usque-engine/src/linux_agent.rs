@@ -19,7 +19,7 @@ use usque_ipc::{
 };
 use uuid::Uuid;
 
-const SOCKET_PATH: &str = "/run/usque/agent.sock";
+pub(crate) const SOCKET_PATH: &str = "/run/usque/agent.sock";
 const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug)]
@@ -767,7 +767,8 @@ mod tests {
                 result,
                 crate::ControlServiceError::LinuxPlatform {
                     detail: None,
-                    retryable: false
+                    retryable: false,
+                    service_hint: None,
                 }
             ));
             assert!(!result.to_string().contains("secret"));

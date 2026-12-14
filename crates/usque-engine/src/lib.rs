@@ -130,6 +130,8 @@ mod linux_observation;
 #[cfg(target_os = "linux")]
 mod linux_runtime;
 #[cfg(target_os = "linux")]
+mod linux_service;
+#[cfg(target_os = "linux")]
 mod linux_socket;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix_tun_pump;
@@ -4198,7 +4200,12 @@ impl ControlService {
             windows_agent::log_recovery_error(error);
         }
         #[cfg(target_os = "linux")]
-        if let ControlServiceError::LinuxPlatform { detail, retryable } = error {
+        if let ControlServiceError::LinuxPlatform {
+            detail,
+            retryable,
+            service_hint,
+        } = error
+        {
             let mut failure = usque_core::TransportFailure::new(
                 usque_core::TransportFailureCode::LinuxPlatformFailed,
                 usque_core::TransportStage::TunnelStartup,
@@ -4206,6 +4213,9 @@ impl ControlService {
             failure.retryable = *retryable;
             if let Some(detail) = detail {
                 failure.stage = crate::connection_evidence::linux_failure_stage(detail.stage);
+            }
+            if let Some(hint) = service_hint {
+                failure = failure.with_sanitized_detail(*hint);
             }
             state.mark_failure(failure, "Linux platform setup failed");
         } else if let ControlServiceError::Transport(transport) = error {
@@ -5716,6 +5726,7 @@ pub enum ControlServiceError {
     LinuxPlatform {
         detail: Option<Box<usque_ipc::agent_v1::LinuxFailureDetail>>,
         retryable: bool,
+        service_hint: Option<&'static str>,
     },
     #[error("Windows automatic recovery is pending")]
     PlatformRecoveryPending {
@@ -5872,7 +5883,11 @@ impl ControlServiceError {
             #[cfg(target_os = "linux")]
             Self::LinuxSystemProxy(error) => (error.code(), error.retryable()),
             #[cfg(target_os = "linux")]
-            Self::LinuxPlatform { retryable, .. } => ("LINUX_PLATFORM_FAILED", *retryable),
+            Self::LinuxPlatform {
+                retryable,
+                service_hint,
+                ..
+            } => (service_hint.unwrap_or("LINUX_PLATFORM_FAILED"), *retryable),
             Self::PlatformRecoveryPending { .. } => ("WINDOWS_RECOVERY_PENDING", true),
             Self::PlatformRecovery {
                 code, retryable, ..

@@ -350,6 +350,7 @@ pub(super) fn retry_network_error(error: &ControlServiceError) -> bool {
     if let ControlServiceError::LinuxPlatform {
         detail: Some(detail),
         retryable,
+        ..
     } = error
     {
         return *retryable && crate::linux_agent::unavailable_physical_network(detail);

@@ -219,6 +219,22 @@ mode again.
 
 ## Recovery, updates and removal
 
+When TUN fails before the endpoint handshake, check **Settings → Background
+service**. A missing runtime directory, missing socket, refused connection
+and failed Agent handshake have separate messages. Check
+`systemctl status usque-agent.service` and `journalctl -b -u usque-agent.service`.
+A missing socket alone does not establish that the package is absent.
+Use the installation steps above if the service is missing. If the installed
+version is incompatible, update the matching package and restart Usque.
+TUN failures do not automatically switch the connection to a proxy.
+
+The local diagnostic bundle keeps the original startup stage and errno.
+In `platform-health.json`, `service_at_export` reports the deployment marker,
+installation format, record compatibility and the presence of the Agent,
+runtime directory and socket at export time. Unknown checks are not proof of
+absence. These observations cannot establish whether a service was running
+at the time of the failure.
+
 If service startup fails, open **Background service** and use **Repair
 service**. Authorization or package-manager lock failures can be retried. A
 missing or incompatible deb/rpm installation requires reinstalling the same
