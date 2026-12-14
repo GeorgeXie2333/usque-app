@@ -925,7 +925,9 @@ persistent WFP guard before restoring the old operation and preparing the new
 one. The guard has its own provider and sublayer. Ordinary journals use schema
 7 and retain the replacement record introduced in schema 5 outside ordinary
 cleanup steps. A [staged secondary adapter](windows-lifecycle.md#restricted-device-recovery)
-requires schema 8 and blocks replacement until retirement.
+requires schema 8. A [Windows application session](DESKTOP_PER_APP.md)
+uses schema 9 on the primary adapter. Either blocks replacement until
+retirement. Lists and session consent are separate from network settings.
 Compatible schemas 2–6 migrate conservatively without inventing replacement or
 preset authorization; older Agents reject newer journal schemas.
 

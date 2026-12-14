@@ -1,212 +1,254 @@
 # Desktop per-app routing / 桌面分应用代理
 
-**Status: prototype.** The desktop settings entry stays hidden. No Windows,
-Linux or macOS application receives a physical-network exception from a saved
-selection. Existing [routing rules](ROUTING.md), DNS, Kill Switch, proxy
-frontends and Android per-app behavior continue to apply.
+Windows can send selected desktop applications through a separate, guarded
+direct path while the rest of the computer uses a VPN tunnel. Direct traffic
+can expose the physical network's public IP even with Kill Switch enabled.
+Review every program path before enabling it. The exception ends with the
+connection. Saving the list alone leaves routing unchanged.
 
-**当前为原型阶段。** 桌面设置入口暂不显示。保存列表只生成本机草稿，不会让应用绕过隧道。
-现有分流、DNS、Kill Switch、代理输出和 Android 分应用设置保持原行为。
+Windows 可以在 VPN 连接期间让指定程序直连。即使启用 Kill Switch，直连程序访问的网站
+也能看到物理网络的出口 IP。启用前请核对每个程序的完整路径。仅保存名单不会改变流量
+走向。断开后需要重新确认才能启用。
 
-## Storage and compatibility
+## Using the Windows feature
 
-The authenticated Control API separates draft support (capability 66) from
-enforcement (67). The current Engine reports enforcement as false. The
-desktop editor requires both capabilities. Legacy capability 65 is false,
-and requests 55 and 56 return `PER_APP_UPGRADE_REQUIRED`. A v1 list is at
-most a draft. It is never loaded on the connection or resume path.
+1. Connect a dual-stack CONNECT-IP tunnel with tunnel DNS and Kill Switch.
+   Disable local HTTP and SOCKS5 listeners, the system proxy, LAN access,
+   chains, ad blocking, domain rules and other direct routes. The active
+   settings and the actual routing table must agree.
+2. In **Settings → Per-app proxy**, choose a program or enter its full
+   executable path. Prefer installed, standalone programs in Program Files.
+   A browser and its updater, launcher or helper can have separate identities.
+   One executable can serve several profiles. A selection covers all of that
+   user's instances of the executable, including new connections in existing
+   instances.
+3. Choose **Direct** to allow only the saved Direct list. Choose **Through
+   Usque** to give the protected list priority over the Direct list. In that
+   mode the confirmation includes both lists. An app present in both stays
+   protected. Unlisted apps, including new installations, stay on the normal
+   protected path in either mode. There is no blanket exception for unknown
+   processes.
+4. Save, then choose **Use for this connection**. Confirm the exact direct
+   programs shown. The active count tells you how many programs have
+   permission. Reopen the apps to start new flows. Already open sockets
+   can keep their earlier path or close.
+5. Choose **Stop app routing** before editing. A network change, sleep,
+   hibernation, reconnection or loss of verified protection can interrupt
+   app routing. Refresh the status and review the lists again.
+   If retirement cannot be confirmed, disconnect the VPN and let the matching
+   Agent finish recovery before retrying.
 
-1. Read the draft with request 58. A missing file produces Off with an opaque
-   revision. Malformed or unreadable data produces an error. The editor must
-   not replace a failed read with an empty selection.
-2. Save with request 59, the revision just read and a fresh UUID v4 operation
-   ID. Response 33 confirms storage only. Within the same Engine epoch the
-   latest identical save can be retried. Conflicting edits require a reread.
-   Unconfirmed replies never count as a successful save.
-3. Clear All Data invalidates the old revision epoch and removes the draft.
-   An earlier write cannot recreate the file through an old revision in
-   the same Engine. Restarting the Engine also requires a fresh read.
+The Windows session accepts up to 16 direct and 16 protected executables,
+with 48 KiB of paths in total. The initial scope is classic Win32 programs
+with unambiguous ASCII paths on fixed local volumes. Paths with short names,
+links, reparse points, writable program locations or case-sensitive directory
+components can be refused. Windows components and known shared runtimes are
+excluded. A path picker or catalog entry does not guarantee eligibility.
+Stop the session before updating selected programs because their files and
+parent directories are held open during verification and use.
 
-The per-user draft is shared across accounts. Lists are separate, each has a
-512-entry limit, paths have a 4,096-byte UTF-8 limit, and the document has a
-256 KiB cap. Path syntax is checked without resolving network shares. The
-Windows catalog (request 57, response 32) is an on-demand, bounded listing of
-local candidates, with at most 64 entries per page. Its results are display
-hints only. A path, launcher, process ID, socket table row or cached UDP tuple
-cannot establish ingress ownership. Keep path lists out of logs and exports.
+### Windows route policies
 
-## Proposed enforcement contract
+The [Windows Connection Policy API](https://github.com/MicrosoftDocs/sdk-api/blob/656e9656bfaef34dd29cd7ee9e1146aec17e924c/sdk-api-src/content/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0.md#L115-L125)
+requires routing policies for each IP version. These are machine-wide
+settings. Usque only reads the active stores and leaves them unchanged.
+The checks require recognizable English or UTF-8 Simplified Chinese output
+from the protected system copy of `netsh.exe`. A disabled, unknown, conflicting
+or timed-out result prevents activation. The rest of the VPN can still run.
+When the operating system lacks the required exports or the connected
+Agent lacks application support, the editor still lets you save lists.
 
-These rules apply to the decision model and tests. They do not alter the
-ordinary router. Before activation a future client must disclose conflicts
-with LAN exceptions, existing DIRECT rules, DNS and proxy outputs.
+An administrator can inspect the current settings with these read-only
+commands.
 
-| Situation | Required result in the strict policy |
-| --- | --- |
-| Ordinary ingress A, including unattributable traffic | VPN or reject. A destination hint alone cannot grant direct access. |
-| Exclude mode | Only a positively verified listed application can enter the restricted ingress B. |
-| Include mode | Only confirmed eligible applications outside the protected and reserved sets may enter B. Newly installed, shared and unknown owners stay protected. |
-| IP REJECT, stale admission, retired queue or protection outage | Drop before allocating a socket or consulting a previous NAT authorization. |
-| DNS and UDP/443 | Keep internal DNS in the protected resolver. Reject external 53/853 and enforce an enabled application UDP/443 block on both lanes. |
-| Explicit PROXY on B | Reject if safe forwarding to the intended tunnel cannot be established. |
-| Other eligible traffic on B | Require the current protected egress lease. No MASQUE fallback on setup failure. |
+```powershell
+netsh interface ipv4 show global store=active
+netsh interface ipv6 show global store=active
+```
 
-Each authorization domain needs an isolated gateway, return path and
-generation. After every asynchronous preparation, recheck the service epoch,
-owner, operation, session, network, policy, routing and ingress versions.
-The model also checks mapping ID, grant and both endpoints before reuse.
-A successful Control write is never evidence that an ingress is active.
-An authenticated disconnect that releases protection is distinct from a
-tunnel failure or a late packet on a retired ingress.
+Look for **Route Policies** for each IP version. On a managed PC, ask the
+administrator to check compatibility with other VPNs and network policies.
+Only the administrator responsible for the machine should decide whether
+to enable these [global settings](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-interface).
+Before changing a managed configuration, record both original states and
+obtain approval from the administrator. For a temporary session, use an
+elevated terminal and enable only a disabled family in the active store.
+Check both values again before starting app routing. After disconnect,
+restore each changed family to its original state and verify both values.
 
-## What has to be proved on each platform
+```powershell
+netsh interface ipv4 set global routepolicies=enabled store=active
+netsh interface ipv6 set global routepolicies=enabled store=active
+```
 
-- **Windows.** The read-only Agent preflight probes the exports of
-  [Connection Policy](https://learn.microsoft.com/en-us/windows/win32/api/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0).
-  Export availability is insufficient. The first trial has one user and one
-  Win32 image. Independently confirm the image cannot be replaced by an
-  untrusted user. Verify that outbound TCP, connected and unconnected UDP,
-  IPv6 and mapped addresses reach the intended interface without a global
-  default route for B. Prove that a different user or explicitly bound
-  application cannot enter B. Exclude all virtual interfaces from physical
-  selection. Require actual policy readback, safe revocation and recovery.
-- **Linux.** Verify a controlled launch scope before the first socket is
-  created, including single-instance apps, inherited sockets, cgroup identity
-  changes, nftables readback and final egress after policy routing. A desktop
-  launcher path cannot grant its interpreter or shared host a bypass.
-- **macOS.** Establish verifiable flow identity, signing and distribution,
-  extension approval, protection on loss of permissions, compatibility with
-  the [existing Agent](MACOS_TUN_AGENT.md), and behavior of shared helpers.
-- **All platforms.** Exercise both directions, existing UDP tuple reuse,
-  delayed replies, DNS, explicit rules, address-family loss, sleep, interface
-  changes, Engine and Agent faults, upgrade and cleanup. Confirm support
-  separately for CONNECT-IP, L4 and every final chain frontend. Never infer
-  platform support from a successful save or a loopback test.
+Use `routepolicies=disabled` with the same family and store to restore an
+originally disabled family. A reboot can also reset active settings. Never
+use these commands as a development workstation check.
 
-The workstation tests use synthetic observations and loopback sockets.
-They install no selection rule, additional TUN, WFP session or physical
-route. The offline Windows trial keeps rule readback separate from delivery.
-For each address family it checks TCP, connected UDP and unconnected UDP
-from the selected image and a control image. Missing samples, a repeated
-family, stale scope or an unexpected interface require cleanup. A delivery
-match in this model cannot enable the backend.
+## Windows 使用说明
 
-### Windows feasibility finding
+1. 使用双栈 CONNECT-IP 隧道，选择隧道 DNS，并开启 Kill Switch。关闭本地和系统代理、
+   局域网访问、链式代理、广告拦截、域名规则和其他直连规则。
+2. 在**设置 → 分应用代理**中选择本机安装的程序，或输入完整的 `.exe` 路径。
+   “直连”模式只允许直连名单中的程序直连。“代理”模式下，两份名单重叠时优先走隧道。
+   只有经确认且仅在直连名单中的程序会直连。未列出的程序、新安装的程序和未知流量
+   仍受隧道保护。启动器、更新程序和子进程需要按各自的可执行文件判断。
+3. 保存后选择**为本次连接启用**，核对完整路径并确认。等到页面显示已允许直连的应用数量，
+   再重新打开相关程序。既有连接可能保持原路径或断开。同一用户使用同一可执行文件的
+   多个实例共享相同规则。
+4. 编辑名单或更新所选程序前，请先**停用分应用代理**。切换网络、唤醒或重连后请检查状态，
+   重新确认要直连的应用。计数表示获准的程序数，程序是否正在联网取决于它自己的行为。
+   若无法确认停用，请先断开 VPN，让与当前版本配套的后台服务完成清理。
+
+每次最多确认 16 个直连程序和 16 个受保护程序，路径合计不超过 48 KiB。
+支持固定本地磁盘上的传统 Win32 程序。当前要求 ASCII 路径，优先选择安装在
+Program Files 中的程序。共享运行环境、系统组件、短路径、重解析点、用户可改写的
+目录和无法核验的程序可能无法启用。
+
+Windows 必须为 IPv4 和 IPv6 同时启用路由策略。上方的 `show global` 命令可只读查询。
+这是整台计算机共用的设置，由管理员决定是否调整。Usque 不会自动修改。
+临时启用时，管理员应先记录两项原值，核对其他 VPN 和组织策略。仅在提升权限的终端中
+为原本关闭的地址族执行上方的启用命令。断开后按原值恢复，并再次查询确认。
+当前只识别英文和 UTF-8 简体中文的有效配置输出。关闭、无法识别或查询超时都会阻止启用。
+
+## Control and Agent contracts
+
+The authenticated Control API separates storage, capability and activation.
+
+| Operation | Wire contract | Guarantee |
+| --- | --- | --- |
+| Read or save | 58 / 59 → 33, capability 66 | A revision and a UUID v4 operation ID protect updates. A receipt confirms storage only. |
+| Discover apps | 57 → 32 | Bounded, on-demand listing of local candidates. Pages contain at most 64 entries. |
+| Observe a session | 60 → 34, capabilities 67 and 68 | Ready, active and interrupted are distinct. An interrupted session reports zero direct apps. |
+| Enable or stop | 61 → 34 | A fresh token and operation ID fence the current connection. Activation also requires the saved revision and the reviewed scope. Stop never needs the file. |
+| Agent preparation | 40 → 21, Agent capability 25 | One authenticated pipe owns preparation, publication and retirement. Only preparation returns duplicated handles. |
+| Application socket | 41 → 15 | Each numeric target, protocol, interface and network generation must match the current published ingress. |
+
+Control capability 65 stays false. Legacy calls 55 and 56 return
+`PER_APP_UPGRADE_REQUIRED`. Version 1 selections are never activated on
+startup or resume. The draft is local to a user and shared across accounts.
+Storage allows 512 entries per list, 4,096 UTF-8 bytes per path and a
+256 KiB document. Clearing data invalidates old revisions. Local details
+such as executable paths, local application catalogs, tokens and packet
+handles stay out of diagnostic JSON and debug representations.
+
+## Admission, routing and recovery
+
+The Windows Agent pins the authenticated process object, selected executables
+and protected ancestors, verifies file ownership, volume and file IDs, and
+checks each SDK App ID against the NT path. It rejects collisions across both
+lists. The privilege boundary uses an application ID and the authenticated
+user SID at WFP classification time. No process table, PID guess or cached
+UDP tuple grants direct access.
+
+The active primary Wintun keeps its ordinary routes and DNS. Every approved
+direct executable gets its own IPv4 and IPv6 host addresses with
+`SkipAsSource` on that adapter. Each permit matches only the corresponding
+executable and user. Two programs contacting the same peer from the same UDP
+port therefore occupy separate mappings. The Agent reserves the full group
+before preparation. A retired address cannot be assigned again during that
+Agent process. The Engine checks the image count on both replies.
+The Agent checks for route conflicts and verifies the device GUID, interface
+index and LUID, strong-host behavior and forwarding state. It stages deny
+filters before adding addresses. A second transaction selects the source
+and next hop for admitted TCP and UDP connections only after the Engine
+acknowledges a separate packet ring and stack. No new system default route
+or physical-interface exception is granted to the selected executable.
+
+A policy change can cause the first reply on an outbound flow to be
+reauthorized at the outbound ALE layer. The
+[Microsoft reauthorization contract](https://learn.microsoft.com/en-us/windows/win32/fwp/ale-re-authorization)
+allows missing next-hop fields on such replies. Their separate permit
+requires reauthorization and the exact tunnel arrival interface, in addition
+to the same user, executable, local address, protocol and local interface.
+Normal authorization still requires the intended next hop.
+
+The primary pump isolates both directions. Retired sources cannot fall
+through to the main queue. An ordinary return cannot target a restricted
+address. The restricted stack checks the actual routing revision, physical
+network, app grant and socket lease. IP REJECT, unsupported explicit PROXY,
+external DNS on 53/853 and a configured UDP/443 block prevent direct access.
+System DNS remains on the tunnel. Applications using their own DNS over
+HTTPS can look like ordinary HTTPS traffic.
+
+A gateway port can recur. Each reservation also carries a never-repeated
+client endpoint inside the private stack. Both endpoints and the protocol
+must match on return. The original addresses are restored before injection.
+A late packet for a retired mapping cannot match a new reservation that
+uses the same gateway port. A network change, socket authorization loss or
+unavailable protection revokes the ingress. Unverified cleanup remains in
+the [recovery journal](windows-lifecycle.md#restricted-device-recovery).
+
+Network availability alone does not establish that the user's chosen path
+is unchanged. Consent binds the current tunnel operation, reconnection
+count, Engine and Agent network generations, routing revision and awake
+period. A delayed confirmation cannot start a grant on a later connection.
+
+The Agent arms [IP Helper route notifications](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-notifyroutechange2)
+before the first address write. Windows may deliver a batch of host route
+additions after publication. Each planned addition can be observed once
+on its exact interface index, LUID, host prefix and on-link next hop.
+Deletes, duplicates, incomplete keys and unexpected changes signal only this
+queue's shutdown event. Cancellation precedes address removal. Queue and socket checks also compare the two Windows
+interrupt clocks. [Unbiased interrupt time](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttime)
+excludes sleep and hibernation, unlike [interrupt time](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttime).
+An unreadable or changed difference retires the exception. Wall clock
+adjustments do not grant access.
+
+An Agent-initiated withdrawal fences the queue and releases socket
+permissions before waiting for the Engine's final request. The original
+authenticated pipe stays open briefly to acknowledge verified cleanup.
+A closed pipe, a timeout or an unreadable record never confirms retirement.
+
+### Earlier Windows experiments
 
 The initial Windows 11 x64 experiment on the design at
-`431c63a78a8845d007bec66174929ab8e86dea21` saw ordinary delivery despite
-successful policy readback. That run omitted the global policy-routing
-state. Its IPv4 variants with extra address settings also used the wrong
-byte order. Do not infer that Windows cannot steer application traffic.
-
-The [Microsoft SDK source](https://github.com/MicrosoftDocs/sdk-api/blob/656e9656bfaef34dd29cd7ee9e1146aec17e924c/sdk-api-src/content/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0.md#L115-L125)
-requires policy routing for each address family. Optional source and
-next-hop addresses use network byte order. The
-[global settings](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-interface)
-are shared with other applications. Closing a dynamic WFP session does
-not restore them. The current client leaves them unchanged. A backend
-depending on these settings must fail closed if their active state is
-unknown.
+`431c63a78a8845d007bec66174929ab8e86dea21` observed ordinary delivery despite
+successful policy readback. That run omitted global policy routing and used
+the wrong byte order in IPv4 address settings. Source and next-hop addresses
+require network byte order.
 
 A follow-up on the design at `928911375df09b55b68da4d8a0c09a020f469cae`
-used disposable SDK probes and an independent VM observing two private
-links. The test VM initially had both settings disabled. Only the active
-settings were varied. With the same application, protocol, user and
-interface selection, TCP, connected UDP and unconnected UDP followed the
-requested link for each enabled family. Disabled families and the control
-application used the ordinary link. With a less preferred route to the
-test destination, a separate Wintun adapter also received TCP and UDP for
-both families. This tested specific destinations without a default route
-on the restricted interface.
+used disposable SDK probes and an independent VM observing two private links.
+Both active stores initially had routing policies disabled. For each enabled
+family TCP and both forms of UDP followed the selected interface. The control
+application and disabled families kept their ordinary path. A separate
+Wintun adapter also received TCP and UDP for specific test destinations
+with less preferred routes and no default route.
 
-**Removing the policy did not revoke an existing UDP socket.** After the
-policy owner exited, independent readback confirmed that the object was
-gone. A fresh socket used the ordinary link. The original socket still
-reached the other link. In a separate run a temporary block interrupted
-that traffic, then the same socket resumed sending on the restricted link
-after removal of the block.
+In that experiment an existing UDP socket kept its path after policy
+removal. An independent query confirmed that the rule was gone. Blocking
+the flow temporarily stopped delivery, which resumed after block removal.
+The integrated design therefore retires the forwarding queue and its socket
+leases before releasing the guard. Those earlier probes did not exercise
+an integrated VPN client or a signed release. Public network checks and
+protected runs for both experiments remain `not_run`. Their design revisions
+do not identify all of the disposable test code.
 
-Keep enforcement disabled. Retire forwarding authority before removing
-rules, drain the old device and prove that existing sockets cannot use a
-successor. Verify other users, explicit binds and changes by other network
-software independently. These experiments did not exercise an integrated
-VPN client or a signed release candidate. Public network leak checks and
-protected release runs remain `not_run`.
-Follow the existing
-[reliability evidence rules](RELIABILITY_TESTING.md). Protected runs remain
-supplemental to the project's publication process.
+## Validation boundaries
 
-## Current implementation boundary
+An isolated Windows 11 Enterprise evaluation guest and a separate Linux
+observer exercised the native Agent and Engine over private links with a
+local TLS-pinned HTTP/2 CONNECT-IP peer. Identical program bytes under
+different paths and the same path under different users were compared.
+Tests covered TCP, connected and unconnected UDP, IPv4, IPv6, mapped
+addresses, first replies after WFP changes, explicit binds, stale commands,
+late replies between executables sharing a UDP port, active-store changes,
+physical DNS changes, IPv6 and dual-stack default route loss, S4 hibernation
+and separate Agent and Engine crashes. Tests used different development
+snapshots, debug fixtures, synthetic accounts and private endpoints. They
+cover the tested Windows 11 x64 configuration. S3 sleep, signed packages,
+public WARP egress and other OS builds remain unverified in this lab.
 
-Capability 67 stays disabled. The Windows Agent library can stage a separate
-unconfigured Wintun adapter. No preference, command-line option, IPC request
-or catalog entry calls this path. The Engine still has no production provider
-for the restricted packet ring. There is no automatic selection rule.
+Linux and macOS have no active exception from a desktop draft. Linux
+requires a verified launch and socket ownership scope. macOS requires a
+verified flow identity and an approved distribution path. Android keeps
+its existing package-based controls. Do not infer support for these
+platforms, L4, chain exits, arbitrary helpers or shared processes from
+Windows results.
 
-### Windows prerequisites and ownership
-
-1. The read-only preflight rechecks the authenticated Engine process object,
-   pins a Win32 image and its ancestors on a local fixed volume, verifies
-   ownership and write access, and compares the SDK App ID with the NT
-   path. These checks cannot identify the origin of a shared host's traffic.
-2. The Agent queries the active IPv4 and IPv6 stores through the protected
-   system copy of `netsh.exe`. Both must report enabled. The parser requires
-   an active-store header with a matching English or UTF-8 Simplified Chinese
-   field label. A hidden process may use a different language from a console
-   on the same machine. Unsupported, missing, conflicting, oversized or late
-   output fails closed. The Agent never changes either global setting.
-3. Staging requires the active operation, matching journal generation,
-   managed primary device and live packet and tunnel leases. It refuses
-   outstanding egress permits, probes and endpoint candidate sets. Keeping
-   a connected primary endpoint authorized across a topology change still
-   needs integration and testing.
-4. The Agent records a fresh GUID before native creation. It verifies the
-   device and excludes both managed adapters from physical route and DNS
-   selection. The staged device has no assigned tunnel addresses, application
-   policy, routes or packet session. Its receipt grants no forwarding rights.
-5. Cancellation, explicit retirement and primary shutdown all retire the
-   same device. A changed device record invalidates physical grants inside
-   the service mutation lock. The old lease cannot retire a successor even
-   if Windows reuses numeric interface identifiers. See the
-   [recovery journal contract](windows-lifecycle.md#restricted-device-recovery).
-
-To check the actual read-only preflight, build the Windows tests with the
-[Windows Rust helper](../CONTRIBUTING.md#windows-rust-and-msi-authoring).
-Run the Agent library test executable printed by that command with
-`--ignored --exact windows::server::tests::pipe_reuse_tests::authenticated_preflight_matches_both_active_stores`.
-It uses a local test pipe and the system `where.exe` as a file fixture. It
-does not execute that image or require enabling policy routing. Avoid running
-the entire ignored suite on a workstation. Other fixtures require isolation.
-
-### Transport and revocation
-
-The transport exposes `run_restricted_ingress` for a verified Exclude device.
-The `run_restricted_ingress_with_ready` variant acknowledges the expected
-binding after stack initialization and a fresh authority check. The caller
-must still verify the binding against the live operation and monitor the
-pump. Dropping the future does not confirm shutdown.
-
-The pump owns its own userspace stack and NAT table. It accepts CONNECT-IP
-with tunnel DNS and no LAN, domain routing, Ads, proxy listeners, chain or
-DIRECT exceptions. Unsupported combinations are refused. IP REJECT and
-explicit PROXY cannot reach a physical socket. TCP and UDP each need a live
-endpoint lease issued for the exact network generation. There is no tunnel
-fallback on this ingress. Queue closure, lost authority or network changes
-end the pump. After 16,383 allocations the next new flow requires a fresh
-device epoch so delayed packets cannot be matched to recycled gateway ports.
-The backend must handle that replacement before advertising support.
-
-Restricted sockets require independently monitored leases. On Windows the
-Engine reuses the dedicated authorization pipe for its final physical-network
-check. Pipe closure, errors or unexpected bytes during forwarding invalidate
-the lease. A disconnect during setup permits a bounded read-only refresh.
-The rejected socket never gains authorization from that refresh. A delayed
-pipe close can release only the original registry entry.
-
-Before any live integration, bind the real device and application admission
-to one authority. On withdrawal, invalidate that authority, wait for socket
-workers and the stack, drain the ring, and independently confirm release of
-permits and removal of OS policy. Verify exclusive delivery, coverage beyond
-the fixed lab destinations, late UDP, other users, explicit binds, network
-changes and crash recovery against the integrated build. A pipe EOF alone
-cannot prove those properties.
+Follow the [isolation rules](../CONTRIBUTING.md#development-machines)
+for native tests. The optional protected-runner jobs and any unobserved
+platform or release-candidate combinations remain `not_run`. No packet
+captures, raw guest logs, private identities or release artifacts belong
+in this repository.

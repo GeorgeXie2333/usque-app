@@ -17,7 +17,26 @@ for direct exceptions, failure handling and validation limits.
 
 ## Restricted device recovery
 
-The internal [desktop per-app prototype](DESKTOP_PER_APP.md) uses schema 8
+The [Windows application session](DESKTOP_PER_APP.md) uses schema 9 while an
+application ingress is preparing, published or retiring. The record binds
+the operation, managed device generation, packet session, network generation,
+number of direct executables and a fresh nonce. The count and nonce identify
+every address to check. It contains no paths, credentials, PIDs beyond the primary
+owner, packet handles or application lists. It cannot reauthorize traffic.
+The primary journal stays on schema 7 when no additional resources are owned.
+
+Before publishing, the Agent writes the intent, reserves a separate queue,
+installs the dynamic guard, assigns one IPv4 and one IPv6 host address per
+direct executable and verifies readback. The Engine acknowledges a ready
+consumer before selection. On
+retirement the Agent first revokes the queue and its exact socket leases,
+then removes only addresses it created and verifies WFP object removal.
+An Agent restart requires absence of the old aliases on the recorded
+adapter. It cannot adopt an unverified row after process death. Ambiguous
+ownership or failed retirement retains recovery state and protection.
+Finish cleanup with the matching Agent before downgrading.
+
+The independent, unexposed secondary-adapter staging path uses schema 8
 only while a secondary device record exists. Schema 8 requires the record,
 and older schemas reject it. The record binds a fresh device GUID to the
 operation, primary device generation and packet session. Creation intent
@@ -30,6 +49,8 @@ it is present. Unconfirmed removal retains recovery evidence and protection
 for a retry. After confirmed removal the Agent saves schema 7 without the
 secondary record. An older Agent that supports only schema 7 cannot recover
 an outstanding schema 8 record. Use the matching Agent to finish cleanup.
+Schemas 8 and 9 are mutually exclusive. Neither permits replacement or
+reattachment while an additional resource remains.
 
 ## Installer language and contents
 

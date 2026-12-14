@@ -220,6 +220,7 @@ Windows、Linux、Android（以及安装后台服务后的 macOS）默认开启 
 - **桌面端（Windows、Linux、macOS）：** Windows 托盘提供状态角标以及虚拟网卡与系统代理开关；窗口在后台时，如果重连超过 5 秒、连接出错或中断后恢复，都会弹出系统通知；同时支持单实例、开机启动、关闭窗口最小化到托盘、记住窗口位置及快捷键（**Ctrl+1～4** 切换页面，**Ctrl+S** 应用修改，**F5** 刷新 VPN Gate 或诊断，详见[托盘与快捷键操作](docs/INSTALLATION.md#tray-and-keyboard-controls)）。Linux 支持 GNOME/KDE/Cinnamon/DDE 桌面集成与 systemd 后台服务；macOS 会保留窗口位置与尺寸并集成系统菜单栏。
 - **Android：** 快捷设置磁贴、启动器快捷方式、开机恢复和电视遥控器导航。
 - **Android 分应用代理** 对所有账号生效。可选择 **所有应用都使用 VPN**、**仅代理选中的应用**（新安装的应用需要手动勾选）或 **绕过选中的应用**（选中的应用直接联网，不经过 Usque 的 DNS、广告拦截和分流规则；其他应用包括新安装的应用都使用 VPN）。两种模式各自保存应用列表。如果同时启用了系统的“屏蔽未使用 VPN 的所有连接”，不使用 VPN 的应用将无法联网。
+- [Windows 分应用代理](docs/DESKTOP_PER_APP.md)可在本次 VPN 连接中允许指定的桌面程序直连。未列出的程序仍走隧道。即使开启 Kill Switch，直连也会向目标网站暴露原本的公网 IP。需要双栈 CONNECT-IP 隧道、隧道 DNS 和 Kill Switch，且 Windows 已为 IPv4 和 IPv6 启用路由策略。仅保存名单不会改变流量走向。
 - **全平台：** 提供 21 种语言，以及浅色、深色主题。
 
 ## 隐私与安全
