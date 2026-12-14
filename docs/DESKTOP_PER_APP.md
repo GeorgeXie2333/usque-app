@@ -23,11 +23,13 @@ Windows 可以在 VPN 连接期间让指定程序直连。即使启用 Kill Swit
    user's instances of the executable, including new connections in existing
    instances.
 3. Choose **Direct** to allow only the saved Direct list. Choose **Through
-   Usque** to give the protected list priority over the Direct list. In that
-   mode the confirmation includes both lists. An app present in both stays
-   protected. Unlisted apps, including new installations, stay on the normal
-   protected path in either mode. There is no blanket exception for unknown
-   processes.
+   Usque** to give the protected list priority. Under **Edit**, select the
+   programs to protect first, then switch to **Direct** in the same editor
+   and pick the other programs you want to allow. An overlapping entry
+   stays protected. The Direct count and the editable list exclude it.
+   With no eligible direct programs, the VPN already protects the whole
+   list and no exception can start. In either mode, unlisted programs and
+   new installations stay on the protected path.
 4. Save, then choose **Use for this connection**. Confirm the exact direct
    programs shown. The active count tells you how many programs have
    permission. Reopen the apps to start new flows. Already open sockets
@@ -43,6 +45,9 @@ Agent keeps the tunnel's protection during a 30-second reattachment
 window. If the Engine does not return, the Agent restores the previous
 network settings. Once restoration finishes, apps can use the regular
 network again. Disconnecting the VPN intentionally also ends protection.
+Restarting Windows clears app routing. Wait for the VPN to reconnect
+before opening apps that must use it. The connection's Kill Switch does
+not cover early system startup.
 
 The Windows session accepts up to 16 direct and 16 protected executables,
 with 48 KiB of paths in total. The initial scope is classic Win32 programs
@@ -97,8 +102,10 @@ use these commands as a development workstation check.
    局域网访问、链式代理、广告拦截、域名规则和其他直连规则。
 2. 在**设置 → 分应用代理**中选择本机安装的程序，或输入完整的 `.exe` 路径。
    “直连”模式只允许直连名单中的程序直连。“代理”模式下，两份名单重叠时优先走隧道。
-   只有经确认且仅在直连名单中的程序会直连。未列出的程序、新安装的程序和未知流量
-   仍受隧道保护。启动器、更新程序和子进程需要按各自的可执行文件判断。
+   在“编辑”处先选需要保护的程序，再切换到同一编辑区的“直连”名单，勾选允许直连的
+   其他程序。两份名单重叠的程序不会出现在这里的直连候选或计数中。没有可直连程序时，
+   所有程序已经受隧道保护，无需启用例外。两种模式下，未列出的程序、新安装的程序
+   和未知流量仍受保护。启动器、更新程序和子进程按各自的可执行文件判断。
 3. 保存后选择**为本次连接启用**，核对完整路径并确认。等到页面显示已允许直连的应用数量，
    再重新打开相关程序。既有连接可能保持原路径或断开。同一用户使用同一可执行文件的
    多个实例共享相同规则。
@@ -109,6 +116,8 @@ use these commands as a development workstation check.
 Engine 意外退出会结束分应用代理。只要 Agent 仍在运行，它会在 30 秒的重新接管期内
 保留主隧道的网络保护。若 Engine 未能重新接管，Agent 将恢复原网络设置。
 恢复完成后，应用可以再次使用常规网络。主动断开 VPN 也会解除连接期间的保护。
+重启 Windows 会结束分应用代理。连接期间的 Kill Switch 不覆盖系统引导早期。
+请等 VPN 重新连通后，再打开必须走隧道的应用。
 
 每次最多确认 16 个直连程序和 16 个受保护程序，路径合计不超过 48 KiB。
 支持固定本地磁盘上的传统 Win32 程序。当前要求 ASCII 路径，优先选择安装在
@@ -213,8 +222,16 @@ match only once, even across successive grants. Current address deletions,
 duplicates, incomplete keys and unexpected changes signal the active app
 queue's shutdown event. Cancellation precedes address removal.
 
-Queue and socket checks also compare the two Windows
-interrupt clocks. [Unbiased interrupt time](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttime)
+While an offer or grant is live, each Windows process shares a
+[suspend and resume subscription](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-powerregistersuspendresumenotification).
+A suspend notification invalidates outstanding offers and wakes an idle
+supervisor to retire the grant. A resume notification also changes the
+generation, even if Windows omitted the suspend notification. The callback
+does no network or filesystem work. The last observer unregisters.
+Unconfirmed unregistration prevents new grants in that process.
+
+A power notification can be late. Queue and socket checks independently
+compare two Windows interrupt clocks. [Unbiased interrupt time](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttime)
 excludes sleep and hibernation, unlike [interrupt time](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttime).
 An unreadable or changed difference retires the exception. Wall clock
 adjustments do not grant access.
@@ -257,16 +274,40 @@ do not identify all of the disposable test code.
 
 An isolated Windows 11 Enterprise evaluation guest and a separate Linux
 observer exercised the native Agent and Engine over private links with a
-local TLS-pinned HTTP/2 CONNECT-IP peer. Identical program bytes under
-different paths and the same path under different users were compared.
+local TLS-pinned HTTP/2 and HTTP/3 CONNECT-IP peer. Tests compared identical
+program bytes under different paths and the same path under different
+users. They also exercised an installed browser and system name resolution.
 Tests covered TCP, connected and unconnected UDP, IPv4, IPv6, mapped
 addresses, first replies after WFP changes, explicit binds, stale commands,
 late replies between executables sharing a UDP port, active-store changes,
-physical DNS changes, IPv6 and dual-stack default route loss, S4 hibernation
-and separate Agent and Engine crashes. Tests used different development
-snapshots, debug fixtures, synthetic accounts and private endpoints. They
-cover the tested Windows 11 x64 configuration. S3 sleep, signed packages,
-public WARP egress and other OS builds remain unverified in this lab.
+physical DNS changes, IPv6 and dual-stack default route loss, S3 standby,
+S4 hibernation and separate Agent and Engine crashes. On a Windows 11 x64
+guest, six consecutive S3 cycles with a power-aware build blocked the old
+direct sockets, kept new probes on the primary tunnel and restored the
+network configuration on disconnect. Other virtual CPU configurations
+stalled during wake, including a control with no Wintun driver or Usque
+process. The successful runs cover only the tested configurations.
+
+A separate run used a standard Windows account, Flutter pointer events
+and the native Windows pipe client with a development Engine endpoint.
+The Service Control Manager started a development Agent from the stopped
+state. Both list modes were tested through confirmation, cancellation,
+activation and stop. The test clients checked the observed paths before,
+during and after the exception. The service returned to demand start after restoration.
+
+A Windows 11 Enterprise guest that had completed first-run setup loaded
+all 15 expected persistent filters after an abrupt power loss. The
+Windows startup audit and a read before Agent recovery agreed. An
+installation in Windows Audit Mode did not retain those filters in
+separate trials. The app grant was never adopted after a reboot. In
+one run, IP Helper still reported a device after Plug and Play removed
+it. The next service start confirmed its absence. See
+[Agent recovery](windows-lifecycle.md#agent-startup-device-reuse-and-recovery)
+for the limits of this protection.
+
+These checks used different development snapshots, test fixtures, synthetic
+accounts and private endpoints. Signed packages, public WARP egress and
+other OS builds remain unverified in this lab.
 
 Linux and macOS have no active exception from a desktop draft. Linux
 requires a verified launch and socket ownership scope. macOS requires a
