@@ -1,5 +1,5 @@
-//! Decode only ordinary allow and deny entries from the used bytes of a
-//! Windows DACL. Never cast a variable-size ACE to a Rust struct.
+//! Check Windows DACLs using only the bytes in use. Images additionally
+//! accept read-only conditional allows. Never cast a variable ACE to a struct.
 
 use std::{fs::File, os::windows::io::AsRawHandle, ptr};
 
@@ -14,6 +14,9 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{FILE_ADD_SUBDIRECTORY, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
 };
+
+const ALLOW_CALLBACK: u8 = 0x09; // ACCESS_ALLOWED_CALLBACK_ACE_TYPE
+const READ_EXECUTE: u32 = GENERIC_READ | GENERIC_EXECUTE | FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
 struct Descriptor(PSECURITY_DESCRIPTOR);
 
@@ -118,40 +121,50 @@ impl Access<'_> {
             return false;
         }
         for _ in 0..count {
-            let [kind @ (0 | 1), flags, lo, hi, ..] = bytes else {
+            let [kind @ (0 | 1 | ALLOW_CALLBACK), flags, lo, hi, ..] = bytes else {
                 return false;
             };
             let size = usize::from(u16::from_le_bytes([*lo, *hi]));
             let Some((entry, rest)) = bytes.split_at_checked(size) else {
                 return false;
             };
-            let [_, _, _, _, a, b, c, d, sid @ ..] = entry else {
+            let [_, _, _, _, a, b, c, d, tail @ ..] = entry else {
                 return false;
             };
             // SID revision, subauthority count, 6-byte authority, then DWORDs.
-            if sid.len() < 8
-                || sid[0] != 1
-                || sid[1] > 15
-                || sid.len() != 8 + 4 * usize::from(sid[1])
-            {
+            let [1, subauthorities @ 0..=15, ..] = tail else {
                 return false;
-            }
-            if *kind == 0 && !self.trusted(sid) {
+            };
+            let Some((sid, data)) = tail.split_at_checked(8 + 4 * usize::from(*subauthorities))
+            else {
+                return false;
+            };
+            let mask = u32::from_le_bytes([*a, *b, *c, *d]);
+            if *kind == ALLOW_CALLBACK {
+                // MS-DTYP 2.4.4.17 and 2.4.4.17.3. A conditional allow
+                // can grant at most its mask. Assume it always applies,
+                // even for inherited entries and trusted principals.
+                if !matches!(self, Self::Image { .. })
+                    || mask & !READ_EXECUTE != 0
+                    || !data.starts_with(b"artx")
+                    || data.len() <= 4
+                    || !data.len().is_multiple_of(4)
+                {
+                    return false;
+                }
+            } else if !data.is_empty() {
+                return false;
+            } else if *kind == 0 && !self.trusted(sid) {
                 let Self::Image { volume_root } = self else {
                     return false;
                 };
-                let read_only = GENERIC_READ
-                    | GENERIC_EXECUTE
-                    | FILE_GENERIC_READ
-                    | FILE_GENERIC_EXECUTE
+                let allowed = READ_EXECUTE
                     | if volume_root {
                         FILE_ADD_SUBDIRECTORY
                     } else {
                         0
                     };
-                if u32::from(*flags) & INHERIT_ONLY_ACE == 0
-                    && u32::from_le_bytes([*a, *b, *c, *d]) & !read_only != 0
-                {
+                if u32::from(*flags) & INHERIT_ONLY_ACE == 0 && mask & !allowed != 0 {
                     return false;
                 }
             }
@@ -249,6 +262,66 @@ mod tests {
         ace[0] = 0;
         ace[9] = 2;
         assert!(!image.entries(&ace, 1));
+    }
+
+    #[test]
+    fn conditional_allows_are_counted_as_unconditional_for_images_only() {
+        // Let Windows encode the condition, SID and alignment.
+        let input = |rights: &str| {
+            fixture(&format!(
+                "O:SYD:P(A;;FA;;;SY)(XA;;{rights};;;BU;(Member_of {{SID(S-1-5-32-545)}}))"
+            ))
+        };
+        let image = Access::Image { volume_root: false };
+        let users = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 33, 2, 0, 0];
+        assert!(input("FRFX").check(image));
+        assert!(!input("FRFX").check(Access::Draft(&users)));
+        for rights in ["FW", "WD", "WO", "GA", "0x40", "0x1200ab"] {
+            assert!(!input(rights).check(image), "{rights}");
+        }
+    }
+
+    #[test]
+    fn conditional_records_cannot_hide_writes_or_extend_ordinary_entries() {
+        let image = Access::Image { volume_root: true };
+        let mut ace = [0_u8; 28];
+        ace[..4].copy_from_slice(&[ALLOW_CALLBACK, 0, 28, 0]);
+        ace[4..8].copy_from_slice(&0x0012_00a9_u32.to_le_bytes());
+        ace[8..20].copy_from_slice(&[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]);
+        ace[20..].copy_from_slice(b"artx\xFF\0\0\0");
+        // Even a trusted SID, root and inherit-only flag do not permit
+        // callbacks with write access. Never evaluate the application data.
+        assert!(image.entries(&ace, 1));
+        for (at, value) in [
+            (0, 0),
+            (0, 1),
+            (0, 10),
+            (0, 11),
+            (4, 0xad),
+            (8, 0),
+            (9, 0),
+            (9, 2),
+            (9, 15),
+            (20, 0),
+            (23, 0),
+        ] {
+            let mut invalid = ace;
+            invalid[at] = value;
+            assert!(!image.entries(&invalid, 1), "{at}, {value}");
+        }
+        for len in 0..ace.len() {
+            let mut short = ace;
+            short[2] = len as u8;
+            assert!(!image.entries(&short[..len], 1), "{len}");
+        }
+        let mut writable = ace;
+        writable[1] = INHERIT_ONLY_ACE as u8;
+        writable[4] |= 2;
+        assert!(!image.entries(&writable, 1));
+        let mut combined = ace.repeat(2);
+        assert!(image.entries(&combined, 2));
+        combined[ace.len() + 4] |= 2;
+        assert!(!image.entries(&combined, 2));
     }
 
     #[test]
