@@ -182,36 +182,8 @@ pub fn apply_replacement_guard(
 /// An Applied journal or surviving metadata is insufficient: every planned
 /// static filter and both unconditional family blocks must exist natively.
 pub fn replacement_guard_present(receipt: &MutationReceipt) -> Result<bool, WfpError> {
-    let keys = receipt_keys(receipt)?;
-    let engine = WfpEngine::open()?;
-    let mut blocked = [false; 2];
-    for key in keys {
-        let mut raw = ptr::null_mut();
-        // SAFETY: the engine and key live through the call; raw is writable.
-        let status = unsafe { FwpmFilterGetByKey0(engine.0, &guid_from_uuid(*key), &mut raw) };
-        let allocation = WfpFilterAllocation::new(raw);
-        if status == FWP_E_FILTER_NOT_FOUND as u32 {
-            return Ok(false);
-        }
-        check("FwpmFilterGetByKey0 (replacement)", status)?;
-        let Some(allocation) = allocation else {
-            return Ok(false);
-        };
-        if !allocation.matches(
-            REPLACEMENT_WFP_PROVIDER_KEY,
-            REPLACEMENT_WFP_SUBLAYER_KEY,
-            true,
-        ) {
-            return Ok(false);
-        }
-        // SAFETY: allocation owns the non-null filter until this scope ends.
-        let filter = unsafe { allocation.0.as_ref() };
-        if filter.flags & FWPM_FILTER_FLAG_DISABLED != 0 {
-            return Ok(false);
-        }
-        note_block(filter, &mut blocked);
-    }
-    Ok(blocked == [true, true])
+    receipt_keys(receipt)?;
+    guard::present(receipt, true, [true; 2])
 }
 
 pub fn restore_replacement_guard(receipt: &MutationReceipt) -> Result<(), WfpError> {

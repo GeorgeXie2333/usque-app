@@ -12,6 +12,7 @@ use windows_sys::Win32::System::Services::{
 
 use crate::journal::RecoveryPhase;
 
+pub const SERVICE_NAME: &str = "UsqueAgent";
 pub const PRESHUTDOWN_TIMEOUT_MS: u32 = 30_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

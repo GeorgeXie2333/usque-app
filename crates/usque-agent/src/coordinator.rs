@@ -128,7 +128,7 @@ pub trait PrivilegedBackend: Send + Sync {
     async fn inspect_guard_policy(
         &self,
         _receipt: &MutationReceipt,
-        _persistent: bool,
+        _plan: &ValidatedTunnelPlan,
     ) -> Result<bool, BackendError> {
         Err(BackendError::Unavailable("guard policy inspection".into()))
     }
@@ -2622,9 +2622,12 @@ mod tests {
         async fn inspect_guard_policy(
             &self,
             _receipt: &MutationReceipt,
-            persistent: bool,
+            plan: &ValidatedTunnelPlan,
         ) -> Result<bool, BackendError> {
-            self.source_policy_inspections.lock().await.push(persistent);
+            self.source_policy_inspections
+                .lock()
+                .await
+                .push(plan.kill_switch);
             Ok(!self.hide_source_guard.load(Ordering::Acquire)
                 && self
                     .applied

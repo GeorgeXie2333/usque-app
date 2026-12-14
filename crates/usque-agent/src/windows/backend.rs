@@ -161,11 +161,12 @@ impl PrivilegedBackend for WindowsBackend {
     async fn inspect_guard_policy(
         &self,
         receipt: &MutationReceipt,
-        persistent: bool,
+        plan: &ValidatedTunnelPlan,
     ) -> Result<bool, BackendError> {
         let receipt = receipt.clone();
+        let plan = plan.clone();
         tokio::task::spawn_blocking(move || {
-            wfp::policy_present(&receipt, persistent).map_err(wfp_backend_error)
+            wfp::policy_present(&receipt, &plan).map_err(wfp_backend_error)
         })
         .await
         .map_err(|_| backend_error("guard policy inspection failed"))?
@@ -500,7 +501,7 @@ fn inspect_tunnel_sync(journal: &RecoveryJournal) -> Result<TunnelInspection, Ba
         else {
             return Ok(TunnelInspection::NeedsRecovery);
         };
-        if !wfp::policy_present(&step.receipt, plan.kill_switch).map_err(wfp_backend_error)? {
+        if !wfp::policy_present(&step.receipt, plan).map_err(wfp_backend_error)? {
             return Ok(TunnelInspection::NeedsRecovery);
         }
     }

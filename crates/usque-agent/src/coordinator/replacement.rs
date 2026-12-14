@@ -147,7 +147,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
                                 .backend
                                 .inspect_guard_policy(
                                     &source_policy.expect("checked").receipt,
-                                    journal.plan.as_ref().expect("checked").kill_switch,
+                                    journal.plan.as_ref().expect("checked"),
                                 )
                                 .await?;
                         // A commit removal intent is enough to repair protection:
@@ -176,10 +176,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
                         || policy.is_none()
                         || !self
                             .backend
-                            .inspect_guard_policy(
-                                &policy.expect("checked").receipt,
-                                source_plan.kill_switch,
-                            )
+                            .inspect_guard_policy(&policy.expect("checked").receipt, &source_plan)
                             .await?
                     {
                         return Err(CoordinatorError::ReplacementGuardUnavailable);

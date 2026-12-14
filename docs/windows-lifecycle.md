@@ -31,9 +31,19 @@ direct executable and verifies readback. The Engine acknowledges a ready
 consumer before selection. On
 retirement the Agent first revokes the queue and its exact socket leases,
 then removes only addresses it created and verifies WFP object removal.
-An Agent restart requires absence of the old aliases on the recorded
-adapter. It cannot adopt an unverified row after process death. Ambiguous
-ownership or failed retirement retains recovery state and protection.
+An Agent restart requires absence of the old addresses on the recorded
+adapter. A surprise power loss can leave a non-present Wintun device with
+a Windows-assigned alias. Only a previous Agent's retiring app record can
+use the offline cleanup path. The GUID, LUID and interface index must be
+unambiguous. The virtual interface must report NotPresent, administrative
+down, unknown media state, zero MTU and none of the app addresses. The
+exact Wintun software device must be listed by Plug and Play and absent
+from its present-device set. The Agent removes only that enumerated node.
+It never reopens the device or writes addresses through a stale LUID.
+Both Plug and Play and IP Helper must confirm removal. An ambiguous
+identity or unverified app cleanup retains the recovery record. Once
+all network effects are gone, the [device-only retirement rules](#agent-startup-device-reuse-and-recovery)
+below still apply.
 A failed app cleanup retries only its matching retiring ingress. The
 same rule applies to a staged secondary adapter. Neither owner can request
 a full tunnel rollback by failing to retire. Finish cleanup with the
@@ -153,6 +163,25 @@ Opening or resuming a pump advances that generation.
 At startup, missing resources require recovery before reattachment. If no
 Engine returns, the Agent restores Usque network state, changes back to
 demand start and exits.
+
+The ordinary and replacement WFP providers identify the same Windows
+service that owns the recovery journal. A provider or sublayer already
+using a reserved key must match the expected ownership and attributes.
+Before reattachment or relying on the source policy during replacement,
+the Agent reads the provider, sublayer and each journaled filter in one
+read-only transaction. Disabled rules cannot prove protection. Each
+required Application Layer Enforcement (ALE) connection authorization layer
+must have an unconditional block. Replacement and chain protection
+require both address families. The primary and replacement sublayers
+use distinct weights. In the Windows 11 test guest, requesting the same
+weight twice made Windows assign the second sublayer a lower weight.
+Removing the first sublayer left that assignment unchanged.
+Cleanup still removes the owned objects when they are disabled.
+
+Windows distinguishes [persistent and boot-time filters](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management).
+Persistent policy is loaded by the Base Filtering Engine (BFE). Usque
+does not install boot-time filters or promise protection before BFE
+initialization. An application grant never survives a reboot.
 
 On confirmed shutdown/restart the Agent stops admitting operations, stops packet
 forwarding, and restores network state within a 30-second service preshutdown
