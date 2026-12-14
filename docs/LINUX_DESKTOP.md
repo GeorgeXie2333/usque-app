@@ -61,6 +61,31 @@ service and a normal user desktop application. Installing or starting the
 service does not connect a VPN. Launch **Usque**, finish the terms/account
 steps, and connect explicitly from Home.
 
+### Fedora Atomic desktops
+
+On an rpm-ostree system such as Silverblue or Kinoite, use a verified RPM
+containing the offline deployment support described here. The v0.4.0 RPM
+predates this change. From the download directory, run
+`sudo rpm-ostree install ./usque-vX.Y.Z-linux-amd64.rpm` with the exact
+filename for your architecture. Review `rpm-ostree status` and reboot into
+the new deployment. The package supplies the default service enablement
+link. systemd creates the runtime and state directories at service startup.
+Check `systemctl status usque-agent.service` after boot. A deployment
+being composed cannot start or stop the service on the running system.
+
+Use rpm-ostree to replace the layered RPM, then reboot. The in-app RPM
+installer cannot use dnf on an OSTree deployment. Before changing or
+removing the deployment, disconnect, let recovery finish and quit Usque.
+If cleanup fails, keep the current deployment and its journal until
+recovery succeeds. For removal use `sudo rpm-ostree uninstall usque` and
+reboot. Offline package hooks have no access to the live recovery journal.
+Keep the same installation format and do not downgrade.
+
+An AppImage can still provide local proxies without a service. Installing
+its service requires writing to `/usr` and is unavailable on OSTree.
+
+### AppImage on a writable system
+
 For AppImage, make the verified file executable and launch it. The application
 can perform account and local-proxy work without copying a service into the
 system. Use **Background service → Install service** in setup or
