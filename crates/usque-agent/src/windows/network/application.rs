@@ -2,7 +2,18 @@
 //! not gateways. Never change a default route, DNS, MTU or interface metric.
 
 use super::*;
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use usque_platform::app_ingress::{SourceLabels, SourcePair};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    MIB_NOTIFICATION_TYPE, MibAddInstance, MibDeleteInstance,
+};
 
 #[cfg(test)]
 mod tests;
@@ -15,14 +26,60 @@ pub(in crate::windows) struct SourceInstallation {
     owned: Vec<IpAddr>,
 }
 
-/// IP Helper may deliver additions for our own host addresses seconds after
-/// CreateUnicastIpAddressEntry returns. Only one exact addition per planned
-/// address can be consumed. Neither deletion nor a duplicate is expected.
+// IP Helper coalesces notifications. A new registration can see the
+// deletion of a label already removed by the preceding registration's
+// owner. Retain only exact, confirmed deletions on the same packet pump.
+// Expiry or eviction merely causes a conservative shutdown.
+const MAX_RECENT_GROUPS: usize = 8;
+const NOTIFICATION_WINDOW: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+pub(in crate::windows) struct RecentRemovals(VecDeque<Arc<RemovedRoutes>>);
+
+pub(in crate::windows) struct RemovedRoutes {
+    luid: u64,
+    index: u32,
+    labels: SourceLabels,
+    completed: Instant,
+    seen: AtomicU32,
+}
+
+impl RecentRemovals {
+    pub(in crate::windows) fn remember(&mut self, removed: RemovedRoutes) {
+        if self.0.len() == MAX_RECENT_GROUPS {
+            self.0.pop_front();
+        }
+        self.0.push_back(Arc::new(removed));
+    }
+
+    pub(in crate::windows) fn attach(&mut self, expected: &mut ExpectedRoutes) {
+        self.0.retain(|old| {
+            old.luid == expected.luid
+                && old.index == expected.index
+                && old.completed.elapsed() < NOTIFICATION_WINDOW
+        });
+        // The callback only reads its snapshot and atomically consumes bits.
+        // All successors share the same bits for a given deletion.
+        expected.removed = self.0.iter().cloned().collect();
+    }
+}
+
+fn consume_once(labels: SourceLabels, seen: &AtomicU32, address: IpAddr) -> bool {
+    let Some(i) = addresses(labels).position(|ip| ip == address) else {
+        return false;
+    };
+    let Some(mask) = 1u32.checked_shl(i as u32) else {
+        return false;
+    };
+    seen.fetch_or(mask, Ordering::AcqRel) & mask == 0
+}
+
 pub(in crate::windows) struct ExpectedRoutes {
     luid: u64,
     index: u32,
     labels: SourceLabels,
-    seen: std::sync::atomic::AtomicU32,
+    seen: AtomicU32,
+    removed: Vec<Arc<RemovedRoutes>>,
 }
 
 impl ExpectedRoutes {
@@ -31,12 +88,14 @@ impl ExpectedRoutes {
             luid,
             index,
             labels,
-            seen: std::sync::atomic::AtomicU32::new(0),
+            seen: AtomicU32::new(0),
+            removed: Vec::new(),
         }
     }
 
-    pub(in crate::windows) fn consume_addition(
+    pub(in crate::windows) fn consume(
         &self,
+        kind: MIB_NOTIFICATION_TYPE,
         interface: NET_LUID_LH,
         index: u32,
         destination: &IP_ADDRESS_PREFIX,
@@ -58,16 +117,15 @@ impl ExpectedRoutes {
         {
             return false;
         }
-        let Some(i) = addresses(self.labels).position(|ip| ip == address) else {
-            return false;
-        };
-        let Some(mask) = 1u32.checked_shl(i as u32) else {
-            return false;
-        };
-        self.seen
-            .fetch_or(mask, std::sync::atomic::Ordering::AcqRel)
-            & mask
-            == 0
+        if kind == MibAddInstance {
+            return consume_once(self.labels, &self.seen, address);
+        }
+        kind == MibDeleteInstance
+            && !self.labels.contains(address)
+            && self.removed.iter().any(|old| {
+                old.completed.elapsed() < NOTIFICATION_WINDOW
+                    && consume_once(old.labels, &old.seen, address)
+            })
     }
 }
 
@@ -225,24 +283,40 @@ impl SourceInstallation {
             && row.SuffixOrigin == IpSuffixOriginManual)
     }
 
-    pub(in crate::windows) fn retire(&mut self) -> Result<(), NetworkError> {
+    pub(in crate::windows) fn retire(&mut self) -> Result<Option<RemovedRoutes>, NetworkError> {
         let mut error = None;
+        let mut complete = self.owned.iter().copied().eq(addresses(self.labels));
         for i in (0..self.owned.len()).rev() {
             let result = self.retire_one(self.owned[i]);
-            if result.is_ok() {
+            if let Ok(deleted) = result {
+                complete &= deleted;
                 self.owned.remove(i);
             }
-            retain_first_error(&mut error, result);
+            retain_first_error(&mut error, result.map(|_| ()));
         }
-        error.map_or(Ok(()), Err)
+        if let Some(error) = error {
+            return Err(error);
+        }
+        // Missing, partially installed or externally removed addresses earn
+        // no notification exception. The route readback is only for this
+        // optimization and can never establish successful address removal.
+        Ok(
+            (complete && self.check_routes(false).is_ok()).then(|| RemovedRoutes {
+                luid: self.luid,
+                index: self.index,
+                labels: self.labels,
+                completed: Instant::now(),
+                seen: AtomicU32::new(0),
+            }),
+        )
     }
 
-    fn retire_one(&self, ip: IpAddr) -> Result<(), NetworkError> {
+    fn retire_one(&self, ip: IpAddr) -> Result<bool, NetworkError> {
         if !self.identity()? {
-            return Ok(());
+            return Ok(false);
         }
         let Some(row) = find_address(self.luid, ip)? else {
-            return Ok(());
+            return Ok(false);
         };
         if !self.same_address(&row, ip)? || !self.identity()? {
             return Err(NetworkError::AddressConflict);
@@ -252,10 +326,13 @@ impl SourceInstallation {
         if status != ERROR_NOT_FOUND && status != ERROR_FILE_NOT_FOUND {
             check("DeleteUnicastIpAddressEntry (application)", status)?;
         }
-        if self.identity()? && address_exists(self.luid, ip)? {
+        if !self.identity()? {
+            return Ok(false);
+        }
+        if address_exists(self.luid, ip)? {
             return Err(NetworkError::AddressConflict);
         }
-        Ok(())
+        Ok(status == NO_ERROR)
     }
 }
 

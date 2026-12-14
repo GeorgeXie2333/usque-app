@@ -127,8 +127,8 @@ impl Session {
                 approval,
                 retired: Some(watch::channel(()).0),
             });
-            // Arm before the first address write. Only exact expected
-            // additions are consumed, even when delivered after publish.
+            // Register before the first address write. Match only exact
+            // additions and confirmed past deletions on this packet pump.
             install
                 .queue
                 .watch_routes(install.sources.expected_routes())
@@ -218,8 +218,11 @@ impl Session {
                     return Err(Unavailable);
                 }
                 s.queue.stop_watching().map_err(|_| Unavailable)?;
-                s.sources.retire().map_err(|_| Unavailable)?;
+                let removed = s.sources.retire().map_err(|_| Unavailable)?;
                 s.guard.retire().map_err(|_| Unavailable)?;
+                if let Some(removed) = removed {
+                    s.queue.remember_removal(removed);
+                }
                 slot.take();
             } else if previous_instance
                 && !SourceInstallation::absent(&adapter, record.labels().ok_or(Unavailable)?)

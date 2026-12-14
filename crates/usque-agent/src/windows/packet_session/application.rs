@@ -4,6 +4,7 @@
 //! publish into the current queue.
 
 use super::*;
+use crate::windows::network::application::{ExpectedRoutes, RecentRemovals, RemovedRoutes};
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::atomic::{AtomicBool, Ordering},
@@ -19,6 +20,7 @@ pub(super) struct ApplicationSlot {
     fenced: AtomicBool,
     stopped: AtomicBool,
     current: Mutex<Option<Channel>>,
+    removed: Mutex<RecentRemovals>,
 }
 
 struct Channel {
@@ -62,13 +64,24 @@ impl PacketPump {
 impl ApplicationQueue {
     pub(in crate::windows) fn watch_routes(
         &mut self,
-        expected: crate::windows::network::application::ExpectedRoutes,
+        mut expected: ExpectedRoutes,
     ) -> Result<(), PacketSessionError> {
         if self.routes.is_some() || !self.live() {
             return Err(PacketSessionError::ApplicationQueue);
         }
+        self.slot
+            .removed
+            .lock()
+            .map_err(|_| PacketSessionError::ApplicationQueue)?
+            .attach(&mut expected);
         self.routes = Some(route_watch::RouteWatch::start(&self.mapping, expected)?);
         Ok(())
+    }
+
+    pub(in crate::windows) fn remember_removal(&self, removed: RemovedRoutes) {
+        if let Ok(mut recent) = self.slot.removed.lock() {
+            recent.remember(removed);
+        }
     }
 
     pub(in crate::windows) fn stop_watching(&mut self) -> Result<(), PacketSessionError> {

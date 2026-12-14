@@ -185,11 +185,18 @@ count, Engine and Agent network generations, routing revision and awake
 period. A delayed confirmation cannot start a grant on a later connection.
 
 The Agent arms [IP Helper route notifications](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-notifyroutechange2)
-before the first address write. Windows may deliver a batch of host route
-additions after publication. Each planned addition can be observed once
-on its exact interface index, LUID, host prefix and on-link next hop.
-Deletes, duplicates, incomplete keys and unexpected changes signal only this
-queue's shutdown event. Cancellation precedes address removal. Queue and socket checks also compare the two Windows
+before the first address write. Windows can deliver events in batches
+several seconds after the corresponding change. A host route addition must
+match a planned address, interface index, LUID, host prefix and on-link
+next hop. A delayed deletion must match the same fields for an address
+that this packet pump already retired. Only complete groups whose address
+deletions succeeded and whose routes were confirmed absent qualify. The pump
+remembers at most eight such groups for ten seconds. A notification can
+match only once, even across successive grants. Current address deletions,
+duplicates, incomplete keys and unexpected changes signal the active app
+queue's shutdown event. Cancellation precedes address removal.
+
+Queue and socket checks also compare the two Windows
 interrupt clocks. [Unbiased interrupt time](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttime)
 excludes sleep and hibernation, unlike [interrupt time](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttime).
 An unreadable or changed difference retires the exception. Wall clock

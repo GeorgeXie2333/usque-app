@@ -6,8 +6,8 @@ use crate::windows::network::application::ExpectedRoutes;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle as Event};
 use windows_sys::Win32::{
     NetworkManagement::IpHelper::{
-        CancelMibChangeNotify2, MIB_IPFORWARD_ROW2, MIB_NOTIFICATION_TYPE, MibAddInstance,
-        MibInitialNotification, NotifyRouteChange2,
+        CancelMibChangeNotify2, MIB_IPFORWARD_ROW2, MIB_NOTIFICATION_TYPE, MibInitialNotification,
+        NotifyRouteChange2,
     },
     Networking::WinSock::AF_UNSPEC,
 };
@@ -23,7 +23,7 @@ struct Notification {
 }
 
 // SAFETY: The registration has one owner and no thread affinity. Its
-// callbacks share only the pinned context's event and atomic bitset.
+// callbacks share only the pinned context's event and atomic bitsets.
 unsafe impl Send for RouteWatch {}
 
 impl RouteWatch {
@@ -98,11 +98,12 @@ unsafe extern "system" fn changed(
     }
     // SAFETY: registration pins this allocation through cancellation.
     let owner = unsafe { &*context.cast::<Notification>() };
-    if kind == MibAddInstance && !row.is_null() {
+    if !row.is_null() {
         // SAFETY: only the four route key fields guaranteed by
         // NotifyRouteChange2 are read. The remaining row is incomplete.
         let expected = unsafe {
-            owner.expected.consume_addition(
+            owner.expected.consume(
+                kind,
                 (*row).InterfaceLuid,
                 (*row).InterfaceIndex,
                 &(*row).DestinationPrefix,
