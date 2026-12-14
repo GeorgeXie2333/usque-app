@@ -43,7 +43,11 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   bool _reading = false;
   bool _unconfirmed = false;
   DesktopPerAppDraft? _saved;
+  // Remember the editing lock across transient read failures. A stale
+  // observation must never authorize a command or paint an active count.
   DesktopPerAppStatus? _session;
+  bool _statusUnknown = false;
+  DesktopPerAppStatus? get _observed => _statusUnknown ? null : _session;
   bool _sessionBusy = false;
   Object? _sessionRead;
   String? _sessionError;
@@ -73,16 +77,25 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
     try {
       final next = await widget.controller.readDesktopPerAppStatus();
       if (!current()) return;
-      if (_session?.phase != next.phase ||
+      if (_statusUnknown ||
+          _session?.phase != next.phase ||
           _session?.token != next.token ||
           _session?.directCount != next.directCount ||
           _session?.directLimit != next.directLimit ||
           _session?.appliedRevision != next.appliedRevision) {
-        setState(() => _session = next);
+        final released = _session?.locksEditing == true && !next.locksEditing;
+        setState(() {
+          _statusUnknown = false;
+          _session = next;
+          if (released) _sessionError = null;
+        });
+        // A disconnect or a stop from another window also reopens the
+        // editor. Its catalog may never have been requested.
+        if (released) await _readDraft();
       }
     } on Object {
-      if (current() && _session != null) {
-        setState(() => _session = null);
+      if (current() && !_statusUnknown) {
+        setState(() => _statusUnknown = true);
       }
     } finally {
       if (identical(_sessionRead, request)) _sessionRead = null;
@@ -104,7 +117,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   }
 
   Future<void> _changeSession() async {
-    final previous = _session;
+    final previous = _observed;
     if (!_sessions || _sessionBusy || previous == null || _saving || _reading) {
       return;
     }
@@ -125,7 +138,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
           !confirmed ||
           !_sessions ||
           _sessionBusy ||
-          _session?.token != previous.token ||
+          _observed?.token != previous.token ||
           _review?.revision != review.revision) {
         return;
       }
@@ -143,13 +156,16 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         review,
       );
       if (!mounted) return;
-      setState(() => _session = result);
+      setState(() {
+        _statusUnknown = false;
+        _session = result;
+      });
       if (review == null) await _readDraft();
     } on Object catch (error) {
       if (!mounted) return;
       final code = error is EngineException ? error.code : '';
       setState(() {
-        _session = null;
+        _statusUnknown = true;
         _sessionError = switch (code) {
           'PER_APP_ROUTE_POLICIES' => 'app_session_policies',
           'PER_APP_IMAGE' => 'app_session_image',
@@ -168,7 +184,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
 
   Widget _sessionPanel() => DesktopPerAppSessionPanel(
     strings: widget.controller.strings,
-    status: _session,
+    status: _observed,
     review: _review,
     busy: _sessionBusy || _reading || _saving,
     error: _sessionError,
@@ -238,9 +254,9 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         _unconfirmed = false;
         _saveError = null;
         _loadError = null;
-        _loading = true;
+        _loading = !_sessions || _session?.locksEditing != true;
       });
-      if (!_sessions || _session?.canStop != true) unawaited(_loadApps());
+      if (_loading) unawaited(_loadApps());
     } on Object {
       if (mounted) setState(() => _unconfirmed = true);
     } finally {
@@ -357,7 +373,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
           _mode != mode ||
           _revision != revision ||
           !_sessions ||
-          _session?.canStop == true ||
+          _session?.locksEditing == true ||
           _saving ||
           _sessionBusy) {
         return;
@@ -428,7 +444,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         _reading ||
         _unconfirmed ||
         _sessionBusy ||
-        _session?.canStop == true) {
+        _session?.locksEditing == true) {
       return;
     }
     final next = _selection;
@@ -494,7 +510,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        if (_sessions && _session?.canStop == true) {
+        if (_sessions && _session?.locksEditing == true) {
           final strings = widget.controller.strings;
           return SubPage(
             contentWidth: 880,

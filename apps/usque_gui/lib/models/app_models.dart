@@ -835,7 +835,12 @@ class DesktopPerAppStatus {
   final int directLimit;
 
   bool get active => phase == DesktopPerAppPhase.active;
-  bool get canStop => active || phase == DesktopPerAppPhase.interrupted;
+  bool get locksEditing => active || phase == DesktopPerAppPhase.interrupted;
+  // No revision remains once the Engine has joined the worker and lost
+  // its retirement receipt. Only a full VPN disconnect can recover it.
+  bool get needsDisconnect =>
+      phase == DesktopPerAppPhase.interrupted && appliedRevision.isEmpty;
+  bool get canStop => locksEditing && !needsDisconnect;
   bool get ready => phase == DesktopPerAppPhase.ready;
 
   bool get valid {

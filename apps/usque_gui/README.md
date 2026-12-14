@@ -34,7 +34,10 @@ The [Windows per-app page](../../docs/DESKTOP_PER_APP.md) separates saving
 lists from activation for one connection. The native picker returns a path
 only. The review dialog shows every direct path before activation. A failed
 read cannot substitute an empty list, and stopping an active session remains
-available even when its list cannot be read. Android keeps the package editor.
+available even when its list cannot be read. A failed status poll hides the
+active count while preserving the editing lock. An interruption with no
+remaining grant requires VPN disconnect. A confirmed disconnect reloads
+the editor and its on-demand catalog. Android keeps the package editor.
 
 ## Localization
 

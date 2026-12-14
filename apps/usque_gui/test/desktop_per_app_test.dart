@@ -184,6 +184,15 @@ class _SessionEngine extends _DraftEngine
   bool staleAction = false;
   bool needsPolicies = false;
   bool loseStatus = false;
+  bool loseRetirement = false;
+  int catalogReads = 0;
+
+  @override
+  Future<List<InstalledAppInfo>> listInstalledApps() async {
+    catalogReads++;
+    return super.listInstalledApps();
+  }
+
   Completer<DesktopPerAppStatus>? nextPoll;
   Completer<DesktopPerAppStatus>? heldPoll;
   DesktopPerAppReview? reviewed;
@@ -212,6 +221,14 @@ class _SessionEngine extends _DraftEngine
     changes++;
     if (needsPolicies) {
       throw const EngineException('PER_APP_ROUTE_POLICIES', 'private path');
+    }
+    if (loseRetirement && review == null) {
+      status = const DesktopPerAppStatus(
+        phase: DesktopPerAppPhase.interrupted,
+        token: _token,
+        directLimit: 16,
+      );
+      throw const EngineException('PER_APP_RETIRE_UNCONFIRMED', 'private path');
     }
     reviewed = review;
     final next = DesktopPerAppStatus(
@@ -983,6 +1000,89 @@ void main() {
           find.textContaining('Could not confirm the change'),
           findsOneWidget,
         );
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    for (final losePoll in [false, true]) {
+      sessionTest(
+        'an external disconnect restores the deferred app catalog, lost poll=$losePoll',
+        (tester) async {
+          final engine = _SessionEngine()
+            ..status = const DesktopPerAppStatus(
+              phase: DesktopPerAppPhase.active,
+              token: _successor,
+              operationId: _op,
+              directLimit: 16,
+              directCount: 1,
+              appliedRevision: 'old',
+            );
+          await open(tester, engine);
+          expect(engine.catalogReads, 0);
+          expect(find.byKey(const ValueKey('per-app-stop')), findsOneWidget);
+          if (losePoll) {
+            engine.loseStatus = true;
+            await tester.pump(const Duration(seconds: 3));
+            await tester.pump(const Duration(milliseconds: 500));
+            expect(
+              find.textContaining('Could not confirm the current'),
+              findsOneWidget,
+            );
+            expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
+            expect(find.text('Save'), findsNothing);
+            expect(engine.catalogReads, 0);
+            engine.loseStatus = false;
+          }
+          engine.status = const DesktopPerAppStatus(
+            phase: DesktopPerAppPhase.noTunnel,
+            directLimit: 16,
+          );
+          await tester.pump(const Duration(seconds: 3));
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(engine.catalogReads, 1);
+          await tester.pumpAndSettle();
+          expect(find.text('Save'), findsOneWidget);
+          expect(find.byType(CircularProgressIndicator), findsNothing);
+          await tester.pump(const Duration(seconds: 4));
+          expect(engine.catalogReads, 1);
+          expect(engine.changes, 0);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+
+    sessionTest(
+      'an unconfirmed retirement requires VPN disconnect, including after reopening',
+      (tester) async {
+        final engine = _SessionEngine()..loseRetirement = true;
+        await open(tester, engine);
+        await click(tester, 'per-app-review');
+        await click(tester, 'per-app-confirm');
+        await click(tester, 'per-app-stop');
+        expect(engine.changes, 2);
+        expect(
+          find.textContaining('Disconnect the VPN before'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
+        expect(find.byKey(const ValueKey('per-app-review')), findsNothing);
+        expect(find.text('Save'), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await open(tester, engine);
+        expect(
+          find.textContaining('Disconnect the VPN before'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
+        engine.status = const DesktopPerAppStatus(
+          phase: DesktopPerAppPhase.noTunnel,
+          directLimit: 16,
+        );
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.textContaining('Disconnect the VPN before'), findsNothing);
+        expect(find.text('Save'), findsOneWidget);
+        expect(engine.changes, 2);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );

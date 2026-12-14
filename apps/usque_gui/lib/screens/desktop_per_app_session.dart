@@ -33,6 +33,8 @@ class DesktopPerAppSessionPanel extends StatelessWidget {
     final observed = status;
     final selection = review;
     final stopping = observed?.canStop ?? false;
+    final disconnect = observed?.needsDisconnect ?? false;
+    final warning = disconnect ? 'app_session_stop_failed' : error;
     final active = observed?.active ?? false;
     final available = observed?.ready ?? false;
     final confirmed =
@@ -45,7 +47,9 @@ class DesktopPerAppSessionPanel extends StatelessWidget {
         strings
             .get('app_session_active')
             .replaceAll('{count}', '${observed!.directCount}'),
-      DesktopPerAppPhase.interrupted => strings.get('app_session_interrupted'),
+      DesktopPerAppPhase.interrupted when !disconnect => strings.get(
+        'app_session_interrupted',
+      ),
       null => strings.get('app_session_unknown'),
       _ => strings.get('app_session_title'),
     };
@@ -90,7 +94,7 @@ class DesktopPerAppSessionPanel extends StatelessWidget {
               subtitle: detail,
             ),
           ),
-          if (error case final code?) ...[
+          if (warning case final code?) ...[
             const SizedBox(height: 12),
             WarningBanner(
               title: strings.get('error_generic'),
@@ -115,7 +119,7 @@ class DesktopPerAppSessionPanel extends StatelessWidget {
             const SizedBox(height: 12),
             const LinearProgressIndicator(),
           ],
-          if (available || stopping || observed == null || error != null)
+          if (available || stopping || observed == null || warning != null)
             Padding(
               padding: const EdgeInsets.only(top: 12),
               child: Wrap(
@@ -135,7 +139,7 @@ class DesktopPerAppSessionPanel extends StatelessWidget {
                         ),
                       ),
                     ),
-                  if (observed == null || error != null)
+                  if (observed == null || warning != null)
                     TextButton(
                       onPressed: busy ? null : refresh,
                       child: Text(strings.get('settings_refresh')),
