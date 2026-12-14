@@ -34,9 +34,11 @@ The [Windows per-app page](../../docs/DESKTOP_PER_APP.md) separates saving
 lists from activation for one connection. In Through Usque mode, the editor
 can switch between protected and direct programs. A protected path is
 excluded from the displayed direct count, the editable direct list and
-the review. The native picker returns a path only. The review dialog
-shows every direct path before activation. If a list cannot be read, the
-editor keeps it locked and the user can still stop an active session.
+the direct section of the review. The native picker returns a path only.
+The review dialog shows every direct path before activation. If the saved
+lists changed before confirmation, the editor requires a fresh read and a
+new review. A status refresh alone cannot repeat the action. If a list
+cannot be read, the user can still stop an active session.
 A failed status poll hides the active count and keeps editing locked.
 An interruption with no remaining grant requires VPN disconnect. A
 confirmed disconnect reloads the editor and its on-demand catalog.

@@ -3461,6 +3461,13 @@ class AppController extends ChangeNotifier {
         );
       }
       return result;
+    } on EngineException catch (error) {
+      if (review != null &&
+          error.code == 'PER_APP_REVISION_CONFLICT' &&
+          _desktopPerAppRevision == review.revision) {
+        _desktopPerAppRevision = null;
+      }
+      rethrow;
     } finally {
       if (identical(_perAppSaveToken, token)) _perAppSaveToken = null;
     }

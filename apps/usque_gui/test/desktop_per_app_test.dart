@@ -123,6 +123,7 @@ class _Exchange {
 class _DraftEngine extends FakeEngineClient implements DesktopPerAppClient {
   PerAppProxySettings selection = _selection;
   int reads = 0;
+  String draftRevision = 'old';
   bool failRead = false;
   bool staleReceipt = false;
   String? savedOperation;
@@ -135,7 +136,7 @@ class _DraftEngine extends FakeEngineClient implements DesktopPerAppClient {
   Future<DesktopPerAppDraft> readDesktopPerAppDraft() async {
     reads++;
     if (failRead) throw StateError('private path');
-    return DesktopPerAppDraft(settings: selection, revision: 'old');
+    return DesktopPerAppDraft(settings: selection, revision: draftRevision);
   }
 
   @override
@@ -147,6 +148,10 @@ class _DraftEngine extends FakeEngineClient implements DesktopPerAppClient {
     if (expectedRevision != 'old') throw StateError('wrong revision');
     savedOperation = operationId;
     saved = settings;
+    if (!staleReceipt) {
+      selection = settings;
+      draftRevision = 'new';
+    }
     return DesktopPerAppDraft(
       settings: settings,
       revision: 'new',
@@ -219,6 +224,9 @@ class _SessionEngine extends _DraftEngine
   }) async {
     if (status.token != token) throw StateError('stale command');
     changes++;
+    if (review != null && review.revision != draftRevision) {
+      throw const EngineException('PER_APP_REVISION_CONFLICT', 'private path');
+    }
     if (needsPolicies) {
       throw const EngineException('PER_APP_ROUTE_POLICIES', 'private path');
     }
@@ -1117,6 +1125,67 @@ void main() {
         },
       );
     }
+
+    sessionTest(
+      'a changed selection requires a fresh read and a new confirmation',
+      (tester) async {
+        const other = r'C:\Program Files\Other\client.exe';
+        final engine = _SessionEngine()
+          ..selection = const PerAppProxySettings(
+            mode: PerAppMode.exclude,
+            bypassPackageNames: [_direct],
+          );
+        await open(tester, engine);
+        await click(tester, 'per-app-review');
+        engine
+          ..draftRevision = 'replaced'
+          ..selection = const PerAppProxySettings(
+            mode: PerAppMode.exclude,
+            bypassPackageNames: [other],
+          );
+        await click(tester, 'per-app-confirm');
+        final app = tester
+            .widget<PerAppProxyScreen>(find.byType(PerAppProxyScreen))
+            .controller;
+        expect(app.desktopPerAppRevisionConfirmed('old'), isFalse);
+        expect(engine.changes, 1);
+        expect(engine.reviewed, isNull);
+        expect(find.textContaining('private path'), findsNothing);
+        expect(find.text('Use for this connection'), findsNothing);
+        expect(
+          tester
+              .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+              .onPressed,
+          isNull,
+        );
+
+        // A successful status poll cannot confirm or replay the old list.
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        expect(engine.changes, 1);
+        expect(engine.reads, 1);
+        final refresh = find.text('Refresh status');
+        await tester.ensureVisible(refresh);
+        await tester.pumpAndSettle();
+        await tester.tap(refresh);
+        await tester.pumpAndSettle();
+        expect(engine.reads, 2);
+        expect(engine.changes, 1);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.text(_direct), findsNothing);
+        await click(tester, 'per-app-review');
+        expect(
+          find.descendant(of: find.byType(Dialog), matching: find.text(other)),
+          findsOneWidget,
+        );
+        await click(tester, 'per-app-confirm');
+        expect(engine.changes, 2);
+        expect(engine.reviewed?.revision, 'replaced');
+        expect(engine.reviewed?.direct, [other]);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
 
     sessionTest(
       'a stale receipt triggers a read and never paints a false active state',

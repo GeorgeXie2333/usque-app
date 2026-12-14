@@ -167,6 +167,12 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       final code = error is EngineException ? error.code : '';
       setState(() {
         _statusUnknown = true;
+        if (review != null && code == 'PER_APP_REVISION_CONFLICT') {
+          // Refreshing the connection alone cannot renew an old selection.
+          _unconfirmed = true;
+          _sessionError = null;
+          return;
+        }
         _sessionError = switch (code) {
           'PER_APP_ROUTE_POLICIES' => 'app_session_policies',
           'PER_APP_IMAGE' => 'app_session_image',
@@ -229,7 +235,13 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       // Refreshing an uncertain save must not silently throw away edits or
       // rebase them onto a newer selection made by another client.
       final changed = _revision != null && draft.revision != _revision;
-      if (changed && !_selection.sameDesktopSelection(draft.settings)) {
+      final previous = _saved;
+      final edited =
+          previous == null ||
+          !_selection.sameDesktopSelection(previous.settings);
+      if (changed &&
+          edited &&
+          !_selection.sameDesktopSelection(draft.settings)) {
         final strings = widget.controller.strings;
         final discard = await showDialog<bool>(
           context: context,
@@ -610,7 +622,10 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (_sessions) ...[_sessionPanel(), const SizedBox(height: 16)],
+          if (_sessions && (!_unconfirmed || _observed?.ready != true)) ...[
+            _sessionPanel(),
+            const SizedBox(height: 16),
+          ],
           if (_unconfirmed) ...[
             Text(strings.get('desktop_per_app_unconfirmed')),
             TextButton(
