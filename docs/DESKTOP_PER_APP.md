@@ -45,6 +45,12 @@ Windows 可以在 VPN 连接期间让指定程序直连。即使启用 Kill Swit
    If retirement cannot be confirmed, disconnect the VPN and let the matching
    Agent finish recovery before retrying.
 
+A direct app can still use system DNS. Its new TCP and UDP queries to
+port 53 also follow the VPN by default, even if the app chooses its own
+resolver. The resolver can therefore return a different address than it
+would on the physical network. The direct path blocks port 853. DNS over
+HTTPS can follow a direct app's ordinary HTTPS traffic.
+
 If the Engine stops unexpectedly, application routing ends. The running
 Agent keeps the tunnel's protection during a 30-second reattachment
 window. If the Engine does not return, the Agent restores the previous
@@ -126,6 +132,10 @@ use these commands as a development workstation check.
 4. 编辑名单或更新所选程序前，请先**停用分应用代理**。切换网络、唤醒或重连后请检查状态，
    重新确认要直连的应用。计数表示获准的程序数，程序是否正在联网取决于它自己的行为。
    若无法确认停用，请先断开 VPN，让与当前版本配套的后台服务完成清理。
+
+直连程序仍可使用系统 DNS。程序自行选择解析器时，发往 53 端口的新 TCP 和 UDP
+查询默认也走隧道，因此解析结果可能与本地网络不同。直连路径会拦截 853 端口。
+通过 HTTPS 发送的 DNS 查询可能随该程序的普通 HTTPS 流量直连。
 
 Engine 意外退出会结束分应用代理。只要 Agent 仍在运行，它会在 30 秒的重新接管期内
 保留主隧道的网络保护。若 Engine 未能重新接管，Agent 将恢复原网络设置。
@@ -222,8 +232,13 @@ through to the main queue. An ordinary return cannot target a restricted
 address. The restricted stack checks the actual routing revision, physical
 network, app grant and socket lease. IP REJECT, unsupported explicit PROXY,
 external DNS on 53/853 and a configured UDP/443 block prevent direct access.
-System DNS remains on the tunnel. Applications using their own DNS over
-HTTPS can look like ordinary HTTPS traffic.
+The [Windows connection policy](https://learn.microsoft.com/en-us/windows/win32/api/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0)
+excludes loopback destinations and remote port 53 from source selection
+for both address families. The Agent verifies the port, its 16-bit type
+and the comparison operator on readback. A browser resolving a name before
+the system cache is warm can send the query through the primary tunnel.
+The restricted queue still denies DNS on either port, including traffic on
+a previously selected socket. Explicit physical binds remain guarded.
 
 A gateway port can recur. Each reservation also carries a never-repeated
 client endpoint inside the private stack. Both endpoints and the protocol

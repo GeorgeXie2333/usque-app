@@ -22,6 +22,29 @@ impl Drop for Api {
     }
 }
 
+pub(super) fn selection_exclusions(
+    family: AddressFamily,
+    conditions: &mut CompiledConditions,
+) -> Result<()> {
+    let loopback = match family {
+        AddressFamily::V4 => "127.0.0.0/8",
+        AddressFamily::V6 => "::1/128",
+    }
+    .parse()
+    .map_err(|_| UNAVAILABLE)?;
+    // Browsers can query a resolver from their own process. Leave TCP and UDP
+    // port 53 on the protected VPN path. The restricted queue must still
+    // reject DNS, including packets from an already selected socket.
+    for spec in [
+        ConditionSpec::RemoteNetwork(loopback),
+        ConditionSpec::RemotePort(53),
+    ] {
+        conditions.push(&spec)?;
+        conditions.conditions.last_mut().ok_or(MISMATCH)?.matchType = FWP_MATCH_NOT_EQUAL;
+    }
+    Ok(())
+}
+
 impl Scope {
     pub(super) fn conditions<T>(
         &self,
@@ -102,14 +125,7 @@ impl Scope {
                     *interface = FWPM_CONDITION_IP_NEXTHOP_INTERFACE;
                 }
             } else {
-                let loopback = match rule.family {
-                    AddressFamily::V4 => "127.0.0.0/8",
-                    AddressFamily::V6 => "::1/128",
-                }
-                .parse()
-                .map_err(|_| UNAVAILABLE)?;
-                conditions.push(&ConditionSpec::RemoteNetwork(loopback))?;
-                conditions.conditions.last_mut().ok_or(MISMATCH)?.matchType = FWP_MATCH_NOT_EQUAL;
+                selection_exclusions(rule.family, &mut conditions)?;
             }
             use_inputs(&mut conditions)
         })

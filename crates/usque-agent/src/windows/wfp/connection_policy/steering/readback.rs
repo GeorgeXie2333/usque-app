@@ -40,6 +40,55 @@ fn readback_only_tolerates_the_indexing_hint() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn selection_keeps_loopback_and_dns_off_the_direct_path() {
+    for family in FAMILIES {
+        let mut actual = CompiledConditions::new(ptr::null_mut());
+        input::selection_exclusions(family, &mut actual).unwrap();
+        let [network, port] = actual.conditions.as_slice() else {
+            panic!("expected both selector exclusions");
+        };
+        let mut expected = CompiledConditions::new(ptr::null_mut());
+        let prefix = match family {
+            AddressFamily::V4 => "127.0.0.0/8",
+            AddressFamily::V6 => "::1/128",
+        };
+        expected
+            .push(&ConditionSpec::RemoteNetwork(prefix.parse().unwrap()))
+            .unwrap();
+        expected.conditions[0].matchType = FWP_MATCH_NOT_EQUAL;
+        let dns = crate::windows::wfp::condition_u16(
+            FWPM_CONDITION_IP_REMOTE_PORT,
+            FWP_MATCH_NOT_EQUAL,
+            53,
+        );
+        // SAFETY: actual and expected retain the address masks. The port is inline.
+        unsafe {
+            assert!(condition_matches(network, &expected.conditions[0]));
+            assert!(condition_matches(port, &dns));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn port_readback_checks_both_bytes_and_the_match_operator() {
+    let remote =
+        |op, port| crate::windows::wfp::condition_u16(FWPM_CONDITION_IP_REMOTE_PORT, op, port);
+    let dns = remote(FWP_MATCH_NOT_EQUAL, 53);
+    // SAFETY: each input is an owned condition with its port stored inline.
+    unsafe {
+        assert!(condition_matches(&dns, &remote(FWP_MATCH_NOT_EQUAL, 53)));
+        assert!(!condition_matches(
+            &dns,
+            &remote(FWP_MATCH_NOT_EQUAL, 53 + 256)
+        ));
+        assert!(!condition_matches(&dns, &remote(FWP_MATCH_NOT_EQUAL, 52)));
+        assert!(!condition_matches(&dns, &remote(FWP_MATCH_EQUAL, 53)));
+    }
+}
+
 /// The SDK owns the nested objects, all freed by a single FwpmFreeMemory0.
 struct Allocation<T>(NonNull<T>);
 
@@ -323,6 +372,7 @@ unsafe fn condition_matches(a: &FWPM_FILTER_CONDITION0, b: &FWPM_FILTER_CONDITIO
     unsafe {
         match kind {
             FWP_UINT8 => a.uint8 == b.uint8,
+            FWP_UINT16 => a.uint16 == b.uint16,
             FWP_UINT32 => a.uint32 == b.uint32,
             FWP_UINT64 => a
                 .uint64
