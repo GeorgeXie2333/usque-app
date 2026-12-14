@@ -588,6 +588,14 @@ pub trait SocketProtector: Send + Sync {
         None
     }
 
+    /// Wake active tunnels after every advance of `network_generation`. Unlike
+    /// recovery hints, this requires complete coverage of generation writes.
+    /// The receiver only signals change. Callers re-read the authoritative
+    /// generation after subscribing and after each wake, and poll on closure.
+    fn subscribe_network_generation(&self) -> Option<watch::Receiver<()>> {
+        None
+    }
+
     /// Numeric DNS servers reported by the selected non-VPN physical network.
     /// Implementations must not return the DNS addresses configured on the TUN
     /// interface itself.

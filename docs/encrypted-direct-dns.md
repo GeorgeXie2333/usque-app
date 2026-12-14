@@ -169,8 +169,9 @@ limit still applies, independently of encrypted upstream transport.
   target lease. Windows proxy and disconnected desktop probes use ordinary
   host networking with a logical generation-zero lease, not Agent/WFP
   protection. Bootstrap never performs a hostname lookup.
-- A bounded 100 ms generation observer cancels the old pool; every query also
-  checks generation synchronously at its boundaries. New-generation requests
+- Every query checks generation synchronously at its boundaries. The first
+  admitted query starts the 100 ms observer that cancels stale work and
+  continues to check the pool between queries. New-generation requests
   cannot reuse old connections. Profile shutdown rejects new work and cancels
   old work. Queued application replies recheck generation before injection.
 

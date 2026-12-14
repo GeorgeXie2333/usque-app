@@ -1,15 +1,144 @@
 package io.github.georgexie2333.usque
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServiceSnapshotStateTest {
+    @Test
+    fun nativeMergeDefersQualityWhileApplyingPhaseAndFailureFields() {
+        val snapshot = state()
+        snapshot.killSwitchEnabled = true
+        val id = "123e4567-e89b-42d3-a456-426614174000"
+
+        fun sample(
+            phase: String,
+            count: Int,
+        ): ServiceSnapshotState.NativeSnapshotFields {
+            val quality = JSONObject().put("connection_instance_id", id).put("sampled_at_unix_ms", count + 1)
+            val native =
+                JSONObject()
+                    .put("phase", phase)
+                    .put("reconnect_count", count)
+                    .put("network_quality", quality.put("unknown_field", "private"))
+            if (phase == "error") {
+                native.put("error_code", "H3_CONNECTION_CLOSED")
+                native.put(
+                    "failure",
+                    JSONObject()
+                        .put("code", "H3_CONNECTION_CLOSED")
+                        .put("stage", "packet_receive")
+                        .put("retryable", true),
+                )
+            }
+            return ServiceSnapshotState.fromOwnedNativeJson(native)
+        }
+
+        val first = sample("connected", 0)
+        snapshot.applyNativeSnapshot(first)
+        val retry = sample("reconnecting", 1)
+        assertTrue(snapshot.applyNativeSnapshot(retry).phaseChanged)
+        assertEquals("reconnecting", snapshot.phase)
+        assertEquals(1, snapshot.reconnectCount)
+        val error = sample("error", 2)
+        assertTrue(snapshot.applyNativeSnapshot(error).enteredError)
+        assertEquals("H3_CONNECTION_CLOSED", snapshot.errorCode)
+        assertTrue(requireNotNull(snapshot.failure).retryable)
+        snapshot.resetForRecovery()
+        assertTrue(snapshot.killSwitchEnabled)
+        assertNull(snapshot.connectionInstanceId)
+        assertNull(snapshot.networkQualityJson)
+        for (fields in listOf(first, retry, error)) assertFalse(requireNotNull(fields.quality).isInitialized())
+
+        val recovered = sample("connected", 3)
+        snapshot.applyNativeSnapshot(recovered)
+        assertFalse(requireNotNull(recovered.quality).isInitialized())
+        assertTrue(snapshot.markBroadcastIfChanged(platform()))
+        val json = requireNotNull(snapshot.networkQualityJson)
+        assertEquals(4L, JSONObject(json).getLong("sampled_at_unix_ms"))
+        assertFalse(json.contains("private"))
+        assertEquals(id, snapshot.connectionInstanceId)
+        assertSame(json, snapshot.wireEntries(platform())[ServiceSnapshotState.WireKeys.NETWORK_QUALITY])
+        assertFalse(snapshot.markBroadcastIfChanged(platform()))
+
+        snapshot.applyNativeSnapshot(ServiceSnapshotState.fromOwnedNativeJson(JSONObject().put("phase", "connected")))
+        assertNull(snapshot.networkQualityJson)
+        assertNull(snapshot.connectionInstanceId)
+    }
+
+    @Test
+    fun oversizedQualityCannotSupplyAnIdentityToRecoveryLogs() {
+        // Fill allowlisted counters: adding arbitrary padding would be filtered before the byte check.
+        val fields =
+            requireNotNull(
+                NetworkQualityFields.decode(
+                    """{"queues":[{"kind":"directDns","backpressure":{}}],"direct_gateway":{}}""",
+                ),
+            )
+        val template = (fields["queues"] as List<*>).single() as Map<*, *>
+
+        fun counters(source: Any?): JSONObject =
+            JSONObject((source as Map<*, *>).keys.associate { it.toString() to Long.MAX_VALUE })
+
+        val queues =
+            listOf(
+                "tunToTransport",
+                "proxyToTransport",
+                "transportOutgoing",
+                "h3DatagramSend",
+                "h3WireSend",
+                "transportToTun",
+                "transportToProxy",
+                "directDns",
+            ).map { kind ->
+                val pressure = counters(template["backpressure"]).put("buckets", JSONArray(List(32) { Long.MAX_VALUE }))
+                counters(template).put("kind", kind).put("backpressure", pressure)
+            }
+        val sample =
+            JSONObject()
+                .put("sequence", 1L)
+                .put("sampled_at_unix_ms", 1234567890123L)
+                .put("monotonic_millis", 1000L)
+                .put("uploaded_bytes", Long.MAX_VALUE)
+                .put("downloaded_bytes", Long.MAX_VALUE)
+                .put("rtt_ms", Long.MAX_VALUE)
+                .put("loss_basis_points", 10000)
+        val quality =
+            JSONObject()
+                .put("connection_instance_id", "123e4567-e89b-42d3-a456-426614174000")
+                .put("metrics", counters(fields["metrics"]))
+                .put("direct_gateway", counters(fields["direct_gateway"]))
+                .put("queues", JSONArray(queues))
+                .put("samples", JSONArray(List(16) { sample }))
+        val snapshot = state()
+        val native = JSONObject().put("phase", "connected").put("network_quality", quality)
+        snapshot.applyNativeSnapshot(ServiceSnapshotState.fromOwnedNativeJson(native))
+        assertNull(snapshot.connectionInstanceId)
+        assertNull(snapshot.networkQualityJson)
+        assertEquals("connected", snapshot.phase)
+    }
+
+    @Test
+    fun borrowedQualityIsIsolatedAndLogIdentityCannotBypassValidation() {
+        val snapshot = state()
+        val quality = JSONObject().put("connection_instance_id", "not-a-uuid").put("level", "good")
+        val source = JSONObject().put("phase", "connected").put("network_quality", quality)
+        snapshot.applyNativeSnapshot(source)
+        quality.put("level", "poor")
+        assertEquals("good", JSONObject(requireNotNull(snapshot.networkQualityJson)).getString("level"))
+        assertNull(snapshot.connectionInstanceId)
+        snapshot.applyNativeSnapshot(ServiceSnapshotState.fromOwnedNativeJson(source))
+        assertNull(snapshot.connectionInstanceId)
+        assertEquals("poor", JSONObject(requireNotNull(snapshot.networkQualityJson)).getString("level"))
+    }
+
     @Test
     fun nativeStartupFailureReplacesProgressAndRetainsTheFailedHopOnTheWire() {
         for (hop in listOf("warp", "proxy_node")) {

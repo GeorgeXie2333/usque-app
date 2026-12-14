@@ -22,7 +22,13 @@ internal class ServiceSnapshotState {
     var downloadedBytes: Long = 0
     var uploadedBytes: Long = 0
     var reconnectCount: Int = 0
-    var networkQualityJson: String? = null
+
+    // Stop logging may read the retiring snapshot off the main thread. Each
+    // sample owns its lazy result so an old reader cannot overwrite a new one.
+    @Volatile private var quality: Lazy<NetworkQualityFields.Encoded?>? = null
+    val networkQualityJson: String? get() = quality?.value?.json
+    val connectionInstanceId: String? get() = quality?.value?.connectionInstanceId
+
     var sessionCongestionControl: String? = null
     var adsRuleRevision: String? = null
     var endpointSource: String? = null
@@ -209,7 +215,7 @@ internal class ServiceSnapshotState {
         downloadedBytes = 0
         uploadedBytes = 0
         reconnectCount = 0
-        networkQualityJson = null
+        quality = null
         sessionCongestionControl = null
         adsRuleRevision = null
         endpointSource = null
@@ -350,7 +356,7 @@ internal class ServiceSnapshotState {
         val exitCountry: String? = null,
         val exitCountryCode: String? = null,
         val exitFlagSvg: String? = null,
-        val networkQualityJson: String? = null,
+        val quality: Lazy<NetworkQualityFields.Encoded?>? = null,
         val sessionCongestionControl: String? = null,
         val adsRuleRevision: String? = null,
         val endpointSource: String? = null,
@@ -380,10 +386,7 @@ internal class ServiceSnapshotState {
         dataPlane = L4StatusFields.mode(source.dataPlane)
         vpnGateJson = VpnGateFields.decodeStatus(source.vpnGateJson)?.let { JSONObject(it).toString() }
         l4Json = source.l4Json?.let { L4StatusFields.decode(it)?.let { counters -> JSONObject(counters).toString() } }
-        networkQualityJson =
-            source.networkQualityJson?.let { value ->
-                NetworkQualityFields.decode(value)?.let { JSONObject(it).toString() }
-            }
+        quality = source.quality
         activeListeners = source.activeListeners
         activeFrontends = source.activeFrontends
         tunnelIpv4Available = source.tunnelIpv4Available
@@ -425,7 +428,15 @@ internal class ServiceSnapshotState {
     }
 
     companion object {
-        fun fromNativeJson(source: JSONObject): NativeSnapshotFields =
+        /** The caller transfers the freshly parsed JNI object and must not mutate it again. */
+        fun fromOwnedNativeJson(source: JSONObject): NativeSnapshotFields = fromNativeJson(source, owned = true)
+
+        fun fromNativeJson(source: JSONObject): NativeSnapshotFields = fromNativeJson(source, owned = false)
+
+        private fun fromNativeJson(
+            source: JSONObject,
+            owned: Boolean,
+        ): NativeSnapshotFields =
             NativeSnapshotFields(
                 phase = source.optString("phase", "error"),
                 warning = source.optNullableString("warning"),
@@ -439,7 +450,16 @@ internal class ServiceSnapshotState {
                 downloadedBytes = source.optLong("downloaded_bytes", 0),
                 uploadedBytes = source.optLong("uploaded_bytes", 0),
                 reconnectCount = source.optInt("reconnect_count", 0),
-                networkQualityJson = NetworkQualityFields.encode(source.optJSONObject("network_quality")),
+                // Keep only the newest quality subtree, independent of failure and handoff processing.
+                // Borrowed objects must be isolated immediately, before their owner can modify them.
+                quality =
+                    source.optJSONObject("network_quality")?.let { sample ->
+                        if (owned) {
+                            lazy { NetworkQualityFields.Encoded.from(sample) }
+                        } else {
+                            lazyOf(NetworkQualityFields.Encoded.from(sample))
+                        }
+                    },
                 sessionCongestionControl = CongestionControlSettings.token(source.opt("session_congestion_control")),
                 adsRuleRevision =
                     source

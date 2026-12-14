@@ -9,7 +9,7 @@ use crate::outbound_packet::OutboundPacket;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use ts_netstack_smoltcp::Netstack;
 use ts_netstack_smoltcp::netcore::{
@@ -3195,13 +3195,7 @@ async fn pump_active_tunnel(
     let mut pending_incoming: Option<IncomingDeliveryFuture> = None;
     let mut feedback = feedback::IcmpFeedback::default();
     let mut pending_migration: Option<PendingNetworkMigration> = None;
-    // Keep one persistent interval: rebuilding a sleep future in this busy
-    // select loop would postpone network detection whenever packets arrive.
-    let mut network_tick = interval_at(
-        Instant::now() + Duration::from_millis(100),
-        Duration::from_millis(100),
-    );
-    network_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut network_changes = network_path::GenerationMonitor::new(protector.as_ref());
 
     let outcome = loop {
         if cancellation.is_cancelled() {
@@ -3217,7 +3211,7 @@ async fn pump_active_tunnel(
                 }
             }
             _ = cancellation.cancelled() => break ActiveOutcome::Shutdown,
-            _ = network_tick.tick(), if observed_generation.is_some() => {
+            _ = network_changes.changed(), if observed_generation.is_some() => {
                 let current = protector.network_generation();
                 if current == observed_generation {
                     continue;

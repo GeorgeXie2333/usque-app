@@ -2269,8 +2269,18 @@ class UsqueVpnService : VpnService() {
         }
         val recoveringSession =
             sessionNetworkRecovery.networkChanged(generation, selectedNetwork != null)
-        NativeEngine.notifyNetworkChanged(generation)
-        nativeNetworkGeneration = generation
+        // The native generation notification can wake migration immediately.
+        // Update the VPN underlay first, but always invalidate the old generation
+        // even if Android refuses the update. Every new socket still needs
+        // independent protection and an exact-generation bind.
+        try {
+            if (tunnel.get() != null) {
+                setUnderlyingNetworks(selectedNetwork?.let { arrayOf(it) } ?: emptyArray())
+            }
+        } finally {
+            NativeEngine.notifyNetworkChanged(generation)
+            nativeNetworkGeneration = generation
+        }
         recordLog(
             AndroidLogStore.Event.NETWORK_CHANGED,
             phase = snapshotState.phase,
@@ -2278,11 +2288,6 @@ class UsqueVpnService : VpnService() {
         )
 
         if (recoveringSession || nativeRuntimeActive.get() || tunnel.get() != null) {
-            if (tunnel.get() != null) {
-                setUnderlyingNetworks(
-                    selectedNetwork?.let { arrayOf(it) } ?: emptyArray(),
-                )
-            }
             // PhysicalNetworkMonitor selects on mainHandler. Publish before
             // another lifecycle command can replace this connection intent.
             snapshotState.noteUnderlyingNetworkChange(selectedNetwork != null)
@@ -2652,11 +2657,13 @@ class UsqueVpnService : VpnService() {
         if (runtimeReconfigureInFlight) return
         if (settingsUncertain) return
         val profile = activeProfileJson.get()
-        val stable =
-            snapshotState.phase in setOf("connected", "degraded") &&
-                nativeRuntimeActive.get() && profile != null &&
-                (!VpnReconfigure.tunnelFrontendEnabled(profile) || tunnel.get()?.fileDescriptor?.valid() == true)
-        if (stable && VpnReconfigure.tunnelFrontendEnabled(profile)) {
+        val running =
+            (snapshotState.phase == "connected" || snapshotState.phase == "degraded") &&
+                nativeRuntimeActive.get() && profile != null
+        val observedProfile = if (running) JSONObject(profile) else null
+        val tunnelEnabled = observedProfile != null && VpnReconfigure.tunnelFrontendEnabled(observedProfile)
+        val stable = running && (!tunnelEnabled || tunnel.get()?.fileDescriptor?.valid() == true)
+        if (stable && tunnelEnabled) {
             // A successful hot change may reuse the TUN. Only confirmed native
             // application can advance its scope without establishing a new FD.
             tunnel.get()?.takeIf { it.fileDescriptor.valid() }?.let {
@@ -2689,7 +2696,7 @@ class UsqueVpnService : VpnService() {
                 }
                 JSONObject()
                     .put("command", "observe")
-                    .put("profile", if (stable) JSONObject(profile) else JSONObject.NULL)
+                    .put("profile", if (stable) observedProfile else JSONObject.NULL)
                     .put("session_id", generation.toString())
                     .put("applying", false)
                     .put("unconfirmed", settingsUncertain)
@@ -2964,7 +2971,7 @@ class UsqueVpnService : VpnService() {
         source: JSONObject,
         failureNetworkGeneration: Long = networkMonitor.generation(),
     ) {
-        val merge = snapshotState.applyNativeSnapshot(source)
+        val merge = snapshotState.applyNativeSnapshot(ServiceSnapshotState.fromOwnedNativeJson(source))
         // Startup and RECONFIGURE_NEED_ATTACH own TUN attachment directly; an
         // established chain session already owns its attached TUN and must not
         // re-run attachTunWhileRunning from periodic status snapshots.
@@ -3005,10 +3012,11 @@ class UsqueVpnService : VpnService() {
             handleSessionFailure(reason, canRecoverFailure(reason), failureNetworkGeneration)
             return
         }
+        // Observation can roll back a rejected profile. Read the resulting profile
+        // once so both protection flags describe the same configuration.
+        val profile = activeProfileJson.get()?.let { runCatching { JSONObject(it) }.getOrNull() }
         val tunnelEnabled =
-            activeProfileJson.get()?.let {
-                runCatching { VpnReconfigure.tunnelFrontendEnabled(JSONObject(it)) }.getOrDefault(false)
-            } == true
+            profile != null && runCatching { VpnReconfigure.tunnelFrontendEnabled(profile) }.getOrDefault(false)
         if (ContinuousConnectionIntent.ready(
                 snapshotState.phase,
                 nativeRuntimeActive.get(),
@@ -3018,8 +3026,7 @@ class UsqueVpnService : VpnService() {
             )
         ) {
             sessionNetworkRecovery.connected()
-            snapshotState.killSwitchEnabled =
-                tunnelEnabled && activeProfileJson.get()?.let { JSONObject(it).optBoolean("kill_switch") } == true
+            snapshotState.killSwitchEnabled = tunnelEnabled && profile.optBoolean("kill_switch")
             if (!tunnelEnabled && accountHandoff.retained) {
                 tunnel.get()?.let { closeOwnedTun(connectionGeneration.get(), it) }
             }
@@ -3274,7 +3281,7 @@ class UsqueVpnService : VpnService() {
 
     private fun currentLogContext(): ServiceLogContext =
         ServiceLogContext(
-            NetworkQualityFields.decode(snapshotState.networkQualityJson)?.get("connection_instance_id") as? String,
+            snapshotState.connectionInstanceId,
             connectionGeneration.get(),
             networkMonitor.generation(),
         )

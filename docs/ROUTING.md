@@ -152,8 +152,10 @@ when available.
 Ads switches and verified catalog replacements apply to new requests in the
 current session without reconnecting. A session-owned shared matcher swaps only
 complete validated categories and retains its previous good revision on failure.
-The native process observes atomic cache replacements once per second, including
-Android downloads made by the UI process. Its watcher expires with the session.
+While Ads is enabled, the native process checks for atomic cache replacements
+once per second, including Android downloads made by the UI process. Disabling
+Ads pauses those checks. Enabling it refreshes the rules immediately. The
+watcher expires with the session.
 The page reports actual runtime activation separately from rule availability.
 Existing established flows and DNS answers already cached by applications are
 not terminated or flushed; this is domain filtering, not retroactive inspection.
