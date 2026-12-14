@@ -154,32 +154,7 @@ fn selectable(path: &str, windows: &str) -> bool {
     let Some((_, file)) = path.rsplit_once('\\') else {
         return false;
     };
-    // System services, command interpreters and shared runtimes may host
-    // unrelated clients. File identity cannot distinguish those clients.
-    let name = file.to_ascii_lowercase();
-    !matches!(
-        name.as_str(),
-        "cmd.exe"
-            | "powershell.exe"
-            | "pwsh.exe"
-            | "msiexec.exe"
-            | "rundll32.exe"
-            | "svchost.exe"
-            | "dllhost.exe"
-            | "wscript.exe"
-            | "cscript.exe"
-            | "mshta.exe"
-            | "wsl.exe"
-            | "node.exe"
-            | "dotnet.exe"
-            | "java.exe"
-            | "javaw.exe"
-            | "bash.exe"
-            | "msedgewebview2.exe"
-            | "usque-agent.exe"
-            | "usque-engine.exe"
-            | "usque.exe"
-    ) && !name.starts_with("python")
+    !usque_core::per_app::is_reserved_windows_executable(file)
 }
 
 /// Only the authenticated pipe connection can supply the owner. A draft,

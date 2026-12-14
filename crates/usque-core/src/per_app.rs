@@ -219,6 +219,37 @@ pub fn normalize_app_path(raw: &str, style: PerAppPathStyle) -> Result<String, P
     }
 }
 
+/// Shared filename exclusions for Windows discovery and admission. A name
+/// outside this list says nothing about ownership or file integrity.
+pub fn is_reserved_windows_executable(file_name: &str) -> bool {
+    // System services, command interpreters and shared runtimes may host
+    // unrelated clients. File identity cannot distinguish those clients.
+    let name = file_name.to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "msiexec.exe"
+            | "rundll32.exe"
+            | "svchost.exe"
+            | "dllhost.exe"
+            | "wscript.exe"
+            | "cscript.exe"
+            | "mshta.exe"
+            | "wsl.exe"
+            | "node.exe"
+            | "dotnet.exe"
+            | "java.exe"
+            | "javaw.exe"
+            | "bash.exe"
+            | "msedgewebview2.exe"
+            | "usque-agent.exe"
+            | "usque-engine.exe"
+            | "usque.exe"
+    ) || name.starts_with("python")
+}
+
 fn valid_windows_component(part: &str) -> bool {
     if part.is_empty()
         || part.ends_with(['.', ' '])

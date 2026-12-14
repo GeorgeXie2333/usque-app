@@ -1,17 +1,30 @@
 //! Display candidates only. A catalog path is never an authorization.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     os::windows::fs::MetadataExt,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use tokio::sync::Semaphore;
-use usque_core::{MAX_PER_APP_ENTRIES, PerAppPathStyle, normalize_app_path};
+use usque_core::{
+    MAX_PER_APP_ENTRIES, MAX_PER_APP_PATH_BYTES, PerAppPathStyle, normalize_app_path,
+    per_app::is_reserved_windows_executable,
+};
 use usque_ipc::v1::{InstalledAppEntry, InstalledAppsResponse};
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW,
+};
 
 use crate::ControlServiceError;
+
+const MAX_DEPTH: usize = 3;
+const MAX_PENDING_DIRS: usize = 1024;
+const SKIP_ATTRIBUTES: u32 = FILE_ATTRIBUTE_REPARSE_POINT
+    | FILE_ATTRIBUTE_OFFLINE
+    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 
 const PAGE_ENTRIES: usize = 64;
 const PAGE_BYTES: usize = 128 * 1024;
@@ -31,14 +44,15 @@ pub(super) async fn page(offset: u32) -> Result<InstalledAppsResponse, ControlSe
         // Bound abandoned filesystem calls even if the client disconnects.
         let _permit = permit;
         let mut catalog = Catalog::new();
-        for key in ["ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(root) = std::env::var_os(key) {
-                let root = Path::new(&root);
-                if local_root(root) {
-                    catalog.collect(root, 0);
-                }
-            }
-        }
+        let roots = ["ProgramFiles", "ProgramFiles(x86)"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .filter(|path| {
+                path.to_str()
+                    .is_some_and(|s| s.is_ascii() && !s.contains('~'))
+            })
+            .map(PathBuf::from);
+        catalog.collect(roots);
         catalog.into_page(offset as usize)
     });
     tokio::time::timeout(SCAN_TIMEOUT, scan)
@@ -53,6 +67,7 @@ fn local_root(path: &Path) -> bool {
     };
     let bytes = raw.as_bytes();
     if bytes.len() <= 3
+        || bytes.len() > MAX_PER_APP_PATH_BYTES
         || !bytes[0].is_ascii_alphabetic()
         || &bytes[1..3] != br":\"
         || raw[3..]
@@ -70,9 +85,9 @@ fn local_root(path: &Path) -> bool {
     for part in path.components() {
         parent.push(part);
         if parent.is_absolute()
-            && !parent.symlink_metadata().is_ok_and(|m| {
-                m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-            })
+            && !parent
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && m.file_attributes() & SKIP_ATTRIBUTES == 0)
         {
             return false;
         }
@@ -95,55 +110,84 @@ impl Catalog {
         }
     }
 
-    fn collect(&mut self, dir: &Path, depth: usize) {
-        let Ok(entries) = dir.read_dir() else { return };
-        for entry in entries {
-            if self.remaining == 0
-                || self.entries.len() >= MAX_PER_APP_ENTRIES
-                || Instant::now() >= self.deadline
-            {
-                break;
+    fn full(&self) -> bool {
+        self.remaining == 0
+            || self.entries.len() >= MAX_PER_APP_ENTRIES
+            || Instant::now() >= self.deadline
+    }
+
+    fn collect(&mut self, roots: impl IntoIterator<Item = PathBuf>) {
+        // Visit both Program Files roots before walking a vendor's tree. A
+        // launcher may be under Vendor\Product\Application or Vendor\Tool\bin.
+        let mut pending: VecDeque<_> = roots.into_iter().take(2).map(|root| (root, 0)).collect();
+        while let Some((dir, depth)) = pending.pop_front() {
+            if self.full() {
+                return;
             }
-            self.remaining -= 1;
-            let Ok(entry) = entry else { continue };
-            let Ok(metadata) = entry.metadata() else {
+            // A directory may have changed while queued. Recheck the whole
+            // chain before enumeration. Only the Agent can pin an identity.
+            if !local_root(&dir) {
+                continue;
+            }
+            let Ok(entries) = dir.read_dir() else {
                 continue;
             };
-            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                continue;
+            for entry in entries {
+                if self.full() {
+                    return;
+                }
+                self.remaining -= 1;
+                let Ok(entry) = entry else { continue };
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if metadata.file_attributes() & SKIP_ATTRIBUTES != 0 {
+                    continue;
+                }
+                let path = entry.path();
+                let Some(raw) = path.to_str() else { continue };
+                let Some(file) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if raw.len() > MAX_PER_APP_PATH_BYTES || !file.is_ascii() || file.contains('~') {
+                    continue;
+                }
+                if metadata.is_dir() {
+                    if depth < MAX_DEPTH && pending.len() < MAX_PENDING_DIRS {
+                        pending.push_back((path, depth + 1));
+                    }
+                } else if metadata.is_file() {
+                    self.record(raw, file);
+                }
             }
-            let path = entry.path();
-            if metadata.is_dir() && depth < 2 {
-                self.collect(&path, depth + 1);
-                continue;
-            }
-            if !metadata.is_file() {
-                continue;
-            }
-            let (Some(path), Some(label)) =
-                (path.to_str(), path.file_stem().and_then(|s| s.to_str()))
-            else {
-                continue;
-            };
-            let Ok(id) = normalize_app_path(path, PerAppPathStyle::Windows) else {
-                continue;
-            };
-            let lower = label.to_ascii_lowercase();
-            if lower.starts_with("unins")
-                || lower.contains("uninstall")
-                || lower.contains("crashreport")
-                || lower.contains("updater")
-            {
-                continue;
-            }
-            self.entries
-                .entry(id.to_ascii_lowercase())
-                .or_insert_with(|| InstalledAppEntry {
-                    id,
-                    label: label.to_owned(),
-                    is_system: false,
-                });
         }
+    }
+
+    fn record(&mut self, path: &str, file: &str) {
+        let Some((label, extension)) = file.rsplit_once('.') else {
+            return;
+        };
+        if !extension.eq_ignore_ascii_case("exe") || is_reserved_windows_executable(file) {
+            return;
+        }
+        let Ok(id) = normalize_app_path(path, PerAppPathStyle::Windows) else {
+            return;
+        };
+        let lower = label.to_ascii_lowercase();
+        if lower.starts_with("unins")
+            || lower.contains("uninstall")
+            || lower.contains("crashreport")
+            || lower.contains("updater")
+        {
+            return;
+        }
+        self.entries
+            .entry(id.to_ascii_lowercase())
+            .or_insert_with(|| InstalledAppEntry {
+                id,
+                label: label.to_owned(),
+                is_system: false,
+            });
     }
 
     fn into_page(self, offset: usize) -> InstalledAppsResponse {
@@ -179,16 +223,76 @@ mod tests {
             std::fs::write(dir.path().join(name), b"").unwrap();
         }
         let mut catalog = Catalog::new();
-        catalog.collect(dir.path(), 0);
+        catalog.collect([dir.path().into()]);
         assert_eq!(catalog.remaining, VISIT_LIMIT - 4);
         assert_eq!(catalog.entries.len(), 1);
         assert_eq!(catalog.into_page(0).apps[0].label, "browser");
         let mut empty = Catalog::new();
         empty.remaining = 0;
-        empty.collect(dir.path(), 0);
+        empty.collect([dir.path().into()]);
         assert!(empty.entries.is_empty());
         assert!(!local_root(Path::new(r"\\server\apps")));
         assert!(!local_root(Path::new(r"C:\apps\..\windows")));
+    }
+
+    #[test]
+    fn finds_nested_browser_launchers_without_listing_shared_runtimes() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root
+            .path()
+            .join("Vendor")
+            .join("Browser")
+            .join("Application");
+        let binaries = root.path().join("Vendor").join("Tools").join("bin");
+        let deep = app.join("private");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(&binaries).unwrap();
+        for path in [
+            app.join("browser.exe"),
+            binaries.join("editor.EXE"),
+            deep.join("child.exe"),
+            root.path().join("msedgewebview2.exe"),
+            root.path().join("UsQue.exe"),
+            root.path().join("PYTHON311.exe"),
+            root.path().join("javaw.exe"),
+            root.path().join("client~1.exe"),
+            root.path().join("共享.exe"),
+            binaries.join("updater.exe"),
+        ] {
+            std::fs::write(path, []).unwrap();
+        }
+        let mut catalog = Catalog::new();
+        catalog.collect([root.path().into()]);
+        let listed: Vec<_> = catalog
+            .into_page(0)
+            .apps
+            .into_iter()
+            .map(|app| app.label)
+            .collect();
+        assert_eq!(listed, ["browser", "editor"]);
+    }
+
+    #[test]
+    fn a_large_first_tree_cannot_spend_the_scan_budget_before_the_second_root() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let subdir = first.path().join("vendor");
+        std::fs::create_dir(&subdir).unwrap();
+        std::fs::write(subdir.join("deeper.exe"), []).unwrap();
+        std::fs::write(second.path().join("visible.exe"), []).unwrap();
+        let mut catalog = Catalog::new();
+        catalog.remaining = 2;
+        catalog.collect([first.path().into(), second.path().into()]);
+        assert_eq!(catalog.remaining, 0);
+        let apps = catalog.into_page(0).apps;
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].label, "visible");
+
+        let mut elapsed = Catalog::new();
+        elapsed.deadline = Instant::now();
+        elapsed.collect([first.path().into(), second.path().into()]);
+        assert_eq!(elapsed.remaining, VISIT_LIMIT);
+        assert!(elapsed.entries.is_empty());
     }
 
     #[test]
