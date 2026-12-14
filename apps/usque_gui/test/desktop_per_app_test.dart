@@ -820,6 +820,137 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    sessionTest('edit both lists without leaving Include or granting on save', (
+      tester,
+    ) async {
+      final engine = _SessionEngine()
+        ..selection = const PerAppProxySettings(
+          mode: PerAppMode.include,
+          packageNames: [_protected],
+        );
+      await open(tester, engine);
+      final input = find.byKey(const ValueKey('per-app-add-path-input'));
+      await tester.enterText(input, _protected);
+      await click(tester, 'per-app-edit-direct');
+      expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+      await tester.enterText(input, _direct);
+      await click(tester, 'per-app-add-path-button');
+      expect(find.text(_direct), findsOneWidget);
+      expect(engine.saved, isNull);
+      expect(engine.changes, 0);
+      await click(tester, 'per-app-edit-protected');
+      expect(find.text(_protected), findsOneWidget);
+      final save = find.text('Save');
+      await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(engine.saved?.mode, PerAppMode.include);
+      expect(engine.saved?.packageNames, [_protected]);
+      expect(engine.saved?.bypassPackageNames, [_direct]);
+      expect(engine.changes, 0);
+      await click(tester, 'per-app-review');
+      final dialog = find.byType(Dialog);
+      for (final path in [_direct, _protected]) {
+        expect(
+          find.descendant(of: dialog, matching: find.text(path)),
+          findsOneWidget,
+        );
+      }
+      await click(tester, 'per-app-confirm');
+      expect(engine.changes, 1);
+      expect(engine.reviewed?.direct, [_direct]);
+      expect(engine.reviewed?.protected, [_protected]);
+      expect(find.byKey(const ValueKey('per-app-edit-direct')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    sessionTest(
+      'Include bulk direct editing excludes protected paths and case variants',
+      (tester) async {
+        final engine = _SessionEngine()
+          ..selection = const PerAppProxySettings(
+            mode: PerAppMode.include,
+            packageNames: [_protected],
+          )
+          ..installedApps = [
+            for (final path in [_direct, _protected.toUpperCase()])
+              InstalledAppInfo(
+                label: 'Client',
+                packageName: path,
+                hasInternet: true,
+                isSystem: false,
+              ),
+          ];
+        await open(tester, engine);
+        await click(tester, 'per-app-edit-direct');
+        expect(find.text(_protected.toUpperCase()), findsNothing);
+        expect(find.text(_direct), findsOneWidget);
+        final strings = tester
+            .widget<PerAppProxyScreen>(find.byType(PerAppProxyScreen))
+            .controller
+            .strings;
+        final all = find.text(strings.get('per_app_select_visible'));
+        await tester.ensureVisible(all);
+        await tester.pumpAndSettle();
+        await tester.tap(all);
+        await tester.pumpAndSettle();
+        final save = find.text(strings.get('save'));
+        await tester.ensureVisible(save);
+        await tester.pumpAndSettle();
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(engine.saved?.mode, PerAppMode.include);
+        expect(engine.saved?.bypassPackageNames, [_direct]);
+        expect(engine.saved?.packageNames, [_protected]);
+        expect(engine.changes, 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    sessionTest(
+      'Include list choices work by keyboard and hide masked exceptions',
+      (tester) async {
+        final engine = _SessionEngine();
+        await open(tester, engine);
+        final direct = find.byKey(const ValueKey('per-app-edit-direct'));
+        await tester.ensureVisible(direct);
+        await tester.pumpAndSettle();
+        expect(tester.getSemantics(direct).label, contains('Direct'));
+        expect(tester.getSemantics(direct).label, contains('1'));
+        expect(tester.widget<ChoiceChip>(direct).selected, isFalse);
+        bool hasFocus() {
+          final ctx = FocusManager.instance.primaryFocus?.context;
+          return ctx != null &&
+              identical(
+                ctx.findAncestorWidgetOfExactType<ChoiceChip>(),
+                tester.widget<ChoiceChip>(direct),
+              );
+        }
+
+        for (var i = 0; i < 24 && !hasFocus(); i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+        }
+        expect(hasFocus(), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(tester.widget<ChoiceChip>(direct).selected, isTrue);
+        expect(find.text(_protected), findsNothing);
+        expect(find.text(_direct), findsOneWidget);
+        final input = find.byKey(const ValueKey('per-app-add-path-input'));
+        await tester.enterText(input, _protected.toUpperCase());
+        await click(tester, 'per-app-add-path-button');
+        expect(
+          tester.widget<TextField>(input).controller!.text,
+          _protected.toUpperCase(),
+        );
+        expect(engine.saved, isNull);
+        expect(engine.changes, 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
     sessionTest(
       'an older Agent permits editing but cannot advertise direct access',
       (tester) async {

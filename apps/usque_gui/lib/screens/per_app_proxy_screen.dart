@@ -27,7 +27,7 @@ class PerAppProxyScreen extends StatefulWidget {
 class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   final TextEditingController _search = TextEditingController();
   final TextEditingController _customPath = TextEditingController();
-  // Each mode edits its own draft; switching modes never moves a selection.
+  // The Windows Include editor can change either list without changing mode.
   final Set<String> _included = <String>{};
   final Set<String> _bypassed = <String>{};
   final Map<String, Uint8List?> _icons = <String, Uint8List?>{};
@@ -35,6 +35,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   PerAppMode _mode = PerAppMode.off;
   bool _showSystem = false;
   bool _choosing = false;
+  bool _editOtherApps = false;
   bool _loading = true;
   String? _loadError;
   bool _saving = false;
@@ -206,6 +207,10 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   }
 
   void _populate(PerAppProxySettings current) {
+    if (_mode != current.mode) {
+      _editOtherApps = false;
+      if (_sessions) _clearListInput();
+    }
     _mode = current.mode;
     _included
       ..clear()
@@ -303,6 +308,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   List<InstalledAppInfo> get _visible {
     final query = _search.text.trim().toLowerCase();
     final known = <String>{for (final app in _apps) app.packageName};
+    final protected = _editingOthers ? _protectedKeys : const <String>{};
     final customEntries = <InstalledAppInfo>[
       if (!_isAndroid)
         for (final path in _selected)
@@ -317,6 +323,10 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
     return <InstalledAppInfo>[...customEntries, ..._apps]
         .where((app) {
           if (!app.hasInternet) return false;
+          if (protected.isNotEmpty &&
+              protected.contains(app.packageName.toLowerCase())) {
+            return false;
+          }
           if (!_showSystem && app.isSystem) return false;
           if (query.isEmpty) return true;
           return app.label.toLowerCase().contains(query) ||
@@ -335,9 +345,21 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
 
   bool get _enabled => _mode != PerAppMode.off;
 
-  /// The draft the selected mode edits; OFF edits no list.
-  Set<String> get _selected =>
-      _mode == PerAppMode.exclude ? _bypassed : _included;
+  bool get _twoLists => _sessions && _mode == PerAppMode.include;
+  bool get _editingOthers => _twoLists && _editOtherApps;
+  bool get _editingDirect => _mode == PerAppMode.exclude || _editingOthers;
+
+  Set<String> get _selected => _editingDirect ? _bypassed : _included;
+
+  Set<String> get _protectedKeys =>
+      _included.map((s) => s.toLowerCase()).toSet();
+
+  // An overlapping entry can still be stored for Direct mode. Never list
+  // or count it as a direct exception when the protected list takes priority.
+  int get _otherCount {
+    final protected = _protectedKeys;
+    return _bypassed.where((s) => !protected.contains(s.toLowerCase())).length;
+  }
 
   PerAppProxySettings get _selection => PerAppProxySettings(
     mode: _mode,
@@ -364,6 +386,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   Future<void> _chooseApplication() async {
     if (_choosing || _saving || _sessionBusy || !_enabled) return;
     final mode = _mode;
+    final direct = _editingDirect;
     final revision = _revision;
     setState(() => _choosing = true);
     try {
@@ -371,6 +394,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       if (!mounted ||
           path == null ||
           _mode != mode ||
+          _editingDirect != direct ||
           _revision != revision ||
           !_sessions ||
           _session?.locksEditing == true ||
@@ -416,9 +440,18 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       setState(() => _selected.addAll(paths));
       return true;
     }
+    if (_editingOthers) {
+      final protected = _protectedKeys;
+      if (paths.any((path) => protected.contains(path.toLowerCase()))) {
+        setState(() {
+          _saveError = widget.controller.strings.get('app_session_include');
+        });
+        return false;
+      }
+    }
     final proposed = {..._selected, ...paths};
     final current = _selection;
-    final candidate = _mode == PerAppMode.exclude
+    final candidate = _editingDirect
         ? current.copyWith(bypassPackageNames: proposed.toList())
         : current.copyWith(packageNames: proposed.toList());
     final error = candidate.validationError(desktopPaths: true);
@@ -645,6 +678,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                         child: _modeSelector(context),
                       ),
                       if (_enabled) ...<Widget>[
+                        if (_twoLists) _listSelector(context),
                         const SizedBox(height: 8),
                         tvTextField(
                           controller: _search,
@@ -673,7 +707,10 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                             Text(
                               strings
                                   .get('per_app_selected_count')
-                                  .replaceAll('{count}', '${_selected.length}'),
+                                  .replaceAll(
+                                    '{count}',
+                                    '${_editingOthers ? _otherCount : _selected.length}',
+                                  ),
                               style: Theme.of(context).textTheme.bodyMedium
                                   ?.copyWith(
                                     color: Theme.of(
@@ -798,6 +835,52 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
     );
   }
 
+  Widget _listSelector(BuildContext context) {
+    final strings = widget.controller.strings;
+    Widget choice(bool direct, String label, int count) {
+      return ChoiceChip(
+        key: ValueKey(
+          direct ? 'per-app-edit-direct' : 'per-app-edit-protected',
+        ),
+        label: Text('${strings.get(label)} · $count'),
+        selected: _editOtherApps == direct,
+        onSelected:
+            _saving ||
+                _sessionBusy ||
+                _choosing ||
+                (direct && _included.isEmpty)
+            ? null
+            : (selected) {
+                if (!selected) return;
+                setState(() {
+                  _editOtherApps = direct;
+                  _clearListInput();
+                });
+              },
+      );
+    }
+
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          strings.get('edit'),
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        choice(false, 'routing_action_proxy', _included.length),
+        choice(true, 'routing_action_direct', _otherCount),
+      ],
+    );
+  }
+
+  void _clearListInput() {
+    _search.clear();
+    _customPath.clear();
+    _saveError = null;
+  }
+
   Widget _modeSelector(BuildContext context) {
     final strings = widget.controller.strings;
     return LayoutBuilder(
@@ -831,10 +914,13 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
           ),
         ],
         selected: <PerAppMode>{_mode},
-        onSelectionChanged: _saving
+        onSelectionChanged: _saving || _sessionBusy || _choosing
             ? null
             : (selection) => setState(() {
+                if (selection.first == _mode) return;
+                if (_sessions) _clearListInput();
                 _mode = selection.first;
+                _editOtherApps = false;
                 _saveError = null;
               }),
         showSelectedIcon: false,
