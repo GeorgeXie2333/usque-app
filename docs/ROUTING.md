@@ -196,6 +196,12 @@ apps** or selected by **Bypass selected apps**) and tunnel control traffic
 never enter the engine, so these rules, Ads and Usque DNS do not apply to them.
 This is not a system-wide firewall or TLS inspection feature.
 
+[Windows per-app routing](DESKTOP_PER_APP.md) can grant direct access to
+verified executables on one compatible VPN connection. Review the paths
+and confirm the exception explicitly. Saving the list does not activate it.
+Applications outside the approved direct set remain on the protected path.
+Linux and macOS do not apply saved desktop lists.
+
 Configuration schema 24 migrates legacy domain/CIDR bypass targets to DIRECT
 rules and retains countries. Those CIDRs no longer install physical routes or
 broad firewall permits: custom routing occurs in the application data plane.
@@ -293,3 +299,7 @@ Ads 误拦截可通过自定义域名 DIRECT／PROXY 放行。Ads 默认关闭�
 直连支持 TCP/UDP，其他协议沿用隧道能力。应用自行使用加密 DNS、系统局域网绕过仍有上述可见性边界；
 Android 不经过 VPN 的应用（“仅代理选中的应用”中未勾选的应用，或“绕过选中的应用”中勾选的应用）
 不进入引擎，分流规则、Ads 和 Usque DNS 对其不生效。不能将此功能视为全系统防火墙。
+
+[Windows 分应用代理](DESKTOP_PER_APP.md)可在兼容的 VPN 连接中允许已核验的程序直连。
+仅保存名单不会启用分流。每次连接需要核对程序路径并明确确认，其他应用仍受隧道保护。
+Linux 和 macOS 不会应用已保存的桌面名单。

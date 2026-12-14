@@ -75,6 +75,7 @@ mod macos_parity_tests;
 mod maintenance;
 mod network_quality;
 mod network_settings;
+mod per_app;
 mod protected_chain;
 #[cfg(test)]
 mod protected_chain_tests;
@@ -188,6 +189,8 @@ pub struct ControlServiceState {
     diagnostics_lifecycle: Mutex<()>,
     cache_dir: PathBuf,
     profile_dir: PathBuf,
+    per_app_store: usque_core::PerAppProxyStore,
+    per_app_epoch: Mutex<Uuid>,
     chain_cipher: Option<Arc<dyn usque_core::chain_exit::store::ProfileCipher>>,
     geo_progress_tx: tokio::sync::broadcast::Sender<v1::GeoRulesProgress>,
     gate_directory: usque_core::vpngate::DirectoryDownloader,
@@ -707,6 +710,8 @@ impl ControlService {
                 proton_selection: Default::default(),
                 cache_dir,
                 profile_dir: profile_dir.clone(),
+                per_app_store: usque_core::PerAppProxyStore::in_directory(&profile_dir),
+                per_app_epoch: Mutex::new(Uuid::new_v4()),
                 chain_cipher,
                 geo_progress_tx,
                 network_quality_tx,
@@ -1251,6 +1256,28 @@ impl ControlService {
                     Box::pin(self.endpoint_subscription_command(request)).await?,
                 ))
             }
+            // Paths from the pre-release protocol cannot authorize any traffic.
+            control_request::Payload::GetPerAppProxy(_)
+            | control_request::Payload::SetPerAppProxy(_) => {
+                Err(ControlServiceError::PerAppUpgradeRequired)
+            }
+            control_request::Payload::GetPerAppDraft(_) => Ok(
+                control_response::Payload::PerAppDraft(self.get_per_app_draft().await?),
+            ),
+            control_request::Payload::SavePerAppDraft(request) => Ok(
+                control_response::Payload::PerAppDraft(self.save_per_app_draft(request).await?),
+            ),
+            control_request::Payload::GetPerAppRuntime(_) => Ok(
+                control_response::Payload::PerAppRuntime(self.per_app_runtime().await),
+            ),
+            control_request::Payload::SetPerAppRuntime(request) => {
+                Ok(control_response::Payload::PerAppRuntime(
+                    Box::pin(self.set_per_app_runtime(request)).await?,
+                ))
+            }
+            control_request::Payload::ListInstalledApps(request) => Ok(
+                control_response::Payload::InstalledApps(self.list_installed_apps(request).await?),
+            ),
             control_request::Payload::ProtonVpn(request) => {
                 Ok(control_response::Payload::ProtonVpn(
                     Box::pin(self.proton_vpn_command(request)).await?,
@@ -3942,6 +3969,7 @@ impl ControlService {
         .await?;
         usque_core::chain_exit::store::clear_library(&self.profile_dir)
             .map_err(ControlServiceError::configuration)?;
+        self.clear_per_app_draft().await?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.vault
             .delete(desktop_chain::KEY_ID, SecretRecord::ChainEncryptionKey)
@@ -5669,6 +5697,12 @@ pub enum ControlServiceError {
     #[error("{0}")]
     EndpointSubscription(#[from] usque_core::endpoint_subscriptions::SubscriptionError),
     #[error("{0}")]
+    PerApp(#[from] usque_core::PerAppError),
+    #[error("desktop per-app requests require the versioned draft protocol")]
+    PerAppUpgradeRequired,
+    #[error("application routing could not be confirmed for the current connection ({0})")]
+    PerAppSession(&'static str),
+    #[error("{0}")]
     ScenarioUnavailable(&'static str),
     #[error("{0}")]
     VpnGate(usque_core::vpngate::DirectoryError),
@@ -5837,6 +5871,9 @@ impl ControlServiceError {
                         | usque_core::endpoint_subscriptions::SubscriptionError::Timeout
                 ),
             ),
+            Self::PerApp(error) => (error.code(), false),
+            Self::PerAppUpgradeRequired => ("PER_APP_UPGRADE_REQUIRED", false),
+            Self::PerAppSession(code) => (*code, false),
             Self::ScenarioUnavailable(code) => (*code, true),
             Self::InvalidRequest(_) | Self::InvalidConfiguration(_) => ("INVALID_ARGUMENT", false),
             Self::InvalidDirectDnsConfiguration { code, .. } => (*code, false),
@@ -6980,6 +7017,11 @@ fn current_capabilities() -> v1::Capabilities {
         license_management: true,
         warp_secret_export: true,
         warp_config_import: true,
+        per_app_proxy: false,
+        desktop_per_app_drafts: cfg!(any(windows, target_os = "macos", target_os = "linux")),
+        // Runtime state is queried separately and never inferred from these bits.
+        desktop_per_app_enforcement: cfg!(windows),
+        desktop_per_app_sessions: cfg!(windows),
         diagnostics_sessions: true,
         connection_timeline: true,
         deep_diagnostics: true,

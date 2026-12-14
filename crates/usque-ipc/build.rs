@@ -21,6 +21,34 @@ fn main() {
     for field in [
         ".usque.v1.ProtonVpnRequest.sensitive_input",
         ".usque.v1.ProtonVpnResponse.sensitive_handoff",
+        // Application identities and receipts belong only on the local wire.
+        ".usque.v1.PerAppProxySettings.included_apps",
+        ".usque.v1.PerAppProxySettings.excluded_apps",
+        ".usque.v1.InstalledAppEntry.id",
+        ".usque.v1.InstalledAppEntry.label",
+        ".usque.v1.InstalledAppsResponse.apps",
+        ".usque.v1.SavePerAppDraftRequest.expected_revision",
+        ".usque.v1.SavePerAppDraftRequest.operation_id",
+        ".usque.v1.PerAppDraft.revision",
+        ".usque.v1.PerAppDraft.operation_id",
+        ".usque.v1.SetPerAppRuntimeRequest.expected_token",
+        ".usque.v1.SetPerAppRuntimeRequest.expected_revision",
+        ".usque.v1.SetPerAppRuntimeRequest.operation_id",
+        ".usque.v1.SetPerAppRuntimeRequest.reviewed_apps",
+        ".usque.v1.PerAppRuntimeStatus.token",
+        ".usque.v1.PerAppRuntimeStatus.applied_revision",
+        ".usque.v1.PerAppRuntimeStatus.operation_id",
+        ".usque.agent.v1.PrepareApplicationIngressRequest.operation_id",
+        ".usque.agent.v1.PrepareApplicationIngressRequest.device_lease_id",
+        ".usque.agent.v1.PrepareApplicationIngressRequest.image_paths",
+        ".usque.agent.v1.PrepareApplicationIngressRequest.protected_image_paths",
+        ".usque.agent.v1.ApplicationIngressRequest.action",
+        ".usque.agent.v1.ApplicationIngress.ingress_id",
+        ".usque.agent.v1.ApplicationIngress.operation_id",
+        ".usque.agent.v1.ApplicationIngress.session_id",
+        ".usque.agent.v1.ApplicationIngress.packet_session",
+        ".usque.agent.v1.ApplicationEgressRequest.ingress_id",
+        ".usque.agent.v1.ApplicationEgressRequest.target",
     ] {
         config.field_attribute(field, "#[serde(skip)]");
     }
@@ -28,6 +56,17 @@ fn main() {
         ".usque.v1.SensitiveClipboardValue",
         ".usque.v1.ProtonVpnRequest",
         ".usque.v1.ProtonVpnResponse",
+        ".usque.v1.PerAppProxySettings",
+        ".usque.v1.InstalledAppEntry",
+        ".usque.v1.InstalledAppsResponse",
+        ".usque.v1.SavePerAppDraftRequest",
+        ".usque.v1.PerAppDraft",
+        ".usque.v1.SetPerAppRuntimeRequest",
+        ".usque.v1.PerAppRuntimeStatus",
+        ".usque.agent.v1.PrepareApplicationIngressRequest",
+        ".usque.agent.v1.ApplicationIngressRequest",
+        ".usque.agent.v1.ApplicationIngress",
+        ".usque.agent.v1.ApplicationEgressRequest",
     ]);
     for message in ["RecoveryObservation", "RecoveryResourceObservation"] {
         config.type_attribute(format!(".usque.agent.v1.{message}"), "#[serde(default)]");

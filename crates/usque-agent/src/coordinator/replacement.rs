@@ -54,6 +54,9 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         }
         let mut journal = self.journal.lock().await;
         self.require_device_owner(&caller, Some(key))?;
+        if journal.owns_ingress() {
+            return Err(CoordinatorError::RecoveryBusy);
+        }
         let previous = journal.replacement.clone();
         let same_request = previous.as_ref().is_some_and(|replacement| {
             replacement.operation_id == operation_id
@@ -144,7 +147,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
                                 .backend
                                 .inspect_guard_policy(
                                     &source_policy.expect("checked").receipt,
-                                    journal.plan.as_ref().expect("checked").kill_switch,
+                                    journal.plan.as_ref().expect("checked"),
                                 )
                                 .await?;
                         // A commit removal intent is enough to repair protection:
@@ -173,10 +176,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
                         || policy.is_none()
                         || !self
                             .backend
-                            .inspect_guard_policy(
-                                &policy.expect("checked").receipt,
-                                source_plan.kill_switch,
-                            )
+                            .inspect_guard_policy(&policy.expect("checked").receipt, &source_plan)
                             .await?
                     {
                         return Err(CoordinatorError::ReplacementGuardUnavailable);
@@ -489,7 +489,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         if self.backend.inspect_replacement_guard(receipt).await? {
             return Err(CoordinatorError::ReplacementGuardUnavailable);
         }
-        let mut clean = journal.disconnected();
+        let mut clean = journal.disconnected()?;
         let replacement = clean.replacement.as_mut().expect("replacement");
         replacement.guard.state = MutationState::Restored;
         replacement.phase = ReplacementPhase::Aborted;

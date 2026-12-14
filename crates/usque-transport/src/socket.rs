@@ -119,33 +119,70 @@ impl DirectProtocol {
     }
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+type LeaseMonitor = Box<dyn FnMut(&mut Context<'_>) -> Poll<()> + Send + Sync>;
+
+enum LeaseResource {
+    Held {
+        _resource: Box<dyn Send + Sync>,
+    },
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    Monitored(LeaseMonitor),
+}
+
 /// Keeps a platform-specific exact-egress authorization alive for the socket
 /// or flow. Dropping it releases the authorization.
 #[derive(Default)]
 pub struct DirectEgressLease {
-    _resource: Option<Box<dyn Send + Sync>>,
+    resource: Option<LeaseResource>,
     generation: Option<u64>,
+    // The generic adapter also tags legacy leases with a generation. Only
+    // the issuing authority can attest an exact-generation resource.
+    issued_for_generation: bool,
 }
 
 impl DirectEgressLease {
     pub fn hold(resource: impl Send + Sync + 'static) -> Self {
         Self {
-            _resource: Some(Box::new(resource)),
+            resource: Some(LeaseResource::Held {
+                _resource: Box::new(resource),
+            }),
             generation: None,
+            issued_for_generation: false,
         }
     }
 
     pub fn for_generation(generation: u64) -> Self {
         Self {
-            _resource: None,
+            resource: None,
             generation: Some(generation),
+            issued_for_generation: false,
         }
     }
 
     pub fn hold_for_generation(resource: impl Send + Sync + 'static, generation: u64) -> Self {
         Self {
-            _resource: Some(Box::new(resource)),
+            resource: Some(LeaseResource::Held {
+                _resource: Box::new(resource),
+            }),
             generation: Some(generation),
+            issued_for_generation: true,
+        }
+    }
+
+    /// The callback must own the exact authorization resource. It must
+    /// register the current waker on Pending and return Ready on any loss
+    /// of authorization, including an unexpected lease-pipe response.
+    /// Ordinary sockets retain it without polling or spawning a watcher.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub fn hold_monitored_for_generation(
+        generation: u64,
+        poll_lost: impl FnMut(&mut Context<'_>) -> Poll<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            resource: Some(LeaseResource::Monitored(Box::new(poll_lost))),
+            generation: Some(generation),
+            issued_for_generation: true,
         }
     }
 
@@ -153,7 +190,29 @@ impl DirectEgressLease {
         self.generation
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn holds_authorization(&self, generation: u64) -> bool {
+        self.issued_for_generation
+            && matches!(self.resource, Some(LeaseResource::Monitored(_)))
+            && self.generation == Some(generation)
+    }
+
+    /// Restricted sockets must observe a separate, live health signal. Loss
+    /// is terminal, but the resource remains owned until after socket close.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn poll_revoked(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.issued_for_generation
+            && let Some(LeaseResource::Monitored(poll)) = &mut self.resource
+            && poll(cx).is_pending()
+        {
+            return Poll::Pending;
+        }
+        self.issued_for_generation = false;
+        Poll::Ready(())
+    }
+
     fn with_generation(mut self, generation: u64) -> Self {
+        self.issued_for_generation &= self.generation == Some(generation);
         self.generation = Some(generation);
         self
     }
@@ -163,7 +222,7 @@ impl std::fmt::Debug for DirectEgressLease {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("DirectEgressLease")
-            .field("active", &self._resource.is_some())
+            .field("active", &self.resource.is_some())
             .field("generation", &self.generation)
             .finish()
     }
@@ -788,6 +847,52 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn restricted_lease_requires_independent_health_and_retains_a_revoked_resource() {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut ordinary = DirectEgressLease::hold_for_generation((), 7);
+        assert!(!ordinary.holds_authorization(7));
+        assert!(ordinary.poll_revoked(&mut cx).is_ready());
+        let released = Arc::new(AtomicBool::new(false));
+        let guard = LeaseDropFlag(released.clone());
+        let mut rounds = 0;
+        let mut lease = DirectEgressLease::hold_monitored_for_generation(7, move |_| {
+            let _keep = &guard;
+            rounds += 1;
+            match rounds {
+                1 => Poll::Pending,
+                2 => Poll::Ready(()),
+                _ => panic!("a revoked lease cannot rearm"),
+            }
+        });
+        assert!(lease.holds_authorization(7));
+        assert!(!lease.holds_authorization(8));
+        assert!(lease.poll_revoked(&mut cx).is_pending());
+        assert!(lease.poll_revoked(&mut cx).is_ready());
+        assert!(lease.poll_revoked(&mut cx).is_ready());
+        assert!(!lease.holds_authorization(7));
+        assert!(!released.load(Ordering::Acquire));
+        drop(lease);
+        assert!(released.load(Ordering::Acquire));
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn relabelling_a_monitor_never_restores_its_authority() {
+        let mut lease = DirectEgressLease::hold_monitored_for_generation(7, |_| {
+            panic!("inactive grants have no reader")
+        })
+        .with_generation(8)
+        .with_generation(7);
+        assert!(!lease.holds_authorization(7));
+        assert!(
+            lease
+                .poll_revoked(&mut Context::from_waker(std::task::Waker::noop()))
+                .is_ready()
+        );
     }
 
     #[test]

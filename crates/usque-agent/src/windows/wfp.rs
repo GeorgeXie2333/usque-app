@@ -51,7 +51,10 @@ use windows_sys::{
 
 use crate::{journal::MutationReceipt, plan::ValidatedTunnelPlan};
 
+pub mod connection_policy;
+mod guard;
 mod replacement;
+pub use guard::policy_present;
 pub use replacement::{
     acquire_replacement_control_permit, apply_replacement_guard, plan_replacement_guard,
     replacement_guard_present, restore_replacement_guard,
@@ -60,7 +63,6 @@ pub use replacement::{
 const PROVIDER_NAME: &str = "Usque Kill Switch";
 const PROVIDER_DESCRIPTION: &str =
     "Persistent fail-closed policy for the active Usque VPN operation";
-const SUBLAYER_WEIGHT: u16 = 0x7ffe;
 const ALLOW_WEIGHT: u8 = 15;
 const BLOCK_WEIGHT: u8 = 0;
 const MAX_FILTERS: usize = 256;
@@ -181,41 +183,6 @@ pub fn restore_kill_switch(receipt: &MutationReceipt) -> Result<(), WfpError> {
         return Err(WfpError::ReceiptKind);
     };
     remove_resources(*provider_key, *sublayer_key, filter_keys.iter().copied())
-}
-
-/// Read-only startup verification. Do not recreate missing persistent policy
-/// while presenting an old transaction as a live tunnel.
-pub fn policy_present(receipt: &MutationReceipt, persistent: bool) -> Result<bool, WfpError> {
-    let MutationReceipt::KillSwitch {
-        provider_key,
-        sublayer_key,
-        filter_keys,
-        ..
-    } = receipt
-    else {
-        return Err(WfpError::ReceiptKind);
-    };
-    let engine = WfpEngine::open()?;
-    if filter_keys.is_empty() {
-        return Ok(false);
-    }
-    for key in filter_keys {
-        let mut filter = ptr::null_mut();
-        // SAFETY: engine and key are live and filter is writable output storage.
-        let status = unsafe { FwpmFilterGetByKey0(engine.0, &guid_from_uuid(*key), &mut filter) };
-        let filter = WfpFilterAllocation::new(filter);
-        if status == FWP_E_FILTER_NOT_FOUND as u32 {
-            return Ok(false);
-        }
-        check("FwpmFilterGetByKey0", status)?;
-        let Some(filter) = filter else {
-            return Ok(false);
-        };
-        if !filter.matches(*provider_key, *sublayer_key, persistent) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 /// Removes the ordinary-operation namespace without consulting its journal.
@@ -553,6 +520,9 @@ fn effective_exclusions(plan: &ValidatedTunnelPlan) -> Result<BTreeSet<IpNet>, W
 fn add_provider(engine: &WfpEngine, provider_key: Uuid) -> Result<(), WfpError> {
     let mut name = wide(PROVIDER_NAME);
     let mut description = wide(PROVIDER_DESCRIPTION);
+    // BFE checks the owning service at startup. The Agent switches to
+    // automatic start before journaling any privileged network changes.
+    let mut service_name = wide(super::service_config::SERVICE_NAME);
     let provider = FWPM_PROVIDER0 {
         providerKey: guid_from_uuid(provider_key),
         displayData: FWPM_DISPLAY_DATA0 {
@@ -560,12 +530,25 @@ fn add_provider(engine: &WfpEngine, provider_key: Uuid) -> Result<(), WfpError> 
             description: description.as_mut_ptr(),
         },
         flags: FWPM_PROVIDER_FLAG_PERSISTENT,
+        serviceName: service_name.as_mut_ptr(),
         ..Default::default()
     };
     // SAFETY: all pointed-to strings remain alive for the synchronous call.
-    check_allow_existing("FwpmProviderAdd0", unsafe {
-        FwpmProviderAdd0(engine.0, &provider, ptr::null_mut())
+    let status = unsafe { FwpmProviderAdd0(engine.0, &provider, ptr::null_mut()) };
+    check_metadata("FwpmProviderAdd0", status, || {
+        guard::provider_present(engine, provider_key)
     })
+}
+
+// BFE can assign a lower weight when the requested value is already
+// occupied. During handoff either sublayer may be installed first, so
+// reserve distinct priorities and verify each by its own key.
+fn sublayer_weight(key: Uuid) -> u16 {
+    if key == crate::journal::REPLACEMENT_WFP_SUBLAYER_KEY {
+        0x7ffd
+    } else {
+        0x7ffe
+    }
 }
 
 fn add_sublayer(
@@ -584,12 +567,13 @@ fn add_sublayer(
         },
         flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
         providerKey: &mut provider_guid,
-        weight: SUBLAYER_WEIGHT,
+        weight: sublayer_weight(sublayer_key),
         ..Default::default()
     };
     // SAFETY: all pointed-to values remain alive for the synchronous call.
-    check_allow_existing("FwpmSubLayerAdd0", unsafe {
-        FwpmSubLayerAdd0(engine.0, &sublayer, ptr::null_mut())
+    let status = unsafe { FwpmSubLayerAdd0(engine.0, &sublayer, ptr::null_mut()) };
+    check_metadata("FwpmSubLayerAdd0", status, || {
+        guard::sublayer_present(engine, provider_key, sublayer_key)
     })
 }
 
@@ -1052,9 +1036,13 @@ struct WfpTransaction<'a> {
 
 impl<'a> WfpTransaction<'a> {
     fn begin(engine: &'a WfpEngine) -> Result<Self, WfpError> {
+        Self::begin_with_flags(engine, 0)
+    }
+
+    fn begin_with_flags(engine: &'a WfpEngine, flags: u32) -> Result<Self, WfpError> {
         // SAFETY: engine is live.
         check("FwpmTransactionBegin0", unsafe {
-            FwpmTransactionBegin0(engine.0, 0)
+            FwpmTransactionBegin0(engine.0, flags)
         })?;
         Ok(Self {
             engine,
@@ -1084,38 +1072,6 @@ impl Drop for WfpTransaction<'_> {
 }
 
 struct ApplicationId(*mut FWP_BYTE_BLOB);
-
-struct WfpFilterAllocation(NonNull<FWPM_FILTER0>);
-
-impl WfpFilterAllocation {
-    fn new(filter: *mut FWPM_FILTER0) -> Option<Self> {
-        NonNull::new(filter).map(Self)
-    }
-
-    fn matches(&self, provider_key: Uuid, sublayer_key: Uuid, persistent: bool) -> bool {
-        // SAFETY: this guard is constructed only from the non-null allocation
-        // returned by FwpmFilterGetByKey0 and keeps it alive for this borrow.
-        let filter = unsafe { self.0.as_ref() };
-        let Some(actual_provider_key) = NonNull::new(filter.providerKey) else {
-            return false;
-        };
-        // SAFETY: providerKey is owned by the live filter allocation and is
-        // valid until this guard calls the matching FwpmFreeMemory0.
-        let actual_provider_key = unsafe { *actual_provider_key.as_ref() };
-        (filter.flags & FWPM_FILTER_FLAG_PERSISTENT != 0) == persistent
-            && uuid_from_guid(filter.subLayerKey) == sublayer_key
-            && uuid_from_guid(actual_provider_key) == provider_key
-    }
-}
-
-impl Drop for WfpFilterAllocation {
-    fn drop(&mut self) {
-        let mut allocation = self.0.as_ptr().cast::<c_void>();
-        // SAFETY: this guard uniquely owns a successful WFP lookup allocation
-        // and releases it exactly once with the documented deallocator.
-        unsafe { FwpmFreeMemory0(&mut allocation) };
-    }
-}
 
 impl ApplicationId {
     fn from_path(path: &Path) -> Result<Self, WfpError> {
@@ -1162,12 +1118,18 @@ fn check(operation: &'static str, code: u32) -> Result<(), WfpError> {
     }
 }
 
-fn check_allow_existing(operation: &'static str, code: u32) -> Result<(), WfpError> {
-    if code == 0 || code == FWP_E_ALREADY_EXISTS as u32 {
-        Ok(())
-    } else {
-        Err(WfpError::Windows { operation, code })
+fn check_metadata(
+    operation: &'static str,
+    code: u32,
+    verify_existing: impl FnOnce() -> Result<bool, WfpError>,
+) -> Result<(), WfpError> {
+    if code != FWP_E_ALREADY_EXISTS as u32 {
+        return check(operation, code);
     }
+    if !verify_existing()? {
+        return Err(WfpError::GuardMetadata);
+    }
+    Ok(())
 }
 
 fn retain_delete_error(
@@ -1213,6 +1175,8 @@ pub enum WfpError {
     FilterKeyCount { expected: usize, actual: usize },
     #[error("authenticated Engine path must be absolute")]
     EnginePath,
+    #[error("WFP protection metadata does not match the Agent")]
+    GuardMetadata,
     #[error("WFP did not return an application identifier")]
     MissingApplicationId,
     #[error("WFP did not return an engine handle")]
@@ -1231,6 +1195,10 @@ pub enum WfpError {
     ReplacementNotPresent,
     #[error("WFP returned an invalid filter enumeration")]
     FilterEnumeration,
+    #[error("application policy prerequisites could not be confirmed")]
+    ApplicationUnavailable,
+    #[error("the installed application policy does not match the requested scope")]
+    ApplicationMismatch,
 }
 
 #[cfg(test)]

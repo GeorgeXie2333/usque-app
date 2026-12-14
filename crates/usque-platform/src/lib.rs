@@ -3,6 +3,7 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub mod app_ingress;
 pub mod packet_ring;
 
 // Pure framing code; also compiled on Linux so the shared Unix TUN pump

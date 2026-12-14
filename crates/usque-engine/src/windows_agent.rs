@@ -97,6 +97,7 @@ const STALE_GENERATION_REFRESH_TIMEOUT: Duration = Duration::from_secs(1);
 const AUTOMATIC_RECOVERY_ATTEMPT_LIMIT: u32 = 3;
 
 mod admission;
+mod application;
 mod device_owner;
 mod packet_pump;
 mod replacement;
@@ -592,7 +593,7 @@ impl WindowsVpnSocketProtector {
             Ok(acquired) => acquired,
             Err(error) => {
                 return Err(self
-                    .handle_socket_setup_error("ACQUIRE_DIRECT_EGRESS", error)
+                    .handle_lease_setup_error("ACQUIRE_DIRECT_EGRESS", error, expected_generation)
                     .await);
             }
         };
@@ -635,7 +636,7 @@ impl WindowsVpnSocketProtector {
             Err(error) => {
                 drop(pipe);
                 return Err(self
-                    .handle_socket_setup_error("VERIFY_PHYSICAL_NETWORK", error)
+                    .handle_lease_setup_error("VERIFY_PHYSICAL_NETWORK", error, expected_generation)
                     .await);
             }
         };
@@ -649,6 +650,14 @@ impl WindowsVpnSocketProtector {
             return Err(STALE_GENERATION_REASON.to_owned());
         }
         self.verify_generation(expected_generation, agent_generation)?;
+        if purpose == agent_v1::DirectEgressPurpose::Unspecified {
+            // The generation readback above was the last request on this
+            // dedicated pipe. Only the restricted pump polls for revocation.
+            return Ok(DirectEgressLease::hold_monitored_for_generation(
+                expected_generation,
+                move |cx| poll_direct_lease_loss(&mut pipe, cx),
+            ));
+        }
         Ok(DirectEgressLease::hold_for_generation(
             pipe,
             expected_generation,
@@ -768,6 +777,30 @@ impl WindowsVpnSocketProtector {
             }
             Err(_) => {}
         }
+    }
+
+    async fn handle_lease_setup_error(
+        &self,
+        stage: &'static str,
+        error: WindowsVpnError,
+        expected: u64,
+    ) -> String {
+        // A topology change can revoke the pipe during the readback that
+        // discovered it. Never retry the mutation or authorize that socket.
+        // Preserve a genuine transport failure if the snapshot hasn't changed.
+        if matches!(&error, WindowsVpnError::Io(e) if matches!(
+            e.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::ConnectionReset
+        )) {
+            self.refresh_physical_snapshot_after_stale().await;
+            if self.egress_generation(expected).is_err() {
+                return STALE_GENERATION_REASON.to_owned();
+            }
+        }
+        self.handle_socket_setup_error(stage, error).await
     }
 
     async fn handle_socket_setup_error(
@@ -1131,6 +1164,25 @@ fn bind_socket_to_interface(
     }
 }
 
+/// The lease pipe is silent while valid. EOF, unexpected bytes and errors
+/// all invalidate it. The owning flow retains the pipe until socket close.
+fn poll_direct_lease_loss(
+    pipe: &mut (impl tokio::io::AsyncRead + Unpin),
+    cx: &mut std::task::Context<'_>,
+) -> std::task::Poll<()> {
+    // A cooperative yield is also Pending. Do not mistake it for a silent
+    // pipe before issuing socket I/O. Exempt exactly one one-byte probe.
+    let probe = std::future::poll_fn(|cx| {
+        tokio::io::AsyncRead::poll_read(
+            std::pin::Pin::new(&mut *pipe),
+            cx,
+            &mut tokio::io::ReadBuf::new(&mut [0; 1]),
+        )
+        .map(|_| ())
+    });
+    std::pin::pin!(tokio::task::unconstrained(probe)).poll(cx)
+}
+
 fn direct_egress_interface_matches(
     interface: &agent_v1::PhysicalInterface,
     lease: &agent_v1::DirectEgressLease,
@@ -1475,6 +1527,7 @@ pub(crate) struct WindowsVpnRuntime {
     bootstrap: Option<WarpBootstrap>,
     // Present when this runtime created the VPN-bound MASQUE protector.
     socket_protector: Option<Arc<WindowsVpnSocketProtector>>,
+    applications: application::Slot,
     connected_tun_probe_supported: bool,
 }
 
@@ -1640,6 +1693,7 @@ impl WindowsVpnRuntime {
             tunnel: None,
             bootstrap: Some(bootstrap),
             socket_protector: protector,
+            applications: Default::default(),
             connected_tun_probe_supported: false,
         }
     }
@@ -1923,6 +1977,7 @@ impl WindowsVpnRuntime {
                 tunnel: Some(tunnel),
                 bootstrap: None,
                 socket_protector: Some(protector),
+                applications: application::Slot::negotiated(&capabilities),
                 connected_tun_probe_supported: capabilities.connected_endpoint_probe_leases,
             };
             if runtime.gate_status().stage != usque_core::vpngate::GateStage::Error {
@@ -1935,17 +1990,18 @@ impl WindowsVpnRuntime {
         match bind_agent_session(
             profile,
             tunnel,
-            agent,
-            operation_id,
-            resuming,
-            startup_lease,
+            AgentSession {
+                agent,
+                operation_id,
+                resuming,
+                startup_lease,
+                capabilities: &capabilities,
+            },
         )
         .await
         {
             Ok(mut runtime) => {
                 runtime.socket_protector = Some(protector);
-                runtime.connected_tun_probe_supported =
-                    capabilities.connected_endpoint_probe_leases;
                 Ok(runtime)
             }
             Err((mut tunnel, error)) => {
@@ -2097,6 +2153,7 @@ impl WindowsVpnRuntime {
         &mut self,
         update: usque_transport::PreparedTrafficPolicyUpdate,
     ) -> Result<(), WindowsVpnError> {
+        self.applications.invalidate();
         require_open_vpn_transaction(self.transaction_open, self.operation_id)?;
         Ok(self
             .tunnel
@@ -2109,6 +2166,7 @@ impl WindowsVpnRuntime {
         &mut self,
         disable_quic: bool,
     ) -> Result<(), WindowsVpnError> {
+        self.applications.invalidate();
         require_open_vpn_transaction(self.transaction_open, self.operation_id)?;
         self.tunnel
             .as_mut()
@@ -2121,6 +2179,7 @@ impl WindowsVpnRuntime {
         &mut self,
         profile: &Profile,
     ) -> Result<(), WindowsVpnError> {
+        self.applications.stop().await?;
         require_open_vpn_transaction(self.transaction_open, self.operation_id)?;
         let tunnel = self
             .tunnel
@@ -2496,14 +2555,16 @@ impl WindowsVpnRuntime {
         let mut runtime = bind_agent_session(
             profile,
             tunnel,
-            agent,
-            operation_id,
-            false,
-            Some(startup_lease),
+            AgentSession {
+                agent,
+                operation_id,
+                resuming: false,
+                startup_lease: Some(startup_lease),
+                capabilities: &capabilities,
+            },
         )
         .await?;
         runtime.socket_protector = probe_protector;
-        runtime.connected_tun_probe_supported = capabilities.connected_endpoint_probe_leases;
         Ok(runtime)
     }
 
@@ -2740,6 +2801,10 @@ impl WindowsVpnRuntime {
     async fn stop_packet_pumps(&mut self) {
         // Hot TUN detach must keep the shared MASQUE/proxy runtime alive.
         self.cancel_packet_pumps();
+        // A full Agent rollback also verifies any already interrupted lease.
+        if self.applications.stop().await.is_err() {
+            tracing::warn!("application ingress requires primary cleanup");
+        }
         stop_tasks(&mut self.tasks).await;
     }
 }
@@ -2911,14 +2976,26 @@ pub(crate) fn loopback_http_listener(listeners: &[SocketAddr]) -> Option<SocketA
         })
 }
 
-async fn bind_agent_session(
-    profile: &Profile,
-    mut tunnel: DataPlaneRuntime,
+struct AgentSession<'a> {
     agent: WindowsAgentClient,
     operation_id: Uuid,
     resuming: bool,
     startup_lease: Option<NamedPipeClient>,
+    capabilities: &'a AgentCapabilities,
+}
+
+async fn bind_agent_session(
+    profile: &Profile,
+    mut tunnel: DataPlaneRuntime,
+    session: AgentSession<'_>,
 ) -> Result<WindowsVpnRuntime, (DataPlaneRuntime, WindowsVpnError)> {
+    let AgentSession {
+        agent,
+        operation_id,
+        resuming,
+        startup_lease,
+        capabilities,
+    } = session;
     let tun_io = match tunnel.attach_tun() {
         Ok(tun_io) => tun_io,
         Err(error) => {
@@ -3121,7 +3198,8 @@ async fn bind_agent_session(
         tunnel: Some(tunnel),
         bootstrap: None,
         socket_protector: None,
-        connected_tun_probe_supported: false,
+        applications: application::Slot::negotiated(capabilities),
+        connected_tun_probe_supported: capabilities.connected_endpoint_probe_leases,
     })
 }
 
@@ -3375,6 +3453,7 @@ async fn stop_tasks(tasks: &mut Vec<JoinHandle<()>>) {
 
 #[derive(Debug, Clone, Copy)]
 struct AgentServiceStatus {
+    process_id: u32,
     state: u32,
     win32_exit_code: u32,
     service_exit_code: u32,
@@ -3440,6 +3519,7 @@ impl AgentServiceController for NoopAgentServiceController {
 
     async fn status(&self) -> Result<AgentServiceStatus, AgentServiceControlError> {
         Ok(AgentServiceStatus {
+            process_id: 0,
             state: SERVICE_STOPPED,
             win32_exit_code: 0,
             service_exit_code: 0,
@@ -3538,6 +3618,7 @@ fn query_service_status(
     // SAFETY: the successful API call initialized the structure.
     let status = unsafe { status.assume_init() };
     Ok(AgentServiceStatus {
+        process_id: status.dwProcessId,
         state: status.dwCurrentState,
         win32_exit_code: status.dwWin32ExitCode,
         service_exit_code: status.dwServiceSpecificExitCode,
@@ -3998,22 +4079,33 @@ impl WindowsAgentClient {
                 }
                 result => result?,
             };
-            return match response {
-                agent_response::Payload::DirectEgressLease(lease)
-                    if lease.remote_endpoint == remote.to_string()
-                        && lease.protocol == u32::from(protocol.iana_number())
-                        && lease.interface_luid != 0
-                        && lease.interface_index != 0
-                        && lease.network_generation == expected_generation
-                        && lease.network_generation != 0 =>
-                {
-                    Ok((pipe, lease))
-                }
-                agent_response::Payload::DirectEgressLease(_) => {
-                    Err(WindowsVpnError::InvalidDirectEgressLease)
-                }
-                payload => Err(WindowsVpnError::UnexpectedResponse(payload_name(&payload))),
-            };
+            return Self::validate_egress(response, remote, protocol, expected_generation)
+                .map(|lease| (pipe, lease));
+        }
+    }
+
+    fn validate_egress(
+        response: agent_response::Payload,
+        remote: SocketAddr,
+        protocol: DirectProtocol,
+        expected_generation: u64,
+    ) -> Result<AgentDirectEgressLease, WindowsVpnError> {
+        match response {
+            agent_response::Payload::DirectEgressLease(lease)
+                if lease.remote_endpoint == remote.to_string()
+                    && lease.protocol == u32::from(protocol.iana_number())
+                    && lease.interface_luid != 0
+                    && lease.interface_index != 0
+                    && lease.network_generation == expected_generation
+                    && lease.network_generation != 0
+                    && lease.linux_lease_id == 0 =>
+            {
+                Ok(lease)
+            }
+            agent_response::Payload::DirectEgressLease(_) => {
+                Err(WindowsVpnError::InvalidDirectEgressLease)
+            }
+            payload => Err(WindowsVpnError::UnexpectedResponse(payload_name(&payload))),
         }
     }
 
@@ -4841,6 +4933,7 @@ fn payload_name(payload: &agent_response::Payload) -> &'static str {
         agent_response::Payload::LinuxTunSession(_) => "linux_tun_session",
         agent_response::Payload::Macos(_) => "macos",
         agent_response::Payload::EndpointProbeLease(_) => "endpoint_probe_lease",
+        agent_response::Payload::ApplicationIngress(_) => "application_ingress",
     }
 }
 
@@ -5067,6 +5160,8 @@ fn system_proxy_clean(state: &AgentState) -> bool {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WindowsVpnError {
+    #[error("Windows application routing could not be confirmed for this session")]
+    ApplicationIngress,
     #[error(
         "this Windows Agent cannot reuse TUN devices; update the application and Agent together"
     )]
@@ -5234,6 +5329,43 @@ impl WindowsVpnError {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn exhausted_io_budget_cannot_hide_an_already_closed_lease() {
+        tokio::spawn(async {
+            let (mut reader, server) = tokio::io::duplex(1);
+            drop(server);
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::consume_budget().await;
+            }
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(poll_direct_lease_loss(&mut reader, &mut cx).is_ready());
+            assert!(!tokio::task::coop::has_budget_remaining());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_lease_monitor_wakes_on_eof_or_unsolicited_data() {
+        for eof in [true, false] {
+            let (mut reader, mut server) = tokio::io::duplex(4);
+            let mut loss = std::future::poll_fn(|cx| poll_direct_lease_loss(&mut reader, cx));
+            tokio::select! {
+                biased;
+                () = &mut loss => panic!("a silent lease was rejected"),
+                () = std::future::ready(()) => {}
+            }
+            if eof {
+                drop(server);
+            } else {
+                server.write_all(&[1]).await.unwrap();
+            }
+            timeout(Duration::from_secs(2), loss)
+                .await
+                .expect("lease loss");
+        }
+    }
+
     #[test]
     fn custom_exit_with_no_upstream_dns_still_advertises_the_internal_resolver() {
         let profile = Profile {
@@ -7483,6 +7615,7 @@ mod tests {
 
         async fn status(&self) -> Result<AgentServiceStatus, AgentServiceControlError> {
             Ok(AgentServiceStatus {
+                process_id: std::process::id(),
                 state: SERVICE_RUNNING,
                 win32_exit_code: 0,
                 service_exit_code: 0,

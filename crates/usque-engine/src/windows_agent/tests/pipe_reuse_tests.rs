@@ -495,6 +495,67 @@ async fn lease_readback_reuses_acquisition_pipe_and_holds_permit_until_drop() {
 }
 
 #[tokio::test]
+async fn revoked_readback_refreshes_once_and_only_reports_a_confirmed_network_change() {
+    for generation in [7, 8] {
+        let (client, mut first, name) = fixture();
+        let operation = Uuid::new_v4();
+        let server = tokio::spawn(async move {
+            first.connect().await.unwrap();
+            let mut second = ServerOptions::new().create(&name).unwrap();
+            let check = read_request(&mut first).await;
+            assert!(matches!(
+                check.payload,
+                Some(agent_request::Payload::GetPhysicalNetworkInfo(_))
+            ));
+            // Model a revoked lease during the final snapshot readback.
+            drop(first);
+            second.connect().await.unwrap();
+            let refresh = read_request(&mut second).await;
+            assert!(matches!(
+                refresh.payload,
+                Some(agent_request::Payload::GetPhysicalNetworkInfo(ref request))
+                    if request.operation_id == operation.to_string()
+            ));
+            write_response(
+                &mut second,
+                refresh.request_id,
+                agent_response::Payload::PhysicalNetworkInfo(physical_info(generation)),
+            )
+            .await;
+            assert_eof(&mut second).await;
+        });
+        let pipe = client.open_pipe().await.unwrap();
+        let protector = protector(client, operation);
+        let error = protector
+            .finish_direct_egress(
+                pipe,
+                DirectEgressReadback {
+                    lease: &AgentDirectEgressLease {
+                        interface_luid: 17,
+                        interface_index: 23,
+                        network_generation: 7,
+                        ..Default::default()
+                    },
+                    remote: "198.51.100.8:443".parse().unwrap(),
+                    expected_generation: 10,
+                    agent_generation: 7,
+                    purpose: agent_v1::DirectEgressPurpose::Unspecified,
+                },
+            )
+            .await
+            .unwrap_err();
+        if generation == 8 {
+            assert_eq!(error, STALE_GENERATION_REASON);
+            assert_eq!(protector.network_generation(), Some(11));
+        } else {
+            assert!(error.contains("AGENT_UNREACHABLE"), "{error}");
+            assert_eq!(protector.network_generation(), Some(10));
+        }
+        timeout(TEST_WAIT, server).await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn cancelling_lease_readback_closes_the_acquired_lease_pipe() {
     let (client, mut pipe, _) = fixture();
     let operation = Uuid::new_v4();

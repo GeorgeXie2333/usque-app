@@ -75,6 +75,8 @@ type AllocateSendPacket = unsafe extern "system" fn(SessionHandle, u32) -> *mut 
 type SendPacket = unsafe extern "system" fn(SessionHandle, *const u8);
 pub struct WintunLibrary {
     module: HMODULE,
+    inspect_interface: fn(&MutationReceipt) -> Result<bool, network::NetworkError>,
+    inspect_device: fn(Uuid) -> Result<bool, WintunError>,
     create_adapter: CreateAdapter,
     open_adapter: OpenAdapter,
     close_adapter: CloseAdapter,
@@ -131,6 +133,8 @@ impl WintunLibrary {
             unsafe {
                 Ok(Self {
                     module,
+                    inspect_interface: network::inspect_adapter_identity,
+                    inspect_device: device_instance_present,
                     create_adapter: resolve(module, b"WintunCreateAdapter\0")?,
                     open_adapter: resolve(module, b"WintunOpenAdapter\0")?,
                     close_adapter: resolve(module, b"WintunCloseAdapter\0")?,
@@ -167,27 +171,46 @@ impl WintunLibrary {
         name: &str,
         requested_guid: Uuid,
     ) -> Result<WintunAdapter, WintunError> {
-        let name = wide_name(name)?;
+        if requested_guid.is_nil() {
+            return Err(WintunError::InvalidRecoveryIdentity);
+        }
+        let wide = wide_name(name)?;
         let tunnel_type = wide_name("Usque")?;
         let guid = GUID::from_u128(requested_guid.as_u128());
         // SAFETY: names and GUID are valid for the complete call; the returned
         // handle is uniquely owned by AdapterInner.
-        let handle = unsafe { (self.create_adapter)(name.as_ptr(), tunnel_type.as_ptr(), &guid) };
+        let handle = unsafe { (self.create_adapter)(wide.as_ptr(), tunnel_type.as_ptr(), &guid) };
         if handle.is_null() {
             return Err(WintunError::Windows(
                 "WintunCreateAdapter",
                 io::Error::last_os_error(),
             ));
         }
-        Ok(WintunAdapter(Arc::new(AdapterInner {
-            library: Arc::clone(self),
-            handle,
-            name: name_to_string(&name),
-        })))
+        self.adopt_adapter(handle, name, requested_guid, None)
     }
 
-    pub fn open_adapter(self: &Arc<Self>, name: &str) -> Result<WintunAdapter, WintunError> {
-        let name = wide_name(name)?;
+    pub fn open_adapter(
+        self: &Arc<Self>,
+        receipt: &MutationReceipt,
+    ) -> Result<WintunAdapter, WintunError> {
+        let MutationReceipt::WintunAdapter {
+            adapter_name,
+            adapter_guid,
+            interface_luid,
+        } = receipt
+        else {
+            return Err(WintunError::InvalidRecoveryIdentity);
+        };
+        let name = wide_name(adapter_name)?;
+        // Never open by alias to discover whether a device exists. A missing
+        // LUID is valid only for a creation intent, never for reattachment.
+        if adapter_guid.is_nil()
+            || *interface_luid == 0
+            || !(self.inspect_interface)(receipt).map_err(interface_error)?
+            || !(self.inspect_device)(*adapter_guid)?
+        {
+            return Err(WintunError::InvalidRecoveryIdentity);
+        }
         // SAFETY: name is valid and null-terminated; returned handle ownership
         // is transferred into AdapterInner.
         let handle = unsafe { (self.open_adapter)(name.as_ptr()) };
@@ -197,11 +220,39 @@ impl WintunLibrary {
                 io::Error::last_os_error(),
             ));
         }
-        Ok(WintunAdapter(Arc::new(AdapterInner {
+        self.adopt_adapter(handle, adapter_name, *adapter_guid, Some(*interface_luid))
+    }
+
+    fn adopt_adapter(
+        self: &Arc<Self>,
+        handle: AdapterHandle,
+        name: &str,
+        guid: Uuid,
+        expected_luid: Option<u64>,
+    ) -> Result<WintunAdapter, WintunError> {
+        let mut luid = NET_LUID_LH::default();
+        // SAFETY: the caller just created or opened this non-null handle.
+        let luid = unsafe {
+            (self.get_adapter_luid)(handle, &mut luid);
+            luid.Value
+        };
+        // Own the handle before any fallible check. On identity loss close
+        // only this handle. Recovery still owns the original journaled GUID.
+        let adapter = WintunAdapter(Arc::new(AdapterInner {
             library: Arc::clone(self),
             handle,
-            name: name_to_string(&name),
-        })))
+            name: name.to_owned(),
+            guid,
+            luid,
+        }));
+        if luid == 0
+            || expected_luid.is_some_and(|expected| expected != luid)
+            || !(self.inspect_device)(guid)?
+        {
+            return Err(WintunError::InvalidRecoveryIdentity);
+        }
+        adapter.verified_luid()?;
+        Ok(adapter)
     }
 
     pub fn running_driver_version(&self) -> Result<u32, WintunError> {
@@ -238,13 +289,42 @@ impl WintunAdapter {
         &self.0.name
     }
 
+    /// The original handle's LUID. It can be reused after device removal.
     pub fn luid(&self) -> u64 {
+        self.0.luid
+    }
+
+    /// Match the held handle to its journal before taking it out of the
+    /// resource slot. A failed final journal write can leave an intent with
+    /// no LUID, but its name and GUID must still match this exact owner.
+    pub(super) fn matches_receipt(&self, receipt: &MutationReceipt) -> bool {
+        matches!(receipt, MutationReceipt::WintunAdapter {
+            adapter_name, adapter_guid, interface_luid,
+        } if adapter_name == self.name()
+            && *adapter_guid == self.0.guid
+            && (*interface_luid == 0 || *interface_luid == self.luid()))
+    }
+
+    /// Check the current interface as well as the original handle. Both the
+    /// index and LUID can survive a change of GUID on a recreated interface.
+    pub(super) fn verified_luid(&self) -> Result<u64, WintunError> {
         let mut luid = NET_LUID_LH::default();
         // SAFETY: adapter handle and output pointer are valid.
-        unsafe {
+        let current = unsafe {
             (self.0.library.get_adapter_luid)(self.0.handle, &mut luid);
             luid.Value
+        };
+        let receipt = MutationReceipt::WintunAdapter {
+            adapter_name: self.0.name.clone(),
+            adapter_guid: self.0.guid,
+            interface_luid: self.luid(),
+        };
+        if current != self.luid()
+            || !(self.0.library.inspect_interface)(&receipt).map_err(interface_error)?
+        {
+            return Err(WintunError::InvalidRecoveryIdentity);
         }
+        Ok(current)
     }
 
     pub fn start_session(&self, capacity: u32) -> Result<WintunSession, WintunError> {
@@ -253,6 +333,7 @@ impl WintunAdapter {
         {
             return Err(WintunError::InvalidRingCapacity(capacity));
         }
+        self.verified_luid()?;
         // SAFETY: adapter remains live through the clone stored in the session.
         let handle = unsafe { (self.0.library.start_session)(self.0.handle, capacity) };
         if handle.is_null() {
@@ -261,10 +342,14 @@ impl WintunAdapter {
                 io::Error::last_os_error(),
             ));
         }
-        Ok(WintunSession {
+        let session = WintunSession {
             adapter: self.clone(),
             handle,
-        })
+        };
+        // Close the native session on a concurrent replacement before any
+        // packet mapping or shared handles can reach the Engine.
+        self.verified_luid()?;
+        Ok(session)
     }
 }
 
@@ -272,6 +357,8 @@ struct AdapterInner {
     library: Arc<WintunLibrary>,
     handle: AdapterHandle,
     name: String,
+    guid: Uuid,
+    luid: u64,
 }
 
 // SAFETY: adapter handle is owned uniquely; WintunLibrary is already Send.
@@ -701,10 +788,60 @@ fn interface_error(error: network::NetworkError) -> WintunError {
     }
 }
 
+/// Only for a previous Agent's retiring app ingress. Do not open Wintun
+/// or follow a possibly recycled interface name, index or LUID.
+pub(super) fn retire_nonpresent_application_adapter(
+    receipt: &MutationReceipt,
+    labels: usque_platform::app_ingress::SourceLabels,
+) -> Result<(), WintunError> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::DIGCF_PRESENT;
+    let MutationReceipt::WintunAdapter {
+        adapter_guid,
+        adapter_name,
+        ..
+    } = receipt
+    else {
+        return Err(WintunError::InvalidRecoveryIdentity);
+    };
+    let Some((set, device)) = find_device_instance(*adapter_guid)? else {
+        return Err(WintunError::InvalidRecoveryIdentity);
+    };
+    // The all-devices set must contain the exact SWD\Wintun instance.
+    // Independently require its absence from the present-devices set.
+    if find_device_with_flags(*adapter_guid, DIGCF_PRESENT)?.is_some()
+        || !network::application::SourceInstallation::nonpresent(receipt, labels)
+            .map_err(interface_error)?
+    {
+        return Err(WintunError::InvalidRecoveryIdentity);
+    }
+    let request = remove_enumerated_device(set, device);
+    wait_for_device_instance_removal(
+        adapter_name,
+        ADAPTER_REMOVAL_CONFIRM_TIMEOUT,
+        ADAPTER_REMOVAL_CONFIRM_INTERVAL,
+        || {
+            if device_instance_present(*adapter_guid)? {
+                return Ok(true);
+            }
+            network::application::SourceInstallation::removal_pending(receipt)
+                .map_err(interface_error)
+        },
+    )
+    .map_err(|error| request.err().unwrap_or(error))
+}
+
 fn remove_device_instance(expected_guid: Uuid) -> Result<bool, WintunError> {
     let Some((device_info, device)) = find_device_instance(expected_guid)? else {
         return Ok(false);
     };
+    remove_enumerated_device(device_info, device)?;
+    Ok(true)
+}
+
+fn remove_enumerated_device(
+    device_info: DeviceInfoSet,
+    device: SP_DEVINFO_DATA,
+) -> Result<(), WintunError> {
     let parameters = SP_REMOVEDEVICE_PARAMS {
         ClassInstallHeader: SP_CLASSINSTALL_HEADER {
             cbSize: u32::try_from(mem::size_of::<SP_CLASSINSTALL_HEADER>())
@@ -738,7 +875,7 @@ fn remove_device_instance(expected_guid: Uuid) -> Result<bool, WintunError> {
             io::Error::last_os_error(),
         ));
     }
-    Ok(true)
+    Ok(())
 }
 
 pub(super) fn device_instance_present(expected_guid: Uuid) -> Result<bool, WintunError> {
@@ -748,10 +885,17 @@ pub(super) fn device_instance_present(expected_guid: Uuid) -> Result<bool, Wintu
 fn find_device_instance(
     expected_guid: Uuid,
 ) -> Result<Option<(DeviceInfoSet, SP_DEVINFO_DATA)>, WintunError> {
+    find_device_with_flags(expected_guid, 0)
+}
+
+fn find_device_with_flags(
+    expected_guid: Uuid,
+    flags: windows_sys::Win32::Devices::DeviceAndDriverInstallation::SETUP_DI_GET_CLASS_DEVS_FLAGS,
+) -> Result<Option<(DeviceInfoSet, SP_DEVINFO_DATA)>, WintunError> {
     if expected_guid.is_nil() {
         return Err(WintunError::InvalidRecoveryIdentity);
     }
-    let device_info = DeviceInfoSet::network_adapters()?;
+    let device_info = DeviceInfoSet::network_adapters(flags)?;
     for index in 0..4_096 {
         let mut device = SP_DEVINFO_DATA {
             cbSize: u32::try_from(mem::size_of::<SP_DEVINFO_DATA>())
@@ -804,7 +948,6 @@ fn device_instance_matches(expected_guid: Uuid, id: &[u16]) -> Result<bool, Wint
     Ok(id.eq_ignore_ascii_case(&format!(r"SWD\Wintun\{{{expected_guid}}}")))
 }
 
-#[cfg(test)]
 fn wait_for_device_instance_removal<Probe>(
     adapter_name: &str,
     timeout: Duration,
@@ -831,12 +974,15 @@ where
 struct DeviceInfoSet(HDEVINFO);
 
 impl DeviceInfoSet {
-    fn network_adapters() -> Result<Self, WintunError> {
-        // Include non-present devices so a stale software adapter cannot hide
-        // from uninstall merely because its interface is currently disabled.
+    fn network_adapters(
+        flags: windows_sys::Win32::Devices::DeviceAndDriverInstallation::SETUP_DI_GET_CLASS_DEVS_FLAGS,
+    ) -> Result<Self, WintunError> {
+        // Normal removal includes non-present devices. The separate
+        // DIGCF_PRESENT query is only used to veto offline recovery.
         // SAFETY: GUID is static, optional pointers are null, and flags are valid.
-        let handle =
-            unsafe { SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, ptr::null(), ptr::null_mut(), 0) };
+        let handle = unsafe {
+            SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, ptr::null(), ptr::null_mut(), flags)
+        };
         if handle == INVALID_HANDLE_VALUE as HDEVINFO {
             Err(WintunError::Windows(
                 "SetupDiGetClassDevsW",
@@ -902,10 +1048,6 @@ fn wide_name(value: &str) -> Result<Vec<u16>, WintunError> {
         return Err(WintunError::InvalidAdapterName);
     }
     Ok(value.encode_utf16().chain(std::iter::once(0)).collect())
-}
-
-fn name_to_string(name: &[u16]) -> String {
-    String::from_utf16_lossy(&name[..name.len().saturating_sub(1)])
 }
 
 #[derive(Debug, Error)]
@@ -984,7 +1126,10 @@ mod tests {
                 calls.set((created, ended + 1, closed));
             });
         }
-        unsafe extern "system" fn luid(_: AdapterHandle, _: *mut NET_LUID_LH) {}
+        unsafe extern "system" fn luid(_: AdapterHandle, out: *mut NET_LUID_LH) {
+            // SAFETY: callers supply writable NET_LUID_LH storage.
+            unsafe { (*out).Value = 7 };
+        }
         unsafe extern "system" fn version() -> u32 {
             1
         }
@@ -1003,6 +1148,8 @@ mod tests {
         }
         Arc::new(WintunLibrary {
             module: ptr::null_mut(),
+            inspect_interface: |_| Ok(true),
+            inspect_device: |_| Ok(true),
             create_adapter: create,
             open_adapter: open,
             close_adapter: close,
@@ -1033,6 +1180,93 @@ mod tests {
         assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (1, 100, 0));
         drop(retained);
         assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (1, 100, 1));
+    }
+
+    fn receipt(guid: u128, luid: u64) -> MutationReceipt {
+        MutationReceipt::WintunAdapter {
+            adapter_name: "memory-only".into(),
+            adapter_guid: Uuid::from_u128(guid),
+            interface_luid: luid,
+        }
+    }
+
+    // The replacement keeps both the alias and the numeric LUID. Only the
+    // independently observed GUID changes after the specified readback.
+    fn replaced_after(readbacks: usize) -> Arc<WintunLibrary> {
+        thread_local! {
+            static REMAINING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        NATIVE_CALLS.with(|calls| calls.set((0, 0, 0)));
+        REMAINING.with(|n| n.set(readbacks));
+        let mut library = memory_library();
+        Arc::get_mut(&mut library).unwrap().inspect_interface = |actual| {
+            let guid = REMAINING.with(|n| {
+                let current = n.get();
+                n.set(current.saturating_sub(1));
+                if current == 0 { 2 } else { 1 }
+            });
+            Ok(*actual == receipt(guid, 7))
+        };
+        library
+    }
+
+    #[test]
+    fn creation_requires_both_the_requested_interface_and_device() {
+        let mut library = replaced_after(0);
+        assert!(library.create_adapter("memory-only", Uuid::nil()).is_err());
+        assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (0, 0, 0));
+        assert!(
+            library
+                .create_adapter("memory-only", Uuid::from_u128(1))
+                .is_err()
+        );
+        assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (1, 0, 1));
+        Arc::get_mut(&mut library).unwrap().inspect_device = |_| Ok(false);
+        assert!(
+            library
+                .create_adapter("memory-only", Uuid::from_u128(2))
+                .is_err()
+        );
+        assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (2, 0, 2));
+    }
+
+    #[test]
+    fn reattachment_checks_the_full_receipt_on_both_sides_of_open() {
+        let library = replaced_after(1);
+        assert!(library.open_adapter(&receipt(1, 0)).is_err());
+        assert!(library.open_adapter(&receipt(0, 7)).is_err());
+        assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (0, 0, 0));
+        assert!(library.open_adapter(&receipt(1, 7)).is_err());
+        assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (0, 0, 1));
+
+        let library = memory_library();
+        assert!(library.open_adapter(&receipt(1, 8)).is_err());
+        assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (0, 0, 2));
+        let owner = library.open_adapter(&receipt(2, 7)).unwrap();
+        assert!(owner.matches_receipt(&receipt(2, 7)));
+        assert!(owner.matches_receipt(&receipt(2, 0)));
+        assert!(!owner.matches_receipt(&receipt(1, 7)));
+        assert!(!owner.matches_receipt(&receipt(1, 0)));
+        assert!(!owner.matches_receipt(&receipt(2, 8)));
+        let mut renamed = receipt(2, 7);
+        if let MutationReceipt::WintunAdapter { adapter_name, .. } = &mut renamed {
+            *adapter_name = "other".into();
+        }
+        assert!(!owner.matches_receipt(&renamed));
+    }
+
+    #[test]
+    fn replacement_before_or_during_session_start_never_exposes_a_session() {
+        for (checks, ended) in [(1, 0), (2, 1)] {
+            let adapter = replaced_after(checks)
+                .create_adapter("memory-only", Uuid::from_u128(1))
+                .unwrap();
+            assert!(adapter.start_session(WINTUN_MIN_RING_CAPACITY).is_err());
+            assert!(adapter.verified_luid().is_err());
+            assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (1, ended, 0));
+            drop(adapter);
+            assert_eq!(NATIVE_CALLS.with(|calls| calls.get()), (1, ended, 1));
+        }
     }
 
     fn observation(interface: bool, device: bool) -> AdapterObservation {

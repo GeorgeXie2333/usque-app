@@ -204,6 +204,37 @@ impl GeoDirectPolicy {
         self.with_current_routing(revision, || ()).is_some()
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn matches_restricted_profile(&self, profile: &usque_core::Profile) -> bool {
+        // Only the ordered rules belong to the immutable router. An ads-only
+        // update changes LiveAds without replacing the routing snapshot.
+        // Without a live switch the original flags must also be disabled.
+        let Ok(usque_core::RoutingSettings {
+            rules,
+            ads_enabled: false,
+        }) = profile.routing.normalized()
+        else {
+            return false;
+        };
+        let snapshot = self.routing_snapshot();
+        !self.has_direct_routes()
+            && rules == snapshot.settings.rules
+            && rules
+                .iter()
+                .all(|rule| rule.kind == usque_core::RoutingMatch::Cidr)
+            && (self.supports_live_ads() || (!self.ads_enabled && !snapshot.settings.ads_enabled))
+            && self.ads.while_disabled(|| ()).is_some()
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn with_restricted_routing<T>(
+        &self,
+        revision: u64,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        self.with_current_routing(revision, || self.ads.while_disabled(action))?
+    }
+
     pub(crate) fn with_current_routing<T>(
         &self,
         revision: u64,

@@ -443,6 +443,34 @@ abstract interface class EngineClient {
   void dispose();
 }
 
+/// The Windows dialog returns a candidate path only. The Agent opens and
+/// verifies the selected executable independently on every activation.
+Future<String?> chooseWindowsApplicationPath() async {
+  const channel = MethodChannel('io.github.georgexie2333.usque/engine');
+  return channel.invokeMethod<String>('chooseApplicationPath');
+}
+
+abstract interface class DesktopPerAppSessionClient {
+  Future<DesktopPerAppStatus> readDesktopPerAppStatus();
+
+  Future<DesktopPerAppStatus> changeDesktopPerAppSession({
+    required String token,
+    required String operationId,
+    required DesktopPerAppReview? review,
+  });
+}
+
+/// Versioned, device-local selections. Android's package APIs remain separate.
+abstract interface class DesktopPerAppClient {
+  Future<DesktopPerAppDraft> readDesktopPerAppDraft();
+
+  Future<DesktopPerAppDraft> saveDesktopPerAppDraft(
+    PerAppProxySettings settings, {
+    required String expectedRevision,
+    required String operationId,
+  });
+}
+
 abstract interface class AdsRulesClient {
   Future<List<GeoRulesUpdateResult>> updateAdsRules();
 }

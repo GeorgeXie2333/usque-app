@@ -102,6 +102,11 @@ pub use diagnostic_probe::{
     probe_subscription_endpoint,
 };
 pub use direct_diagnostics::DirectGatewaySnapshot;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use direct_gateway::restricted::{
+    IngressBinding, IngressError, RestrictedDevice, run_restricted_ingress,
+    run_restricted_ingress_with_ready,
+};
 pub use encrypted_dns::{DirectDnsError, DirectDnsQueryContext, DirectDnsResolver};
 pub use endpoint_race::excludes_dns_server as excludes_automatic_endpoint_dns_server;
 pub use endpoint_subscription::{

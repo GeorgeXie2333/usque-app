@@ -20,6 +20,20 @@ struct HeldDevice {
 }
 
 impl WindowsDeviceOwner {
+    /// An application may only borrow this connection's existing device.
+    /// Never acquire a replacement as a side effect of a settings request.
+    pub(super) async fn current(
+        &self,
+        client: &WindowsAgentClient,
+    ) -> Option<agent_v1::DeviceLease> {
+        let state = self.state.lock().await;
+        let held = state.held.as_ref()?;
+        let mut byte = [0];
+        (!state.closed && held.client.pipe_name==client.pipe_name &&
+            matches!(held.pipe.try_read(&mut byte),Err(error) if error.kind()==io::ErrorKind::WouldBlock))
+            .then(||held.grant.clone())
+    }
+
     pub(super) async fn acquire(
         &self,
         client: &WindowsAgentClient,
