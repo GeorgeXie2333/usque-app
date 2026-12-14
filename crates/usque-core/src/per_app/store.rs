@@ -68,16 +68,38 @@ impl Document {
         }
     }
 
-    fn draft(self) -> PerAppDraft {
-        PerAppDraft {
+    // The on-disk UUID is a fresh nonce. A file edited or restored outside
+    // this store can retain that nonce while changing the reviewed programs.
+    // Bind both activation and the locked write comparison to the normalized
+    // document, including the mode, both lists and all receipt fields.
+    fn comparison_revision(&self) -> Result<Uuid, PerAppError> {
+        if self.operation_id.is_nil() {
+            // Empty state and read-only legacy drafts already have their own
+            // tokens. Neither can authorize a session.
+            return Ok(self.revision);
+        }
+        let encoded = serde_json::to_vec(self).map_err(|_| PerAppError::InvalidDocument)?;
+        let digest = Sha256::new()
+            .chain_update(b"usque/per-app/draft/v2\0")
+            .chain_update(encoded)
+            .finalize();
+        // Keep the existing UUID-sized receipt field. Version 8 distinguishes
+        // the derived token from the random v4 nonce and operation ID.
+        let mut token = [0; 16];
+        token.copy_from_slice(&digest[..16]);
+        Ok(uuid::Builder::from_custom_bytes(token).into_uuid())
+    }
+
+    fn draft(self) -> Result<PerAppDraft, PerAppError> {
+        Ok(PerAppDraft {
+            revision: self.comparison_revision()?.to_string(),
             settings: self.settings,
-            revision: self.revision.to_string(),
             operation_id: if self.operation_id.is_nil() {
                 String::new()
             } else {
                 self.operation_id.to_string()
             },
-        }
+        })
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, PerAppError> {
@@ -166,7 +188,7 @@ impl PerAppProxyStore {
     }
 
     pub fn load_draft(&self) -> Result<PerAppDraft, PerAppError> {
-        Ok(self.read()?.draft())
+        self.read()?.draft()
     }
 
     fn read(&self) -> Result<Document, PerAppError> {
@@ -229,12 +251,12 @@ impl PerAppProxyStore {
         let current = self.read()?;
         if operation == current.operation_id {
             return if current.expected_revision == expected && settings == current.settings {
-                Ok(current.draft())
+                current.draft()
             } else {
                 Err(PerAppError::RevisionConflict)
             };
         }
-        if expected != current.revision {
+        if expected != current.comparison_revision()? {
             return Err(PerAppError::RevisionConflict);
         }
         let next = Document {
@@ -248,12 +270,13 @@ impl PerAppProxyStore {
         if encoded.len() > MAX_PER_APP_SETTINGS_BYTES {
             return Err(PerAppError::TooLarge);
         }
+        let saved = next.draft()?;
         let mut temp = private_temp(self.parent()?)?;
         temp.write_all(&encoded)?;
         temp.as_file().sync_all()?;
         temp.persist(&self.path).map_err(|_| PerAppError::Storage)?;
         self.sync_parent()?;
-        Ok(next.draft())
+        Ok(saved)
     }
 
     pub fn remove(&self) -> Result<(), PerAppError> {

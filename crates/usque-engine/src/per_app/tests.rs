@@ -189,6 +189,50 @@ async fn draft_roundtrip_is_not_runtime_admission() {
     );
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn replacing_a_direct_app_without_changing_receipt_ids_invalidates_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(&dir);
+    let initial = service.get_per_app_draft().await.unwrap();
+    let saved = service
+        .save_per_app_draft(save(&initial.revision))
+        .await
+        .unwrap();
+
+    // A local edit can retain all UUIDs and the number of direct programs.
+    // No VPN exists in this test. The stale action must fail before it can
+    // even ask for the current tunnel.
+    let path = service.per_app_store.path();
+    let before = std::fs::read_to_string(path).unwrap();
+    let edited = before.replace("app.exe", "alt.exe");
+    assert_ne!(edited, before);
+    std::fs::write(path, edited).unwrap();
+    let start = v1::SetPerAppRuntimeRequest {
+        enabled: true,
+        expected_revision: saved.revision.clone(),
+        expected_token: Uuid::new_v4().to_string(),
+        operation_id: Uuid::new_v4().to_string(),
+        reviewed_apps: vec![],
+    };
+    let response = rpc(&service, Payload::SetPerAppRuntime(start.clone())).await;
+    assert_eq!(response.error.unwrap().code, "PER_APP_REVISION_CONFLICT");
+    let current = service.get_per_app_draft().await.unwrap();
+    assert_ne!(current.revision, saved.revision);
+    assert_eq!(current.operation_id, saved.operation_id);
+    let response = rpc(
+        &service,
+        Payload::SetPerAppRuntime(v1::SetPerAppRuntimeRequest {
+            expected_revision: current.revision,
+            operation_id: Uuid::new_v4().to_string(),
+            ..start
+        }),
+    )
+    .await;
+    assert_eq!(response.error.unwrap().code, "PER_APP_TUNNEL_REQUIRED");
+    assert!(service.data_plane.lock().await.is_none());
+}
+
 #[tokio::test]
 async fn stale_and_replayed_writes_fail_across_clear() {
     let dir = tempfile::tempdir().unwrap();

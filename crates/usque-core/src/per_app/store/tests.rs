@@ -50,7 +50,13 @@ fn compare_and_swap_and_retry_survive_reopen_without_replaying_a_stale_write() {
         .unwrap();
     assert_ne!(initial.revision, saved.revision);
     assert_eq!(saved.operation_id, id);
-    assert!(valid_id(Uuid::parse_str(&saved.revision).unwrap()));
+    let stored = Document::decode(&fs::read(store.path()).unwrap()).unwrap();
+    assert!(valid_id(stored.revision));
+    assert!(valid_id(stored.operation_id));
+    let token = Uuid::parse_str(&saved.revision).unwrap();
+    assert_eq!(token.get_version_num(), 8);
+    assert_eq!(token.get_variant(), uuid::Variant::RFC4122);
+    assert_ne!(token, stored.revision);
     let reopened = PerAppProxyStore::in_directory(dir.path());
     assert_eq!(reopened.load_draft().unwrap(), saved);
     assert_eq!(
@@ -92,6 +98,47 @@ fn compare_and_swap_and_retry_survive_reopen_without_replaying_a_stale_write() {
     store.remove().unwrap();
     store.remove().unwrap();
     assert_eq!(store.load_draft().unwrap(), initial);
+}
+
+#[test]
+fn revision_binds_both_lists_and_mode_even_if_receipt_ids_are_unchanged() {
+    let dir = private_directory();
+    let store = PerAppProxyStore::in_directory(dir.path());
+    let mut settings = selection();
+    let protected = settings.excluded_apps[0].replace("private-app", "protected");
+    settings.included_apps.push(protected);
+    store.save(&settings).unwrap();
+    let saved = store.load_draft().unwrap();
+    let bytes = fs::read(store.path()).unwrap();
+    let mut changed_direct = settings.clone();
+    changed_direct.excluded_apps[0] = settings.excluded_apps[0].replace("private-app", "other-app");
+    let mut changed_protected = settings.clone();
+    changed_protected.included_apps[0] = settings.included_apps[0].replace("protected", "other");
+    let mut changed_mode = settings.clone();
+    changed_mode.mode = PerAppMode::Include;
+    for changed in [changed_direct, changed_protected, changed_mode] {
+        let mut document = Document::decode(&bytes).unwrap();
+        document.settings = changed.clone();
+        let edited = serde_json::to_vec(&document).unwrap();
+        fixture(&store, &edited);
+        let current = store.load_draft().unwrap();
+        assert_eq!(current.settings, changed);
+        assert_eq!(current.operation_id, saved.operation_id);
+        assert_ne!(current.revision, saved.revision);
+        assert_eq!(
+            store.save_draft(&settings, &saved.revision, &Uuid::new_v4().to_string()),
+            Err(PerAppError::RevisionConflict)
+        );
+        assert_eq!(fs::read(store.path()).unwrap(), edited);
+    }
+    let latest = store.load_draft().unwrap();
+    let op = Uuid::new_v4().to_string();
+    let fresh = store.save_draft(&settings, &latest.revision, &op).unwrap();
+    assert_ne!(fresh.revision, saved.revision);
+    assert_eq!(
+        store.save_draft(&settings, &latest.revision, &op).unwrap(),
+        fresh
+    );
 }
 
 #[test]
@@ -148,6 +195,40 @@ fn locked_or_over_budget_save_keeps_the_old_receipt() {
         Err(PerAppError::TooLarge)
     );
     assert_eq!(store.load_draft().unwrap(), saved);
+}
+
+#[test]
+fn existing_v2_nonces_remain_readable_but_are_not_confirmation_tokens() {
+    let dir = private_directory();
+    let store = PerAppProxyStore::in_directory(dir.path());
+    let document = Document {
+        schema_version: 2,
+        settings: selection(),
+        revision: Uuid::new_v4(),
+        expected_revision: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+    };
+    let pretty = serde_json::to_vec_pretty(&document).unwrap();
+    fixture(&store, &pretty);
+    let saved = store.load_draft().unwrap();
+    assert_eq!(saved.settings, document.settings);
+    assert_eq!(saved.operation_id, document.operation_id.to_string());
+    assert_eq!(fs::read(store.path()).unwrap(), pretty);
+    fixture(&store, &serde_json::to_vec(&document).unwrap());
+    assert_eq!(store.load_draft().unwrap(), saved);
+
+    let next = PerAppProxySettings::default();
+    let op = Uuid::new_v4().to_string();
+    assert_eq!(
+        store.save_draft(&next, &document.revision.to_string(), &op),
+        Err(PerAppError::RevisionConflict)
+    );
+    let updated = store.save_draft(&next, &saved.revision, &op).unwrap();
+    assert_eq!(store.load_draft().unwrap(), updated);
+    assert_eq!(
+        store.save_draft(&next, &saved.revision, &op).unwrap(),
+        updated
+    );
 }
 
 #[test]
