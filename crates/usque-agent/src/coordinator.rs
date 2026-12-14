@@ -26,6 +26,8 @@ use crate::{
     },
 };
 
+#[cfg(windows)]
+pub(crate) mod application;
 mod device_lifecycle;
 pub(crate) mod restricted_device;
 #[cfg(windows)]
@@ -158,6 +160,15 @@ pub trait PrivilegedBackend: Send + Sync {
         Err(BackendError::Unavailable("restricted device".into()))
     }
 
+    #[cfg(windows)]
+    fn application_queue(
+        &self,
+        _primary: &MutationReceipt,
+        _grant: crate::journal::ApplicationIngress,
+    ) -> Result<crate::windows::packet_session::ApplicationQueue, BackendError> {
+        Err(BackendError::Unavailable("application ingress".into()))
+    }
+
     async fn retire_restricted_device(
         &self,
         _device: crate::journal::RestrictedDevice,
@@ -280,6 +291,8 @@ pub struct AgentCoordinator<Backend> {
     // Only accessed under the journal lock. A failed removal must keep the
     // pinned image alive even if the requesting connection has disappeared.
     restricted_pin: std::sync::Mutex<Option<Box<dyn Send>>>,
+    #[cfg(windows)]
+    application: crate::windows::application::Session,
     packet_session_attached: AtomicBool,
     tunnel_lease_attached: AtomicBool,
     tunnel_lease_epoch: AtomicU64,
@@ -304,6 +317,8 @@ where
             store,
             journal: Mutex::new(journal),
             restricted_pin: std::sync::Mutex::new(None),
+            #[cfg(windows)]
+            application: Default::default(),
             // Packet mappings, events, and Wintun sessions are process-local.
             // A journal loaded by a fresh Agent can never imply a live session.
             packet_session_attached: AtomicBool::new(false),
@@ -517,7 +532,7 @@ where
         {
             return Err(CoordinatorError::RecoveryBusy);
         }
-        if journal.restricted_device.is_some() {
+        if journal.owns_ingress() {
             return Ok(TunnelInspection::NeedsRecovery);
         }
         match self.backend.inspect_tunnel(&journal).await {
@@ -687,6 +702,7 @@ where
                 .filter(|replacement| replacement.pending()),
             device_binding: device.as_ref().map(crate::journal::ManagedDevice::binding),
             restricted_device: None,
+            application_ingress: None,
             device,
             generation: journal.generation,
             phase: RecoveryPhase::Preparing,
@@ -791,7 +807,7 @@ where
         if journal.device.is_some() {
             self.require_device_owner(caller, None)?;
         }
-        if journal.restricted_device.is_some() {
+        if journal.owns_ingress() {
             return Err(CoordinatorError::RecoveryBusy);
         }
         if journal.owner_process_id != Some(caller.process_id) {
@@ -1111,7 +1127,7 @@ where
         if self.packet_session_attached.load(Ordering::Acquire) {
             return Err(CoordinatorError::PacketSessionAlreadyAttached);
         }
-        if journal.restricted_device.is_some() {
+        if journal.owns_ingress() {
             return Err(CoordinatorError::DeviceRecoveryRequired);
         }
         let plan = journal.plan.clone().ok_or(CoordinatorError::MissingPlan)?;
@@ -1522,7 +1538,7 @@ where
             && journal.operation_kind == Some(OperationKind::Tunnel)
         {
             ensure_owner(&journal, operation_id, &caller)?;
-            if journal.restricted_device.is_some() {
+            if journal.owns_ingress() {
                 return Err(CoordinatorError::RecoveryBusy);
             }
             // Older two-save restores could leave a durable Restored step.
@@ -1603,6 +1619,7 @@ where
             device: journal.device.clone(),
             device_binding: None,
             restricted_device: None,
+            application_ingress: None,
             generation: journal.generation,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::SystemProxy),
@@ -5069,6 +5086,7 @@ mod tests {
         let owner = caller();
         let mut legacy = RecoveryJournal {
             restricted_device: None,
+            application_ingress: None,
             schema_version: crate::journal::JOURNAL_SCHEMA_VERSION,
             replacement: None,
             device: None,

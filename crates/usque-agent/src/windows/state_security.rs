@@ -241,15 +241,20 @@ impl Drop for SecurityDescriptor {
     }
 }
 
-/// Build a self-relative descriptor for an in-memory ABI test. Keep its
-/// LocalAlloc owner alive throughout inspection, including during unwinding.
-#[cfg(test)]
-pub(super) fn with_test_descriptor(sddl: &str, inspect: impl FnOnce(PSECURITY_DESCRIPTOR, u32)) {
-    let descriptor = SecurityDescriptor::from_sddl(sddl).expect("synthetic security descriptor");
+/// Keep the self-relative descriptor alive during one synchronous SDK call.
+pub(super) fn with_descriptor<T>(
+    sddl: &str,
+    inspect: impl FnOnce(PSECURITY_DESCRIPTOR, u32) -> T,
+) -> Result<T, StateSecurityError> {
+    let descriptor = SecurityDescriptor::from_sddl(sddl)?;
     // SAFETY: successful SDDL conversion owns a live self-relative descriptor.
     let size = unsafe { windows_sys::Win32::Security::GetSecurityDescriptorLength(descriptor.0) };
-    assert_ne!(size, 0);
-    inspect(descriptor.0, size);
+    Ok(inspect(descriptor.0, size))
+}
+
+#[cfg(test)]
+pub(super) fn with_test_descriptor(sddl: &str, inspect: impl FnOnce(PSECURITY_DESCRIPTOR, u32)) {
+    with_descriptor(sddl, inspect).expect("synthetic security descriptor");
 }
 
 #[derive(Debug, Error)]

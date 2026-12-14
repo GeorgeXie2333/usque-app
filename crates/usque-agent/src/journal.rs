@@ -14,10 +14,11 @@ use uuid::Uuid;
 
 use crate::plan::{PlanError, ValidatedTunnelPlan};
 
-// Preserve the ordinary journal format for older Agents. Only operations
-// that own a separate restricted device need the new recovery contract.
+// Ordinary sessions remain compatible with schema 7. A newer record must
+// never be loaded by an Agent that cannot clean up its extra state.
 pub const JOURNAL_SCHEMA_VERSION: u32 = 7;
 pub const RESTRICTED_JOURNAL_SCHEMA_VERSION: u32 = 8;
+pub const APPLICATION_JOURNAL_SCHEMA_VERSION: u32 = 9;
 pub const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 pub const MAX_JOURNAL_STEPS: usize = 16;
 pub(crate) const WFP_PROVIDER_KEY: Uuid = Uuid::from_u128(0x6d70fda5_3fa2_4c36_a86c_88650b58f013);
@@ -33,6 +34,8 @@ pub(crate) mod replacement;
 pub use replacement::{ReplacementGuardPlan, ReplacementPhase, TunnelReplacement};
 mod restricted;
 pub use restricted::{RestrictedDevice, RestrictedDeviceState};
+mod application;
+pub use application::{ApplicationIngress, IngressState};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -257,6 +260,12 @@ pub struct RecoveryJournal {
         deserialize_with = "restricted::deserialize_present"
     )]
     pub restricted_device: Option<RestrictedDevice>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "application::deserialize_present"
+    )]
+    pub application_ingress: Option<ApplicationIngress>,
     #[serde(default)]
     pub replacement: Option<TunnelReplacement>,
     pub phase: RecoveryPhase,
@@ -280,7 +289,7 @@ impl RecoveryJournal {
     pub fn is_fully_clean(&self) -> bool {
         self.phase == RecoveryPhase::Clean
             && self.device.is_none()
-            && self.restricted_device.is_none()
+            && !self.owns_ingress()
             && !self.replacement_pending()
     }
 
@@ -314,7 +323,7 @@ impl RecoveryJournal {
 
     /// Called only after every connection mutation has been restored.
     pub fn disconnected(&self) -> Result<Self, JournalError> {
-        if self.restricted_device.is_some() {
+        if self.owns_ingress() {
             return Err(JournalError::InvalidDevice);
         }
         let mut clean = Self::clean(self.generation);
@@ -335,6 +344,7 @@ impl RecoveryJournal {
             device: None,
             device_binding: None,
             restricted_device: None,
+            application_ingress: None,
             generation,
             phase: RecoveryPhase::Clean,
             operation_kind: None,
@@ -350,15 +360,19 @@ impl RecoveryJournal {
     pub fn validate(&self) -> Result<(), JournalError> {
         if !matches!(
             self.schema_version,
-            JOURNAL_SCHEMA_VERSION | RESTRICTED_JOURNAL_SCHEMA_VERSION
+            JOURNAL_SCHEMA_VERSION
+                | RESTRICTED_JOURNAL_SCHEMA_VERSION
+                | APPLICATION_JOURNAL_SCHEMA_VERSION
         ) {
             return Err(JournalError::Schema {
                 found: self.schema_version,
-                supported: RESTRICTED_JOURNAL_SCHEMA_VERSION,
+                supported: APPLICATION_JOURNAL_SCHEMA_VERSION,
             });
         }
         if (self.schema_version == RESTRICTED_JOURNAL_SCHEMA_VERSION)
             != self.restricted_device.is_some()
+            || (self.schema_version == APPLICATION_JOURNAL_SCHEMA_VERSION)
+                != self.application_ingress.is_some()
         {
             return Err(JournalError::InvalidDevice);
         }
@@ -424,6 +438,9 @@ impl RecoveryJournal {
 
         if let Some(restricted) = &self.restricted_device {
             restricted.validate(self)?;
+        }
+        if let Some(ingress) = &self.application_ingress {
+            ingress.validate(self)?;
         }
         if self.phase == RecoveryPhase::Clean {
             if self.operation_kind.is_some()
@@ -1190,6 +1207,7 @@ mod tests {
             device: None,
             device_binding: None,
             restricted_device: None,
+            application_ingress: None,
             generation: 0,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1329,6 +1347,7 @@ mod tests {
             device: None,
             device_binding: None,
             restricted_device: None,
+            application_ingress: None,
             generation: 1,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1384,6 +1403,7 @@ mod tests {
             device: None,
             device_binding: None,
             restricted_device: None,
+            application_ingress: None,
             generation: 0,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1466,6 +1486,7 @@ mod tests {
             device: None,
             device_binding: None,
             restricted_device: None,
+            application_ingress: None,
             generation: 1,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1546,6 +1567,7 @@ mod tests {
             device: None,
             device_binding: None,
             restricted_device: None,
+            application_ingress: None,
             generation: 1,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1597,6 +1619,7 @@ mod tests {
             device: None,
             device_binding: None,
             restricted_device: None,
+            application_ingress: None,
             generation: 1,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),

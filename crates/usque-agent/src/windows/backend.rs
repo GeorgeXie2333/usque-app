@@ -102,6 +102,7 @@ impl WindowsBackend {
             endpoint_preset_leases: true,
             dynamic_hostname_endpoint_leases: true,
             connected_endpoint_probe_leases: true,
+            windows_application_ingress: wfp::connection_policy::exports_available(),
             linux_tun: false,
             nftables_kill_switch: false,
             unix_fd_transfer: false,
@@ -235,6 +236,38 @@ impl PrivilegedBackend for WindowsBackend {
         tokio::task::spawn_blocking(move || create_restricted_sync(&inner, &primary, intent))
             .await
             .map_err(|_| backend_error("restricted adapter worker failed"))?
+    }
+
+    #[cfg(windows)]
+    fn application_queue(
+        &self,
+        primary: &MutationReceipt,
+        grant: crate::journal::ApplicationIngress,
+    ) -> Result<super::packet_session::ApplicationQueue, BackendError> {
+        let resources = lock_resources(&self.inner)?;
+        let adapter = resources
+            .adapter
+            .as_ref()
+            .ok_or(BackendError::AdapterIdentity)?;
+        let pump = resources
+            .pump
+            .as_ref()
+            .ok_or(BackendError::AdapterIdentity)?;
+        if resources.restricted.is_some()
+            || !adapter.matches_receipt(primary)
+            || grant.state != crate::journal::IngressState::Preparing
+            || !matches!(primary,MutationReceipt::WintunAdapter{adapter_guid,interface_luid,..}
+                if *adapter_guid==grant.primary.device_id&&*interface_luid!=0)
+            || pump.session_id != grant.session_id
+            || grant.session_id.is_nil()
+            || pump.pump.terminal_error().is_some()
+        {
+            return Err(BackendError::AdapterIdentity);
+        }
+        adapter.verified_luid().map_err(wintun_backend_error)?;
+        pump.pump
+            .application_queue(grant.labels().ok_or(BackendError::AdapterIdentity)?)
+            .map_err(|_| BackendError::AdapterIdentity)
     }
 
     async fn retire_restricted_device(&self, device: RestrictedDevice) -> Result<(), BackendError> {

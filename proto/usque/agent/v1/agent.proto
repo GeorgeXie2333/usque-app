@@ -162,6 +162,9 @@ message AgentCapabilities {
   bool dynamic_hostname_endpoint_leases = 23;
   // Volatile, generation-scoped single-session leases for probing public endpoints while connected.
   bool connected_endpoint_probe_leases = 24;
+  // A dedicated pipe owns a guarded, separate packet ring. Runtime
+  // prerequisites and the image selection still require verification.
+  bool windows_application_ingress = 25;
 }
 
 enum AutomaticEndpointPool {
@@ -736,6 +739,47 @@ message PacketSessionHandles {
 
 message Empty {}
 
+// The pipe must start with prepare. The Agent never caches the selection.
+// Publish only after the restricted consumer is ready. EOF always revokes.
+message PrepareApplicationIngressRequest {
+  string operation_id = 1;
+  uint64 expected_journal_generation = 2;
+  string device_lease_id = 3;
+  uint64 device_lease_generation = 4;
+  uint64 expected_network_generation = 5;
+  repeated string image_paths = 6;
+  // In include mode pin protected images too. Distinct spellings cannot
+  // exclude the same installed image through an alias.
+  repeated string protected_image_paths = 7;
+}
+
+message ApplicationIngressRequest {
+  oneof action {
+    PrepareApplicationIngressRequest prepare = 1;
+    string publish = 2;
+    string release = 3;
+  }
+}
+
+message ApplicationIngress {
+  string ingress_id = 1;
+  string operation_id = 2;
+  string session_id = 3;
+  uint64 network_generation = 4;
+  // Only present on prepare. These handles are never replayed.
+  PacketSessionHandles packet_session = 5;
+  bool published = 6;
+  // Immutable count of direct images and their disjoint host address pairs.
+  uint32 image_count = 7;
+}
+
+// Deliberately a separate request. An older Agent must never ignore an
+// unknown field and silently issue a generic permit for this traffic.
+message ApplicationEgressRequest {
+  string ingress_id = 1;
+  AcquireDirectEgressRequest target = 2;
+}
+
 // Exactly one SCM_RIGHTS descriptor accompanies this response. A numeric file
 // descriptor must never be serialized: it belongs to the receiving process.
 message LinuxTunSession {
@@ -779,6 +823,8 @@ message AgentRequest {
     SetHostnameEndpointCandidatesRequest set_hostname_endpoint_candidates = 37;
     AcquireEndpointProbeLeaseRequest acquire_endpoint_probe_lease = 38;
     ReleaseEndpointProbeLeaseRequest release_endpoint_probe_lease = 39;
+    ApplicationIngressRequest application_ingress = 40;
+    ApplicationEgressRequest application_egress = 41;
   }
 }
 
@@ -797,6 +843,7 @@ message AgentResponse {
     LinuxTunSession linux_tun_session = 18;
     MacosAgentResponse macos = 19;
     EndpointProbeLease endpoint_probe_lease = 20;
+    ApplicationIngress application_ingress = 21;
   }
 }
 

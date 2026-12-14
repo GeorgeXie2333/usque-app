@@ -1232,6 +1232,10 @@ pub enum WfpError {
     ReplacementNotPresent,
     #[error("WFP returned an invalid filter enumeration")]
     FilterEnumeration,
+    #[error("application policy prerequisites could not be confirmed")]
+    ApplicationUnavailable,
+    #[error("the installed application policy does not match the requested scope")]
+    ApplicationMismatch,
 }
 
 #[cfg(test)]

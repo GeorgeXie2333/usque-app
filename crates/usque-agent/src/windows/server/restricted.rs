@@ -35,7 +35,7 @@ impl AgentService<WindowsBackend> {
                         // Changing topology invalidates physical grants. Until
                         // the primary endpoint can be reauthorized atomically,
                         // never disrupt its live permit or probe set to stage B.
-                        if before.restricted_device.is_some()
+                        if before.owns_ingress()
                             || before.generation != generation
                             || !creator.direct_egress.lock().await.can_stage_device()
                         {

@@ -39,7 +39,7 @@ pub struct RoutePolicies {
 }
 
 impl RoutePolicies {
-    pub(super) fn both_enabled(self) -> bool {
+    pub(in crate::windows) fn both_enabled(self) -> bool {
         self.ipv4 == RoutePolicyStatus::Enabled && self.ipv6 == RoutePolicyStatus::Enabled
     }
 }
@@ -74,7 +74,7 @@ pub(super) fn read() -> RoutePolicies {
     RoutePolicies { ipv4, ipv6 }
 }
 
-fn system_netsh() -> Option<PathBuf> {
+pub(super) fn system_netsh() -> Option<PathBuf> {
     let mut buffer = [0_u16; 512];
     // SAFETY: Windows writes into this live buffer using its UTF-16 capacity.
     let n = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;

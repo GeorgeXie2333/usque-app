@@ -1,4 +1,4 @@
-//! Versioned, user-local drafts. None of these RPCs can publish a routing policy.
+//! User-local drafts and a separate, explicit session activation protocol.
 use usque_core::{PerAppError, PerAppMode, PerAppProxySettings, per_app::PerAppDraft};
 use usque_ipc::v1;
 use uuid::Uuid;
@@ -7,6 +7,7 @@ use crate::{ControlService, ControlServiceError};
 
 #[cfg(windows)]
 mod catalog;
+pub(crate) mod runtime;
 #[cfg(test)]
 mod tests;
 
@@ -88,6 +89,10 @@ impl ControlService {
         }
         let settings = from_proto(request.settings)?;
         let mutation = self.mutation_lock.clone().lock_owned().await;
+        #[cfg(windows)]
+        if self.application_session_owned().await {
+            return Err(ControlServiceError::PerAppSession("PER_APP_STOP_FIRST"));
+        }
         let epoch = *self.per_app_epoch.lock().await;
         let expected = request
             .expected_revision

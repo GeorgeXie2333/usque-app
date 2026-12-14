@@ -14,6 +14,48 @@ fn service(dir: &tempfile::TempDir) -> ControlService {
 }
 
 #[test]
+fn application_agent_debug_and_diagnostics_never_include_selections() {
+    use usque_ipc::agent_v1::{
+        self as a, agent_request::Payload, application_ingress_request::Action,
+    };
+    let secret = "local-sensitive-value";
+    for action in [
+        Action::Prepare(a::PrepareApplicationIngressRequest {
+            operation_id: secret.into(),
+            device_lease_id: secret.into(),
+            image_paths: vec![secret.into()],
+            protected_image_paths: vec![secret.into()],
+            ..Default::default()
+        }),
+        Action::Publish(secret.into()),
+        Action::Release(secret.into()),
+    ] {
+        let req = a::AgentRequest {
+            payload: Some(Payload::ApplicationIngress(a::ApplicationIngressRequest {
+                action: Some(action),
+            })),
+            ..Default::default()
+        };
+        assert!(!format!("{req:?}").contains(secret));
+        assert!(!serde_json::to_string(&req).unwrap().contains(secret));
+    }
+    let reply = a::ApplicationIngress {
+        ingress_id: secret.into(),
+        operation_id: secret.into(),
+        session_id: secret.into(),
+        packet_session: Some(a::PacketSessionHandles {
+            mapping_handle: 987654321,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for representation in [format!("{reply:?}"), serde_json::to_string(&reply).unwrap()] {
+        assert!(!representation.contains(secret));
+        assert!(!representation.contains("987654321"));
+    }
+}
+
+#[test]
 fn per_app_diagnostics_exclude_paths_catalog_and_receipts() {
     let settings = v1::PerAppProxySettings {
         mode: v1::PerAppMode::Include as i32,
@@ -90,7 +132,8 @@ async fn legacy_rpc_cannot_publish_or_write_an_unverified_policy() {
     let service = service(&dir);
     let caps = service.service_capabilities().await;
     assert!(!caps.per_app_proxy);
-    assert!(!caps.desktop_per_app_enforcement);
+    assert_eq!(caps.desktop_per_app_enforcement, cfg!(windows));
+    assert_eq!(caps.desktop_per_app_sessions, cfg!(windows));
     assert!(caps.desktop_per_app_drafts);
     for payload in [
         Payload::GetPerAppProxy(v1::GetPerAppProxyRequest {}),
@@ -130,12 +173,9 @@ async fn draft_roundtrip_is_not_runtime_admission() {
     assert_eq!(service.get_per_app_draft().await.unwrap(), saved);
     assert_eq!(service.save_per_app_draft(request).await.unwrap(), saved);
     assert!(service.data_plane.lock().await.is_none());
-    assert!(
-        !service
-            .service_capabilities()
-            .await
-            .desktop_per_app_enforcement
-    );
+    let status = service.per_app_runtime().await;
+    assert_ne!(status.phase, v1::PerAppRuntimePhase::Active as i32);
+    assert!(status.applied_revision.is_empty() && status.token.is_empty());
     assert!(
         !crate::load_geo_direct_policy(
             &usque_core::Profile {

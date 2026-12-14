@@ -55,6 +55,7 @@ use crate::{
     plan::ValidatedTunnelPlan,
 };
 
+pub(super) mod application;
 const MAX_DNS_TEXT_UNITS: usize = 16 * 1024;
 const DEFAULT_ROUTE_METRIC: u32 = 0;
 const MAX_OBSERVED_ROUTES: usize = 4_096;
@@ -1798,6 +1799,8 @@ fn retain_first_error(destination: &mut Option<NetworkError>, result: Result<(),
 
 #[derive(Debug, Error)]
 pub enum NetworkError {
+    #[error("a private application source address is unavailable or changed ownership")]
+    AddressConflict,
     #[error("the journaled adapter identity does not match the interface snapshot")]
     AdapterIdentity,
     #[error("a bounded interface identity snapshot is unavailable")]

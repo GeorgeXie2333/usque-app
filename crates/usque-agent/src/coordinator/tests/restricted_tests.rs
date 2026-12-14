@@ -372,3 +372,132 @@ async fn old_lease_drop_does_not_remove_a_successor_with_recycled_numbers() {
     second.retire().await.unwrap();
     assert_eq!(c.backend.restricted.retired.lock().await.len(), 2);
 }
+
+#[tokio::test]
+async fn application_source_receipt_only_recovers_the_exact_dual_stack_session() {
+    use crate::journal::{
+        APPLICATION_JOURNAL_SCHEMA_VERSION, AddressReceipt, ApplicationIngress, IngressState,
+        WFP_PROVIDER_KEY, WFP_SUBLAYER_KEY,
+    };
+
+    let (_dir, c, _key, operation_id) = active().await;
+    let mut j = c.state().await;
+    let v6 = "fd23:ab::1/128";
+    j.plan.as_mut().unwrap().assigned_ipv6 = Some(v6.parse().unwrap());
+    let mut session_id = Uuid::nil();
+    for step in &mut j.steps {
+        match &mut step.receipt {
+            MutationReceipt::InterfaceConfiguration {
+                previous_ipv6_mtu,
+                created_addresses,
+                ..
+            } => {
+                *previous_ipv6_mtu = Some(1500);
+                created_addresses.push(AddressReceipt {
+                    address: v6.into(),
+                    owned: true,
+                });
+            }
+            MutationReceipt::DefaultRoutes { created, .. } => {
+                let mut route = created[0].clone();
+                route.destination = "::/0".into();
+                created.push(route);
+            }
+            MutationReceipt::KillSwitch {
+                provider_key,
+                sublayer_key,
+                ..
+            } => {
+                *provider_key = WFP_PROVIDER_KEY;
+                *sublayer_key = WFP_SUBLAYER_KEY;
+            }
+            MutationReceipt::PacketSession { session_id: id, .. } => session_id = *id,
+            _ => {}
+        }
+    }
+    let record = ApplicationIngress {
+        id: Uuid::from_u128(0x11223344_1234_4000_8000_000000000002),
+        primary: j.device_binding.unwrap(),
+        session_id,
+        operation_id,
+        network_generation: 19,
+        image_count: 2,
+        state: IngressState::Preparing,
+    };
+    for state in [
+        IngressState::Preparing,
+        IngressState::Published,
+        IngressState::Retiring,
+    ] {
+        j.set_application_ingress(Some(ApplicationIngress { state, ..record }));
+        assert_eq!(j.schema_version, APPLICATION_JOURNAL_SCHEMA_VERSION);
+        j.validate().unwrap();
+        c.store.save(&mut j).unwrap();
+        assert_eq!(
+            c.store.load_or_clean().unwrap().application_ingress,
+            j.application_ingress
+        );
+        assert!(j.disconnected().is_err());
+    }
+    for bad in [
+        ApplicationIngress {
+            image_count: 0,
+            ..record
+        },
+        ApplicationIngress {
+            image_count: 17,
+            ..record
+        },
+        ApplicationIngress {
+            id: Uuid::nil(),
+            ..record
+        },
+        ApplicationIngress {
+            session_id: Uuid::new_v4(),
+            ..record
+        },
+        ApplicationIngress {
+            operation_id: Uuid::new_v4(),
+            ..record
+        },
+        ApplicationIngress {
+            network_generation: 0,
+            ..record
+        },
+        ApplicationIngress {
+            primary: crate::journal::DeviceBinding {
+                generation: record.primary.generation + 1,
+                ..record.primary
+            },
+            ..record
+        },
+    ] {
+        let mut forged = j.clone();
+        forged.set_application_ingress(Some(bad));
+        assert!(forged.validate().is_err());
+    }
+    for version in 2..=10 {
+        if version == APPLICATION_JOURNAL_SCHEMA_VERSION {
+            continue;
+        }
+        let mut forged = j.clone();
+        forged.schema_version = version;
+        fs::write(c.store.path(), serde_json::to_vec(&forged).unwrap()).unwrap();
+        assert!(c.store.load_or_clean().is_err());
+    }
+    let mut missing = serde_json::to_value(&j).unwrap();
+    missing["application_ingress"] = serde_json::Value::Null;
+    fs::write(c.store.path(), serde_json::to_vec(&missing).unwrap()).unwrap();
+    assert!(c.store.load_or_clean().is_err());
+    let mut stale = j.clone();
+    stale.plan.as_mut().unwrap().allow_lan = true;
+    assert!(stale.validate().is_err());
+    j.set_application_ingress(None);
+    assert_eq!(j.schema_version, crate::journal::JOURNAL_SCHEMA_VERSION);
+    assert!(
+        !serde_json::to_string(&j)
+            .unwrap()
+            .contains("application_ingress")
+    );
+    j.validate().unwrap();
+}

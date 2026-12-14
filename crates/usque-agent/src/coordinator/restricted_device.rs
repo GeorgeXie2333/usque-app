@@ -191,7 +191,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
             || journal.generation != generation
             || primary.agent_instance != self.agent_instance
             || journal.replacement_pending()
-            || journal.restricted_device.is_some()
+            || journal.owns_ingress()
             || plan.vpn_chain
             || plan.allow_lan
             || plan.split_dns
@@ -265,6 +265,8 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         &self,
         journal: &mut RecoveryJournal,
     ) -> Result<(), CoordinatorError> {
+        #[cfg(windows)]
+        self.retire_application_locked(journal).await?;
         let Some(mut device) = journal.restricted_device else {
             return Ok(());
         };

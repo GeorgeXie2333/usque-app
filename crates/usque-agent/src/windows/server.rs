@@ -58,6 +58,7 @@ use crate::{
 };
 
 pub const AGENT_PIPE_NAME: &str = r"\\.\pipe\io.github.georgexie2333.usque.agent.v1";
+pub(super) mod application;
 mod restricted;
 const MAX_AGENT_FRAME_BYTES: usize = 64 * 1024;
 const READ_CHUNK_BYTES: usize = 16 * 1024;
@@ -85,7 +86,7 @@ pub struct AgentService<Backend> {
     start_mode: Arc<dyn ServiceStartModeController>,
     mutation_gate: Mutex<()>,
     activity: Arc<ActivityTracker>,
-    direct_egress: Mutex<DirectEgressRegistry>,
+    direct_egress: Arc<Mutex<DirectEgressRegistry>>,
     physical_generation: Mutex<PhysicalGenerationState>,
     automatic_recovery: Mutex<AutomaticRecoveryRuntime>,
     automatic_recovery_notify: Notify,
@@ -153,6 +154,7 @@ const MAX_AUTOMATIC_ENDPOINT_LEASES: usize = 4 * usque_core::MAX_MASQUE_CONNECTI
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum EgressPurpose {
     Generic,
+    Application(Uuid),
     AutomaticMasque,
     PresetDns,
     PresetMasque,
@@ -532,7 +534,7 @@ where
             start_mode,
             mutation_gate: Mutex::new(()),
             activity: Arc::new(ActivityTracker::default()),
-            direct_egress: Mutex::new(DirectEgressRegistry::default()),
+            direct_egress: Arc::new(Mutex::new(DirectEgressRegistry::default())),
             physical_generation: Mutex::new(PhysicalGenerationState::default()),
             automatic_recovery: Mutex::new(AutomaticRecoveryRuntime::default()),
             automatic_recovery_notify: Notify::new(),
@@ -1150,6 +1152,17 @@ where
         }
         let journal = self.state().await;
         let plan = validate_direct_context(&journal, operation_id, caller, true)?;
+        if let EgressPurpose::Application(id) = purpose {
+            if !self.capabilities.windows_application_ingress
+                || !self.coordinator.application_live(id)
+                || !application::authorized(&journal, id, expected_generation)
+            {
+                return Err(ServiceError::DirectEgressNotReady);
+            }
+            if !usque_platform::app_ingress::eligible_target(remote) {
+                return Err(ServiceError::DirectEgressTarget);
+            }
+        }
         if journal.replacement_pending()
             && !matches!(
                 purpose,
@@ -1324,6 +1337,11 @@ where
         };
         let physical_state = self.physical_generation.lock().await;
         validate_expected_generation(physical.generation, physical_state.generation)?;
+        if let EgressPurpose::Application(id) = purpose
+            && !self.coordinator.application_live(id)
+        {
+            return Err(ServiceError::DirectEgressNotReady);
+        }
         let entry = if let Some(pending) = pending {
             registry.entries.entry(key).or_insert(pending)
         } else {
@@ -1762,6 +1780,8 @@ where
             request.payload.as_ref(),
             Some(
                 agent_request::Payload::AcquireDirectEgress(_)
+                    | agent_request::Payload::ApplicationEgress(_)
+                    | agent_request::Payload::ApplicationIngress(_)
                     | agent_request::Payload::AcquireDeviceLease(_)
                     | agent_request::Payload::ReleaseDeviceLease(_)
                     | agent_request::Payload::SetHostnameEndpointCandidates(_)
@@ -1882,13 +1902,17 @@ where
                 agent_response::Payload::Empty(agent_v1::Empty {})
             }
             agent_request::Payload::ReleaseLinuxDirectEgress(_)
+            | agent_request::Payload::ApplicationIngress(_)
             | agent_request::Payload::Macos(_) => {
                 return Err((request_id, ServiceError::DirectEgressTarget));
             }
-            agent_request::Payload::AcquireDirectEgress(request) => {
+            request @ (agent_request::Payload::AcquireDirectEgress(_)
+            | agent_request::Payload::ApplicationEgress(_)) => {
                 if egress.is_some() {
                     return Err((request_id, ServiceError::DirectEgressLeaseAlreadyAcquired));
                 }
+                let (request, purpose) = application::egress_request(request)
+                    .map_err(|error| (request_id.clone(), error))?;
                 let operation_id = parse_operation_id(&request.operation_id)
                     .map_err(|error| (request_id.clone(), error))?;
                 let remote = request
@@ -1904,8 +1928,7 @@ where
                         remote,
                         protocol,
                         request.expected_generation,
-                        EgressPurpose::from_proto(request.purpose)
-                            .map_err(|error| (request_id.clone(), error))?,
+                        purpose,
                         caller,
                     )
                     .await
@@ -2596,6 +2619,8 @@ where
     // A probe lease is owned by the pipe that acquired it and ends with it.
     let mut probe_lease: Option<(Uuid, u64)> = None;
     let mut device_lease = None;
+    let mut first = true;
+    let mut application_request = None;
 
     let result = async {
         loop {
@@ -2623,6 +2648,19 @@ where
                     return Err(ServerError::FrameTooLarge(frame.len() - 4));
                 }
                 let request: AgentRequest = decode_frame(frame)?;
+                if first
+                    && matches!(
+                        &request.payload,
+                        Some(agent_request::Payload::ApplicationIngress(_))
+                    )
+                {
+                    if !buffer.is_empty() {
+                        return Err(ServerError::TruncatedFrame);
+                    }
+                    application_request = Some(request);
+                    return Ok(());
+                }
+                first = false;
                 let acquiring_device = matches!(
                     request.payload.as_ref(),
                     Some(agent_request::Payload::AcquireDeviceLease(_))
@@ -2753,6 +2791,20 @@ where
         }
     }
     .await;
+    if let Some(request) = application_request {
+        // The owner retains the pipe, activity and process until cleanup.
+        // Cancellation of this connection handler cannot interrupt a native
+        // mutation or drop the only in-process retirement task.
+        return tokio::spawn(application::serve(
+            pipe,
+            service,
+            Arc::new(authenticated),
+            request,
+            _activity,
+        ))
+        .await
+        .map_err(|_| ServerError::ApplicationWorker)?;
+    }
     // A retired direct permit must signal EOF before any unrelated cleanup
     // waits on the service mutation barrier or the egress registry.
     drop(pipe);
@@ -2864,6 +2916,15 @@ fn acquire_egress_permit_for_purpose<Permit>(
 ) -> Result<Option<Permit>, ServiceError> {
     if !matches!(phase, RecoveryPhase::Prepared | RecoveryPhase::Active) {
         return Err(ServiceError::DirectEgressState);
+    }
+    if matches!(purpose, EgressPurpose::Application(_)) {
+        if phase != RecoveryPhase::Active
+            || !plan.kill_switch
+            || !usque_platform::app_ingress::eligible_target(remote)
+        {
+            return Err(ServiceError::DirectEgressNotReady);
+        }
+        return install().map(Some);
     }
     if matches!(
         purpose,
@@ -3460,6 +3521,12 @@ impl Drop for SecurityDescriptor {
 
 #[derive(Debug, thiserror::Error)]
 enum ServiceError {
+    #[error("Windows application ingress is unavailable")]
+    ApplicationUnavailable,
+    #[error("Windows route policies must be enabled for IPv4 and IPv6")]
+    ApplicationRoutePolicies,
+    #[error("application image identity could not be verified")]
+    ApplicationImage,
     #[error("the Agent is finishing durable device-only retirement; retry startup after it exits")]
     DeviceRetiring,
     #[error("the physical network generation changed during socket preparation")]
@@ -3511,6 +3578,9 @@ enum ServiceError {
 impl ServiceError {
     fn code(&self) -> (&'static str, bool) {
         match self {
+            Self::ApplicationUnavailable => ("AGENT_APPLICATION_UNAVAILABLE", true),
+            Self::ApplicationRoutePolicies => ("AGENT_APPLICATION_ROUTE_POLICIES", false),
+            Self::ApplicationImage => ("AGENT_APPLICATION_IMAGE", false),
             Self::DeviceRetiring => ("AGENT_DEVICE_RETIRING", true),
             Self::StaleGeneration => ("AGENT_STALE_GENERATION", true),
             Self::ProtocolVersion(_) => ("AGENT_PROTOCOL_MISMATCH", false),
@@ -3589,6 +3659,8 @@ impl ServiceError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
+    #[error("application ingress worker stopped unexpectedly")]
+    ApplicationWorker,
     #[error("Agent pipe name is invalid")]
     InvalidPipeName,
     #[error("Agent pipe I/O failed: {0}")]
@@ -5147,6 +5219,7 @@ mod tests {
                 automatic_recovery: false,
                 dynamic_hostname_endpoint_leases: false,
                 connected_endpoint_probe_leases: false,
+                windows_application_ingress: false,
             },
         ));
         let pipe_name = format!("{AGENT_PIPE_NAME}.test-{}", Uuid::new_v4());

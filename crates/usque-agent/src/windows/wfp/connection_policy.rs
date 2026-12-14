@@ -1,7 +1,7 @@
-//! Read-only Windows connection policy preflight for one local application.
+//! Windows connection policy preflight and scoped WFP ownership.
 //!
-//! This module cannot publish filters, routes, a device or an Agent capability.
-//! Rule planning and observations of packet delivery remain test fixtures.
+//! Only an authenticated live session may supply the pinned image handles.
+//! The independent adapter experiment and its delivery model are test fixtures.
 
 use std::{ffi::CStr, io, ptr};
 
@@ -21,8 +21,12 @@ mod identity;
 mod native;
 mod preflight;
 mod route_policy;
+mod steering;
+
+pub(in crate::windows) use steering::ApplicationGuard;
 
 pub use preflight::{PinnedApplication, PreflightError, preflight};
+pub(in crate::windows) use preflight::{Selection, verify_owner};
 pub use route_policy::{RoutePolicies, RoutePolicyStatus, route_policies};
 
 const ADD: &CStr = c"FwpmConnectionPolicyAdd0";
@@ -43,6 +47,12 @@ fn check_exports(has: impl Fn(&CStr) -> bool) -> Preflight {
     } else {
         Preflight::ExportsOnly
     }
+}
+
+/// Static protocol capability only. The live policy stores, identity and
+/// actual WFP objects must still be rechecked for every grant.
+pub(in crate::windows) fn exports_available() -> bool {
+    matches!(probe_system_exports(), Ok(Preflight::ExportsOnly))
 }
 
 fn probe_system_exports() -> io::Result<Preflight> {
@@ -75,7 +85,6 @@ fn probe_system_exports() -> io::Result<Preflight> {
 
 // The native path borrows this from identity::PinnedImage. Synthetic values
 // below are only for checking failure paths without changing system policy.
-#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VerifiedImage<'a> {
     app_id: &'a str,

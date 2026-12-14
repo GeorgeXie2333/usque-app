@@ -53,6 +53,7 @@ impl AgentServiceController for AdmissionServiceStatus {
     }
     async fn status(&self) -> Result<AgentServiceStatus, AgentServiceControlError> {
         Ok(AgentServiceStatus {
+            process_id: std::process::id(),
             state: self.0,
             win32_exit_code: 0,
             service_exit_code: 0,

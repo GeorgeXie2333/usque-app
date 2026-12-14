@@ -1267,6 +1267,14 @@ impl ControlService {
             control_request::Payload::SavePerAppDraft(request) => Ok(
                 control_response::Payload::PerAppDraft(self.save_per_app_draft(request).await?),
             ),
+            control_request::Payload::GetPerAppRuntime(_) => Ok(
+                control_response::Payload::PerAppRuntime(self.per_app_runtime().await),
+            ),
+            control_request::Payload::SetPerAppRuntime(request) => {
+                Ok(control_response::Payload::PerAppRuntime(
+                    Box::pin(self.set_per_app_runtime(request)).await?,
+                ))
+            }
             control_request::Payload::ListInstalledApps(request) => Ok(
                 control_response::Payload::InstalledApps(self.list_installed_apps(request).await?),
             ),
@@ -5692,6 +5700,8 @@ pub enum ControlServiceError {
     PerApp(#[from] usque_core::PerAppError),
     #[error("desktop per-app requests require the versioned draft protocol")]
     PerAppUpgradeRequired,
+    #[error("application routing could not be confirmed for the current connection ({0})")]
+    PerAppSession(&'static str),
     #[error("{0}")]
     ScenarioUnavailable(&'static str),
     #[error("{0}")]
@@ -5863,6 +5873,7 @@ impl ControlServiceError {
             ),
             Self::PerApp(error) => (error.code(), false),
             Self::PerAppUpgradeRequired => ("PER_APP_UPGRADE_REQUIRED", false),
+            Self::PerAppSession(code) => (*code, false),
             Self::ScenarioUnavailable(code) => (*code, true),
             Self::InvalidRequest(_) | Self::InvalidConfiguration(_) => ("INVALID_ARGUMENT", false),
             Self::InvalidDirectDnsConfiguration { code, .. } => (*code, false),
@@ -7008,8 +7019,9 @@ fn current_capabilities() -> v1::Capabilities {
         warp_config_import: true,
         per_app_proxy: false,
         desktop_per_app_drafts: cfg!(any(windows, target_os = "macos", target_os = "linux")),
-        // An exported OS API does not prove that an exclusive ingress exists.
-        desktop_per_app_enforcement: false,
+        // Runtime state is queried separately and never inferred from these bits.
+        desktop_per_app_enforcement: cfg!(windows),
+        desktop_per_app_sessions: cfg!(windows),
         diagnostics_sessions: true,
         connection_timeline: true,
         deep_diagnostics: true,

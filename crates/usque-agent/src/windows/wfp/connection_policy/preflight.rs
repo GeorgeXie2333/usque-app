@@ -48,6 +48,140 @@ pub struct PinnedApplication<'a> {
     image: Arc<PinnedImage>,
 }
 
+/// A bounded group of images owned by one authenticated pipe. Query the
+/// active stores once per group, never once per item supplied by a client.
+pub(in crate::windows) struct Selection {
+    owner: Arc<AuthenticatedProcess>,
+    images: Vec<Arc<PinnedImage>>,
+    protected: Vec<Arc<PinnedImage>>,
+}
+
+impl Selection {
+    pub(in crate::windows) async fn open(
+        owner: Arc<AuthenticatedProcess>,
+        paths: Vec<String>,
+        protected_paths: Vec<String>,
+    ) -> Result<Self, PreflightError> {
+        verify_owner(&owner)?;
+        let max = super::steering::MAX_IMAGES;
+        if paths.is_empty()
+            || paths.len() > max
+            || protected_paths.len() > max
+            || paths
+                .iter()
+                .chain(&protected_paths)
+                .map(String::len)
+                .sum::<usize>()
+                > usque_platform::app_ingress::MAX_IMAGE_PATH_BYTES
+        {
+            return Err(PreflightError::Image);
+        }
+        let mut caller = owner.caller().clone();
+        caller.process_handle = None;
+        let (images, protected) = run_probe(move || {
+            let system = route_policy::system_netsh().ok_or(PreflightError::Unavailable)?;
+            let windows = system
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.to_str())
+                .ok_or(PreflightError::Unavailable)?;
+            let direct = paths.len();
+            let mut images: Vec<Arc<PinnedImage>> =
+                Vec::with_capacity(direct + protected_paths.len());
+            for path in paths.into_iter().chain(protected_paths) {
+                if !selectable(&path, windows) {
+                    return Err(PreflightError::Image);
+                }
+                let image = PinnedImage::open(&path, &caller).ok_or(PreflightError::Image)?;
+                let current = image.image();
+                if images.iter().any(|held| {
+                    let previous = held.image();
+                    previous.app_id.eq_ignore_ascii_case(current.app_id)
+                        || (previous.volume, previous.file_id) == (current.volume, current.file_id)
+                }) {
+                    return Err(PreflightError::Image);
+                }
+                images.push(Arc::new(image));
+            }
+            check_system()?;
+            let protected = images.split_off(direct);
+            Ok((images, protected))
+        })
+        .await?;
+        verify_owner(&owner)?;
+        Ok(Self {
+            owner,
+            images,
+            protected,
+        })
+    }
+
+    pub(in crate::windows) fn verify_protected(&self) -> bool {
+        self.protected
+            .iter()
+            .all(|image| image.recheck(&self.owner.caller().user_sid).is_some())
+    }
+
+    pub(in crate::windows) fn owner(&self) -> &AuthenticatedProcess {
+        &self.owner
+    }
+
+    pub(in crate::windows) fn image_count(&self) -> usize {
+        self.images.len()
+    }
+
+    pub(in crate::windows) fn pins(&self) -> Vec<PinnedApplication<'_>> {
+        self.images
+            .iter()
+            .map(|image| PinnedApplication {
+                owner: &self.owner,
+                image: Arc::clone(image),
+            })
+            .collect()
+    }
+}
+
+fn selectable(path: &str, windows: &str) -> bool {
+    let Some(path) = identity::candidate(path) else {
+        return false;
+    };
+    if path
+        .to_ascii_lowercase()
+        .starts_with(&format!("{}\\", windows.to_ascii_lowercase()))
+    {
+        return false;
+    }
+    let Some((_, file)) = path.rsplit_once('\\') else {
+        return false;
+    };
+    // System services, command interpreters and shared runtimes may host
+    // unrelated clients. File identity cannot distinguish those clients.
+    let name = file.to_ascii_lowercase();
+    !matches!(
+        name.as_str(),
+        "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "msiexec.exe"
+            | "rundll32.exe"
+            | "svchost.exe"
+            | "dllhost.exe"
+            | "wscript.exe"
+            | "cscript.exe"
+            | "mshta.exe"
+            | "wsl.exe"
+            | "node.exe"
+            | "dotnet.exe"
+            | "java.exe"
+            | "javaw.exe"
+            | "bash.exe"
+            | "msedgewebview2.exe"
+            | "usque-agent.exe"
+            | "usque-engine.exe"
+            | "usque.exe"
+    ) && !name.starts_with("python")
+}
+
 /// Only the authenticated pipe connection can supply the owner. A draft,
 /// caller-supplied SID or PID cannot construct this result. This is an opt-in
 /// check and never writes global settings or installs a connection policy.
@@ -73,6 +207,10 @@ pub async fn preflight<'a>(
 }
 
 impl PinnedApplication<'_> {
+    pub(super) fn share_image(&self) -> Arc<PinnedImage> {
+        Arc::clone(&self.image)
+    }
+
     pub(crate) fn caller(&self) -> &AuthenticatedCaller {
         self.owner.caller()
     }
@@ -100,7 +238,7 @@ impl PinnedApplication<'_> {
     }
 }
 
-fn verify_owner(owner: &AuthenticatedProcess) -> Result<(), PreflightError> {
+pub(in crate::windows) fn verify_owner(owner: &AuthenticatedProcess) -> Result<(), PreflightError> {
     let caller = owner.caller();
     let handle = owner.process_handle();
     if handle.is_null()
@@ -172,6 +310,22 @@ pub(super) async fn run_probe<T: Send + 'static>(
 mod tests {
     use super::*;
     use crate::windows::wfp::connection_policy::RoutePolicyStatus::*;
+
+    #[test]
+    fn system_processes_and_shared_runtimes_are_not_application_identities() {
+        let windows = r"C:\Windows";
+        for file in [
+            r"C:\WINDOWS\System32\sample.exe",
+            r"C:\Programs\msedgewebview2.exe",
+            r"C:\Programs\Python311.exe",
+            r"C:\Programs\PowerShell.exe",
+            r"C:\Programs\Usque-Engine.exe",
+            r"\\server\share\app.exe",
+        ] {
+            assert!(!selectable(file, windows));
+        }
+        assert!(selectable(r"C:\Program Files\Vendor\Browser.exe", windows));
+    }
 
     #[test]
     fn missing_exports_never_spawn_the_reader() {

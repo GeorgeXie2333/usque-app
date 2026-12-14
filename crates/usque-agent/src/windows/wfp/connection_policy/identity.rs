@@ -25,8 +25,9 @@ use windows_sys::Win32::{
     },
 };
 
+use super::VerifiedImage;
 #[cfg(test)]
-use super::{ExcludePlan, Scope, VerifiedImage, prepare};
+use super::{ExcludePlan, Scope, prepare};
 #[cfg(test)]
 use crate::windows::network::ManagedInterfaces;
 use crate::{
@@ -166,8 +167,7 @@ impl PinnedImage {
         prepare(scope, &self.user_sid, physical)
     }
 
-    #[cfg(test)]
-    fn image(&self) -> VerifiedImage<'_> {
+    pub(super) fn image(&self) -> VerifiedImage<'_> {
         VerifiedImage {
             app_id: &self.file.app_id,
             user_sid: &self.user_sid,

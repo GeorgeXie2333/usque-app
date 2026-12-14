@@ -610,6 +610,8 @@ message Capabilities {
   // independently verified application identity and ingress isolation.
   bool desktop_per_app_drafts = 66;
   bool desktop_per_app_enforcement = 67;
+  // Supports explicit, per-connection activation and compare-and-revoke.
+  bool desktop_per_app_sessions = 68;
 }
 
 message FrontendStatus {
@@ -1468,6 +1470,40 @@ message PerAppDraft {
   string operation_id = 3;
 }
 
+enum PerAppRuntimePhase {
+  PER_APP_RUNTIME_PHASE_UNSPECIFIED = 0;
+  PER_APP_RUNTIME_PHASE_UNAVAILABLE = 1;
+  PER_APP_RUNTIME_PHASE_NO_TUNNEL = 2;
+  PER_APP_RUNTIME_PHASE_INCOMPATIBLE = 3;
+  PER_APP_RUNTIME_PHASE_READY = 4;
+  PER_APP_RUNTIME_PHASE_ACTIVE = 5;
+  PER_APP_RUNTIME_PHASE_INTERRUPTED = 6;
+}
+
+message GetPerAppRuntimeRequest {}
+
+message SetPerAppRuntimeRequest {
+  // Read immediately before a user-confirmed action. Never retry against
+  // another token. A delayed release must not stop a successor session.
+  string expected_token = 1;
+  // Required only on enable. A damaged draft must never prevent revocation.
+  string expected_revision = 2;
+  string operation_id = 3;
+  bool enabled = 4;
+  // Include mode confirms the exact union of the saved lists. Only verified
+  // entries on the direct list outside the included set may leave the tunnel.
+  repeated string reviewed_apps = 5;
+}
+
+message PerAppRuntimeStatus {
+  PerAppRuntimePhase phase = 1;
+  string token = 2;
+  string applied_revision = 3;
+  string operation_id = 4;
+  uint32 direct_app_count = 5;
+  uint32 direct_app_limit = 6;
+}
+
 message ControlRequest {
   string request_id = 1;
   // 19 was PauseCaptivePortalRequest (removed).
@@ -1522,6 +1558,8 @@ message ControlRequest {
     ListInstalledAppsRequest list_installed_apps = 57;
     GetPerAppDraftRequest get_per_app_draft = 58;
     SavePerAppDraftRequest save_per_app_draft = 59;
+    GetPerAppRuntimeRequest get_per_app_runtime = 60;
+    SetPerAppRuntimeRequest set_per_app_runtime = 61;
   }
 }
 
@@ -1587,6 +1625,7 @@ message ControlResponse {
     PerAppProxySettings per_app_proxy = 31;
     InstalledAppsResponse installed_apps = 32;
     PerAppDraft per_app_draft = 33;
+    PerAppRuntimeStatus per_app_runtime = 34;
   }
 }
 

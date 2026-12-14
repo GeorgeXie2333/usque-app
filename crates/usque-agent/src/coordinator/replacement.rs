@@ -54,7 +54,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         }
         let mut journal = self.journal.lock().await;
         self.require_device_owner(&caller, Some(key))?;
-        if journal.restricted_device.is_some() {
+        if journal.owns_ingress() {
             return Err(CoordinatorError::RecoveryBusy);
         }
         let previous = journal.replacement.clone();
