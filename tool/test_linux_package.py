@@ -107,6 +107,88 @@ class LinuxPackageTests(unittest.TestCase):
             )
             self.assertFalse((payload / "lib/libc.so.6").exists())
 
+    def test_appimage_isolates_desktop_fallbacks_and_rejects_shadowed_host_libraries(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "bundle"
+            linux_package.write(payload / "usque", "\x7fELFinert")
+            optional = {
+                "libwayland-client.so.0",
+                "libwayland-cursor.so.0",
+                "libwayland-egl.so.1",
+                "libepoxy.so.0",
+            }
+            host = {
+                "libstdc++.so.6",
+                "libgcc_s.so.1",
+                "libfontconfig.so.1",
+                "libexpat.so.1",
+                "libfreetype.so.6",
+                "libEGL.so.1",
+                "libgbm.so.1",
+            }
+            cache = ""
+            for name in optional | {"libsecret-1.so.0", "libgtk-3.so.0"}:
+                (root / name).write_bytes(b"\x7fELFinert")
+                cache += f"\t{name} (libc6) => {root / name}\n"
+            with (
+                patch.object(linux_package, "run", return_value=cache),
+                patch.object(
+                    linux_package,
+                    "inspect_elf",
+                    return_value={"needed": [*host, *optional, "libgtk-3.so.0"]},
+                ),
+            ):
+                copied = linux_package.bundle_libraries(payload, "amd64")
+            self.assertEqual(
+                {p.name for p in (payload / "lib").iterdir()}, {"libsecret-1.so.0", "libgtk-3.so.0"}
+            )
+            for name in optional:
+                self.assertEqual(copied[payload / "fallback" / name / name], root / name)
+            for name in host | optional:
+                path = payload / "lib" / name
+                path.touch()
+                with self.assertRaisesRegex(ValueError, "shadows a host library"):
+                    linux_package.check_appimage_search_path(payload)
+                path.unlink()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux AppRun fixture")
+    def test_apprun_uses_only_individually_missing_desktop_libraries(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="usque appdir ") as directory:
+            appdir = Path(directory)
+            payload = appdir / "usr/lib/usque"
+            launcher = appdir / "AppRun"
+            source = (linux_package.ROOT / "packaging/linux/AppRun").read_text()
+            # Redirect the host search into the fixture, including multiarch directories.
+            for arch, location in (
+                ("x86_64", "usr/lib64"),
+                ("aarch64", "usr/lib/aarch64-linux-gnu"),
+            ):
+                host = appdir / arch
+                linux_package.write(
+                    launcher,
+                    source.replace("$(uname -m)", arch).replace(
+                        '"$dir/$soname"', f'"{host}$dir/$soname"'
+                    ),
+                    0o755,
+                )
+                linux_package.write(
+                    payload / "usque", '#!/bin/sh\nprintf "%s\\n" "$LD_LIBRARY_PATH"\n', 0o755
+                )
+                for name in linux_package.DESKTOP_FALLBACKS:
+                    linux_package.write(payload / "fallback" / name / name, "fallback")
+                    if name != "libwayland-cursor.so.0":
+                        linux_package.write(host / location / name, "host")
+                with patch.dict(os.environ, {"LD_LIBRARY_PATH": "/existing"}):
+                    self.assertEqual(
+                        linux_package.run([launcher]).strip().split(":"),
+                        [
+                            str(payload / "lib"),
+                            "/existing",
+                            str(payload / "fallback/libwayland-cursor.so.0"),
+                        ],
+                    )
+
     @unittest.skipUnless(shutil.which("glib-compile-schemas"), "GLib schema compiler required")
     def test_gtk_schemas_compile_in_isolation_and_only_selected_static_resources_are_copied(
         self,

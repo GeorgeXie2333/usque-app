@@ -20,6 +20,39 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FORMATS = ("AppImage", "deb", "rpm")
 ARCHITECTURES = {"amd64": (62, "x86_64", "x64"), "arm64": (183, "aarch64", "arm64")}
+# These SONAMEs are shared with drivers loaded later by EGL/GLX. A private
+# libstdc++ or Wayland client in $ORIGIN/lib can break even a host-only driver.
+HOST_LIBRARIES = frozenset(
+    {
+        "libc.so.6",
+        "libm.so.6",
+        "libdl.so.2",
+        "libpthread.so.0",
+        "librt.so.1",
+        "libresolv.so.2",
+        "libutil.so.1",
+        "ld-linux-x86-64.so.2",
+        "ld-linux-aarch64.so.1",
+        "libGL.so.1",
+        "libEGL.so.1",
+        "libGLX.so.0",
+        "libOpenGL.so.0",
+        "libGLdispatch.so.0",
+        "libGLESv2.so.2",
+        "libdrm.so.2",
+        "libgbm.so.1",
+        "libstdc++.so.6",
+        "libgcc_s.so.1",
+        "libfontconfig.so.1",
+        "libfreetype.so.6",
+        "libexpat.so.1",
+    }
+)
+# X11-only or non-GTK desktops may not have these. AppRun adds individual
+# fallback directories only for missing libraries, never an entire older stack.
+DESKTOP_FALLBACKS = frozenset(
+    {"libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1", "libepoxy.so.0"}
+)
 SERVICE_FILES = (
     "usr/lib/usque/usque-agent",
     "usr/lib/usque/usque-engine",
@@ -143,30 +176,18 @@ def inspect_bundle(directory: Path, architecture: str) -> list[dict[str, object]
     return reports
 
 
+def check_appimage_search_path(directory: Path) -> None:
+    for path in (directory / "lib").iterdir():
+        if path.name in HOST_LIBRARIES or path.name in DESKTOP_FALLBACKS:
+            raise ValueError(f"AppImage shadows a host library: {path.name}")
+
+
 def bundle_libraries(directory: Path, architecture: str) -> dict[Path, Path]:
     """Resolve ELF dependencies without executing ldd or any payload binary."""
     cache = run(["/sbin/ldconfig", "-p"])
     libraries = {}
     for name, path in re.findall(r"^\s+(\S+) \([^\n]+\) => (\S+)$", cache, re.MULTILINE):
         libraries.setdefault(name, Path(path))
-    # glibc/loader and graphics drivers must come from the host. Everything else
-    # in the ordinary ELF closure is bundled, including GTK on KDE desktops.
-    host = {
-        "libc.so.6",
-        "libm.so.6",
-        "libdl.so.2",
-        "libpthread.so.0",
-        "librt.so.1",
-        "libresolv.so.2",
-        "libutil.so.1",
-        "ld-linux-x86-64.so.2",
-        "ld-linux-aarch64.so.1",
-        "libGL.so.1",
-        "libEGL.so.1",
-        "libGLX.so.0",
-        "libOpenGL.so.0",
-        "libGLdispatch.so.0",
-    }
     pending = []
     for path in directory.rglob("*"):
         if path.is_file():
@@ -181,9 +202,12 @@ def bundle_libraries(directory: Path, architecture: str) -> dict[Path, Path]:
             needed.update(inspect_elf(pending.pop(), architecture)["needed"])
         for name in sorted(needed - visited):
             visited.add(name)
-            if name in host:
+            if name in HOST_LIBRARIES:
                 continue
-            destination = directory / "lib" / name
+            parent = (
+                directory / "fallback" / name if name in DESKTOP_FALLBACKS else directory / "lib"
+            )
+            destination = parent / name
             if destination.exists():
                 continue
             source = libraries.get(name)
@@ -193,6 +217,7 @@ def bundle_libraries(directory: Path, architecture: str) -> dict[Path, Path]:
             copied[destination] = source
             pending.append(destination)
         needed.clear()
+    check_appimage_search_path(directory)
     return copied
 
 
@@ -752,6 +777,7 @@ def build(args: argparse.Namespace) -> None:
         if payload_inventory(extracted_appdir) != payload_inventory(appdir):
             raise ValueError("AppImage content differs from staged input")
         inspect_bundle(extracted_appdir / "usr/lib/usque", args.architecture)
+        check_appimage_search_path(extracted_appdir / "usr/lib/usque")
         # Only AppImage needs the service bootstrap manifests at its root.
         (root / "linux-service-manifest.json").unlink()
         (root / "linux-service-manifest.json.sig").unlink()
