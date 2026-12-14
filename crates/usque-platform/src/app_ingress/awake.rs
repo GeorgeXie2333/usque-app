@@ -2,28 +2,48 @@
 //! A network can look identical after resume. Polling interface properties
 //! or waiting for the service control manager alone leaves a gap before I/O.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+mod events;
+use events::{POWER, Subscription};
 use windows_sys::Win32::System::WindowsProgramming::{
     QueryInterruptTime, QueryUnbiasedInterruptTime,
 };
 
-/// A failed sample also invalidates the grant. No callback, timer, system
-/// setting, wall time, privilege or background thread is required.
+/// The power notification closes admission before standby when available.
+/// The clock check also covers missing or delayed notifications.
 pub struct WakeGuard {
+    _subscription: Arc<Subscription>,
+    period: u64,
     bias: u64,
     valid: AtomicBool,
 }
 
 impl WakeGuard {
     pub fn capture() -> Option<Self> {
-        Some(Self {
-            bias: sleep_bias()?,
+        let subscription = Subscription::acquire()?;
+        let period = POWER.awake()?;
+        let bias = sleep_bias()?;
+        (POWER.awake() == Some(period)).then_some(Self {
+            _subscription: subscription,
+            period,
+            bias,
             valid: AtomicBool::new(true),
         })
     }
 
     pub fn current(&self) -> bool {
-        self.valid.load(Ordering::Acquire) && self.observe(sleep_bias())
+        self.valid.load(Ordering::Acquire)
+            && self.observe(sleep_bias())
+            && POWER.awake() == Some(self.period)
+    }
+
+    /// Wake an idle supervisor without waiting for the next packet or timer.
+    pub async fn power_changed(&self) {
+        POWER.wait_for_change(self.period).await;
     }
 
     fn observe(&self, sample: Option<u64>) -> bool {
@@ -81,10 +101,8 @@ mod tests {
     #[test]
     fn resume_or_lost_observation_is_permanent_for_this_grant() {
         for sample in [Some(90), Some(110), None] {
-            let guard = WakeGuard {
-                bias: 100,
-                valid: AtomicBool::new(true),
-            };
+            let mut guard = WakeGuard::capture().unwrap();
+            guard.bias = 100;
             assert!(guard.observe(Some(100)));
             assert!(!guard.observe(sample));
             assert!(!guard.observe(Some(100)));

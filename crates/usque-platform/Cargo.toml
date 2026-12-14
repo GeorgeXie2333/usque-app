@@ -15,7 +15,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_WindowsProgramming"] }
+windows-sys = { workspace = true, features = ["Win32_System_Power", "Win32_System_WindowsProgramming"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework.workspace = true

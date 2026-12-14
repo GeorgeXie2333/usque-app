@@ -31,6 +31,7 @@ struct Connection {
 
 struct Start {
     reviewed: Connection,
+    awake: Arc<usque_platform::app_ingress::WakeGuard>,
     protector: Arc<WindowsVpnSocketProtector>,
     device: agent_v1::DeviceLease,
     profile: Profile,
@@ -131,6 +132,7 @@ impl Start {
         let _cancel_on_exit = cancel.clone().drop_guard();
         let Self {
             reviewed,
+            awake,
             protector,
             device,
             profile,
@@ -197,6 +199,7 @@ impl Start {
                 tokio::select! {
                     biased;
                     _=cancel.cancelled()=>break,
+                    _=awake.power_changed()=>break,
                     _=lease.pipe.read(&mut byte)=>break,
                     result=&mut pump=>{joined=Some(result);break;}
                     _=sleep(Duration::from_millis(250))=>{

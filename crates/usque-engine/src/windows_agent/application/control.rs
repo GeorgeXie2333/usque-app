@@ -233,14 +233,17 @@ impl WindowsVpnRuntime {
             let device = owner.current(&self.agent).await.ok_or_else(incompatible)?;
             let monitor = self.monitor.clone();
             let reconnect_count = connection.reconnects;
+            let awake = Arc::new(awake);
+            let check_awake = Arc::clone(&awake);
             let healthy = Arc::new(move || {
-                awake.current()
+                check_awake.current()
                     && !monitor.agent_disconnected()
                     && matches!(monitor.health(),RuntimeHealth::Connected{reconnect_count:current,..} if current==reconnect_count)
             });
             let count = images.direct.len() as u32;
             let start = Start {
                 reviewed: connection,
+                awake,
                 protector,
                 device,
                 profile: profile.clone(),
