@@ -32,6 +32,7 @@ pub(crate) fn map_error(error: io::Error) -> ControlServiceError {
         }
     }
     ControlServiceError::LinuxPlatform {
+        service_hint: detail.as_ref().and_then(crate::linux_service::failure_hint),
         detail: detail.map(Box::new),
         retryable,
     }

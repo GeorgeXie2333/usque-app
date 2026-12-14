@@ -88,6 +88,12 @@ class DesktopEngineClient
       );
     }
     final state = await getLinuxServiceState();
+    if (install && state.ostree) {
+      throw const EngineException(
+        'LINUX_OSTREE_MANAGED',
+        'The system deployment owns the background service.',
+      );
+    }
     final bundle = Platform.environment['APPDIR'];
     if (install &&
             (!state.canInstall || bundle == null || !bundle.startsWith('/')) ||

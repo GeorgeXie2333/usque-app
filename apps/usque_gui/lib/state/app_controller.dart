@@ -2665,6 +2665,18 @@ class AppController extends ChangeNotifier {
     updateError = null;
     _notifyListeners();
     final success = await _run(() async {
+      // Check before disconnecting. The privileged helper independently
+      // rejects dnf on an OSTree deployment.
+      if (package.platform == 'linux' &&
+          package.installFormat == 'rpm' &&
+          supportsLinuxServiceMaintenance &&
+          (await getLinuxServiceState()).ostree) {
+        throw const EngineException(
+          'LINUX_OSTREE_MANAGED',
+          'The system deployment owns RPM updates.',
+        );
+      }
+      if (_disposed || generation != _updateOperationGeneration) return;
       await flushProfileWrites();
       if (_disposed || generation != _updateOperationGeneration) return;
       if (snapshot.phase != ConnectionPhase.disconnected) {

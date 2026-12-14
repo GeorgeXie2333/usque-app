@@ -109,6 +109,26 @@ void main() {
         app.snapshot = failed('proxy_node', 'authentication', code);
         expect(app.lastError, userFacingFailure(app.strings, code: code));
       }
+      app.snapshot = EngineSnapshot.fromMap({
+        'phase': 'error',
+        'error_code': 'LINUX_PLATFORM_FAILED',
+        'warning': _privateError,
+        'chain_exit': {
+          'stage': 'error',
+          'failure': 'authentication',
+          'failure_source': 'proxy_node',
+        },
+        'failure': {
+          'code': 'LINUX_PLATFORM_FAILED',
+          'stage': 'tunnel_startup',
+          'sanitized_detail': 'LINUX_SERVICE_SOCKET_MISSING',
+        },
+      });
+      expect(
+        app.lastError,
+        contains(app.strings.get('linux_service_socket_missing')),
+      );
+      expect(app.lastError, isNot(contains(_privateError)));
       app.snapshot = const EngineSnapshot();
       expect(app.lastError, isNull);
     }
@@ -441,7 +461,7 @@ void main() {
           userFacingFailure(
             strings,
             code: 'PROTON_AUTHENTICATION_FAILED',
-            protonContext: 'proton api 401 http 401',
+            sanitizedDetail: 'proton api 401 http 401',
           ),
           contains('Proton API 401 · HTTP 401'),
         );
@@ -449,7 +469,7 @@ void main() {
           userFacingFailure(
             strings,
             code: 'PROTON_CERTIFICATE_FAILED',
-            protonContext: 'proton agent 86102',
+            sanitizedDetail: 'proton agent 86102',
           ),
           contains('Proton agent 86102'),
         );
@@ -462,7 +482,7 @@ void main() {
             userFacingFailure(
               strings,
               code: 'PROTON_API_FAILED',
-              protonContext: value,
+              sanitizedDetail: value,
             ),
             isNot(contains(value)),
           );

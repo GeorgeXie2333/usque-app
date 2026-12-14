@@ -186,6 +186,9 @@ abstract interface class OnboardingPermissionsClient {
 
 class LinuxServiceState {
   const LinuxServiceState({
+    this.ostree = false,
+    this.runtimeMissing = false,
+    this.socketMissing = false,
     this.installed = false,
     this.compatible = false,
     this.canInstall = false,
@@ -194,12 +197,18 @@ class LinuxServiceState {
 
   factory LinuxServiceState.fromMap(Map<Object?, Object?> map) =>
       LinuxServiceState(
+        ostree: map['ostree'] == true,
+        runtimeMissing: map['runtime_missing'] == true,
+        socketMissing: map['socket_missing'] == true,
         installed: map['installed'] == true,
         compatible: map['compatible'] == true,
-        canInstall: map['can_install'] == true,
+        canInstall: map['ostree'] != true && map['can_install'] == true,
         canRepair: map['can_repair'] == true,
       );
 
+  final bool ostree;
+  final bool runtimeMissing;
+  final bool socketMissing;
   final bool installed;
   final bool compatible;
   final bool canInstall;
