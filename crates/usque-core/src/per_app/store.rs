@@ -139,6 +139,17 @@ pub struct PerAppProxyStore {
     path: PathBuf,
 }
 
+struct DraftWriteLock(File);
+
+impl Drop for DraftWriteLock {
+    fn drop(&mut self) {
+        // A child between fork and exec can still hold a duplicate of the
+        // descriptor. Closing our copy alone can leave the next writer locked
+        // out. Only a successful try_lock creates this guard.
+        let _ = self.0.unlock();
+    }
+}
+
 impl PerAppProxyStore {
     pub fn in_directory(directory: impl AsRef<Path>) -> Self {
         Self {
@@ -300,7 +311,7 @@ impl PerAppProxyStore {
     }
 
     // Lock a stable, empty sidecar across atomic replacement and removal.
-    fn lock(&self) -> Result<File, PerAppError> {
+    fn lock(&self) -> Result<DraftWriteLock, PerAppError> {
         if !self.directory_exists()? {
             return Err(PerAppError::Storage);
         }
@@ -309,7 +320,7 @@ impl PerAppProxyStore {
         // Fail promptly if another process holds the sidecar. The Engine
         // already serializes writers and cannot wait indefinitely on cleanup.
         file.try_lock().map_err(|_| PerAppError::Storage)?;
-        Ok(file)
+        Ok(DraftWriteLock(file))
     }
 
     fn sync_parent(&self) -> Result<(), PerAppError> {

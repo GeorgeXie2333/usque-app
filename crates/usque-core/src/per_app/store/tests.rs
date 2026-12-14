@@ -95,6 +95,27 @@ fn compare_and_swap_and_retry_survive_reopen_without_replaying_a_stale_write() {
 }
 
 #[test]
+fn a_duplicate_descriptor_cannot_extend_the_draft_write_lock() {
+    let dir = private_directory();
+    let store = PerAppProxyStore::in_directory(dir.path());
+    let saved = store.save(&selection()).unwrap();
+    let lock = store.lock().unwrap();
+    let duplicate = lock.0.try_clone().unwrap();
+    assert_eq!(store.remove(), Err(PerAppError::Storage));
+    assert_eq!(store.load().unwrap(), saved);
+    drop(lock);
+
+    // Keep the duplicate alive, just like a child between fork and exec.
+    store.remove().unwrap();
+    assert_eq!(store.save(&selection()).unwrap(), saved);
+    let next = store.lock().unwrap();
+    drop(duplicate);
+    assert_eq!(store.remove(), Err(PerAppError::Storage));
+    drop(next);
+    store.remove().unwrap();
+}
+
+#[test]
 fn locked_or_over_budget_save_keeps_the_old_receipt() {
     let dir = private_directory();
     let store = PerAppProxyStore::in_directory(dir.path());
