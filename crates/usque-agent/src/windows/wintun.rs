@@ -788,10 +788,60 @@ fn interface_error(error: network::NetworkError) -> WintunError {
     }
 }
 
+/// Only for a previous Agent's retiring app ingress. Do not open Wintun
+/// or follow a possibly recycled interface name, index or LUID.
+pub(super) fn retire_nonpresent_application_adapter(
+    receipt: &MutationReceipt,
+    labels: usque_platform::app_ingress::SourceLabels,
+) -> Result<(), WintunError> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::DIGCF_PRESENT;
+    let MutationReceipt::WintunAdapter {
+        adapter_guid,
+        adapter_name,
+        ..
+    } = receipt
+    else {
+        return Err(WintunError::InvalidRecoveryIdentity);
+    };
+    let Some((set, device)) = find_device_instance(*adapter_guid)? else {
+        return Err(WintunError::InvalidRecoveryIdentity);
+    };
+    // The all-devices set must contain the exact SWD\Wintun instance.
+    // Independently require its absence from the present-devices set.
+    if find_device_with_flags(*adapter_guid, DIGCF_PRESENT)?.is_some()
+        || !network::application::SourceInstallation::nonpresent(receipt, labels)
+            .map_err(interface_error)?
+    {
+        return Err(WintunError::InvalidRecoveryIdentity);
+    }
+    let request = remove_enumerated_device(set, device);
+    wait_for_device_instance_removal(
+        adapter_name,
+        ADAPTER_REMOVAL_CONFIRM_TIMEOUT,
+        ADAPTER_REMOVAL_CONFIRM_INTERVAL,
+        || {
+            if device_instance_present(*adapter_guid)? {
+                return Ok(true);
+            }
+            network::application::SourceInstallation::removal_pending(receipt)
+                .map_err(interface_error)
+        },
+    )
+    .map_err(|error| request.err().unwrap_or(error))
+}
+
 fn remove_device_instance(expected_guid: Uuid) -> Result<bool, WintunError> {
     let Some((device_info, device)) = find_device_instance(expected_guid)? else {
         return Ok(false);
     };
+    remove_enumerated_device(device_info, device)?;
+    Ok(true)
+}
+
+fn remove_enumerated_device(
+    device_info: DeviceInfoSet,
+    device: SP_DEVINFO_DATA,
+) -> Result<(), WintunError> {
     let parameters = SP_REMOVEDEVICE_PARAMS {
         ClassInstallHeader: SP_CLASSINSTALL_HEADER {
             cbSize: u32::try_from(mem::size_of::<SP_CLASSINSTALL_HEADER>())
@@ -825,7 +875,7 @@ fn remove_device_instance(expected_guid: Uuid) -> Result<bool, WintunError> {
             io::Error::last_os_error(),
         ));
     }
-    Ok(true)
+    Ok(())
 }
 
 pub(super) fn device_instance_present(expected_guid: Uuid) -> Result<bool, WintunError> {
@@ -835,10 +885,17 @@ pub(super) fn device_instance_present(expected_guid: Uuid) -> Result<bool, Wintu
 fn find_device_instance(
     expected_guid: Uuid,
 ) -> Result<Option<(DeviceInfoSet, SP_DEVINFO_DATA)>, WintunError> {
+    find_device_with_flags(expected_guid, 0)
+}
+
+fn find_device_with_flags(
+    expected_guid: Uuid,
+    flags: windows_sys::Win32::Devices::DeviceAndDriverInstallation::SETUP_DI_GET_CLASS_DEVS_FLAGS,
+) -> Result<Option<(DeviceInfoSet, SP_DEVINFO_DATA)>, WintunError> {
     if expected_guid.is_nil() {
         return Err(WintunError::InvalidRecoveryIdentity);
     }
-    let device_info = DeviceInfoSet::network_adapters()?;
+    let device_info = DeviceInfoSet::network_adapters(flags)?;
     for index in 0..4_096 {
         let mut device = SP_DEVINFO_DATA {
             cbSize: u32::try_from(mem::size_of::<SP_DEVINFO_DATA>())
@@ -891,7 +948,6 @@ fn device_instance_matches(expected_guid: Uuid, id: &[u16]) -> Result<bool, Wint
     Ok(id.eq_ignore_ascii_case(&format!(r"SWD\Wintun\{{{expected_guid}}}")))
 }
 
-#[cfg(test)]
 fn wait_for_device_instance_removal<Probe>(
     adapter_name: &str,
     timeout: Duration,
@@ -918,12 +974,15 @@ where
 struct DeviceInfoSet(HDEVINFO);
 
 impl DeviceInfoSet {
-    fn network_adapters() -> Result<Self, WintunError> {
-        // Include non-present devices so a stale software adapter cannot hide
-        // from uninstall merely because its interface is currently disabled.
+    fn network_adapters(
+        flags: windows_sys::Win32::Devices::DeviceAndDriverInstallation::SETUP_DI_GET_CLASS_DEVS_FLAGS,
+    ) -> Result<Self, WintunError> {
+        // Normal removal includes non-present devices. The separate
+        // DIGCF_PRESENT query is only used to veto offline recovery.
         // SAFETY: GUID is static, optional pointers are null, and flags are valid.
-        let handle =
-            unsafe { SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, ptr::null(), ptr::null_mut(), 0) };
+        let handle = unsafe {
+            SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, ptr::null(), ptr::null_mut(), flags)
+        };
         if handle == INVALID_HANDLE_VALUE as HDEVINFO {
             Err(WintunError::Windows(
                 "SetupDiGetClassDevsW",

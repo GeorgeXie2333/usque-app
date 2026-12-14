@@ -140,12 +140,40 @@ impl SourceInstallation {
         adapter: &MutationReceipt,
         labels: SourceLabels,
     ) -> Result<bool, NetworkError> {
-        let MutationReceipt::WintunAdapter { interface_luid, .. } = adapter else {
-            return Err(NetworkError::AdapterIdentity);
-        };
         if !inspect_adapter_identity(adapter)? {
             return Ok(true);
         }
+        Self::labels_absent(adapter, labels)
+    }
+
+    /// A surprise reboot can leave a non-present SWD node. IP Helper
+    /// retains its GUID and LUID, but assigns a default alias. A row in
+    /// this state is never a live adapter or a target for address writes.
+    pub(in crate::windows) fn nonpresent(
+        adapter: &MutationReceipt,
+        labels: SourceLabels,
+    ) -> Result<bool, NetworkError> {
+        if !with_interface_rows(|rows| Ok(nonpresent_row(adapter, rows)))? {
+            return Ok(false);
+        }
+        Self::labels_absent(adapter, labels)
+    }
+
+    /// PnP can disappear before the last IP Helper update. An exact
+    /// departed row is still present for cleanup, never proof of removal.
+    pub(in crate::windows) fn removal_pending(
+        adapter: &MutationReceipt,
+    ) -> Result<bool, NetworkError> {
+        with_interface_rows(|rows| removal_pending_in(adapter, rows))
+    }
+
+    fn labels_absent(
+        adapter: &MutationReceipt,
+        labels: SourceLabels,
+    ) -> Result<bool, NetworkError> {
+        let MutationReceipt::WintunAdapter { interface_luid, .. } = adapter else {
+            return Err(NetworkError::AdapterIdentity);
+        };
         for ip in addresses(labels) {
             if address_exists(*interface_luid, ip)? {
                 return Ok(false);
@@ -342,6 +370,66 @@ impl Drop for SourceInstallation {
             tracing::warn!("application source retirement remains unconfirmed");
         }
     }
+}
+
+fn removal_pending_in(
+    receipt: &MutationReceipt,
+    rows: &[MIB_IF_ROW2],
+) -> Result<bool, NetworkError> {
+    if nonpresent_row(receipt, rows) {
+        return Ok(true);
+    }
+    inspect_adapter_rows(receipt, rows)
+}
+
+fn nonpresent_row(receipt: &MutationReceipt, rows: &[MIB_IF_ROW2]) -> bool {
+    use windows_sys::Win32::NetworkManagement::{
+        IpHelper::IF_TYPE_PROP_VIRTUAL,
+        Ndis::{IfOperStatusNotPresent, MediaConnectStateUnknown, NET_IF_ADMIN_STATUS_DOWN},
+    };
+
+    let MutationReceipt::WintunAdapter {
+        adapter_name,
+        adapter_guid,
+        interface_luid,
+    } = receipt
+    else {
+        return false;
+    };
+    if adapter_guid.is_nil()
+        || *interface_luid == 0
+        || *adapter_name != crate::journal::ManagedDevice::name(*adapter_guid)
+    {
+        return false;
+    }
+    let Some(retired) = rows
+        .iter()
+        .find(|r| uuid_from_guid(r.InterfaceGuid) == *adapter_guid)
+    else {
+        return false;
+    };
+    if luid_value(retired.InterfaceLuid) != *interface_luid
+        || retired.InterfaceIndex == 0
+        || retired.Type != IF_TYPE_PROP_VIRTUAL
+        || retired.OperStatus != IfOperStatusNotPresent
+        || retired.AdminStatus != NET_IF_ADMIN_STATUS_DOWN
+        || retired.MediaConnectState != MediaConnectStateUnknown
+        || retired.Mtu != 0
+    {
+        return false;
+    }
+
+    rows.iter().all(|row| {
+        let Some(end) = row.Alias.iter().position(|unit| *unit == 0) else {
+            return false;
+        };
+        let alias = String::from_utf16_lossy(&row.Alias[..end]);
+        !alias.eq_ignore_ascii_case(adapter_name)
+            && (ptr::eq(row, retired)
+                || (uuid_from_guid(row.InterfaceGuid) != *adapter_guid
+                    && luid_value(row.InterfaceLuid) != *interface_luid
+                    && row.InterfaceIndex != retired.InterfaceIndex))
+    })
 }
 
 fn addresses(labels: SourceLabels) -> impl Iterator<Item = IpAddr> {

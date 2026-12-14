@@ -216,6 +216,30 @@ pub struct AdapterInterfaceState {
 pub fn inspect_adapter_state(
     receipt: &MutationReceipt,
 ) -> Result<Option<AdapterInterfaceState>, NetworkError> {
+    with_interface_rows(|rows| {
+        if !inspect_adapter_rows(receipt, rows)? {
+            return Ok(None);
+        }
+        let MutationReceipt::WintunAdapter { adapter_guid, .. } = receipt else {
+            return Err(NetworkError::ReceiptKind("Wintun adapter"));
+        };
+        // The same snapshot passed the full name/GUID/LUID/uniqueness check.
+        let row = rows
+            .iter()
+            .find(|row| uuid_from_guid(row.InterfaceGuid) == *adapter_guid)
+            .ok_or(NetworkError::AdapterIdentity)?;
+        Ok(Some(AdapterInterfaceState {
+            interface_index: row.InterfaceIndex,
+            oper_status: row.OperStatus as u32,
+            admin_status: row.AdminStatus as u32,
+            media_connect_state: row.MediaConnectState as u32,
+        }))
+    })
+}
+
+fn with_interface_rows<T>(
+    read: impl FnOnce(&[MIB_IF_ROW2]) -> Result<T, NetworkError>,
+) -> Result<T, NetworkError> {
     let mut table = ptr::null_mut();
     // SAFETY: table is writable output storage; a successful allocation is
     // owned by the guard and released exactly once with FreeMibTable.
@@ -235,23 +259,7 @@ pub fn inspect_adapter_state(
             count,
         )
     };
-    if !inspect_adapter_rows(receipt, rows)? {
-        return Ok(None);
-    }
-    let MutationReceipt::WintunAdapter { adapter_guid, .. } = receipt else {
-        return Err(NetworkError::ReceiptKind("Wintun adapter"));
-    };
-    // The same snapshot passed the full name/GUID/LUID/uniqueness check.
-    let row = rows
-        .iter()
-        .find(|row| uuid_from_guid(row.InterfaceGuid) == *adapter_guid)
-        .ok_or(NetworkError::AdapterIdentity)?;
-    Ok(Some(AdapterInterfaceState {
-        interface_index: row.InterfaceIndex,
-        oper_status: row.OperStatus as u32,
-        admin_status: row.AdminStatus as u32,
-        media_connect_state: row.MediaConnectState as u32,
-    }))
+    read(rows)
 }
 
 fn inspect_adapter_rows(

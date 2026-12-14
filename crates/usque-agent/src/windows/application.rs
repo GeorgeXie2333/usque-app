@@ -224,11 +224,17 @@ impl Session {
                     s.queue.remember_removal(removed);
                 }
                 slot.take();
-            } else if previous_instance
-                && !SourceInstallation::absent(&adapter, record.labels().ok_or(Unavailable)?)
-                    .map_err(|_| Unavailable)?
-            {
-                return Err(Unavailable);
+            } else if previous_instance {
+                let labels = record.labels().ok_or(Unavailable)?;
+                let mut absent = SourceInstallation::absent(&adapter, labels);
+                if matches!(absent, Err(super::network::NetworkError::AdapterIdentity)) {
+                    super::wintun::retire_nonpresent_application_adapter(&adapter, labels)
+                        .map_err(|_| Unavailable)?;
+                    absent = SourceInstallation::absent(&adapter, labels);
+                }
+                if !absent.map_err(|_| Unavailable)? {
+                    return Err(Unavailable);
+                }
             }
             Ok(())
         })

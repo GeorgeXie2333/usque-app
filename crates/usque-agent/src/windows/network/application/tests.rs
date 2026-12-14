@@ -177,3 +177,119 @@ fn existing_routes_duplicate_rows_and_reused_interfaces_deny_a_source_pair() {
     changed[1].Loopback = false;
     assert!(validate_routes(&changed, pair, 11, 7, true).is_err());
 }
+
+#[test]
+fn offline_recovery_requires_a_unique_departed_virtual_interface() {
+    use windows_sys::Win32::NetworkManagement::{
+        IpHelper::IF_TYPE_PROP_VIRTUAL,
+        Ndis::{
+            IfOperStatusDown, IfOperStatusNotPresent, IfOperStatusUp, MediaConnectStateConnected,
+            MediaConnectStateUnknown, NET_IF_ADMIN_STATUS_DOWN, NET_IF_ADMIN_STATUS_UP,
+        },
+    };
+    let guid = Uuid::new_v4();
+    let name = crate::journal::ManagedDevice::name(guid);
+    let receipt = MutationReceipt::WintunAdapter {
+        adapter_name: name.clone(),
+        adapter_guid: guid,
+        interface_luid: 7,
+    };
+    let mut lost = MIB_IF_ROW2 {
+        InterfaceGuid: guid_from_uuid(guid),
+        InterfaceLuid: luid(7),
+        InterfaceIndex: 3,
+        Type: IF_TYPE_PROP_VIRTUAL,
+        OperStatus: IfOperStatusNotPresent,
+        AdminStatus: NET_IF_ADMIN_STATUS_DOWN,
+        MediaConnectState: MediaConnectStateUnknown,
+        ..Default::default()
+    };
+    for (target, unit) in lost.Alias.iter_mut().zip("Ethernet 7".encode_utf16()) {
+        *target = unit;
+    }
+    assert!(nonpresent_row(&receipt, &[lost]));
+    assert_eq!(removal_pending_in(&receipt, &[lost]).ok(), Some(true));
+    assert_eq!(removal_pending_in(&receipt, &[]).ok(), Some(false));
+    // A cleanup candidate can never pass the live identity check.
+    assert!(inspect_adapter_rows(&receipt, &[lost]).is_err());
+    assert!(!nonpresent_row(&receipt, &[]));
+    assert!(!nonpresent_row(&receipt, &[lost, lost]));
+    let other = MIB_IF_ROW2 {
+        InterfaceGuid: guid_from_uuid(Uuid::new_v4()),
+        InterfaceLuid: luid(8),
+        InterfaceIndex: 4,
+        ..Default::default()
+    };
+    assert!(nonpresent_row(&receipt, &[other, lost]));
+    let mut collision = other;
+    for (target, unit) in collision
+        .Alias
+        .iter_mut()
+        .zip(name.to_ascii_uppercase().encode_utf16())
+    {
+        *target = unit;
+    }
+    for row in [
+        collision,
+        MIB_IF_ROW2 {
+            InterfaceLuid: luid(7),
+            ..other
+        },
+        MIB_IF_ROW2 {
+            InterfaceIndex: 3,
+            ..other
+        },
+        MIB_IF_ROW2 {
+            InterfaceGuid: guid_from_uuid(guid),
+            ..other
+        },
+    ] {
+        assert!(!nonpresent_row(&receipt, &[lost, row]));
+        assert!(removal_pending_in(&receipt, &[lost, row]).is_err());
+        assert!(!nonpresent_row(&receipt, &[row, lost]));
+    }
+    for row in [
+        MIB_IF_ROW2 {
+            OperStatus: IfOperStatusUp,
+            ..lost
+        },
+        MIB_IF_ROW2 {
+            OperStatus: IfOperStatusDown,
+            ..lost
+        },
+        MIB_IF_ROW2 {
+            AdminStatus: NET_IF_ADMIN_STATUS_UP,
+            ..lost
+        },
+        MIB_IF_ROW2 {
+            MediaConnectState: MediaConnectStateConnected,
+            ..lost
+        },
+        MIB_IF_ROW2 { Mtu: 1280, ..lost },
+        MIB_IF_ROW2 { Type: 6, ..lost },
+        MIB_IF_ROW2 {
+            InterfaceIndex: 0,
+            ..lost
+        },
+        MIB_IF_ROW2 {
+            InterfaceGuid: other.InterfaceGuid,
+            ..lost
+        },
+        MIB_IF_ROW2 {
+            InterfaceLuid: other.InterfaceLuid,
+            ..lost
+        },
+        MIB_IF_ROW2 {
+            Alias: collision.Alias,
+            ..lost
+        },
+    ] {
+        assert!(!nonpresent_row(&receipt, &[row]));
+    }
+    let wrong = MutationReceipt::WintunAdapter {
+        adapter_name: crate::journal::ManagedDevice::name(Uuid::nil()),
+        adapter_guid: guid,
+        interface_luid: 7,
+    };
+    assert!(!nonpresent_row(&wrong, &[lost]));
+}
