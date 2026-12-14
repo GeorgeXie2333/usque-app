@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey, MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/core/usque_theme.dart';
@@ -82,13 +83,18 @@ class _Exchange {
     );
   }
 
-  Future<void> negotiate({bool drafts = true, bool enforcement = true}) async {
+  Future<void> negotiate({
+    bool drafts = true,
+    bool enforcement = true,
+    bool sessions = false,
+  }) async {
     reply(
       15,
       (ControlPayloadWriter()
             ..boolean(65, true)
             ..boolean(66, drafts)
-            ..boolean(67, enforcement))
+            ..boolean(67, enforcement)
+            ..boolean(68, sessions))
           .takeBytes(),
     );
     final caps = await client.getCapabilities();
@@ -147,6 +153,100 @@ class _DraftEngine extends FakeEngineClient implements DesktopPerAppClient {
       operationId: staleReceipt ? 'wrong' : operationId,
     );
   }
+}
+
+const _sessionCaps = EngineCapabilities(
+  desktopPerAppDrafts: true,
+  desktopPerAppEnforcement: true,
+  desktopPerAppSessions: true,
+);
+const _token = '12121212-1212-4242-8888-121212121212';
+const _successor = '34343434-3434-4444-9999-343434343434';
+const _direct = r'C:\Program Files\Browser\client.exe';
+const _protected = r'C:\Program Files\Work\client.exe';
+
+class _SessionEngine extends _DraftEngine
+    implements DesktopPerAppSessionClient {
+  _SessionEngine() {
+    selection = const PerAppProxySettings(
+      mode: PerAppMode.include,
+      packageNames: [_protected],
+      bypassPackageNames: [_direct, _protected],
+    );
+    installedApps = [];
+  }
+  DesktopPerAppStatus status = const DesktopPerAppStatus(
+    phase: DesktopPerAppPhase.ready,
+    token: _token,
+    directLimit: 16,
+  );
+  int changes = 0;
+  bool staleAction = false;
+  bool needsPolicies = false;
+  bool loseStatus = false;
+  Completer<DesktopPerAppStatus>? nextPoll;
+  Completer<DesktopPerAppStatus>? heldPoll;
+  DesktopPerAppReview? reviewed;
+
+  @override
+  Future<EngineCapabilities?> getCapabilities() async => _sessionCaps;
+
+  @override
+  Future<DesktopPerAppStatus> readDesktopPerAppStatus() async {
+    if (nextPoll case final poll?) {
+      heldPoll = poll;
+      nextPoll = null;
+      return poll.future;
+    }
+    if (loseStatus) throw StateError('private test error');
+    return status;
+  }
+
+  @override
+  Future<DesktopPerAppStatus> changeDesktopPerAppSession({
+    required String token,
+    required String operationId,
+    required DesktopPerAppReview? review,
+  }) async {
+    if (status.token != token) throw StateError('stale command');
+    changes++;
+    if (needsPolicies) {
+      throw const EngineException('PER_APP_ROUTE_POLICIES', 'private path');
+    }
+    reviewed = review;
+    final next = DesktopPerAppStatus(
+      phase: review == null
+          ? DesktopPerAppPhase.ready
+          : DesktopPerAppPhase.active,
+      token: token == _token ? _successor : _token,
+      operationId: staleAction ? _op : operationId,
+      directCount: review?.direct.length ?? 0,
+      directLimit: 16,
+      appliedRevision: review?.revision ?? '',
+    );
+    if (!staleAction) status = next;
+    return next;
+  }
+}
+
+Uint8List _sessionMessage({
+  int phase = 4,
+  String token = _token,
+  String revision = '',
+  String operation = '',
+  int count = 0,
+  int limit = 16,
+  bool duplicate = false,
+}) {
+  final body = ControlPayloadWriter()
+    ..enumeration(1, phase)
+    ..string(2, token)
+    ..string(3, revision)
+    ..string(4, operation)
+    ..unsigned(5, count)
+    ..unsigned(6, limit);
+  if (duplicate) body.enumeration(1, phase);
+  return body.takeBytes();
 }
 
 void main() {
@@ -261,6 +361,161 @@ void main() {
         'PER_APP_INVALID_PATH',
       );
     });
+
+    test(
+      'a saved list cannot activate without a fresh session receipt',
+      () async {
+        final x = _Exchange();
+        await x.negotiate();
+        await expectLater(x.client.readDesktopPerAppStatus(), unavailable);
+        await x.negotiate(sessions: true);
+        x.reply(33, _draft(mode: 2));
+        final draft = await x.client.readDesktopPerAppDraft();
+        final review = DesktopPerAppReview(draft);
+        expect(review.scope, ['/opt/protected', '/opt/direct']);
+        await expectLater(
+          x.client.changeDesktopPerAppSession(
+            token: _token,
+            operationId: _op,
+            review: review,
+          ),
+          unavailable,
+        );
+        x.reply(34, _sessionMessage());
+        final ready = await x.client.readDesktopPerAppStatus();
+        x.expectRequest(3, 60);
+        x.reply(
+          34,
+          _sessionMessage(
+            phase: 5,
+            token: _successor,
+            operation: _op,
+            revision: 'old',
+            count: 1,
+          ),
+        );
+        final active = await x.client.changeDesktopPerAppSession(
+          token: ready.token,
+          operationId: _op,
+          review: review,
+        );
+        x.expectRequest(
+          4,
+          61,
+          (ControlPayloadWriter()
+                ..string(1, _token)
+                ..string(3, _op)
+                ..string(2, 'old')
+                ..boolean(4, true)
+                ..string(5, '/opt/protected')
+                ..string(5, '/opt/direct'))
+              .takeBytes(),
+        );
+        expect(active.active, isTrue);
+        await expectLater(
+          x.client.changeDesktopPerAppSession(
+            token: ready.token,
+            operationId: _op,
+            review: null,
+          ),
+          unavailable,
+        );
+        x.reply(34, _sessionMessage(operation: _token));
+        final stopped = await x.client.changeDesktopPerAppSession(
+          token: active.token,
+          operationId: _token,
+          review: null,
+        );
+        x.expectRequest(
+          5,
+          61,
+          (ControlPayloadWriter()
+                ..string(1, _successor)
+                ..string(3, _token))
+              .takeBytes(),
+        );
+        expect(stopped.ready, isTrue);
+      },
+    );
+
+    test(
+      'bad or conflicting session replies cannot authorize a second write',
+      () async {
+        final x = _Exchange();
+        await x.negotiate(sessions: true);
+        for (final bad in [
+          _sessionMessage(phase: 5),
+          _sessionMessage(duplicate: true),
+          _sessionMessage(phase: 0),
+          _sessionMessage(phase: 99),
+          _sessionMessage(count: 2),
+          _sessionMessage(limit: 0),
+          _sessionMessage(token: 'invalid'),
+          _sessionMessage(phase: 5, count: 18, revision: 'old', operation: _op),
+        ]) {
+          x.reply(34, bad);
+          await expectLater(x.client.readDesktopPerAppStatus(), ipcError);
+        }
+        x.reply(33, _draft());
+        final review = DesktopPerAppReview(
+          await x.client.readDesktopPerAppDraft(),
+        );
+        x.reply(34, _sessionMessage());
+        await x.client.readDesktopPerAppStatus();
+        x.reply(
+          34,
+          _sessionMessage(phase: 5, revision: 'old', operation: _op, count: 1),
+        );
+        await expectLater(
+          x.client.changeDesktopPerAppSession(
+            token: _token,
+            operationId: _op,
+            review: review,
+          ),
+          ipcError,
+        );
+        final length = x.requests.length;
+        await expectLater(
+          x.client.changeDesktopPerAppSession(
+            token: _token,
+            operationId: _op,
+            review: review,
+          ),
+          unavailable,
+        );
+        expect(x.requests, hasLength(length));
+      },
+    );
+
+    test(
+      'a session-only capability loss invalidates an in-flight receipt',
+      () async {
+        final events = StreamController<Uint8List>(sync: true);
+        final x = _Exchange(events: events.stream);
+        final listener = x.client.snapshotEvents.listen((_) {});
+        addTearDown(() async {
+          await listener.cancel();
+          await events.close();
+        });
+        await x.negotiate(sessions: true);
+        x.reply(34, _sessionMessage());
+        x.duringRequest = () {
+          final flags = ControlPayloadWriter()
+            ..boolean(66, true)
+            ..boolean(67, true);
+          final changed = ControlPayloadWriter()..message(1, flags.takeBytes());
+          events.add(
+            _codec.frame(
+              (ControlPayloadWriter()..message(14, changed.takeBytes()))
+                  .takeBytes(),
+            ),
+          );
+        };
+        await expectLater(x.client.readDesktopPerAppStatus(), ipcError);
+        x.duringRequest = null;
+        await expectLater(x.client.readDesktopPerAppStatus(), unavailable);
+      },
+    );
 
     test('old and partial capabilities cannot list, read, or write', () async {
       for (final flags in [(false, false), (true, false), (false, true)]) {
@@ -495,6 +750,284 @@ void main() {
         }
       },
     );
+  });
+
+  group('Windows application sessions', () {
+    void sessionTest(String description, WidgetTesterCallback body) {
+      testWidgets(description, (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        try {
+          await body(tester);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    }
+
+    Future<void> open(
+      WidgetTester tester,
+      _SessionEngine engine, {
+      LocalePreference? locale,
+    }) async {
+      final app = AppController(engine)..engineCapabilities = _sessionCaps;
+      addTearDown(app.dispose);
+      if (locale != null) app.localePreference = locale;
+      final rtl =
+          locale == LocalePreference.arabic ||
+          locale == LocalePreference.persian;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: locale?.index.isOdd == true
+              ? UsqueTheme.dark()
+              : UsqueTheme.light(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(locale == null ? 1 : 2)),
+            child: Directionality(
+              textDirection: rtl ? TextDirection.rtl : TextDirection.ltr,
+              child: child!,
+            ),
+          ),
+          home: PerAppProxyScreen(controller: app),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> click(WidgetTester tester, String key) async {
+      final target = find.byKey(ValueKey(key));
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    sessionTest(
+      'an older Agent permits editing but cannot advertise direct access',
+      (tester) async {
+        final engine = _SessionEngine()
+          ..status = const DesktopPerAppStatus(
+            phase: DesktopPerAppPhase.unavailable,
+            directLimit: 0,
+          );
+        await open(tester, engine);
+        expect(
+          find.textContaining('does not support app routing'),
+          findsOneWidget,
+        );
+        expect(find.text('Save'), findsOneWidget);
+        expect(find.byKey(const ValueKey('per-app-review')), findsNothing);
+        expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
+        expect(engine.changes, 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    sessionTest(
+      'policy guidance only shows read-only commands and never retries an action',
+      (tester) async {
+        final engine = _SessionEngine()..needsPolicies = true;
+        await open(tester, engine, locale: LocalePreference.arabic);
+        await click(tester, 'per-app-review');
+        await click(tester, 'per-app-confirm');
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        final hint = find.byWidgetPredicate(
+          (w) => w is SelectableText && w.data?.startsWith('netsh ') == true,
+        );
+        final text = tester.widget<SelectableText>(hint);
+        expect(text.textDirection, TextDirection.ltr);
+        expect(
+          text.data,
+          'netsh interface ipv4 show global store=active\nnetsh interface ipv6 show global store=active',
+        );
+        expect(engine.changes, 1);
+        expect(find.textContaining('private path'), findsNothing);
+        expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    sessionTest(
+      'the Windows picker returns a path without enabling or saving',
+      (tester) async {
+        const channel = MethodChannel('io.github.georgexie2333.usque/engine');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const candidate = r'C:\Program Files\Reader\reader.exe';
+        final responses = <String?>[
+          null,
+          r'\\example.invalid\share\app.exe',
+          candidate,
+        ];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'chooseApplicationPath');
+          expect(call.arguments, isNull);
+          return responses.removeAt(0);
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final engine = _SessionEngine();
+        await open(tester, engine);
+        await click(tester, 'per-app-choose-file');
+        expect(find.text(candidate), findsNothing);
+        await click(tester, 'per-app-choose-file');
+        expect(find.textContaining('example.invalid'), findsNothing);
+        await click(tester, 'per-app-choose-file');
+        expect(find.text(candidate), findsOneWidget);
+        expect(responses, isEmpty);
+        expect(engine.changes, 0);
+        expect(engine.saved, isNull);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(const ValueKey('per-app-review')),
+              )
+              .onPressed,
+          isNull,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    sessionTest(
+      'consent shows both full paths and stopping does not read a broken draft first',
+      (tester) async {
+        final engine = _SessionEngine();
+        await open(tester, engine);
+        expect(engine.changes, 0);
+        await click(tester, 'per-app-review');
+        final dialog = find.byType(Dialog);
+        expect(
+          find.descendant(of: dialog, matching: find.text(_direct)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: dialog, matching: find.text(_protected)),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(engine.changes, 0);
+        await click(tester, 'per-app-review');
+        await click(tester, 'per-app-confirm');
+        expect(engine.reviewed!.direct, [_direct]);
+        expect(engine.reviewed!.protected, [_protected]);
+        expect(engine.changes, 1);
+        expect(find.byKey(const ValueKey('per-app-stop')), findsOneWidget);
+        expect(find.text('Save'), findsNothing);
+        engine.failRead = true;
+        await click(tester, 'per-app-stop');
+        expect(engine.changes, 2);
+        expect(engine.status.ready, isTrue);
+        expect(find.textContaining('private path'), findsNothing);
+        expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    for (final fails in [true, false]) {
+      sessionTest(
+        'a pending status poll cannot replace an activation or stop, fails=$fails',
+        (tester) async {
+          final engine = _SessionEngine();
+          await open(tester, engine);
+          Future<void> hold() async {
+            engine.nextPoll = Completer<DesktopPerAppStatus>();
+            await tester.pump(const Duration(seconds: 3));
+            await tester.pump();
+            expect(engine.heldPoll, isNotNull);
+          }
+
+          Future<void> finish(DesktopPerAppStatus old) async {
+            final poll = engine.heldPoll!;
+            engine.heldPoll = null;
+            if (fails) {
+              poll.completeError(StateError('delayed read failed'));
+            } else {
+              poll.complete(old);
+            }
+            await tester.pumpAndSettle();
+          }
+
+          final ready = engine.status;
+          await hold();
+          await click(tester, 'per-app-review');
+          await click(tester, 'per-app-confirm');
+          expect(engine.changes, 1);
+          await finish(ready);
+          expect(find.byKey(const ValueKey('per-app-stop')), findsOneWidget);
+          final active = engine.status;
+          await hold();
+          await click(tester, 'per-app-stop');
+          expect(engine.changes, 2);
+          await finish(active);
+          expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
+          expect(find.byKey(const ValueKey('per-app-review')), findsOneWidget);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+
+    sessionTest(
+      'a stale receipt triggers a read and never paints a false active state',
+      (tester) async {
+        final engine = _SessionEngine()..staleAction = true;
+        await open(tester, engine);
+        await click(tester, 'per-app-review');
+        await click(tester, 'per-app-confirm');
+        expect(engine.changes, 1);
+        expect(find.byKey(const ValueKey('per-app-stop')), findsNothing);
+        expect(
+          find.textContaining('Could not confirm the change'),
+          findsOneWidget,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    sessionTest(
+      'interrupted session can be stopped even when the saved list is unreadable',
+      (tester) async {
+        final engine = _SessionEngine()
+          ..failRead = true
+          ..status = const DesktopPerAppStatus(
+            phase: DesktopPerAppPhase.interrupted,
+            token: _successor,
+            directLimit: 16,
+            appliedRevision: 'a',
+            operationId: _op,
+          );
+        await open(tester, engine);
+        await click(tester, 'per-app-stop');
+        expect(engine.changes, 1);
+        expect(engine.status.ready, isTrue);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    for (final locale in LocalePreference.values.where(
+      (s) => s != LocalePreference.system,
+    )) {
+      sessionTest('review and retirement fit at 200 percent in $locale', (
+        tester,
+      ) async {
+        await tester.binding.setSurfaceSize(const Size(550, 850));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final engine = _SessionEngine();
+        await open(tester, engine, locale: locale);
+        await click(tester, 'per-app-review');
+        expect(find.textContaining('Kill Switch'), findsAtLeastNWidgets(1));
+        await click(tester, 'per-app-confirm');
+        expect(engine.status.active, isTrue);
+        expect(tester.takeException(), isNull);
+        await click(tester, 'per-app-stop');
+        expect(engine.status.ready, isTrue);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
   });
 
   testWidgets('settings require both capabilities and do not preload paths', (

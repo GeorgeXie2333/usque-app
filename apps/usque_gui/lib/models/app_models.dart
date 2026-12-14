@@ -807,6 +807,120 @@ class DesktopPerAppDraft {
       requested.sameDesktopSelection(settings);
 }
 
+enum DesktopPerAppPhase {
+  unavailable,
+  noTunnel,
+  incompatible,
+  ready,
+  active,
+  interrupted,
+}
+
+/// A single connection's admission receipt. Saving a list never creates one.
+class DesktopPerAppStatus {
+  const DesktopPerAppStatus({
+    required this.phase,
+    required this.directLimit,
+    this.token = '',
+    this.operationId = '',
+    this.appliedRevision = '',
+    this.directCount = 0,
+  });
+
+  final DesktopPerAppPhase phase;
+  final String token;
+  final String operationId;
+  final String appliedRevision;
+  final int directCount;
+  final int directLimit;
+
+  bool get active => phase == DesktopPerAppPhase.active;
+  bool get canStop => active || phase == DesktopPerAppPhase.interrupted;
+  bool get ready => phase == DesktopPerAppPhase.ready;
+
+  bool get valid {
+    final id = DesktopPerAppDraft.operationIdPattern;
+    if (operationId.isNotEmpty && !id.hasMatch(operationId)) return false;
+    if (directLimit < 0 ||
+        directLimit > PerAppProxySettings.maxDesktopEntries ||
+        directCount < 0 ||
+        directCount > directLimit ||
+        appliedRevision.length > 165) {
+      return false;
+    }
+    if (phase == DesktopPerAppPhase.noTunnel ||
+        phase == DesktopPerAppPhase.unavailable) {
+      return token.isEmpty &&
+          operationId.isEmpty &&
+          appliedRevision.isEmpty &&
+          directCount == 0;
+    }
+    if (!id.hasMatch(token) || directLimit == 0) return false;
+    if (active) {
+      return directCount > 0 &&
+          appliedRevision.trim().isNotEmpty &&
+          operationId.isNotEmpty;
+    }
+    return directCount == 0 &&
+        (phase == DesktopPerAppPhase.interrupted || appliedRevision.isEmpty);
+  }
+
+  bool confirms({
+    required String previousToken,
+    required String operation,
+    required String revision,
+    required int count,
+  }) =>
+      valid &&
+      token != previousToken &&
+      operationId == operation &&
+      appliedRevision == revision &&
+      directCount == count &&
+      (revision.isEmpty
+          ? ready || phase == DesktopPerAppPhase.incompatible
+          : active);
+}
+
+/// Both lists are visible in the confirmation. Include mode uses a finite,
+/// reviewed scope. The protected set wins any overlap.
+class DesktopPerAppReview {
+  DesktopPerAppReview(DesktopPerAppDraft draft)
+    : revision = draft.revision,
+      protected = List.unmodifiable(
+        draft.settings.mode == PerAppMode.include
+            ? draft.settings.packageNames
+            : const <String>[],
+      ),
+      direct = List.unmodifiable(_direct(draft.settings));
+
+  final String revision;
+  final List<String> protected;
+  final List<String> direct;
+
+  static Iterable<String> _direct(PerAppProxySettings settings) {
+    if (settings.mode == PerAppMode.off) return const <String>[];
+    if (settings.mode == PerAppMode.exclude) return settings.bypassPackageNames;
+    final keys = settings.packageNames.map((s) => s.toLowerCase()).toSet();
+    return settings.bypassPackageNames.where(
+      (s) => !keys.contains(s.toLowerCase()),
+    );
+  }
+
+  List<String> get scope => protected.isEmpty
+      ? const <String>[]
+      : List.unmodifiable([...protected, ...direct]);
+
+  bool fits(int limit) =>
+      direct.isNotEmpty &&
+      direct.length <= limit &&
+      protected.length <= limit &&
+      [
+            ...direct,
+            ...protected,
+          ].fold<int>(0, (n, s) => n + utf8.encode(s).length) <=
+          48 * 1024;
+}
+
 class InstalledAppInfo {
   const InstalledAppInfo({
     required this.packageName,
@@ -2438,6 +2552,7 @@ class EngineCapabilities {
     this.perAppProxy = false,
     this.desktopPerAppDrafts = false,
     this.desktopPerAppEnforcement = false,
+    this.desktopPerAppSessions = false,
   });
 
   factory EngineCapabilities.fromMap(
@@ -2515,6 +2630,7 @@ class EngineCapabilities {
     perAppProxy: map['per_app_proxy'] == true,
     desktopPerAppDrafts: map['desktop_per_app_drafts'] == true,
     desktopPerAppEnforcement: map['desktop_per_app_enforcement'] == true,
+    desktopPerAppSessions: map['desktop_per_app_sessions'] == true,
   );
 
   final bool vpn;
@@ -2586,6 +2702,7 @@ class EngineCapabilities {
   final bool perAppProxy;
   final bool desktopPerAppDrafts;
   final bool desktopPerAppEnforcement;
+  final bool desktopPerAppSessions;
 
   bool get supportsDesktopPerApp =>
       desktopPerAppDrafts && desktopPerAppEnforcement;
@@ -2648,7 +2765,8 @@ class EngineCapabilities {
           warpConfigImport == other.warpConfigImport &&
           perAppProxy == other.perAppProxy &&
           desktopPerAppDrafts == other.desktopPerAppDrafts &&
-          desktopPerAppEnforcement == other.desktopPerAppEnforcement;
+          desktopPerAppEnforcement == other.desktopPerAppEnforcement &&
+          desktopPerAppSessions == other.desktopPerAppSessions;
 
   @override
   int get hashCode => Object.hash(
@@ -2705,6 +2823,7 @@ class EngineCapabilities {
       perAppProxy,
       desktopPerAppDrafts,
       desktopPerAppEnforcement,
+      desktopPerAppSessions,
     ),
   );
 }

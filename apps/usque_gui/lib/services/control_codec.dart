@@ -211,11 +211,12 @@ class ControlCodec {
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
       DesktopPerAppDraft? perAppDraft;
+      DesktopPerAppStatus? perAppStatus;
       DesktopAppPage? installedApps;
       var payloadCount = 0;
       while (!reader.isDone) {
         final field = reader.field();
-        if (field.number >= 10 && field.number <= 33) payloadCount++;
+        if (field.number >= 10 && field.number <= 34) payloadCount++;
         switch (field.number) {
           case 1:
             requestId = reader.string(field);
@@ -261,6 +262,8 @@ class ControlCodec {
             installedApps = _decodeInstalledApps(reader.message(field));
           case 33:
             perAppDraft = _decodeDesktopPerAppDraft(reader.message(field));
+          case 34:
+            perAppStatus = _decodeDesktopPerAppStatus(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -288,7 +291,10 @@ class ControlCodec {
           retryable: error.retryable,
         );
       }
-      if ((perAppDraft != null || installedApps != null) && payloadCount != 1) {
+      if ((perAppDraft != null ||
+              installedApps != null ||
+              perAppStatus != null) &&
+          payloadCount != 1) {
         throw const FormatException('Conflicting desktop per-app payloads');
       }
       return ControlResponse(
@@ -311,6 +317,7 @@ class ControlCodec {
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
         perAppDraft: perAppDraft,
+        perAppStatus: perAppStatus,
         installedApps: installedApps,
       );
     } on FormatException catch (error) {
@@ -467,6 +474,7 @@ class ControlResponse {
     this.initialIdentityState,
     this.sensitiveClipboard,
     this.perAppDraft,
+    this.perAppStatus,
     this.installedApps,
   });
 
@@ -489,7 +497,63 @@ class ControlResponse {
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;
   final DesktopPerAppDraft? perAppDraft;
+  final DesktopPerAppStatus? perAppStatus;
   final DesktopAppPage? installedApps;
+}
+
+DesktopPerAppStatus _decodeDesktopPerAppStatus(_ProtoReader reader) {
+  DesktopPerAppPhase? phase;
+  var token = '';
+  var revision = '';
+  var operation = '';
+  var count = 0;
+  var limit = 0;
+  final seen = <int>{};
+  while (!reader.isDone) {
+    final field = reader.field();
+    if (field.number >= 1 && field.number <= 6 && !seen.add(field.number)) {
+      throw const FormatException('Duplicate application session field');
+    }
+    switch (field.number) {
+      case 1:
+        phase = switch (reader.varint(field)) {
+          1 => DesktopPerAppPhase.unavailable,
+          2 => DesktopPerAppPhase.noTunnel,
+          3 => DesktopPerAppPhase.incompatible,
+          4 => DesktopPerAppPhase.ready,
+          5 => DesktopPerAppPhase.active,
+          6 => DesktopPerAppPhase.interrupted,
+          _ => throw const FormatException('Invalid application session phase'),
+        };
+      case 2:
+        token = reader.string(field);
+      case 3:
+        revision = reader.string(field);
+      case 4:
+        operation = reader.string(field);
+      case 5:
+        count = reader.varint(field);
+      case 6:
+        limit = reader.varint(field);
+      default:
+        reader.skip(field);
+    }
+  }
+  if (phase == null) {
+    throw const FormatException('Missing application session');
+  }
+  final result = DesktopPerAppStatus(
+    phase: phase,
+    token: token,
+    appliedRevision: revision,
+    operationId: operation,
+    directCount: count,
+    directLimit: limit,
+  );
+  if (!result.valid) {
+    throw const FormatException('Incomplete application session receipt');
+  }
+  return result;
 }
 
 DesktopPerAppDraft _decodeDesktopPerAppDraft(_ProtoReader reader) {
@@ -2109,6 +2173,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var perAppProxy = false;
   var desktopPerAppDrafts = false;
   var desktopPerAppEnforcement = false;
+  var desktopPerAppSessions = false;
   while (!reader.isDone) {
     final field = reader.field();
     switch (field.number) {
@@ -2224,6 +2289,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         desktopPerAppDrafts = reader.varint(field) == 1;
       case 67:
         desktopPerAppEnforcement = reader.varint(field) == 1;
+      case 68:
+        desktopPerAppSessions = reader.varint(field) == 1;
       case 24:
         final values = field.wireType == 2 ? reader.message(field) : null;
         if (values != null && values.isDone) break;
@@ -2294,6 +2361,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     perAppProxy: perAppProxy,
     desktopPerAppDrafts: desktopPerAppDrafts,
     desktopPerAppEnforcement: desktopPerAppEnforcement,
+    desktopPerAppSessions: desktopPerAppSessions,
   );
 }
 

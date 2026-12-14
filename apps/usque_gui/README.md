@@ -30,6 +30,12 @@ advertised separately. See [network settings](../../docs/NETWORK_SETTINGS.md#par
 CONNECT-IP 和 L4 TCP CONNECT 均支持；应用修改后按正常设置事务重新连接。
 不支持此项的旧版本中只读，L4 能力独立检查。
 
+The [Windows per-app page](../../docs/DESKTOP_PER_APP.md) separates saving
+lists from activation for one connection. The native picker returns a path
+only. The review dialog shows every direct path before activation. A failed
+read cannot substitute an empty list, and stopping an active session remains
+available even when its list cannot be read. Android keeps the package editor.
+
 ## Localization
 
 Keep all 21 catalogs complete when adding interface copy. Proton uses its own

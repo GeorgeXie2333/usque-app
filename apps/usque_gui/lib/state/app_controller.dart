@@ -3399,6 +3399,73 @@ class AppController extends ChangeNotifier {
         TargetPlatform.linux,
       }.contains(defaultTargetPlatform);
 
+  bool get supportsDesktopPerAppSessions =>
+      supportsDesktopPerApp &&
+      _engine is DesktopPerAppSessionClient &&
+      engineCapabilities?.desktopPerAppSessions == true;
+
+  Future<DesktopPerAppStatus> readDesktopPerAppStatus() async {
+    if (!supportsDesktopPerAppSessions || _perAppSaveToken != null) {
+      throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
+    }
+    final generation = _dataGeneration;
+    final status = await (_engine as DesktopPerAppSessionClient)
+        .readDesktopPerAppStatus();
+    if (!supportsDesktopPerAppSessions ||
+        generation != _dataGeneration ||
+        !status.valid) {
+      throw const EngineException(
+        'ENGINE_IPC_INVALID_RESPONSE',
+        'Invalid session',
+      );
+    }
+    return status;
+  }
+
+  Future<DesktopPerAppStatus> changeDesktopPerAppSession(
+    DesktopPerAppStatus previous,
+    DesktopPerAppReview? review,
+  ) async {
+    if (!supportsDesktopPerAppSessions ||
+        _perAppSaveToken != null ||
+        !previous.valid ||
+        (review == null
+            ? !previous.canStop
+            : (!previous.ready ||
+                  review.revision != _desktopPerAppRevision ||
+                  !review.fits(previous.directLimit)))) {
+      throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
+    }
+    final generation = _dataGeneration;
+    final operationId = _newUuidV4();
+    final token = Object();
+    _perAppSaveToken = token;
+    try {
+      final result = await (_engine as DesktopPerAppSessionClient)
+          .changeDesktopPerAppSession(
+            token: previous.token,
+            operationId: operationId,
+            review: review,
+          );
+      if (!supportsDesktopPerAppSessions ||
+          generation != _dataGeneration ||
+          !result.confirms(
+            previousToken: previous.token,
+            operation: operationId,
+            revision: review?.revision ?? '',
+            count: review?.direct.length ?? 0,
+          )) {
+        throw const EngineException(
+          'ENGINE_IPC_INVALID_RESPONSE',
+          'Invalid session',
+        );
+      }
+      return result;
+    } finally {
+      if (identical(_perAppSaveToken, token)) _perAppSaveToken = null;
+    }
+  }
+
   /// Application paths are read only while editing, never at startup.
   Future<DesktopPerAppDraft> readDesktopPerAppDraft() async {
     if (!supportsDesktopPerApp || _perAppSaveToken != null) {

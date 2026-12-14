@@ -7,10 +7,13 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/user_facing_errors.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
+import '../services/engine_client.dart'
+    show EngineException, chooseWindowsApplicationPath;
 import '../state/app_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/tv_text_input.dart';
 import '../widgets/usque_dialog.dart';
+import 'desktop_per_app_session.dart';
 
 class PerAppProxyScreen extends StatefulWidget {
   const PerAppProxyScreen({required this.controller, super.key});
@@ -31,6 +34,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   List<InstalledAppInfo> _apps = const <InstalledAppInfo>[];
   PerAppMode _mode = PerAppMode.off;
   bool _showSystem = false;
+  bool _choosing = false;
   bool _loading = true;
   String? _loadError;
   bool _saving = false;
@@ -38,6 +42,139 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   String? _revision;
   bool _reading = false;
   bool _unconfirmed = false;
+  DesktopPerAppDraft? _saved;
+  DesktopPerAppStatus? _session;
+  bool _sessionBusy = false;
+  Object? _sessionRead;
+  String? _sessionError;
+  Timer? _sessionPoll;
+
+  bool get _sessions =>
+      !_isAndroid && widget.controller.supportsDesktopPerAppSessions;
+
+  Future<void> _enterDesktop() async {
+    if (_sessions) {
+      await _refreshSession();
+      if (!mounted) return;
+      _sessionPoll = Timer.periodic(const Duration(seconds: 3), (_) {
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          unawaited(_refreshSession());
+        }
+      });
+    }
+    if (mounted) await _readDraft();
+  }
+
+  Future<void> _refreshSession() async {
+    if (!_sessions || _sessionBusy || _sessionRead != null || _saving) return;
+    final request = Object();
+    _sessionRead = request;
+    bool current() => mounted && identical(_sessionRead, request) && _sessions;
+    try {
+      final next = await widget.controller.readDesktopPerAppStatus();
+      if (!current()) return;
+      if (_session?.phase != next.phase ||
+          _session?.token != next.token ||
+          _session?.directCount != next.directCount ||
+          _session?.directLimit != next.directLimit ||
+          _session?.appliedRevision != next.appliedRevision) {
+        setState(() => _session = next);
+      }
+    } on Object {
+      if (current() && _session != null) {
+        setState(() => _session = null);
+      }
+    } finally {
+      if (identical(_sessionRead, request)) _sessionRead = null;
+    }
+  }
+
+  DesktopPerAppReview? get _review {
+    final saved = _saved;
+    if (saved == null ||
+        _unconfirmed ||
+        _reading ||
+        _saving ||
+        saved.settings.mode == PerAppMode.off ||
+        !widget.controller.desktopPerAppRevisionConfirmed(saved.revision) ||
+        !_selection.sameDesktopSelection(saved.settings)) {
+      return null;
+    }
+    return DesktopPerAppReview(saved);
+  }
+
+  Future<void> _changeSession() async {
+    final previous = _session;
+    if (!_sessions || _sessionBusy || previous == null || _saving || _reading) {
+      return;
+    }
+    final review = previous.canStop ? null : _review;
+    if (!previous.canStop &&
+        (!previous.ready ||
+            review == null ||
+            !review.fits(previous.directLimit))) {
+      return;
+    }
+    if (review != null) {
+      final confirmed = await confirmDesktopAppSession(
+        context,
+        widget.controller.strings,
+        review,
+      );
+      if (!mounted ||
+          !confirmed ||
+          !_sessions ||
+          _sessionBusy ||
+          _session?.token != previous.token ||
+          _review?.revision != review.revision) {
+        return;
+      }
+    }
+    setState(() {
+      // A poll started before confirmation can finish after the receipt.
+      // Neither its value nor its error may replace the newer session.
+      _sessionRead = null;
+      _sessionError = null;
+      _sessionBusy = true;
+    });
+    try {
+      final result = await widget.controller.changeDesktopPerAppSession(
+        previous,
+        review,
+      );
+      if (!mounted) return;
+      setState(() => _session = result);
+      if (review == null) await _readDraft();
+    } on Object catch (error) {
+      if (!mounted) return;
+      final code = error is EngineException ? error.code : '';
+      setState(() {
+        _session = null;
+        _sessionError = switch (code) {
+          'PER_APP_ROUTE_POLICIES' => 'app_session_policies',
+          'PER_APP_IMAGE' => 'app_session_image',
+          'PER_APP_RETIRE_UNCONFIRMED' => 'app_session_stop_failed',
+          'PER_APP_PROFILE_INCOMPATIBLE' => 'app_session_requires',
+          _ => 'app_session_failed',
+        };
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _sessionBusy = false);
+        unawaited(_refreshSession());
+      }
+    }
+  }
+
+  Widget _sessionPanel() => DesktopPerAppSessionPanel(
+    strings: widget.controller.strings,
+    status: _session,
+    review: _review,
+    busy: _sessionBusy || _reading || _saving,
+    error: _sessionError,
+    refresh: _refreshSession,
+    change: _changeSession,
+  );
 
   bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
 
@@ -48,7 +185,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       _populate(widget.controller.perAppProxy);
       unawaited(_loadApps());
     } else if (widget.controller.supportsDesktopPerApp) {
-      unawaited(_readDraft());
+      unawaited(_enterDesktop());
     }
   }
 
@@ -97,12 +234,13 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       setState(() {
         if (_revision == null || changed) _populate(draft.settings);
         _revision = draft.revision;
+        _saved = draft;
         _unconfirmed = false;
         _saveError = null;
         _loadError = null;
         _loading = true;
       });
-      unawaited(_loadApps());
+      if (!_sessions || _session?.canStop != true) unawaited(_loadApps());
     } on Object {
       if (mounted) setState(() => _unconfirmed = true);
     } finally {
@@ -112,6 +250,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
 
   @override
   void dispose() {
+    _sessionPoll?.cancel();
     _search.dispose();
     _customPath.dispose();
     super.dispose();
@@ -195,7 +334,9 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   );
 
   String _modeHelp(PerAppMode mode) => widget.controller.strings.get(
-    !_isAndroid
+    _sessions && mode == PerAppMode.include
+        ? 'app_session_include'
+        : !_isAndroid
         ? 'desktop_per_app_selection'
         : switch (mode) {
             PerAppMode.off => 'per_app_proxy_off',
@@ -203,6 +344,40 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
             PerAppMode.exclude => 'per_app_bypass_help',
           },
   );
+
+  Future<void> _chooseApplication() async {
+    if (_choosing || _saving || _sessionBusy || !_enabled) return;
+    final mode = _mode;
+    final revision = _revision;
+    setState(() => _choosing = true);
+    try {
+      final path = await chooseWindowsApplicationPath();
+      if (!mounted ||
+          path == null ||
+          _mode != mode ||
+          _revision != revision ||
+          !_sessions ||
+          _session?.canStop == true ||
+          _saving ||
+          _sessionBusy) {
+        return;
+      }
+      if (!PerAppProxySettings.isValidDesktopPath(path)) {
+        throw const FormatException('Invalid local application');
+      }
+      _addPaths([PerAppProxySettings.desktopPathKey(path)]);
+    } on Object {
+      if (mounted) {
+        setState(
+          () => _saveError = widget.controller.strings.get(
+            'desktop_per_app_invalid',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _choosing = false);
+    }
+  }
 
   void _addCustomDesktopPath() {
     if (_saving || !_enabled) return;
@@ -249,7 +424,13 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   }
 
   Future<void> _save() async {
-    if (_saving || _reading || _unconfirmed) return;
+    if (_saving ||
+        _reading ||
+        _unconfirmed ||
+        _sessionBusy ||
+        _session?.canStop == true) {
+      return;
+    }
     final next = _selection;
     if (next.validationError(desktopPaths: !_isAndroid) != null) return;
     final revision = _revision;
@@ -258,6 +439,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       return;
     }
     setState(() {
+      _sessionRead = null;
       _saving = true;
       _saveError = null;
     });
@@ -279,6 +461,8 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         setState(() {
           _populate(saved.settings);
           _revision = saved.revision;
+          _saved = saved;
+          _sessionError = null;
           _saving = false;
         });
       } on Object {
@@ -299,7 +483,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         ),
       ),
     );
-    if (Navigator.of(context).canPop()) {
+    if (!_sessions && Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
     }
   }
@@ -310,6 +494,15 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
+        if (_sessions && _session?.canStop == true) {
+          final strings = widget.controller.strings;
+          return SubPage(
+            contentWidth: 880,
+            title: strings.get('per_app_proxy'),
+            backLabel: strings.get('back'),
+            child: _sessionPanel(),
+          );
+        }
         if (!_reading &&
             _revision != null &&
             widget.controller.supportsDesktopPerApp &&
@@ -328,6 +521,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
               ? const Center(child: CircularProgressIndicator())
               : Column(
                   children: [
+                    if (_sessions) _sessionPanel(),
                     Text(strings.get('desktop_per_app_unconfirmed')),
                     if (widget.controller.supportsDesktopPerApp)
                       TextButton(
@@ -353,7 +547,11 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       actions: <Widget>[
         FilledButton.icon(
           onPressed:
-              validation == null && !_saving && !_reading && !_unconfirmed
+              validation == null &&
+                  !_saving &&
+                  !_reading &&
+                  !_unconfirmed &&
+                  !_sessionBusy
               ? _save
               : null,
           icon: const Icon(LucideIcons.save),
@@ -363,6 +561,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
+          if (_sessions) ...[_sessionPanel(), const SizedBox(height: 16)],
           if (_unconfirmed) ...[
             Text(strings.get('desktop_per_app_unconfirmed')),
             TextButton(
@@ -441,48 +640,16 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                         ),
                         if (!_isAndroid) ...<Widget>[
                           const SizedBox(height: 8),
-                          Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: tvTextField(
-                                  key: const ValueKey('per-app-add-path-input'),
-                                  controller: _customPath,
-                                  enabled: !_saving,
-                                  decoration: InputDecoration(
-                                    hintText:
-                                        defaultTargetPlatform ==
-                                            TargetPlatform.windows
-                                        ? r'C:\Program Files\App\app.exe'
-                                        : defaultTargetPlatform ==
-                                              TargetPlatform.macOS
-                                        ? '/Applications/App.app'
-                                        : '/usr/bin/app',
-                                    prefixIcon: const Icon(
-                                      LucideIcons.folderPlus,
-                                    ),
-                                  ),
-                                  onSubmitted: (_) => _addCustomDesktopPath(),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              FilledButton.tonalIcon(
-                                key: const ValueKey('per-app-add-path-button'),
-                                onPressed: _saving
-                                    ? null
-                                    : _addCustomDesktopPath,
-                                icon: const Icon(LucideIcons.plus),
-                                label: Text(strings.get('routing_add')),
-                              ),
-                            ],
-                          ),
+                          _desktopPathInput(context),
                         ],
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(strings.get('per_app_show_system')),
-                          value: _showSystem,
-                          onChanged: (value) =>
-                              setState(() => _showSystem = value),
-                        ),
+                        if (_isAndroid || _apps.any((app) => app.isSystem))
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(strings.get('per_app_show_system')),
+                            value: _showSystem,
+                            onChanged: (value) =>
+                                setState(() => _showSystem = value),
+                          ),
                         const SizedBox(height: 4),
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -563,6 +730,55 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _desktopPathInput(BuildContext context) {
+    final strings = widget.controller.strings;
+    final input = tvTextField(
+      key: const ValueKey('per-app-add-path-input'),
+      controller: _customPath,
+      enabled: !_saving,
+      decoration: InputDecoration(
+        hintText: defaultTargetPlatform == TargetPlatform.windows
+            ? r'C:\Program Files\App\app.exe'
+            : defaultTargetPlatform == TargetPlatform.macOS
+            ? '/Applications/App.app'
+            : '/usr/bin/app',
+        prefixIcon: _sessions && defaultTargetPlatform == TargetPlatform.windows
+            ? IconButton(
+                key: const ValueKey('per-app-choose-file'),
+                tooltip: strings.get('app_session_picker'),
+                icon: const Icon(LucideIcons.folderOpen),
+                onPressed: _saving || _choosing ? null : _chooseApplication,
+              )
+            : const Icon(LucideIcons.folderPlus),
+      ),
+      onSubmitted: (_) => _addCustomDesktopPath(),
+    );
+    final button = FilledButton.tonalIcon(
+      key: const ValueKey('per-app-add-path-button'),
+      onPressed: _saving ? null : _addCustomDesktopPath,
+      icon: const Icon(LucideIcons.plus),
+      label: Text(strings.get(_sessions ? 'app_session_add' : 'routing_add')),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth < 600 ||
+            MediaQuery.textScalerOf(context).scale(14) > 19) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [input, const SizedBox(height: 8), button],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(flex: 3, child: input),
+            const SizedBox(width: 8),
+            Flexible(flex: 2, child: button),
+          ],
+        );
+      },
     );
   }
 

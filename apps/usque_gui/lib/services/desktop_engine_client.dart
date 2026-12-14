@@ -31,6 +31,7 @@ class DesktopEngineClient
     implements
         EngineClient,
         DesktopPerAppClient,
+        DesktopPerAppSessionClient,
         StartupProfileClient,
         VpnGateClient,
         ChainProfileClient,
@@ -564,8 +565,11 @@ class DesktopEngineClient
   int _connectionIntent = 0;
   bool _continuousConnection = false;
   bool _desktopPerAppEnabled = false;
+  bool _desktopSessionsEnabled = false;
+  DesktopPerAppStatus? _perAppStatus;
   bool _recheckPerAppOnRead = false;
   int _perAppRevocations = 0;
+  int _sessionRevocations = 0;
   String? _desktopPerAppRevision;
   String? _lastObservedErrorSignature;
   int _nonErrorObservationEpoch = 0;
@@ -599,6 +603,11 @@ class DesktopEngineClient
           try {
             final event = _codec.decodeEvent(value);
             if (event.capabilities case final caps?) {
+              if (!caps.desktopPerAppSessions || !caps.supportsDesktopPerApp) {
+                _sessionRevocations++;
+                _desktopSessionsEnabled = false;
+                _perAppStatus = null;
+              }
               if (!caps.supportsDesktopPerApp) {
                 _perAppRevocations++;
                 _desktopPerAppEnabled = false;
@@ -607,7 +616,9 @@ class DesktopEngineClient
               // A recovered event can prompt an explicit handshake, but
               // cannot, by itself, reopen access to saved application paths.
               _recheckPerAppOnRead =
-                  caps.supportsDesktopPerApp && !_desktopPerAppEnabled;
+                  caps.supportsDesktopPerApp &&
+                  (!_desktopPerAppEnabled ||
+                      (caps.desktopPerAppSessions && !_desktopSessionsEnabled));
             }
             _observeSnapshot(event.snapshot);
             sink.add(event);
@@ -988,6 +999,66 @@ class DesktopEngineClient
   });
 
   @override
+  Future<DesktopPerAppStatus> readDesktopPerAppStatus() =>
+      _serialized(() async {
+        _perAppStatus = null;
+        if (_recheckPerAppOnRead) await _queryCapabilities();
+        if (!_desktopSessionsEnabled) throw _perAppUnavailable;
+        final observed = (await _request(60, Uint8List(0))).perAppStatus;
+        if (!_desktopSessionsEnabled || observed == null || !observed.valid) {
+          throw _invalidPerAppReply;
+        }
+        _perAppStatus = observed;
+        return observed;
+      });
+
+  @override
+  Future<DesktopPerAppStatus> changeDesktopPerAppSession({
+    required String token,
+    required String operationId,
+    required DesktopPerAppReview? review,
+  }) => _serialized(() async {
+    final previous = _perAppStatus;
+    if (!_desktopSessionsEnabled ||
+        previous == null ||
+        previous.token != token ||
+        !DesktopPerAppDraft.operationIdPattern.hasMatch(operationId) ||
+        (review == null
+            ? !previous.canStop
+            : (!previous.ready ||
+                  _desktopPerAppRevision != review.revision ||
+                  !review.fits(previous.directLimit)))) {
+      throw _perAppUnavailable;
+    }
+    final payload = ControlPayloadWriter()
+      ..string(1, token)
+      ..string(3, operationId);
+    if (review != null) {
+      payload.string(2, review.revision);
+      payload.boolean(4, true);
+      for (final path in review.scope) {
+        payload.string(5, path);
+      }
+    }
+    // Losing a reply always requires a new state observation. A late
+    // response cannot activate a new connection or report another operation.
+    _perAppStatus = null;
+    final current = (await _request(61, payload.takeBytes())).perAppStatus;
+    if (!_desktopSessionsEnabled ||
+        current == null ||
+        !current.confirms(
+          previousToken: token,
+          operation: operationId,
+          revision: review?.revision ?? '',
+          count: review?.direct.length ?? 0,
+        )) {
+      throw _invalidPerAppReply;
+    }
+    _perAppStatus = current;
+    return current;
+  });
+
+  @override
   Future<List<InstalledAppInfo>> listInstalledApps() => _serialized(() async {
     final apps = <InstalledAppInfo>[];
     final ids = <String>{};
@@ -1096,21 +1167,29 @@ class DesktopEngineClient
   // Called only inside the serialized transport queue, including editor retry.
   Future<EngineCapabilities?> _queryCapabilities() async {
     final revocations = _perAppRevocations;
+    final sessionRevocations = _sessionRevocations;
     _recheckPerAppOnRead = _desktopPerAppEnabled || _recheckPerAppOnRead;
     _desktopPerAppEnabled = false;
+    _desktopSessionsEnabled = false;
     try {
       final response = await _request(24, Uint8List(0));
       final caps = response.capabilities;
       // Ordinary engines send a disabled per-app event during startup.
       // It must not discard the concurrent reply for unrelated features.
       if (caps == null ||
+          (caps.desktopPerAppSessions &&
+              sessionRevocations != _sessionRevocations) ||
           (caps.supportsDesktopPerApp && revocations != _perAppRevocations)) {
         return null;
       }
       _desktopPerAppEnabled = caps.supportsDesktopPerApp;
+      _desktopSessionsEnabled =
+          _desktopPerAppEnabled && caps.desktopPerAppSessions;
+      if (!_desktopSessionsEnabled) _perAppStatus = null;
       _recheckPerAppOnRead = false;
       return caps;
     } finally {
+      if (!_desktopSessionsEnabled) _perAppStatus = null;
       if (!_desktopPerAppEnabled) _desktopPerAppRevision = null;
     }
   }
@@ -1417,6 +1496,7 @@ class DesktopEngineClient
   Future<void> clearAllData({required bool confirmed}) {
     return _serialized(() async {
       _desktopPerAppRevision = null;
+      _perAppStatus = null;
       final payload = ControlPayloadWriter()..boolean(1, confirmed);
       await _request(22, payload.takeBytes());
       await _transport.resetEventStream();
@@ -1683,6 +1763,7 @@ Duration requestTimeoutForPayload(int payloadField) {
       // allow another 15 seconds for validation, cache commit and IPC reporting.
       return const Duration(seconds: 195);
     case 54:
+    case 61:
       return const Duration(seconds: 30);
     default:
       return const Duration(seconds: 5);
