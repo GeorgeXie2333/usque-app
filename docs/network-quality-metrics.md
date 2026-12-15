@@ -499,6 +499,21 @@ from its queue. Cancellation or a terminal I/O error retires both directions
 and the egress lease. If the stack command queue is full, socket cleanup
 retries the close when space returns.
 
+During CONNECT-IP upload, the packet mux keeps one active transport send. If
+that send waits for capacity, the mux can still classify TUN packets in order
+and send DIRECT traffic to its gateway. Tunnel packets and DIRECT fallbacks
+wait in the next FIFO batch. The mux reserves room for the largest valid IP
+packet before each read, up to 64 packets and 256 KiB per batch. This bound
+includes the packet awaiting a DIRECT decision or an ordered retry. Staging
+occurs after dequeue from `TunToTransport` and before transport admission.
+It leaves the capacities of both measured queues unchanged.
+
+A full batch stops read-ahead. Fragments and a SYN that would replace a
+TCP mapping also wait for earlier admissions to protect their identifiers.
+The proxy and a prepared TUN batch compete for the next send. The mux skips
+cancelled attachments before admission and pauses mapping expiry while
+either batch owns routed packets. Prolonged congestion can still delay DIRECT.
+
 The packet mux keeps at most one pending DIRECT setup. Physical authorization
 does not block DIRECT or tunnel return delivery, proxy traffic or maintenance.
 Further TUN ingress waits in the existing bounded FIFO until that setup finishes;

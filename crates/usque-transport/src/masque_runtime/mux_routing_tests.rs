@@ -3,7 +3,7 @@ use super::*;
 use std::time::Duration;
 use tokio::time::timeout;
 
-fn tcp_packet(flags: u8, port: u16, incoming: bool, sequence: u32, ack: u32) -> Bytes {
+pub(super) fn tcp_packet(flags: u8, port: u16, incoming: bool, sequence: u32, ack: u32) -> Bytes {
     fn checksum(data: &[u8]) -> u16 {
         let mut sum: u32 = data
             .chunks(2)

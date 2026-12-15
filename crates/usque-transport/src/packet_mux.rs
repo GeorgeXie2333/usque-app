@@ -212,17 +212,40 @@ impl PacketMuxTable {
     /// direct gateway so a flow that fell back to MASQUE cannot switch paths
     /// on a later retransmission. The returned parse result can then be reused
     /// when routing the unchanged packet through MASQUE.
+    #[cfg(test)]
     pub(crate) fn inspect_outgoing(
         &mut self,
         origin: PacketOrigin,
         packet: &[u8],
     ) -> OutgoingPacketInspection {
+        self.inspect_for_admission(origin, packet, true)
+            .expect("an idle sender can replace TCP mappings")
+    }
+
+    /// A new SYN can retire a reverse mapping referenced by an unsent packet.
+    /// With work ahead of this packet, leave the old flow intact and retry in
+    /// order. Fragment IDs can also be recycled, so defer them at this boundary.
+    pub(crate) fn inspect_for_admission(
+        &mut self,
+        origin: PacketOrigin,
+        packet: &[u8],
+        idle: bool,
+    ) -> Option<OutgoingPacketInspection> {
         let parsed = ParsedPacket::parse(packet, Direction::Outgoing);
         let owned = match parsed.as_ref() {
-            Some(ParsedPacket::Flow { tuple, .. }) => {
-                self.retire_previous_tcp(origin, *tuple, packet);
+            Some(ParsedPacket::Flow { tuple, fragment }) => {
+                if !idle && fragment.is_some() {
+                    return None;
+                }
+                if let Some(key) = self.replaced_tcp(origin, *tuple, packet) {
+                    if !idle {
+                        return None;
+                    }
+                    self.retire_tcp(&key);
+                }
                 self.forward.contains_key(&flow_key(origin, *tuple))
             }
+            Some(ParsedPacket::Fragment(_)) if !idle => return None,
             Some(ParsedPacket::Fragment(fragment)) => self
                 .outgoing_fragments
                 .get(&OriginFragmentKey {
@@ -232,32 +255,35 @@ impl PacketMuxTable {
                 .is_some(),
             None => false,
         };
-        OutgoingPacketInspection {
+        Some(OutgoingPacketInspection {
             origin,
             parsed,
             owned,
-        }
+        })
     }
 
-    fn retire_previous_tcp(&mut self, origin: PacketOrigin, tuple: PacketTuple, packet: &[u8]) {
-        let Some(segment) = tuple
+    fn replaced_tcp(
+        &self,
+        origin: PacketOrigin,
+        tuple: PacketTuple,
+        packet: &[u8],
+    ) -> Option<FlowKey> {
+        let segment = tuple
             .tcp_segment(packet)
-            .filter(|segment| segment.initial_syn())
-        else {
-            return;
-        };
+            .filter(|segment| segment.initial_syn())?;
         let key = flow_key(origin, tuple);
-        if self
-            .forward
+        self.forward
             .get(&key)
             .is_some_and(|flow| flow.tcp.replaces(segment))
-        {
-            let previous = self.forward.remove(&key).expect("observed TCP mapping");
-            self.reverse.remove(&previous.wire);
-            // Only replacement admission scans this bounded queue. Removing
-            // its old entry prevents tuple churn from growing scan tombstones.
-            self.flow_scan.retain(|candidate| candidate != &key);
-        }
+            .then_some(key)
+    }
+
+    fn retire_tcp(&mut self, key: &FlowKey) {
+        let previous = self.forward.remove(key).expect("observed TCP mapping");
+        self.reverse.remove(&previous.wire);
+        // Only replacement admission scans this bounded queue. Removing
+        // its old entry prevents tuple churn from growing scan tombstones.
+        self.flow_scan.retain(|candidate| candidate != key);
     }
 
     pub(crate) fn route_outgoing(&mut self, origin: PacketOrigin, packet: &mut [u8]) -> bool {
@@ -305,7 +331,9 @@ impl PacketMuxTable {
             }
             return false;
         }
-        self.retire_previous_tcp(origin, tuple, packet);
+        if let Some(key) = self.replaced_tcp(origin, tuple, packet) {
+            self.retire_tcp(&key);
+        }
         let flow = flow_key(origin, tuple);
         if !self.forward.contains_key(&flow) && self.forward.len() >= self.flow_limit {
             if let Some(fragment) = fragment {
