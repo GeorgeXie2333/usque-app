@@ -25,6 +25,7 @@ pub struct MacSocketProtector {
 }
 struct Lease {
     agent: MacAgentClient,
+    purpose: p::MacosSocketPurpose,
     fence: p::MacosFence,
     id: u64,
     runtime: tokio::runtime::Handle,
@@ -32,12 +33,16 @@ struct Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let (agent, fence, id) = (self.agent.clone(), self.fence.clone(), self.id);
+        let purpose = self.purpose;
         self.runtime.spawn(async move {
             let _ = agent
-                .empty(Operation::ReleaseSocket(p::MacosReleaseSocket {
-                    fence: Some(fence),
-                    lease_id: id,
-                }))
+                .release_socket(
+                    p::MacosReleaseSocket {
+                        fence: Some(fence),
+                        lease_id: id,
+                    },
+                    purpose,
+                )
                 .await;
         });
     }
@@ -139,6 +144,7 @@ impl MacSocketProtector {
     ) -> Result<(std::os::fd::OwnedFd, DirectEgressLease, SocketAddr), String> {
         // The Agent serializes permit updates. Keep waiting candidates in the
         // caller's future so a lost race cannot enqueue more privileged work.
+        let queued = std::time::Instant::now();
         let admission = self.dial_queue.clone().lock_owned().await;
         if generation != self.fence.network || self.physical.borrow().generation != generation {
             return Err(STALE_GENERATION_REASON.into());
@@ -150,16 +156,20 @@ impl MacSocketProtector {
         let (info, fd, lease) = tokio::spawn(async move {
             let _admission = admission;
             let (info, fd) = agent
-                .descriptor(Operation::CreateSocket(p::MacosSocketRequest {
-                    fence: Some(fence.clone()),
-                    remote_endpoint: remote.to_string(),
-                    protocol: protocol.into(),
-                    purpose: purpose as i32,
-                }))
+                .descriptor_since(
+                    Operation::CreateSocket(p::MacosSocketRequest {
+                        fence: Some(fence.clone()),
+                        remote_endpoint: remote.to_string(),
+                        protocol: protocol.into(),
+                        purpose: purpose as i32,
+                    }),
+                    queued,
+                )
                 .await
                 .map_err(socket_setup_error)?;
             let lease = Lease {
                 agent,
+                purpose,
                 fence,
                 id: info.lease_id,
                 runtime: tokio::runtime::Handle::current(),

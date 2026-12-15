@@ -5,7 +5,11 @@ fn local_pair() -> (MacAgentClient, UnixStream) {
     let peer = darwin_fd::peer_identity(&socket).unwrap();
     let client = MacAgentClient {
         socket: Arc::new(socket),
-        connection: Arc::new(Mutex::new(Some(Connection { peer, sequence: 0 }))),
+        connection: Arc::new(Mutex::new(Some(Connection {
+            peer,
+            sequence: 0,
+            capacity_log: Default::default(),
+        }))),
     };
     (client, server)
 }
@@ -436,11 +440,26 @@ async fn a_capacity_error_with_a_descriptor_is_a_protocol_failure() {
 #[tokio::test]
 async fn protocol_and_guard_failures_still_close_the_owner_connection() {
     for (operation, failure, payload) in [
+        (
+            Operation::ReleaseSocket(Default::default()),
+            p::MacosFailure::Unspecified,
+            Some(Payload::Status(Default::default())),
+        ),
+        (
+            Operation::Status(p::Empty {}),
+            p::MacosFailure::Unspecified,
+            Some(Payload::Status(Default::default())),
+        ),
         (dial(), p::MacosFailure::RecoveryIncomplete, None),
         (dial(), p::MacosFailure::ProbeRejected, None),
         (dial(), p::MacosFailure::OwnershipConflict, None),
         (dial(), p::MacosFailure::NetworkChanged, None),
         (dial(), p::MacosFailure::Journal, None),
+        (
+            Operation::ReleaseSocket(Default::default()),
+            p::MacosFailure::RecoveryIncomplete,
+            None,
+        ),
         (dial(), p::MacosFailure::PfIncompatible, None),
         (
             Operation::Status(p::Empty {}),
@@ -495,6 +514,10 @@ async fn protocol_and_guard_failures_still_close_the_owner_connection() {
             );
         }
         assert!(client.connection.lock().unwrap().is_none());
+        assert_eq!(
+            client.status().await.unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
         server.join().unwrap();
     }
 }

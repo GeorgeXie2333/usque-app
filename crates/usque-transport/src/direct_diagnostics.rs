@@ -90,14 +90,14 @@ pub(crate) struct DirectGatewayDiagnostics {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct LogLimit {
+pub(crate) struct LogLimit {
     last_logged: Option<Instant>,
     suppressed: u64,
 }
 
 impl LogLimit {
     /// Returns the number suppressed since the previous emitted event.
-    fn admit(&mut self, now: Instant) -> Option<u64> {
+    pub(crate) fn admit(&mut self, now: Instant) -> Option<u64> {
         if self
             .last_logged
             .is_some_and(|last| now.saturating_duration_since(last) < LOG_INTERVAL)

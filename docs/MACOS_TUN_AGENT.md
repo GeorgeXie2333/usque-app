@@ -63,6 +63,16 @@ for existing traffic, lease releases, Status and Disconnect. A new request
 can use a slot once release is confirmed. A generic I/O error, uncertain
 permit removal or malformed response cannot grant this exception.
 
+For a lost session, start with the first `fatal=true` Agent request. The
+Engine records the operation, socket purpose when applicable, typed failure
+or I/O category, sequence, queue wait and RPC duration, including asynchronous
+socket releases. A later `NotConnected` means the shared client was already
+closed. Capacity refusals report the full lease count and limit, with repeats
+summarized per connection. The `tun_start` field distinguishes `initial`,
+`guarded_resume` and `rebuild`. A fresh Prepare cannot take over a retained
+transaction, so a series of fresh starts alone does not prove retention.
+No request body, peer address, session identifier or descriptor is logged.
+
 Kill Switch retains the guard after Engine/IPC loss. Reconnection by the same
 user transfers the session through a persisted successor fence while keeping
 protection. Another user cannot take over. GUI exit, Engine exit and explicit

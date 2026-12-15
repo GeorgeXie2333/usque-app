@@ -110,6 +110,8 @@ pub mod macos_agent;
 mod macos_agent_runtime;
 #[cfg(target_os = "macos")]
 pub mod macos_ipc;
+#[cfg(any(target_os = "macos", test))]
+mod macos_rpc;
 #[cfg(target_os = "macos")]
 pub mod macos_runtime;
 #[cfg(target_os = "macos")]
@@ -2743,6 +2745,9 @@ impl ControlService {
         let macos_dial_request = startup_wake
             .filter(|_| profile.frontends.tunnel)
             .map(|wake| (wake, profile.clone()));
+        #[cfg(target_os = "macos")]
+        let rebuilding = self.state.lock().await.snapshot().phase == ConnectionPhase::Reconnecting
+            || (startup_wake.is_some() && !restart_exhausted_recovery);
         self.attach_proxy_auth(&mut profile).await?;
 
         let continuous = self.continuous_requested(profile_id).await;
@@ -3074,6 +3079,7 @@ impl ControlService {
                         Arc::clone(&pin_refresher),
                         Arc::new(geo_policy.clone()),
                         macos_agent_runtime::Startup {
+                            rebuilding,
                             gate: usque_transport::VpnGateStart {
                                 continuous,
                                 selected: selected_gate,

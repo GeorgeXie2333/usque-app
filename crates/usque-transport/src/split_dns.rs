@@ -620,11 +620,14 @@ impl SplitDnsResolver {
                         .record_direct_dns_failure(error.quality_reason(), timed_out);
                 }
                 complete_queue_entry(&mut direct_queue_entry);
-                tracing::debug!(
-                    reason_code = if timed_out { "timeout" } else { "query_failed" },
-                    ?route,
-                    "Split DNS query failed"
-                );
+                // Physical failures already log their precise, rate-limited stage.
+                if route == QueryRoute::Tunnel || self.protector.direct_dns_resolver().is_some() {
+                    tracing::debug!(
+                        reason_code = if timed_out { "timeout" } else { "query_failed" },
+                        ?route,
+                        "Split DNS query failed"
+                    );
+                }
                 error_response(query_bytes, RCODE_SERVFAIL)
             }
         }
@@ -2504,7 +2507,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn policy() -> GeoDirectPolicy {
+    pub(crate) fn policy() -> GeoDirectPolicy {
         GeoDirectPolicy::with_classifier(Arc::new(Classifier), [CountryCode::parse("CN").unwrap()])
     }
 

@@ -154,6 +154,12 @@ If all servers fail, the built-in resolver returns SERVFAIL for the affected
 question. This does not change proxy routing fallback or the destination of
 an application's own DNS query.
 
+Physical DNS debug events identify the failed stage (socket preparation,
+send, receive, TCP connect or exchange, or response validation), attempt
+number and elapsed milliseconds. Repeated failures are rate-limited by
+stage. A socket setup timeout can occur before any DNS packet is sent.
+These events include neither the question nor the server address.
+
 Encrypted DNS uses separate limits.
 
 - At most four encrypted DNS sockets/connections, including connecting,

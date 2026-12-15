@@ -1084,6 +1084,8 @@ fn is_public_numeric_key(key: &str) -> bool {
         key,
         "sequence"
             | "elapsed_ms"
+            | "queue_wait_ms"
+            | "active_leases"
             | "duration_ms"
             | "received_frames"
             | "sent_frames"
@@ -1178,6 +1180,43 @@ pub fn project_public_log(bytes: &[u8]) -> Vec<u8> {
                 }
                 let text = value.as_str()?;
                 let safe = match key.as_str() {
+                    "agent_operation" => matches!(
+                        text,
+                        "status"
+                            | "prepare"
+                            | "configure"
+                            | "commit"
+                            | "disconnect"
+                            | "open_tun"
+                            | "create_socket"
+                            | "release_socket"
+                            | "resume"
+                            | "set_endpoint_candidates"
+                            | "suspend"
+                            | "acquire_proxy"
+                            | "release_proxy"
+                            | "recover_proxy"
+                            | "set_hostname_endpoint_candidates"
+                            | "acquire_probe_lease"
+                            | "release_probe_lease"
+                    ),
+                    "agent_failure" => {
+                        usque_ipc::agent_v1::MacosFailure::from_str_name(text).is_some()
+                    }
+                    "socket_purpose" => {
+                        usque_ipc::agent_v1::MacosSocketPurpose::from_str_name(text).is_some()
+                    }
+                    "tun_start" => matches!(text, "initial" | "guarded_resume" | "rebuild"),
+                    "dns_stage" => matches!(
+                        text,
+                        "UdpSocket"
+                            | "UdpSend"
+                            | "UdpReceive"
+                            | "TcpSocket"
+                            | "TcpConnect"
+                            | "TcpExchange"
+                            | "Validate"
+                    ),
                     "gate_event" | "recovery_event" => LOG_EVENT_CODES.contains(&text),
                     "event_type" => {
                         usque_core::diagnostics_contract_generated::EVENT_TYPES.contains(&text)
@@ -1229,6 +1268,11 @@ pub fn project_public_log(bytes: &[u8]) -> Vec<u8> {
                             | "direct_rewrite_failed"
                             | "direct_flow_failed"
                             | "direct_return_queue_full"
+                            | "socket_protect_failed"
+                            | "connect_failed"
+                            | "invalid_response"
+                            | "network_changed"
+                            | "cancelled"
                             | "timeout"
                             | "query_failed"
                     ),
@@ -1792,6 +1836,34 @@ mod tests {
         );
         let projected: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(projected["fields"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dns_and_macos_projection_denies_unrecognized_values_and_private_context() {
+        let event = serde_json::json!({"fields":{
+            "dns_stage":"UdpReceive", "reason_code":"timeout", "attempt":2,
+            "elapsed_ms":2000, "tun_start":"guarded_resume",
+            "agent_operation":"release_socket private.test",
+            "agent_failure":"MACOS_FAILURE_STALE_FENCE private.test",
+            "socket_purpose":"private.test", "remote":"192.0.2.1:53",
+            "session_id":"private", "fd":87, "queue_wait_ms":"private", "active_leases":[2]
+        }});
+        let projected: Value =
+            serde_json::from_slice(&project_public_log(&serde_json::to_vec(&event).unwrap()))
+                .unwrap();
+        assert_eq!(
+            projected["fields"],
+            serde_json::json!({
+                "dns_stage":"UdpReceive", "reason_code":"timeout", "attempt":2, "elapsed_ms":2000, "tun_start":"guarded_resume"
+            })
+        );
+        let invalid = project_public_log(
+            br#"{"fields":{"dns_stage":"private","tun_start":"private","reason_code":"private"}}"#,
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&invalid).unwrap()["fields"],
+            serde_json::json!({})
+        );
     }
 
     #[test]

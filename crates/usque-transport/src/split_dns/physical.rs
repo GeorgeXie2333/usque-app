@@ -5,10 +5,42 @@ use super::{
     QueryTransport, SocketProtector, exchange_tcp, parse_query, response_is_truncated,
     validate_resolver_response, validate_response,
 };
+use crate::direct_diagnostics::LogLimit;
 use crate::socket::{LeasedIo, PhysicalSocketPurpose, connected_peer_matches, send_udp_to};
 use std::net::SocketAddr;
+use std::sync::{LazyLock, Mutex};
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, timeout_at};
+
+#[derive(Clone, Copy, Debug)]
+enum Stage {
+    UdpSocket,
+    UdpSend,
+    UdpReceive,
+    TcpSocket,
+    TcpConnect,
+    TcpExchange,
+    Validate,
+}
+
+impl Stage {
+    fn failure(self, error: DirectDnsError, index: usize, start: Instant) {
+        // Bound repetition independently for each stage. A dead server must
+        // not hide a subsequent failure during socket preparation.
+        const STAGES: usize = Stage::Validate as usize + 1;
+        static LIMITS: LazyLock<Mutex<[LogLimit; STAGES]>> =
+            LazyLock::new(|| Mutex::new([LogLimit::default(); STAGES]));
+        let admitted = LIMITS.lock().unwrap_or_else(|e| e.into_inner())[self as usize]
+            .admit(std::time::Instant::now());
+        if let Some(suppressed_count) = admitted {
+            tracing::debug!(
+                dns_stage = ?self, reason_code = %error, attempt = index + 1,
+                elapsed_ms = start.elapsed().as_millis() as u64, suppressed_count,
+                "Physical DNS attempt failed"
+            );
+        }
+    }
+}
 
 pub(crate) async fn physical_wire_query(
     protector: &dyn SocketProtector,
@@ -44,35 +76,42 @@ pub(super) async fn query(
             },
         };
         attempt.check()?;
+        let mut stage = Stage::Validate;
         let result = timeout_at(deadline, async {
             let response = match transport {
                 QueryTransport::Udp => {
-                    let udp = attempt.udp(wire).await?;
+                    let udp = attempt.udp(wire, &mut stage).await?;
+                    stage = Stage::Validate;
                     validate_response(&parsed, &udp)
                         .map_err(|_| DirectDnsError::InvalidResponse)?;
                     if response_is_truncated(&udp) {
                         attempt.check()?;
-                        attempt.tcp(wire).await?
+                        attempt.tcp(wire, &mut stage).await?
                     } else {
                         udp
                     }
                 }
-                QueryTransport::Tcp => attempt.tcp(wire).await?,
+                QueryTransport::Tcp => attempt.tcp(wire, &mut stage).await?,
             };
+            stage = Stage::Validate;
             validate_resolver_response(wire, &response)
                 .map_err(|_| DirectDnsError::InvalidResponse)?;
             Ok(response)
         })
         .await
         .unwrap_or(Err(DirectDnsError::Timeout));
-        attempt.check_generation()?;
-        match result {
+        let result = attempt.check_generation().and(result);
+        last = match result {
             Ok(response) if Instant::now() < deadline => return Ok(response),
-            Ok(_) => last = DirectDnsError::Timeout,
-            Err(error @ (DirectDnsError::Cancelled | DirectDnsError::NetworkChanged)) => {
-                return Err(error);
-            }
-            Err(error) => last = error,
+            Ok(_) => DirectDnsError::Timeout,
+            Err(error) => error,
+        };
+        stage.failure(last, index, now);
+        if matches!(
+            last,
+            DirectDnsError::NetworkChanged | DirectDnsError::Cancelled
+        ) {
+            return Err(last);
         }
     }
     Err(last)
@@ -109,7 +148,8 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    async fn udp(&self, wire: &[u8]) -> Result<Vec<u8>, DirectDnsError> {
+    async fn udp(&self, wire: &[u8], stage: &mut Stage) -> Result<Vec<u8>, DirectDnsError> {
+        *stage = Stage::UdpSocket;
         let (socket, _lease) = self
             .protector
             .prepare_udp(
@@ -122,12 +162,14 @@ impl Attempt<'_> {
         let socket =
             UdpSocket::from_std(socket).map_err(|_| DirectDnsError::SocketProtectFailed)?;
         self.check()?;
+        *stage = Stage::UdpSend;
         let sent = send_udp_to(&socket, wire, self.server)
             .await
             .map_err(|_| DirectDnsError::QueryFailed)?;
         if sent != wire.len() {
             return Err(DirectDnsError::QueryFailed);
         }
+        *stage = Stage::UdpReceive;
         let mut response = vec![0; MAX_UDP_MESSAGE];
         let (n, peer) = socket
             .recv_from(&mut response)
@@ -140,7 +182,8 @@ impl Attempt<'_> {
         Ok(response)
     }
 
-    async fn tcp(&self, wire: &[u8]) -> Result<Vec<u8>, DirectDnsError> {
+    async fn tcp(&self, wire: &[u8], stage: &mut Stage) -> Result<Vec<u8>, DirectDnsError> {
+        *stage = Stage::TcpSocket;
         let (socket, lease) = self
             .protector
             .prepare_tcp(
@@ -151,11 +194,13 @@ impl Attempt<'_> {
             .await
             .map_err(|_| DirectDnsError::SocketProtectFailed)?;
         self.check()?;
+        *stage = Stage::TcpConnect;
         let stream = socket
             .connect(self.server)
             .await
             .map_err(|_| DirectDnsError::ConnectFailed)?;
         self.check()?;
+        *stage = Stage::TcpExchange;
         exchange_tcp(LeasedIo::new(stream, lease), wire)
             .await
             .map_err(|_| DirectDnsError::QueryFailed)
@@ -178,7 +223,7 @@ pub(crate) async fn direct_udp(
         server,
         context,
     };
-    timeout_at(context.deadline, attempt.udp(wire))
+    timeout_at(context.deadline, attempt.udp(wire, &mut Stage::UdpSocket))
         .await
         .unwrap_or(Err(DirectDnsError::Timeout))
         .map_err(|error| error.to_string())
