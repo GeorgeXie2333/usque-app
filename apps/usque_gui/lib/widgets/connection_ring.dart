@@ -7,6 +7,7 @@ import '../core/connection_presentation.dart';
 import '../core/usque_motion.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
+import 'tv_input_scope.dart';
 
 /// The connection instrument.
 ///
@@ -210,6 +211,7 @@ class _PowerButtonState extends State<_PowerButton> {
     final ThemeData theme = Theme.of(context);
     final UsqueTokens tokens = UsqueTokens.of(context);
     final bool enabled = widget.onPressed != null;
+    final tv = TvInputScope.enabled(context);
     final Color background = widget.engaged
         ? theme.colorScheme.surfaceContainerHigh
         : theme.colorScheme.primary;
@@ -219,14 +221,14 @@ class _PowerButtonState extends State<_PowerButton> {
 
     // D-pad and keyboard focus gets a detached halo: an outline flush with a
     // primary fill would vanish, so a gap of page colour separates them. The
-    // halo and the lift are paint-only, so focus never moves the layout.
+    // halo is enough on TV, where moving focus should keep the dial still.
     final bool focused = enabled && _focused;
     final double focusScale = math.max(1, widget.contentScale);
 
     return AnimatedScale(
       scale: _pressed
           ? 0.97
-          : focused
+          : focused && !tv
           ? 1.04
           : 1,
       duration: UsqueMotion.of(context, UsqueMotion.fast),
@@ -270,6 +272,7 @@ class _PowerButtonState extends State<_PowerButton> {
             ),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
+              autofocus: enabled && tv,
               onTap: widget.onPressed,
               onHighlightChanged: (value) => setState(() => _pressed = value),
               onHover: (value) => setState(() => _hovered = value),
