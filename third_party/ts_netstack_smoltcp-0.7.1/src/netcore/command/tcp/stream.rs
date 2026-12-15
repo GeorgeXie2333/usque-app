@@ -34,6 +34,23 @@ pub enum Command {
         remote_endpoint: SocketAddr,
     },
 
+    /// Outgoing SOCKS UDP control stream. Charge the same total budget.
+    ConnectControl {
+        /// Local source endpoint.
+        local_endpoint: SocketAddr,
+        /// Remote proxy endpoint.
+        remote_endpoint: SocketAddr,
+    },
+
+    /// An aggregate stream may use a larger transmit window if the preferred
+    /// and overall budgets both permit it.
+    ConnectCarrier {
+        /// Local source endpoint.
+        local_endpoint: SocketAddr,
+        /// Remote tunnel endpoint.
+        remote_endpoint: SocketAddr,
+    },
+
     /// Receive data incoming on the socket.
     ///
     /// Blocks until at least one byte can be received (or the remote closes its end of the
@@ -79,6 +96,8 @@ impl Debug for Command {
                 .field("local_endpoint", local_endpoint)
                 .field("remote_endpoint", remote_endpoint)
                 .finish(),
+            Self::ConnectControl { .. } => f.write_str("ConnectControl"),
+            Self::ConnectCarrier { .. } => f.write_str("ConnectCarrier"),
             Self::Recv { max_len } => f.debug_struct("Recv").field("max_len", max_len).finish(),
             Self::Send { buf } => f.debug_struct("Send").field("buf_len", &buf.len()).finish(),
             Self::Close => f.write_str("Close"),

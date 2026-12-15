@@ -2,6 +2,54 @@ use super::*;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
+#[test]
+fn chain_failure_source_requires_live_evidence_and_survives_cleanup() {
+    use GateFailureSource::{Local, ProxyNode, Warp};
+    use GateStage::*;
+    let legacy = serde_json::to_value(GateStatus::default()).unwrap();
+    assert!(legacy.get("failure_source").is_none());
+    assert_eq!(
+        serde_json::from_value::<GateStatus>(legacy)
+            .unwrap()
+            .failure_source,
+        None
+    );
+    for (stage, warp, source, wire) in [
+        (ConnectingWarp, "connecting", Warp, "warp"),
+        (Negotiating, "connected", ProxyNode, "proxy_node"),
+        (Reconnecting, "connected", ProxyNode, "proxy_node"),
+        (ConnectingServer, "error", Warp, "warp"),
+        (ConfiguringNetwork, "connected", Local, "local"),
+    ] {
+        let mut status = GateStatus {
+            stage,
+            warp_stage: Some(warp.into()),
+            ..Default::default()
+        };
+        assert_eq!(status.failure_source_for_attempt(), Some(source));
+        status.mark_error(GateFailure::Transport, status.failure_source_for_attempt());
+        status.warp_stage = Some("disconnected".into());
+        status.mark_error(GateFailure::Transport, None);
+        assert_eq!(status.failure_source_for_attempt(), Some(source));
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["failure_source"], wire);
+        assert_eq!(serde_json::from_value::<GateStatus>(json).unwrap(), status);
+    }
+    for (stage, warp) in [
+        (Error, Some("disconnected")),
+        (Error, Some("error")),
+        (ConnectingServer, None),
+        (Connected, Some("connected")),
+    ] {
+        let status = GateStatus {
+            stage,
+            warp_stage: warp.map(str::to_owned),
+            ..Default::default()
+        };
+        assert_eq!(status.failure_source_for_attempt(), None);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
     #[test]

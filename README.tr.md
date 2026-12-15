@@ -220,6 +220,7 @@ VPN/TUN (Windows, Linux, Android ve arka plan servisi kurulduktan sonra macOS'ta
 - **Masaüstü (Windows, Linux, macOS):** Windows; durum rozetli sistem tepsisi ve sanal ağ bağdaştırıcısı/sistem proxy'si anahtarları, arka plan bildirimleri (5 saniyeden uzun yeniden bağlanma, bağlantı hatası ve bildirilen bir kesinti sonrası kurtarma), tek örnek etkinleştirme, başlangıçta çalıştırma, tepsiye kapatma, pencere konumunu hatırlama ve kısayollar (**Ctrl+1–4** sayfalar, **Ctrl+S** değişiklikleri uygula, **F5** VPN Gate veya tanılamayı yenile; bkz. [tepsi ve klavye kontrolleri](docs/INSTALLATION.md#tray-and-keyboard-controls)) sunar. Linux, GNOME/KDE/Cinnamon/DDE entegrasyonunu ve systemd arka plan servisini destekler; macOS pencere boyutunu ve konumunu korur ve yerel menü çubuğuyla çalışır.
 - **Android:** Hızlı Ayarlar kutucuğu, başlatıcı kısayolları, önyükleme kurtarma ve TV gezinmesi.
 - **Android uygulama başına proxy** hesaplar genelinde tüm uygulamaya uygulanır. **Tüm uygulamalar VPN kullanır**, **Yalnızca seçilen uygulamaları proxy'le** (yeni kurulan uygulamalar seçilmelidir) veya **Seçilen uygulamaları hariç tut** (seçilen uygulamalar Usque'nin DNS, reklam (Ads) veya yönlendirme kuralları olmadan doğrudan bağlanır; yeni kurulanlar dahil diğer tüm uygulamalar VPN'i kullanır) seçeneklerinden birini seçin. Her mod kendi uygulama listesini korur. Android **VPN'si olmayan bağlantıları engelle** açıkken VPN dışındaki uygulamalar tüneli atlamak yerine engellenir.
+- [Windows uygulama başına proxy](docs/DESKTOP_PER_APP.md) ile yalnızca geçerli VPN oturumunda belirli masaüstü programlarına doğrudan bağlantı izni verebilirsiniz. Listede olmayan programlar tüneli kullanmaya devam eder. Kill Switch açıkken bile doğrudan bağlandığınız siteler normal genel IP adresinizi görebilir. Çift yığınlı CONNECT-IP tüneli, tünel üzerinden DNS ve Kill Switch gerekir. Windows’ta IPv4 ve IPv6 yönlendirme ilkeleri etkin olmalıdır. Listeyi kaydetmek tek başına yönlendirmeyi değiştirmez.
 - **Her yerde:** açık ve koyu temalarla yirmi bir dil.
 
 ## Gizlilik ve güvenlik
@@ -301,6 +302,7 @@ Kurulum ve pratik eğitimler için [Wiki](https://github.com/GeorgeXie2333/usque
 | WARP tüneli üzerinden Proton VPN'e bağlanma | [MASQUE üzerinden WireGuard eğitimi](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) |
 | Yerel kalite kontrollerini anlama | [Network Doctor](docs/network-doctor.md) |
 | Değişiklikleri güvenle derleme ve test etme | [Katkıda Bulunma](CONTRIBUTING.md) |
+| Codex veya Claude Code ile geliştirmeye katkıda bulunma | [Usque App geliştirme becerileri](plugins/usque-app/README.md) |
 | Gerçekleştirim ve doğrulama durumunu anlama | [Gerçekleştirim durumu](docs/IMPLEMENTATION.md) |
 | Resmi bir sürümü sürdürme | [Sürüm süreci](docs/RELEASE.md) |
 

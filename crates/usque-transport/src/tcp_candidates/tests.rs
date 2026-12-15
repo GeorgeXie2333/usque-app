@@ -389,6 +389,39 @@ async fn resolution_time_counts_against_the_overall_connect_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn late_a_budget_denial_keeps_the_original_proxy_attempt_and_prevents_expansion() {
+    let dialer = Dialer::new([
+        (v6(), Behavior(ms(150), Ok(()))),
+        (v4(1), Behavior(Duration::ZERO, Err(DialError::Budget))),
+        (v4(2), Behavior(Duration::ZERO, Ok(()))),
+    ]);
+    let resolution = CandidateResolution::test_queries(
+        async {
+            tokio::time::sleep(ms(50)).await;
+            Ok(vec![v4(1), v4(2)])
+        },
+        async { Ok(vec![v6()]) },
+    );
+    let started = Instant::now();
+    let (stream, winner) = race_candidates(
+        dialer.clone(),
+        resolution,
+        1080,
+        deadline(),
+        &CancellationToken::new(),
+        DialPlan::ProxyEndpoint(FlowClass::Business),
+    )
+    .await
+    .unwrap();
+    assert_eq!(winner.ip(), v6());
+    assert_eq!(started.elapsed(), ms(175));
+    assert_eq!(dialer.state.calls.lock().unwrap().len(), 2);
+    assert_eq!(dialer.state.peak.load(Ordering::SeqCst), 2);
+    drop(stream);
+    assert_eq!(dialer.state.live.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn budget_exhaustion_stops_expansion_without_killing_an_existing_attempt() {
     let dialer = Dialer::new([
         (v4(1), Behavior(ms(600), Ok(()))),

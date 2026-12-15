@@ -134,8 +134,8 @@ mod windows_main {
                 validate_pipe_creation,
             },
             service_config::{
-                NoopServiceStartModeController, PRESHUTDOWN_TIMEOUT_MS, ServiceStartModeController,
-                WindowsServiceStartModeController,
+                NoopServiceStartModeController, PRESHUTDOWN_TIMEOUT_MS, SERVICE_NAME,
+                ServiceStartModeController, WindowsServiceStartModeController,
             },
             state_security::{
                 UninstallStateOutcome, finalize_uninstall_state, secure_agent_state_path,
@@ -155,7 +155,6 @@ mod windows_main {
         },
     };
 
-    const SERVICE_NAME: &str = "UsqueAgent";
     // Leave time to publish STOPPED before SCM's 30-second preshutdown limit.
     const SHUTDOWN_RECOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 

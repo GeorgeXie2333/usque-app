@@ -14,7 +14,7 @@ use crate::{
         BackendError, PrivilegedBackend, StepOutput, StepParameter, SystemProxySettings,
         TunnelInspection,
     },
-    journal::{MutationKind, MutationReceipt, MutationState, RecoveryJournal},
+    journal::{MutationKind, MutationReceipt, MutationState, RecoveryJournal, RestrictedDevice},
     plan::ValidatedTunnelPlan,
     windows::{
         network,
@@ -32,13 +32,28 @@ pub struct WindowsBackend {
 struct BackendInner {
     resources: Mutex<WindowsResources>,
     removal: Mutex<Option<(Uuid, wintun::AdapterRemovalState)>>,
+    restricted_removal: Mutex<Option<(Uuid, wintun::AdapterRemovalState)>>,
+}
+
+struct OwnedPump<T> {
+    session_id: Uuid,
+    ring_capacity: u32,
+    pump: T,
+}
+
+impl<T> OwnedPump<T> {
+    fn matches(&self, receipt: &MutationReceipt) -> bool {
+        matches!(receipt, MutationReceipt::PacketSession { session_id, ring_capacity }
+            if !session_id.is_nil() && *session_id == self.session_id && *ring_capacity == self.ring_capacity)
+    }
 }
 
 #[derive(Default)]
 struct WindowsResources {
     library: Option<Arc<WintunLibrary>>,
     adapter: Option<WintunAdapter>,
-    pump: Option<PacketPump>,
+    pump: Option<OwnedPump<PacketPump>>,
+    restricted: Option<(RestrictedDevice, WintunAdapter)>,
     session_guard: Option<wfp::SessionGuard>,
 }
 
@@ -51,10 +66,12 @@ impl WindowsBackend {
         Ok(Self {
             inner: Arc::new(BackendInner {
                 removal: Mutex::new(None),
+                restricted_removal: Mutex::new(None),
                 resources: Mutex::new(WindowsResources {
                     library: Some(library),
                     adapter: None,
                     pump: None,
+                    restricted: None,
                     session_guard: None,
                 }),
             }),
@@ -85,6 +102,7 @@ impl WindowsBackend {
             endpoint_preset_leases: true,
             dynamic_hostname_endpoint_leases: true,
             connected_endpoint_probe_leases: true,
+            windows_application_ingress: wfp::connection_policy::exports_available(),
             linux_tun: false,
             nftables_kill_switch: false,
             unix_fd_transfer: false,
@@ -143,11 +161,12 @@ impl PrivilegedBackend for WindowsBackend {
     async fn inspect_guard_policy(
         &self,
         receipt: &MutationReceipt,
-        persistent: bool,
+        plan: &ValidatedTunnelPlan,
     ) -> Result<bool, BackendError> {
         let receipt = receipt.clone();
+        let plan = plan.clone();
         tokio::task::spawn_blocking(move || {
-            wfp::policy_present(&receipt, persistent).map_err(wfp_backend_error)
+            wfp::policy_present(&receipt, &plan).map_err(wfp_backend_error)
         })
         .await
         .map_err(|_| backend_error("guard policy inspection failed"))?
@@ -188,11 +207,13 @@ impl PrivilegedBackend for WindowsBackend {
                 return Err(BackendError::AdapterIdentity);
             };
             let resources = lock_resources(&inner)?;
-            if resources.pump.is_some()
+            if *interface_luid == 0
+                || resources.pump.is_some()
+                || resources.restricted.is_some()
                 || !resources
                     .adapter
                     .as_ref()
-                    .is_some_and(|adapter| adapter.luid() == *interface_luid)
+                    .is_some_and(|adapter| adapter.matches_receipt(&receipt))
             {
                 return Ok(false);
             }
@@ -204,6 +225,57 @@ impl PrivilegedBackend for WindowsBackend {
         })
         .await
         .map_err(|_| backend_error("device inspection worker failed"))?
+    }
+
+    async fn create_restricted_device(
+        &self,
+        primary: &MutationReceipt,
+        intent: RestrictedDevice,
+    ) -> Result<(u64, u32), BackendError> {
+        let inner = Arc::clone(&self.inner);
+        let primary = primary.clone();
+        tokio::task::spawn_blocking(move || create_restricted_sync(&inner, &primary, intent))
+            .await
+            .map_err(|_| backend_error("restricted adapter worker failed"))?
+    }
+
+    #[cfg(windows)]
+    fn application_queue(
+        &self,
+        primary: &MutationReceipt,
+        grant: crate::journal::ApplicationIngress,
+    ) -> Result<super::packet_session::ApplicationQueue, BackendError> {
+        let resources = lock_resources(&self.inner)?;
+        let adapter = resources
+            .adapter
+            .as_ref()
+            .ok_or(BackendError::AdapterIdentity)?;
+        let pump = resources
+            .pump
+            .as_ref()
+            .ok_or(BackendError::AdapterIdentity)?;
+        if resources.restricted.is_some()
+            || !adapter.matches_receipt(primary)
+            || grant.state != crate::journal::IngressState::Preparing
+            || !matches!(primary,MutationReceipt::WintunAdapter{adapter_guid,interface_luid,..}
+                if *adapter_guid==grant.primary.device_id&&*interface_luid!=0)
+            || pump.session_id != grant.session_id
+            || grant.session_id.is_nil()
+            || pump.pump.terminal_error().is_some()
+        {
+            return Err(BackendError::AdapterIdentity);
+        }
+        adapter.verified_luid().map_err(wintun_backend_error)?;
+        pump.pump
+            .application_queue(grant.labels().ok_or(BackendError::AdapterIdentity)?)
+            .map_err(|_| BackendError::AdapterIdentity)
+    }
+
+    async fn retire_restricted_device(&self, device: RestrictedDevice) -> Result<(), BackendError> {
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || retire_restricted_sync(&inner, device))
+            .await
+            .map_err(|_| backend_error("restricted adapter retirement worker failed"))?
     }
 
     async fn plan_step(
@@ -232,6 +304,7 @@ impl PrivilegedBackend for WindowsBackend {
             MutationKind::EndpointBypass => network::plan_endpoint_bypass(
                 &plan.endpoint_candidates,
                 &plan.control_api_candidates,
+                live_interfaces(&self.inner)?,
             )
             .map_err(network_backend_error),
             MutationKind::KillSwitch => {
@@ -250,8 +323,7 @@ impl PrivilegedBackend for WindowsBackend {
                     .map_err(|error| backend_error(error.to_string()))
             }
             MutationKind::DefaultRoutes => {
-                let interface_luid = current_adapter_luid(&self.inner)?;
-                network::plan_default_routes(interface_luid, plan)
+                network::plan_default_routes(live_interfaces(&self.inner)?, plan)
                     .map_err(|error| backend_error(error.to_string()))
             }
             MutationKind::SystemProxy => Err(unavailable("system proxy")),
@@ -264,12 +336,26 @@ impl PrivilegedBackend for WindowsBackend {
         plan: &ValidatedTunnelPlan,
         caller: &AuthenticatedCaller,
     ) -> Result<(MutationReceipt, StepOutput), BackendError> {
+        self.apply_step_with_adapter(receipt, plan, caller, None)
+            .await
+    }
+
+    async fn apply_step_with_adapter(
+        &self,
+        receipt: MutationReceipt,
+        plan: &ValidatedTunnelPlan,
+        caller: &AuthenticatedCaller,
+        adapter: Option<&MutationReceipt>,
+    ) -> Result<(MutationReceipt, StepOutput), BackendError> {
         let inner = Arc::clone(&self.inner);
         let plan = plan.clone();
         let caller = caller.clone();
-        tokio::task::spawn_blocking(move || apply_sync(&inner, receipt, &plan, &caller))
-            .await
-            .map_err(|error| backend_error(format!("privileged worker failed: {error}")))?
+        let adapter = adapter.cloned();
+        tokio::task::spawn_blocking(move || {
+            apply_sync(&inner, receipt, &plan, &caller, adapter.as_ref())
+        })
+        .await
+        .map_err(|error| backend_error(format!("privileged worker failed: {error}")))?
     }
 
     async fn restore_step(&self, receipt: &MutationReceipt) -> Result<(), BackendError> {
@@ -366,6 +452,10 @@ impl PrivilegedBackend for WindowsBackend {
 }
 
 fn inspect_tunnel_sync(journal: &RecoveryJournal) -> Result<TunnelInspection, BackendError> {
+    // A restricted device is never reattached across Agent epochs.
+    if journal.restricted_device.is_some() {
+        return Ok(TunnelInspection::NeedsRecovery);
+    }
     let plan = journal
         .plan
         .as_ref()
@@ -411,7 +501,7 @@ fn inspect_tunnel_sync(journal: &RecoveryJournal) -> Result<TunnelInspection, Ba
         else {
             return Ok(TunnelInspection::NeedsRecovery);
         };
-        if !wfp::policy_present(&step.receipt, plan.kill_switch).map_err(wfp_backend_error)? {
+        if !wfp::policy_present(&step.receipt, plan).map_err(wfp_backend_error)? {
             return Ok(TunnelInspection::NeedsRecovery);
         }
     }
@@ -423,7 +513,33 @@ fn apply_sync(
     receipt: MutationReceipt,
     plan: &ValidatedTunnelPlan,
     caller: &AuthenticatedCaller,
+    adapter: Option<&MutationReceipt>,
 ) -> Result<(MutationReceipt, StepOutput), BackendError> {
+    if !matches!(
+        receipt,
+        MutationReceipt::WintunAdapter { .. }
+            | MutationReceipt::WfpMetadata { .. }
+            | MutationReceipt::SystemProxy { .. }
+    ) {
+        let expected = adapter.ok_or(BackendError::AdapterIdentity)?;
+        let resources = lock_resources(inner)?;
+        let live = resources
+            .adapter
+            .as_ref()
+            .ok_or(BackendError::AdapterIdentity)?;
+        if !live.matches_receipt(expected)
+            || !matches!(expected, MutationReceipt::WintunAdapter { interface_luid, .. } if *interface_luid != 0)
+        {
+            return Err(BackendError::AdapterIdentity);
+        }
+        if matches!(
+            receipt,
+            MutationReceipt::InterfaceConfiguration { .. } | MutationReceipt::Dns { .. }
+        ) {
+            validate_adapter_dependency(&receipt, expected)?;
+            live.verified_luid().map_err(wintun_backend_error)?;
+        }
+    }
     match receipt {
         other @ MutationReceipt::WfpMetadata { .. } => Ok((
             wfp::apply_metadata(other).map_err(wfp_backend_error)?,
@@ -454,7 +570,10 @@ fn apply_sync(
             ring_capacity,
         } => apply_packet_session(inner, session_id, ring_capacity, caller),
         other @ MutationReceipt::EndpointBypass { .. } => {
-            apply_enriched(other, network::apply_endpoint_bypass)
+            let managed = live_interfaces(inner)?;
+            apply_enriched(other, |receipt| {
+                network::apply_endpoint_bypass(receipt, managed)
+            })
         }
         other @ MutationReceipt::InterfaceConfiguration { .. } => {
             apply_enriched(other, |receipt| {
@@ -467,7 +586,10 @@ fn apply_sync(
             Ok((receipt, StepOutput::default()))
         }
         other @ MutationReceipt::DefaultRoutes { .. } => {
-            apply_enriched(other, network::apply_default_routes)
+            let managed = live_interfaces(inner)?;
+            apply_enriched(other, |receipt| {
+                network::apply_default_routes(receipt, managed)
+            })
         }
         other @ MutationReceipt::KillSwitch { .. } => {
             let interface_luid = current_adapter_luid(inner)?;
@@ -504,7 +626,7 @@ fn create_adapter_receipt(
         return Err(BackendError::AdapterIdentity);
     };
     let mut resources = lock_resources(inner)?;
-    if resources.adapter.is_some() || resources.pump.is_some() {
+    if resources.adapter.is_some() || resources.pump.is_some() || resources.restricted.is_some() {
         return Err(backend_error("a Wintun device or session is already owned"));
     }
     let library = resources
@@ -570,7 +692,7 @@ fn resume_packet_session_sync(
     }
 
     let mut resources = lock_resources(inner)?;
-    if resources.pump.is_some() {
+    if resources.pump.is_some() || resources.restricted.is_some() {
         return Err(backend_error("a Wintun packet session is already active"));
     }
     let adapter = match resources.adapter.as_ref().cloned() {
@@ -582,21 +704,148 @@ fn resume_packet_session_sync(
                 .cloned()
                 .ok_or_else(|| backend_error("Wintun library is unavailable"))?;
             library
-                .open_adapter(journal_adapter_name)
-                .map_err(|error| backend_error(error.to_string()))?
+                .open_adapter(adapter_receipt)
+                .map_err(wintun_backend_error)?
         }
     };
-    if adapter.name() != journal_adapter_name || adapter.luid() != *interface_luid {
-        return Err(backend_error(
-            "reopened Wintun adapter identity does not match the recovery journal",
-        ));
+    if !adapter.matches_receipt(adapter_receipt)
+        || adapter.verified_luid().map_err(wintun_backend_error)? != *interface_luid
+    {
+        return Err(BackendError::AdapterIdentity);
     }
     resources.adapter = Some(adapter);
-    let handles = start_packet_session(&mut resources, *ring_capacity, caller)?;
     // The journaled session ID is deliberately retained. It identifies the
     // logical packet step across Agent process generations.
-    let _ = session_id;
-    Ok(handles)
+    start_packet_session(&mut resources, *session_id, *ring_capacity, caller)
+}
+
+fn create_restricted_sync(
+    inner: &BackendInner,
+    primary: &MutationReceipt,
+    mut device: RestrictedDevice,
+) -> Result<(u64, u32), BackendError> {
+    use crate::journal::{ManagedDevice, RestrictedDeviceState};
+    let mut resources = lock_resources(inner)?;
+    let primary_handle = resources
+        .adapter
+        .as_ref()
+        .ok_or(BackendError::AdapterIdentity)?;
+    let name = ManagedDevice::name(device.device_id);
+    if device.state != RestrictedDeviceState::Creating
+        || device.interface_luid != 0
+        || device.interface_index != 0
+        || device.device_id.is_nil()
+        || device.operation_id.is_nil()
+        || device.primary.generation == 0
+        || device.session_id.is_nil()
+        || resources.restricted.is_some()
+        || !primary_handle.matches_receipt(primary)
+        || !matches!(primary, MutationReceipt::WintunAdapter { adapter_guid, interface_luid, .. }
+                 if *adapter_guid == device.primary.device_id && *interface_luid != 0)
+        || name == primary_handle.name()
+        || !resources
+            .pump
+            .as_ref()
+            .is_some_and(|p| p.session_id == device.session_id)
+    {
+        return Err(BackendError::AdapterIdentity);
+    }
+    let primary_luid = primary_handle
+        .verified_luid()
+        .map_err(wintun_backend_error)?;
+    let library = resources
+        .library
+        .as_ref()
+        .ok_or(BackendError::AdapterIdentity)?;
+    let adapter = library
+        .create_adapter(&name, device.device_id)
+        .map_err(wintun_backend_error)?;
+    device.interface_luid = adapter.verified_luid().map_err(wintun_backend_error)?;
+    device.interface_index = network::inspect_adapter_state(&device.receipt())
+        .map_err(inspection_backend_error)?
+        .ok_or(BackendError::AdapterIdentity)?
+        .interface_index;
+    if device.interface_luid == primary_luid
+        || device.interface_index == 0
+        || primary_handle
+            .verified_luid()
+            .map_err(wintun_backend_error)?
+            != primary_luid
+    {
+        return Err(BackendError::AdapterIdentity);
+    }
+    device.state = RestrictedDeviceState::Attached;
+    resources.restricted = Some((device, adapter));
+    Ok((device.interface_luid, device.interface_index))
+}
+
+fn retire_restricted_sync(
+    inner: &BackendInner,
+    device: RestrictedDevice,
+) -> Result<(), BackendError> {
+    if device.state != crate::journal::RestrictedDeviceState::Retiring
+        || device.device_id.is_nil()
+        || device.device_id == device.primary.device_id
+    {
+        return Err(BackendError::AdapterIdentity);
+    }
+    let receipt = device.receipt();
+    {
+        let mut resources = lock_resources(inner)?;
+        if resources
+            .adapter
+            .as_ref()
+            .is_some_and(|a| a.matches_receipt(&receipt))
+            || resources
+                .restricted
+                .as_ref()
+                .is_some_and(|(live, adapter)| {
+                    !same_restricted_owner(live, &device) || !adapter.matches_receipt(&receipt)
+                })
+            || network::inspect_adapter_state(&receipt)
+                .map_err(inspection_backend_error)?
+                .is_some_and(|state| {
+                    device.interface_index != 0 && device.interface_index != state.interface_index
+                })
+        {
+            return Err(BackendError::AdapterIdentity);
+        }
+        drop(resources.restricted.take());
+    }
+    confirm_adapter_removal(&inner.restricted_removal, &receipt, device.device_id)
+}
+
+fn same_restricted_owner(live: &RestrictedDevice, record: &RestrictedDevice) -> bool {
+    live.device_id == record.device_id
+        && live.primary == record.primary
+        && live.operation_id == record.operation_id
+        && live.session_id == record.session_id
+        && ((record.interface_luid == 0 && record.interface_index == 0)
+            || (record.interface_luid == live.interface_luid
+                && record.interface_index == live.interface_index))
+}
+
+fn confirm_adapter_removal(
+    state: &Mutex<Option<(Uuid, wintun::AdapterRemovalState)>>,
+    receipt: &MutationReceipt,
+    guid: Uuid,
+) -> Result<(), BackendError> {
+    let mut removal = state
+        .lock()
+        .map_err(|_| backend_error("adapter removal state lock failed"))?;
+    if removal
+        .as_ref()
+        .is_none_or(|(previous, _)| *previous != guid)
+    {
+        *removal = Some((guid, wintun::AdapterRemovalState::default()));
+    }
+    wintun::remove_adapter_if_present(
+        receipt,
+        &mut removal.as_mut().expect("initialized removal state").1,
+    )
+    .map_err(wintun_backend_error)?;
+    *removal = None;
+    Ok(())
 }
 
 fn apply_packet_session(
@@ -606,7 +855,7 @@ fn apply_packet_session(
     caller: &AuthenticatedCaller,
 ) -> Result<(MutationReceipt, StepOutput), BackendError> {
     let mut resources = lock_resources(inner)?;
-    let handles = start_packet_session(&mut resources, ring_capacity, caller)?;
+    let handles = start_packet_session(&mut resources, session_id, ring_capacity, caller)?;
     Ok((
         MutationReceipt::PacketSession {
             session_id,
@@ -620,6 +869,7 @@ fn apply_packet_session(
 
 fn start_packet_session(
     resources: &mut WindowsResources,
+    session_id: Uuid,
     ring_capacity: u32,
     caller: &AuthenticatedCaller,
 ) -> Result<crate::coordinator::PacketSessionHandles, BackendError> {
@@ -632,7 +882,7 @@ fn start_packet_session(
     if unsafe { GetProcessId(target) } != caller.process_id {
         return Err(backend_error("authenticated Engine process handle changed"));
     }
-    if resources.pump.is_some() {
+    if session_id.is_nil() || resources.pump.is_some() || resources.restricted.is_some() {
         return Err(backend_error("a Wintun packet session is already active"));
     }
     let adapter = resources
@@ -652,7 +902,11 @@ fn start_packet_session(
             return Err(backend_error(error.to_string()));
         }
     };
-    resources.pump = Some(pump);
+    resources.pump = Some(OwnedPump {
+        session_id,
+        ring_capacity,
+        pump,
+    });
     Ok(handles)
 }
 
@@ -666,12 +920,16 @@ fn restore_sync(
             wfp::restore_metadata(receipt).map_err(wfp_backend_error)
         }
         MutationReceipt::PacketSession { .. } => {
-            let pump = lock_resources(inner)?.pump.take();
-            if let Some(pump) = pump {
-                pump.stop()
-                    .map_err(|error| backend_error(error.to_string()))?;
-            }
-            Ok(())
+            let mut resources = lock_resources(inner)?;
+            let owned = resources
+                .adapter
+                .as_ref()
+                .zip(adapter_identity)
+                .is_some_and(|(adapter, recorded)| adapter.matches_receipt(recorded));
+            stop_matching_pump(&mut resources.pump, receipt, owned, |pump| {
+                pump.stop_for_recovery()
+                    .map_err(|error| backend_error(error.to_string()))
+            })
         }
         MutationReceipt::WintunAdapter {
             adapter_name,
@@ -681,39 +939,43 @@ fn restore_sync(
             if !valid_recovery_adapter_name(adapter_name) {
                 return Err(backend_error("journal Wintun adapter name is invalid"));
             }
-            let (pump, adapter) = {
+            let adapter = {
                 let mut resources = lock_resources(inner)?;
-                (resources.pump.take(), resources.adapter.take())
+                // The session must have quiesced under its own exact receipt.
+                // Never take a successor's handles on behalf of a stale retry.
+                if resources.pump.is_some()
+                    || resources.restricted.is_some()
+                    || resources
+                        .adapter
+                        .as_ref()
+                        .is_some_and(|live| !live.matches_receipt(receipt))
+                {
+                    return Err(BackendError::AdapterIdentity);
+                }
+                resources.adapter.take()
             };
-            if let Some(pump) = pump {
-                pump.stop()
-                    .map_err(|error| backend_error(error.to_string()))?;
-            }
             if let Some(adapter) = adapter {
                 drop(adapter);
             }
-            let mut removal = inner
-                .removal
-                .lock()
-                .map_err(|_| backend_error("adapter removal state lock failed"))?;
-            if removal
-                .as_ref()
-                .is_none_or(|(guid, _)| guid != adapter_guid)
-            {
-                *removal = Some((*adapter_guid, wintun::AdapterRemovalState::default()));
-            }
-            let result = wintun::remove_adapter_if_present(
-                receipt,
-                &mut removal.as_mut().expect("initialized removal state").1,
-            )
-            .map_err(wintun_backend_error);
-            if result.is_ok() {
-                *removal = None;
-            }
-            result
+            confirm_adapter_removal(&inner.removal, receipt, *adapter_guid)
         }
         receipt @ MutationReceipt::EndpointBypass { .. } => {
-            network::restore_endpoint_bypass(receipt).map_err(network_backend_error)
+            // A missing adapter receipt permits absence checks only. A
+            // malformed receipt still fails before any route operation.
+            let managed = adapter_identity
+                .map(network::ManagedInterfaces::from_adapter)
+                .transpose()
+                .map_err(network_backend_error)?;
+            network::restore_endpoint_bypass(receipt, managed).map_err(network_backend_error)
+        }
+        receipt @ MutationReceipt::DefaultRoutes { .. } => {
+            // A restarted service may have no live handle. Only the recovery
+            // transaction's own recorded adapter can establish its identity.
+            let adapter = adapter_identity.ok_or(BackendError::AdapterIdentity)?;
+            let managed =
+                network::ManagedInterfaces::from_adapter(adapter).map_err(network_backend_error)?;
+            network::restore_default_routes(receipt, adapter, managed)
+                .map_err(network_backend_error)
         }
         receipt @ MutationReceipt::InterfaceConfiguration { .. } => {
             if !restore_adapter_settings_required(receipt, adapter_identity)? {
@@ -727,11 +989,6 @@ fn restore_sync(
             }
             network::restore_dns(receipt).map_err(network_backend_error)
         }
-        receipt @ MutationReceipt::DefaultRoutes { .. } => network::restore_default_routes(
-            receipt,
-            adapter_identity.ok_or(BackendError::AdapterIdentity)?,
-        )
-        .map_err(network_backend_error),
         receipt @ MutationReceipt::KillSwitch { .. } => {
             inner
                 .resources
@@ -757,6 +1014,25 @@ fn restore_adapter_settings_required(
         |adapter| network::inspect_adapter_identity(adapter).map_err(inspection_backend_error),
         |adapter| wintun::adapter_resources_present(adapter).map_err(wintun_backend_error),
     )
+}
+
+fn stop_matching_pump<T>(
+    slot: &mut Option<OwnedPump<T>>,
+    receipt: &MutationReceipt,
+    adapter_matches: bool,
+    stop: impl FnOnce(&mut T) -> Result<(), BackendError>,
+) -> Result<(), BackendError> {
+    let Some(active) = slot.as_mut() else {
+        return Ok(());
+    };
+    if !adapter_matches || !active.matches(receipt) {
+        return Err(BackendError::AdapterIdentity);
+    }
+    // Keep the exact pump in the locked slot until its thread has joined.
+    // Otherwise a failed stop could look like a completed retry.
+    stop(&mut active.pump)?;
+    *slot = None;
+    Ok(())
 }
 
 fn restore_adapter_settings_with(
@@ -846,12 +1122,28 @@ fn current_adapter_luid(inner: &BackendInner) -> Result<u64, BackendError> {
         .adapter
         .as_ref()
         .ok_or_else(|| backend_error("Wintun adapter is not prepared"))?;
-    let interface_luid = adapter.luid();
-    if interface_luid == 0 {
-        Err(backend_error("Wintun returned an empty interface LUID"))
-    } else {
-        Ok(interface_luid)
+    adapter.verified_luid().map_err(wintun_backend_error)
+}
+
+fn live_interfaces(inner: &BackendInner) -> Result<network::ManagedInterfaces, BackendError> {
+    let resources = lock_resources(inner)?;
+    let adapter = resources
+        .adapter
+        .as_ref()
+        .ok_or(BackendError::AdapterIdentity)?;
+    let mut managed =
+        network::ManagedInterfaces::primary(adapter.verified_luid().map_err(wintun_backend_error)?)
+            .map_err(network_backend_error)?;
+    if let Some((device, secondary)) = &resources.restricted {
+        if !secondary.matches_receipt(&device.receipt()) {
+            return Err(BackendError::AdapterIdentity);
+        }
+        secondary.verified_luid().map_err(wintun_backend_error)?;
+        managed
+            .include_restricted(device)
+            .map_err(network_backend_error)?;
     }
+    Ok(managed)
 }
 
 fn apply_enriched(
@@ -924,6 +1216,109 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn packet_teardown_leaves_another_session_or_adapters_pump_alive() {
+        let id = Uuid::new_v4();
+        let mut pump = Some(OwnedPump {
+            session_id: id,
+            ring_capacity: 131072,
+            pump: 42,
+        });
+        let receipt = |session_id, ring_capacity| MutationReceipt::PacketSession {
+            session_id,
+            ring_capacity,
+        };
+        for (requested, same_adapter) in [
+            (receipt(id, 131072), false),
+            (receipt(Uuid::new_v4(), 131072), true),
+            (receipt(id, 262144), true),
+        ] {
+            assert!(matches!(
+                stop_matching_pump(&mut pump, &requested, same_adapter, |_| {
+                    panic!("must not signal a different pump")
+                }),
+                Err(BackendError::AdapterIdentity)
+            ));
+            assert!(pump.is_some());
+        }
+        let exact = receipt(id, 131072);
+        assert!(
+            stop_matching_pump(&mut pump, &exact, true, |_| {
+                Err(backend_error("shutdown not confirmed"))
+            })
+            .is_err()
+        );
+        assert_eq!(pump.as_ref().unwrap().pump, 42);
+        stop_matching_pump(&mut pump, &exact, true, |live| {
+            assert_eq!(*live, 42);
+            Ok(())
+        })
+        .unwrap();
+        assert!(pump.is_none());
+        stop_matching_pump(&mut pump, &exact, false, |_| panic!("already stopped")).unwrap();
+    }
+
+    #[test]
+    fn retired_ordinal_is_not_authority_over_a_replacement_device() {
+        use crate::journal::{DeviceBinding, RestrictedDeviceState};
+        let live = RestrictedDevice {
+            operation_id: Uuid::new_v4(),
+            primary: DeviceBinding {
+                device_id: Uuid::new_v4(),
+                generation: 3,
+            },
+            session_id: Uuid::new_v4(),
+            device_id: Uuid::new_v4(),
+            interface_luid: 81,
+            interface_index: 5,
+            state: RestrictedDeviceState::Attached,
+        };
+        let retiring = RestrictedDevice {
+            state: RestrictedDeviceState::Retiring,
+            ..live
+        };
+        assert!(same_restricted_owner(&live, &retiring));
+        assert!(same_restricted_owner(
+            &live,
+            &RestrictedDevice {
+                interface_luid: 0,
+                interface_index: 0,
+                ..retiring
+            }
+        ));
+        for old in [
+            RestrictedDevice {
+                device_id: Uuid::new_v4(),
+                ..retiring
+            },
+            RestrictedDevice {
+                session_id: Uuid::new_v4(),
+                ..retiring
+            },
+            RestrictedDevice {
+                operation_id: Uuid::new_v4(),
+                ..retiring
+            },
+            RestrictedDevice {
+                interface_index: 3,
+                ..retiring
+            },
+            RestrictedDevice {
+                interface_luid: 82,
+                ..retiring
+            },
+            RestrictedDevice {
+                primary: DeviceBinding {
+                    generation: 2,
+                    ..live.primary
+                },
+                ..retiring
+            },
+        ] {
+            assert!(!same_restricted_owner(&live, &old));
+        }
+    }
 
     #[test]
     fn adapter_settings_never_write_through_a_retired_luid_or_unverified_device() {

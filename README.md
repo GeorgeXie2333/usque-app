@@ -220,6 +220,7 @@ VPN/TUN (on Windows, Linux, Android, and macOS once its background service is in
 - **Desktop (Windows, Linux, macOS):** Windows provides a tray with a status badge and TUN/system-proxy switches, background notifications (for reconnects lasting over 5 seconds, connection errors, and recovery after an announced interruption), single-instance activation, start on boot, close-to-tray, remembered window geometry, and shortcuts (**Ctrl+1–4** for pages, **Ctrl+S** to apply changes, **F5** to refresh VPN Gate or diagnostics; see [tray and keyboard controls](docs/INSTALLATION.md#tray-and-keyboard-controls)). Linux supports GNOME/KDE/Cinnamon/DDE integration and a systemd background service; macOS preserves window geometry and uses the native menu bar.
 - **Android:** Quick Settings tile, launcher shortcuts, boot recovery and TV navigation.
 - **Android per-app proxy** applies to the whole app, across accounts. Choose **All apps use the VPN**, **Proxy only selected apps** (newly installed apps must be selected) or **Bypass selected apps** (the selected apps connect directly without Usque's DNS, Ads or routing rules; all other apps, including new ones, use the VPN). Each mode keeps its own app list. With Android **Block connections without VPN**, apps outside the VPN are blocked instead of bypassing the tunnel.
+- [Windows per-app proxy](docs/DESKTOP_PER_APP.md) lets you allow specific desktop programs to connect directly for the current VPN session. Unlisted programs stay in the tunnel. Direct access can expose your regular public IP even with Kill Switch on. A dual-stack CONNECT-IP tunnel, tunnel DNS, Kill Switch and active Windows route policies for both IP versions are required. Saving a list leaves routing unchanged.
 - **Everywhere:** twenty-one languages, with light and dark themes.
 
 ## Privacy and security
@@ -304,6 +305,7 @@ Start with the [Wiki](https://github.com/GeorgeXie2333/usque-app/wiki/Home) for 
 | Connect to Proton VPN through the WARP tunnel | [WireGuard over MASQUE tutorial](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) |
 | Understand local quality checks | [Network Doctor](docs/network-doctor.md) |
 | Build and test changes safely | [Contributing](CONTRIBUTING.md) |
+| Use Codex or Claude Code on this repository | [Usque App developer skills](plugins/usque-app/README.md) |
 | Understand implementation and verification status | [Implementation](docs/IMPLEMENTATION.md) |
 | Maintain an official release | [Release process](docs/RELEASE.md) |
 

@@ -1,15 +1,19 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/user_facing_errors.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
+import '../services/engine_client.dart'
+    show EngineException, chooseWindowsApplicationPath;
 import '../state/app_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/tv_text_input.dart';
+import '../widgets/usque_dialog.dart';
+import 'desktop_per_app_session.dart';
 
 class PerAppProxyScreen extends StatefulWidget {
   const PerAppProxyScreen({required this.controller, super.key});
@@ -22,31 +26,266 @@ class PerAppProxyScreen extends StatefulWidget {
 
 class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   final TextEditingController _search = TextEditingController();
-  // Each mode edits its own draft; switching modes never moves a selection.
+  final TextEditingController _customPath = TextEditingController();
+  // The Windows Include editor can change either list without changing mode.
   final Set<String> _included = <String>{};
   final Set<String> _bypassed = <String>{};
   final Map<String, Uint8List?> _icons = <String, Uint8List?>{};
   List<InstalledAppInfo> _apps = const <InstalledAppInfo>[];
   PerAppMode _mode = PerAppMode.off;
   bool _showSystem = false;
+  bool _choosing = false;
+  bool _editOtherApps = false;
   bool _loading = true;
   String? _loadError;
   bool _saving = false;
   String? _saveError;
+  String? _revision;
+  bool _reading = false;
+  bool _unconfirmed = false;
+  DesktopPerAppDraft? _saved;
+  // Remember the editing lock across transient read failures. A stale
+  // observation must never authorize a command or paint an active count.
+  DesktopPerAppStatus? _session;
+  bool _statusUnknown = false;
+  DesktopPerAppStatus? get _observed => _statusUnknown ? null : _session;
+  bool _sessionBusy = false;
+  Object? _sessionRead;
+  String? _sessionError;
+  Timer? _sessionPoll;
+
+  bool get _sessions =>
+      !_isAndroid && widget.controller.supportsDesktopPerAppSessions;
+
+  Future<void> _enterDesktop() async {
+    if (_sessions) {
+      await _refreshSession();
+      if (!mounted) return;
+      _sessionPoll = Timer.periodic(const Duration(seconds: 3), (_) {
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          unawaited(_refreshSession());
+        }
+      });
+    }
+    if (mounted) await _readDraft();
+  }
+
+  Future<void> _refreshSession() async {
+    if (!_sessions || _sessionBusy || _sessionRead != null || _saving) return;
+    final request = Object();
+    _sessionRead = request;
+    bool current() => mounted && identical(_sessionRead, request) && _sessions;
+    try {
+      final next = await widget.controller.readDesktopPerAppStatus();
+      if (!current()) return;
+      if (_statusUnknown ||
+          _session?.phase != next.phase ||
+          _session?.token != next.token ||
+          _session?.directCount != next.directCount ||
+          _session?.directLimit != next.directLimit ||
+          _session?.appliedRevision != next.appliedRevision) {
+        final released = _session?.locksEditing == true && !next.locksEditing;
+        setState(() {
+          _statusUnknown = false;
+          _session = next;
+          if (released) _sessionError = null;
+        });
+        // A disconnect or a stop from another window also reopens the
+        // editor. Its catalog may never have been requested.
+        if (released) await _readDraft();
+      }
+    } on Object {
+      if (current() && !_statusUnknown) {
+        setState(() => _statusUnknown = true);
+      }
+    } finally {
+      if (identical(_sessionRead, request)) _sessionRead = null;
+    }
+  }
+
+  DesktopPerAppReview? get _review {
+    final saved = _saved;
+    if (saved == null ||
+        _unconfirmed ||
+        _reading ||
+        _saving ||
+        saved.settings.mode == PerAppMode.off ||
+        !widget.controller.desktopPerAppRevisionConfirmed(saved.revision) ||
+        !_selection.sameDesktopSelection(saved.settings)) {
+      return null;
+    }
+    return DesktopPerAppReview(saved);
+  }
+
+  Future<void> _changeSession() async {
+    final previous = _observed;
+    if (!_sessions || _sessionBusy || previous == null || _saving || _reading) {
+      return;
+    }
+    final review = previous.canStop ? null : _review;
+    if (!previous.canStop &&
+        (!previous.ready ||
+            review == null ||
+            !review.fits(previous.directLimit))) {
+      return;
+    }
+    if (review != null) {
+      final confirmed = await confirmDesktopAppSession(
+        context,
+        widget.controller.strings,
+        review,
+      );
+      if (!mounted ||
+          !confirmed ||
+          !_sessions ||
+          _sessionBusy ||
+          _observed?.token != previous.token ||
+          _review?.revision != review.revision) {
+        return;
+      }
+    }
+    setState(() {
+      // A poll started before confirmation can finish after the receipt.
+      // Neither its value nor its error may replace the newer session.
+      _sessionRead = null;
+      _sessionError = null;
+      _sessionBusy = true;
+    });
+    try {
+      final result = await widget.controller.changeDesktopPerAppSession(
+        previous,
+        review,
+      );
+      if (!mounted) return;
+      setState(() {
+        _statusUnknown = false;
+        _session = result;
+      });
+      if (review == null) await _readDraft();
+    } on Object catch (error) {
+      if (!mounted) return;
+      final code = error is EngineException ? error.code : '';
+      setState(() {
+        _statusUnknown = true;
+        if (review != null && code == 'PER_APP_REVISION_CONFLICT') {
+          // Refreshing the connection alone cannot renew an old selection.
+          _unconfirmed = true;
+          _sessionError = null;
+          return;
+        }
+        _sessionError = switch (code) {
+          'PER_APP_ROUTE_POLICIES' => 'app_session_policies',
+          'PER_APP_IMAGE' => 'app_session_image',
+          'PER_APP_RETIRE_UNCONFIRMED' => 'app_session_stop_failed',
+          'PER_APP_PROFILE_INCOMPATIBLE' => 'app_session_requires',
+          _ => 'app_session_failed',
+        };
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _sessionBusy = false);
+        unawaited(_refreshSession());
+      }
+    }
+  }
+
+  Widget _sessionPanel() => DesktopPerAppSessionPanel(
+    strings: widget.controller.strings,
+    status: _observed,
+    review: _review,
+    busy: _sessionBusy || _reading || _saving,
+    error: _sessionError,
+    refresh: _refreshSession,
+    change: _changeSession,
+  );
+
+  bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
 
   @override
   void initState() {
     super.initState();
-    final current = widget.controller.perAppProxy;
+    if (_isAndroid) {
+      _populate(widget.controller.perAppProxy);
+      unawaited(_loadApps());
+    } else if (widget.controller.supportsDesktopPerApp) {
+      unawaited(_enterDesktop());
+    }
+  }
+
+  void _populate(PerAppProxySettings current) {
+    if (_mode != current.mode) {
+      _editOtherApps = false;
+      if (_sessions) _clearListInput();
+    }
     _mode = current.mode;
-    _included.addAll(current.packageNames);
-    _bypassed.addAll(current.bypassPackageNames);
-    _loadApps();
+    _included
+      ..clear()
+      ..addAll(current.packageNames);
+    _bypassed
+      ..clear()
+      ..addAll(current.bypassPackageNames);
+  }
+
+  Future<void> _readDraft() async {
+    if (_reading || _saving) return;
+    setState(() => _reading = true);
+    try {
+      final draft = await widget.controller.readDesktopPerAppDraft();
+      if (!mounted) return;
+      // Refreshing an uncertain save must not silently throw away edits or
+      // rebase them onto a newer selection made by another client.
+      final changed = _revision != null && draft.revision != _revision;
+      final previous = _saved;
+      final edited =
+          previous == null ||
+          !_selection.sameDesktopSelection(previous.settings);
+      if (changed &&
+          edited &&
+          !_selection.sameDesktopSelection(draft.settings)) {
+        final strings = widget.controller.strings;
+        final discard = await showDialog<bool>(
+          context: context,
+          builder: (context) => UsqueDialog(
+            icon: LucideIcons.filePen,
+            title: strings.get('discard_changes_title'),
+            content: Text(strings.get('discard_changes_body')),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(strings.get('discard_changes')),
+              ),
+              FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(strings.get('keep_editing')),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || discard != true) return;
+      }
+      setState(() {
+        if (_revision == null || changed) _populate(draft.settings);
+        _revision = draft.revision;
+        _saved = draft;
+        _unconfirmed = false;
+        _saveError = null;
+        _loadError = null;
+        _loading = !_sessions || _session?.locksEditing != true;
+      });
+      if (_loading) unawaited(_loadApps());
+    } on Object {
+      if (mounted) setState(() => _unconfirmed = true);
+    } finally {
+      if (mounted) setState(() => _reading = false);
+    }
   }
 
   @override
   void dispose() {
+    _sessionPoll?.cancel();
     _search.dispose();
+    _customPath.dispose();
     super.dispose();
   }
 
@@ -58,8 +297,10 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         _apps = apps;
         _loading = false;
       });
-      for (final app in apps) {
-        unawaited(_loadIcon(app.packageName));
+      if (_isAndroid) {
+        for (final app in apps) {
+          unawaited(_loadIcon(app.packageName));
+        }
       }
     } on Object catch (error) {
       if (!mounted) return;
@@ -78,9 +319,28 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
 
   List<InstalledAppInfo> get _visible {
     final query = _search.text.trim().toLowerCase();
-    return _apps
+    final known = <String>{for (final app in _apps) app.packageName};
+    final protected = _editingOthers ? _protectedKeys : const <String>{};
+    final customEntries = <InstalledAppInfo>[
+      if (!_isAndroid)
+        for (final path in _selected)
+          if (!known.contains(path))
+            InstalledAppInfo(
+              packageName: path,
+              label: _basenameOf(path),
+              isSystem: false,
+              hasInternet: true,
+            ),
+    ]..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+    return <InstalledAppInfo>[...customEntries, ..._apps]
         .where((app) {
           if (!app.hasInternet) return false;
+          if (protected.isNotEmpty &&
+              protected.contains(
+                DesktopPerAppReview.comparisonKey(app.packageName),
+              )) {
+            return false;
+          }
           if (!_showSystem && app.isSystem) return false;
           if (query.isEmpty) return true;
           return app.label.toLowerCase().contains(query) ||
@@ -89,58 +349,263 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         .toList(growable: false);
   }
 
-  bool get _enabled => _mode != PerAppMode.off;
-
-  /// The draft the selected mode edits; OFF edits no list.
-  Set<String> get _selected =>
-      _mode == PerAppMode.exclude ? _bypassed : _included;
-
-  bool get _canSave {
-    if (!_enabled) return true;
-    return PerAppProxySettings.sanitizePackages(_selected).isNotEmpty;
+  static String _basenameOf(String path) {
+    final parts = path
+        .split(RegExp(r'[/\\]'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+    return parts.isEmpty ? path : parts.last;
   }
 
-  String _modeHelp(PerAppMode mode) =>
-      widget.controller.strings.get(switch (mode) {
-        PerAppMode.off => 'per_app_proxy_off',
-        PerAppMode.include => 'per_app_proxy_help',
-        PerAppMode.exclude => 'per_app_bypass_help',
+  bool get _enabled => _mode != PerAppMode.off;
+
+  bool get _twoLists => _sessions && _mode == PerAppMode.include;
+  bool get _editingOthers => _twoLists && _editOtherApps;
+  bool get _editingDirect => _mode == PerAppMode.exclude || _editingOthers;
+
+  Set<String> get _selected => _editingDirect ? _bypassed : _included;
+
+  Set<String> get _protectedKeys =>
+      _included.map(DesktopPerAppReview.comparisonKey).toSet();
+
+  // An overlapping entry can still be stored for Direct mode. Never list
+  // or count it as a direct exception when the protected list takes priority.
+  int get _otherCount {
+    final protected = _protectedKeys;
+    return _bypassed
+        .where((s) => !protected.contains(DesktopPerAppReview.comparisonKey(s)))
+        .length;
+  }
+
+  PerAppProxySettings get _selection => PerAppProxySettings(
+    mode: _mode,
+    packageNames: _isAndroid
+        ? PerAppProxySettings.sanitizePackages(_included)
+        : List<String>.unmodifiable(_included),
+    bypassPackageNames: _isAndroid
+        ? PerAppProxySettings.sanitizePackages(_bypassed)
+        : List<String>.unmodifiable(_bypassed),
+  );
+
+  String _modeHelp(PerAppMode mode) => widget.controller.strings.get(
+    _sessions && mode == PerAppMode.include
+        ? 'app_session_include'
+        : !_isAndroid
+        ? 'desktop_per_app_selection'
+        : switch (mode) {
+            PerAppMode.off => 'per_app_proxy_off',
+            PerAppMode.include => 'per_app_proxy_help',
+            PerAppMode.exclude => 'per_app_bypass_help',
+          },
+  );
+
+  Future<void> _chooseApplication() async {
+    if (_choosing || _saving || _sessionBusy || !_enabled) return;
+    final mode = _mode;
+    final direct = _editingDirect;
+    final revision = _revision;
+    setState(() => _choosing = true);
+    try {
+      final path = await chooseWindowsApplicationPath();
+      if (!mounted ||
+          path == null ||
+          _mode != mode ||
+          _editingDirect != direct ||
+          _revision != revision ||
+          !_sessions ||
+          _session?.locksEditing == true ||
+          _saving ||
+          _sessionBusy) {
+        return;
+      }
+      if (!PerAppProxySettings.isValidDesktopPath(path)) {
+        throw const FormatException('Invalid local application');
+      }
+      _addPaths([PerAppProxySettings.desktopPathKey(path)]);
+    } on Object {
+      if (mounted) {
+        setState(
+          () => _saveError = widget.controller.strings.get(
+            'desktop_per_app_invalid',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _choosing = false);
+    }
+  }
+
+  void _addCustomDesktopPath() {
+    if (_saving || !_enabled) return;
+    final candidate = _customPath.text;
+    if (!PerAppProxySettings.isValidDesktopPath(candidate)) {
+      setState(() {
+        _saveError = widget.controller.strings.get('desktop_per_app_invalid');
       });
+      return;
+    }
+    if (_addPaths([PerAppProxySettings.desktopPathKey(candidate)])) {
+      _customPath.clear();
+    }
+  }
+
+  /// Validate the whole proposed change, including the inactive list, before
+  /// mutating either selection. A rejected batch never selects a partial set.
+  bool _addPaths(Iterable<String> paths) {
+    if (_isAndroid) {
+      setState(() => _selected.addAll(paths));
+      return true;
+    }
+    if (_editingOthers) {
+      final protected = _protectedKeys;
+      if (paths.any(
+        (path) => protected.contains(DesktopPerAppReview.comparisonKey(path)),
+      )) {
+        setState(() {
+          _saveError = widget.controller.strings.get('app_session_include');
+        });
+        return false;
+      }
+    }
+    final proposed = {..._selected, ...paths};
+    final current = _selection;
+    final candidate = _editingDirect
+        ? current.copyWith(bypassPackageNames: proposed.toList())
+        : current.copyWith(packageNames: proposed.toList());
+    final error = candidate.validationError(desktopPaths: true);
+    if (error != null) {
+      setState(() {
+        _saveError = widget.controller.strings.get(
+          error == 'PER_APP_LIMIT'
+              ? 'desktop_per_app_limit'
+              : 'desktop_per_app_invalid',
+        );
+      });
+      return false;
+    }
+    setState(() {
+      _selected.addAll(proposed);
+      _saveError = null;
+    });
+    return true;
+  }
 
   Future<void> _save() async {
-    if (_saving) return;
-    final next = PerAppProxySettings(
-      mode: _mode,
-      packageNames: PerAppProxySettings.sanitizePackages(_included),
-      bypassPackageNames: PerAppProxySettings.sanitizePackages(_bypassed),
-    );
-    if (next.validationError() != null) {
+    if (_saving ||
+        _reading ||
+        _unconfirmed ||
+        _sessionBusy ||
+        _session?.locksEditing == true) {
+      return;
+    }
+    final next = _selection;
+    if (next.validationError(desktopPaths: !_isAndroid) != null) return;
+    final revision = _revision;
+    if (!_isAndroid &&
+        (!widget.controller.supportsDesktopPerApp || revision == null)) {
       return;
     }
     setState(() {
+      _sessionRead = null;
       _saving = true;
       _saveError = null;
     });
-    final result = await widget.controller.setPerAppProxy(next);
-    if (!mounted) return;
-    setState(() {
-      _saving = false;
-      _saveError = result.error;
-    });
-    if (result.saved) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(widget.controller.strings.get('saved'))),
-      );
+    if (_isAndroid) {
+      final result = await widget.controller.setPerAppProxy(next);
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _saveError = result.error;
+      });
+      if (!result.saved) return;
+    } else {
+      try {
+        final saved = await widget.controller.saveDesktopPerAppDraft(
+          next,
+          revision!,
+        );
+        if (!mounted) return;
+        setState(() {
+          _populate(saved.settings);
+          _revision = saved.revision;
+          _saved = saved;
+          _sessionError = null;
+          _saving = false;
+        });
+      } on Object {
+        if (!mounted) return;
+        setState(() {
+          _saving = false;
+          _unconfirmed = true;
+        });
+        return;
+      }
     }
-    if (result.saved && Navigator.of(context).canPop()) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          widget.controller.strings.get(
+            _isAndroid ? 'saved' : 'desktop_per_app_saved',
+          ),
+        ),
+      ),
+    );
+    if (!_sessions && Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_isAndroid) return _editor(context);
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        if (_sessions && _session?.locksEditing == true) {
+          final strings = widget.controller.strings;
+          return SubPage(
+            contentWidth: 880,
+            title: strings.get('per_app_proxy'),
+            backLabel: strings.get('back'),
+            child: _sessionPanel(),
+          );
+        }
+        if (!_reading &&
+            _revision != null &&
+            widget.controller.supportsDesktopPerApp &&
+            (_saving ||
+                _unconfirmed ||
+                widget.controller.desktopPerAppRevisionConfirmed(_revision!))) {
+          return _editor(context);
+        }
+        final strings = widget.controller.strings;
+        return SubPage(
+          contentWidth: 880,
+          title: strings.get('per_app_proxy'),
+          subtitle: strings.get('desktop_per_app_selection'),
+          backLabel: strings.get('back'),
+          child: _reading
+              ? const Center(child: CircularProgressIndicator())
+              : Column(
+                  children: [
+                    if (_sessions) _sessionPanel(),
+                    Text(strings.get('desktop_per_app_unconfirmed')),
+                    if (widget.controller.supportsDesktopPerApp)
+                      TextButton(
+                        onPressed: _readDraft,
+                        child: Text(strings.get('retry')),
+                      ),
+                  ],
+                ),
+        );
+      },
+    );
+  }
+
+  Widget _editor(BuildContext context) {
     final strings = widget.controller.strings;
     final visible = _visible;
+    final validation = _selection.validationError(desktopPaths: !_isAndroid);
     return SubPage(
       contentWidth: 880,
       title: strings.get('per_app_proxy'),
@@ -148,7 +613,14 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       backLabel: strings.get('back'),
       actions: <Widget>[
         FilledButton.icon(
-          onPressed: _canSave && !_saving ? _save : null,
+          onPressed:
+              validation == null &&
+                  !_saving &&
+                  !_reading &&
+                  !_unconfirmed &&
+                  !_sessionBusy
+              ? _save
+              : null,
           icon: const Icon(LucideIcons.save),
           label: Text(strings.get('save')),
         ),
@@ -156,6 +628,22 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
+          if (_sessions && (!_unconfirmed || _observed?.ready != true)) ...[
+            _sessionPanel(),
+            const SizedBox(height: 16),
+          ],
+          if (_unconfirmed) ...[
+            Text(strings.get('desktop_per_app_unconfirmed')),
+            TextButton(
+              onPressed: _reading ? null : _readDraft,
+              child: Text(strings.get('settings_refresh')),
+            ),
+          ],
+          if (!_isAndroid && _loadError != null)
+            WarningBanner(
+              title: strings.get('error_generic'),
+              message: _loadError!,
+            ),
           BannerSlot(
             child: _saveError == null
                 ? null
@@ -165,34 +653,37 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                     danger: true,
                   ),
           ),
-          BannerSlot(
-            child: widget.controller.activeProfile.frontends.tunnel
-                ? null
-                : WarningBanner(
-                    title: strings.get('per_app_proxy'),
-                    message: strings.get('per_app_proxy_tunnel_hint'),
-                  ),
-          ),
-          BannerSlot(
-            child: _mode == PerAppMode.exclude
-                ? WarningBanner(
-                    title: strings.get('per_app_bypass_enable'),
-                    message: strings.get('per_app_bypass_scope'),
-                  )
-                : null,
-          ),
-          BannerSlot(
-            child: _enabled
-                ? WarningBanner(
-                    title: strings.get('lockdown'),
-                    message: strings.get(
-                      _mode == PerAppMode.exclude
-                          ? 'per_app_bypass_lockdown_help'
-                          : 'per_app_proxy_lockdown_help',
+          if (_isAndroid)
+            BannerSlot(
+              child: widget.controller.activeProfile.frontends.tunnel
+                  ? null
+                  : WarningBanner(
+                      title: strings.get('per_app_proxy'),
+                      message: strings.get('per_app_proxy_tunnel_hint'),
                     ),
-                  )
-                : null,
-          ),
+            ),
+          if (_isAndroid)
+            BannerSlot(
+              child: _mode == PerAppMode.exclude
+                  ? WarningBanner(
+                      title: strings.get('per_app_bypass_enable'),
+                      message: strings.get('per_app_bypass_scope'),
+                    )
+                  : null,
+            ),
+          if (_isAndroid)
+            BannerSlot(
+              child: _enabled
+                  ? WarningBanner(
+                      title: strings.get('lockdown'),
+                      message: strings.get(
+                        _mode == PerAppMode.exclude
+                            ? 'per_app_bypass_lockdown_help'
+                            : 'per_app_proxy_lockdown_help',
+                      ),
+                    )
+                  : null,
+            ),
           PanelStack(
             children: <Widget>[
               // Rows and fields use the shared row inset, so they line up
@@ -208,6 +699,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                         child: _modeSelector(context),
                       ),
                       if (_enabled) ...<Widget>[
+                        if (_twoLists) _listSelector(context),
                         const SizedBox(height: 8),
                         tvTextField(
                           controller: _search,
@@ -217,13 +709,18 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                           ),
                           onChanged: (_) => setState(() {}),
                         ),
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(strings.get('per_app_show_system')),
-                          value: _showSystem,
-                          onChanged: (value) =>
-                              setState(() => _showSystem = value),
-                        ),
+                        if (!_isAndroid) ...<Widget>[
+                          const SizedBox(height: 8),
+                          _desktopPathInput(context),
+                        ],
+                        if (_isAndroid || _apps.any((app) => app.isSystem))
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(strings.get('per_app_show_system')),
+                            value: _showSystem,
+                            onChanged: (value) =>
+                                setState(() => _showSystem = value),
+                          ),
                         const SizedBox(height: 4),
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -231,7 +728,10 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                             Text(
                               strings
                                   .get('per_app_selected_count')
-                                  .replaceAll('{count}', '${_selected.length}'),
+                                  .replaceAll(
+                                    '{count}',
+                                    '${_editingOthers ? _otherCount : _selected.length}',
+                                  ),
                               style: Theme.of(context).textTheme.bodyMedium
                                   ?.copyWith(
                                     color: Theme.of(
@@ -246,13 +746,9 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                                 TextButton(
                                   onPressed: visible.isEmpty || _saving
                                       ? null
-                                      : () => setState(() {
-                                          _selected.addAll(
-                                            visible.map(
-                                              (app) => app.packageName,
-                                            ),
-                                          );
-                                        }),
+                                      : () => _addPaths(
+                                          visible.map((app) => app.packageName),
+                                        ),
                                   child: Text(
                                     strings.get('per_app_select_visible'),
                                   ),
@@ -266,6 +762,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                                               (app) => app.packageName,
                                             ),
                                           );
+                                          if (!_isAndroid) _saveError = null;
                                         }),
                                   child: Text(
                                     strings.get('per_app_clear_visible'),
@@ -277,12 +774,17 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                         ),
                         BannerSlot(
                           spacing: 0,
-                          child: !_canSave
+                          child: validation != null
                               ? Padding(
                                   padding: const EdgeInsets.only(top: 12),
                                   child: WarningBanner(
                                     title: strings.get('per_app_proxy'),
-                                    message: strings.get('per_app_need_one'),
+                                    message: strings.get(
+                                      !_isAndroid &&
+                                              validation != 'PER_APP_EMPTY'
+                                          ? 'desktop_per_app_invalid'
+                                          : 'per_app_need_one',
+                                    ),
                                     danger: true,
                                   ),
                                 )
@@ -305,6 +807,101 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
     );
   }
 
+  Widget _desktopPathInput(BuildContext context) {
+    final strings = widget.controller.strings;
+    final input = tvTextField(
+      key: const ValueKey('per-app-add-path-input'),
+      controller: _customPath,
+      enabled: !_saving,
+      decoration: InputDecoration(
+        hintText: defaultTargetPlatform == TargetPlatform.windows
+            ? r'C:\Program Files\App\app.exe'
+            : defaultTargetPlatform == TargetPlatform.macOS
+            ? '/Applications/App.app'
+            : '/usr/bin/app',
+        prefixIcon: _sessions && defaultTargetPlatform == TargetPlatform.windows
+            ? IconButton(
+                key: const ValueKey('per-app-choose-file'),
+                tooltip: strings.get('app_session_picker'),
+                icon: const Icon(LucideIcons.folderOpen),
+                onPressed: _saving || _choosing ? null : _chooseApplication,
+              )
+            : const Icon(LucideIcons.folderPlus),
+      ),
+      onSubmitted: (_) => _addCustomDesktopPath(),
+    );
+    final button = FilledButton.tonalIcon(
+      key: const ValueKey('per-app-add-path-button'),
+      onPressed: _saving ? null : _addCustomDesktopPath,
+      icon: const Icon(LucideIcons.plus),
+      label: Text(strings.get(_sessions ? 'app_session_add' : 'routing_add')),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth < 600 ||
+            MediaQuery.textScalerOf(context).scale(14) > 19) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [input, const SizedBox(height: 8), button],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(flex: 3, child: input),
+            const SizedBox(width: 8),
+            Flexible(flex: 2, child: button),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _listSelector(BuildContext context) {
+    final strings = widget.controller.strings;
+    Widget choice(bool direct, String label, int count) {
+      return ChoiceChip(
+        key: ValueKey(
+          direct ? 'per-app-edit-direct' : 'per-app-edit-protected',
+        ),
+        label: Text('${strings.get(label)} · $count'),
+        selected: _editOtherApps == direct,
+        onSelected:
+            _saving ||
+                _sessionBusy ||
+                _choosing ||
+                (direct && _included.isEmpty)
+            ? null
+            : (selected) {
+                if (!selected) return;
+                setState(() {
+                  _editOtherApps = direct;
+                  _clearListInput();
+                });
+              },
+      );
+    }
+
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          strings.get('edit'),
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        choice(false, 'routing_action_proxy', _included.length),
+        choice(true, 'routing_action_direct', _otherCount),
+      ],
+    );
+  }
+
+  void _clearListInput() {
+    _search.clear();
+    _customPath.clear();
+    _saveError = null;
+  }
+
   Widget _modeSelector(BuildContext context) {
     final strings = widget.controller.strings;
     return LayoutBuilder(
@@ -318,22 +915,33 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         segments: <ButtonSegment<PerAppMode>>[
           ButtonSegment(
             value: PerAppMode.off,
-            label: Text(strings.get('per_app_proxy_off')),
+            label: Text(strings.get(_isAndroid ? 'per_app_proxy_off' : 'off')),
           ),
           ButtonSegment(
             value: PerAppMode.include,
-            label: Text(strings.get('per_app_proxy_enable')),
+            label: Text(
+              strings.get(
+                _isAndroid ? 'per_app_proxy_enable' : 'routing_action_proxy',
+              ),
+            ),
           ),
           ButtonSegment(
             value: PerAppMode.exclude,
-            label: Text(strings.get('per_app_bypass_enable')),
+            label: Text(
+              strings.get(
+                _isAndroid ? 'per_app_bypass_enable' : 'routing_action_direct',
+              ),
+            ),
           ),
         ],
         selected: <PerAppMode>{_mode},
-        onSelectionChanged: _saving
+        onSelectionChanged: _saving || _sessionBusy || _choosing
             ? null
             : (selection) => setState(() {
+                if (selection.first == _mode) return;
+                if (_sessions) _clearListInput();
                 _mode = selection.first;
+                _editOtherApps = false;
                 _saveError = null;
               }),
         showSelectedIcon: false,
@@ -359,7 +967,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         ),
       );
     }
-    if (_loadError != null) {
+    if (_isAndroid && _loadError != null) {
       return Padding(
         padding: const EdgeInsets.all(24),
         child: Text(_loadError!),
@@ -389,12 +997,13 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
           onChanged: _saving
               ? null
               : (checked) {
+                  if (checked ?? false) {
+                    _addPaths([app.packageName]);
+                    return;
+                  }
                   setState(() {
-                    if (checked ?? false) {
-                      _selected.add(app.packageName);
-                    } else {
-                      _selected.remove(app.packageName);
-                    }
+                    _selected.remove(app.packageName);
+                    if (!_isAndroid) _saveError = null;
                   });
                 },
           secondary: SizedBox(

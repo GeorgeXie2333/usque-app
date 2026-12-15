@@ -336,7 +336,6 @@ impl InternalNetwork {
     /// Runtime control requests bind to this WARP session, including packet
     /// reconnects whose stream dialer has no epoch tag. This synthetic epoch is
     /// never used as a tag on a returned TCP stream.
-    #[cfg(feature = "wireguard")]
     pub(crate) fn control_generation(&self) -> Option<u64> {
         if self.cancellation.is_cancelled() {
             return None;
@@ -421,21 +420,44 @@ impl InternalNetwork {
         deadline: Instant,
         class: FlowClass,
     ) -> Result<(TcpStream, SocketAddr), DialError> {
-        let addresses = self.resolve_endpoints(endpoint, None, cancel).await?;
-        let resolution = CandidateResolution::from_addresses(
-            addresses.into_iter().map(|address| address.ip()).collect(),
-        );
+        let mut health = self.health.clone();
+        let generation = self.control_generation().ok_or(DialError::Closed)?;
+        let literal = endpoint.address();
+        let resolution = match literal {
+            Some(address) => CandidateResolution::from_addresses(vec![address.ip()]),
+            None => self
+                .resolver
+                .as_ref()
+                .ok_or(DialError::Closed)?
+                .resolve_candidates(
+                    &endpoint.host,
+                    deadline.min(Instant::now() + CONNECT_TIMEOUT),
+                )
+                .map_err(|_| DialError::Closed)?,
+        };
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(DialError::Cancelled),
             _ = self.cancellation.cancelled() => Err(DialError::Closed),
-            result = crate::tcp_candidates::connect_candidates_with_address_for_class(
+            // A new L4 pool member can change reconnect_count without
+            // replacing the session that owns a pending DNS answer.
+            _ = async {
+                while health.changed().await.is_ok() {
+                    if self.control_generation() != Some(generation) { break; }
+                }
+            }, if literal.is_none() => Err(DialError::Closed),
+            result = crate::tcp_candidates::race_candidates(
                 Arc::new(InternalEndpointDialer(self.clone())), resolution, endpoint.port,
-                deadline, cancel, class,
-            ) => result.map_err(|error| match error {
-                crate::tcp_candidates::CandidateDialError::Dial(error) => error,
-                crate::tcp_candidates::CandidateDialError::Resolve(_) => DialError::Closed,
-            }),
+                deadline, cancel, crate::tcp_candidates::DialPlan::ProxyEndpoint(class),
+            ) => {
+                if literal.is_none() && self.control_generation() != Some(generation) {
+                    return Err(DialError::Closed);
+                }
+                result.map_err(|error| match error {
+                    crate::tcp_candidates::CandidateDialError::Dial(error) => error,
+                    crate::tcp_candidates::CandidateDialError::Resolve(_) => DialError::Closed,
+                })
+            },
         }
     }
     pub(crate) async fn bind_udp(
@@ -499,6 +521,20 @@ impl InternalNetwork {
         ))
     }
 
+    pub(crate) async fn connect_carrier(
+        &self,
+        address: SocketAddr,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<TcpStream, DialError> {
+        self.connect(
+            TcpTarget::address(address),
+            cancel,
+            deadline,
+            FlowClass::TunnelCarrier,
+        )
+        .await
+    }
     pub(crate) async fn connect_address(
         &self,
         address: SocketAddr,
@@ -1061,16 +1097,13 @@ impl InternalUdp {
         readers.push(AbortOnDropHandle::new(tokio::spawn(async move {
             let work = async {
                 loop {
-                    match udp.recv_from_bytes().await {
-                        Ok((source, packet)) if source == remote => {
-                            if output.send(Ok(packet)).await.is_err() {
-                                break;
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(_) => {
-                            let _ = output.send(Err(DialError::Closed)).await;
-                            break;
+                    let Ok(ready) = udp.recv_ready().await else {
+                        let _ = output.send(Err(DialError::Closed)).await;
+                        break;
+                    };
+                    for (source, packet) in ready {
+                        if source == remote && output.send(Ok(packet)).await.is_err() {
+                            return;
                         }
                     }
                 }
@@ -1112,14 +1145,45 @@ impl InternalUdp {
             readers,
         }
     }
+    #[cfg(any(test, feature = "wireguard"))]
     pub(crate) async fn send(&self, packet: &[u8]) -> Result<(), DialError> {
-        if packet.len() > 16 * 1024 - 48 {
+        if packet.len() > crate::chain_udp::MAX_PAYLOAD {
             return Err(DialError::Protocol);
         }
         self.send_owned(Bytes::copy_from_slice(packet)).await
     }
+    /// Submit only packets which are ready now. Private IPv6 fragments use
+    /// their raw socket in sequence, never crossing a normal UDP submission.
+    pub(crate) async fn send_batch(
+        &self,
+        packets: &mut std::collections::VecDeque<Bytes>,
+    ) -> Result<(), DialError> {
+        use ts_netstack_smoltcp::netcore::udp::{READY_LIMIT, SEND_BYTES};
+        if packets.len() > READY_LIMIT
+            || packets
+                .iter()
+                .any(|p| p.len() > crate::chain_udp::MAX_PAYLOAD)
+        {
+            return Err(DialError::Protocol);
+        }
+        let needs_raw = |p: &Bytes| self.remote.is_ipv6() && p.len() > 1280 - 48;
+        if packets.len() < 2
+            || packets.iter().any(needs_raw)
+            || packets.iter().map(Bytes::len).sum::<usize>() > SEND_BYTES
+        {
+            while let Some(packet) = packets.pop_front() {
+                self.send_owned(packet).await?;
+            }
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            _ = self.cancellation.cancelled() => Err(DialError::Closed),
+            result = self.socket.send_ready(self.remote, packets) => result.map_err(|_| DialError::Closed),
+        }
+    }
     pub(crate) async fn send_owned(&self, packet: Bytes) -> Result<(), DialError> {
-        if packet.len() > 16 * 1024 - 48 {
+        if packet.len() > crate::chain_udp::MAX_PAYLOAD {
             return Err(DialError::Protocol);
         }
         if packet.len() + 48 > 1280

@@ -26,9 +26,8 @@ class SessionRecoveryLoggingTest {
         val recovery =
             loggedSessionNetworkRecovery(
                 captureLogContext = {
-                    val decoded = NetworkQualityFields.decode(snapshot.networkQualityJson)
                     ServiceLogContext(
-                        decoded?.get("connection_instance_id") as? String,
+                        snapshot.connectionInstanceId,
                         connectionGeneration,
                         networkGeneration,
                     )
@@ -74,7 +73,13 @@ class SessionRecoveryLoggingTest {
             networkGeneration = network
             snapshot.reset("connected")
             snapshot.killSwitchEnabled = true
-            snapshot.networkQualityJson = JSONObject().put("connection_instance_id", id).toString()
+            snapshot.applyNativeSnapshot(
+                ServiceSnapshotState.fromOwnedNativeJson(
+                    JSONObject()
+                        .put("phase", "connected")
+                        .put("network_quality", JSONObject().put("connection_instance_id", id)),
+                ),
+            )
         }
 
         private fun record(

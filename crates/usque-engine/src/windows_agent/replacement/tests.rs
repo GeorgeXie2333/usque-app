@@ -78,6 +78,7 @@ fn runtime(agent: WindowsAgentClient, operation_id: Uuid) -> WindowsVpnRuntime {
         http_listeners: vec![],
         system_proxy: None,
         connected_tun_probe_supported: false,
+        applications: Default::default(),
         transaction_open: true,
         held_failure: false,
         target_committed: false,
@@ -325,6 +326,32 @@ async fn source_sidecar_is_retired_after_replace_and_lost_reply_abort_owns_its_c
         assert!(
             matches!(task.await.unwrap().as_slice(), [agent_request::Payload::GetState(_), agent_request::Payload::AbortReplacement(abort)] if abort.operation_id == request.operation_id)
         );
+    }
+}
+
+#[test]
+fn optional_application_support_never_promotes_an_old_agent_or_an_ineligible_tunnel() {
+    use usque_ipc::v1::PerAppRuntimePhase as Phase;
+    let mut vpn = runtime(
+        WindowsAgentClient::for_test("unused-test-pipe".into()),
+        Uuid::new_v4(),
+    );
+    let profile = Profile::default();
+    let mut caps = AgentCapabilities::default();
+    for supported in [false, true, false] {
+        caps.windows_application_ingress = supported;
+        vpn.applications = application::Slot::negotiated(&caps);
+        let status = vpn.application_status(&profile);
+        let phase = if supported {
+            Phase::Incompatible
+        } else {
+            Phase::Unavailable
+        };
+        assert_eq!(status.phase, phase as i32);
+        assert_eq!(status.token.is_empty(), !supported);
+        assert_eq!(status.direct_app_count, 0);
+        assert!(!vpn.application_owned());
+        assert!(!vpn.lifetime.is_cancelled());
     }
 }
 

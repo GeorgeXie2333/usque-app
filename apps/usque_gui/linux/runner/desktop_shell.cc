@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -677,22 +678,34 @@ void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     success(call);
   } else if (strcmp(method, "getLinuxServiceState") == 0) {
     read_async(call, [] {
-    g_autoptr(FlValue) record = installation_record();
-    const char* appdir = g_getenv("APPDIR");
-    g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
-    const bool appimage_bundle = appdir != nullptr && appdir[0] == '/' &&
-        executable != nullptr &&
-        std::string(executable) == std::string(appdir) + "/usr/lib/usque/usque";
-    FlValue* state = fl_value_new_map();
-    put(state, "installed", fl_value_new_bool(record != nullptr));
-    put(state, "compatible", fl_value_new_bool(compatible_record(record)));
-    const bool installed_appimage = record != nullptr &&
-        strcmp(string(record, "format"), "appimage") == 0 &&
-        trusted_file("/usr/lib/usque/usque-update", true);
-    put(state, "can_install", fl_value_new_bool(appimage_bundle &&
-        (record == nullptr || (installed_appimage && !compatible_record(record)))));
-    put(state, "can_repair", fl_value_new_bool(record != nullptr && trusted_file("/usr/lib/usque/usque-update", true)));
-    return state;
+      g_autoptr(FlValue) record = installation_record();
+      const char* appdir = g_getenv("APPDIR");
+      g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
+      const bool appimage_bundle = appdir != nullptr && appdir[0] == '/' &&
+          executable != nullptr &&
+          std::string(executable) == std::string(appdir) + "/usr/lib/usque/usque";
+      FlValue* state = fl_value_new_map();
+      // Observations only. Existence of a socket is not an authenticated
+      // connection, and failed metadata reads are not evidence of absence.
+      struct stat metadata {};
+      const bool ostree = lstat("/run/ostree-booted", &metadata) == 0;
+      put(state, "ostree", fl_value_new_bool(ostree));
+      if (lstat("/run/usque", &metadata) != 0) {
+        if (errno == ENOENT) put(state, "runtime_missing", fl_value_new_bool(true));
+      } else if (S_ISDIR(metadata.st_mode) && metadata.st_uid == 0 &&
+                 (metadata.st_mode & 0022) == 0 &&
+                 lstat("/run/usque/agent.sock", &metadata) != 0 && errno == ENOENT) {
+        put(state, "socket_missing", fl_value_new_bool(true));
+      }
+      const bool compatible = compatible_record(record);
+      const bool can_repair = record != nullptr && trusted_file("/usr/lib/usque/usque-update", true);
+      const bool installed_appimage = can_repair && strcmp(string(record, "format"), "appimage") == 0;
+      put(state, "installed", fl_value_new_bool(record != nullptr));
+      put(state, "compatible", fl_value_new_bool(compatible));
+      put(state, "can_install", fl_value_new_bool(!ostree && appimage_bundle &&
+          (record == nullptr || (installed_appimage && !compatible))));
+      put(state, "can_repair", fl_value_new_bool(can_repair));
+      return state;
     });
   } else if (strcmp(method, "linuxEngineExecutable") == 0) {
     read_async(call, [] {

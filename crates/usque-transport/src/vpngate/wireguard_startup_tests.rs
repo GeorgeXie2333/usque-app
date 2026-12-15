@@ -131,11 +131,12 @@ fn only_retryable_startup_failures_are_hidden() {
             &status,
             GateFailure::Transport,
             Some(StartupAttempt::WarpWireguard(attempt)),
+            &connected_warp(),
         );
         assert_eq!(observed.has_changed().unwrap(), attempt == 5);
     }
     let (status, observed) = watch::channel(GateStatus::default());
-    publish_failure(&status, GateFailure::Transport, None);
+    publish_failure(&status, GateFailure::Transport, None, &connected_warp());
     assert_eq!(observed.borrow().stage, GateStage::Error);
 }
 
@@ -212,6 +213,14 @@ async fn real_driver_restarts_the_schedule_and_preserves_custom_wireguard_timeou
             ));
             assert_eq!(observed.borrow().stage, GateStage::Error);
             assert_eq!(observed.borrow().network, None);
+            assert_eq!(
+                observed.borrow().failure_source,
+                Some(if source == ChainSource::ProtonVpn {
+                    GateFailureSource::Local
+                } else {
+                    GateFailureSource::ProxyNode
+                })
+            );
         }
         assert!(matches!(
             warp.health_snapshot(),

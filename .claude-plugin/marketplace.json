@@ -1,0 +1,33 @@
+{
+  "name": "usque-app",
+  "description": "Coding assistant skills for usque-app contributors.",
+  "owner": {
+    "name": "GeorgeXie2333"
+  },
+  "plugins": [
+    {
+      "name": "usque-app",
+      "displayName": "Usque App",
+      "source": "./plugins/usque-app",
+      "description": "Development, testing, workstation safety, and packaging skills for contributors to the usque-app repository.",
+      "version": "0.1.0",
+      "author": {
+        "name": "GeorgeXie2333"
+      },
+      "homepage": "https://github.com/GeorgeXie2333/usque-app",
+      "category": "development",
+      "keywords": [
+        "usque-app",
+        "warp",
+        "masque",
+        "vpn",
+        "flutter",
+        "rust",
+        "android",
+        "linux",
+        "macos",
+        "windows"
+      ]
+    }
+  ]
+}

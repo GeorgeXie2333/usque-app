@@ -506,6 +506,26 @@ const Map<String, String> kChainFr = <String, String>{
   'file_busy': 'Un sélecteur de fichiers est déjà ouvert.',
   'connected': 'Connecté',
   'connecting': 'Connexion en cours',
+  'connecting_warp': 'Connexion à WARP',
+  'connecting_node': 'Connexion au nœud proxy',
+  'configuring_network': 'Configuration du réseau',
+  'reconnecting_warp': 'Reconnexion à WARP',
+  'reconnecting_node': 'Reconnexion au nœud proxy',
+  'warp_failed': 'Échec de la connexion à WARP',
+  'node_failed': 'Échec de la connexion au nœud proxy',
+  'node_progress': 'WARP connecté · Connexion au nœud proxy',
+  'node_retry': 'WARP connecté · Reconnexion au nœud proxy',
+  'node_failure_summary': 'Connexion à WARP réussie · Échec côté proxy',
+  'node_error':
+      'La connexion à WARP a réussi, mais celle au nœud proxy a échoué. Vérifiez les paramètres du nœud ou choisissez-en un autre.',
+  'node_auth_error':
+      'La connexion à WARP a réussi, mais l’authentification auprès du nœud proxy a échoué. Vérifiez les identifiants du nœud.',
+  'node_certificate_error':
+      'La connexion à WARP a réussi, mais le certificat du nœud proxy n’a pas pu être vérifié. Vérifiez les paramètres du nœud.',
+  'node_protocol_error':
+      'La connexion à WARP a réussi, mais la négociation avec le nœud proxy a échoué. Vérifiez le protocole et les paramètres du nœud.',
+  'unknown_chain_error':
+      'Impossible de déterminer quelle étape a échoué. Lancez le diagnostic.',
   'error': 'Échec de la connexion',
   'no_selection': 'Aucune configuration sélectionnée',
   'l4': 'Cette configuration nécessite UDP, que L4 ne prend pas en charge.',

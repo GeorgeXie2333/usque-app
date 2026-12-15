@@ -65,6 +65,11 @@ socket slot is not recycled until that unique listener token is released;
 late stream cleanup therefore cannot abort a different socket that reused its
 index. Cancelled response delivery also reclaims the allocated listener/socket.
 
+The accept pump counts persistent listeners and leaves one-shot owners alone.
+Explicit Accept commands still drive one-shot sockets. TCP commands and pending
+closes check the current slot through smoltcp's typed lookup, preserving the
+existing cancellation and ownership checks.
+
 L4 cleanup uses the additive `try_request_nonblocking` entry point. It reports
 queue saturation as `TryRequestError::Full`, distinct from a closed stack;
 the legacy best-effort entry point remains source-compatible. This lets the
@@ -109,3 +114,11 @@ order, and an abandoned public receive waiter.
 The new bind participates in the same cancelled-creation reclamation as the
 original bind. Invalid dimensions are rejected before allocation. This changes
 bounded in-memory buffering, with no physical socket, routing or platform change.
+
+The private UDP ready commands accept an ordered prefix of up to 16 packets
+and 64 KiB per send, return the unsent suffix and drain up to 16 immediately
+available packets per receive. They use the existing command queue and do
+not wait to fill a batch. The additive TCP connect commands select a smaller
+control socket or a larger tunnel carrier when the existing budget allows.
+Both participate in the existing creation, cancellation and release accounting.
+The default connect and the public single-packet UDP commands remain available.

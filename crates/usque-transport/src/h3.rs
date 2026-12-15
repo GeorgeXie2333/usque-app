@@ -207,6 +207,14 @@ impl H3SendHalf {
         batch: PacketBatch,
     ) -> Pin<Box<dyn Future<Output = Result<PacketBatchResult, TransportError>> + Send + 'static>>
     {
+        self.start_checked_batch(batch, |_| true)
+    }
+
+    pub(crate) fn start_checked_batch(
+        &self,
+        mut batch: PacketBatch,
+        admit: impl FnOnce(&mut PacketBatch) -> bool + Send + 'static,
+    ) -> crate::tunnel::BatchSendFuture {
         let sender = self.sender.clone();
         Box::pin(async move {
             if batch.is_empty() {
@@ -215,12 +223,15 @@ impl H3SendHalf {
             for packet in batch.iter() {
                 validate_ip_packet(packet)?;
             }
-            let (completion_tx, completion_rx) = oneshot::channel();
             let sender = sender.ok_or(TransportError::TunnelClosed)?;
             let permit = sender
                 .reserve()
                 .await
                 .map_err(|_| TransportError::TunnelClosed)?;
+            if !admit(&mut batch) {
+                return Ok(PacketBatchResult::default());
+            }
+            let (completion_tx, completion_rx) = oneshot::channel();
             permit.send(OutgoingBatch {
                 batch,
                 result: PacketBatchResult::default(),
@@ -1693,12 +1704,14 @@ fn flush_incoming_batch(
     if incoming_batch.is_empty() {
         return Ok(true);
     }
-    match incoming_tx.try_send(std::mem::take(incoming_batch)) {
-        Ok(()) => Ok(true),
-        Err(TrySendError::Full(batch)) => {
-            *incoming_batch = batch;
-            Ok(false)
+    // A full channel can be retried for every wire packet in a burst. Only
+    // allocate a replacement batch once we own a slot to deliver this one.
+    match incoming_tx.try_reserve() {
+        Ok(permit) => {
+            permit.send(std::mem::take(incoming_batch));
+            Ok(true)
         }
+        Err(TrySendError::Full(())) => Ok(false),
         Err(TrySendError::Closed(_)) => Err(TransportError::TunnelClosed),
     }
 }
@@ -3482,6 +3495,31 @@ pub(crate) mod tests {
         assert_eq!(wire_queue.snapshot(Instant::now()).current_items, 0);
     }
 
+    #[test]
+    fn blocked_incoming_batch_survives_retries_and_receiver_close() {
+        let (tx, rx) = mpsc::channel(1);
+        let permit = tx.try_reserve().unwrap();
+        let mut batch = PacketBatch::new();
+        for sequence in 0..MAX_PACKET_BATCH_PACKETS {
+            batch.push_back(Bytes::from(vec![sequence as u8])).unwrap();
+        }
+        let first = batch.front().unwrap().as_ptr();
+        for _ in 0..UDP_ACTOR_DRAIN_LIMIT {
+            assert!(!flush_incoming_batch(&tx, &mut batch).unwrap());
+            assert_eq!(batch.front().unwrap().as_ptr(), first);
+        }
+        drop(permit);
+        drop(rx);
+        assert!(matches!(
+            flush_incoming_batch(&tx, &mut batch),
+            Err(TransportError::TunnelClosed)
+        ));
+        assert_eq!(batch.len(), MAX_PACKET_BATCH_PACKETS);
+        for (sequence, packet) in batch.iter().enumerate() {
+            assert_eq!(packet.as_ref(), &[sequence as u8]);
+        }
+    }
+
     #[tokio::test]
     async fn inbound_batch_is_retained_until_channel_capacity_returns() {
         let (incoming_tx, mut incoming_rx) = mpsc::channel(1);
@@ -3499,10 +3537,15 @@ pub(crate) mod tests {
 
         assert!(flush_incoming_batch(&incoming_tx, &mut pending).unwrap());
         assert!(pending.is_empty());
+        assert!(flush_incoming_batch(&incoming_tx, &mut pending).unwrap());
         assert_eq!(
             incoming_rx.recv().await.unwrap().pop_front().unwrap(),
             Bytes::from_static(b"pending")
         );
+        assert!(matches!(
+            incoming_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
     }
 
     #[test]

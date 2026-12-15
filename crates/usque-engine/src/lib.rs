@@ -75,6 +75,7 @@ mod macos_parity_tests;
 mod maintenance;
 mod network_quality;
 mod network_settings;
+mod per_app;
 mod protected_chain;
 #[cfg(test)]
 mod protected_chain_tests;
@@ -129,6 +130,8 @@ pub mod linux_agent;
 mod linux_observation;
 #[cfg(target_os = "linux")]
 mod linux_runtime;
+#[cfg(target_os = "linux")]
+mod linux_service;
 #[cfg(target_os = "linux")]
 mod linux_socket;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -188,6 +191,8 @@ pub struct ControlServiceState {
     diagnostics_lifecycle: Mutex<()>,
     cache_dir: PathBuf,
     profile_dir: PathBuf,
+    per_app_store: usque_core::PerAppProxyStore,
+    per_app_epoch: Mutex<Uuid>,
     chain_cipher: Option<Arc<dyn usque_core::chain_exit::store::ProfileCipher>>,
     geo_progress_tx: tokio::sync::broadcast::Sender<v1::GeoRulesProgress>,
     gate_directory: usque_core::vpngate::DirectoryDownloader,
@@ -707,6 +712,8 @@ impl ControlService {
                 proton_selection: Default::default(),
                 cache_dir,
                 profile_dir: profile_dir.clone(),
+                per_app_store: usque_core::PerAppProxyStore::in_directory(&profile_dir),
+                per_app_epoch: Mutex::new(Uuid::new_v4()),
                 chain_cipher,
                 geo_progress_tx,
                 network_quality_tx,
@@ -1251,6 +1258,28 @@ impl ControlService {
                     Box::pin(self.endpoint_subscription_command(request)).await?,
                 ))
             }
+            // Paths from the pre-release protocol cannot authorize any traffic.
+            control_request::Payload::GetPerAppProxy(_)
+            | control_request::Payload::SetPerAppProxy(_) => {
+                Err(ControlServiceError::PerAppUpgradeRequired)
+            }
+            control_request::Payload::GetPerAppDraft(_) => Ok(
+                control_response::Payload::PerAppDraft(self.get_per_app_draft().await?),
+            ),
+            control_request::Payload::SavePerAppDraft(request) => Ok(
+                control_response::Payload::PerAppDraft(self.save_per_app_draft(request).await?),
+            ),
+            control_request::Payload::GetPerAppRuntime(_) => Ok(
+                control_response::Payload::PerAppRuntime(self.per_app_runtime().await),
+            ),
+            control_request::Payload::SetPerAppRuntime(request) => {
+                Ok(control_response::Payload::PerAppRuntime(
+                    Box::pin(self.set_per_app_runtime(request)).await?,
+                ))
+            }
+            control_request::Payload::ListInstalledApps(request) => Ok(
+                control_response::Payload::InstalledApps(self.list_installed_apps(request).await?),
+            ),
             control_request::Payload::ProtonVpn(request) => {
                 Ok(control_response::Payload::ProtonVpn(
                     Box::pin(self.proton_vpn_command(request)).await?,
@@ -1653,7 +1682,11 @@ impl ControlService {
                 &active.profile,
                 active.runtime.health().path().endpoint_family,
             ));
-            self.gate_status.send_replace(gate.clone());
+            // Protection can outlive the failed session, including when a
+            // replacement failed before installing the new runtime.
+            if !active.runtime.failure_retained() {
+                self.gate_status.send_replace(gate.clone());
+            }
             state.update_data_plane(active.profile.data_plane, active.runtime.l4_snapshot());
             if !platform_recovery_pending
                 && active.session_generation
@@ -3247,6 +3280,9 @@ impl ControlService {
                         // activation fails after preferences were applied.
                         // The queued shutdown retains a failed proxy guard
                         // instead of discarding its rollback result.
+                        if profile.chain_enabled() && !startup_cancel.is_cancelled() {
+                            self.gate_status.send_replace(runtime.gate_status());
+                        }
                         #[cfg(target_os = "macos")]
                         self.queue_runtime_shutdown(
                             ActiveRuntime::Proxy(Box::new(ActiveProxyRuntime {
@@ -3935,6 +3971,7 @@ impl ControlService {
         .await?;
         usque_core::chain_exit::store::clear_library(&self.profile_dir)
             .map_err(ControlServiceError::configuration)?;
+        self.clear_per_app_draft().await?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.vault
             .delete(desktop_chain::KEY_ID, SecretRecord::ChainEncryptionKey)
@@ -4198,7 +4235,12 @@ impl ControlService {
             windows_agent::log_recovery_error(error);
         }
         #[cfg(target_os = "linux")]
-        if let ControlServiceError::LinuxPlatform { detail, retryable } = error {
+        if let ControlServiceError::LinuxPlatform {
+            detail,
+            retryable,
+            service_hint,
+        } = error
+        {
             let mut failure = usque_core::TransportFailure::new(
                 usque_core::TransportFailureCode::LinuxPlatformFailed,
                 usque_core::TransportStage::TunnelStartup,
@@ -4206,6 +4248,9 @@ impl ControlService {
             failure.retryable = *retryable;
             if let Some(detail) = detail {
                 failure.stage = crate::connection_evidence::linux_failure_stage(detail.stage);
+            }
+            if let Some(hint) = service_hint {
+                failure = failure.with_sanitized_detail(*hint);
             }
             state.mark_failure(failure, "Linux platform setup failed");
         } else if let ControlServiceError::Transport(transport) = error {
@@ -5662,6 +5707,12 @@ pub enum ControlServiceError {
     #[error("{0}")]
     EndpointSubscription(#[from] usque_core::endpoint_subscriptions::SubscriptionError),
     #[error("{0}")]
+    PerApp(#[from] usque_core::PerAppError),
+    #[error("desktop per-app requests require the versioned draft protocol")]
+    PerAppUpgradeRequired,
+    #[error("application routing could not be confirmed for the current connection ({0})")]
+    PerAppSession(&'static str),
+    #[error("{0}")]
     ScenarioUnavailable(&'static str),
     #[error("{0}")]
     VpnGate(usque_core::vpngate::DirectoryError),
@@ -5716,6 +5767,7 @@ pub enum ControlServiceError {
     LinuxPlatform {
         detail: Option<Box<usque_ipc::agent_v1::LinuxFailureDetail>>,
         retryable: bool,
+        service_hint: Option<&'static str>,
     },
     #[error("Windows automatic recovery is pending")]
     PlatformRecoveryPending {
@@ -5830,6 +5882,9 @@ impl ControlServiceError {
                         | usque_core::endpoint_subscriptions::SubscriptionError::Timeout
                 ),
             ),
+            Self::PerApp(error) => (error.code(), false),
+            Self::PerAppUpgradeRequired => ("PER_APP_UPGRADE_REQUIRED", false),
+            Self::PerAppSession(code) => (*code, false),
             Self::ScenarioUnavailable(code) => (*code, true),
             Self::InvalidRequest(_) | Self::InvalidConfiguration(_) => ("INVALID_ARGUMENT", false),
             Self::InvalidDirectDnsConfiguration { code, .. } => (*code, false),
@@ -5872,7 +5927,11 @@ impl ControlServiceError {
             #[cfg(target_os = "linux")]
             Self::LinuxSystemProxy(error) => (error.code(), error.retryable()),
             #[cfg(target_os = "linux")]
-            Self::LinuxPlatform { retryable, .. } => ("LINUX_PLATFORM_FAILED", *retryable),
+            Self::LinuxPlatform {
+                retryable,
+                service_hint,
+                ..
+            } => (service_hint.unwrap_or("LINUX_PLATFORM_FAILED"), *retryable),
             Self::PlatformRecoveryPending { .. } => ("WINDOWS_RECOVERY_PENDING", true),
             Self::PlatformRecovery {
                 code, retryable, ..
@@ -6973,6 +7032,11 @@ fn current_capabilities() -> v1::Capabilities {
         license_management: true,
         warp_secret_export: true,
         warp_config_import: true,
+        per_app_proxy: false,
+        desktop_per_app_drafts: cfg!(any(windows, target_os = "macos", target_os = "linux")),
+        // Runtime state is queried separately and never inferred from these bits.
+        desktop_per_app_enforcement: cfg!(windows),
+        desktop_per_app_sessions: cfg!(windows),
         diagnostics_sessions: true,
         connection_timeline: true,
         deep_diagnostics: true,

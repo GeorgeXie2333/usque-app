@@ -12,6 +12,66 @@ impl SocketProtector for Physical {
     }
 }
 
+struct Signalled {
+    generation: AtomicU64,
+    changes: watch::Sender<()>,
+}
+
+impl SocketProtector for Signalled {
+    fn protect(&self, _: crate::socket::SocketHandle) -> Result<(), String> {
+        panic!("generation monitoring must not open sockets")
+    }
+    fn network_generation(&self) -> Option<u64> {
+        Some(self.generation.load(Ordering::Acquire))
+    }
+    fn subscribe_network_generation(&self) -> Option<watch::Receiver<()>> {
+        Some(self.changes.subscribe())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn generation_notifications_reconcile_then_park_and_recover_on_channel_loss() {
+    let source = Signalled {
+        generation: AtomicU64::new(2),
+        changes: watch::channel(()).0,
+    };
+    // A generation change just before subscription cannot be lost.
+    source.changes.send_replace(());
+    let mut monitor = network_path::GenerationMonitor::new(&source);
+    let start = Instant::now();
+    monitor.changed().await;
+    assert_eq!(Instant::now(), start);
+    assert_eq!(source.network_generation(), Some(2));
+    assert!(
+        timeout(Duration::from_secs(60), monitor.changed())
+            .await
+            .is_err()
+    );
+
+    // Cancelling a select branch or coalescing two updates still exposes the latest path.
+    let now = Instant::now();
+    for generation in [3, 4] {
+        source.generation.store(generation, Ordering::Release);
+        source.changes.send_replace(());
+    }
+    monitor.changed().await;
+    assert_eq!(Instant::now(), now);
+    assert_eq!(source.network_generation(), Some(4));
+    drop(source);
+    monitor.changed().await;
+    assert_eq!(Instant::now(), now);
+    // Frequent packet polls must neither spin nor keep restarting the fallback timer.
+    for _ in 0..3 {
+        assert!(
+            timeout(Duration::from_millis(25), monitor.changed())
+                .await
+                .is_err()
+        );
+    }
+    monitor.changed().await;
+    assert_eq!(now.elapsed(), Duration::from_millis(100));
+}
+
 #[tokio::test(start_paused = true)]
 async fn pump_publishes_only_confirmed_migrations_and_blocks_superseded_paths() {
     let (tunnel, mut actor) = scripted_tunnel_with_generation(Some(1));

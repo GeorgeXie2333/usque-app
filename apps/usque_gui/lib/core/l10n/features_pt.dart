@@ -495,6 +495,26 @@ const Map<String, String> kChainPt = <String, String>{
   'file_busy': 'Um seletor de arquivos já está aberto.',
   'connected': 'Conectado',
   'connecting': 'Conectando',
+  'connecting_warp': 'Conectando ao WARP',
+  'connecting_node': 'Conectando ao nó proxy',
+  'configuring_network': 'Configurando a rede',
+  'reconnecting_warp': 'Reconectando ao WARP',
+  'reconnecting_node': 'Reconectando ao nó proxy',
+  'warp_failed': 'Falha ao conectar ao WARP',
+  'node_failed': 'Falha ao conectar ao nó proxy',
+  'node_progress': 'WARP conectado · Conectando ao nó proxy',
+  'node_retry': 'WARP conectado · Reconectando ao nó proxy',
+  'node_failure_summary': 'Conexão ao WARP bem-sucedida · Falha no nó proxy',
+  'node_error':
+      'A conexão ao WARP foi bem-sucedida, mas não foi possível conectar ao nó proxy. Verifique as configurações do nó ou escolha outro.',
+  'node_auth_error':
+      'A conexão ao WARP foi bem-sucedida, mas a autenticação no nó proxy falhou. Verifique as credenciais do nó.',
+  'node_certificate_error':
+      'A conexão ao WARP foi bem-sucedida, mas não foi possível verificar o certificado do nó proxy. Verifique as configurações do nó.',
+  'node_protocol_error':
+      'A conexão ao WARP foi bem-sucedida, mas a negociação com o nó proxy falhou. Verifique o protocolo e as configurações do nó.',
+  'unknown_chain_error':
+      'Não foi possível identificar a etapa que falhou. Execute o diagnóstico.',
   'error': 'Falha na conexão',
   'no_selection': 'Nenhuma configuração selecionada',
   'l4': 'Esta configuração precisa de UDP, que o L4 não suporta.',

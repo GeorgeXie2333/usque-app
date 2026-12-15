@@ -112,7 +112,9 @@ class BetaReleaseTests(unittest.TestCase):
                 "%{RELEASE}": "1",
                 "%{ARCH}": linux_package.ARCHITECTURES[architecture][1],
             }
-            for tag, script in linux_package.rpm_scriptlets("0.3.3-beta.1", architecture).items():
+            for tag, script in linux_package.rpm_scriptlets(
+                "0.3.3-beta.1", architecture, "a" * 64
+            ).items():
                 fields[f"%{{{tag}}}"] = script + "\n"
                 fields[f"[%{{{tag}PROG}}\\n]"] = "/bin/sh\n"
 
@@ -120,11 +122,13 @@ class BetaReleaseTests(unittest.TestCase):
                 return fields.get(arguments[3], "absent")
 
             with patch.object(linux_package, "run", side_effect=query):
-                linux_package.inspect_rpm_metadata(Path("inert.rpm"), "0.3.3-beta.1", architecture)
+                linux_package.inspect_rpm_metadata(
+                    Path("inert.rpm"), "0.3.3-beta.1", architecture, "a" * 64
+                )
                 fields["%{VERSION}"] = "0.3.3-beta.1"
                 with self.assertRaises(ValueError):
                     linux_package.inspect_rpm_metadata(
-                        Path("inert.rpm"), "0.3.3-beta.1", architecture
+                        Path("inert.rpm"), "0.3.3-beta.1", architecture, "a" * 64
                     )
 
     @unittest.skipUnless(shutil.which("dpkg"), "native dpkg required; enforced on Linux CI")

@@ -121,6 +121,16 @@ pub enum GateStage {
     Error,
 }
 
+/// The step that failed in this attempt, retained after the chain stops.
+/// ProxyNode describes the hop attempted over WARP, not proof of a faulty peer.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GateFailureSource {
+    Warp,
+    ProxyNode,
+    Local,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GateFailure {
@@ -153,6 +163,8 @@ pub struct GateStatus {
     pub current_server: Option<ServerSummary>,
     pub network: Option<FinalNetworkParameters>,
     pub failure: Option<GateFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_source: Option<GateFailureSource>,
     #[serde(default)]
     pub warp_stage: Option<String>,
     #[serde(default)]
@@ -169,6 +181,34 @@ pub struct GateStatus {
     pub candidate_count: u32,
     #[serde(default)]
     pub attempt_failures: Vec<GateFailure>,
+}
+
+impl GateStatus {
+    /// Resolve the step before cancellation changes the underlay state. A
+    /// generic error or a disconnected WARP snapshot cannot identify a hop.
+    pub fn failure_source_for_attempt(&self) -> Option<GateFailureSource> {
+        if self.failure_source.is_some()
+            || matches!(self.stage, GateStage::Disabled | GateStage::Error)
+        {
+            return self.failure_source;
+        }
+        match (self.stage, self.warp_stage.as_deref()) {
+            (_, Some("error" | "connecting" | "reconnecting")) => Some(GateFailureSource::Warp),
+            (
+                GateStage::ConnectingServer | GateStage::Negotiating | GateStage::Reconnecting,
+                Some("connected"),
+            ) => Some(GateFailureSource::ProxyNode),
+            (GateStage::ConfiguringNetwork, Some("connected")) => Some(GateFailureSource::Local),
+            _ => None,
+        }
+    }
+
+    /// Keep failure attribution separate from the live state during teardown.
+    pub fn mark_error(&mut self, reason: GateFailure, source: Option<GateFailureSource>) {
+        self.failure_source = source.or(self.failure_source);
+        self.stage = GateStage::Error;
+        self.failure = Some(reason);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -498,6 +498,26 @@ const Map<String, String> kChainNl = <String, String>{
   'file_busy': 'Er is al een bestandskeuze geopend.',
   'connected': 'Verbonden',
   'connecting': 'Verbinden',
+  'connecting_warp': 'Verbinden met WARP',
+  'connecting_node': 'Verbinden met proxyserver',
+  'configuring_network': 'Netwerk instellen',
+  'reconnecting_warp': 'Opnieuw verbinden met WARP',
+  'reconnecting_node': 'Opnieuw verbinden met proxyserver',
+  'warp_failed': 'Verbinding met WARP mislukt',
+  'node_failed': 'Verbinding met proxyserver mislukt',
+  'node_progress': 'WARP verbonden · Verbinden met proxyserver',
+  'node_retry': 'WARP verbonden · Opnieuw verbinden met proxyserver',
+  'node_failure_summary': 'WARP-verbinding gelukt · Proxyverbinding mislukt',
+  'node_error':
+      'De verbinding met WARP is gelukt, maar die met de proxyserver is mislukt. Controleer de instellingen of kies een andere server.',
+  'node_auth_error':
+      'De verbinding met WARP is gelukt, maar de aanmelding bij de proxyserver is mislukt. Controleer de aanmeldgegevens van de server.',
+  'node_certificate_error':
+      'De verbinding met WARP is gelukt, maar het certificaat van de proxyserver kon niet worden geverifieerd. Controleer de serverinstellingen.',
+  'node_protocol_error':
+      'De verbinding met WARP is gelukt, maar de onderhandeling met de proxyserver is mislukt. Controleer het protocol en de serverinstellingen.',
+  'unknown_chain_error':
+      'Het is onduidelijk welke stap is mislukt. Voer de diagnose uit.',
   'error': 'Verbinding mislukt',
   'no_selection': 'Geen configuratie geselecteerd',
   'l4': 'Deze configuratie vereist UDP, wat L4 niet ondersteunt.',

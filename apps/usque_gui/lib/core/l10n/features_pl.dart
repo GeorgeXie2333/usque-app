@@ -495,6 +495,26 @@ const Map<String, String> kChainPl = <String, String>{
   'file_busy': 'Wybór pliku jest już otwarty.',
   'connected': 'Połączono',
   'connecting': 'Łączenie',
+  'connecting_warp': 'Łączenie z WARP',
+  'connecting_node': 'Łączenie z węzłem proxy',
+  'configuring_network': 'Konfigurowanie sieci',
+  'reconnecting_warp': 'Ponowne łączenie z WARP',
+  'reconnecting_node': 'Ponowne łączenie z węzłem proxy',
+  'warp_failed': 'Błąd połączenia z WARP',
+  'node_failed': 'Błąd połączenia z węzłem proxy',
+  'node_progress': 'Połączono z WARP · Łączenie z węzłem proxy',
+  'node_retry': 'Połączono z WARP · Ponowne łączenie z węzłem proxy',
+  'node_failure_summary': 'Połączono z WARP · Błąd połączenia z węzłem proxy',
+  'node_error':
+      'Udało się połączyć z WARP, ale nie z węzłem proxy. Sprawdź ustawienia węzła lub wybierz inny.',
+  'node_auth_error':
+      'Udało się połączyć z WARP, ale uwierzytelnianie w węźle proxy nie powiodło się. Sprawdź dane logowania do węzła.',
+  'node_certificate_error':
+      'Udało się połączyć z WARP, ale weryfikacja certyfikatu węzła proxy nie powiodła się. Sprawdź ustawienia węzła.',
+  'node_protocol_error':
+      'Udało się połączyć z WARP, ale negocjacje z węzłem proxy nie powiodły się. Sprawdź protokół i ustawienia węzła.',
+  'unknown_chain_error':
+      'Nie udało się ustalić, na którym etapie wystąpił błąd. Uruchom diagnostykę.',
   'error': 'Połączenie nie powiodło się',
   'no_selection': 'Nie wybrano konfiguracji',
   'l4': 'Ta konfiguracja wymaga UDP, którego L4 nie obsługuje.',

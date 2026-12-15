@@ -1,0 +1,20 @@
+{
+  "name": "usque-app",
+  "interface": {
+    "displayName": "Usque App"
+  },
+  "plugins": [
+    {
+      "name": "usque-app",
+      "source": {
+        "source": "local",
+        "path": "./plugins/usque-app"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

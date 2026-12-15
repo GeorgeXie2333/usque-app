@@ -26,7 +26,10 @@ mod warp_recovery;
 #[tokio::test]
 async fn encrypted_dns_wrapper_forwards_reconnect_observations() {
     use crate::socket::{PhysicalNetworkAvailability, PhysicalNetworkSnapshot};
-    struct Observable(tokio::sync::watch::Sender<PhysicalNetworkSnapshot>);
+    struct Observable(
+        tokio::sync::watch::Sender<PhysicalNetworkSnapshot>,
+        tokio::sync::watch::Sender<()>,
+    );
     impl SocketProtector for Observable {
         fn protect(&self, _: SocketHandle) -> Result<(), String> {
             panic!("no socket needed");
@@ -36,16 +39,23 @@ async fn encrypted_dns_wrapper_forwards_reconnect_observations() {
         ) -> Option<tokio::sync::watch::Receiver<PhysicalNetworkSnapshot>> {
             Some(self.0.subscribe())
         }
+        fn subscribe_network_generation(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+            Some(self.1.subscribe())
+        }
     }
     let (sender, _) = tokio::sync::watch::channel(PhysicalNetworkSnapshot::default());
+    let (changes, _) = tokio::sync::watch::channel(());
     let wrapped = configure_direct_dns(
         &settings(ConfigMode::Doh, "127.0.0.1:443".parse().unwrap()),
-        Arc::new(Observable(sender.clone())),
+        Arc::new(Observable(sender.clone(), changes.clone())),
         NetworkQualityTelemetry::default(),
         &CancellationToken::new(),
     )
     .unwrap();
     let mut receiver = wrapped.subscribe_physical_network().unwrap();
+    let generations = wrapped.subscribe_network_generation().unwrap();
+    changes.send_replace(());
+    assert!(generations.has_changed().unwrap());
     let offline = PhysicalNetworkSnapshot {
         generation: 9,
         availability: PhysicalNetworkAvailability::Offline,
@@ -334,6 +344,7 @@ impl Drop for TestLease {
 
 struct SpyProtector {
     generation: std::sync::atomic::AtomicU64,
+    generation_reads: AtomicUsize,
     calls: StdMutex<Vec<SocketAddr>>,
     leases: Arc<LeaseCounts>,
     blocked: AtomicBool,
@@ -346,6 +357,7 @@ impl SpyProtector {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             generation: std::sync::atomic::AtomicU64::new(7),
+            generation_reads: AtomicUsize::new(0),
             calls: StdMutex::new(Vec::new()),
             leases: Arc::new(LeaseCounts::default()),
             blocked: AtomicBool::new(false),
@@ -405,6 +417,7 @@ impl SocketProtector for SpyProtector {
         Ok(lease)
     }
     fn network_generation(&self) -> Option<u64> {
+        self.generation_reads.fetch_add(1, Ordering::Relaxed);
         Some(self.generation.load(Ordering::Acquire))
     }
     fn endpoint_family_available(&self, _endpoint: SocketAddr) -> Option<bool> {
@@ -866,6 +879,64 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         self.cancellation.cancel();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unused_encrypted_resolvers_do_not_poll_and_stop_without_a_query() {
+    for mode in [ConfigMode::Doh, ConfigMode::Dot] {
+        let harness = Harness::new(mode, Behavior::Echo).await;
+        let reads = &harness.protector.generation_reads;
+        let initial = reads.load(Ordering::Relaxed);
+        harness.protector.generation.store(8, Ordering::Release);
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(reads.load(Ordering::Relaxed), initial);
+
+        // Await ordinary cancellation without the probe pool's explicit abort.
+        let monitor = encrypted(&harness.resolver)
+            .monitor
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap();
+        harness.cancellation.cancel();
+        timeout(GENERATION_POLL_INTERVAL, monitor)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(harness.protector.calls.lock().unwrap().is_empty());
+        assert!(harness.resolver.close_probe_pool().await);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_encrypted_query_syncs_before_io_and_starts_generation_polling() {
+    for mode in [ConfigMode::Doh, ConfigMode::Dot] {
+        let harness = Harness::new(mode, Behavior::Echo).await;
+        harness.protector.blocked.store(true, Ordering::Release);
+        harness.protector.generation.store(8, Ordering::Release);
+        let query = harness.resolver.query(
+            test_query(1),
+            DirectDnsQueryContext {
+                network_generation: 8,
+                ..context()
+            },
+        );
+        tokio::pin!(query);
+        // Admit the query before the newly spawned monitor gets to register its waiter.
+        tokio::select! {
+            biased;
+            result = &mut query => panic!("query completed early: {result:?}"),
+            _ = sleep(GENERATION_POLL_INTERVAL / 2) => {}
+        }
+        assert_eq!(harness.protector.leases.active.load(Ordering::Acquire), 1);
+        harness.protector.generation.store(9, Ordering::Release);
+        assert_eq!(
+            timeout(GENERATION_POLL_INTERVAL, query).await.unwrap(),
+            Err(DirectDnsError::NetworkChanged)
+        );
+        assert_eq!(harness.protector.leases.active.load(Ordering::Acquire), 0);
+        harness.stop().await;
     }
 }
 

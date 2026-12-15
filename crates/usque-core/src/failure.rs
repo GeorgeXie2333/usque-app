@@ -503,12 +503,25 @@ impl TransportFailure {
         self
     }
 
-    /// True only for the small numeric context grammar accepted by public
+    /// True only for the fixed service codes and numeric context accepted by public
     /// diagnostics. Arbitrary strings are never considered sanitized merely
     /// because they omit punctuation.
     pub fn sanitized_detail_is_safe(detail: &str) -> bool {
         if detail.is_empty() || detail.len() > 64 || !detail.is_ascii() {
             return false;
+        }
+        if matches!(
+            detail,
+            "LINUX_OSTREE_MANAGED"
+                | "LINUX_SERVICE_NOT_INSTALLED"
+                | "LINUX_SERVICE_INCOMPATIBLE"
+                | "LINUX_SERVICE_RUNTIME_MISSING"
+                | "LINUX_SERVICE_SOCKET_MISSING"
+                | "LINUX_SERVICE_NOT_LISTENING"
+                | "LINUX_SERVICE_HANDSHAKE"
+                | "LINUX_SERVICE_UNREACHABLE"
+        ) {
+            return true;
         }
         let number = |value: &str| {
             !value.is_empty() && value.len() <= 10 && value.bytes().all(|b| b.is_ascii_digit())

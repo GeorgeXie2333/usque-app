@@ -5,8 +5,8 @@ uninstall. User steps are in [Installation and removal](INSTALLATION.md).
 Development-machine limits and isolated test requirements remain in
 [Contributing](../CONTRIBUTING.md#development-machines).
 
-Current recovery journals use schema 7. Schemas 2–6 migrate conservatively;
-older Agents cannot read schema 7. Agent protocol remains 3 and requires an
+Ordinary recovery journals use schema 7. Schemas 2–6 migrate conservatively.
+Agents reject unsupported newer schemas. Agent protocol remains 3 and requires an
 explicit capability for protected tunnel replacement. During HTTP/SOCKS VPN
 settings or account replacement, the Agent journals a separate persistent WFP
 guard before restoring the old operation and retains it until the successor
@@ -14,6 +14,56 @@ commits. An uncertain cleanup or RPC reply cannot authorize an unprotected
 replacement. Explicit disconnect uses the authenticated abort path. Read the
 [protected replacement contract](NETWORK_SETTINGS.md#protected-windows-operation-replacement)
 for direct exceptions, failure handling and validation limits.
+
+## Restricted device recovery
+
+The [Windows application session](DESKTOP_PER_APP.md) uses schema 9 while an
+application ingress is preparing, published or retiring. The record binds
+the operation, managed device generation, packet session, network generation,
+number of direct executables and a fresh nonce. The count and nonce identify
+every address to check. It contains no paths, credentials, PIDs beyond the primary
+owner, packet handles or application lists. It cannot reauthorize traffic.
+The primary journal stays on schema 7 when no additional resources are owned.
+
+Before publishing, the Agent writes the intent, reserves a separate queue,
+installs the dynamic guard, assigns one IPv4 and one IPv6 host address per
+direct executable and verifies readback. The Engine acknowledges a ready
+consumer before selection. On
+retirement the Agent first revokes the queue and its exact socket leases,
+then removes only addresses it created and verifies WFP object removal.
+An Agent restart requires absence of the old addresses on the recorded
+adapter. A surprise power loss can leave a non-present Wintun device with
+a Windows-assigned alias. Only a previous Agent's retiring app record can
+use the offline cleanup path. The GUID, LUID and interface index must be
+unambiguous. The virtual interface must report NotPresent, administrative
+down, unknown media state, zero MTU and none of the app addresses. The
+exact Wintun software device must be listed by Plug and Play and absent
+from its present-device set. The Agent removes only that enumerated node.
+It never reopens the device or writes addresses through a stale LUID.
+Both Plug and Play and IP Helper must confirm removal. An ambiguous
+identity or unverified app cleanup retains the recovery record. Once
+all network effects are gone, the [device-only retirement rules](#agent-startup-device-reuse-and-recovery)
+below still apply.
+A failed app cleanup retries only its matching retiring ingress. The
+same rule applies to a staged secondary adapter. Neither owner can request
+a full tunnel rollback by failing to retire. Finish cleanup with the
+matching Agent before downgrading.
+
+The independent, unexposed secondary-adapter staging path uses schema 8
+only while a secondary device record exists. Schema 8 requires the record,
+and older schemas reject it. The record binds a fresh device GUID to the
+operation, primary device generation and packet session. Creation intent
+precedes the native call. Attachment adds the verified LUID and index.
+Neither number alone proves ownership.
+
+An interrupted operation may only retire that adapter. Recovery cannot
+resume it, pool it as an idle primary or replace a protected tunnel while
+it is present. Unconfirmed removal retains recovery evidence and protection
+for a retry. After confirmed removal the Agent saves schema 7 without the
+secondary record. An older Agent that supports only schema 7 cannot recover
+an outstanding schema 8 record. Use the matching Agent to finish cleanup.
+Schemas 8 and 9 are mutually exclusive. Neither permits replacement or
+reattachment while an additional resource remains.
 
 ## Installer language and contents
 
@@ -102,10 +152,36 @@ The service temporarily changes itself to automatic start before Usque records
 or applies privileged network state. This lets the next boot recover an
 interrupted VPN or system-proxy transaction. At startup it verifies the exact
 adapter identity and the network resources needed for reattachment. A surviving
-tunnel, or a lost Engine lease, gets a 30-second reattachment window. Missing
-resources are recovered instead of being treated as a live tunnel. If no Engine
-returns, the Agent restores Usque network state, changes back to demand start,
-and exits.
+tunnel, or a lost Engine lease, gets a 30-second reattachment window.
+When a live Engine lease ends unexpectedly, the Agent stops the packet
+pump and withdraws application access. An incomplete detach or journal
+write cannot shorten the protection window. The delayed cleanup checks
+the operation and lease epoch. If the pump could not be stopped, a retry on
+an attached pump also requires the exact journal generation at failure.
+Opening or resuming a pump advances that generation.
+
+At startup, missing resources require recovery before reattachment. If no
+Engine returns, the Agent restores Usque network state, changes back to
+demand start and exits.
+
+The ordinary and replacement WFP providers identify the same Windows
+service that owns the recovery journal. A provider or sublayer already
+using a reserved key must match the expected ownership and attributes.
+Before reattachment or relying on the source policy during replacement,
+the Agent reads the provider, sublayer and each journaled filter in one
+read-only transaction. Disabled rules cannot prove protection. Each
+required Application Layer Enforcement (ALE) connection authorization layer
+must have an unconditional block. Replacement and chain protection
+require both address families. The primary and replacement sublayers
+use distinct weights. In the Windows 11 test guest, requesting the same
+weight twice made Windows assign the second sublayer a lower weight.
+Removing the first sublayer left that assignment unchanged.
+Cleanup still removes the owned objects when they are disabled.
+
+Windows distinguishes [persistent and boot-time filters](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management).
+Persistent policy is loaded by the Base Filtering Engine (BFE). Usque
+does not install boot-time filters or promise protection before BFE
+initialization. An application grant never survives a reboot.
 
 On confirmed shutdown/restart the Agent stops admitting operations, stops packet
 forwarding, and restores network state within a 30-second service preshutdown
@@ -122,8 +198,15 @@ attempt, before DNS or VPN startup. It never recovers an active session or anoth
 user's transaction. Failed or timed-out recovery does not start a new tunnel;
 the journal is retained and the app displays a recovery-specific error. Older
 Agents without device-reuse capability require a matching application/Agent
-update; new TUN requests cannot fall back to the old per-connection device path. Do not delete the
-recovery journal to bypass an error.
+update. New TUN requests cannot fall back to the old per-connection device
+path. Do not delete the recovery journal to bypass an error.
+
+The active tunnel pipe can close before an intentional disconnect completes.
+Its 30-second reattachment timer ends early only when the Agent has verified
+network cleanup and durably recorded device retirement or a pending device
+removal that permits service exit. The next startup checks any pending device
+before accepting a new session. Pipe traffic alone cannot shorten or extend
+the timer. Unconfirmed network cleanup retains the normal recovery rules.
 
 Established CONNECT-IP reconnects reuse the physical-network observer described in
 [connection recovery](h3-client-reliability.md#continuous-connect-ip-recovery).

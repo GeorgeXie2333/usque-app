@@ -768,6 +768,17 @@ class AppController extends ChangeNotifier {
     if (value.isConnected || value.phase == ConnectionPhase.disconnected) {
       _proxyCleanupIntent = null;
       if (_lastErrorFromConnection) lastError = null;
+    } else if (_lastErrorFromConnection &&
+        value.isTransitional &&
+        const {
+          'connecting_warp',
+          'connecting_server',
+          'negotiating',
+          'configuring_network',
+          'reconnecting',
+        }.contains(value.chainExit.stage)) {
+      // Recovery may start in the engine without a local Retry command.
+      lastError = null;
     }
     if (becameConnected && initialized) {
       unawaited(maintainAdsRules());
@@ -796,6 +807,7 @@ class AppController extends ChangeNotifier {
   EngineCapabilities? get engineCapabilities => _engineCapabilities;
   set engineCapabilities(EngineCapabilities? value) {
     _engineCapabilities = value;
+    if (value?.supportsDesktopPerApp != true) _desktopPerAppRevision = null;
     scenarios.setSupported(value?.connectionScenarios ?? false);
     endpointSubscriptions.setCapabilities(value);
     _syncScenarioVisibility();
@@ -835,12 +847,7 @@ class AppController extends ChangeNotifier {
     if (!_lastErrorFromConnection && key == snapshot.connectionErrorKey) {
       return null;
     }
-    return userFacingFailure(
-      strings,
-      code: next.errorCode,
-      details: next.warning,
-      protonContext: next.failure?.sanitizedDetail,
-    );
+    return userFacingConnectionFailure(strings, next);
   }
 
   String? lastNotice;
@@ -1193,12 +1200,14 @@ class AppController extends ChangeNotifier {
         lastError = strings.get('hide_recents_failed');
       }
     }
-    try {
-      final perApp = await _engine.perAppProxy();
-      if (_disposed || dataGeneration != _dataGeneration) return;
-      perAppProxy = perApp;
-    } on Object {
-      perAppProxy = const PerAppProxySettings();
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final perApp = await _engine.perAppProxy();
+        if (_disposed || dataGeneration != _dataGeneration) return;
+        perAppProxy = perApp;
+      } on Object {
+        perAppProxy = const PerAppProxySettings();
+      }
     }
     if (_engine.supportsSnapshotEvents) {
       unawaited(_subscribeToSnapshotEvents());
@@ -1436,17 +1445,20 @@ class AppController extends ChangeNotifier {
 
   Future<void> _refreshCapabilities() async {
     final generation = _dataGeneration;
+    EngineCapabilities? value;
     try {
-      final value = await _engine.getCapabilities();
-      if (!_disposed &&
-          generation == _dataGeneration &&
-          !_clearing &&
-          value != null) {
-        engineCapabilities = value;
-        _notifyListeners();
-      }
+      value = await _engine.getCapabilities();
     } on Object {
       // Older engines have no optional quality surface.
+    }
+    if (_disposed || generation != _dataGeneration || _clearing) return;
+    if (value != null) {
+      engineCapabilities = value;
+      _notifyListeners();
+    } else if (_desktopPerAppRevision != null) {
+      // Keep the editor reachable for retry, but retire its write authority.
+      _desktopPerAppRevision = null;
+      _notifyListeners();
     }
   }
 
@@ -2074,6 +2086,7 @@ class AppController extends ChangeNotifier {
     );
     _pendingConnection = start;
     _dismissedConnectionErrorKey = null;
+    final previousFailure = snapshot.phase == ConnectionPhase.error;
     snapshot = EngineSnapshot(
       phase: retry && snapshot.phase == ConnectionPhase.degraded
           ? ConnectionPhase.reconnecting
@@ -2083,8 +2096,8 @@ class AppController extends ChangeNotifier {
           : null,
       dataPlane: retry ? snapshot.dataPlane : null,
       l4: retry ? snapshot.l4 : null,
-      vpnGate: snapshot.vpnGate,
-      chainExit: snapshot.chainExit,
+      vpnGate: previousFailure ? const VpnGateStatus() : snapshot.vpnGate,
+      chainExit: previousFailure ? const ChainExitStatus() : snapshot.chainExit,
       killSwitchState: snapshot.killSwitchState,
       tunnelInterfacePresent: snapshot.tunnelInterfacePresent,
       platformLockdown: snapshot.platformLockdown,
@@ -2652,6 +2665,18 @@ class AppController extends ChangeNotifier {
     updateError = null;
     _notifyListeners();
     final success = await _run(() async {
+      // Check before disconnecting. The privileged helper independently
+      // rejects dnf on an OSTree deployment.
+      if (package.platform == 'linux' &&
+          package.installFormat == 'rpm' &&
+          supportsLinuxServiceMaintenance &&
+          (await getLinuxServiceState()).ostree) {
+        throw const EngineException(
+          'LINUX_OSTREE_MANAGED',
+          'The system deployment owns RPM updates.',
+        );
+      }
+      if (_disposed || generation != _updateOperationGeneration) return;
       await flushProfileWrites();
       if (_disposed || generation != _updateOperationGeneration) return;
       if (snapshot.phase != ConnectionPhase.disconnected) {
@@ -2967,6 +2992,7 @@ class AppController extends ChangeNotifier {
     _onboardingPollTimer?.cancel();
     _connectionIntent++;
     _perAppSaveToken = null;
+    _desktopPerAppRevision = null;
     _identityReconnectIntents.clear();
     _activeOperations = 0;
     _bootstrapGeneration++;
@@ -3278,6 +3304,14 @@ class AppController extends ChangeNotifier {
       if (preservesActiveSession) {
         snapshot = connectionStart.latest;
         unawaited(refreshSnapshot(silent: true));
+        // An observed chain failure is more specific than the Connect RPC's
+        // generic error. Keep that banner until the new read supersedes it.
+        if (connectionStart.sawChange &&
+            snapshot.phase == ConnectionPhase.error &&
+            snapshot.chainExit.stage == 'error' &&
+            _lastErrorFromConnection) {
+          return false;
+        }
         // The observed session can settle a fresh Connect whose reply was lost.
         if (connectionStart.dispatched &&
             (connectionStart.initial.phase == ConnectionPhase.disconnected ||
@@ -3361,12 +3395,164 @@ class AppController extends ChangeNotifier {
   }
 
   Object? _perAppSaveToken;
+  String? _desktopPerAppRevision;
 
-  /// The result confirms persisted policy. Runtime application is asynchronous.
+  bool desktopPerAppRevisionConfirmed(String revision) =>
+      supportsDesktopPerApp && _desktopPerAppRevision == revision;
+
+  bool get supportsDesktopPerApp =>
+      !_disposed &&
+      !_clearing &&
+      _engine is DesktopPerAppClient &&
+      engineCapabilities?.supportsDesktopPerApp == true &&
+      const {
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+        TargetPlatform.linux,
+      }.contains(defaultTargetPlatform);
+
+  bool get supportsDesktopPerAppSessions =>
+      supportsDesktopPerApp &&
+      _engine is DesktopPerAppSessionClient &&
+      engineCapabilities?.desktopPerAppSessions == true;
+
+  Future<DesktopPerAppStatus> readDesktopPerAppStatus() async {
+    if (!supportsDesktopPerAppSessions || _perAppSaveToken != null) {
+      throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
+    }
+    final generation = _dataGeneration;
+    final status = await (_engine as DesktopPerAppSessionClient)
+        .readDesktopPerAppStatus();
+    if (!supportsDesktopPerAppSessions ||
+        generation != _dataGeneration ||
+        !status.valid) {
+      throw const EngineException(
+        'ENGINE_IPC_INVALID_RESPONSE',
+        'Invalid session',
+      );
+    }
+    return status;
+  }
+
+  Future<DesktopPerAppStatus> changeDesktopPerAppSession(
+    DesktopPerAppStatus previous,
+    DesktopPerAppReview? review,
+  ) async {
+    if (!supportsDesktopPerAppSessions ||
+        _perAppSaveToken != null ||
+        !previous.valid ||
+        (review == null
+            ? !previous.canStop
+            : (!previous.ready ||
+                  review.revision != _desktopPerAppRevision ||
+                  !review.fits(previous.directLimit)))) {
+      throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
+    }
+    final generation = _dataGeneration;
+    final operationId = _newUuidV4();
+    final token = Object();
+    _perAppSaveToken = token;
+    try {
+      final result = await (_engine as DesktopPerAppSessionClient)
+          .changeDesktopPerAppSession(
+            token: previous.token,
+            operationId: operationId,
+            review: review,
+          );
+      if (!supportsDesktopPerAppSessions ||
+          generation != _dataGeneration ||
+          !result.confirms(
+            previousToken: previous.token,
+            operation: operationId,
+            revision: review?.revision ?? '',
+            count: review?.direct.length ?? 0,
+          )) {
+        throw const EngineException(
+          'ENGINE_IPC_INVALID_RESPONSE',
+          'Invalid session',
+        );
+      }
+      return result;
+    } on EngineException catch (error) {
+      if (review != null &&
+          error.code == 'PER_APP_REVISION_CONFLICT' &&
+          _desktopPerAppRevision == review.revision) {
+        _desktopPerAppRevision = null;
+      }
+      rethrow;
+    } finally {
+      if (identical(_perAppSaveToken, token)) _perAppSaveToken = null;
+    }
+  }
+
+  /// Application paths are read only while editing, never at startup.
+  Future<DesktopPerAppDraft> readDesktopPerAppDraft() async {
+    if (!supportsDesktopPerApp || _perAppSaveToken != null) {
+      throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
+    }
+    final generation = _dataGeneration;
+    _desktopPerAppRevision = null;
+    final draft = await (_engine as DesktopPerAppClient)
+        .readDesktopPerAppDraft();
+    if (!supportsDesktopPerApp ||
+        generation != _dataGeneration ||
+        draft.revision.trim().isEmpty ||
+        draft.settings.validationError(desktopPaths: true) != null) {
+      throw const EngineException(
+        'ENGINE_IPC_INVALID_RESPONSE',
+        'Invalid selection',
+      );
+    }
+    _desktopPerAppRevision = draft.revision;
+    return draft;
+  }
+
+  Future<DesktopPerAppDraft> saveDesktopPerAppDraft(
+    PerAppProxySettings value,
+    String expectedRevision,
+  ) async {
+    if (!supportsDesktopPerApp ||
+        _perAppSaveToken != null ||
+        _desktopPerAppRevision != expectedRevision ||
+        value.validationError(desktopPaths: true) != null) {
+      throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
+    }
+    final generation = _dataGeneration;
+    final operationId = _newUuidV4();
+    final token = Object();
+    _perAppSaveToken = token;
+    _desktopPerAppRevision = null;
+    try {
+      final result = await (_engine as DesktopPerAppClient)
+          .saveDesktopPerAppDraft(
+            value,
+            expectedRevision: expectedRevision,
+            operationId: operationId,
+          );
+      if (!supportsDesktopPerApp ||
+          generation != _dataGeneration ||
+          result.settings.validationError(desktopPaths: true) != null ||
+          !result.confirms(value, expectedRevision, operationId)) {
+        throw const EngineException(
+          'ENGINE_IPC_INVALID_RESPONSE',
+          'Invalid save receipt',
+        );
+      }
+      _desktopPerAppRevision = result.revision;
+      return result;
+    } finally {
+      if (identical(_perAppSaveToken, token)) _perAppSaveToken = null;
+    }
+  }
+
+  /// Android only. The result confirms persistence, not runtime application.
   Future<({bool saved, String? error})> setPerAppProxy(
     PerAppProxySettings value,
   ) async {
-    if (_clearing || _disposed || _perAppSaveToken != null) {
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        _clearing ||
+        _disposed ||
+        _perAppSaveToken != null) {
       return (saved: false, error: strings.get('operation_failed'));
     }
     final generation = _dataGeneration;

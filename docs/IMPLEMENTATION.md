@@ -44,13 +44,19 @@ evidence requirements; [Release process](RELEASE.md) defines publication.
   alongside `SO_RCVBUF` on Windows and Android, batched TUN/proxy uploads across
   all platforms, unpaced Cubic/Reno wire-queue filling, and tiered DIRECT TCP
   socket buffers raising concurrent flow capacity.
-- Platform, chain and diagnostics fixes: Windows recovery journal schema 7,
+- Platform, chain and diagnostics fixes include Windows recovery journal schema
+  7 with [schemas 8 and 9 for additional resources](windows-lifecycle.md#restricted-device-recovery),
   uninstall/upgrade finishing unless WFP cleanup fails, mixed-DPI default window
   sizing; Linux overlay/hardlinked `/usr` and merged `/usr/sbin` (`nft`)
   support, Cinnamon/DDE system proxy, close-to-tray recovery after tray-host
   restart, root/sessionless startup error screen, and fixed Agent rejection
   reason logging; HTTP/SOCKS5 chain hostname passthrough with 4 s DoH budget;
   and proxy-only Network Doctor false-alarm fixes.
+
+- [Windows per-app routing](DESKTOP_PER_APP.md) supports explicitly approved
+  direct traffic for verified desktop executables on a compatible CONNECT-IP
+  VPN. Each connection requires confirmation. Check the platform requirements
+  and validation limits before use.
 
 ## v0.3.5 changes since v0.3.4
 

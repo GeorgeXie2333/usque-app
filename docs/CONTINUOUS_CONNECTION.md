@@ -28,7 +28,13 @@ Recovery waits on a monotonic timer and network observations. Missing physical
 interfaces keep the same intent active. Windows proxy observation reads source
 addresses and default routes; VPN mode uses existing Agent observations and
 exact endpoint authorizations. Android retains its TUN and updates underlying
-network bindings. Linux checks its Agent's physical snapshot every second;
+network bindings. Android still reconciles the full network list and capabilities
+once per second to catch missed callbacks. Selection skips restricted networks
+and, on Android 9 and later, standby paths until Android makes them available
+to apps. Internet validation affects ranking only. The monitor examines links
+in selection order until it finds a usable path, using the same link properties
+for routes and DNS.
+Linux checks its Agent's physical snapshot every second;
 transient missing snapshots and routes preserve the session. Windows automatic
 candidate authorization waits for the Agent to release a retiring lease before
 retrying the same exact endpoint and generation.

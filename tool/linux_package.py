@@ -20,6 +20,39 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FORMATS = ("AppImage", "deb", "rpm")
 ARCHITECTURES = {"amd64": (62, "x86_64", "x64"), "arm64": (183, "aarch64", "arm64")}
+# These SONAMEs are shared with drivers loaded later by EGL/GLX. A private
+# libstdc++ or Wayland client in $ORIGIN/lib can break even a host-only driver.
+HOST_LIBRARIES = frozenset(
+    {
+        "libc.so.6",
+        "libm.so.6",
+        "libdl.so.2",
+        "libpthread.so.0",
+        "librt.so.1",
+        "libresolv.so.2",
+        "libutil.so.1",
+        "ld-linux-x86-64.so.2",
+        "ld-linux-aarch64.so.1",
+        "libGL.so.1",
+        "libEGL.so.1",
+        "libGLX.so.0",
+        "libOpenGL.so.0",
+        "libGLdispatch.so.0",
+        "libGLESv2.so.2",
+        "libdrm.so.2",
+        "libgbm.so.1",
+        "libstdc++.so.6",
+        "libgcc_s.so.1",
+        "libfontconfig.so.1",
+        "libfreetype.so.6",
+        "libexpat.so.1",
+    }
+)
+# X11-only or non-GTK desktops may not have these. AppRun adds individual
+# fallback directories only for missing libraries, never an entire older stack.
+DESKTOP_FALLBACKS = frozenset(
+    {"libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1", "libepoxy.so.0"}
+)
 SERVICE_FILES = (
     "usr/lib/usque/usque-agent",
     "usr/lib/usque/usque-engine",
@@ -143,30 +176,18 @@ def inspect_bundle(directory: Path, architecture: str) -> list[dict[str, object]
     return reports
 
 
+def check_appimage_search_path(directory: Path) -> None:
+    for path in (directory / "lib").iterdir():
+        if path.name in HOST_LIBRARIES or path.name in DESKTOP_FALLBACKS:
+            raise ValueError(f"AppImage shadows a host library: {path.name}")
+
+
 def bundle_libraries(directory: Path, architecture: str) -> dict[Path, Path]:
     """Resolve ELF dependencies without executing ldd or any payload binary."""
     cache = run(["/sbin/ldconfig", "-p"])
     libraries = {}
     for name, path in re.findall(r"^\s+(\S+) \([^\n]+\) => (\S+)$", cache, re.MULTILINE):
         libraries.setdefault(name, Path(path))
-    # glibc/loader and graphics drivers must come from the host. Everything else
-    # in the ordinary ELF closure is bundled, including GTK on KDE desktops.
-    host = {
-        "libc.so.6",
-        "libm.so.6",
-        "libdl.so.2",
-        "libpthread.so.0",
-        "librt.so.1",
-        "libresolv.so.2",
-        "libutil.so.1",
-        "ld-linux-x86-64.so.2",
-        "ld-linux-aarch64.so.1",
-        "libGL.so.1",
-        "libEGL.so.1",
-        "libGLX.so.0",
-        "libOpenGL.so.0",
-        "libGLdispatch.so.0",
-    }
     pending = []
     for path in directory.rglob("*"):
         if path.is_file():
@@ -181,9 +202,12 @@ def bundle_libraries(directory: Path, architecture: str) -> dict[Path, Path]:
             needed.update(inspect_elf(pending.pop(), architecture)["needed"])
         for name in sorted(needed - visited):
             visited.add(name)
-            if name in host:
+            if name in HOST_LIBRARIES:
                 continue
-            destination = directory / "lib" / name
+            parent = (
+                directory / "fallback" / name if name in DESKTOP_FALLBACKS else directory / "lib"
+            )
+            destination = parent / name
             if destination.exists():
                 continue
             source = libraries.get(name)
@@ -193,6 +217,7 @@ def bundle_libraries(directory: Path, architecture: str) -> dict[Path, Path]:
             copied[destination] = source
             pending.append(destination)
         needed.clear()
+    check_appimage_search_path(directory)
     return copied
 
 
@@ -442,16 +467,27 @@ def write(path: Path, text: str, mode: int = 0o644) -> None:
     path.chmod(mode)
 
 
-def record(root: Path, version: str, architecture: str, package_format: str) -> None:
+def record_contents(
+    version: str, architecture: str, package_format: str, engine_sha256: str
+) -> str:
     value = {
         "schema_version": 1,
         "version": version,
         "architecture": architecture,
         "protocol_version": 3,
         "format": package_format,
-        "engine_sha256": digest(root / "usr/lib/usque/usque-engine"),
+        "engine_sha256": engine_sha256,
     }
-    write(root / "etc/usque/install.json", json.dumps(value, sort_keys=True) + "\n")
+    return json.dumps(value, sort_keys=True) + "\n"
+
+
+def record(root: Path, version: str, architecture: str, package_format: str) -> str:
+    engine_sha256 = digest(root / "usr/lib/usque/usque-engine")
+    write(
+        root / "etc/usque/install.json",
+        record_contents(version, architecture, package_format, engine_sha256),
+    )
+    return engine_sha256
 
 
 def preinstall(package_format: str, version: str = "0.0.0", architecture: str = "amd64") -> str:
@@ -553,16 +589,94 @@ Description: Desktop client compatible with Cloudflare WARP
     inspect_archive(root, output, architecture, "deb")
 
 
-def rpm_scriptlets(version: str, architecture: str) -> dict[str, str]:
+# rpm-ostree checks out the new tree *before* PREIN. Its script sandbox
+# supplies both markers and a private /run. Neither the boot marker on a live
+# machine nor an inherited SYSTEMD_OFFLINE value alone is sufficient.
+RPM_OFFLINE = """[ -e /run/ostree-booted ] && [ "${SYSTEMD_OFFLINE:-}" = 1 ] && [ ! -d /run/systemd/system ]"""
+
+
+def rpm_hook(live: str, offline: str = "") -> str:
+    body = live.removeprefix("#!/bin/sh\n").removeprefix("set -eu\n").strip()
+    return f"""set -eu
+if {RPM_OFFLINE}; then
+{offline}
+  exit 0
+fi
+{body}"""
+
+
+def rpm_candidate_check(version: str, architecture: str, engine_sha256: str) -> str:
+    # Compare exact generated bytes, not just self-reported fields. A mixed
+    # record, an unknown file or a missing candidate must still stop the build.
+    if architecture not in ARCHITECTURES or not re.fullmatch("[0-9a-f]{64}", engine_sha256):
+        raise ValueError("Invalid RPM candidate")
+    expected = record_contents(version, architecture, "rpm", engine_sha256)
+    record_sha256 = hashlib.sha256(expected.encode()).hexdigest()
+    return f"""  /usr/bin/python3 -I - <<'PY'
+import hashlib, os, stat
+for path, expected in (
+    ("/etc/usque/install.json", "{record_sha256}"),
+    ("/usr/lib/usque/usque-engine", "{engine_sha256}"),
+):
+    parent = os.path.dirname(path)
+    while parent != "/":
+        info = os.lstat(parent)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise SystemExit("Untrusted Usque candidate directory")
+        parent = os.path.dirname(parent)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise SystemExit("Untrusted Usque RPM candidate")
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != expected:
+            raise SystemExit("Usque RPM candidate does not match this deployment")
+PY"""
+
+
+# Install a default enablement link in the *deployment's* /etc tree. OSTree
+# merges admin changes on upgrade. Never start a service during composition.
+RPM_OFFLINE_ENABLE = """  /usr/bin/python3 -I - <<'PY'
+import os, stat
+directory = "/etc/systemd/system/multi-user.target.wants"
+for path in ("/etc/systemd", "/etc/systemd/system", directory):
+    try:
+        os.mkdir(path, 0o755)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise SystemExit("Untrusted systemd unit directory")
+link = directory + "/usque-agent.service"
+target = "/usr/lib/systemd/system/usque-agent.service"
+try:
+    os.symlink(target, link)
+except FileExistsError:
+    if os.readlink(link) != target:
+        raise SystemExit("Conflicting Usque service link")
+PY"""
+
+
+def rpm_scriptlets(version: str, architecture: str, engine_sha256: str) -> dict[str, str]:
     return {
-        "PREIN": preinstall("rpm", version, architecture).removeprefix("#!/bin/sh").strip(),
-        "POSTIN": POSTINSTALL.removeprefix("#!/bin/sh").strip(),
-        "PREUN": 'if [ "$1" -eq 0 ]; then\n' + PREREMOVE.removeprefix("#!/bin/sh").strip() + "\nfi",
-        "POSTUN": POSTREMOVE.removeprefix("#!/bin/sh").strip(),
+        "PREIN": rpm_hook(
+            preinstall("rpm", version, architecture),
+            rpm_candidate_check(version, architecture, engine_sha256),
+        ),
+        "POSTIN": rpm_hook(POSTINSTALL, RPM_OFFLINE_ENABLE),
+        "PREUN": rpm_hook(
+            'if [ "$1" -eq 0 ]; then\n' + PREREMOVE.removeprefix("#!/bin/sh").strip() + "\nfi"
+        ),
+        "POSTUN": rpm_hook(POSTREMOVE),
     }
 
 
-def inspect_rpm_metadata(archive: Path, version: str, architecture: str) -> None:
+def inspect_rpm_metadata(
+    archive: Path, version: str, architecture: str, engine_sha256: str
+) -> None:
     """Read RPM headers only; never invoke an installed or packaged scriptlet."""
     expected = {
         "NAME": "usque",
@@ -573,7 +687,7 @@ def inspect_rpm_metadata(archive: Path, version: str, architecture: str) -> None
     for tag, value in expected.items():
         if run(["rpm", "-qp", "--queryformat", f"%{{{tag}}}", archive]) != value:
             raise ValueError(f"RPM {tag} differs from staged package identity")
-    for tag, script in rpm_scriptlets(version, architecture).items():
+    for tag, script in rpm_scriptlets(version, architecture, engine_sha256).items():
         actual = run(["rpm", "-qp", "--queryformat", f"%{{{tag}}}", archive])
         if actual.strip() != script:
             raise ValueError(f"RPM {tag} scriptlet differs from staged input")
@@ -597,10 +711,10 @@ def inspect_rpm_metadata(archive: Path, version: str, architecture: str) -> None
 
 
 def build_rpm(root: Path, output: Path, version: str, architecture: str, temporary: Path) -> None:
-    record(root, version, architecture, "rpm")
+    engine_sha256 = record(root, version, architecture, "rpm")
     rpm_arch = ARCHITECTURES[architecture][1]
     spec = temporary / "usque.spec"
-    scripts = rpm_scriptlets(version, architecture)
+    scripts = rpm_scriptlets(version, architecture, engine_sha256)
     files = [
         "/" + str(path.relative_to(root))
         for path in sorted(root.rglob("*"))
@@ -657,7 +771,7 @@ cp -a {shlex.quote(str(root))}/. %{{buildroot}}/
     if len(packages) != 1:
         raise ValueError("Expected one RPM")
     shutil.copyfile(packages[0], output)
-    inspect_rpm_metadata(output, version, architecture)
+    inspect_rpm_metadata(output, version, architecture, engine_sha256)
     inspect_archive(root, output, architecture, "rpm")
 
 
@@ -752,6 +866,7 @@ def build(args: argparse.Namespace) -> None:
         if payload_inventory(extracted_appdir) != payload_inventory(appdir):
             raise ValueError("AppImage content differs from staged input")
         inspect_bundle(extracted_appdir / "usr/lib/usque", args.architecture)
+        check_appimage_search_path(extracted_appdir / "usr/lib/usque")
         # Only AppImage needs the service bootstrap manifests at its root.
         (root / "linux-service-manifest.json").unlink()
         (root / "linux-service-manifest.json.sig").unlink()

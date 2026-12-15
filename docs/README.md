@@ -28,6 +28,7 @@ Continuous connection behavior and control compatibility: [English technical ref
 | [Linux desktop](LINUX_DESKTOP.md) | Linux packages, keyring, service installation, recovery and validation limits / Linux 安装包、钥匙串、后台服务、恢复与验证范围 |
 | [Network Doctor](network-doctor.md) | Run checks, read results, and export a local report / 运行检查、理解结果与导出诊断 |
 | [Routing and Ads](ROUTING.md) | Configure DIRECT, REJECT, PROXY, exceptions and Ads / 配置分流动作、例外与广告拦截 |
+| [Desktop per-app routing](DESKTOP_PER_APP.md) | Windows session setup, supported programs, direct access and recovery / Windows 分应用代理、直连范围与恢复 |
 | [Direct DNS](encrypted-direct-dns.md) | Choose System, DoH or DoT and fill in resolver settings / 选择直连 DNS 模式与填写服务器配置 |
 | [WARP® exit DNS](WARP_DNS.md) | Configure Plain DNS, DoH or DoT inside the WARP tunnel / 配置 WARP 隧道内普通 DNS、DoH、DoT |
 | [MASQUE TLS fingerprint](TLS_FINGERPRINT.md) | Choose Chrome 155 (default) or unsafe for H2/H3 and apply the change / 选择并应用 H2、H3 的 Chrome 155（默认）或 unsafe 指纹 |
@@ -45,6 +46,7 @@ Continuous connection behavior and control compatibility: [English technical ref
 | Document | Read it for / 用途 |
 | --- | --- |
 | [Contributing](../CONTRIBUTING.md) | Toolchain setup and change-scoped checks / 工具链准备与检查矩阵 |
+| [Usque App developer skills](../plugins/usque-app/README.md) | Install the Codex or Claude Code plugin / 安装 Codex 或 Claude Code 开发插件 |
 | [Development-machine safety](../CONTRIBUTING.md#development-machines) | Workstation limits, isolation, and evidence requirements / 开发机安全边界与验证要求 |
 | [Implementation progress](IMPLEMENTATION.md) | Source-tree milestones, not proof of a test run / 源码实现进度，不等同于测试通过 |
 | [macOS TUN Agent](MACOS_TUN_AGENT.md) | Integrated root Agent/utun, recovery, service maintenance and release gate / 免订阅 Agent、TUN、恢复与分发验收门槛 |

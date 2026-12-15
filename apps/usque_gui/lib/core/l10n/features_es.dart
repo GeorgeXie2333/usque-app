@@ -493,6 +493,26 @@ const Map<String, String> kChainEs = <String, String>{
   'file_busy': 'Ya hay un selector de archivos abierto.',
   'connected': 'Conectado',
   'connecting': 'Conectando',
+  'connecting_warp': 'Conectando a WARP',
+  'connecting_node': 'Conectando al nodo proxy',
+  'configuring_network': 'Configurando la red',
+  'reconnecting_warp': 'Reconectando a WARP',
+  'reconnecting_node': 'Reconectando al nodo proxy',
+  'warp_failed': 'Error al conectar a WARP',
+  'node_failed': 'Error al conectar al nodo proxy',
+  'node_progress': 'WARP conectado · Conectando al nodo proxy',
+  'node_retry': 'WARP conectado · Reconectando al nodo proxy',
+  'node_failure_summary': 'Conexión a WARP correcta · Error en el nodo proxy',
+  'node_error':
+      'Se estableció la conexión a WARP, pero no se pudo conectar al nodo proxy. Revisa la configuración del nodo o elige otro.',
+  'node_auth_error':
+      'Se estableció la conexión a WARP, pero falló la autenticación en el nodo proxy. Revisa las credenciales del nodo.',
+  'node_certificate_error':
+      'Se estableció la conexión a WARP, pero no se pudo verificar el certificado del nodo proxy. Revisa la configuración del nodo.',
+  'node_protocol_error':
+      'Se estableció la conexión a WARP, pero falló la negociación con el nodo proxy. Revisa el protocolo y la configuración del nodo.',
+  'unknown_chain_error':
+      'No se pudo determinar en qué paso se produjo el error. Ejecuta el diagnóstico.',
   'error': 'Error de conexión',
   'no_selection': 'Ninguna configuración seleccionada',
   'l4': 'Esta configuración necesita UDP, que L4 no admite.',

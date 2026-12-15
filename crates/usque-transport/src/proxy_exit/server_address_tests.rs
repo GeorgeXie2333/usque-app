@@ -7,7 +7,7 @@ use crate::socket::{SocketHandle, SocketProtector};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::DuplexStream;
 use tokio::sync::Notify;
@@ -24,6 +24,7 @@ enum Outcome {
 }
 #[derive(Default)]
 struct Observations {
+    generation: AtomicU64,
     attempted: Mutex<Vec<(SocketAddr, Instant)>>,
     classes: Mutex<Vec<FlowClass>>,
     active_attempts: AtomicUsize,
@@ -108,6 +109,11 @@ struct ServerDialer {
 }
 #[async_trait]
 impl TcpDialer for ServerDialer {
+    fn session_generation(&self) -> Option<u64> {
+        let epoch = self.observations.generation.load(Ordering::Acquire);
+        (epoch != 0).then_some(epoch)
+    }
+
     async fn connect(
         &self,
         target: TcpTarget,
@@ -179,6 +185,7 @@ impl SocketProtector for NoPhysicalNetwork {
 struct DnsDialer {
     addresses: Vec<IpAddr>,
     queries: Arc<AtomicUsize>,
+    delays: [Duration; 2],
 }
 fn dns_answer(query: &[u8], addresses: &[IpAddr]) -> Vec<u8> {
     let qtype = u16::from_be_bytes(query[query.len() - 4..query.len() - 2].try_into().unwrap());
@@ -219,6 +226,7 @@ impl TcpDialer for DnsDialer {
         let (client, mut peer) = tokio::io::duplex(4096);
         let addresses = self.addresses.clone();
         let queries = self.queries.clone();
+        let delays = self.delays;
         let cancel = cancellation.clone();
         tokio::spawn(async move {
             let work = async {
@@ -231,6 +239,13 @@ impl TcpDialer for DnsDialer {
                         return;
                     }
                     queries.fetch_add(1, Ordering::SeqCst);
+                    let qtype = u16::from_be_bytes(
+                        query[query.len() - 4..query.len() - 2].try_into().unwrap(),
+                    );
+                    let delay = delays[usize::from(qtype == 28)];
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
                     let answer = dns_answer(&query, &addresses);
                     if peer.write_u16(answer.len() as u16).await.is_err()
                         || peer.write_all(&answer).await.is_err()
@@ -259,6 +274,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new(host: &str, candidates: &[(SocketAddr, Outcome)]) -> Self {
+        Self::with_dns_delays(host, candidates, [Duration::ZERO; 2])
+    }
+    fn with_dns_delays(
+        host: &str,
+        candidates: &[(SocketAddr, Outcome)],
+        delays: [Duration; 2],
+    ) -> Self {
         let cancellation = CancellationToken::new();
         let observations = Arc::new(Observations::default());
         let dns_queries = Arc::new(AtomicUsize::new(0));
@@ -267,6 +289,7 @@ impl Fixture {
             Arc::new(DnsDialer {
                 addresses: candidates.iter().map(|(a, _)| a.ip()).collect(),
                 queries: dns_queries.clone(),
+                delays,
             }),
             protector.clone(),
             cancellation.clone(),
@@ -376,6 +399,153 @@ fn v4() -> SocketAddr {
 }
 fn v6() -> SocketAddr {
     "[2001:db8::10]:8080".parse().unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn proxy_server_uses_the_first_usable_family_without_waiting_for_a_silent_query() {
+    for (delays, winner, elapsed) in [
+        ([10, 9000], v4(), 10),
+        ([9000, 10], v6(), 35),
+        ([15, 10], v4(), 15),
+        ([10, 15], v4(), 10),
+    ] {
+        let fixture = Fixture::with_dns_delays(
+            "proxy.example",
+            &[(v4(), Outcome::Connected), (v6(), Outcome::Connected)],
+            delays.map(Duration::from_millis),
+        );
+        let start = Instant::now();
+        let proxy = fixture.start(start + Duration::from_secs(1)).await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_millis(elapsed));
+        assert_eq!(fixture.attempts(), [winner]);
+        assert_eq!(proxy.status.borrow().active_endpoint, Some(winner));
+        fixture.stopped(0);
+        fixture.shutdown();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn proxy_server_skips_family_grace_when_it_would_exhaust_the_dial_budget() {
+    let fixture = Fixture::with_dns_delays(
+        "proxy.example",
+        &[(v4(), Outcome::Blackhole), (v6(), Outcome::Connected)],
+        [9000, 10].map(Duration::from_millis),
+    );
+    let start = Instant::now();
+    let proxy = fixture
+        .start(start + Duration::from_millis(20))
+        .await
+        .unwrap();
+    assert_eq!(start.elapsed(), Duration::from_millis(10));
+    assert_eq!(fixture.attempts(), [v6()]);
+    assert_eq!(proxy.status.borrow().active_endpoint, Some(v6()));
+    fixture.stopped(0);
+    fixture.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn proxy_server_late_a_does_not_wait_for_a_stalled_v6_dial() {
+    let fixture = Fixture::with_dns_delays(
+        "proxy.example",
+        &[(v4(), Outcome::Connected), (v6(), Outcome::Blackhole)],
+        [190, 10].map(Duration::from_millis),
+    );
+    let start = Instant::now();
+    let proxy = fixture
+        .start(start + Duration::from_millis(200))
+        .await
+        .unwrap();
+    assert_eq!(start.elapsed(), Duration::from_millis(190));
+    assert_eq!(fixture.attempts(), [v6(), v4()]);
+    assert_eq!(proxy.status.borrow().active_endpoint, Some(v4()));
+    fixture.stopped(1);
+    fixture.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn proxy_server_filters_each_family_before_launching_any_attempt() {
+    let fixture = Fixture::with_dns_delays(
+        "proxy.example",
+        &[
+            ("127.0.0.1:8080".parse().unwrap(), Outcome::Connected),
+            ("0.0.0.0:8080".parse().unwrap(), Outcome::Connected),
+            ("224.0.0.1:8080".parse().unwrap(), Outcome::Connected),
+            ("[::1]:8080".parse().unwrap(), Outcome::Connected),
+            (v6(), Outcome::Connected),
+        ],
+        [10, 50].map(Duration::from_millis),
+    );
+    let proxy = fixture
+        .start(Instant::now() + Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(fixture.attempts(), [v6()]);
+    assert_eq!(proxy.status.borrow().active_endpoint, Some(v6()));
+    fixture.stopped(0);
+    fixture.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn proxy_server_discards_unfinished_answers_across_underlay_epochs() {
+    let fixture = Fixture::with_dns_delays(
+        "proxy.example",
+        &[(v4(), Outcome::Blackhole), (v6(), Outcome::Connected)],
+        [10, 200].map(Duration::from_millis),
+    );
+    {
+        let start = fixture.start(Instant::now() + Duration::from_secs(1));
+        tokio::pin!(start);
+        tokio::select! {
+            _ = fixture.observations.started.notified() => {},
+            _ = &mut start => panic!("an address must still be pending"),
+        }
+        fixture.health.send_replace(RuntimeHealth::Connected {
+            path: path(),
+            reconnect_count: 1,
+        });
+        assert!(matches!(start.await, Err(DialError::Closed)));
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(fixture.attempts(), [v4()]);
+    fixture.stopped(1);
+    fixture.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_l4_pool_member_preserves_resolution_only_in_the_same_session() {
+    for replacement in [false, true] {
+        let fixture = Fixture::with_dns_delays(
+            "proxy.example",
+            &[(v4(), Outcome::Blackhole), (v6(), Outcome::Connected)],
+            [10, 200].map(Duration::from_millis),
+        );
+        fixture.observations.generation.store(42, Ordering::Release);
+        {
+            let start = fixture.start(Instant::now() + Duration::from_secs(1));
+            tokio::pin!(start);
+            tokio::select! {
+                _ = fixture.observations.started.notified() => {},
+                _ = &mut start => panic!("first attempt must remain pending"),
+            }
+            if replacement {
+                fixture.observations.generation.store(43, Ordering::Release);
+            }
+            fixture.health.send_replace(RuntimeHealth::Connected {
+                path: path(),
+                reconnect_count: 1,
+            });
+            if replacement {
+                assert!(matches!(start.await, Err(DialError::Closed)));
+                assert_eq!(fixture.attempts(), [v4()]);
+            } else {
+                let proxy = start.await.unwrap();
+                assert_eq!(proxy.status.borrow().active_endpoint, Some(v6()));
+                assert_eq!(fixture.attempts(), [v4(), v6()]);
+            }
+        }
+        fixture.stopped(1);
+        fixture.shutdown();
+    }
 }
 
 #[tokio::test(start_paused = true)]

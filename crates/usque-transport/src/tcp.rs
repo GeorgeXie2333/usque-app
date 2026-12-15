@@ -142,6 +142,10 @@ pub(crate) type TcpStream = Box<dyn TcpIo>;
 pub(crate) enum FlowClass {
     Business,
     Dns,
+    /// Long-lived SOCKS5 UDP association control socket, never a data stream.
+    UdpControl,
+    /// The single TCP connection carrying a whole OpenVPN session.
+    TunnelCarrier,
 }
 
 /// Runs only pre-payload work. Recovery pauses its budget and restarts DNS/TCP
@@ -316,7 +320,7 @@ impl TcpDialer for StackDialer {
         target: TcpTarget,
         deadline: Instant,
         cancellation: &CancellationToken,
-        _class: FlowClass,
+        class: FlowClass,
     ) -> Result<TcpStream, DialError> {
         let remote = target
             .address
@@ -333,7 +337,7 @@ impl TcpDialer for StackDialer {
         let local = SocketAddr::new(ip, crate::port_allocator::next_tcp_port());
         tokio::select! {
             _ = cancellation.cancelled() => Err(DialError::Cancelled),
-            result = timeout_at(deadline, crate::stack_tcp::StackTcpStream::connect(self.channel.clone(), local, remote)) => match result {
+            result = timeout_at(deadline, crate::stack_tcp::StackTcpStream::connect_for_class(self.channel.clone(), local, remote, class)) => match result {
                 Ok(Ok(stream)) => Ok(Box::new(stream)),
                 Ok(Err(error)) if error.is_tcp_buffer_budget_exhausted() => Err(DialError::Budget),
                 Ok(Err(_)) => Err(DialError::Refused),
@@ -508,6 +512,17 @@ impl FrontendAdmission {
 
     pub(crate) fn reserve_udp_buffers(&self) -> Option<crate::l4::stream::BufferLease> {
         self.budget.reserve_admission(16 * 16 * 1024 * 2)
+    }
+
+    pub(crate) fn reserve_udp_datagram(
+        &self,
+        bytes: usize,
+    ) -> Option<crate::l4::stream::BufferLease> {
+        let lease = self.budget.reserve_admission(bytes);
+        if lease.is_none() {
+            self.budget.metrics.update(|m| m.budget_rejections += 1);
+        }
+        lease
     }
 
     pub(crate) fn reserve_udp_dns_query(

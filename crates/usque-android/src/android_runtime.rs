@@ -452,7 +452,7 @@ pub(super) fn notify_network_changed(generation: u64) {
         return;
     };
     if let Some(handle) = slot.as_ref() {
-        super::publish_network_generation(&handle.protector.network_generation, generation);
+        handle.protector.network_generation.publish(generation);
         handle.protector.refresh_recovery_network();
     }
 }
@@ -1010,7 +1010,7 @@ async fn run_session(
                     }
                 }
                 SessionDataEvent::Tick => {
-                    let quality = tunnel.subscribe_network_quality().borrow().clone();
+                    let quality = tunnel.network_quality();
                     super::connection_timeline::publish_for(timeline_generation, tunnel.connection_timeline(), quality.connection_id.map(|id| id.0), false);
                     update_health(&status, &tunnel, &profile);
                     update_frontends(&status, &tunnel);
@@ -1034,7 +1034,7 @@ async fn run_session(
                         snapshot.uploaded_bytes = current.bytes_sent;
                         snapshot.downloaded_bytes = current.bytes_received;
                         snapshot.network_quality = usque_transport::PRODUCTION_NETWORK_FEATURES.network_quality_metrics
-                            .then(|| super::network_quality_value(&tunnel.network_quality()));
+                            .then(|| super::network_quality_value(&quality));
                     }
                     last_sample = now;
                     last_traffic = current;
@@ -1127,10 +1127,12 @@ async fn run_session(
         true,
     );
     gate_context.exit_probe.cancel();
+    // Preserve the failing hop before cancellation changes underlay health.
+    let final_gate = tunnel.gate_status();
     cancellation.cancel();
     tunnel.cancel_immediately();
     if let Ok(mut snapshot) = status.lock() {
-        snapshot.finish_runtime(tunnel.gate_status());
+        snapshot.finish_runtime(final_gate);
     }
     pending_send.set(None);
     drop(pending_write.take());
@@ -1163,7 +1165,7 @@ async fn handle_runtime_command(
                 gate_context.exit_probe.cancel();
                 detach_tun_locked(tunnel, tun, tun_io);
                 tunnel
-                    .fail_gate(usque_core::vpngate::GateFailure::Configuration)
+                    .fail_local_gate(usque_core::vpngate::GateFailure::Configuration)
                     .await;
                 update_health(status, tunnel, profile);
                 update_frontends(status, tunnel);

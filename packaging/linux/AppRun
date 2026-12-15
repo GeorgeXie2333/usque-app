@@ -2,7 +2,21 @@
 set -eu
 usque_appdir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 export APPDIR="$usque_appdir"
-export LD_LIBRARY_PATH="$usque_appdir/usr/lib/usque/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+payload="$usque_appdir/usr/lib/usque"
+LD_LIBRARY_PATH="$payload/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Keep the host driver and its Wayland client together. An X11-only desktop
+# may still need a client for GTK's ELF dependencies. Do not globally prefer
+# /usr/lib64 over Flutter or make a missing cursor library replace the client.
+multiarch="$(uname -m)-linux-gnu"
+for fallback in "$payload"/fallback/*; do
+    soname=${fallback##*/}
+    [ -f "$fallback/$soname" ] || continue
+    for dir in "/usr/lib/$multiarch" "/lib/$multiarch" /usr/lib64 /lib64 /usr/lib /lib; do
+        [ ! -f "$dir/$soname" ] || continue 2
+    done
+    LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$fallback"
+done
+export LD_LIBRARY_PATH
 # Only bundled GTK schemas enter the compiled database; desktop MIME, themes
 # and portal data remain discoverable through the session's data directories.
 export GSETTINGS_SCHEMA_DIR="$usque_appdir/usr/share/glib-2.0/schemas"

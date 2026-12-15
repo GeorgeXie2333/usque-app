@@ -83,6 +83,9 @@ impl TcpDialer for ProxyPeer {
         _: FlowClass,
     ) -> Result<TcpStream, DialError> {
         assert_eq!(target.authority(), "198.51.100.10:1080");
+        if self.generation.load(Ordering::Acquire) == 0 {
+            return Err(DialError::Timeout);
+        }
         let (client, peer) = tokio::io::duplex(4096);
         let source = self.source;
         tokio::spawn(async move {
@@ -135,7 +138,7 @@ struct Underlay {
     wire: Arc<TrafficCounters>,
     cancellation: CancellationToken,
     generation: Arc<AtomicU64>,
-    _health: watch::Sender<RuntimeHealth>,
+    health: watch::Sender<RuntimeHealth>,
 }
 
 impl Underlay {
@@ -182,11 +185,20 @@ impl Underlay {
             wire,
             cancellation,
             generation,
-            _health: health_tx,
+            health: health_tx,
         }
     }
 
     async fn start(&self, source: ChainSource, data_plane: DataPlaneMode) -> L4Runtime {
+        self.start_mode(source, data_plane, false).await
+    }
+
+    async fn start_mode(
+        &self,
+        source: ChainSource,
+        data_plane: DataPlaneMode,
+        continuous: bool,
+    ) -> L4Runtime {
         let mut secrets = ImportSecrets::default();
         secrets.proxy = Some(ProxyExitConfiguration {
             host: "198.51.100.10".into(),
@@ -220,7 +232,7 @@ impl Underlay {
             None,
             &self.cancellation,
             Instant::now() + Duration::from_secs(5),
-            false,
+            continuous,
         )
         .await
         .unwrap();
@@ -232,6 +244,69 @@ impl Underlay {
             .admitted
             .store(true, Ordering::Release);
         runtime
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn continuous_proxy_waits_for_warp_and_reports_node_retries_separately() {
+    use usque_core::vpngate::{GateFailureSource, GateStage};
+    for source in [ChainSource::HttpProxy, ChainSource::Socks5Proxy] {
+        let plane = DataPlaneMode::L4Proxy;
+        let underlay = Underlay::new(source, Transport::Http3, plane);
+        let connected = underlay.network.health_snapshot();
+        let path = connected.path();
+        underlay.health.send_replace(RuntimeHealth::Connecting {
+            requested: path,
+            attempt: 1,
+        });
+        let mut runtime = underlay.start_mode(source, plane, true).await;
+        let mut status = runtime.client.proxy.as_ref().unwrap().status.subscribe();
+        assert_eq!(status.borrow().stage, GateStage::ConnectingWarp);
+        assert_eq!(status.borrow().warp_stage.as_deref(), Some("connecting"));
+
+        underlay.generation.store(0, Ordering::Release);
+        underlay.health.send_replace(connected);
+        let retry = timeout(
+            Duration::from_secs(2),
+            status.wait_for(|s| s.stage == GateStage::Reconnecting),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        assert_eq!(retry.warp_stage.as_deref(), Some("connected"));
+        assert_eq!(
+            retry.failure_source_for_attempt(),
+            Some(GateFailureSource::ProxyNode)
+        );
+        underlay.generation.store(1, Ordering::Release);
+        let ready = timeout(
+            Duration::from_secs(3),
+            status.wait_for(|s| s.stage == GateStage::Connected),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        assert_eq!(ready.failure_source, None);
+        assert!(!ready.tcp_connect_verified);
+
+        underlay.health.send_replace(RuntimeHealth::Failed {
+            last_path: path,
+            reconnect_count: 0,
+            message: "test".into(),
+            failure: TransportError::EndpointPinMismatch.failure(None, None),
+        });
+        let failed = timeout(
+            Duration::from_secs(2),
+            status.wait_for(|s| s.stage == GateStage::Error),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        assert_eq!(failed.failure_source, Some(GateFailureSource::Warp));
+        runtime.shutdown().await;
     }
 }
 
@@ -271,6 +346,40 @@ async fn echo(runtime: &L4Runtime, payload: &[u8]) {
     let mut response = vec![0; payload.len()];
     stream.read_exact(&mut response).await.unwrap();
     assert_eq!(response, payload);
+}
+
+#[tokio::test]
+async fn suspending_underlay_frontends_reclaims_bridge_permits_and_preserves_the_stream_client() {
+    let source = ChainSource::HttpProxy;
+    let plane = DataPlaneMode::L4Proxy;
+    let underlay = Underlay::new(source, Transport::Http3, plane);
+    let mut runtime = underlay.start(source, plane).await;
+    let profile = Profile {
+        data_plane: plane,
+        frontends: usque_core::FrontendSettings {
+            tunnel: true,
+            socks5: false,
+            http: false,
+        },
+        ..Default::default()
+    };
+    let budget = runtime.client.budget.clone();
+    let available = budget.available();
+    for _ in 0..2 {
+        runtime.prepare_tun(&profile).await.unwrap();
+        assert!(runtime.bridge.is_some());
+        assert_eq!(
+            available - budget.available(),
+            crate::l4::Limits::platform().buffers * 3 / 8
+        );
+        runtime.quiesce_frontends();
+        runtime.suspend_frontends().await;
+        assert!(runtime.bridge.is_none());
+        assert_eq!(budget.available(), available);
+        echo(&runtime, b"underlay remains usable").await;
+    }
+    runtime.shutdown().await;
+    assert_eq!(budget.available(), available);
 }
 
 async fn sample_after(

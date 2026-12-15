@@ -115,7 +115,12 @@ unbounded task queue. Dropped callers, timeout and supersession cancel that
 future and close the candidate before replying or starting another attempt.
 
 Netstack keeps pumping the old active path while the migration reply is
-pending. Its 100 ms network-generation interval survives busy packet polling.
+pending. On Android, an active CONNECT-IP tunnel checks the physical generation
+immediately after subscribing and whenever the socket protector signals a
+change. The signal carries no authorization. The pump reads the current
+generation even when several changes arrive together. Platforms without this
+subscription retain the 100 ms check. A closed subscription triggers an
+immediate check and restores that same interval across busy packet polling.
 H2 and a withdrawn outer family immediately use complete reconnect. Missing
 platform family metadata is resolved by exact protected socket preparation
 and QUIC validation; it never permits an unprotected send.

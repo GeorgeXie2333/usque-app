@@ -1,5 +1,6 @@
 package io.github.georgexie2333.usque
 
+import android.net.NetworkCapabilities
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,6 +10,51 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 
 class PhysicalNetworkMonitorTest {
+    @Test
+    fun standbyCellularCannotReplaceWifiUntilAvailableToApps() {
+        val cellular =
+            mutableSetOf(
+                NetworkCapabilities.NET_CAPABILITY_INTERNET,
+                NetworkCapabilities.NET_CAPABILITY_NOT_VPN,
+                NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED,
+                NetworkCapabilities.NET_CAPABILITY_VALIDATED,
+            )
+        val selector = PhysicalNetworkSelector<Long, Int>({ it }, { it ?: 0 })
+
+        fun score(): Int? {
+            val foreground = NetworkCapabilities.NET_CAPABILITY_FOREGROUND in cellular
+            return if (isPhysicalNetworkEligible(foreground, cellular::contains)) 120 else null
+        }
+
+        selector.refresh({ setOf(11L, 22L) }, { if (it == 11L) 130 else score() })
+        assertEquals(11L, selector.choosePhysicalNetwork(null) { FAMILY_IPV4 }?.network)
+        selector.lost(11)
+        assertNull(selector.choosePhysicalNetwork(11) { error("Standby network must not be read") })
+        cellular.add(NetworkCapabilities.NET_CAPABILITY_FOREGROUND)
+        selector.capabilitiesChanged(22, score())
+        assertEquals(22L, selector.choosePhysicalNetwork(null) { FAMILY_IPV4 }?.network)
+        cellular.remove(NetworkCapabilities.NET_CAPABILITY_FOREGROUND)
+        selector.refresh({ setOf(22L) }, { score() })
+        assertNull(selector.choosePhysicalNetwork(22) { error("Missed demotion must be reconciled") })
+    }
+
+    @Test
+    fun eligibilityAllowsUnvalidatedNetworksAndHandlesOlderApisWithoutForeground() {
+        val caps =
+            setOf(
+                NetworkCapabilities.NET_CAPABILITY_INTERNET,
+                NetworkCapabilities.NET_CAPABILITY_NOT_VPN,
+                NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED,
+            )
+        assertTrue(isPhysicalNetworkEligible(null, caps::contains))
+        assertFalse(isPhysicalNetworkEligible(false, caps::contains))
+        assertTrue(isPhysicalNetworkEligible(true, caps::contains))
+        for (missing in caps) {
+            val incomplete = caps - missing
+            assertFalse(isPhysicalNetworkEligible(true, incomplete::contains))
+        }
+    }
+
     @Test
     fun recoverySnapshotDistinguishesUnknownOfflineAndUsableFamilies() {
         assertArrayEquals(longArrayOf(0, 0, 0), RecoveryNetworkSnapshot().toWire())
@@ -136,16 +182,12 @@ class PhysicalNetworkMonitorTest {
 
     @Test
     fun pureSelectorStillPrefersStableCurrentNetwork() {
-        val selected =
-            choosePhysicalNetwork(
-                currentHandle = 22,
-                candidates =
-                    listOf(
-                        PhysicalNetworkCandidate(11, 130, FAMILY_IPV4 or FAMILY_IPV6),
-                        PhysicalNetworkCandidate(22, 130, FAMILY_IPV4),
-                    ),
-            )
-        assertEquals(PhysicalNetworkSelection(22, FAMILY_IPV4), selected)
+        val selector = PhysicalNetworkSelector<Long, Int>({ it }, { it ?: 0 })
+        selector.refresh({ setOf(11L, 22L) }, { 130 })
+        selector.linkChanged(11, FAMILY_IPV4 or FAMILY_IPV6)
+        selector.linkChanged(22, FAMILY_IPV4)
+        val selected = selector.choosePhysicalNetwork(22) { error("Unexpected link read") }
+        assertEquals(PhysicalNetworkSelection(22L, FAMILY_IPV4, FAMILY_IPV4), selected)
     }
 
     @Test

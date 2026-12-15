@@ -336,7 +336,7 @@ impl WindowsVpnRuntime {
             identity,
             refresher,
             registration_api,
-            status: status.borrow().clone(),
+            status: super::pending_chain_status(selected.as_ref()),
         });
         let result = self
             .replace_gate(profile, selected, policy, status, cancellation)
@@ -367,6 +367,7 @@ impl WindowsVpnRuntime {
         cancellation: &CancellationToken,
         device: &WindowsDeviceOwner,
     ) -> Result<(), WindowsVpnError> {
+        self.applications.stop().await?;
         self.protection_committed |= self.target_committed;
         self.target_committed = false;
         // A requested live handoff owns its source protection even before an
@@ -438,7 +439,7 @@ impl WindowsVpnRuntime {
             identity,
             refresher,
             registration_api,
-            status: status.borrow().clone(),
+            status: super::pending_chain_status(selected.as_ref()),
         });
         // Keep old liveness/startup pipes until acknowledgement. Premature EOF
         // can otherwise run the old operation's orphan cleanup before install.
@@ -477,6 +478,7 @@ impl WindowsVpnRuntime {
         }
         self.target_committed = target_is_committed(&prepared, self.operation_id);
         self.protection_committed |= self.target_committed;
+        self.applications = application::Slot::negotiated(&capabilities);
         self.connected_tun_probe_supported = capabilities.connected_endpoint_probe_leases;
         if cancellation.is_cancelled() {
             return Err(TransportError::TunnelClosed.into());

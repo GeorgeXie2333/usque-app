@@ -306,7 +306,7 @@ fn native_start<'local>(environment: &mut Env<'local>, request: NativeVpnStart<'
             java_vm,
             service,
             policy: AndroidSocketRoutePolicy::Vpn,
-            network_generation: AtomicU64::new(network_generation),
+            network_generation: NetworkGeneration::new(network_generation),
             physical_watch: OnceLock::new(),
         }),
     )
@@ -410,7 +410,7 @@ fn native_start_proxy<'local>(
             java_vm,
             service,
             policy,
-            network_generation: AtomicU64::new(network_generation),
+            network_generation: NetworkGeneration::new(network_generation),
             physical_watch: OnceLock::new(),
         }),
     )
@@ -1179,7 +1179,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeVpn
                         .new_global_ref(vpn_service)
                         .map_err(|_| "VPN_GATE_UNAVAILABLE")?,
                     policy: AndroidSocketRoutePolicy::Proxy,
-                    network_generation: AtomicU64::new(generation),
+                    network_generation: NetworkGeneration::new(generation),
                     physical_watch: OnceLock::new(),
                 });
                 Some(vpngate::FetchContext {
@@ -1348,7 +1348,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeEnd
                         java_vm,
                         service: service_ref,
                         policy,
-                        network_generation: AtomicU64::new(generation),
+                        network_generation: NetworkGeneration::new(generation),
                         physical_watch: OnceLock::new(),
                     };
                     (
@@ -2974,11 +2974,39 @@ fn listener_for_family(listeners: &[SocketAddr], ipv4: bool) -> SocketAddr {
         })
 }
 
+/// The generation used by exact socket binding is authoritative even when a
+/// separate JNI recovery snapshot is stale or unavailable.
+struct NetworkGeneration {
+    current: AtomicU64,
+    changes: tokio::sync::watch::Sender<()>,
+}
+
+impl NetworkGeneration {
+    fn new(initial: u64) -> Self {
+        Self {
+            current: AtomicU64::new(initial),
+            changes: tokio::sync::watch::channel(()).0,
+        }
+    }
+
+    fn get(&self) -> u64 {
+        self.current.load(Ordering::Acquire)
+    }
+
+    fn publish(&self, observed: u64) -> u64 {
+        let previous = self.current.fetch_max(observed, Ordering::AcqRel);
+        if observed > previous {
+            self.changes.send_replace(());
+        }
+        previous.max(observed)
+    }
+}
+
 struct AndroidSocketProtector {
     java_vm: JavaVM,
     service: Global<JObject<'static>>,
     policy: AndroidSocketRoutePolicy,
-    network_generation: AtomicU64,
+    network_generation: NetworkGeneration,
     physical_watch: OnceLock<tokio::sync::watch::Sender<PhysicalNetworkSnapshot>>,
 }
 
@@ -3018,8 +3046,7 @@ impl AndroidSocketProtector {
                 Ok(fields)
             })
             .ok();
-        let next =
-            decode_recovery_snapshot(fields, self.network_generation.load(Ordering::Acquire));
+        let next = decode_recovery_snapshot(fields, self.network_generation.get());
         publish_recovery_snapshot(&self.network_generation, sender, next);
     }
 
@@ -3039,7 +3066,7 @@ impl AndroidSocketProtector {
             .map_err(|_| "Android network generation is unavailable".to_owned())?;
         let generation = u64::try_from(generation)
             .map_err(|_| "Android network generation is invalid".to_owned())?;
-        let generation = publish_network_generation(&self.network_generation, generation);
+        let generation = self.network_generation.publish(generation);
         self.refresh_recovery_network();
         Ok(generation)
     }
@@ -3088,16 +3115,12 @@ impl AndroidSocketProtector {
     }
 }
 
-fn publish_network_generation(cached: &AtomicU64, observed: u64) -> u64 {
-    cached.fetch_max(observed, Ordering::AcqRel).max(observed)
-}
-
 fn publish_recovery_snapshot(
-    generation: &AtomicU64,
+    generation: &NetworkGeneration,
     sender: &tokio::sync::watch::Sender<PhysicalNetworkSnapshot>,
     next: PhysicalNetworkSnapshot,
 ) {
-    let generation = publish_network_generation(generation, next.generation);
+    let generation = generation.publish(next.generation);
     sender.send_if_modified(|current| {
         if next.generation < generation || next.generation < current.generation || *current == next
         {
@@ -3163,7 +3186,8 @@ mod recovery_snapshot_tests {
 
     #[test]
     fn stale_or_duplicate_callbacks_cannot_resurrect_a_network() {
-        let generation = AtomicU64::new(5);
+        let generation = NetworkGeneration::new(5);
+        let mut changes = generation.changes.subscribe();
         let (sender, mut receiver) =
             tokio::sync::watch::channel(decode_recovery_snapshot(Some([5, 1, 0]), 5));
         publish_recovery_snapshot(
@@ -3172,19 +3196,23 @@ mod recovery_snapshot_tests {
             decode_recovery_snapshot(Some([4, 1, 3]), 5),
         );
         assert!(!receiver.has_changed().unwrap());
+        assert!(!changes.has_changed().unwrap());
         publish_recovery_snapshot(
             &generation,
             &sender,
             decode_recovery_snapshot(Some([6, 1, 1]), 5),
         );
         assert_eq!(receiver.borrow_and_update().generation, 6);
-        assert_eq!(generation.load(Ordering::Acquire), 6);
+        assert_eq!(generation.get(), 6);
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
         publish_recovery_snapshot(
             &generation,
             &sender,
             decode_recovery_snapshot(Some([6, 1, 1]), 6),
         );
         assert!(!receiver.has_changed().unwrap());
+        assert!(!changes.has_changed().unwrap());
     }
 }
 
@@ -3199,8 +3227,11 @@ impl SocketProtector for AndroidSocketProtector {
         self.refresh_recovery_network();
         Some(sender.subscribe())
     }
+    fn subscribe_network_generation(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        Some(self.network_generation.changes.subscribe())
+    }
     fn protect(&self, socket: SocketHandle) -> Result<(), String> {
-        let expected_generation = self.network_generation.load(Ordering::Acquire);
+        let expected_generation = self.network_generation.get();
         self.bind_socket_for_generation(socket, expected_generation)
     }
 
@@ -3211,11 +3242,11 @@ impl SocketProtector for AndroidSocketProtector {
         _protocol: DirectProtocol,
         expected_generation: u64,
     ) -> Result<DirectEgressLease, String> {
-        if self.network_generation.load(Ordering::Acquire) != expected_generation {
+        if self.network_generation.get() != expected_generation {
             return Err(STALE_GENERATION_REASON.to_owned());
         }
         self.bind_socket_for_generation(socket, expected_generation)?;
-        if self.network_generation.load(Ordering::Acquire) != expected_generation {
+        if self.network_generation.get() != expected_generation {
             return Err(STALE_GENERATION_REASON.to_owned());
         }
         Ok(DirectEgressLease::for_generation(expected_generation))
@@ -3310,7 +3341,7 @@ impl SocketProtector for AndroidSocketProtector {
     }
 
     fn network_generation(&self) -> Option<u64> {
-        Some(self.network_generation.load(Ordering::Acquire))
+        Some(self.network_generation.get())
     }
 
     fn physical_dns_servers(&self) -> Vec<SocketAddr> {
@@ -3970,7 +4001,7 @@ struct NativeSnapshot {
 impl NativeSnapshot {
     #[cfg(any(test, target_os = "android"))]
     fn finish_runtime(&mut self, mut gate: usque_core::vpngate::GateStatus) {
-        use usque_core::vpngate::{GateFailure, GateStage};
+        use usque_core::vpngate::{GateFailure, GateFailureSource, GateStage};
         self.ads_rule_revision.clear();
         self.active_frontends.clear();
         self.active_listeners.clear();
@@ -3981,12 +4012,16 @@ impl NativeSnapshot {
         self.upload_bytes_per_second = 0;
         self.network_quality = None;
         if gate.stage != GateStage::Disabled {
+            if self.phase == "error" {
+                let source = if self.error_code.as_deref() == Some("ANDROID_RUNTIME_FAILED") {
+                    gate.failure_source.or(Some(GateFailureSource::Local))
+                } else {
+                    gate.failure_source_for_attempt()
+                };
+                gate.mark_error(gate.failure.unwrap_or(GateFailure::Transport), source);
+            }
             gate.warp_stage = Some("disconnected".into());
             gate.network = None;
-            if self.phase == "error" {
-                gate.stage = GateStage::Error;
-                gate.failure.get_or_insert(GateFailure::Transport);
-            }
         }
         self.vpn_gate = Some(gate);
     }
@@ -4566,6 +4601,7 @@ mod tests {
             snapshot.finish_runtime(GateStatus {
                 stage: GateStage::Error,
                 warp_stage: Some("error".into()),
+                failure_source: Some(usque_core::vpngate::GateFailureSource::Warp),
                 failure: Some(GateFailure::Transport),
                 ..Default::default()
             });
@@ -4575,7 +4611,25 @@ mod tests {
             assert_eq!(wire["failure"]["retryable"], false);
             assert_eq!(wire["vpn_gate"]["warp_stage"], "disconnected");
             assert_eq!(wire["vpn_gate"]["failure"], "transport");
+            assert_eq!(wire["vpn_gate"]["failure_source"], "warp");
         }
+    }
+
+    #[test]
+    fn android_interface_error_during_reconnect_is_local() {
+        use usque_core::vpngate::{GateFailureSource, GateStage, GateStatus};
+        let mut snapshot = super::NativeSnapshot::disconnected();
+        snapshot.phase = "error".into();
+        snapshot.error_code = Some("ANDROID_RUNTIME_FAILED".into());
+        snapshot.finish_runtime(GateStatus {
+            stage: GateStage::Reconnecting,
+            warp_stage: Some("connected".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            snapshot.vpn_gate.unwrap().failure_source,
+            Some(GateFailureSource::Local)
+        );
     }
 
     #[test]
@@ -4599,7 +4653,7 @@ mod tests {
             });
             snapshot.network_quality = Some(network_quality_value(&quality));
             snapshot.finish_runtime(GateStatus {
-                stage: GateStage::Connected,
+                stage: GateStage::Negotiating,
                 warp_stage: Some("connected".into()),
                 failure: reason,
                 ..Default::default()
@@ -4610,6 +4664,7 @@ mod tests {
             assert!(wire.get("network_quality").is_none());
             assert_eq!(wire["vpn_gate"]["stage"], "error");
             assert_eq!(wire["vpn_gate"]["warp_stage"], "disconnected");
+            assert_eq!(wire["vpn_gate"]["failure_source"], "proxy_node");
             assert_eq!(
                 wire["vpn_gate"]["failure"],
                 serde_json::to_value(reason.unwrap_or(GateFailure::Transport)).unwrap()
@@ -4632,20 +4687,16 @@ mod tests {
     }
     #[test]
     fn authoritative_generation_catches_preinstall_notification_and_never_rolls_back() {
-        let captured_before_install = std::sync::atomic::AtomicU64::new(7);
-        assert_eq!(
-            super::publish_network_generation(&captured_before_install, 8),
-            8
-        );
+        let captured_before_install = NetworkGeneration::new(7);
+        let mut changes = captured_before_install.changes.subscribe();
+        assert_eq!(captured_before_install.publish(8), 8);
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
         // A callback queued before reconciliation cannot overwrite newer data.
-        assert_eq!(
-            super::publish_network_generation(&captured_before_install, 7),
-            8
-        );
-        assert_eq!(
-            super::publish_network_generation(&captured_before_install, 9),
-            9
-        );
+        assert_eq!(captured_before_install.publish(7), 8);
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(captured_before_install.publish(9), 9);
+        assert!(changes.has_changed().unwrap());
     }
 
     use super::*;

@@ -604,6 +604,14 @@ message Capabilities {
   // Importing an upstream usque config.json, and exporting one for Consumer
   // and Zero Trust accounts. False for engines that predate it.
   bool warp_config_import = 64;
+  // Legacy desktop per-app RPCs. Never advertise unversioned writes.
+  bool per_app_proxy = 65;
+  // A draft receipt acknowledges storage only. Runtime support requires
+  // independently verified application identity and ingress isolation.
+  bool desktop_per_app_drafts = 66;
+  bool desktop_per_app_enforcement = 67;
+  // Supports explicit, per-connection activation and compare-and-revoke.
+  bool desktop_per_app_sessions = 68;
 }
 
 message FrontendStatus {
@@ -1410,6 +1418,92 @@ message NetworkSettingsState {
   repeated string persisted_operation_ids = 12;
 }
 
+enum PerAppMode {
+  PER_APP_MODE_UNSPECIFIED = 0;
+  PER_APP_MODE_OFF = 1;
+  PER_APP_MODE_INCLUDE = 2;
+  PER_APP_MODE_EXCLUDE = 3;
+}
+
+message PerAppProxySettings {
+  PerAppMode mode = 1;
+  repeated string included_apps = 2;
+  repeated string excluded_apps = 3;
+}
+
+message GetPerAppProxyRequest {}
+
+message SetPerAppProxyRequest {
+  PerAppProxySettings settings = 1;
+}
+
+message InstalledAppEntry {
+  string id = 1;
+  string label = 2;
+  bool is_system = 3;
+}
+
+message ListInstalledAppsRequest {
+  uint32 offset = 1;
+}
+
+message InstalledAppsResponse {
+  repeated InstalledAppEntry apps = 1;
+  // Zero terminates a best-effort enumeration.
+  uint32 next_offset = 2;
+}
+
+message GetPerAppDraftRequest {}
+
+message SavePerAppDraftRequest {
+  PerAppProxySettings settings = 1;
+  // Opaque, obtained by reading this Engine's current draft.
+  string expected_revision = 2;
+  // Client-generated UUID v4. Retry the same write with the same ID.
+  string operation_id = 3;
+}
+
+message PerAppDraft {
+  PerAppProxySettings settings = 1;
+  string revision = 2;
+  // Empty before the first versioned save.
+  string operation_id = 3;
+}
+
+enum PerAppRuntimePhase {
+  PER_APP_RUNTIME_PHASE_UNSPECIFIED = 0;
+  PER_APP_RUNTIME_PHASE_UNAVAILABLE = 1;
+  PER_APP_RUNTIME_PHASE_NO_TUNNEL = 2;
+  PER_APP_RUNTIME_PHASE_INCOMPATIBLE = 3;
+  PER_APP_RUNTIME_PHASE_READY = 4;
+  PER_APP_RUNTIME_PHASE_ACTIVE = 5;
+  PER_APP_RUNTIME_PHASE_INTERRUPTED = 6;
+}
+
+message GetPerAppRuntimeRequest {}
+
+message SetPerAppRuntimeRequest {
+  // Read immediately before a user-confirmed action. Never retry against
+  // another token. A delayed release must not stop a successor session.
+  string expected_token = 1;
+  // Required only on enable. A damaged draft must never prevent revocation.
+  string expected_revision = 2;
+  string operation_id = 3;
+  bool enabled = 4;
+  // Include mode confirms the exact union of the saved lists. Only verified
+  // entries on the direct list outside the included set may leave the tunnel.
+  repeated string reviewed_apps = 5;
+}
+
+message PerAppRuntimeStatus {
+  PerAppRuntimePhase phase = 1;
+  string token = 2;
+  string applied_revision = 3;
+  string operation_id = 4;
+  uint32 direct_app_count = 5;
+  uint32 direct_app_limit = 6;
+}
+
 message ControlRequest {
   string request_id = 1;
   // 19 was PauseCaptivePortalRequest (removed).
@@ -1459,6 +1553,13 @@ message ControlRequest {
     ProtonVpnRequest proton_vpn = 52;
     ScenarioRequest scenario = 53;
     EndpointSubscriptionRequest endpoint_subscription = 54;
+    GetPerAppProxyRequest get_per_app_proxy = 55;
+    SetPerAppProxyRequest set_per_app_proxy = 56;
+    ListInstalledAppsRequest list_installed_apps = 57;
+    GetPerAppDraftRequest get_per_app_draft = 58;
+    SavePerAppDraftRequest save_per_app_draft = 59;
+    GetPerAppRuntimeRequest get_per_app_runtime = 60;
+    SetPerAppRuntimeRequest set_per_app_runtime = 61;
   }
 }
 
@@ -1521,6 +1622,10 @@ message ControlResponse {
     ProtonVpnResponse proton_vpn = 28;
     ScenarioResponse scenario = 29;
     EndpointSubscriptionResponse endpoint_subscription = 30;
+    PerAppProxySettings per_app_proxy = 31;
+    InstalledAppsResponse installed_apps = 32;
+    PerAppDraft per_app_draft = 33;
+    PerAppRuntimeStatus per_app_runtime = 34;
   }
 }
 
