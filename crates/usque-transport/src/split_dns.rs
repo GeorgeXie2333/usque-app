@@ -3606,6 +3606,65 @@ pub(crate) mod tests {
         assert!(table.hints.is_empty());
     }
 
+    #[derive(Default)]
+    struct StalledDns(Mutex<Vec<(SocketAddr, tokio::time::Instant)>>);
+
+    #[async_trait::async_trait]
+    impl SocketProtector for StalledDns {
+        fn protect(&self, _: SocketHandle) -> Result<(), String> {
+            panic!("unexpected unprotected socket")
+        }
+        fn physical_dns_servers(&self) -> Vec<SocketAddr> {
+            vec![
+                "192.0.2.1:53".parse().unwrap(),
+                "192.0.2.2:53".parse().unwrap(),
+            ]
+        }
+        async fn prepare_udp(
+            &self,
+            remote: SocketAddr,
+            _: crate::socket::PhysicalSocketPurpose,
+            _: u64,
+        ) -> Result<(std::net::UdpSocket, crate::DirectEgressLease), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((remote, tokio::time::Instant::now()));
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn physical_dns_socket_setup_and_both_families_share_the_host_deadline() {
+        for routed in [false, true] {
+            let protector = StalledDns::default();
+            let start = tokio::time::Instant::now();
+            let result = timeout(Duration::from_secs(5), async {
+                if routed {
+                    resolve_direct_routed(&protector, "direct.example.cn", 443, &policy()).await
+                } else {
+                    resolve_physical_host(&protector, "direct.example.cn", 443).await
+                }
+            })
+            .await
+            .expect("socket setup exceeded the DNS budget");
+            assert!(result.is_err());
+            assert!(start.elapsed().abs_diff(DNS_TIMEOUT) < Duration::from_millis(10));
+            let calls = protector.0.lock().unwrap();
+            assert_eq!(calls.len(), 4);
+            for (i, server) in protector.physical_dns_servers().iter().enumerate() {
+                let expected = start + Duration::from_secs(i as u64 * 2);
+                let times: Vec<_> = calls.iter().filter(|(s, _)| s == server).collect();
+                assert_eq!(times.len(), 2);
+                assert!(
+                    times.iter().all(
+                        |(_, at)| *at >= expected && *at < expected + Duration::from_millis(10)
+                    )
+                );
+            }
+        }
+    }
+
     struct LocalDnsProtector {
         server: SocketAddr,
         generation: Arc<AtomicU64>,

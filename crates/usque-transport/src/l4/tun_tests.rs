@@ -1,4 +1,4 @@
-//! In-memory IP/TCP tests: no TUN device, routes, UDP socket or network mutations.
+//! In-memory IP/TCP and loopback DNS tests: no TUN device or network mutations.
 use super::tun::TunBridge;
 use super::tun_wire::{ip_packet, valid_transport};
 use super::{BufferBudget, L4Metrics, Limits};
@@ -151,6 +151,84 @@ const IPV4_ONLY: super::TunnelFamilies = super::TunnelFamilies {
     ipv4: true,
     ipv6: false,
 };
+
+// An app-selected resolver uses the stream dialer even for a DIRECT name.
+// Its success cannot prove that the physical resolver is healthy (#211).
+#[tokio::test]
+async fn direct_dns_reserves_time_for_backup_and_keeps_app_dns_on_the_proxy() {
+    struct PhysicalDns {
+        servers: [SocketAddr; 2],
+        refuse_first: bool,
+        attempts: Mutex<Vec<SocketAddr>>,
+    }
+    #[async_trait]
+    impl crate::SocketProtector for PhysicalDns {
+        fn protect(&self, _: crate::SocketHandle) -> Result<(), String> {
+            panic!("expected an owned DNS socket")
+        }
+        fn physical_dns_servers(&self) -> Vec<SocketAddr> {
+            self.servers.to_vec()
+        }
+        async fn prepare_udp(
+            &self,
+            remote: SocketAddr,
+            purpose: crate::socket::PhysicalSocketPurpose,
+            _: u64,
+        ) -> Result<(std::net::UdpSocket, crate::DirectEgressLease), String> {
+            assert_eq!(purpose, crate::socket::PhysicalSocketPurpose::Direct);
+            assert!(self.servers.contains(&remote));
+            self.attempts.lock().unwrap().push(remote);
+            if self.refuse_first && remote == self.servers[0] {
+                return Err("socket refused".into());
+            }
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.set_nonblocking(true).unwrap();
+            Ok((socket, Default::default()))
+        }
+    }
+    for refuse_first in [true, false] {
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let backup = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let servers = [silent.local_addr().unwrap(), backup.local_addr().unwrap()];
+        let protector = Arc::new(PhysicalDns {
+            servers,
+            refuse_first,
+            attempts: Mutex::default(),
+        });
+        let policy = Arc::new(crate::geo_direct::routing_test_policy(&[(
+            "example.test",
+            usque_core::RoutingAction::Direct,
+        )]));
+        let (mut bridge, dialer, _) =
+            bridge_with_options(1280, false, policy, protector.clone(), IPV4_ONLY).await;
+        let mut io = bridge.attach().unwrap();
+        let reply = tokio::spawn(async move {
+            let mut packet = [0; 512];
+            let (n, source) = backup.recv_from(&mut packet).await.unwrap();
+            backup.send_to(&answer(&packet[..n]), source).await.unwrap();
+        });
+        let source = "172.16.0.2:49152".parse().unwrap();
+        for server in ["198.18.0.1:53", "198.51.100.53:53"] {
+            let start = Instant::now();
+            io.send_owned_packet(udp(source, server.parse().unwrap(), &query()))
+                .await
+                .unwrap();
+            let response = timeout(Duration::from_secs(5), io.receive_packet())
+                .await
+                .unwrap()
+                .unwrap();
+            let meta = NatPacket::parse(&response).unwrap();
+            let dns = &response[meta.transport_offset + 8..];
+            assert_eq!(dns[3] & 15, 0);
+            assert_eq!(dns[7], 1);
+            assert!(start.elapsed() < Duration::from_secs(if refuse_first { 1 } else { 4 }));
+        }
+        assert_eq!(*protector.attempts.lock().unwrap(), servers);
+        assert_eq!(*dialer.targets.lock().unwrap(), ["198.51.100.53:53"]);
+        reply.await.unwrap();
+        bridge.shutdown().await;
+    }
+}
 
 #[tokio::test]
 async fn ipv4_proxy_preserves_aaaa_only_for_reachable_direct_addresses() {

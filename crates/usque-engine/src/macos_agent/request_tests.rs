@@ -276,6 +276,23 @@ async fn cancelling_a_sent_dial_releases_the_late_lease_and_preserves_the_owner(
 
 #[tokio::test]
 async fn failed_endpoint_dial_preserves_owner_for_status_and_disconnect() {
+    refused_socket_preserves_owner(dial(), p::MacosFailure::EndpointUnreachable as i32).await;
+}
+
+#[tokio::test]
+async fn direct_capacity_rejection_preserves_owner_for_status_and_disconnect() {
+    let direct = Operation::CreateSocket(p::MacosSocketRequest {
+        fence: Some(p::MacosFence::default()),
+        remote_endpoint: "192.0.2.53:53".into(),
+        protocol: 17,
+        purpose: p::MacosSocketPurpose::Direct as i32,
+        ..Default::default()
+    });
+    // Freeze the appended socket-capacity failure number on the wire.
+    refused_socket_preserves_owner(direct, 16).await;
+}
+
+async fn refused_socket_preserves_owner(operation: Operation, failure: i32) {
     let (client, socket) = local_pair();
     let server = std::thread::spawn(move || {
         assert!(matches!(
@@ -283,7 +300,7 @@ async fn failed_endpoint_dial_preserves_owner_for_status_and_disconnect() {
                 &socket,
                 1,
                 p::MacosAgentResponse {
-                    failure: p::MacosFailure::EndpointUnreachable as i32,
+                    failure,
                     payload: None,
                 }
             ),
@@ -321,12 +338,12 @@ async fn failed_endpoint_dial_preserves_owner_for_status_and_disconnect() {
         socket
     });
 
-    let err = client.clone().request(dial()).await.unwrap_err();
+    let err = client.clone().request(operation).await.unwrap_err();
     assert_eq!(
         err.get_ref()
             .and_then(|e| e.downcast_ref::<AgentFailure>())
-            .map(|e| e.0),
-        Some(p::MacosFailure::EndpointUnreachable)
+            .map(|e| e.0 as i32),
+        Some(failure)
     );
     client.status().await.unwrap();
     client
