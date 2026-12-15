@@ -254,7 +254,7 @@ pub enum DirectDnsError {
 }
 
 impl DirectDnsError {
-    fn quality_reason(self) -> DirectDnsReasonCode {
+    pub(crate) fn quality_reason(self) -> DirectDnsReasonCode {
         match self {
             Self::Timeout => DirectDnsReasonCode::Timeout,
             Self::NetworkChanged => DirectDnsReasonCode::NetworkChanged,
@@ -356,18 +356,16 @@ impl DirectDnsResolver {
         match self {
             Self::PhysicalSystem(resolver) => {
                 let deadline = context.deadline.min(Instant::now() + QUERY_TIMEOUT);
-                timeout_at(
-                    deadline,
-                    physical_wire_query(
-                        resolver.protector.as_ref(),
-                        &wire_query,
-                        context.network_generation,
-                    ),
+                physical_wire_query(
+                    resolver.protector.as_ref(),
+                    &wire_query,
+                    DirectDnsQueryContext {
+                        deadline,
+                        ..context
+                    },
                 )
                 .await
-                .map_err(|_| DirectDnsError::Timeout)?
                 .map(Bytes::from)
-                .map_err(|_| DirectDnsError::QueryFailed)
             }
             Self::Doh(resolver) => resolver.inner.query(wire_query, context).await,
             Self::Dot(resolver) => resolver.inner.query(wire_query, context).await,

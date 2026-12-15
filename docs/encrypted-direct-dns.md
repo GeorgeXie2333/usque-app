@@ -144,6 +144,18 @@ limit still applies, independently of encrypted upstream transport.
 
 ### Bounds, cancellation and generations
 
+System mode gives a physical DNS question up to four seconds, including
+socket setup. The built-in VPN resolver and direct proxy lookups try the
+current network's servers in order. Each attempt gets the time remaining
+divided by the number of servers left, including that server. A truncated
+UDP answer retries over TCP within the same share. The proxy's A and AAAA
+questions share one deadline. Valid negative answers stop that question.
+If all servers fail, the built-in resolver returns SERVFAIL for the affected
+question. This does not change proxy routing fallback or the destination of
+an application's own DNS query.
+
+Encrypted DNS uses separate limits.
+
 - At most four encrypted DNS sockets/connections, including connecting,
   retiring and Happy Eyeballs losers. Permits live with actual I/O until its
   socket and platform lease have been dropped.

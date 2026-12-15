@@ -231,6 +231,46 @@ async fn direct_dns_reserves_time_for_backup_and_keeps_app_dns_on_the_proxy() {
 }
 
 #[tokio::test]
+async fn stalled_physical_dns_only_fails_the_direct_question() {
+    let policy = Arc::new(crate::geo_direct::routing_test_policy(&[(
+        "example.test",
+        usque_core::RoutingAction::Direct,
+    )]));
+    let (mut bridge, dialer, _) = bridge_with_options(
+        1280,
+        false,
+        policy,
+        Arc::new(crate::split_dns::tests::StalledDns::default()),
+        IPV4_ONLY,
+    )
+    .await;
+    let mut io = bridge.attach().unwrap();
+    for (name, code) in [("example.test", 2), ("proxy.test", 0)] {
+        let request = crate::split_dns::test_host_query(name);
+        io.send_owned_packet(udp(
+            "172.16.0.2:49152".parse().unwrap(),
+            "198.18.0.1:53".parse().unwrap(),
+            &request,
+        ))
+        .await
+        .unwrap();
+        let response = timeout(Duration::from_millis(4500), io.receive_packet())
+            .await
+            .unwrap()
+            .unwrap();
+        let meta = NatPacket::parse(&response).unwrap();
+        let dns = &response[meta.transport_offset + 8..];
+        assert_eq!(dns[3] & 15, code);
+        assert_eq!(dns[7], u8::from(code == 0));
+        if code == 2 {
+            assert!(dialer.targets.lock().unwrap().is_empty());
+        }
+    }
+    assert_eq!(*dialer.targets.lock().unwrap(), ["1.1.1.1:53"]);
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
 async fn ipv4_proxy_preserves_aaaa_only_for_reachable_direct_addresses() {
     use usque_core::RoutingAction::{Direct, Proxy};
     for (cidr, physical_mask, expected) in [
