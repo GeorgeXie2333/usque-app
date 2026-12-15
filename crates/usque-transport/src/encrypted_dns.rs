@@ -119,27 +119,34 @@ impl FinalDohResolver {
             ),
         }))
     }
-    pub(crate) fn new(
+
+    pub(crate) fn for_families(
+        families: crate::l4::TunnelFamilies,
         dialer: Arc<dyn crate::tcp::TcpDialer>,
         protector: Arc<dyn SocketProtector>,
         quality: NetworkQualityTelemetry,
         cancellation: &CancellationToken,
         budget: Arc<crate::l4::BufferBudget>,
     ) -> Result<Arc<Self>, DirectDnsError> {
+        let bootstrap_ips: Vec<IpAddr> = [
+            "1.1.1.1",
+            "2606:4700:4700::1111",
+            "1.0.0.1",
+            "2606:4700:4700::1001",
+        ]
+        .into_iter()
+        .map(|ip| ip.parse::<IpAddr>().expect("constant bootstrap IP"))
+        .filter(|ip| families.contains(*ip))
+        .collect();
+        if bootstrap_ips.is_empty() {
+            return Err(DirectDnsError::InvalidConfiguration);
+        }
         let settings = DirectDnsSettings {
             mode: ConfigMode::Doh,
             server_name: "cloudflare-dns.com".into(),
             doh_path: "/dns-query".into(),
             port: 443,
-            bootstrap_ips: [
-                "1.1.1.1",
-                "2606:4700:4700::1111",
-                "1.0.0.1",
-                "2606:4700:4700::1001",
-            ]
-            .into_iter()
-            .map(|ip| ip.parse().expect("constant bootstrap IP"))
-            .collect(),
+            bootstrap_ips,
         };
         Self::with_settings(settings, dialer, protector, quality, cancellation, budget)
     }

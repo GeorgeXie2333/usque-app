@@ -229,6 +229,17 @@ Applications using the local HTTP proxy can also target IPv6 literals. Keep
 the brackets in CONNECT authorities and URLs, for example `[2001:db8::1]:443`
 and `http://[2001:db8::1]/`.
 
+Some proxies accept an IPv6 CONNECT but cannot deliver the traffic. In VPN
+mode, Usque therefore forwards only IPv4 through HTTP and SOCKS5 exits. Split
+DNS returns an empty successful AAAA answer (NODATA) when no IPv6 destination
+is usable. Address-based DIRECT rules can still match a resolved IPv6 address.
+The TUN rejects IPv6 TCP and UDP traffic bound for the proxy with rate-limited
+TCP resets and ICMPv6 unreachable replies.
+
+Android assigns only IPv4 to the VPN and retains both capture routes. Desktop
+systems keep the IPv6 interface address so DIRECT traffic can reach the routing
+rules. Local HTTP and SOCKS5 clients can still request IPv6 literals.
+
 HTTP and SOCKS5 exits automatically prefer TCP for web traffic by blocking
 application UDP/443 on the proxy path. The existing QUIC control shows that it
 is managed by the current connection; the saved manual preference is retained
@@ -283,12 +294,18 @@ the queries listed below and explicit DNS choices use the method in
 | **Encrypted DNS · Cloudflare** | Always resolves locally with that Cloudflare DoH resolver, including names from local proxy clients. |
 | **DNS over TCP** | Always resolves locally, sending DNS over TCP to the numeric servers you enter, or to the inherited servers when the list is empty. |
 
-DoH failure never switches to plaintext DNS or another exit. Switching choices
-keeps your custom server list as a draft; saving DoH does not submit it. Typing
-the exact built-in addresses counts as inheriting them, so pick **DNS over TCP**
-explicitly if you want TCP. Other exits keep their own DNS settings; older
-Engines offer TCP only. The default DoH resolver also answers Android's VPN DNS
-address.
+Usque chooses the DNS transport before filtering server addresses. The default
+DoH resolver uses IPv4 bootstrap addresses through the proxy. DoH failure never
+switches to plaintext DNS or another exit. Switching choices keeps your custom
+server list as a draft. Saving DoH does not submit it.
+
+With the built-in IPv4 and IPv6 pair in the inherited settings, **Automatic**
+still selects DoH. Choose **DNS over TCP** explicitly to use TCP with those
+servers. Other exits keep their own DNS settings. Older Engines support TCP only.
+
+For TCP DNS, Usque uses the IPv4 servers in the chain settings. If the list is
+empty or contains only IPv6 servers, it uses the profile's IPv4 DNS servers
+through the same proxy. If neither list has an IPv4 server, resolution fails.
 
 The proxy server's own hostname is resolved separately inside WARP. Usque can
 start dialing as soon as one address family is usable. If IPv6 arrives first
@@ -297,12 +314,11 @@ the deadline permits. A late IPv4 answer can race a pending IPv6 connection
 immediately. A WARP reconnect discards unfinished lookups and dials. Numeric
 server addresses skip DNS.
 
-Apps that pick their own DNS server keep it: valid UDP/53 queries from TUN or
-the local SOCKS5 listener are sent as TCP DNS to that server through the final
-proxy, with no DoH or physical DNS substitute. This works even when the exit
-cannot carry ordinary UDP; other proxied UDP stays unavailable. If the proxy
-refuses connections to port 53, those queries fail. Direct DNS settings and
-direct routes are unchanged.
+When an app chooses its own DNS server, Usque sends permitted UDP/53 queries
+from the TUN or local SOCKS5 listener over TCP to that server through the final
+proxy. The TUN requires an IPv4 server. This works even when the proxy cannot
+carry ordinary UDP. If the proxy refuses port 53, the query fails without
+switching to DoH or physical DNS.
 
 The Proxy page no longer offers a DNS mode. Older configurations that already
 send hostnames to the final proxy keep doing so for local HTTP/SOCKS clients,
@@ -331,6 +347,16 @@ URL 或嵌入凭据。展开 **DNS** 可选择传输方式；可选的 TCP DNS �
 
 使用本地 HTTP 代理的应用也可访问 IPv6 地址；CONNECT 目标及网址保留方括号，
 例如 `[2001:db8::1]:443` 和 `http://[2001:db8::1]/`。
+
+有些代理会接受 IPv6 CONNECT，却无法转发 IPv6 流量。因此在 VPN 模式下，
+Usque 仅通过 HTTP 和 SOCKS5 出口转发 IPv4。分流 DNS 在没有可用 IPv6
+目标时，为 AAAA 查询返回成功的空应答（NODATA）。解析出的 IPv6 地址仍可
+匹配直连规则。TUN 对需要经代理转发的 IPv6 TCP 和 UDP 流量分别返回
+TCP 重置和 ICMPv6 不可达应答，并限制应答速率。
+
+Android 只为 VPN 分配 IPv4 地址，同时保留双栈捕获路由。桌面系统保留 IPv6
+接口地址，让直连流量仍能进入分流逻辑。本地 HTTP 与 SOCKS5 客户端仍可
+请求 IPv6 字面量。
 
 HTTP 与 SOCKS5 出口会自动让网页优先使用 TCP，拦截代理路径上的应用 UDP/443。
 现有开关显示“由当前连接自动管理”，保留原手动设置，退出这两类出口后恢复原设置。
@@ -367,20 +393,27 @@ SOCKS5 监听器的应用会把域名直接交给最终代理（CONNECT 目标�
 | **加密 DNS · Cloudflare** | 始终在本地使用上述 Cloudflare DoH 解析，本地代理客户端的域名也不例外。 |
 | **TCP DNS** | 始终在本地解析，通过 TCP 查询填写的数字地址；留空时使用继承的服务器。 |
 
-DoH 失败不会改用明文 DNS 或其他出口。切换选项时保留自定义服务器草稿，保存 DoH
-时不提交该列表。手填与内置默认值完全相同的地址等同于继承，如需 TCP 请明确选择
-**TCP DNS**。其他出口保持自身 DNS 设置；旧引擎仅提供 TCP。默认 DoH 同时应答
-Android VPN 的 DNS 地址。
+Usque 先选择 DNS 传输方式，再过滤服务器地址。默认 DoH 经代理使用 IPv4
+引导地址。DoH 失败不会改用明文 DNS 或其他出口。切换选项时保留自定义
+服务器草稿，保存 DoH 时不提交该列表。
+
+继承的设置使用内置 IPv4 和 IPv6 地址组合时，**自动**仍选择 DoH。如需通过
+TCP 查询这组服务器，请明确选择 **TCP DNS**。其他出口保持自身 DNS 设置。
+旧引擎仅支持 TCP。
+
+使用 TCP DNS 时，Usque 优先使用代理链中配置的 IPv4 服务器。若列表为空或
+仅含 IPv6 地址，则经同一代理查询配置文件中的 IPv4 DNS 服务器。两个列表
+都没有 IPv4 服务器时，解析失败。
 
 代理服务器自身的域名由 WARP 会话单独解析。只要有一个地址族可用，Usque 就能
 开始连接。若先收到 IPv6 地址而 IPv4 查询仍在进行，剩余时间充足时最多等 25 ms
 以优先使用 IPv4。若 IPv6 连接还未完成，此时返回的 IPv4 地址可立即参与竞速。
 WARP 重连会取消未完成的查询和连接尝试。服务器填数字地址时跳过 DNS。
 
-应用自己指定的 DNS 服务器保持不变：TUN 和本地 SOCKS5 的有效 UDP/53 查询会经最终
-代理以 TCP 发往该服务器，不会换成 DoH 或本机 DNS。即使出口不支持普通 UDP 也可
-使用，其他代理 UDP 仍不可用。代理拒绝连接 53 端口时，这些查询失败。直连 DNS
-设置和直连规则不受影响。
+应用自行指定 DNS 服务器时，Usque 将 TUN 或本地 SOCKS5 收到的、符合规则的
+UDP/53 查询经最终代理以 TCP 发往原服务器。TUN 要求该服务器使用 IPv4 地址。
+即使代理不支持普通 UDP，这些查询仍可使用。若代理拒绝连接 53 端口，查询失败，
+不会切换到 DoH 或本机 DNS。
 
 代理页不再提供 DNS 方式选择。旧配置若已设为把域名交给最终代理解析，本地 HTTP/SOCKS
 客户端会继续这样做（明确选择了链 DNS 时也一样）；旧的本地或系统解析方式保持原行为。

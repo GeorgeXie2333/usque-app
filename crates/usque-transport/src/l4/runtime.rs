@@ -2,6 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use usque_core::vpngate::FinalNetworkParameters;
 use usque_core::{Profile, ProxyDnsMode};
 
 use super::L4Client;
@@ -143,6 +144,7 @@ impl L4Runtime {
             cancellation,
             telemetry,
             None,
+            false,
             counters,
         )
         .await?;
@@ -163,6 +165,7 @@ impl L4Runtime {
         cancellation: CancellationToken,
         telemetry: ConnectionTelemetry,
         underlay_quality: Option<crate::NetworkQualityTelemetry>,
+        proxy_doh: bool,
         counters: Arc<TrafficCounters>,
     ) -> Result<Self, TransportError> {
         let quality = telemetry.network_quality();
@@ -210,18 +213,12 @@ impl L4Runtime {
                 }
             }
         }));
-        let servers = client
-            .proxy
-            .as_ref()
-            .filter(|proxy| !proxy.config.dns_servers.is_empty())
-            .map(|proxy| proxy.config.dns_servers.clone())
-            .unwrap_or_else(|| dns_servers(profile));
-        let mut doh = client
-            .proxy
-            .as_ref()
-            .filter(|proxy| proxy.config.uses_doh(profile))
-            .map(|_| {
-                crate::encrypted_dns::FinalDohResolver::new(
+        let tunnel_families = super::TunnelFamilies::from_assigned(ipv4, ipv6);
+        let servers = dns_servers(profile, client.proxy.as_deref());
+        let mut doh = proxy_doh
+            .then(|| {
+                crate::encrypted_dns::FinalDohResolver::for_families(
+                    tunnel_families,
                     dialer.clone(),
                     protector.clone(),
                     quality.clone(),
@@ -315,6 +312,7 @@ impl L4Runtime {
                     client.budget.clone(),
                     client.metrics.clone(),
                     quality,
+                    tunnel_families,
                 )
                 .await?,
             )
@@ -369,7 +367,7 @@ impl L4Runtime {
         prepared: &usque_core::vpngate::PreparedProfile,
         network: crate::InternalNetwork,
         underlay_quality: crate::NetworkQualityTelemetry,
-        assigned: (Ipv4Addr, Ipv6Addr),
+        exit: &FinalNetworkParameters,
         protector: Arc<dyn SocketProtector>,
         geo_policy: Arc<GeoDirectPolicy>,
         status: Option<tokio::sync::watch::Sender<usque_core::vpngate::GateStatus>>,
@@ -447,15 +445,23 @@ impl L4Runtime {
         // remain attached to the selected WARP attempt, including H2/L4 limits.
         let path = network.health_snapshot().path();
         quality.begin_connection(path.transport, path.endpoint_family);
+        // Auto recognizes the exact inherited dual-stack defaults. Decide
+        // before replacing them with the exit's usable DNS server list.
+        let proxy_doh = proxy.config.uses_doh(profile);
+        let effective = crate::data_plane::proxy_exit_profile(profile, exit, &proxy.config);
         let mut runtime = Self::finish(
-            profile,
+            &effective,
             client,
-            assigned,
+            (
+                exit.ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED),
+                exit.ipv6.unwrap_or(Ipv6Addr::UNSPECIFIED),
+            ),
             protector,
             geo_policy,
             cancellation,
             telemetry,
             Some(underlay_quality),
+            proxy_doh,
             counters,
         )
         .await?;
@@ -526,12 +532,7 @@ impl L4Runtime {
         let mut services = self.services.clone();
         services.resolver = Resolver::for_streams(
             self.dns.clone(),
-            self.client
-                .proxy
-                .as_ref()
-                .filter(|proxy| !proxy.config.dns_servers.is_empty())
-                .map(|proxy| proxy.config.dns_servers.clone())
-                .unwrap_or_else(|| dns_servers(profile)),
+            dns_servers(profile, self.client.proxy.as_deref()),
             profile.proxy.dns_mode,
             services.protector.clone(),
         );
@@ -771,6 +772,7 @@ impl L4Runtime {
                     self.client.budget.clone(),
                     self.client.metrics.clone(),
                     self.monitor.network_quality_telemetry(),
+                    super::TunnelFamilies::from_assigned(self.assigned_ipv4, self.assigned_ipv6),
                 )
                 .await?,
             );
@@ -806,8 +808,12 @@ impl Drop for L4Runtime {
     }
 }
 
-fn dns_servers(profile: &Profile) -> Vec<IpAddr> {
-    if profile.proxy.dns_mode == ProxyDnsMode::LocalConfigured {
+fn dns_servers(profile: &Profile, proxy: Option<&crate::proxy_exit::ProxyDialer>) -> Vec<IpAddr> {
+    // Explicit chain DNS takes precedence over legacy listener settings.
+    // The effective profile already contains the filtered exit servers.
+    if profile.proxy.dns_mode == ProxyDnsMode::LocalConfigured
+        && proxy.is_none_or(|proxy| proxy.config.dns_servers.is_empty())
+    {
         profile.proxy.dns_servers.clone()
     } else {
         profile.dns_servers.clone()

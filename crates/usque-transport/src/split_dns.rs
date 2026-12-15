@@ -19,6 +19,7 @@ use ts_netstack_smoltcp::netsock::TcpListener as StackTcpListener;
 
 use crate::encrypted_dns::{DirectDnsError, DirectDnsQueryContext, DirectDnsResolver};
 use crate::geo_direct::{GeoDirectPolicy, GeoRoute};
+use crate::l4::TunnelFamilies;
 use crate::network_quality::{DirectDnsMode, DirectDnsReasonCode, NetworkQualityTelemetry};
 use crate::port_allocator::{next_tcp_port, next_udp_port};
 use crate::queue_metrics::{QueueEntry, QueueKind, QueueMetrics};
@@ -340,6 +341,7 @@ pub(crate) struct SplitDnsResolver {
     final_exit: bool,
     final_tcp: Option<Arc<crate::dns_stream::StreamDns>>,
     final_doh: Option<Arc<crate::encrypted_dns::FinalDohResolver>>,
+    tunnel_families: TunnelFamilies,
     policy: Arc<GeoDirectPolicy>,
     protector: Arc<dyn SocketProtector>,
     hints: Arc<DnsRouteCache>,
@@ -365,6 +367,7 @@ impl SplitDnsResolver {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             tunnel_servers: servers.iter().map(|ip| SocketAddr::new(*ip, 53)).collect(),
             policy,
             protector,
@@ -384,29 +387,96 @@ impl SplitDnsResolver {
         self
     }
 
-    pub(crate) fn hints(&self) -> Arc<DnsRouteCache> {
-        self.hints.clone()
+    pub(crate) fn with_tunnel_families(mut self, families: TunnelFamilies) -> Self {
+        self.tunnel_families = families;
+        self.tunnel_servers
+            .retain(|server| families.contains(server.ip()));
+        self
     }
 
-    pub(crate) fn routing_refusal(&self, query: &[u8]) -> Option<Vec<u8>> {
-        routing_dns_refused(query, &self.policy.freeze_routing())
+    // A default tunnel DNS lookup can still yield a DIRECT address. Only
+    // short-circuit when the answer cannot change the routing decision.
+    fn skip_tunnel_lookup(&self, query: &ParsedQuery, policy: &GeoDirectPolicy) -> bool {
+        query.questions.iter().all(|question| {
+            question.query_class == 1
+                && ((!self.tunnel_families.ipv6 && question.query_type == 28)
+                    || (!self.tunnel_families.ipv4 && question.query_type == 1))
+        }) && (!policy.has_direct_routes()
+            || query
+                .questions
+                .iter()
+                .all(|question| policy.custom_host(&question.name) == Some(GeoRoute::Tunnel)))
+    }
+
+    fn tunnel_answers_unusable(
+        &self,
+        query: &ParsedQuery,
+        addresses: &[(IpAddr, u32)],
+        policy: &GeoDirectPolicy,
+    ) -> bool {
+        !addresses.is_empty()
+            && addresses.iter().all(|(ip, _)| {
+                !self.tunnel_families.contains(*ip)
+                    && (policy.route_ip(*ip) != GeoRoute::Direct
+                        || !crate::geo_direct::direct_family_available(
+                            self.protector.as_ref(),
+                            SocketAddr::new(*ip, 0),
+                        )
+                        || query.questions.iter().any(|question| {
+                            policy.custom_host(&question.name) == Some(GeoRoute::Tunnel)
+                        }))
+            })
+    }
+
+    pub(crate) fn hints(&self) -> Arc<DnsRouteCache> {
+        self.hints.clone()
     }
 
     pub(crate) fn routing_revision(&self) -> u64 {
         self.policy.routing_revision()
     }
 
-    pub(crate) fn filter_routing_response_for_revision(
-        &self,
-        query: &[u8],
-        response: Vec<u8>,
-        revision: u64,
-    ) -> Vec<u8> {
+    /// App-selected UDP DNS is translated to TCP at the same server. It
+    /// must respect routing filters without publishing app-controlled hints.
+    pub(crate) async fn handle_app_dns(&self, server: SocketAddr, query_bytes: &[u8]) -> Vec<u8> {
         let policy = self.policy.freeze_routing();
-        if policy.routing_revision() != revision {
-            return error_response(query, RCODE_SERVFAIL);
+        let generation = self.protector.network_generation();
+        let Ok(query) = parse_query(query_bytes) else {
+            return error_response(query_bytes, RCODE_FORMERR);
+        };
+        if query
+            .questions
+            .iter()
+            .any(|q| policy.route_host(&q.name) == GeoRoute::Reject)
+        {
+            return error_response(query_bytes, RCODE_REFUSED);
         }
-        filter_routing_dns_response(query, response, &policy)
+        let tunnel = classify_query(&query, &policy) == Ok(QueryRoute::Tunnel);
+        if tunnel && self.skip_tunnel_lookup(&query, &policy) {
+            return error_response(query_bytes, 0);
+        }
+        let Some(dns) = &self.stream_dns else {
+            return l4_dns_error(query_bytes);
+        };
+        let deadline = tokio::time::Instant::now() + DNS_TIMEOUT;
+        let Ok(response) = dns.query(server, query_bytes, deadline).await else {
+            return l4_dns_error(query_bytes);
+        };
+        if !policy.routing_is_current(policy.routing_revision())
+            || self.protector.network_generation() != generation
+        {
+            return l4_dns_error(query_bytes);
+        }
+        match response_hints_filtered(&response, &query, Some(&policy)) {
+            Ok(addresses)
+                if tunnel && self.tunnel_answers_unusable(&query, &addresses, &policy) =>
+            {
+                error_response(query_bytes, 0)
+            }
+            Ok(_) => response,
+            Err(error) if error == "routing_rejected" => error_response(query_bytes, RCODE_REFUSED),
+            Err(_) => l4_dns_error(query_bytes),
+        }
     }
 
     pub(crate) async fn handle_l4(&self, query: &[u8], udp: bool) -> Vec<u8> {
@@ -439,6 +509,9 @@ impl SplitDnsResolver {
             Ok(route) => route,
             Err(()) => return error_response(query_bytes, RCODE_SERVFAIL),
         };
+        if route == QueryRoute::Tunnel && self.skip_tunnel_lookup(&query, &policy) {
+            return error_response(query_bytes, 0);
+        }
         let system_metrics = route == QueryRoute::Direct && self.direct_queue.is_some();
         let mut direct_queue_entry: Option<QueueEntry> = (route == QueryRoute::Direct)
             .then(|| {
@@ -526,6 +599,11 @@ impl SplitDnsResolver {
                     // NODATA lets applications try their other family. Inspect
                     // the validated answer first: even without an Internet
                     // route, a local address or PROXY exception can be usable.
+                    response = error_response(query_bytes, 0);
+                }
+                if route == QueryRoute::Tunnel
+                    && self.tunnel_answers_unusable(&query, &addresses, &policy)
+                {
                     response = error_response(query_bytes, 0);
                 }
                 if !self
@@ -976,6 +1054,7 @@ impl SplitDnsRuntime {
             }),
             final_exit: config.final_exit,
             final_doh: config.final_doh,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             tunnel_servers: config
                 .tunnel_dns_servers
                 .into_iter()
@@ -2412,6 +2491,7 @@ pub(crate) mod tests {
             tunnel_servers: vec![SocketAddr::new(server_ip.into(), 53)],
             final_exit: true,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             final_tcp: Some(Arc::new(crate::dns_stream::StreamDns::over_stack(
                 client_channel.clone(),
                 client_ip,
@@ -2524,6 +2604,7 @@ pub(crate) mod tests {
             final_exit: true,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(GeoDirectPolicy::disabled()),
             protector: Arc::new(crate::socket::NoopSocketProtector),
             hints: Arc::new(DnsRouteCache::default()),
@@ -2561,6 +2642,7 @@ pub(crate) mod tests {
             final_exit: true,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(GeoDirectPolicy::disabled()),
             protector: Arc::new(crate::socket::NoopSocketProtector),
             hints: Arc::new(DnsRouteCache::default()),
@@ -2650,6 +2732,7 @@ pub(crate) mod tests {
                 final_exit: false,
                 final_tcp: None,
                 final_doh: None,
+                tunnel_families: TunnelFamilies::DUAL_STACK,
                 policy: Arc::new(policy()),
                 protector: Arc::new(LocalDnsProtector {
                     server: udp_addr,
@@ -2731,6 +2814,7 @@ pub(crate) mod tests {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(policy()),
             protector,
             hints: Arc::new(DnsRouteCache::default()),
@@ -3169,6 +3253,7 @@ pub(crate) mod tests {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(policy),
             protector: Arc::new(crate::socket::NoopSocketProtector),
             hints: Arc::new(DnsRouteCache::default()),
@@ -3605,6 +3690,7 @@ pub(crate) mod tests {
                 final_exit: false,
                 final_tcp: None,
                 final_doh: None,
+                tunnel_families: TunnelFamilies::DUAL_STACK,
                 policy: policy.clone(),
                 protector: Arc::new(LocalDnsProtector {
                     server: server_address,
@@ -3689,6 +3775,7 @@ pub(crate) mod tests {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(policy().with_custom_rules(&profile).unwrap()),
             protector,
             hints: Arc::default(),

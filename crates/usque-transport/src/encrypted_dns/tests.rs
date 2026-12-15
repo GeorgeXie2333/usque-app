@@ -2023,7 +2023,8 @@ async fn stream_exit_doh_waits_for_nested_proxy_setup_round_trips() {
 #[tokio::test]
 async fn proxy_exit_doh_uses_the_stream_exit_candidate_budget() {
     let harness = FinalHarness::new(Behavior::Echo, Behavior::Echo, true);
-    let resolver = FinalDohResolver::new(
+    let resolver = FinalDohResolver::for_families(
+        crate::l4::TunnelFamilies::DUAL_STACK,
         harness.dialer.clone(),
         harness.protector.clone(),
         harness.quality.clone(),
@@ -2041,6 +2042,39 @@ async fn proxy_exit_doh_uses_the_stream_exit_candidate_budget() {
         *candidate_limit,
         crate::final_dns::STREAM_EXIT_DOH_CANDIDATE_LIMIT
     );
+    let ipv4_only = FinalDohResolver::for_families(
+        crate::l4::TunnelFamilies {
+            ipv4: true,
+            ipv6: false,
+        },
+        harness.dialer.clone(),
+        harness.protector.clone(),
+        harness.quality.clone(),
+        &harness.cancel,
+        harness.budget.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        ipv4_only.inner.settings.bootstrap_ips,
+        [
+            "1.1.1.1".parse::<IpAddr>().unwrap(),
+            "1.0.0.1".parse().unwrap()
+        ]
+    );
+    assert!(matches!(
+        FinalDohResolver::for_families(
+            crate::l4::TunnelFamilies {
+                ipv4: false,
+                ipv6: false
+            },
+            harness.dialer.clone(),
+            harness.protector.clone(),
+            harness.quality.clone(),
+            &harness.cancel,
+            harness.budget.clone(),
+        ),
+        Err(DirectDnsError::InvalidConfiguration)
+    ));
 }
 
 #[tokio::test]

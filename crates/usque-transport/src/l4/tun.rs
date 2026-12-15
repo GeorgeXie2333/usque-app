@@ -1,7 +1,7 @@
 //! Flow-based TUN bridge with optional final-exit datagrams. Unsupported proxy
 //! traffic is consumed without fallback. DNS is parsed before any dial.
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,6 +30,33 @@ use crate::stack_tcp::{OnceListener, StackTcpStream as TunStream};
 use crate::tcp::{FlowClass, ProxyServices, TcpTarget};
 
 const PACKETS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TunnelFamilies {
+    pub(crate) ipv4: bool,
+    pub(crate) ipv6: bool,
+}
+
+impl TunnelFamilies {
+    pub(crate) const DUAL_STACK: Self = Self {
+        ipv4: true,
+        ipv6: true,
+    };
+
+    pub(crate) fn from_assigned(ipv4: Ipv4Addr, ipv6: Ipv6Addr) -> Self {
+        Self {
+            ipv4: !ipv4.is_unspecified(),
+            ipv6: !ipv6.is_unspecified(),
+        }
+    }
+
+    pub(crate) fn contains(self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(_) => self.ipv4,
+            IpAddr::V6(_) => self.ipv6,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 struct Key {
@@ -186,6 +213,10 @@ impl Drop for L4TunIo {
 }
 
 impl TunBridge {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "TUN bridge startup binds services, DNS pool, resource budgets, quality handle and tunnel families"
+    )]
     pub(crate) async fn start(
         profile: &Profile,
         services: ProxyServices,
@@ -193,6 +224,7 @@ impl TunBridge {
         budget: Arc<BufferBudget>,
         metrics: Arc<L4Metrics>,
         quality: crate::NetworkQualityTelemetry,
+        tunnel_families: TunnelFamilies,
     ) -> Result<Self, TransportError> {
         let limits = Limits::platform();
         let stack_budget = limits.buffers / 4;
@@ -250,7 +282,8 @@ impl TunBridge {
                 services.protector.clone(),
                 quality,
             )
-            .with_doh(services.resolver.final_doh()),
+            .with_doh(services.resolver.final_doh())
+            .with_tunnel_families(tunnel_families),
         );
         let flows = Arc::new(Mutex::new(Flows::default()));
         let (outgoing, mut packets) = mpsc::channel::<QueuedPacket>(PACKETS);
@@ -303,8 +336,12 @@ impl TunBridge {
         let udp_rejector =
             UdpRejector::new(response_tx.clone(), metrics.clone(), cancellation.clone());
         let task = tokio::spawn(async move {
-            let mut udp_flows =
-                super::tun_udp::UdpFlows::new(udp_idle, resolver.hints(), udp_rejector.clone());
+            let mut udp_flows = super::tun_udp::UdpFlows::new(
+                udp_idle,
+                resolver.hints(),
+                udp_rejector.clone(),
+                tunnel_families,
+            );
             let mut jobs = JoinSet::new();
             let dns_permits = Arc::new(Semaphore::new(80));
             let tcp_permits = Arc::new(Semaphore::new(limits.active));
@@ -344,10 +381,9 @@ impl TunBridge {
                 });
                 let existing_udp =
                     parsed.is_some_and(|meta| meta.protocol == 17 && udp_flows.has_source(&meta));
-                let ordinary_udp = existing_udp && !internal_dns;
                 if !internal_dns
                     && !existing_tcp
-                    && !ordinary_udp
+                    && !existing_udp
                     && parsed
                         .map(|meta| meta.destination)
                         .or_else(|| crate::routing_reject::destination(&packet))
@@ -369,33 +405,41 @@ impl TunBridge {
                     pump_metrics.update(|m| m.unsupported_packets += 1);
                     continue;
                 }
-                if !internal_dns
-                    && !existing_tcp
-                    && !ordinary_udp
-                    && resolver.hints().route_ip(
+                // DNS bypasses the per-source UDP worker. A previous datagram
+                // from this source cannot admit a new DNS destination.
+                let udp_dns = meta.protocol == 17
+                    && meta.destination_port == 53
+                    && crate::split_dns::validate_query_bytes(&packet[meta.transport_offset + 8..])
+                        .is_ok();
+                if !internal_dns && !existing_tcp && (!existing_udp || udp_dns) {
+                    let route = resolver.hints().route_ip(
                         meta.destination,
                         services.protector.network_generation(),
                         &routing,
-                    ) == GeoRoute::Direct
-                    && !crate::geo_direct::direct_family_available(
-                        services.protector.as_ref(),
-                        SocketAddr::new(meta.destination, meta.destination_port),
-                    )
-                {
-                    if let Some(reply) = routing_rejector.reply(&packet) {
-                        let _ = response_tx.try_send(reply);
+                    );
+                    let family_unavailable = match route {
+                        GeoRoute::Direct => !crate::geo_direct::direct_family_available(
+                            services.protector.as_ref(),
+                            SocketAddr::new(meta.destination, meta.destination_port),
+                        ),
+                        GeoRoute::Tunnel => !tunnel_families.contains(meta.destination),
+                        GeoRoute::Reject => true,
+                    };
+                    // An app-selected DNS server is always dialed over the exit.
+                    if family_unavailable
+                        || (udp_dns && !tunnel_families.contains(meta.destination))
+                    {
+                        if let Some(reply) = routing_rejector.reply(&packet) {
+                            let _ = response_tx.try_send(reply);
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 if meta.protocol == 17 {
-                    let query = &packet[meta.transport_offset + 8..];
-                    if meta.destination_port == 53
-                        && crate::split_dns::validate_query_bytes(query).is_ok()
-                    {
+                    if udp_dns {
                         let Ok(permit) = dns_permits.clone().try_acquire_owned() else {
                             continue;
                         };
-                        let dns = dns.clone();
                         let resolver = resolver.clone();
                         let replies = response_tx.clone();
                         let cancel = task_cancel.clone();
@@ -403,7 +447,7 @@ impl TunBridge {
                             let _permit = permit;
                             let response = tokio::select! {
                                 _ = cancel.cancelled() => return,
-                                response = dns_query(&resolver, &dns, &meta, &packet[meta.transport_offset + 8..]) => response,
+                                response = dns_query(&resolver, &meta, &packet[meta.transport_offset + 8..]) => response,
                             };
                             let response = crate::split_dns::limit_udp_response(&packet[meta.transport_offset + 8..], response, mtu.saturating_sub(meta.transport_offset + 8));
                             let wire = udp_response(&meta, &response);
@@ -550,7 +594,15 @@ impl TunBridge {
                     jobs.spawn(tracked_flows.track_future(async move {
                         let _permit = permit;
                         let result = run_tcp(
-                            listener, key, route, &services, &resolver, &budget, &cancel, &guard,
+                            listener,
+                            key,
+                            route,
+                            tunnel_families,
+                            &services,
+                            &resolver,
+                            &budget,
+                            &cancel,
+                            &guard,
                         )
                         .await;
                         if result.is_err() {
@@ -708,6 +760,7 @@ async fn run_tcp(
     listener: OnceListener,
     key: Key,
     route: GeoRoute,
+    tunnel_families: TunnelFamilies,
     services: &ProxyServices,
     dns: &SplitDnsResolver,
     budget: &Arc<BufferBudget>,
@@ -736,7 +789,7 @@ async fn run_tcp(
         .ok_or(())?;
     let mut remote = tokio::select! {
         _ = cancellation.cancelled() => return Err(()),
-        result = timeout(Duration::from_secs(10), connect_target(key.remote, route, services)) => result.map_err(|_| ())??,
+        result = timeout(Duration::from_secs(10), connect_target(key.remote, route, tunnel_families, services)) => result.map_err(|_| ())??,
     };
     guard.outbound(&remote);
     let transfer = async {
@@ -773,6 +826,7 @@ async fn run_tcp(
 async fn connect_target(
     remote: SocketAddr,
     route: GeoRoute,
+    tunnel_families: TunnelFamilies,
     services: &ProxyServices,
 ) -> Result<RoutedTcpStream, ()> {
     if route == GeoRoute::Reject
@@ -795,6 +849,9 @@ async fn connect_target(
     {
         return Err(());
     }
+    if !tunnel_families.contains(remote.ip()) {
+        return Err(());
+    }
     services
         .dialer
         .connect(
@@ -808,31 +865,16 @@ async fn connect_target(
         .map_err(|_| ())
 }
 
-async fn dns_query(
-    resolver: &SplitDnsResolver,
-    dns: &crate::dns_stream::StreamDns,
-    meta: &NatPacket,
-    query: &[u8],
-) -> Vec<u8> {
-    let revision = resolver.routing_revision();
-    if let Some(refused) = resolver.routing_refusal(query) {
-        return refused;
-    }
+async fn dns_query(resolver: &SplitDnsResolver, meta: &NatPacket, query: &[u8]) -> Vec<u8> {
     if matches!(
         meta.destination,
         IpAddr::V4(SPLIT_DNS_IPV4) | IpAddr::V6(SPLIT_DNS_IPV6)
     ) {
         resolver.handle_l4(query, true).await
     } else {
-        let response = dns
-            .query(
-                SocketAddr::new(meta.destination, 53),
-                query,
-                Instant::now() + Duration::from_secs(4),
-            )
+        resolver
+            .handle_app_dns(SocketAddr::new(meta.destination, 53), query)
             .await
-            .unwrap_or_else(|_| crate::split_dns::l4_dns_error(query));
-        resolver.filter_routing_response_for_revision(query, response, revision)
     }
 }
 

@@ -199,7 +199,12 @@ async fn final_proxy_encrypted_direct_dns_fails_closed_without_plaintext_fallbac
                 &prepared(source),
                 network,
                 crate::NetworkQualityTelemetry::default(),
-                ("192.0.2.1".parse().unwrap(), "2001:db8::1".parse().unwrap()),
+                &FinalNetworkParameters {
+                    ipv4: Some("192.0.2.1".parse().unwrap()),
+                    ipv6: None,
+                    dns_servers: vec!["1.1.1.1".parse().unwrap()],
+                    mtu: profile.mtu,
+                },
                 protector.clone(),
                 policy,
                 None,
