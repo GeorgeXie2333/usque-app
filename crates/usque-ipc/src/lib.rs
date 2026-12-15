@@ -10,6 +10,9 @@ pub mod agent_v1 {
     include!(concat!(env!("OUT_DIR"), "/usque.agent.v1.rs"));
 }
 
+/// Exact physical socket leases per Darwin session, shared by PF and the Agent.
+pub const MACOS_SOCKET_CAPACITY: usize = 128;
+
 pub mod linux_failure;
 
 #[cfg(target_os = "macos")]
@@ -17,6 +20,25 @@ pub mod darwin_fd;
 
 #[cfg(test)]
 mod macos_contract_tests {
+    #[test]
+    fn socket_capacity_is_an_appended_failure_without_a_descriptor() {
+        use super::agent_v1::{MacosAgentResponse, MacosFailure};
+        use prost::Message;
+        for (code, failure) in [
+            (9, MacosFailure::RecoveryIncomplete),
+            (14, MacosFailure::EndpointUnreachable),
+            (15, MacosFailure::ProbeRejected),
+            (16, MacosFailure::SocketCapacity),
+        ] {
+            let frame = [0x08, code];
+            let response = MacosAgentResponse::decode(frame.as_slice()).unwrap();
+            assert_eq!(response.failure(), failure);
+            assert!(response.payload.is_none());
+            assert_eq!(response.encode_to_vec(), frame);
+        }
+        assert!(MacosFailure::try_from(i32::MAX).is_err());
+    }
+
     #[test]
     fn appended_macos_operation_is_recognized_without_reusing_old_tags() {
         let bytes = bytes::Bytes::from_static(&[0, 0, 0, 10, 10, 1, b'x', 16, 3, 162, 2, 2, 82, 0]);

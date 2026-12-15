@@ -21,6 +21,12 @@ use std::{
 };
 use usque_ipc::agent_v1::MacosSocketPurpose;
 
+/// Constructed only before FD allocation and the first permit mutation.
+/// WouldBlock from any other stage is not evidence of a clean refusal.
+#[derive(Debug, thiserror::Error)]
+#[error("physical socket lease limit reached")]
+pub(super) struct SocketCapacity;
+
 #[derive(Debug, Clone)]
 pub struct MacosActiveProbeLease {
     pub lease_id: u64,
@@ -192,6 +198,23 @@ impl<R: Runner> NativeBackend<R> {
         firewall::verify_active(&mut self.runner, &pf.anchor, &pf.intended_rules)
     }
 
+    fn check_socket_admission(
+        &mut self,
+        fence: Fence,
+        remote: SocketAddr,
+        protocol: u8,
+        purpose: MacosSocketPurpose,
+    ) -> io::Result<()> {
+        self.unchanged_network(fence)?;
+        self.authorize_destination(remote, protocol, purpose)?;
+        if self.leases.len() == usque_ipc::MACOS_SOCKET_CAPACITY {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, SocketCapacity));
+        }
+        if self.leases.len() > usque_ipc::MACOS_SOCKET_CAPACITY {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
     pub fn create_socket(
         &mut self,
         fence: Fence,
@@ -199,14 +222,7 @@ impl<R: Runner> NativeBackend<R> {
         protocol: u8,
         purpose: MacosSocketPurpose,
     ) -> io::Result<(u64, OwnedFd, firewall::Permit)> {
-        self.unchanged_network(fence)?;
-        if self.leases.len() >= 128 {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "physical socket lease limit reached",
-            ));
-        }
-        self.authorize_destination(remote, protocol, purpose)?;
+        self.check_socket_admission(fence, remote, protocol, purpose)?;
         let socket = PhysicalSocket::create(
             self.network.as_ref().ok_or_else(unavailable)?,
             remote,

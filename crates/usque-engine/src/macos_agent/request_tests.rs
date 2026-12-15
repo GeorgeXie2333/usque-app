@@ -409,9 +409,54 @@ async fn rejected_probe_lease_preserves_owner_for_status() {
 }
 
 #[tokio::test]
+async fn a_capacity_error_with_a_descriptor_is_a_protocol_failure() {
+    let (client, socket) = local_pair();
+    let server = std::thread::spawn(move || {
+        let (id, _) = receive_request(&socket, 1);
+        let fd: OwnedFd = fs::File::open("/dev/null").unwrap().into();
+        send_reply(
+            &socket,
+            id,
+            p::MacosAgentResponse {
+                failure: p::MacosFailure::SocketCapacity as i32,
+                payload: None,
+            },
+            Some(&fd),
+        );
+        socket
+    });
+    assert_eq!(
+        client.request(dial()).await.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(client.connection.lock().unwrap().is_none());
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn protocol_and_guard_failures_still_close_the_owner_connection() {
     for (operation, failure, payload) in [
         (dial(), p::MacosFailure::RecoveryIncomplete, None),
+        (dial(), p::MacosFailure::ProbeRejected, None),
+        (dial(), p::MacosFailure::OwnershipConflict, None),
+        (dial(), p::MacosFailure::NetworkChanged, None),
+        (dial(), p::MacosFailure::Journal, None),
+        (dial(), p::MacosFailure::PfIncompatible, None),
+        (
+            Operation::Status(p::Empty {}),
+            p::MacosFailure::SocketCapacity,
+            None,
+        ),
+        (
+            Operation::ReleaseSocket(Default::default()),
+            p::MacosFailure::SocketCapacity,
+            None,
+        ),
+        (
+            dial(),
+            p::MacosFailure::SocketCapacity,
+            Some(Payload::Empty(p::Empty {})),
+        ),
         (dial(), p::MacosFailure::StaleFence, None),
         (
             Operation::Status(p::Empty {}),

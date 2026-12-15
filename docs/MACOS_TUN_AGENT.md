@@ -55,6 +55,14 @@ PF removal after shutdown errors and retains descriptors if removal is uncertain
 Connected Darwin UDP uses peer-preserving sends; TCP handoff completes the
 already initiated connection instead of reconnecting it.
 
+The Agent limits a session to 128 physical socket leases. After checking
+ownership, network generation, protection and destination policy, a full
+table rejects a new socket with `MACOS_FAILURE_SOCKET_CAPACITY` (16) before
+allocating an FD or changing any permits. The Engine keeps the owner stream
+for existing traffic, lease releases, Status and Disconnect. A new request
+can use a slot once release is confirmed. A generic I/O error, uncertain
+permit removal or malformed response cannot grant this exception.
+
 Kill Switch retains the guard after Engine/IPC loss. Reconnection by the same
 user transfers the session through a persisted successor fence while keeping
 protection. Another user cannot take over. GUI exit, Engine exit and explicit

@@ -955,6 +955,9 @@ enum MacosFailure {
   // An endpoint probe lease or probe socket was refused (busy, expired, or an
   // invalid target). The owner stream, session and protection are unaffected.
   MACOS_FAILURE_PROBE_REJECTED = 15;
+  // CreateSocket was authorized but the lease table was full. No socket or
+  // permit was created. Existing leases and the owner stream remain valid.
+  MACOS_FAILURE_SOCKET_CAPACITY = 16;
 }
 message MacosPlatformStatus {
   uint32 protocol_version = 1;

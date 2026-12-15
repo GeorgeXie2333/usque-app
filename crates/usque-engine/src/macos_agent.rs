@@ -149,6 +149,13 @@ impl MacAgentClient {
                 let connection = guard.as_mut().ok_or_else(invalid)?;
                 connection.sequence = connection.sequence.checked_add(1).ok_or_else(invalid)?;
                 let dialing = matches!(operation, Operation::CreateSocket(_));
+                let probe = match &operation {
+                    Operation::AcquireProbeLease(_) | Operation::ReleaseProbeLease(_) => true,
+                    Operation::CreateSocket(socket) => {
+                        socket.purpose == p::MacosSocketPurpose::EndpointProbe as i32
+                    }
+                    _ => false,
+                };
                 let descriptor_fence = match &operation {
                     Operation::CreateSocket(request) => {
                         Some(request.fence.clone().ok_or_else(invalid)?)
@@ -184,12 +191,16 @@ impl MacAgentClient {
                     }
                     let failure =
                         p::MacosFailure::try_from(response.failure).map_err(|_| invalid())?;
-                    if dialing && failure == p::MacosFailure::EndpointUnreachable
-                        || failure == p::MacosFailure::ProbeRejected
+                    if dialing
+                        && matches!(
+                            failure,
+                            p::MacosFailure::EndpointUnreachable | p::MacosFailure::SocketCapacity
+                        )
+                        || probe && failure == p::MacosFailure::ProbeRejected
                     {
-                        // The Agent confirmed that this attempt's permit was revoked,
-                        // or refused only an endpoint probe. The owner still needs
-                        // this stream for the session, the next endpoint or Disconnect.
+                        // The Agent revoked the failed dial's permit, refused a
+                        // socket before allocation, or rejected only a probe.
+                        // Preserve the owner for Status and Disconnect.
                         return Ok(Err(AgentFailure(failure)));
                     }
                     return Err(io::Error::other(AgentFailure(failure)));

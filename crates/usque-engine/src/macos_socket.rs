@@ -551,6 +551,7 @@ mod tests {
             retry
         );
         for error in [
+            io::Error::other(AgentFailure(p::MacosFailure::SocketCapacity)),
             io::Error::other(AgentFailure(p::MacosFailure::RecoveryIncomplete)),
             io::Error::other(AgentFailure(p::MacosFailure::OwnershipConflict)),
             io::Error::new(io::ErrorKind::PermissionDenied, retry),
