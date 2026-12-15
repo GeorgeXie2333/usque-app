@@ -783,16 +783,12 @@ impl DataPlaneRuntime {
             prepared.custom.as_deref()
         {
             let network = proxy_exit_network(profile, &self.warp_network, config);
-            let effective = proxy_exit_profile(profile, &network, config);
             let mut frontend = L4Runtime::start_proxy(
-                &effective,
+                profile,
                 &prepared,
                 self.warp_internal_network(),
                 self.underlay_monitor().network_quality_telemetry(),
-                (
-                    network.ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED),
-                    network.ipv6.unwrap_or(Ipv6Addr::UNSPECIFIED),
-                ),
+                &network,
                 protector,
                 policy,
                 status,
@@ -812,7 +808,7 @@ impl DataPlaneRuntime {
                 .ok_or(TransportError::VpnGate(GateFailure::Configuration))?;
             driver.status.send_modify(|s| {
                 s.network = Some(network.clone());
-                s.dns_unavailable = network.dns_servers.is_empty();
+                s.dns_unavailable = network.dns_servers.is_empty() && !config.uses_doh(profile);
             });
             self.gate = Some(Box::new(GateRuntime {
                 frontend: GateFrontend::Stream(Box::new(frontend)),
@@ -1229,10 +1225,29 @@ impl DataPlaneRuntime {
         self.activation_deadline = None;
         Ok(())
     }
+    /// Addresses for platform capture. The exit's capabilities remain in
+    /// gate.network and are enforced independently by the L4 bridge.
     pub fn network_parameters(&self) -> FinalNetworkParameters {
-        self.gate
-            .as_ref()
-            .map_or_else(|| self.warp_network.clone(), |gate| gate.network.clone())
+        let Some(gate) = &self.gate else {
+            return self.warp_network.clone();
+        };
+        FinalNetworkParameters {
+            ipv6: self.tun_ipv6(gate),
+            ..gate.network.clone()
+        }
+    }
+
+    fn tun_ipv6(&self, gate: &GateRuntime) -> Option<Ipv6Addr> {
+        // Desktop agents use the assignment to install IPv6 capture routes.
+        // Keep them for DIRECT rules, including rules added during a session.
+        // Android installs both routes independently of the assignment.
+        if cfg!(any(windows, target_os = "linux", target_os = "macos"))
+            && matches!(gate.driver, ExitDriver::Proxy(_))
+        {
+            self.warp_network.ipv6
+        } else {
+            gate.network.ipv6
+        }
     }
     pub fn gate_status(&self) -> GateStatus {
         let mut status = if self.final_blocked {
@@ -1310,7 +1325,7 @@ impl DataPlaneRuntime {
     }
     pub fn assigned_ipv6(&self) -> Ipv6Addr {
         if let Some(gate) = &self.gate {
-            return gate.network.ipv6.unwrap_or(Ipv6Addr::UNSPECIFIED);
+            return self.tun_ipv6(gate).unwrap_or(Ipv6Addr::UNSPECIFIED);
         }
         match &self.inner {
             RuntimeInner::ConnectIp(r) => r.assigned_ipv6(),
@@ -1712,43 +1727,27 @@ fn final_mtu(profile: &Profile, negotiated: u16) -> u16 {
         profile.mtu.min(negotiated)
     }
 }
-/// Final network exposed to the platform for an HTTP CONNECT or SOCKS5 exit.
-///
-/// The WARP underlay owns an IPv6 identity, but the final HTTP/SOCKS proxy is
-/// an application-level relay rather than a packet tunnel: a SOCKS5 server can
-/// accept an IPv6 CONNECT reply even when its egress cannot carry IPv6 bytes.
-/// Advertising the WARP IPv6 address and IPv6 DNS then makes applications
-/// prefer a family that the chain black-holes, while the TUN still ACKs the
-/// SYN, so TLS stalls until the application's own timeout. A proxy exit
-/// therefore exposes only the underlay IPv4 identity and IPv4 DNS. The
-/// platform keeps the `::/0` route as a leak guard, and because some kernels
-/// (including Android) still auto-assign a link-local IPv6 address to the TUN,
-/// the L4 TUN bridge and split DNS resolver also enforce IPv4-only for tunnel
-/// traffic (NODATA for tunnel AAAA queries and immediate TCP RST / ICMPv6
-/// unreachable for IPv6 tunnel packets).
+
+/// A successful CONNECT does not prove IPv6 egress. Limit tunnel traffic
+/// and its upstream DNS to IPv4, independently of platform capture routes.
 fn proxy_exit_network(
     profile: &Profile,
     warp: &FinalNetworkParameters,
     config: &usque_core::chain_exit::ProxyProfile,
 ) -> FinalNetworkParameters {
-    let mut network = warp.clone();
-    network.mtu = profile.mtu;
-    if !config.dns_servers.is_empty() {
-        network.dns_servers = config.dns_servers.clone();
-    }
-    network.ipv6 = None;
-    filter_final_dns(&mut network, &profile.dns_servers, None);
-    if network.dns_servers.is_empty() {
-        // An explicitly configured IPv6-only chain DNS cannot be advertised
-        // next to an IPv4-only interface. Fall back to the profile resolvers
-        // rather than leaving the platform without DNS.
-        network.dns_servers = profile
+    let mut network = FinalNetworkParameters {
+        ipv4: warp.ipv4,
+        ipv6: None,
+        mtu: profile.mtu,
+        // An empty selection inherits the profile's validated resolvers.
+        dns_servers: config
             .dns_servers
             .iter()
             .copied()
             .filter(IpAddr::is_ipv4)
-            .collect();
-    }
+            .collect(),
+    };
+    filter_final_dns(&mut network, &profile.dns_servers, None);
     network
 }
 
@@ -1774,7 +1773,7 @@ fn final_profile(profile: &Profile, network: &FinalNetworkParameters) -> Profile
 /// Local HTTP/SOCKS clients of an HTTP/SOCKS exit pass hostnames to the final
 /// proxy when its DNS is automatic. IP routing rules still resolve first, and
 /// explicit local, system or chain DNS choices keep their resolution path.
-fn proxy_exit_profile(
+pub(crate) fn proxy_exit_profile(
     profile: &Profile,
     network: &FinalNetworkParameters,
     config: &usque_core::chain_exit::ProxyProfile,
@@ -1924,6 +1923,160 @@ impl TunPacketIo {
 mod tests {
     use super::*;
     use crate::netstack::{ExternalPacketChannels, ManagedTunnelRuntime};
+
+    async fn memory_proxy_exit(
+        mut profile: Profile,
+        source: usque_core::chain_exit::ChainSource,
+        transport: usque_core::chain_exit::ProxyDnsTransport,
+        servers: Vec<IpAddr>,
+    ) -> (DataPlaneRuntime, ExternalPacketChannels) {
+        use usque_core::chain_exit::{
+            ChainExitSettings, ImportSecrets, ProxyAuthMode, ProxyExitConfiguration,
+            ValidatedProfile,
+        };
+        let mut secrets = ImportSecrets::default();
+        secrets.proxy = Some(ProxyExitConfiguration {
+            host: "198.51.100.10".into(),
+            port: 1080,
+            auth_mode: ProxyAuthMode::None,
+            dns_servers: servers,
+            dns_transport: transport,
+        });
+        let parsed = ValidatedProfile::parse(source, &secrets).unwrap();
+        let summary = parsed
+            .summary("Test proxy", uuid::Uuid::new_v4(), uuid::Uuid::new_v4())
+            .unwrap();
+        profile.chain_exit = Some(ChainExitSettings {
+            enabled: true,
+            source,
+            profile_id: Some(summary.id),
+            revision: Some(summary.revision),
+            ..Default::default()
+        });
+        profile.frontends = usque_core::FrontendSettings {
+            tunnel: true,
+            socks5: false,
+            http: false,
+        };
+        let server = summary.server_summary();
+        let prepared = PreparedProfile::imported(summary, parsed, secrets);
+        let (mut runtime, channels) = memory_warp_with_profile(&profile).await;
+        runtime.warp_network.dns_servers = profile.dns_servers.clone();
+        runtime
+            .install_gate(
+                &profile,
+                crate::socket::noop_socket_protector(),
+                Arc::new(GeoDirectPolicy::disabled()),
+                VpnGateStart {
+                    continuous: true,
+                    selected: Some((server, prepared)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        (runtime, channels)
+    }
+
+    fn proxy_frontend(runtime: &DataPlaneRuntime) -> &L4Runtime {
+        let GateFrontend::Stream(frontend) = &runtime.gate.as_ref().unwrap().frontend else {
+            panic!("expected stream proxy");
+        };
+        frontend
+    }
+
+    #[tokio::test]
+    async fn automatic_proxy_dns_selects_doh_before_filtering_the_default_pair() {
+        use usque_core::chain_exit::{ChainSource, ProxyDnsTransport};
+        for source in [ChainSource::HttpProxy, ChainSource::Socks5Proxy] {
+            let (mut runtime, _channels) =
+                memory_proxy_exit(Profile::default(), source, ProxyDnsTransport::Auto, vec![])
+                    .await;
+            let services = proxy_frontend(&runtime).proxy_services();
+            assert!(services.resolver.final_doh().is_some());
+            assert_eq!(
+                runtime.gate_status().final_dns_transport.as_deref(),
+                Some("doh")
+            );
+            assert_eq!(
+                services.resolver.servers(),
+                [IpAddr::V4(usque_core::config::DEFAULT_DNS_V4)]
+            );
+            runtime.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_exit_keeps_desktop_capture_separate_from_tunnel_egress() {
+        use usque_core::chain_exit::{ChainSource, ProxyDnsTransport};
+        let (mut runtime, _channels) = memory_proxy_exit(
+            Profile::default(),
+            ChainSource::Socks5Proxy,
+            ProxyDnsTransport::Auto,
+            vec![],
+        )
+        .await;
+        let capture = if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
+            Some("2001:db8::2".parse().unwrap())
+        } else {
+            None
+        };
+        assert_eq!(runtime.network_parameters().ipv6, capture);
+        assert_eq!(
+            runtime.assigned_ipv6(),
+            capture.unwrap_or(Ipv6Addr::UNSPECIFIED)
+        );
+        assert!(runtime.gate.as_ref().unwrap().network.ipv6.is_none());
+        assert!(proxy_frontend(&runtime).assigned_ipv6.is_unspecified());
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn proxy_tcp_dns_uses_the_filtered_servers_and_respects_configured_transport() {
+        use usque_core::chain_exit::{ChainSource, ProxyDnsTransport};
+        let builtin = IpAddr::V4(usque_core::config::DEFAULT_DNS_V4);
+        let custom: IpAddr = "9.9.9.9".parse().unwrap();
+        let v6: IpAddr = "2620:fe::fe".parse().unwrap();
+        for (transport, inherited, chain, expected) in [
+            (
+                ProxyDnsTransport::Auto,
+                vec![builtin],
+                vec![],
+                vec![builtin],
+            ),
+            (
+                ProxyDnsTransport::Tcp,
+                Profile::default().dns_servers,
+                vec![],
+                vec![builtin],
+            ),
+            (
+                ProxyDnsTransport::Auto,
+                vec![builtin],
+                vec![v6, custom],
+                vec![custom],
+            ),
+            (ProxyDnsTransport::Tcp, vec![custom], vec![v6], vec![custom]),
+            (ProxyDnsTransport::Auto, vec![v6], vec![v6], vec![]),
+        ] {
+            let profile = Profile {
+                dns_servers: inherited,
+                ..Default::default()
+            };
+            let (mut runtime, _channels) =
+                memory_proxy_exit(profile, ChainSource::HttpProxy, transport, chain).await;
+            let resolver = proxy_frontend(&runtime).proxy_services().resolver;
+            assert!(resolver.final_doh().is_none());
+            assert_eq!(
+                runtime.gate_status().final_dns_transport.as_deref(),
+                Some("tcp")
+            );
+            assert_eq!(runtime.gate_status().dns_unavailable, expected.is_empty());
+            assert_eq!(runtime.network_parameters().dns_servers, expected);
+            assert_eq!(resolver.servers(), expected);
+            runtime.shutdown().await;
+        }
+    }
 
     #[test]
     fn final_dns_filters_each_candidate_without_replacing_explicit_unreachable_dns() {

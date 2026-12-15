@@ -29,7 +29,7 @@ pub(crate) use actor::{L4Actor, SessionHandle};
 pub(crate) use client::L4Client;
 pub(crate) use runtime::L4Runtime;
 pub(crate) use stream::{BufferBudget, L4Metrics, OpenRequest};
-pub(crate) use tun::L4TunIo;
+pub(crate) use tun::{L4TunIo, TunnelFamilies};
 
 use std::time::Duration;
 

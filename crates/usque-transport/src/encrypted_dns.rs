@@ -119,33 +119,16 @@ impl FinalDohResolver {
             ),
         }))
     }
-    #[cfg(test)]
-    pub(crate) fn new(
-        dialer: Arc<dyn crate::tcp::TcpDialer>,
-        protector: Arc<dyn SocketProtector>,
-        quality: NetworkQualityTelemetry,
-        cancellation: &CancellationToken,
-        budget: Arc<crate::l4::BufferBudget>,
-    ) -> Result<Arc<Self>, DirectDnsError> {
-        Self::for_families(
-            (true, true),
-            dialer,
-            protector,
-            quality,
-            cancellation,
-            budget,
-        )
-    }
 
     pub(crate) fn for_families(
-        (allow_ipv4, allow_ipv6): (bool, bool),
+        families: crate::l4::TunnelFamilies,
         dialer: Arc<dyn crate::tcp::TcpDialer>,
         protector: Arc<dyn SocketProtector>,
         quality: NetworkQualityTelemetry,
         cancellation: &CancellationToken,
         budget: Arc<crate::l4::BufferBudget>,
     ) -> Result<Arc<Self>, DirectDnsError> {
-        let mut bootstrap_ips: Vec<IpAddr> = [
+        let bootstrap_ips: Vec<IpAddr> = [
             "1.1.1.1",
             "2606:4700:4700::1111",
             "1.0.0.1",
@@ -153,16 +136,10 @@ impl FinalDohResolver {
         ]
         .into_iter()
         .map(|ip| ip.parse::<IpAddr>().expect("constant bootstrap IP"))
-        .filter(|ip| match ip {
-            IpAddr::V4(_) => allow_ipv4,
-            IpAddr::V6(_) => allow_ipv6,
-        })
+        .filter(|ip| families.contains(*ip))
         .collect();
         if bootstrap_ips.is_empty() {
-            bootstrap_ips = ["1.1.1.1", "1.0.0.1"]
-                .into_iter()
-                .map(|ip| ip.parse::<IpAddr>().expect("constant bootstrap IP"))
-                .collect();
+            return Err(DirectDnsError::InvalidConfiguration);
         }
         let settings = DirectDnsSettings {
             mode: ConfigMode::Doh,

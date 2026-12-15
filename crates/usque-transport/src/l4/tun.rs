@@ -38,7 +38,6 @@ pub(crate) struct TunnelFamilies {
 }
 
 impl TunnelFamilies {
-    #[cfg(test)]
     pub(crate) const DUAL_STACK: Self = Self {
         ipv4: true,
         ipv6: true,
@@ -284,7 +283,7 @@ impl TunBridge {
                 quality,
             )
             .with_doh(services.resolver.final_doh())
-            .with_tunnel_families(tunnel_families.ipv4, tunnel_families.ipv6),
+            .with_tunnel_families(tunnel_families),
         );
         let flows = Arc::new(Mutex::new(Flows::default()));
         let (outgoing, mut packets) = mpsc::channel::<QueuedPacket>(PACKETS);
@@ -382,10 +381,9 @@ impl TunBridge {
                 });
                 let existing_udp =
                     parsed.is_some_and(|meta| meta.protocol == 17 && udp_flows.has_source(&meta));
-                let ordinary_udp = existing_udp && !internal_dns;
                 if !internal_dns
                     && !existing_tcp
-                    && !ordinary_udp
+                    && !existing_udp
                     && parsed
                         .map(|meta| meta.destination)
                         .or_else(|| crate::routing_reject::destination(&packet))
@@ -407,7 +405,13 @@ impl TunBridge {
                     pump_metrics.update(|m| m.unsupported_packets += 1);
                     continue;
                 }
-                if !internal_dns && !existing_tcp && !ordinary_udp {
+                // DNS bypasses the per-source UDP worker. A previous datagram
+                // from this source cannot admit a new DNS destination.
+                let udp_dns = meta.protocol == 17
+                    && meta.destination_port == 53
+                    && crate::split_dns::validate_query_bytes(&packet[meta.transport_offset + 8..])
+                        .is_ok();
+                if !internal_dns && !existing_tcp && (!existing_udp || udp_dns) {
                     let route = resolver.hints().route_ip(
                         meta.destination,
                         services.protector.network_generation(),
@@ -419,9 +423,12 @@ impl TunBridge {
                             SocketAddr::new(meta.destination, meta.destination_port),
                         ),
                         GeoRoute::Tunnel => !tunnel_families.contains(meta.destination),
-                        GeoRoute::Reject => false,
+                        GeoRoute::Reject => true,
                     };
-                    if family_unavailable {
+                    // An app-selected DNS server is always dialed over the exit.
+                    if family_unavailable
+                        || (udp_dns && !tunnel_families.contains(meta.destination))
+                    {
                         if let Some(reply) = routing_rejector.reply(&packet) {
                             let _ = response_tx.try_send(reply);
                         }
@@ -429,14 +436,10 @@ impl TunBridge {
                     }
                 }
                 if meta.protocol == 17 {
-                    let query = &packet[meta.transport_offset + 8..];
-                    if meta.destination_port == 53
-                        && crate::split_dns::validate_query_bytes(query).is_ok()
-                    {
+                    if udp_dns {
                         let Ok(permit) = dns_permits.clone().try_acquire_owned() else {
                             continue;
                         };
-                        let dns = dns.clone();
                         let resolver = resolver.clone();
                         let replies = response_tx.clone();
                         let cancel = task_cancel.clone();
@@ -444,7 +447,7 @@ impl TunBridge {
                             let _permit = permit;
                             let response = tokio::select! {
                                 _ = cancel.cancelled() => return,
-                                response = dns_query(&resolver, &dns, &meta, &packet[meta.transport_offset + 8..]) => response,
+                                response = dns_query(&resolver, &meta, &packet[meta.transport_offset + 8..]) => response,
                             };
                             let response = crate::split_dns::limit_udp_response(&packet[meta.transport_offset + 8..], response, mtu.saturating_sub(meta.transport_offset + 8));
                             let wire = udp_response(&meta, &response);
@@ -862,33 +865,16 @@ async fn connect_target(
         .map_err(|_| ())
 }
 
-async fn dns_query(
-    resolver: &SplitDnsResolver,
-    dns: &crate::dns_stream::StreamDns,
-    meta: &NatPacket,
-    query: &[u8],
-) -> Vec<u8> {
-    let revision = resolver.routing_revision();
-    if let Some(refused) = resolver.routing_refusal(query) {
-        return refused;
-    }
+async fn dns_query(resolver: &SplitDnsResolver, meta: &NatPacket, query: &[u8]) -> Vec<u8> {
     if matches!(
         meta.destination,
         IpAddr::V4(SPLIT_DNS_IPV4) | IpAddr::V6(SPLIT_DNS_IPV6)
     ) {
         resolver.handle_l4(query, true).await
-    } else if let Some(nodata) = resolver.unavailable_tunnel_nodata(query) {
-        nodata
     } else {
-        let response = dns
-            .query(
-                SocketAddr::new(meta.destination, 53),
-                query,
-                Instant::now() + Duration::from_secs(4),
-            )
+        resolver
+            .handle_app_dns(SocketAddr::new(meta.destination, 53), query)
             .await
-            .unwrap_or_else(|_| crate::split_dns::l4_dns_error(query));
-        resolver.filter_routing_response_for_revision(query, response, revision)
     }
 }
 
