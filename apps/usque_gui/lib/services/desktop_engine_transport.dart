@@ -678,30 +678,37 @@ Stream<Uint8List> readEventFrames(Stream<List<int>> input) async* {
 @visibleForTesting
 Future<Uint8List> readFrame(Stream<List<int>> stream) async {
   final iterator = StreamIterator<List<int>>(stream);
-  final buffer = BytesBuilder(copy: false);
-  int? expected;
+  final header = Uint8List(4);
+  Uint8List? frame;
+  var used = 0;
   try {
     while (await iterator.moveNext()) {
-      buffer.add(iterator.current);
-      final bytes = buffer.toBytes();
-      if (expected == null && bytes.length >= 4) {
-        expected = ByteData.sublistView(bytes).getUint32(0, Endian.big);
+      final chunk = iterator.current;
+      var offset = 0;
+      if (frame == null) {
+        offset = (4 - used).clamp(0, chunk.length);
+        header.setRange(used, used + offset, chunk);
+        used += offset;
+        if (used < 4) continue;
+        final expected = ByteData.sublistView(header).getUint32(0, Endian.big);
         if (expected > kMaximumFrameBytes) {
           throw const EngineException(
             'ENGINE_IPC_FRAME_TOO_LARGE',
             'The local Engine response exceeded 4 MiB.',
           );
         }
+        frame = Uint8List(expected + 4)..setRange(0, 4, header);
       }
-      if (expected != null && bytes.length >= expected + 4) {
-        if (bytes.length != expected + 4) {
-          throw const EngineException(
-            'ENGINE_IPC_INVALID_RESPONSE',
-            'The local Engine returned trailing frame bytes.',
-          );
-        }
-        return bytes;
+      final end = used + chunk.length - offset;
+      if (end > frame.length) {
+        throw const EngineException(
+          'ENGINE_IPC_INVALID_RESPONSE',
+          'The local Engine returned trailing frame bytes.',
+        );
       }
+      frame.setRange(used, end, chunk, offset);
+      used = end;
+      if (used == frame.length) return frame;
     }
     throw const EngineException(
       'ENGINE_IPC_TRUNCATED',

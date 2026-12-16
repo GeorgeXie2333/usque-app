@@ -130,13 +130,23 @@ impl SharedNetworkSettings {
         }
     }
 
-    pub fn hydrate(&self, account: &Account) -> Profile {
-        let mut endpoint = self.endpoint.clone();
-        if let Some(managed) = &account.managed_endpoint_ips {
-            let managed = account
+    /// Resolve the same address pair used during hydration, without copying
+    /// shared routes, credentials, or other profile data.
+    pub fn endpoint_ips(&self, account: &Account) -> super::ManagedEndpointIps {
+        match &account.managed_endpoint_ips {
+            Some(managed) => account
                 .zero_trust_endpoint_override
                 .as_ref()
-                .unwrap_or(managed);
+                .unwrap_or(managed)
+                .clone(),
+            None => super::ManagedEndpointIps::from_endpoint(&self.endpoint),
+        }
+    }
+
+    pub fn hydrate(&self, account: &Account) -> Profile {
+        let mut endpoint = self.endpoint.clone();
+        if account.managed_endpoint_ips.is_some() {
+            let managed = self.endpoint_ips(account);
             endpoint.ipv4 = managed.ipv4;
             endpoint.ipv6 = managed.ipv6;
             endpoint.selection = super::EndpointSelection::Custom;
@@ -183,20 +193,22 @@ impl SharedNetworkSettings {
         profile
     }
 
+    pub(crate) fn subscription_id_for_tier(
+        &self,
+        account: &Account,
+        tier: Option<EndpointPresetTier>,
+    ) -> Option<Uuid> {
+        match tier {
+            Some(EndpointPresetTier::ZeroTrust) => account.zero_trust_subscription_id,
+            Some(consumer) => self.consumer_tier_subscriptions.for_tier(consumer),
+            None if account.managed_endpoint_ips.is_some() => account.zero_trust_subscription_id,
+            None => None,
+        }
+    }
+
     pub fn hydrate_for_tier(&self, account: &Account, tier: Option<EndpointPresetTier>) -> Profile {
         let mut profile = self.hydrate(account);
-        let sub_id = match tier {
-            Some(EndpointPresetTier::ZeroTrust) => account.zero_trust_subscription_id,
-            Some(EndpointPresetTier::Free) => self.consumer_tier_subscriptions.free,
-            Some(EndpointPresetTier::Plus) => self.consumer_tier_subscriptions.plus,
-            None => {
-                if account.managed_endpoint_ips.is_some() {
-                    account.zero_trust_subscription_id
-                } else {
-                    None
-                }
-            }
-        };
+        let sub_id = self.subscription_id_for_tier(account, tier);
         profile.endpoint.subscription_id = sub_id;
         if sub_id.is_some() {
             profile.endpoint.selection = super::EndpointSelection::Custom;

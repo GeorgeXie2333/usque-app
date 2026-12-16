@@ -14,7 +14,7 @@ use crate::config::{ConfigError, Profile, normalize_geo_direct_countries};
 
 pub use crate::config::MAX_GEO_DIRECT_COUNTRIES;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GeoRulesEntry {
     pub country_code: String,
     pub has_geoip: bool,
@@ -40,6 +40,36 @@ pub struct GeoRulesUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 struct LastUpdateState {
     last_successful_update_unix_milliseconds: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GeoRulesStatus {
+    pub entries: Vec<GeoRulesEntry>,
+    pub last_successful_update_unix_milliseconds: i64,
+    pub has_global_geosite: bool,
+    pub global_geosite_updated_unix_milliseconds: i64,
+    pub has_ads: bool,
+    pub ads_revision: String,
+}
+
+pub fn geo_rules_status(cache_dir: &Path) -> Result<GeoRulesStatus, GeoError> {
+    let status = usque_geo::cached_geo_status(cache_dir)?;
+    Ok(GeoRulesStatus {
+        entries: status
+            .countries
+            .into_iter()
+            .map(|country| entry_from_cached(cache_dir, country))
+            .collect(),
+        last_successful_update_unix_milliseconds: last_successful_update(cache_dir),
+        has_global_geosite: status.has_global_geosite,
+        global_geosite_updated_unix_milliseconds: if status.has_global_geosite {
+            file_mtime_millis(&global_geosite_cache_path(cache_dir))
+        } else {
+            0
+        },
+        has_ads: status.ads_revision.is_some(),
+        ads_revision: status.ads_revision.unwrap_or_default(),
+    })
 }
 
 pub fn list_geo_rules(cache_dir: &Path) -> Result<(Vec<GeoRulesEntry>, i64), GeoError> {

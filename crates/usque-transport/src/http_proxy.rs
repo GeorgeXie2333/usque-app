@@ -304,6 +304,8 @@ struct HttpContext {
 
 #[derive(Default)]
 struct HttpPoolCounters {
+    frontend_permits: AtomicU64,
+    connect_relays: AtomicU64,
     hits: AtomicU64,
     misses: AtomicU64,
     stale_retries: AtomicU64,
@@ -312,10 +314,27 @@ struct HttpPoolCounters {
 
 impl HttpPoolCounters {
     fn augment(&self, snapshot: &mut ProxyPerformanceSnapshot) {
+        snapshot.http_frontend_permits = self.frontend_permits.load(Ordering::Relaxed);
+        snapshot.http_connect_relays = self.connect_relays.load(Ordering::Relaxed);
         snapshot.http_pool_hits = self.hits.load(Ordering::Relaxed);
         snapshot.http_pool_misses = self.misses.load(Ordering::Relaxed);
         snapshot.http_stale_retries = self.stale_retries.load(Ordering::Relaxed);
         snapshot.http_busy_rejections = self.busy_rejections.load(Ordering::Relaxed);
+    }
+}
+
+// Hyper can finish serving HTTP before the upgraded relay ends. Both
+// owners share one reservation, including on failure or cancellation.
+struct HttpLease {
+    _permit: crate::tcp::FrontendPermit,
+    counters: Arc<HttpPoolCounters>,
+}
+
+impl Drop for HttpLease {
+    fn drop(&mut self) {
+        self.counters
+            .frontend_permits
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -348,18 +367,22 @@ async fn run_listener(listener: TcpListener, context: Arc<HttpContext>) {
             tracing::warn!(%peer, "rejected non-loopback peer on a loopback HTTP proxy listener");
             continue;
         }
-        let permit = if let Some(admission) = &context.admission {
+        let lease = if let Some(admission) = &context.admission {
             let Some(permit) = admission.acquire() else {
                 continue;
             };
-            Some(permit)
+            let counters = Arc::clone(&context.performance);
+            counters.frontend_permits.fetch_add(1, Ordering::Relaxed);
+            Some(Arc::new(HttpLease {
+                _permit: permit,
+                counters,
+            }))
         } else {
             None
         };
         let connection_context = Arc::clone(&context);
         tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(error) = serve_client(stream, Arc::clone(&connection_context)).await {
+            if let Err(error) = serve_client(stream, Arc::clone(&connection_context), lease).await {
                 if connection_context.admission.is_some() {
                     tracing::debug!("L4 HTTP proxy session ended");
                 } else {
@@ -370,11 +393,20 @@ async fn run_listener(listener: TcpListener, context: Arc<HttpContext>) {
     }
 }
 
-async fn serve_client(client: TcpStream, context: Arc<HttpContext>) -> Result<(), TransportError> {
+async fn serve_client(
+    client: TcpStream,
+    context: Arc<HttpContext>,
+    lease: Option<Arc<HttpLease>>,
+) -> Result<(), TransportError> {
     let pool = Arc::new(SessionPool::new(Arc::clone(&context)));
     let service_context = Arc::clone(&context);
     let service = service_fn(move |request| {
-        handle_request(request, Arc::clone(&service_context), Arc::clone(&pool))
+        handle_request(
+            request,
+            Arc::clone(&service_context),
+            Arc::clone(&pool),
+            lease.clone(),
+        )
     });
     let connection = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
@@ -394,13 +426,14 @@ async fn handle_request(
     mut request: Request<Incoming>,
     context: Arc<HttpContext>,
     pool: Arc<SessionPool>,
+    lease: Option<Arc<HttpLease>>,
 ) -> Result<Response<ProxyBody>, Infallible> {
     if let Some(response) = authenticate_http_proxy(request.headers(), context.auth.as_deref()) {
         return Ok(response);
     }
 
     let response = if request.method() == Method::CONNECT {
-        handle_connect(&mut request, context).await
+        handle_connect(&mut request, context, lease).await
     } else {
         handle_forward(request, pool).await
     };
@@ -444,6 +477,7 @@ fn proxy_auth_required() -> Response<ProxyBody> {
 async fn handle_connect(
     request: &mut Request<Incoming>,
     context: Arc<HttpContext>,
+    lease: Option<Arc<HttpLease>>,
 ) -> Response<ProxyBody> {
     let destination = match connect_destination(request.uri()) {
         Ok(destination) => destination,
@@ -468,9 +502,12 @@ async fn handle_connect(
     let upgrade = hyper::upgrade::on(request);
     let cancellation = context.cancellation.clone();
     tokio::spawn(async move {
+        let _lease = lease;
         let Ok(upgraded) = upgrade.await else {
             return;
         };
+        let _active =
+            crate::transport_performance::ActiveTask::start(&context.performance.connect_relays);
         tokio::select! {
             _ = cancellation.cancelled() => {}
             result = relay_connect_upgrade(upgraded, remote, context.relay_buffer) => {
@@ -1098,6 +1135,140 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use ts_netstack_smoltcp::netcore::{Config, HasChannel, NetstackControl};
 
+    #[tokio::test]
+    async fn connect_upgrade_keeps_frontend_admission_until_relay_ends() {
+        use tokio::time::{sleep, timeout};
+        const CAP: usize = 1 << 20;
+        const CHARGE: usize = 2 * crate::relay::RELAY_BUFFER_SIZE;
+        let wait = Duration::from_secs(4);
+        enum Ending {
+            Cancel,
+            HalfClose,
+            Malformed,
+        }
+        for ending in [Ending::Cancel, Ending::HalfClose, Ending::Malformed] {
+            let mut fixture = StackedProxy::new().await;
+            let budget = Arc::new(crate::l4::BufferBudget::new(
+                CAP,
+                Arc::default(),
+                Arc::default(),
+            ));
+            let permits = Arc::new(crate::tcp::FrontendAdmission::new(Arc::clone(&budget), 1));
+            let context = Arc::get_mut(&mut fixture.context).unwrap();
+            context.admission = Some(Arc::clone(&permits));
+            let cancellation = context.cancellation.clone();
+            let counters = Arc::clone(&context.performance);
+            let frontend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = frontend.local_addr().unwrap();
+            let task = tokio::spawn(run_listener(frontend, fixture.context.clone()));
+            let mut client = TcpStream::connect(address).await.unwrap();
+            timeout(wait, async {
+                while budget.available() == CAP {
+                    sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(CAP - budget.available(), CHARGE);
+            assert!(permits.acquire().is_none());
+            // A malformed CONNECT that closes must also release the reservation.
+            if matches!(ending, Ending::Malformed) {
+                client
+                    .write_all(b"CONNECT / HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                let mut response = Vec::new();
+                timeout(wait, client.read_to_end(&mut response))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(response.starts_with(b"HTTP/1.1 400"));
+                timeout(wait, async {
+                    while budget.available() != CAP {
+                        sleep(Duration::from_millis(2)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                cancellation.cancel();
+                timeout(wait, task).await.unwrap().unwrap();
+                assert_eq!(counters.frontend_permits.load(Ordering::Relaxed), 0);
+                assert_eq!(counters.connect_relays.load(Ordering::Relaxed), 0);
+                continue;
+            }
+            client
+                .write_all(b"CONNECT 10.0.0.2:8080 HTTP/1.1\r\nHost: 10.0.0.2:8080\r\n\r\n")
+                .await
+                .unwrap();
+            let mut upstream = timeout(wait, fixture.origin.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut header = Vec::new();
+            timeout(wait, async {
+                while !header.ends_with(b"\r\n\r\n") {
+                    header.push(client.read_u8().await.unwrap());
+                    assert!(header.len() < 2048);
+                }
+            })
+            .await
+            .unwrap();
+            assert!(header.starts_with(b"HTTP/1.1 200"));
+            client.write_all(b"one").await.unwrap();
+            let mut probe = [0u8; 3];
+            timeout(wait, upstream.read_exact(&mut probe))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&probe, b"one");
+            sleep(Duration::from_millis(15)).await;
+            assert_eq!(CAP - budget.available(), CHARGE);
+            assert!(permits.acquire().is_none());
+            assert_eq!(counters.frontend_permits.load(Ordering::Relaxed), 1);
+            assert_eq!(counters.connect_relays.load(Ordering::Relaxed), 1);
+            upstream.write_all(b"two").await.unwrap();
+            timeout(wait, client.read_exact(&mut probe))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&probe, b"two");
+            if matches!(ending, Ending::Cancel) {
+                cancellation.cancel();
+            } else {
+                client.shutdown().await.unwrap();
+                let mut tail = Vec::new();
+                timeout(wait, upstream.read_to_end(&mut tail))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(tail.is_empty());
+                assert_eq!(CAP - budget.available(), CHARGE);
+                drop(upstream);
+            }
+            let mut leftover = Vec::new();
+            timeout(wait, client.read_to_end(&mut leftover))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(leftover.is_empty());
+            timeout(wait, async {
+                while budget.available() != CAP {
+                    sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await
+            .unwrap();
+            cancellation.cancel();
+            timeout(wait, task).await.unwrap().unwrap();
+            assert_eq!(counters.frontend_permits.load(Ordering::Relaxed), 0);
+            assert_eq!(counters.connect_relays.load(Ordering::Relaxed), 0);
+            let permit = permits.acquire().expect("one permit after cleanup");
+            assert!(permits.acquire().is_none());
+            drop(permit);
+            assert_eq!(budget.available(), CAP);
+        }
+    }
+
     #[test]
     fn parses_absolute_and_origin_form_targets() {
         let absolute: Uri = "http://example.com:8080/a?q=1".parse().unwrap();
@@ -1366,7 +1537,7 @@ mod tests {
         let context = fixture.context.clone();
         let server = tokio::spawn(async move {
             let (client, _) = listener.accept().await.unwrap();
-            serve_client(client, context).await
+            serve_client(client, context, None).await
         });
         let mut client = TcpStream::connect(address).await.unwrap();
         client.write_all(b"POST http://10.0.0.2:8080/ HTTP/1.1\r\nHost: 10.0.0.2:8080\r\nContent-Length: 4\r\nConnection: close\r\n\r\nonce").await.unwrap();
@@ -1416,7 +1587,7 @@ mod tests {
         let context = fixture.context.clone();
         let server = tokio::spawn(async move {
             let (client, _) = listener.accept().await.unwrap();
-            serve_client(client, context).await
+            serve_client(client, context, None).await
         });
         let mut client = TcpStream::connect(address).await.unwrap();
         client

@@ -2657,24 +2657,9 @@ fn apply_geo_command(
         .ok_or_else(|| "Android profile-store path is invalid".to_owned())?;
     match command {
         AndroidConfigCommand::ListGeoRules => {
-            let (entries, last_successful_update_unix_milliseconds) =
-                usque_core::list_geo_rules(cache_dir).map_err(|error| error.to_string())?;
-            let (has_global_geosite, global_geosite_updated_unix_milliseconds) =
-                usque_core::global_geosite_status(cache_dir);
-            serde_json::to_string(&serde_json::json!({
-                "entries": entries.iter().map(|entry| serde_json::json!({
-                    "country_code": entry.country_code,
-                    "has_geoip": entry.has_geoip,
-                    "has_geosite": entry.has_geosite,
-                    "last_updated_unix_milliseconds": entry.last_updated_unix_milliseconds,
-                })).collect::<Vec<_>>(),
-                "last_successful_update_unix_milliseconds": last_successful_update_unix_milliseconds,
-                "has_global_geosite": has_global_geosite,
-                "global_geosite_updated_unix_milliseconds": global_geosite_updated_unix_milliseconds,
-                "has_ads": usque_geo::AdsRules::load(cache_dir).is_ok(),
-                "ads_revision": usque_geo::AdsRules::load(cache_dir).map(|ads| ads.revision().to_owned()).unwrap_or_default(),
-            }))
-            .map_err(|error| error.to_string())
+            let status = usque_core::geo_rules::geo_rules_status(cache_dir)
+                .map_err(|error| error.to_string())?;
+            serde_json::to_string(&status).map_err(|error| error.to_string())
         }
         AndroidConfigCommand::DownloadGeoRules { country_code } => {
             geo_update_json(cache_dir, Some(country_code), false)
@@ -2788,6 +2773,18 @@ fn android_profile_value(
     binding: Option<&IdentityProvider>,
     managed_endpoint_ips_present: bool,
 ) -> serde_json::Value {
+    let mut value = android_profile_fields(profile, binding, managed_endpoint_ips_present);
+    value["routing"] = serde_json::json!(profile.routing);
+    value
+}
+
+// The settings serializer writes routing directly from the borrowed Profile.
+// Keep the Android field names, defaults and credential projection shared.
+fn android_profile_fields(
+    profile: &Profile,
+    binding: Option<&IdentityProvider>,
+    managed_endpoint_ips_present: bool,
+) -> serde_json::Value {
     let dns_ipv4 = profile
         .dns_servers
         .iter()
@@ -2871,7 +2868,6 @@ fn android_profile_value(
             .collect::<Vec<_>>(),
         "geo_direct_countries": profile.geo_direct_countries,
         "bypass_domains": profile.bypass_domains,
-        "routing": profile.routing,
         "warp_dns": {
             "mode": match profile.warp_dns.mode {
                 WarpDnsMode::Plain => "plain",

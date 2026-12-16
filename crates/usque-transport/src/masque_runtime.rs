@@ -1065,6 +1065,8 @@ async fn run_packet_mux(
     } = direct_gateway;
     // One allocation for the actor lifetime, never one per routed packet.
     let mut direct_router = Some(Box::new(router));
+    // An in-flight route temporarily owns the router and its reservation.
+    let mut direct_tick_deferred = false;
     let WakingPipe {
         mut rx,
         tx: proxy_incoming,
@@ -1155,7 +1157,14 @@ async fn run_packet_mux(
         };
         let mut submit_tun = false;
         match event {
-            MuxEvent::Maintain => maintain_mux_flows(&mut flows, idle, std::time::Instant::now()),
+            MuxEvent::Maintain => {
+                maintain_mux_flows(&mut flows, idle, std::time::Instant::now());
+                if let Some(router) = direct_router.as_mut() {
+                    router.tick_idle_udp();
+                } else {
+                    direct_tick_deferred = true;
+                }
+            }
             MuxEvent::FlushTun => submit_tun = true,
             MuxEvent::DiscardDetached => {
                 staged.packets.retain(|p| {
@@ -1177,8 +1186,12 @@ async fn run_packet_mux(
                 }
             }
             MuxEvent::Delivered => pending_proxy.set(None),
-            MuxEvent::Routed(result) => {
+            MuxEvent::Routed(mut result) => {
                 pending_direct.set(None);
+                if direct_tick_deferred {
+                    result.router.tick_idle_udp();
+                    direct_tick_deferred = false;
+                }
                 direct_router = Some(result.router);
                 if let Some(RoutedTunPacket {
                     mut packet,

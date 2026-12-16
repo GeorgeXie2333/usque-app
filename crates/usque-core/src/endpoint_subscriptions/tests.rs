@@ -2,6 +2,139 @@ use super::*;
 use tempfile::TempDir;
 
 #[test]
+fn selection_tracks_hydrated_account_binding_and_rejects_missing_accounts() {
+    let mut config = AppConfig::default();
+    let id = config.active_profile_id.unwrap();
+    let free = Uuid::new_v4();
+    let plus = Uuid::new_v4();
+    let managed = Uuid::new_v4();
+    config.network.consumer_tier_subscriptions.free = Some(free);
+    config.network.consumer_tier_subscriptions.plus = Some(plus);
+    config.network.endpoint.subscription_id = Some(Uuid::new_v4());
+    config.profiles[0].zero_trust_subscription_id = Some(managed);
+    let check = |cfg: &AppConfig, expected| {
+        let projected = SubscriptionSelection::from_config(cfg).active_subscription_id;
+        assert_eq!(projected, expected);
+        assert_eq!(
+            projected,
+            cfg.active_profile()
+                .and_then(|p| p.endpoint.subscription_id)
+        );
+    };
+    config.set_consumer_entitlement(id, None);
+    check(&config, None);
+    config.set_consumer_entitlement(id, Some(crate::ConsumerEntitlement::Free));
+    check(&config, Some(free));
+    config.set_consumer_entitlement(id, Some(crate::ConsumerEntitlement::WarpPlus));
+    check(&config, Some(plus));
+    config.profiles[0].managed_endpoint_ips = Some(crate::ManagedEndpointIps::from_endpoint(
+        &config.network.endpoint,
+    ));
+    check(&config, Some(managed));
+    config.profiles[0].managed_endpoint_ips = None;
+    config
+        .identity_bindings
+        .insert(id, crate::IdentityProvider::zero_trust("example").unwrap());
+    check(&config, Some(managed));
+    config.profiles.clear();
+    check(&config, None);
+    config.active_profile_id = None;
+    check(&config, None);
+}
+
+#[test]
+fn catalog_and_list_revisions_match_original_json_including_probe_and_retained_endpoint() {
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let mut catalog = EndpointSubscriptionCatalogFile::default();
+    let check_digest = |catalog: &EndpointSubscriptionCatalogFile| {
+        let bytes = serde_json::to_vec(catalog).unwrap();
+        assert_eq!(
+            catalog_digest(catalog).unwrap(),
+            (sha256_hex(&bytes), bytes.len())
+        );
+    };
+    check_digest(&catalog);
+    let body: String = (0..100)
+        .map(|i| format!("e{i}.example.org@Node {i}\n"))
+        .collect();
+    let mut endpoints = parse_subscription_body(body.as_bytes()).unwrap().endpoints;
+    let retained = endpoints.pop().unwrap();
+    endpoints[0].note = "東京 \"edge\" \\ \n".into();
+    endpoints[0].pinned = true;
+    let id = Uuid::new_v4();
+    catalog.subscriptions.push(EndpointSubscription {
+        id,
+        revision: Uuid::new_v4(),
+        name: "試験".into(),
+        url: "https://example.org/list".into(),
+        account_tier: EndpointPresetTier::Free,
+        auto_refresh: SubscriptionRefreshInterval::Weekly,
+        last_refreshed_at_unix_ms: Some(123),
+        next_refresh_at_unix_ms: Some(456),
+        last_refresh_error: None,
+        skipped_line_count: 1,
+        endpoints,
+        selected_endpoint_id: Some(retained.id.clone()),
+        retained_missing_endpoint: Some(retained.clone()),
+    });
+    catalog.validate().unwrap();
+    check_digest(&catalog);
+    let content_revision = catalog_revision(&catalog).unwrap();
+    let mut config = AppConfig::default();
+    let account = config.active_profile_id.unwrap();
+    config.set_consumer_entitlement(account, Some(crate::ConsumerEntitlement::Free));
+    config.network.consumer_tier_subscriptions.free = Some(id);
+    let probe_id = Uuid::new_v4();
+    let refreshing = [Uuid::from_u128(1), Uuid::from_u128(2)];
+    let revision = sha256_hex(
+        &serde_json::to_vec(&(
+            &content_revision,
+            Some(account),
+            Some(EndpointPresetTier::Free),
+            Some(id),
+            Some(&retained.id),
+            refreshing,
+            Some(ActiveProbeInfo {
+                probe_id,
+                subscription_id: id,
+            }),
+        ))
+        .unwrap(),
+    );
+    let response = |probe, known| {
+        catalog
+            .clone()
+            .into_list(
+                SubscriptionSelection::from_config(&config),
+                vec![refreshing[1], refreshing[0]],
+                probe,
+                known,
+            )
+            .unwrap()
+    };
+    let hit = response(
+        Some(ActiveProbeInfo {
+            probe_id,
+            subscription_id: id,
+        }),
+        Some(&revision),
+    );
+    assert_eq!(hit.catalog_revision, content_revision);
+    let hit = serde_json::to_value(hit.list).unwrap();
+    assert_eq!(hit["revision"], revision);
+    assert_eq!(hit["unchanged"], true);
+    assert_eq!(hit.get("subscriptions"), Some(&Value::Null));
+    assert_eq!(hit["active_endpoint_id"], retained.id);
+    assert_eq!(hit["active_probe"]["probe_id"], probe_id.to_string());
+    let changed = response(None, Some(&revision));
+    assert_eq!(changed.catalog_revision, content_revision);
+    assert_eq!(changed.list.subscriptions.unwrap(), catalog.subscriptions);
+}
+
+#[test]
 fn parser_handles_ipv4_ipv6_domain_notes_comments_and_dedup() {
     let body = "\u{feff}# header comment\n\
         // another comment\n\

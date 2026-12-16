@@ -30,8 +30,20 @@ class EndpointSubscriptionsController extends ChangeNotifier {
   final Set<String> _localRefreshingIds = {};
   Future<void> _serial = Future<void>.value();
   Future<void>? _refreshWork;
+  bool _settingsChanged = false;
   bool _disposed = false;
   int _generation = 0;
+
+  int _fullLists = 0;
+  int _revisionHits = 0;
+  int _followUps = 0;
+
+  @visibleForTesting
+  ({int fullLists, int revisionHits, int followUps}) get debugListStats => (
+    fullLists: _fullLists,
+    revisionHits: _revisionHits,
+    followUps: _followUps,
+  );
 
   Future<void> Function()? onMutationApplied;
 
@@ -115,12 +127,16 @@ class EndpointSubscriptionsController extends ChangeNotifier {
         probeSupported != nextProbe ||
         connectedTunProbeSupported != nextTunProbe;
     final newlySupported = !supported && nextSupported;
+    final lostSupport = supported && !nextSupported;
     supported = nextSupported;
     domainEndpointsSupported = nextDomain;
     probeSupported = nextProbe;
     connectedTunProbeSupported = nextTunProbe;
-    if (!supported) {
-      _clearProbeState();
+    if (lostSupport) {
+      // Retire both the outstanding read and any pending invalidation before
+      // a replacement engine can advertise the same capability.
+      reset();
+      return;
     }
     if (changed && !_disposed) notifyListeners();
     if (newlySupported) unawaited(refresh(force: true));
@@ -207,6 +223,62 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     errorCode = null;
   }
 
+  /// Any queued list read (including a forced read after a write) covers all
+  /// settings notifications received before it starts. A change during that
+  /// read needs one more look, even if the first request fails.
+  void observeSettings() {
+    if (_disposed || !supported) return;
+    if (_refreshWork != null) {
+      _settingsChanged = true;
+    } else {
+      unawaited(refresh());
+    }
+  }
+
+  Future<void> _readList(int gen, bool force) async {
+    // Retry once without a revision. If that also races another write, yield
+    // to queued user operations and request one more passive read afterwards.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final revision = catalog?.revision;
+      final conditional =
+          attempt == 0 && !force && revision != null && revision.isNotEmpty;
+      final observedProbe = _pendingProbeStartId == null
+          ? runningProbeId
+          : null;
+      final reply = await _dispatch(gen, <String, Object?>{
+        'action': 'list',
+        if (conditional) 'known_revision': revision,
+      });
+      _checkGeneration(gen);
+      // Refreshes and probes can change the catalogue outside the serial queue.
+      if (catalog?.revision != revision &&
+          reply['revision'] != catalog?.revision) {
+        continue;
+      }
+      if (reply['unchanged'] == true) {
+        if (!conditional) {
+          throw const FormatException('Missing subscription catalogue');
+        }
+        if (reply['revision'] != revision ||
+            reply['active_account_id'] != catalog?.activeAccountId) {
+          continue;
+        }
+      } else if (attempt > 0 && reply['subscriptions'] is! List) {
+        throw const FormatException('Missing subscription catalogue');
+      }
+      _acceptCatalog(reply, expectedGen: gen, observedProbeId: observedProbe);
+      if (kDebugMode) {
+        if (reply['unchanged'] == true) {
+          _revisionHits++;
+        } else if (reply['subscriptions'] is List) {
+          _fullLists++;
+        }
+      }
+      return;
+    }
+    _settingsChanged = true;
+  }
+
   Future<void> refresh({bool force = false}) {
     if (_disposed || !supported) return Future<void>.value();
     if (!force && _refreshWork != null) return _refreshWork!;
@@ -215,24 +287,13 @@ class EndpointSubscriptionsController extends ChangeNotifier {
     work =
         _enqueue(() async {
           if (_disposed || !supported || gen != _generation) return;
+          _settingsChanged = false;
           if (catalog == null) {
             loading = true;
             _notify();
           }
           try {
-            final observedProbe = _pendingProbeStartId == null
-                ? runningProbeId
-                : null;
-            final reply = await _dispatch(gen, <String, Object?>{
-              'action': 'list',
-              if (!force && catalog != null && catalog!.revision.isNotEmpty)
-                'known_revision': catalog!.revision,
-            });
-            _acceptCatalog(
-              reply,
-              expectedGen: gen,
-              observedProbeId: observedProbe,
-            );
+            await _readList(gen, force);
           } on Object catch (error) {
             if (gen == _generation) {
               errorCode = _errorCode(error);
@@ -244,7 +305,12 @@ class EndpointSubscriptionsController extends ChangeNotifier {
             }
           }
         }).whenComplete(() {
-          if (identical(_refreshWork, work)) _refreshWork = null;
+          if (!identical(_refreshWork, work)) return;
+          _refreshWork = null;
+          if (_settingsChanged && gen == _generation && !_disposed) {
+            if (kDebugMode) _followUps++;
+            unawaited(refresh());
+          }
         });
     _refreshWork = work;
     return work;
@@ -709,6 +775,8 @@ class EndpointSubscriptionsController extends ChangeNotifier {
   void reset() {
     _generation++;
     _refreshWork = null;
+    _settingsChanged = false;
+    _fullLists = _revisionHits = _followUps = 0;
     _localRefreshingIds.clear();
     _clearProbeState();
     catalog = null;

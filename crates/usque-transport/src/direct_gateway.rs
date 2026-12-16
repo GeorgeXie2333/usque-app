@@ -113,9 +113,11 @@ struct NatTable {
     reverse: HashMap<ReverseKey, FlowKey>,
     ports: HashMap<PortKey, u64>,
     udp_flows: usize,
+    expired_udp: u64,
     next_port: u16,
     next_id: u64,
     last_sweep: Instant,
+    last_udp_tick: Instant,
 }
 
 impl Default for NatTable {
@@ -125,9 +127,11 @@ impl Default for NatTable {
             reverse: HashMap::new(),
             ports: HashMap::new(),
             udp_flows: 0,
+            expired_udp: 0,
             next_port: FIRST_DYNAMIC_PORT,
             next_id: 1,
             last_sweep: Instant::now(),
+            last_udp_tick: Instant::now(),
         }
     }
 }
@@ -226,6 +230,14 @@ impl NatTable {
         Some(flow)
     }
 
+    fn mark_admitted(&mut self, flow: &FlowKey, id: u64, now: Instant) {
+        if let Some(mapping) = self.forward.get_mut(flow)
+            && mapping.id == id
+        {
+            mapping.last_seen = now;
+        }
+    }
+
     fn remove_if(&mut self, flow: &FlowKey, id: u64) {
         if self
             .forward
@@ -275,20 +287,43 @@ impl NatTable {
         None
     }
 
+    // A quiet UDP mapping has no new packets to trigger the ordinary sweep.
+    // Leave its TCP neighbours and the packet-driven clock untouched.
+    fn retire_idle_udp(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.last_udp_tick) < SWEEP_INTERVAL {
+            return;
+        }
+        self.last_udp_tick = now;
+        if self.udp_flows == 0 {
+            return;
+        }
+        self.remove_expired(now, true);
+    }
+
     fn sweep_if_needed(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.last_sweep) < SWEEP_INTERVAL {
             return;
         }
         self.last_sweep = now;
+        self.remove_expired(now, false);
+    }
+
+    fn remove_expired(&mut self, now: Instant, udp_only: bool) {
         let stale = self
             .forward
             .iter()
-            .filter(|(_, mapping)| now.duration_since(mapping.last_seen) >= FLOW_IDLE_TIMEOUT)
-            .map(|(flow, _)| flow.clone())
+            .filter(|(flow, mapping)| {
+                (!udp_only || flow.protocol == 17)
+                    && now.saturating_duration_since(mapping.last_seen) >= FLOW_IDLE_TIMEOUT
+            })
+            .map(|(flow, mapping)| (flow.clone(), mapping.id))
             .collect::<Vec<_>>();
-        for flow in stale {
-            self.remove(&flow);
+        for (flow, id) in stale {
+            if flow.protocol == 17 {
+                self.expired_udp = self.expired_udp.saturating_add(1);
+            }
+            self.remove_if(&flow, id);
         }
     }
 
@@ -338,11 +373,47 @@ pub(crate) struct DirectGatewayRouter {
     dns_hints: Arc<DnsRouteCache>,
     rejection_tx: mpsc::Sender<Bytes>,
     rejector: crate::routing_reject::RoutingRejector,
-    #[cfg(test)]
     tcp_metrics: ts_netstack_smoltcp::netcore::TcpBufferMetrics,
+    last_memory_sample: Option<Instant>,
 }
 
 impl DirectGatewayRouter {
+    pub(crate) fn tick_idle_udp(&mut self) {
+        if self.channel.is_none() || self.cancellation.is_cancelled() {
+            return;
+        }
+        let now = Instant::now();
+        let (udp_flows, expired_udp) = {
+            let Ok(mut flows) = self.flows.lock() else {
+                return;
+            };
+            flows.retire_idle_udp(now);
+            (flows.udp_flows, flows.expired_udp)
+        };
+        if tracing::enabled!(tracing::Level::DEBUG)
+            && self
+                .last_memory_sample
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(10))
+        {
+            self.last_memory_sample = Some(now);
+            let tcp = self.tcp_metrics.snapshot();
+            tracing::debug!(
+                udp_flows,
+                expired_udp,
+                active_udp_tasks = self
+                    .diagnostics
+                    .active_udp_tasks
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                preferred_tcp_sockets = tcp.preferred_sockets,
+                fallback_tcp_sockets = tcp.fallback_sockets,
+                pending_tcp_closes = tcp.pending_closes,
+                total_tcp_buffer_bytes = tcp.total_bytes,
+                rejected_tcp_sockets = tcp.rejected_sockets,
+                "DIRECT memory counters"
+            );
+        }
+    }
+
     #[cfg(test)]
     pub(crate) async fn start(
         profile: &Profile,
@@ -429,14 +500,14 @@ impl DirectGatewayRouter {
                     dns_hints: Arc::new(DnsRouteCache::default()),
                     rejection_tx,
                     rejector: Default::default(),
-                    #[cfg(test)]
                     tcp_metrics: Default::default(),
+                    last_memory_sample: None,
                 },
                 incoming_rx,
             ));
         }
 
-        let (config, _tcp_metrics) = direct_netstack_config(profile);
+        let (config, tcp_metrics) = direct_netstack_config(profile);
         let (stack, pipe) = bounded_piped(config);
         let channel = stack.command_channel();
         let stack_task = stack.spawn_tokio();
@@ -534,8 +605,8 @@ impl DirectGatewayRouter {
                 dns_hints,
                 rejection_tx,
                 rejector: Default::default(),
-                #[cfg(test)]
-                tcp_metrics: _tcp_metrics,
+                tcp_metrics,
+                last_memory_sample: None,
             },
             incoming_rx,
         ))
@@ -765,6 +836,14 @@ impl DirectGatewayRouter {
             self.spawn_flow(flow.clone(), mapping.clone(), socket);
         }
         stack_incoming.send_async(packet).await;
+        // A slow authorization or a full pipe can span a maintenance tick.
+        // Avoid taking a second lock for normal packets on established flows.
+        if flow.protocol == 17
+            && (reservation.is_some() || mapping.last_seen.elapsed() >= SWEEP_INTERVAL)
+            && let Ok(mut flows) = self.flows.lock()
+        {
+            flows.mark_admitted(&flow, mapping.id, Instant::now());
+        }
         if let Some(reservation) = reservation.as_mut() {
             reservation.commit();
         }
@@ -811,7 +890,12 @@ impl DirectGatewayRouter {
                     local,
                     physical,
                     _lease,
-                } => run_udp_flow(local, physical, _lease, &flow, &mapping.cancel).await,
+                } => {
+                    let _active = crate::transport_performance::ActiveTask::start(
+                        &diagnostics.active_udp_tasks,
+                    );
+                    run_udp_flow(local, physical, _lease, &flow, &mapping.cancel).await
+                }
             };
             if let Ok(mut flows) = flows.lock() {
                 flows.remove_if(&flow, mapping.id);
@@ -2890,6 +2974,66 @@ mod tests {
         let second = table.reserve(flow, Some(2), &cancellation).unwrap();
         assert_ne!(second.id, first.id);
         assert_eq!(second.network_generation, Some(2));
+    }
+
+    #[test]
+    fn udp_first_admission_after_a_slow_setup_starts_a_fresh_idle_window() {
+        let mut table = NatTable::default();
+        let flow = FlowKey {
+            protocol: 17,
+            client: SocketAddr::from((CLIENT_IPV4, 33333)),
+            remote: SocketAddr::from((Ipv4Addr::LOCALHOST, 44444)),
+        };
+        let mapping = table
+            .reserve(flow.clone(), Some(1), &CancellationToken::new())
+            .unwrap();
+        let admitted = mapping.last_seen + FLOW_IDLE_TIMEOUT;
+        table.mark_admitted(&flow, mapping.id, admitted);
+        table.retire_idle_udp(admitted);
+        assert!(!mapping.cancel.is_cancelled());
+        let expiry = admitted + FLOW_IDLE_TIMEOUT;
+        table.mark_admitted(&flow, mapping.id + 1, expiry);
+        table.retire_idle_udp(expiry);
+        assert!(mapping.cancel.is_cancelled());
+        assert_eq!(table.expired_udp, 1);
+    }
+
+    #[test]
+    fn udp_deadline_does_not_expire_tcp_or_reused_key() {
+        let c = CancellationToken::new();
+        let mut t = NatTable::default();
+        let k = |proto| FlowKey {
+            protocol: proto,
+            client: SocketAddr::from((CLIENT_IPV4, 33333)),
+            remote: SocketAddr::from((Ipv4Addr::LOCALHOST, 44444)),
+        };
+        let tcp = k(6);
+        let udp = k(17);
+        let tcp_entry = t.reserve(tcp.clone(), Some(1), &c).unwrap();
+        let old = t.reserve(udp.clone(), Some(1), &c).unwrap();
+        let ordinary_time = t.last_sweep;
+        let since = t.forward[&udp].last_seen;
+        t.retire_idle_udp(since + Duration::from_secs(299));
+        assert_eq!(t.udp_flows, 1);
+        t.retire_idle_udp(since + Duration::from_secs(300));
+        assert_eq!(t.udp_flows, 1);
+        t.retire_idle_udp(since + Duration::from_secs(329));
+        assert_eq!(t.udp_flows, 0);
+        assert_eq!(t.expired_udp, 1);
+        assert!(old.cancel.is_cancelled());
+        assert_eq!(t.last_sweep, ordinary_time);
+        assert!(!tcp_entry.cancel.is_cancelled());
+        let fresh = t.reserve(udp.clone(), Some(2), &c).unwrap();
+        assert_ne!(fresh.id, old.id);
+        t.remove_if(&udp, old.id);
+        assert_eq!(t.udp_flows, 1);
+        assert_eq!(t.forward.len(), 2);
+        assert_eq!(t.reverse.len(), 2);
+        assert_eq!(t.ports.len(), 2);
+        assert!(!fresh.cancel.is_cancelled());
+        t.cancel_all();
+        assert_eq!(t.udp_flows, 0);
+        assert!(tcp_entry.cancel.is_cancelled() && fresh.cancel.is_cancelled());
     }
 
     #[test]

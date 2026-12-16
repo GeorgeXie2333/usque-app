@@ -656,6 +656,60 @@ void main() {
       );
     });
 
+    test('readFrame accepts every header/body split and zero length', () async {
+      for (final length in [0, 1, 255, 1024]) {
+        final bytes = Uint8List(length + 4);
+        ByteData.sublistView(bytes).setUint32(0, length);
+        for (var i = 4; i < bytes.length; i++) {
+          bytes[i] = i % 251;
+        }
+        for (var split = 0; split <= bytes.length; split++) {
+          final response = await readFrame(
+            Stream<List<int>>.fromIterable([
+              Uint8List.sublistView(bytes, 0, split),
+              const [],
+              Uint8List.sublistView(bytes, split),
+            ]),
+          );
+          expect(response, orderedEquals(bytes));
+        }
+      }
+    });
+
+    test('readFrame stops listening after the first complete frame', () async {
+      var cancelled = false;
+      final stream = StreamController<List<int>>(
+        onCancel: () => cancelled = true,
+      );
+      final response = readFrame(stream.stream);
+      final bytes = [0, 0, 0, 3, 255, 42, 127];
+      for (final byte in bytes) {
+        stream.add([byte]);
+      }
+      expect(await response, orderedEquals(bytes));
+      expect(cancelled, isTrue);
+      await stream.close();
+    });
+
+    test('readFrame rejects trailing bytes in the completing chunk', () async {
+      await expectLater(
+        readFrame(
+          Stream<List<int>>.fromIterable([
+            [0, 0, 0],
+            [2, 23],
+            [44, 0],
+          ]),
+        ),
+        throwsA(
+          isA<EngineException>().having(
+            (e) => e.code,
+            'code',
+            'ENGINE_IPC_INVALID_RESPONSE',
+          ),
+        ),
+      );
+    });
+
     test('readFrame rejects oversized declared length', () async {
       final header = Uint8List(4);
       ByteData.sublistView(header).setUint32(0, kMaximumFrameBytes + 1);

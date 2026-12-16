@@ -17,11 +17,12 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use usque_core::endpoint_subscriptions::{
-    EndpointSubscription, EndpointSubscriptionCatalogFile, EndpointSubscriptionCommand,
-    EndpointSubscriptionStore, MAX_ENDPOINT_SUBSCRIPTIONS, MAX_SUBSCRIPTION_BODY_BYTES,
-    MAX_SUBSCRIPTION_PROBE_TARGETS, ParsedSubscription, SubscriptionEndpoint,
-    SubscriptionEndpointHost, SubscriptionError, SubscriptionRefreshInterval, catalog_revision,
-    fetch_subscription_direct, parse_subscription_body, sha256_hex, validate_subscription_name,
+    ActiveProbeInfo, EndpointSubscription, EndpointSubscriptionCatalogFile,
+    EndpointSubscriptionCommand, EndpointSubscriptionStore, MAX_ENDPOINT_SUBSCRIPTIONS,
+    MAX_SUBSCRIPTION_BODY_BYTES, MAX_SUBSCRIPTION_PROBE_TARGETS, ParsedSubscription,
+    SubscriptionCatalogList, SubscriptionEndpoint, SubscriptionEndpointHost, SubscriptionError,
+    SubscriptionRefreshInterval, SubscriptionSelection, catalog_revision,
+    fetch_subscription_direct, parse_subscription_body, validate_subscription_name,
     validate_subscription_url,
 };
 use usque_core::network_settings::{
@@ -76,12 +77,6 @@ async fn await_probe_finished(mut finished: tokio::sync::watch::Receiver<bool>) 
         }
     })
     .await;
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ActiveProbeInfo {
-    probe_id: Uuid,
-    subscription_id: Uuid,
 }
 
 enum SubscriptionFetchRoute {
@@ -325,48 +320,86 @@ pub(crate) fn validate_scenario_subscription_at(
     Ok(Some(format!("sub:{sub_id}:{rev}:{}", resolved.endpoint.id)))
 }
 
-struct ListRevisionState<'a> {
-    active_account_id: Option<Uuid>,
-    active_tier: Option<EndpointPresetTier>,
-    active_subscription_id: Option<Uuid>,
-    active_endpoint_id: Option<&'a str>,
-    refreshing_ids: &'a [Uuid],
-    active_probe: Option<&'a ActiveProbeInfo>,
+#[derive(Serialize)]
+struct DesktopSubscriptionList {
+    #[serde(flatten)]
+    catalog: SubscriptionCatalogList,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subscription: Option<EndpointSubscription>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apply_status: Option<ApplyStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_offset: Option<usize>,
 }
 
-fn list_revision(content_revision: &str, state_view: ListRevisionState<'_>) -> String {
-    let state = serde_json::to_vec(&(
-        content_revision,
-        state_view.active_account_id,
-        state_view.active_tier,
-        state_view.active_subscription_id,
-        state_view.active_endpoint_id,
-        state_view.refreshing_ids,
-        state_view.active_probe,
-    ))
-    .unwrap_or_default();
-    sha256_hex(&state)
+#[derive(Serialize)]
+struct CatalogPage<'a> {
+    catalog_revision: &'a str,
+    subscriptions: &'a [EndpointSubscription],
+    next_offset: Option<usize>,
 }
 
-fn encode_catalog_response(mut metadata: serde_json::Value) -> Result<String, SubscriptionError> {
-    let encode = |value: &serde_json::Value| {
-        serde_json::to_string(value).map_err(|_| SubscriptionError::InvalidBody)
-    };
-    let full = encode(&metadata)?;
-    if full.len() <= MAX_SUBSCRIPTION_RESPONSE_BYTES {
-        return Ok(full);
+fn response_fits(value: &impl Serialize, limit: usize) -> Result<bool, SubscriptionError> {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(std::io::ErrorKind::FileTooLarge)?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
-    let entries = metadata["subscriptions"]
-        .as_array_mut()
-        .filter(|entries| entries.len() > CATALOG_PAGE_SIZE)
-        .ok_or(SubscriptionError::Limit)?;
-    entries.truncate(CATALOG_PAGE_SIZE);
-    metadata["next_offset"] = json!(CATALOG_PAGE_SIZE);
-    let page = encode(&metadata)?;
-    if page.len() > MAX_SUBSCRIPTION_RESPONSE_BYTES {
+
+    match serde_json::to_writer(Budget(limit), value) {
+        Ok(()) => Ok(true),
+        Err(err) if err.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) => Ok(false),
+        Err(_) => Err(SubscriptionError::InvalidBody),
+    }
+}
+
+fn encode_page(value: &impl Serialize) -> Result<String, SubscriptionError> {
+    let encoded = serde_json::to_string(value).map_err(|_| SubscriptionError::InvalidBody)?;
+    if encoded.len() > MAX_SUBSCRIPTION_RESPONSE_BYTES {
         return Err(SubscriptionError::Limit);
     }
-    Ok(page)
+    Ok(encoded)
+}
+
+fn encode_catalog_response(
+    mut response: DesktopSubscriptionList,
+) -> Result<String, SubscriptionError> {
+    let pageable = response
+        .catalog
+        .list
+        .subscriptions
+        .as_ref()
+        .is_some_and(|entries| entries.len() > CATALOG_PAGE_SIZE);
+    if !pageable {
+        return encode_page(&response);
+    }
+    // Only preflight large catalogs. Count the actual JSON including escapes
+    // and mutation fields, stopping at the frame budget. A size hint can never
+    // authorize a frame or change whether we paginate.
+    if response.catalog.catalog_bytes < MAX_SUBSCRIPTION_RESPONSE_BYTES / 2
+        || response_fits(&response, MAX_SUBSCRIPTION_RESPONSE_BYTES)?
+    {
+        match encode_page(&response) {
+            Err(SubscriptionError::Limit) => {}
+            result => return result,
+        }
+    }
+    if let Some(entries) = &mut response.catalog.list.subscriptions {
+        entries.truncate(CATALOG_PAGE_SIZE);
+    }
+    response.next_offset = Some(CATALOG_PAGE_SIZE);
+    encode_page(&response)
 }
 
 fn probe_outcome_to_result(
@@ -800,37 +833,25 @@ impl ControlService {
         }
     }
 
-    async fn build_list_json(
+    async fn build_list(
         &self,
         known_revision: Option<String>,
-    ) -> Result<serde_json::Value, ControlServiceError> {
+    ) -> Result<DesktopSubscriptionList, ControlServiceError> {
         let active_id = self.config.read().await.active_profile_id;
         if let Some(id) = active_id {
             self.sync_account_entitlement(id).await;
         }
-        let config = self.config.read().await.clone();
-        let active_id = config.active_profile_id;
-        let active_tier = active_id.and_then(|id| config.account_tier(id));
-        let active_profile = config.active_profile();
-        let active_subscription_id = active_profile
-            .as_ref()
-            .and_then(|profile| profile.endpoint.subscription_id);
-
+        let selection = {
+            let config = self.config.read().await;
+            SubscriptionSelection::from_config(&config)
+        };
         let catalog = self.load_catalog().await?;
-        let active_endpoint_id = active_subscription_id.and_then(|sub_id| {
-            catalog
-                .subscriptions
-                .iter()
-                .find(|s| s.id == sub_id)
-                .and_then(|s| s.active_endpoint().map(|(ep, _)| ep.id.clone()))
-        });
-        let mut refreshing_ids: Vec<Uuid> = self
+        let refreshing_ids = self
             .endpoint_subscriptions
             .refresh_cancels
             .lock()
             .await
             .ids();
-        refreshing_ids.sort();
         let active_probe = self
             .endpoint_subscriptions
             .active_probe
@@ -841,51 +862,38 @@ impl ControlService {
                 probe_id: p.probe_id,
                 subscription_id: p.subscription_id,
             });
-        let content_revision = catalog_revision(&catalog);
-        let revision = list_revision(
-            &content_revision,
-            ListRevisionState {
-                active_account_id: active_id,
-                active_tier,
-                active_subscription_id,
-                active_endpoint_id: active_endpoint_id.as_deref(),
-                refreshing_ids: &refreshing_ids,
-                active_probe: active_probe.as_ref(),
-            },
-        );
-        let unchanged = known_revision.as_deref() == Some(revision.as_str());
-        Ok(json!({
-            "revision": revision,
-            "unchanged": unchanged,
-            "catalog_revision": content_revision,
-            "subscriptions": (!unchanged).then_some(&catalog.subscriptions),
-            "active_account_id": active_id,
-            "active_account_tier": active_tier,
-            "active_subscription_id": active_subscription_id,
-            "active_endpoint_id": active_endpoint_id,
-            "refreshing_subscription_ids": refreshing_ids,
-            "active_probe": active_probe,
-        }))
+        Ok(DesktopSubscriptionList {
+            catalog: catalog.into_list(
+                selection,
+                refreshing_ids,
+                active_probe,
+                known_revision.as_deref(),
+            )?,
+            subscription: None,
+            apply_status: None,
+            probe_id: None,
+            next_offset: None,
+        })
     }
 
     async fn catalog_page(
         &self,
         expected_revision: &str,
         offset: usize,
-    ) -> Result<serde_json::Value, ControlServiceError> {
+    ) -> Result<String, ControlServiceError> {
         let catalog = self.load_catalog().await?;
-        if catalog_revision(&catalog) != expected_revision {
+        if catalog_revision(&catalog)? != expected_revision {
             return Err(SubscriptionError::StaleRevision.into());
         }
         if offset == 0 || offset >= catalog.subscriptions.len() {
             return Err(SubscriptionError::InvalidRequest.into());
         }
         let end = (offset + CATALOG_PAGE_SIZE).min(catalog.subscriptions.len());
-        Ok(json!({
-            "catalog_revision": expected_revision,
-            "subscriptions": &catalog.subscriptions[offset..end],
-            "next_offset": (end < catalog.subscriptions.len()).then_some(end),
-        }))
+        Ok(encode_page(&CatalogPage {
+            catalog_revision: expected_revision,
+            subscriptions: &catalog.subscriptions[offset..end],
+            next_offset: (end < catalog.subscriptions.len()).then_some(end),
+        })?)
     }
 
     pub(crate) async fn endpoint_subscription_command(
@@ -896,12 +904,16 @@ impl ControlService {
         let command = EndpointSubscriptionCommand::parse(&request.command_json)?;
         let metadata = match command {
             EndpointSubscriptionCommand::List { known_revision } => {
-                self.build_list_json(known_revision).await?
+                self.build_list(known_revision).await?
             }
             EndpointSubscriptionCommand::ListPage {
                 catalog_revision,
                 offset,
-            } => self.catalog_page(&catalog_revision, offset).await?,
+            } => {
+                return Ok(v1::EndpointSubscriptionResponse {
+                    metadata_json: self.catalog_page(&catalog_revision, offset).await?,
+                });
+            }
             EndpointSubscriptionCommand::Add {
                 name,
                 url,
@@ -935,9 +947,8 @@ impl ControlService {
             } => self.delete_subscription(id, expected_revision).await?,
             EndpointSubscriptionCommand::Refresh { id } => {
                 let updated = self.refresh_subscription_by_id(id, false).await?;
-                let mut payload = self.build_list_json(None).await?;
-                payload["subscription"] =
-                    serde_json::to_value(updated).map_err(|_| SubscriptionError::InvalidBody)?;
+                let mut payload = self.build_list(None).await?;
+                payload.subscription = Some(updated);
                 payload
             }
             EndpointSubscriptionCommand::RefreshDue => {
@@ -949,7 +960,7 @@ impl ControlService {
                     .lock()
                     .await
                     .cancel(id);
-                self.build_list_json(None).await?
+                self.build_list(None).await?
             }
             EndpointSubscriptionCommand::SelectEndpoint {
                 subscription_id,
@@ -994,7 +1005,7 @@ impl ControlService {
                 })
                 .await
                 .map_err(|err| ControlServiceError::PersistenceWorker(err.to_string()))??;
-                self.build_list_json(None).await?
+                self.build_list(None).await?
             }
             EndpointSubscriptionCommand::StartProbe {
                 subscription_id,
@@ -1012,7 +1023,7 @@ impl ControlService {
                     session.cancel.cancel();
                 }
                 drop(guard);
-                self.build_list_json(None).await?
+                self.build_list(None).await?
             }
         };
         Ok(v1::EndpointSubscriptionResponse {
@@ -1026,7 +1037,7 @@ impl ControlService {
         url: String,
         account_tier: EndpointPresetTier,
         auto_refresh: SubscriptionRefreshInterval,
-    ) -> Result<serde_json::Value, ControlServiceError> {
+    ) -> Result<DesktopSubscriptionList, ControlServiceError> {
         let name = validate_subscription_name(&name)?;
         let url = validate_subscription_url(&url)?;
         if self.load_catalog().await?.subscriptions.len() >= MAX_ENDPOINT_SUBSCRIPTIONS {
@@ -1086,16 +1097,15 @@ impl ControlService {
         .await
         .map_err(|err| ControlServiceError::PersistenceWorker(err.to_string()))??;
 
-        let mut payload = self.build_list_json(None).await?;
-        payload["subscription"] =
-            serde_json::to_value(subscription).map_err(|_| SubscriptionError::InvalidBody)?;
+        let mut payload = self.build_list(None).await?;
+        payload.subscription = Some(subscription);
         Ok(payload)
     }
 
     async fn update_subscription(
         &self,
         params: UpdateSubscriptionParams,
-    ) -> Result<serde_json::Value, ControlServiceError> {
+    ) -> Result<DesktopSubscriptionList, ControlServiceError> {
         let UpdateSubscriptionParams {
             id,
             name,
@@ -1169,9 +1179,8 @@ impl ControlService {
             )
             .await?;
 
-        let mut payload = self.build_list_json(None).await?;
-        payload["subscription"] =
-            serde_json::to_value(updated).map_err(|_| SubscriptionError::InvalidBody)?;
+        let mut payload = self.build_list(None).await?;
+        payload.subscription = Some(updated);
         Ok(payload)
     }
 
@@ -1179,7 +1188,7 @@ impl ControlService {
         &self,
         id: Uuid,
         expected_revision: Uuid,
-    ) -> Result<serde_json::Value, ControlServiceError> {
+    ) -> Result<DesktopSubscriptionList, ControlServiceError> {
         self.endpoint_subscriptions
             .refresh_cancels
             .lock()
@@ -1207,7 +1216,7 @@ impl ControlService {
             Ok(())
         })
         .await?;
-        self.build_list_json(None).await
+        self.build_list(None).await
     }
 
     async fn edit_subscription_with_bindings<T: Send + 'static>(
@@ -1345,7 +1354,7 @@ impl ControlService {
         endpoint_id: String,
         operation_id: Uuid,
         zero_trust_risk_acknowledged: bool,
-    ) -> Result<serde_json::Value, ControlServiceError> {
+    ) -> Result<DesktopSubscriptionList, ControlServiceError> {
         if operation_id.is_nil() {
             return Err(SubscriptionError::InvalidRequest.into());
         }
@@ -1559,7 +1568,7 @@ impl ControlService {
         state.apply_status = plan.as_ref().map_or(ApplyStatus::Deferred, |p| p.status);
         state.advance();
         self.settings_tx.send_replace(state.sequence);
-        let status_val = serde_json::to_value(state.apply_status).unwrap_or_default();
+        let status = state.apply_status;
         drop(state);
 
         if let (Some(plan), Some(lifecycle), Some((previous, generation, _))) =
@@ -1577,15 +1586,15 @@ impl ControlService {
             );
         }
 
-        let mut list = self.build_list_json(None).await?;
-        list["apply_status"] = status_val;
+        let mut list = self.build_list(None).await?;
+        list.apply_status = Some(status);
         Ok(list)
     }
 
     async fn deactivate_subscription(
         &self,
         operation_id: Uuid,
-    ) -> Result<serde_json::Value, ControlServiceError> {
+    ) -> Result<DesktopSubscriptionList, ControlServiceError> {
         if operation_id.is_nil() {
             return Err(SubscriptionError::InvalidRequest.into());
         }
@@ -1673,7 +1682,7 @@ impl ControlService {
         state.apply_status = plan.as_ref().map_or(ApplyStatus::Deferred, |p| p.status);
         state.advance();
         self.settings_tx.send_replace(state.sequence);
-        let status_val = serde_json::to_value(state.apply_status).unwrap_or_default();
+        let status = state.apply_status;
         drop(state);
 
         if let (Some(plan), Some(lifecycle), Some((previous, generation, _))) =
@@ -1691,8 +1700,8 @@ impl ControlService {
             );
         }
 
-        let mut list = self.build_list_json(None).await?;
-        list["apply_status"] = status_val;
+        let mut list = self.build_list(None).await?;
+        list.apply_status = Some(status);
         Ok(list)
     }
 
@@ -1763,7 +1772,7 @@ impl ControlService {
         subscription_id: Uuid,
         endpoint_ids: Option<Vec<String>>,
         probe_id: Uuid,
-    ) -> Result<serde_json::Value, ControlServiceError> {
+    ) -> Result<DesktopSubscriptionList, ControlServiceError> {
         if probe_id.is_nil() {
             return Err(SubscriptionError::InvalidRequest.into());
         }
@@ -2382,8 +2391,8 @@ impl ControlService {
             let _ = finished_tx.send(true);
         });
 
-        let mut payload = self.build_list_json(None).await?;
-        payload["probe_id"] = json!(probe_id);
+        let mut payload = self.build_list(None).await?;
+        payload.probe_id = Some(probe_id);
         Ok(payload)
     }
 }
@@ -2472,6 +2481,61 @@ mod tests {
         inserted
     }
 
+    #[test]
+    fn response_budget_counts_escaped_utf8_and_rejects_only_overflow() {
+        let value = json!({"note": "東京\"\\\n", "value": [null, "中"]});
+        let encoded = serde_json::to_string(&value).unwrap();
+        assert!(response_fits(&value, encoded.len()).unwrap());
+        assert!(!response_fits(&value, encoded.len() - 1).unwrap());
+        let invalid = HashMap::from([((1, 2), "invalid JSON key")]);
+        assert_eq!(
+            response_fits(&invalid, 128),
+            Err(SubscriptionError::InvalidBody)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_small_catalog_fits_one_frame_and_validates_page_offsets() {
+        let (dir, service) = service_fixture();
+        for i in 0..=CATALOG_PAGE_SIZE {
+            seed_subscription(
+                dir.path(),
+                EndpointPresetTier::Free,
+                &format!("https://example.com/{i}"),
+            );
+        }
+        let mut response = service.build_list(None).await.unwrap();
+        let entries = response.catalog.list.subscriptions.as_ref().unwrap();
+        let revision = response.catalog.catalog_revision.clone();
+        response.subscription = Some(entries[0].clone());
+        let encoded = encode_catalog_response(response).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            value["subscriptions"].as_array().unwrap().len(),
+            CATALOG_PAGE_SIZE + 1
+        );
+        assert_eq!(value["subscription"], value["subscriptions"][0]);
+        assert!(value.get("next_offset").is_none());
+        for offset in [0, CATALOG_PAGE_SIZE + 1, usize::MAX] {
+            assert!(matches!(
+                service.catalog_page(&revision, offset).await,
+                Err(ControlServiceError::EndpointSubscription(
+                    SubscriptionError::InvalidRequest
+                ))
+            ));
+        }
+        let last = service
+            .catalog_page(&revision, CATALOG_PAGE_SIZE)
+            .await
+            .unwrap();
+        let last: serde_json::Value = serde_json::from_str(&last).unwrap();
+        assert_eq!(last.get("next_offset"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            last["subscriptions"][0],
+            value["subscriptions"][CATALOG_PAGE_SIZE]
+        );
+    }
+
     #[tokio::test]
     async fn a_full_catalog_and_its_mutation_responses_fit_desktop_frames() {
         let (dir, service) = service_fixture();
@@ -2515,6 +2579,7 @@ mod tests {
             decoded
         };
         let first = decode(request(json!({"action": "list"})).await.unwrap());
+        assert_eq!(first["next_offset"], CATALOG_PAGE_SIZE);
         let mut page = first.clone();
         let mut all = Vec::new();
         loop {

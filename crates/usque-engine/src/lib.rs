@@ -30,7 +30,7 @@ use usque_core::{
     RegistrationError, RegistrationOptions, SHARED_NETWORK_SECRET_ID, SharedNetworkSettings,
     StateMachine, Statistics, Transport, TransportFailure, TransportPolicy,
     WarpDnsMode as ConfigWarpDnsMode, WarpDnsSettings, WarpIdentity, download_geo_rules,
-    list_geo_rules, normalize_zero_trust_team,
+    normalize_zero_trust_team,
     storage::{ConfigStore, StoreError},
     update_all_geo_rules, validate_proxy_password, validate_proxy_username,
 };
@@ -1782,6 +1782,9 @@ impl ControlService {
                     fallback_tcp_sockets = performance.fallback_tcp_sockets,
                     total_tcp_buffer_bytes = performance.total_tcp_buffer_bytes,
                     rejected_tcp_sockets = performance.rejected_tcp_sockets,
+                    pending_tcp_closes = performance.pending_tcp_closes,
+                    http_frontend_permits = performance.http_frontend_permits,
+                    http_connect_relays = performance.http_connect_relays,
                     http_pool_hits = performance.http_pool_hits,
                     http_pool_misses = performance.http_pool_misses,
                     http_stale_retries = performance.http_stale_retries,
@@ -2091,12 +2094,11 @@ impl ControlService {
     }
 
     fn list_geo_rules_locked(&self) -> Result<v1::GeoRulesList, ControlServiceError> {
-        let (entries, last_successful_update_unix_milliseconds) =
-            list_geo_rules(&self.cache_dir).map_err(ControlServiceError::geo_rules)?;
-        let (has_global_geosite, global_geosite_updated_unix_milliseconds) =
-            usque_core::global_geosite_status(&self.cache_dir);
+        let status = usque_core::geo_rules::geo_rules_status(&self.cache_dir)
+            .map_err(ControlServiceError::geo_rules)?;
         Ok(v1::GeoRulesList {
-            entries: entries
+            entries: status
+                .entries
                 .into_iter()
                 .map(|entry| v1::GeoRulesEntry {
                     country_code: entry.country_code,
@@ -2105,13 +2107,13 @@ impl ControlService {
                     last_updated_unix_milliseconds: entry.last_updated_unix_milliseconds,
                 })
                 .collect(),
-            last_successful_update_unix_milliseconds,
-            has_global_geosite,
-            global_geosite_updated_unix_milliseconds,
-            has_ads: usque_geo::AdsRules::load(&self.cache_dir).is_ok(),
-            ads_revision: usque_geo::AdsRules::load(&self.cache_dir)
-                .map(|ads| ads.revision().to_owned())
-                .unwrap_or_default(),
+            last_successful_update_unix_milliseconds: status
+                .last_successful_update_unix_milliseconds,
+            has_global_geosite: status.has_global_geosite,
+            global_geosite_updated_unix_milliseconds: status
+                .global_geosite_updated_unix_milliseconds,
+            has_ads: status.has_ads,
+            ads_revision: status.ads_revision,
         })
     }
 

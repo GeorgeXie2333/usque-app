@@ -1075,9 +1075,7 @@ class AppController extends ChangeNotifier {
             account,
       ];
     }
-    if (endpointSubscriptions.supported) {
-      unawaited(endpointSubscriptions.refresh(force: true));
-    }
+    endpointSubscriptions.observeSettings();
     final stored = state?.sharedNetwork ?? state?.storedProfile;
     if (stored != null) {
       final managed =

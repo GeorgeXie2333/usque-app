@@ -136,8 +136,8 @@ impl GeoDirectPolicy {
         if countries.is_empty() {
             return Ok(Self::disabled());
         }
-        let classifier = GeoClassifier::load(cache_dir, &countries)?;
-        Ok(Self::new(Arc::new(classifier), countries))
+        let classifier = GeoClassifier::load_for_session(cache_dir, &countries)?;
+        Ok(Self::new(classifier, countries))
     }
 
     /// Creates a policy from an injected Geo matcher.

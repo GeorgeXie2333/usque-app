@@ -81,6 +81,7 @@ impl DirectGatewaySnapshot {
 
 #[derive(Debug, Default)]
 pub(crate) struct DirectGatewayDiagnostics {
+    pub(crate) active_udp_tasks: AtomicU64,
     fallback_total: AtomicU64,
     fallbacks: [AtomicU64; 6],
     flow_failures: AtomicU64,

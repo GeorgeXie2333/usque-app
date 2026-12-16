@@ -30,7 +30,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   // The Windows Include editor can change either list without changing mode.
   final Set<String> _included = <String>{};
   final Set<String> _bypassed = <String>{};
-  final Map<String, Uint8List?> _icons = <String, Uint8List?>{};
+  _AppIconLoader? _icons;
   List<InstalledAppInfo> _apps = const <InstalledAppInfo>[];
   PerAppMode _mode = PerAppMode.off;
   bool _showSystem = false;
@@ -205,6 +205,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   void initState() {
     super.initState();
     if (_isAndroid) {
+      _icons = _AppIconLoader(widget.controller.getAppIcon);
       _populate(widget.controller.perAppProxy);
       unawaited(_loadApps());
     } else if (widget.controller.supportsDesktopPerApp) {
@@ -282,8 +283,21 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   }
 
   @override
+  void debugFillProperties(DiagnosticPropertiesBuilder properties) {
+    super.debugFillProperties(properties);
+    if (_icons case final icons?) {
+      properties
+        ..add(IntProperty('iconRequestsInFlight', icons._active))
+        ..add(IntProperty('iconRequestsQueued', icons._waiting.length))
+        ..add(IntProperty('iconCacheEntries', icons._recent.length))
+        ..add(IntProperty('iconCacheBytes', icons._bytes));
+    }
+  }
+
+  @override
   void dispose() {
     _sessionPoll?.cancel();
+    _icons?.dispose();
     _search.dispose();
     _customPath.dispose();
     super.dispose();
@@ -297,11 +311,6 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         _apps = apps;
         _loading = false;
       });
-      if (_isAndroid) {
-        for (final app in apps) {
-          unawaited(_loadIcon(app.packageName));
-        }
-      }
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
@@ -311,15 +320,13 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
     }
   }
 
-  Future<void> _loadIcon(String packageName) async {
-    final bytes = await widget.controller.getAppIcon(packageName);
-    if (!mounted || bytes == null) return;
-    setState(() => _icons[packageName] = bytes);
-  }
-
   List<InstalledAppInfo> get _visible {
+    if (!_enabled) return const [];
     final query = _search.text.trim().toLowerCase();
-    final known = <String>{for (final app in _apps) app.packageName};
+    final known = <String>{
+      if (!_isAndroid)
+        for (final app in _apps) app.packageName,
+    };
     final protected = _editingOthers ? _protectedKeys : const <String>{};
     final customEntries = <InstalledAppInfo>[
       if (!_isAndroid)
@@ -332,7 +339,8 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
               hasInternet: true,
             ),
     ]..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
-    return <InstalledAppInfo>[...customEntries, ..._apps]
+    return customEntries
+        .followedBy(_apps)
         .where((app) {
           if (!app.hasInternet) return false;
           if (protected.isNotEmpty &&
@@ -625,6 +633,40 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
           label: Text(strings.get('save')),
         ),
       ],
+      slivers: [
+        _controls(context, visible, validation),
+        if (!_loading &&
+            !(_isAndroid && _loadError != null) &&
+            visible.length > _focusRows)
+          SliverList.separated(
+            itemCount: visible.length - _focusRows,
+            itemBuilder: (context, index) =>
+                _appRow(context, visible[index + _focusRows]),
+            findItemIndexCallback: (key) {
+              if (key is! ValueKey<String>) return null;
+              final index = visible.indexWhere(
+                (app) => app.packageName == key.value,
+                _focusRows,
+              );
+              return index < 0 ? null : index - _focusRows;
+            },
+            separatorBuilder: (context, _) => _divider(context),
+          ),
+      ],
+    );
+  }
+
+  // Keep a short, bounded run of rows reachable from the controls by D-pad,
+  // even when the heading and warnings alone fill the viewport.
+  static const _focusRows = 8;
+
+  Widget _controls(
+    BuildContext context,
+    List<InstalledAppInfo> visible,
+    String? validation,
+  ) {
+    final strings = widget.controller.strings;
+    return SliverToBoxAdapter(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -798,7 +840,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
               if (_enabled)
                 ContentSection(
                   padding: EdgeInsets.zero,
-                  child: _buildAppList(context, visible),
+                  child: _firstRows(context, visible),
                 ),
             ],
           ),
@@ -941,6 +983,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
                 if (selection.first == _mode) return;
                 if (_sessions) _clearListInput();
                 _mode = selection.first;
+                if (!_enabled) _icons?.clear();
                 _editOtherApps = false;
                 _saveError = null;
               }),
@@ -949,7 +992,7 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
     );
   }
 
-  Widget _buildAppList(BuildContext context, List<InstalledAppInfo> visible) {
+  Widget _firstRows(BuildContext context, List<InstalledAppInfo> visible) {
     final strings = widget.controller.strings;
     if (_loading) {
       return Padding(
@@ -979,60 +1022,198 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
         child: Text(strings.get('per_app_empty')),
       );
     }
-    return ListView.separated(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: visible.length,
-      separatorBuilder: (_, _) =>
-          Divider(height: 1, color: UsqueTokens.of(context).hairline),
-      itemBuilder: (context, index) {
-        final app = visible[index];
-        final icon = _icons[app.packageName];
-        return CheckboxListTile(
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: RowInsets.horizontal,
-          ),
-          shape: const RoundedRectangleBorder(),
-          value: _selected.contains(app.packageName),
-          onChanged: _saving
-              ? null
-              : (checked) {
-                  if (checked ?? false) {
-                    _addPaths([app.packageName]);
-                    return;
-                  }
-                  setState(() {
-                    _selected.remove(app.packageName);
-                    if (!_isAndroid) _saveError = null;
-                  });
-                },
-          secondary: SizedBox(
-            width: 36,
-            height: 36,
-            child: icon == null
-                ? DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(UsqueRadii.chip),
-                    ),
-                    child: const Icon(LucideIcons.layers3, size: 18),
-                  )
-                : ClipRRect(
-                    borderRadius: BorderRadius.circular(UsqueRadii.chip),
-                    child: Image.memory(icon, gaplessPlayback: true),
-                  ),
-          ),
-          title: Text(app.label),
-          subtitle: Text(
-            app.packageName,
-            style: UsqueTheme.mono(
-              context,
-              size: 11.5,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        );
-      },
+    return Column(
+      children: [
+        for (var i = 0; i < visible.length && i < _focusRows; i++) ...[
+          _appRow(context, visible[i]),
+          if (i < visible.length - 1) _divider(context),
+        ],
+      ],
     );
   }
+
+  Widget _divider(BuildContext context) =>
+      Divider(height: 1, color: UsqueTokens.of(context).hairline);
+
+  Widget _appRow(BuildContext context, InstalledAppInfo app) {
+    return CheckboxListTile(
+      key: ValueKey(app.packageName),
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: RowInsets.horizontal,
+      ),
+      shape: const RoundedRectangleBorder(),
+      value: _selected.contains(app.packageName),
+      onChanged: _saving
+          ? null
+          : (checked) {
+              if (checked ?? false) {
+                _addPaths([app.packageName]);
+                return;
+              }
+              setState(() {
+                _selected.remove(app.packageName);
+                if (!_isAndroid) _saveError = null;
+              });
+            },
+      secondary: _AppIcon(_icons, app.packageName),
+      title: Text(app.label),
+      subtitle: Text(
+        app.packageName,
+        style: UsqueTheme.mono(
+          context,
+          size: 11.5,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+/// Only mounted rows subscribe. Search, filtering and scrolling remove rows
+/// before the next batch reaches the platform's serial icon executor.
+class _AppIconLoader {
+  _AppIconLoader(this._read);
+
+  static const _maxInFlight = 3;
+  static const _maxEntries = 64;
+  static const _maxBytes = 512 * 1024;
+  Future<Uint8List?> Function(String)? _read;
+  final _waiting = <_AppIconState>{};
+  final _recent = <String, MemoryImage?>{};
+  int _bytes = 0;
+  int _active = 0;
+  int _generation = 0;
+  bool _scheduled = false;
+
+  MemoryImage? attach(_AppIconState row) {
+    final id = row.widget.packageName;
+    if (_recent.containsKey(id)) {
+      final image = _recent.remove(id);
+      _recent[id] = image;
+      return image;
+    }
+    _waiting.add(row);
+    _schedule();
+    return null;
+  }
+
+  void detach(_AppIconState row) {
+    _waiting.remove(row);
+    // A row can stay mounted longer than its LRU entry.
+    if (row._image != _recent[row.widget.packageName]) _evict(row._image);
+  }
+
+  void _schedule() {
+    if (_scheduled || _active >= _maxInFlight || _waiting.isEmpty) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      while (_active < _maxInFlight && _waiting.isNotEmpty) {
+        final row = _waiting.first;
+        _waiting.remove(row);
+        unawaited(_load(row));
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _load(_AppIconState row) async {
+    final generation = _generation;
+    final id = row.widget.packageName;
+    _active++;
+    Uint8List? bytes;
+    try {
+      bytes = await _read!(id);
+    } on Object {
+      // Missing or uninstalled apps keep the placeholder.
+    }
+    _active--;
+    // Platform calls already in flight cannot be cancelled.
+    if (generation == _generation && row.mounted) {
+      final image =
+          bytes != null && bytes.isNotEmpty && bytes.length <= _maxBytes
+          ? MemoryImage(bytes)
+          : null;
+      _recent[id] = image;
+      _bytes += image?.bytes.length ?? 0;
+      while (_recent.length > _maxEntries || _bytes > _maxBytes) {
+        final removed = _recent.remove(_recent.keys.first);
+        _bytes -= removed?.bytes.length ?? 0;
+        _evict(removed);
+      }
+      if (image != null) row.show(image);
+    }
+    _schedule();
+  }
+
+  void _evict(MemoryImage? image) {
+    if (image != null) {
+      PaintingBinding.instance.imageCache.evict(image, includeLive: false);
+    }
+  }
+
+  void clear() {
+    _generation++;
+    _waiting.clear();
+    for (final image in _recent.values) {
+      _evict(image);
+    }
+    _recent.clear();
+    _bytes = 0;
+  }
+
+  void dispose() {
+    clear();
+    _read = null;
+  }
+}
+
+class _AppIcon extends StatefulWidget {
+  const _AppIcon(this.loader, this.packageName);
+
+  final _AppIconLoader? loader;
+  final String packageName;
+
+  @override
+  State<_AppIcon> createState() => _AppIconState();
+}
+
+class _AppIconState extends State<_AppIcon> {
+  MemoryImage? _image;
+
+  @override
+  void initState() {
+    super.initState();
+    _image = widget.loader?.attach(this);
+  }
+
+  void show(MemoryImage image) => setState(() => _image = image);
+
+  @override
+  void dispose() {
+    widget.loader?.detach(this);
+    super.dispose();
+  }
+
+  Widget _fallback() => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(UsqueRadii.chip),
+    ),
+    child: const Icon(LucideIcons.layers3, size: 18),
+  );
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: 36,
+    child: _image == null
+        ? _fallback()
+        : ClipRRect(
+            borderRadius: BorderRadius.circular(UsqueRadii.chip),
+            child: Image(
+              image: _image!,
+              errorBuilder: (_, _, _) => _fallback(),
+            ),
+          ),
+  );
 }

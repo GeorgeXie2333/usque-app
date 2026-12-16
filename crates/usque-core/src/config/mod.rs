@@ -723,13 +723,7 @@ impl Profile {
     }
     /// `mode` is the persisted projection of `frontends`.
     pub fn canonicalize_mode(&mut self) {
-        self.mode = if self.frontends.tunnel {
-            OperatingMode::Vpn
-        } else if self.frontends.http && !self.frontends.socks5 {
-            OperatingMode::HttpProxy
-        } else {
-            OperatingMode::Socks5
-        };
+        self.mode = self.frontends.operating_mode();
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -916,7 +910,6 @@ impl Profile {
         self.routing = self.routing.normalized()?;
         self.geo_direct_countries = normalize_geo_direct_countries(&self.geo_direct_countries)?;
         self.bypass_domains = normalize_bypass_domains(&self.bypass_domains)?;
-        self.routing.normalized()?;
         let mut seen = HashSet::new();
         self.split_exclusions = self
             .split_exclusions
@@ -948,6 +941,16 @@ pub struct FrontendSettings {
 }
 
 impl FrontendSettings {
+    pub const fn operating_mode(self) -> OperatingMode {
+        if self.tunnel {
+            OperatingMode::Vpn
+        } else if self.http && !self.socks5 {
+            OperatingMode::HttpProxy
+        } else {
+            OperatingMode::Socks5
+        }
+    }
+
     pub const fn windows_default() -> Self {
         Self {
             tunnel: true,

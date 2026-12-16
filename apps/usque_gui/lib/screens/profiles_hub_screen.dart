@@ -1588,42 +1588,124 @@ const _managedScenarioFields = {
 final _protonNameCaches = Expando<_ScenarioProtonNames>();
 
 class _ScenarioProtonNames {
-  final requests = <String, Future<Map<String, String>>>{};
+  final _profiles = <String, _ProfileServerNames>{};
+
   Future<Map<String, String>> get(
     AppController app,
     String profileId,
     String revision,
+    Set<String> ids,
   ) {
-    final key = '$profileId:$revision:${app.chainLibraryRevision}';
-    final existing = requests[key];
-    if (existing != null) return existing;
-    while (requests.length >= 32) {
-      requests.remove(requests.keys.first);
+    final library = app.chainLibraryRevision;
+    final existing = _profiles.remove(profileId);
+    final entry =
+        existing != null &&
+            existing.revision == revision &&
+            existing.library == library
+        ? existing
+        : _ProfileServerNames(revision, library);
+    _profiles[profileId] = entry;
+    if (_profiles.length > 32) _profiles.remove(_profiles.keys.first);
+    return entry.lookup(
+      app,
+      profileId,
+      ids,
+      () =>
+          app.uiVisible &&
+          app.chainLibraryRevision == library &&
+          identical(_profiles[profileId], entry),
+    );
+  }
+}
+
+/// Share one paginated read per profile revision. Collect new misses for the
+/// next pass without changing the filter halfway through the current pass.
+class _ProfileServerNames {
+  _ProfileServerNames(this.revision, this.library);
+
+  static const _limit = 64;
+  final String revision;
+  final int library;
+  final _recent = <String, String>{};
+  final _waiting = <String>{};
+  Future<Set<String>>? _reading;
+
+  Future<Map<String, String>> lookup(
+    AppController app,
+    String profileId,
+    Set<String> ids,
+    bool Function() isCurrent,
+  ) async {
+    final names = <String, String>{};
+    final missing = ids.toSet();
+    void collect(Iterable<String> checked) {
+      for (final id in checked) {
+        if (!ids.contains(id)) continue;
+        missing.remove(id);
+        final key = 'proton:$profileId:$id';
+        final name = _recent.remove(id);
+        if (name == null) {
+          names.remove(key);
+        } else {
+          _recent[id] = name;
+          names[key] = name;
+        }
+      }
     }
-    final result = () async {
+
+    collect(ids.where(_recent.containsKey));
+    while (missing.isNotEmpty) {
+      if (!isCurrent()) return {};
+      for (final id in missing) {
+        if (_waiting.length >= _limit) break;
+        _waiting.add(id);
+      }
+      final checked = await (_reading ??= _read(app, profileId, isCurrent));
+      if (!isCurrent()) return {};
+      collect(checked);
+    }
+    return names;
+  }
+
+  Future<Set<String>> _read(
+    AppController app,
+    String profileId,
+    bool Function() isCurrent,
+  ) async {
+    // Revalidate retained names in the same snapshot as the new ones.
+    final ids = {..._recent.keys, ..._waiting};
+    _waiting.clear();
+    while (ids.length > _limit) {
+      ids.remove(ids.first);
+    }
+    try {
       final nodes = await loadCachedProtonServers(
         app,
         profileId,
-        isCurrent: () => app.uiVisible,
+        isCurrent: isCurrent,
+        selectedIds: ids,
       );
-      return <String, String>{
-        for (final node in nodes)
-          if (node['id'] is String && node['name'] is String)
-            'proton:$profileId:${node['id']}': node['name'] as String,
-      };
-    }();
-    requests[key] = result;
-    unawaited(
-      result.then<void>(
-        (value) {
-          if (value.isEmpty) requests.remove(key);
-        },
-        onError: (Object _) {
-          requests.remove(key);
-        },
-      ),
-    );
-    return result;
+      if (!isCurrent()) {
+        _waiting.clear();
+      } else {
+        final found = <String, String>{
+          for (final node in nodes)
+            if (node['id'] is String && node['name'] is String)
+              node['id'] as String: node['name'] as String,
+        };
+        _recent.clear();
+        for (final id in ids) {
+          if (found[id] case final name?) _recent[id] = name;
+        }
+      }
+      return ids;
+    } on Object {
+      _waiting.clear();
+      rethrow;
+    } finally {
+      _waiting.removeAll(ids);
+      _reading = null;
+    }
   }
 }
 
@@ -1644,6 +1726,7 @@ Future<Map<String, String>> scenarioExitNames(
   }
   final cache = _protonNameCaches[app] ??= _ScenarioProtonNames();
   final profiles = <String, String>{};
+  final serverIds = <String, Set<String>>{};
   for (final value in settings) {
     final exit = scenarioMap(value['chain_exit']);
     if (exit['source'] == 'proton_vpn' &&
@@ -1651,12 +1734,21 @@ Future<Map<String, String>> scenarioExitNames(
         exit['revision'] is String &&
         exit['proton_server_id'] is String &&
         (exit['proton_server_id'] as String).isNotEmpty) {
-      profiles[exit['profile_id'] as String] = exit['revision'] as String;
+      final id = exit['profile_id'] as String;
+      profiles[id] = exit['revision'] as String;
+      (serverIds[id] ??= <String>{}).add(exit['proton_server_id'] as String);
     }
   }
   for (final profile in profiles.entries) {
     try {
-      names.addAll(await cache.get(app, profile.key, profile.value));
+      names.addAll(
+        await cache.get(
+          app,
+          profile.key,
+          profile.value,
+          serverIds[profile.key]!,
+        ),
+      );
     } on Object {
       /* Keep a visible unavailable label; never show a raw server ID. */
     }

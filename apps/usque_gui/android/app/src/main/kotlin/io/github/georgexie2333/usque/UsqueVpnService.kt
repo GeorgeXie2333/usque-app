@@ -120,7 +120,7 @@ class UsqueVpnService : VpnService() {
             captureLogContext = ::currentLogContext,
             suspendSession = {
                 nativeRuntimeActive.set(false)
-                connectionGeneration.incrementAndGet()
+                advanceConnectionGeneration()
                 stopStatusTask()
                 diagnosticProbes.cancel()
                 NativeEngine.cancel()
@@ -150,14 +150,15 @@ class UsqueVpnService : VpnService() {
         )
     private val clearAllRequested = AtomicBoolean()
     private val activeProfileJson = AtomicReference<String?>(null)
-    private val settingsExecutor = Executors.newSingleThreadExecutor()
+    private val settingsExecutor = NetworkSettingsExecutor()
     private val subscriptionExecutor =
         Executors.newCachedThreadPool { task ->
             Thread(task, "usque-android-sub").apply { isDaemon = true }
         }
     private val handoffDirectory: File by lazy { LargeIpcPayload.directory(this) }
     private val settingsApplication = NetworkSettingsApplicationTracker()
-    private var settingsStateJson: String? = null
+    private val settingsPublication = NetworkSettingsPublication()
+    private val settingsFlags = NetworkSettingsFlags()
     private var settingsUncertain = false
 
     @Volatile private var runtimeReconfigureInFlight = false
@@ -270,7 +271,7 @@ class UsqueVpnService : VpnService() {
                         message.replyTo?.let { client ->
                             if (!eventClients.contains(client)) eventClients += client
                             sendEvent(client)
-                            settingsStateJson?.let { json ->
+                            settingsPublication.current()?.let { json ->
                                 sendSettings(client, Message.obtain(null, MSG_SETTINGS_EVENT), json)
                             }
                         }
@@ -670,12 +671,13 @@ class UsqueVpnService : VpnService() {
         subscriptionRefreshTask?.cancel(false)
         accountHandoff.disconnect()
         networkMonitor.cancelScheduledSelection()
-        connectionGeneration.incrementAndGet()
+        advanceConnectionGeneration()
         settingsApplication.cancel()
         networkMonitor.bumpGeneration()
         activeProfileJson.set(null)
         activeMode.set(null)
         nativeRuntimeActive.set(false)
+        confirmedSettingsProfile = null
         stopStatusTask()
         eventClients.clear()
         NativeEngine.cancel()
@@ -793,7 +795,7 @@ class UsqueVpnService : VpnService() {
         val previousLogContext = currentLogContext()
         nativeRuntimeActive.set(false)
         stopStatusTask()
-        val generation = connectionGeneration.incrementAndGet()
+        val generation = advanceConnectionGeneration()
         settingsUncertain = false
         runtimeReconfigureInFlight = false
         if (settingsToken != null &&
@@ -965,7 +967,7 @@ class UsqueVpnService : VpnService() {
         sessionNetworkRecovery.cancel()
         nativeRuntimeActive.set(false)
         stopStatusTask()
-        val generation = connectionGeneration.incrementAndGet()
+        val generation = advanceConnectionGeneration()
         settingsApplication.cancel()
         runtimeReconfigureInFlight = false
         diagnosticProbes.cancel()
@@ -1065,6 +1067,8 @@ class UsqueVpnService : VpnService() {
         }
         // Disconnect bumps this; JNI continuations must not reconnect a stopped session.
         val generation = connectionGeneration.get()
+        settingsExecutor.barrier()
+        settingsPublication.retryDelivery()
         runtimeReconfigureInFlight = true
         request.data.putLong("runtime_reconfigure_generation", generation)
         activeProfileJson.set(profileJson)
@@ -2072,7 +2076,7 @@ class UsqueVpnService : VpnService() {
         lastTunIdentity.set(null)
         pendingTunRestart = TunRestartDecision.TEARDOWN
         val previousLogContext = currentLogContext()
-        val generation = connectionGeneration.incrementAndGet()
+        val generation = advanceConnectionGeneration()
         settingsApplication.cancel()
         runtimeReconfigureInFlight = false
         networkMonitor.bumpGeneration()
@@ -2142,7 +2146,7 @@ class UsqueVpnService : VpnService() {
         sessionNetworkRecovery.cancel()
         accountHandoff.disconnect()
         val previousLogContext = currentLogContext()
-        val generation = connectionGeneration.incrementAndGet()
+        val generation = advanceConnectionGeneration()
         settingsApplication.cancel()
         networkMonitor.bumpGeneration()
         activeProfileJson.set(null)
@@ -2189,7 +2193,7 @@ class UsqueVpnService : VpnService() {
                                         )
                                         return@logCleared
                                     }
-                                    settingsStateJson = null
+                                    settingsPublication.clear()
                                     confirmedSettingsProfile = null
                                     settingsUncertain = false
                                     runtimeReconfigureInFlight = false
@@ -2660,8 +2664,7 @@ class UsqueVpnService : VpnService() {
         val running =
             (snapshotState.phase == "connected" || snapshotState.phase == "degraded") &&
                 nativeRuntimeActive.get() && profile != null
-        val observedProfile = if (running) JSONObject(profile) else null
-        val tunnelEnabled = observedProfile != null && VpnReconfigure.tunnelFrontendEnabled(observedProfile)
+        val tunnelEnabled = running && settingsFlags.read(generation, profile)?.tunnel == true
         val stable = running && (!tunnelEnabled || tunnel.get()?.fileDescriptor?.valid() == true)
         if (stable && tunnelEnabled) {
             // A successful hot change may reuse the TUN. Only confirmed native
@@ -2673,51 +2676,59 @@ class UsqueVpnService : VpnService() {
         val application = settingsApplication.current(generation)
         val failed = application != null && snapshotState.phase == "error"
         if (application != null && !stable && !failed) return
-        val command =
-            if (failed) {
+        val needsConfirmation = stable && profile != confirmedSettingsProfile
+        if (failed) {
+            settingsUncertain = true
+            val requestedGate = profile?.let { ChainProfileFields.selection(JSONObject(it)) }
+            val confirmedGate =
+                confirmedSettingsProfile?.let {
+                    ChainProfileFields.selection(JSONObject(it))
+                }
+            if (requestedGate == confirmedGate) activeProfileJson.set(confirmedSettingsProfile)
+        } else if (needsConfirmation) {
+            if (!recoveryPreferences.edit().putString(RECOVERY_PROFILE, profile).commit()) {
                 settingsUncertain = true
-                val requestedGate = profile?.let { ChainProfileFields.selection(JSONObject(it)) }
-                val confirmedGate =
-                    confirmedSettingsProfile?.let {
-                        ChainProfileFields.selection(JSONObject(it))
-                    }
-                if (requestedGate == confirmedGate) activeProfileJson.set(confirmedSettingsProfile)
-                JSONObject()
-                    .put("command", "failed")
-                    .put("operation_id", application.operationId)
-                    .put("session_id", generation.toString())
             } else {
-                if (stable && profile != confirmedSettingsProfile) {
-                    if (!recoveryPreferences.edit().putString(RECOVERY_PROFILE, profile).commit()) {
-                        settingsUncertain = true
-                    } else {
-                        confirmedSettingsProfile = profile
-                    }
-                }
-                JSONObject()
-                    .put("command", "observe")
-                    .put("profile", if (stable) observedProfile else JSONObject.NULL)
-                    .put("session_id", generation.toString())
-                    .put("applying", false)
-                    .put("unconfirmed", settingsUncertain)
-            }
-        if (application != null) settingsApplication.finish(application.token, generation)
-        settingsExecutor.execute {
-            val json = runCatching { NativeEngine.networkSettings(settingsPath, command.toString()) }.getOrNull()
-            mainHandler.post {
-                if (isCurrent(generation) && (application == null || settingsApplication.isLatest(application.token)) &&
-                    json != null
-                ) {
-                    publishSettings(json)
-                }
+                confirmedSettingsProfile = profile
             }
         }
+        val passive = stable && application == null && !needsConfirmation && !settingsUncertain
+        val previous = if (passive) settingsPublication.previous else null
+        val token = settingsApplication.latestToken
+        val observation =
+            NetworkSettingsObservation(
+                generation,
+                if (stable) profile else null,
+                if (failed) requireNotNull(application.operationId) else null,
+                settingsUncertain,
+                previous,
+            )
+        if (application != null) settingsApplication.finish(application.token, generation)
+        val task =
+            Runnable {
+                if (passive && (!isCurrent(generation) || activeProfileJson.get() !== profile)) return@Runnable
+                val json = runCatching { NativeEngine.networkSettings(settingsPath, observation.command()) }.getOrNull()
+                mainHandler.post {
+                    if (!isCurrent(generation) || !settingsApplication.isLatest(token)) return@post
+                    if (passive && (activeProfileJson.get() !== profile || runtimeReconfigureInFlight)) return@post
+                    if (json == null) {
+                        settingsPublication.retryDelivery()
+                    } else {
+                        publishSettings(json, passive, previous)
+                    }
+                }
+            }
+        settingsExecutor.observe(generation, if (passive) profile else null, task)
     }
 
-    private fun publishSettings(json: String) {
-        settingsStateJson = json
+    private fun publishSettings(
+        json: String,
+        passive: Boolean = false,
+        previous: NetworkSettingsPublication.Version? = null,
+    ) {
+        val event = settingsPublication.accept(json, passive, previous) ?: return
         eventClients.toList().forEach { client ->
-            sendSettings(client, Message.obtain(null, MSG_SETTINGS_EVENT), json)
+            sendSettings(client, Message.obtain(null, MSG_SETTINGS_EVENT), event)
         }
     }
 
@@ -2738,6 +2749,7 @@ class UsqueVpnService : VpnService() {
             requireNotNull(client).send(message)
         } catch (_: Exception) {
             handoff?.let { LargeIpcPayload.discard(listOf(it)) }
+            if (message.what == MSG_SETTINGS_EVENT) settingsPublication.retryDelivery()
         }
     }
 
@@ -3014,9 +3026,8 @@ class UsqueVpnService : VpnService() {
         }
         // Observation can roll back a rejected profile. Read the resulting profile
         // once so both protection flags describe the same configuration.
-        val profile = activeProfileJson.get()?.let { runCatching { JSONObject(it) }.getOrNull() }
-        val tunnelEnabled =
-            profile != null && runCatching { VpnReconfigure.tunnelFrontendEnabled(profile) }.getOrDefault(false)
+        val flags = runCatching { settingsFlags.read(connectionGeneration.get(), activeProfileJson.get()) }.getOrNull()
+        val tunnelEnabled = flags?.tunnel == true
         if (ContinuousConnectionIntent.ready(
                 snapshotState.phase,
                 nativeRuntimeActive.get(),
@@ -3026,7 +3037,7 @@ class UsqueVpnService : VpnService() {
             )
         ) {
             sessionNetworkRecovery.connected()
-            snapshotState.killSwitchEnabled = tunnelEnabled && profile.optBoolean("kill_switch")
+            snapshotState.killSwitchEnabled = tunnelEnabled && flags.killSwitch
             if (!tunnelEnabled && accountHandoff.retained) {
                 tunnel.get()?.let { closeOwnedTun(connectionGeneration.get(), it) }
             }
@@ -3099,7 +3110,7 @@ class UsqueVpnService : VpnService() {
         snapshotState.failure = reason.details
         // Persist a failed settings application before retiring its generation.
         observeNetworkSettings()
-        val generation = connectionGeneration.incrementAndGet()
+        val generation = advanceConnectionGeneration()
         settingsApplication.cancel()
         runtimeReconfigureInFlight = false
         nativeRuntimeActive.set(false)
@@ -3342,6 +3353,12 @@ class UsqueVpnService : VpnService() {
         notifyTileStateChanged()
     }
 
+    /** A late registration must never replay the retiring session's applied settings. */
+    private fun advanceConnectionGeneration(): Long {
+        settingsPublication.clear()
+        return connectionGeneration.incrementAndGet()
+    }
+
     private fun isCurrent(generation: Long): Boolean = !destroyed && connectionGeneration.get() == generation
 
     @Keep
@@ -3438,6 +3455,8 @@ class UsqueVpnService : VpnService() {
             return
         }
         val generation = connectionGeneration.get()
+        settingsExecutor.barrier()
+        settingsPublication.retryDelivery()
         runtimeReconfigureInFlight = true
         engineExecutor.execute {
             var applied: String? = null

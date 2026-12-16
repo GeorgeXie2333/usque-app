@@ -1,5 +1,5 @@
 //! Device-wide application routing. Order is presentation-only.
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
@@ -69,25 +69,33 @@ impl RoutingSettings {
                     .map(|net| canonical_network(net).to_string()),
             }
             .ok_or(ConfigError::InvalidRoutingRule(rule.id))?;
-            let key = (rule.kind, target.clone());
-            if let Some(&index) = targets.get(&key) {
-                let existing: &RoutingRule = &rules[index];
-                if existing.action != rule.action {
-                    return Err(ConfigError::RoutingConflict(existing.id, rule.id));
+            let slot = match targets.entry((rule.kind, target)) {
+                Entry::Occupied(entry) => {
+                    let existing: &RoutingRule = &rules[*entry.get()];
+                    if existing.action != rule.action {
+                        return Err(ConfigError::RoutingConflict(existing.id, rule.id));
+                    }
+                    continue;
                 }
-                continue;
-            }
+                Entry::Vacant(slot) => slot,
+            };
             let count = &mut counts[usize::from(rule.kind == RoutingMatch::Cidr)];
             *count += 1;
-            target_bytes += target.len();
+            target_bytes += slot.key().1.len();
             if *count > MAX_ROUTING_RULES_PER_KIND || target_bytes > MAX_ROUTING_TARGET_BYTES {
                 return Err(ConfigError::RoutingLimit);
             }
-            targets.insert(key, rules.len());
+            slot.insert(rules.len());
             rules.push(RoutingRule {
-                target,
-                ..rule.clone()
+                id: rule.id,
+                kind: rule.kind,
+                target: String::new(),
+                action: rule.action,
             });
+        }
+        // The duplicate index owns each canonical string until validation finishes.
+        for ((_, target), index) in targets {
+            rules[index].target = target;
         }
         Ok(Self {
             rules,
@@ -298,6 +306,38 @@ mod tests {
         assert_eq!(normalized.rules.len(), 1);
         assert_eq!(normalized.rules[0].id, first.id);
         assert!(normalized.ads_enabled);
+    }
+
+    #[test]
+    fn normalization_keeps_first_id_order_and_checks_even_merged_ids() {
+        let mut settings = RoutingSettings {
+            rules: vec![
+                rule("192.0.2.9/24", RoutingAction::Reject),
+                rule("BÜCHER.example.", RoutingAction::Direct),
+                rule("192.0.2.0/24", RoutingAction::Reject),
+                rule("xn--bcher-kva.example", RoutingAction::Direct),
+                rule("2001:db8::1", RoutingAction::Proxy),
+            ],
+            ads_enabled: true,
+        };
+        let result = settings.normalized().unwrap();
+        assert_eq!(result.normalized().unwrap(), result);
+        assert_eq!(result.rules.len(), 3);
+        for (actual, (index, target)) in result.rules.iter().zip([
+            (0, "192.0.2.0/24"),
+            (1, "xn--bcher-kva.example"),
+            (4, "2001:db8::1/128"),
+        ]) {
+            assert_eq!(actual.target, target);
+            assert_eq!(actual.id, settings.rules[index].id);
+            assert_eq!(actual.action, settings.rules[index].action);
+        }
+        let merged_id = settings.rules[2].id;
+        settings.rules[4].id = merged_id;
+        assert_eq!(
+            settings.normalized(),
+            Err(ConfigError::InvalidRoutingRule(merged_id))
+        );
     }
 
     #[test]
