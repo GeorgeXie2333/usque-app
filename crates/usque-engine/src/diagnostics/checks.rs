@@ -674,6 +674,35 @@ impl PassiveCheck {
             Kind::KillSwitch if !context.kill_switch_expected => {
                 skipped(self, "diagnostic_kill_switch_disabled", "not_configured")
             }
+            Kind::KillSwitch if windows_without_protected_session(context) => {
+                if context
+                    .platform_state
+                    .as_ref()
+                    .is_some_and(|state| state.pending_cleanup)
+                    || context.connection.error.as_ref().is_some_and(|error| {
+                        error.retryable
+                            && matches!(
+                                error.code,
+                                usque_core::ErrorCode::WindowsRecoveryTimeout
+                                    | usque_core::ErrorCode::WindowsRecoveryFailed
+                            )
+                    })
+                {
+                    warning(
+                        self,
+                        TransportFailureCode::PlatformRecoveryPending,
+                        TransportStage::PlatformRecovery,
+                        "diagnostic_recovery_journal_pending_cleanup",
+                        "inspect_platform_state",
+                    )
+                } else {
+                    skipped(
+                        self,
+                        "diagnostic_kill_switch_actual_state_unknown",
+                        "no_active_tunnel",
+                    )
+                }
+            }
             Kind::KillSwitch if context.connection.kill_switch_state != KillSwitchState::Active => {
                 failed(
                     self,
@@ -684,8 +713,7 @@ impl PassiveCheck {
             }
             Kind::KillSwitch
                 if context.platform_state.as_ref().is_some_and(|state| {
-                    state.actual_wfp_state != "unknown"
-                        && state.actual_wfp_state == state.expected_wfp_state
+                    wfp_observed(state) && state.actual_wfp_state == state.expected_wfp_state
                 }) =>
             {
                 passed(
@@ -696,8 +724,7 @@ impl PassiveCheck {
             }
             Kind::KillSwitch
                 if context.platform_state.as_ref().is_some_and(|state| {
-                    state.actual_wfp_state != "unknown"
-                        && state.actual_wfp_state != state.expected_wfp_state
+                    wfp_observed(state) && state.actual_wfp_state != state.expected_wfp_state
                 }) =>
             {
                 failed(
@@ -1196,6 +1223,46 @@ fn fallback_event_permitted(event: &usque_transport::ConnectionEvent) -> bool {
     } else {
         failure.fallback_allowed
     }
+}
+
+fn wfp_observed(state: &PlatformState) -> bool {
+    !matches!(state.actual_wfp_state.as_str(), "" | "unknown")
+        && !matches!(state.expected_wfp_state.as_str(), "" | "unknown")
+}
+
+// Cold Windows recovery can publish Reconnecting before Prepare. The saved
+// preference alone says nothing about whether a guard should already exist.
+fn windows_without_protected_session(context: &DiagnosticContext) -> bool {
+    let snapshot = &context.connection;
+    context.operating_system == "windows"
+        && matches!(
+            snapshot.kill_switch_state,
+            KillSwitchState::NotApplicable | KillSwitchState::Inactive
+        )
+        && !matches!(
+            snapshot.phase,
+            ConnectionPhase::Connected | ConnectionPhase::Degraded
+        )
+        && !(snapshot.phase == ConnectionPhase::Reconnecting && snapshot.transport.is_some())
+        && !snapshot.frontends.iter().any(|frontend| {
+            frontend.kind == FrontendKind::Tunnel
+                && matches!(
+                    frontend.phase,
+                    FrontendPhase::Active | FrontendPhase::Degraded | FrontendPhase::Reconnecting
+                )
+        })
+        && !snapshot.failure.as_ref().is_some_and(|failure| {
+            matches!(
+                failure.code,
+                TransportFailureCode::KillSwitchApplyFailed
+                    | TransportFailureCode::KillSwitchStateMismatch
+            )
+        })
+        && !context.platform_state.as_ref().is_some_and(|state| {
+            state.packet_session_active
+                || state.active_tunnel_lease
+                || (wfp_observed(state) && state.expected_wfp_state != state.actual_wfp_state)
+        })
 }
 
 fn connected_or_reconnecting(snapshot: &ConnectionSnapshot) -> bool {
@@ -1751,6 +1818,89 @@ mod tests {
                 Some(TransportFailureCode::PlatformRecoveryPending)
             );
         }
+    }
+
+    #[test]
+    fn windows_kill_switch_does_not_require_protection_before_a_tunnel_exists() {
+        let mut context = context_with_unknown_platform_state();
+        context.platform_state = None;
+        let check = check(PassiveCheckKind::KillSwitch);
+        for phase in [
+            ConnectionPhase::Disconnected,
+            ConnectionPhase::Preparing,
+            ConnectionPhase::ConnectingHttp3,
+            ConnectionPhase::ConnectingHttp2,
+            ConnectionPhase::Disconnecting,
+            ConnectionPhase::Error,
+        ] {
+            context.connection = ConnectionSnapshot {
+                phase,
+                ..Default::default()
+            };
+            let finding = check.evaluate(&context);
+            assert_eq!(finding.status, DiagnosticCheckStatus::Skipped, "{phase:?}");
+            assert!(finding.failure.is_none());
+        }
+        context.connection.error = Some(usque_core::ConnectionError {
+            code: usque_core::ErrorCode::WindowsRecoveryTimeout,
+            message: "private".to_owned(),
+            retryable: true,
+        });
+        for sampled in [false, true] {
+            context.platform_state = sampled.then(|| PlatformState {
+                pending_cleanup: true,
+                expected_wfp_state: "not_expected".to_owned(),
+                actual_wfp_state: "unknown".to_owned(),
+                ..Default::default()
+            });
+            let finding = check.evaluate(&context);
+            assert_eq!(finding.status, DiagnosticCheckStatus::Warning);
+            assert!(!serde_json::to_string(&finding).unwrap().contains("private"));
+            let failure = finding.failure.unwrap();
+            assert_eq!(failure.code, TransportFailureCode::PlatformRecoveryPending);
+            assert_eq!(failure.stage, TransportStage::PlatformRecovery);
+            assert!(failure.retryable);
+            assert!(!failure.fallback_allowed);
+        }
+        context.connection = ConnectionSnapshot {
+            phase: ConnectionPhase::Reconnecting,
+            ..Default::default()
+        };
+        assert_eq!(
+            check.evaluate(&context).failure.unwrap().stage,
+            TransportStage::PlatformRecovery
+        );
+    }
+
+    #[test]
+    fn windows_kill_switch_still_fails_for_live_tunnels_and_explicit_errors() {
+        let mut context = context_with_unknown_platform_state();
+        let check = check(PassiveCheckKind::KillSwitch);
+        let mismatch = |context: &DiagnosticContext| {
+            let finding = check.evaluate(context);
+            assert_eq!(finding.status, DiagnosticCheckStatus::Failed);
+            let failure = finding.failure.unwrap();
+            assert_eq!(failure.code, TransportFailureCode::KillSwitchStateMismatch);
+            assert!(!failure.retryable && !failure.fallback_allowed);
+        };
+        context.platform_state.as_mut().unwrap().pending_cleanup = true;
+        context.connection.kill_switch_state = KillSwitchState::Inactive;
+        for phase in [ConnectionPhase::Connected, ConnectionPhase::Degraded] {
+            context.connection.phase = phase;
+            mismatch(&context);
+        }
+        context.connection.phase = ConnectionPhase::Reconnecting;
+        context.connection.transport = Some(Transport::Http3);
+        mismatch(&context);
+        context.connection = ConnectionSnapshot {
+            phase: ConnectionPhase::Error,
+            kill_switch_state: KillSwitchState::Error,
+            ..Default::default()
+        };
+        mismatch(&context);
+        context.connection.kill_switch_state = KillSwitchState::NotApplicable;
+        context.platform_state.as_mut().unwrap().actual_wfp_state = "inactive".to_owned();
+        mismatch(&context);
     }
 
     #[test]

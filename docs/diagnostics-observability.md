@@ -60,6 +60,12 @@ skipped without an Agent observation. Kill Switch and interface DNS are
 expected only for TUN sessions; proxy-only sessions report Kill Switch as not
 applicable and skip the DNS path check.
 
+On Windows a saved Kill Switch preference does not require an active guard
+before a tunnel exists. A retryable recovery timeout or pending cleanup at
+that point reports `PLATFORM_RECOVERY_PENDING` at the platform recovery stage.
+An idle profile skips the check. A live session with missing protection, an
+explicit guard error or a verified WFP mismatch still fails the check.
+
 [diagnostics-contract.json](../proto/usque/diagnostics-contract.json) defines
 stable check IDs, failure/event codes, summary/remediation keys, evidence keys
 and fact tokens. [The generator](../tool/generate_diagnostics_contract.py)
