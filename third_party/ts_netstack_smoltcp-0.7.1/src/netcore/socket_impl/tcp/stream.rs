@@ -127,6 +127,13 @@ impl Netstack {
                 }
             }
 
+            TcpStreamCommand::ShutdownWrite => {
+                // A reader can outlive TIME_WAIT. Until its owner is dropped,
+                // its handle must not be recycled for a different connection.
+                self.socket_set.get_mut::<tcp::Socket>(handle.unwrap()).close();
+                Response::Ok
+            }
+
             TcpStreamCommand::Close | TcpStreamCommand::Abort => {
                 let handle = handle.unwrap();
 
@@ -149,21 +156,22 @@ impl Netstack {
     /// Drop all TCP sockets that have finished closing.
     #[tracing::instrument(skip_all)]
     pub(crate) fn drain_tcp_closes(&mut self) {
-        let pending = core::mem::take(&mut self.pending_tcp_closes);
-        for handle in pending {
+        let mut pending = core::mem::take(&mut self.pending_tcp_closes);
+        pending.retain(|&handle| {
             let Some(sock) = self.socket_set.try_get::<tcp::Socket>(handle) else {
-                continue;
+                return false;
             };
-            let state = sock.state();
-
-            let should_remove = state == tcp::State::Closed && !self.owned_by_once_listener(handle);
-            if should_remove {
-                self.socket_set.remove(handle);
-                self.release_tcp_buffer_allocation(handle);
-            } else {
-                self.pending_tcp_closes.push(handle);
+            if sock.state() != tcp::State::Closed || self.owned_by_once_listener(handle) {
+                return true;
             }
+            self.socket_set.remove(handle);
+            self.release_tcp_buffer_allocation(handle);
+            false
+        });
+        if let Some(metrics) = &self.config.tcp_buffer_metrics {
+            metrics.update_pending_closes(pending.len());
         }
+        self.pending_tcp_closes = pending;
     }
 
     fn check_conn(&mut self, handle: SocketHandle, orig_cmd: TcpStreamCommand) -> Response {

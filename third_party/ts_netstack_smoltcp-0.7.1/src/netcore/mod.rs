@@ -385,7 +385,8 @@ impl Netstack {
             }
         }
 
-        if changed {
+        // Timer expiry can close a socket even when egress emits no packet.
+        if !self.pending_tcp_closes.is_empty() {
             self.drain_tcp_closes();
         }
 
@@ -676,8 +677,12 @@ where
             }
         }
 
-        if progress_made {
+        // TIME_WAIT expiry does not have to emit a packet. Reclaim closed
+        // sockets after egress without signalling a spurious I/O wakeup.
+        if (progress_made || *egress_done) && !stack.pending_tcp_closes.is_empty() {
             stack.drain_tcp_closes();
+        }
+        if progress_made {
             Poll::Ready(())
         } else {
             Poll::Pending
