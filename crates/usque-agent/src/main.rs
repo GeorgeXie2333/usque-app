@@ -129,6 +129,7 @@ mod windows_main {
         windows::{
             auth::{CallerPolicy, SignerFingerprint},
             backend::WindowsBackend,
+            network,
             server::{
                 AGENT_PIPE_NAME, AgentService, ServeExit, ShutdownReason, serve_until_ready,
                 validate_pipe_creation,
@@ -393,6 +394,11 @@ mod windows_main {
                 "Agent configuration, pinned Wintun library, recovery journal, and pipe ACL are valid"
             );
             return Ok(());
+        }
+        match network::remove_stale_direct_host_routes() {
+            Ok(0) => {}
+            Ok(removed) => info!(removed, "removed leftover direct-egress host routes"),
+            Err(error) => warn!(%error, "could not sweep leftover direct-egress host routes"),
         }
 
         let start_mode: Arc<dyn ServiceStartModeController> = if manages_service_mode {

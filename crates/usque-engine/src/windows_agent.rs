@@ -808,8 +808,14 @@ impl WindowsVpnSocketProtector {
         stage: &'static str,
         error: WindowsVpnError,
     ) -> String {
-        if matches!(&error, WindowsVpnError::Remote { code, .. } if code == "AGENT_STALE_GENERATION")
-        {
+        if matches!(
+            &error,
+            WindowsVpnError::Remote { code, .. }
+                if matches!(
+                    code.as_str(),
+                    "AGENT_STALE_GENERATION" | "AGENT_PHYSICAL_NETWORK_OFFLINE"
+                )
+        ) {
             // A stale exact-generation request never authorizes the rejected
             // socket or candidate set. Refresh the cached snapshot immediately
             // so migration observes the newer generation without waiting for
@@ -821,15 +827,6 @@ impl WindowsVpnSocketProtector {
     }
 
     fn socket_setup_error(&self, stage: &'static str, error: WindowsVpnError) -> String {
-        if matches!(&error, WindowsVpnError::Remote { code, .. }
-            if matches!(code.as_str(), "AGENT_PHYSICAL_NETWORK_OFFLINE" | "AGENT_PHYSICAL_NETWORK_UNAVAILABLE"))
-        {
-            // A read-only path observation can fail during socket setup before
-            // the periodic observer sees it. Invalidate the stale lease snapshot
-            // immediately; genuine WFP/protection denials retain their errors.
-            self.observe_physical_error(&error);
-            return STALE_GENERATION_REASON.to_owned();
-        }
         socket_lease_error(stage, error)
     }
 }
@@ -5308,9 +5305,11 @@ impl WindowsVpnError {
                 "AGENT_RECOVERY_CONFLICT" => "AGENT_RECOVERY_CONFLICT",
                 "AGENT_OWNER_MISMATCH" => "AGENT_OWNER_MISMATCH",
                 "AGENT_DIRECT_EGRESS_FAILED" => "AGENT_DIRECT_EGRESS_FAILED",
+                "AGENT_DIRECT_EGRESS_ROUTE_FAILED" => "AGENT_DIRECT_EGRESS_ROUTE_FAILED",
                 "AGENT_DIRECT_EGRESS_UNAVAILABLE" => "AGENT_DIRECT_EGRESS_UNAVAILABLE",
                 "AGENT_DIRECT_EGRESS_NOT_READY" => "AGENT_DIRECT_EGRESS_NOT_READY",
                 "AGENT_DIRECT_EGRESS_LIMIT" => "AGENT_DIRECT_EGRESS_LIMIT",
+                "AGENT_DIRECT_FAMILY_UNAVAILABLE" => "AGENT_DIRECT_FAMILY_UNAVAILABLE",
                 "AGENT_INVALID_DIRECT_EGRESS" => "AGENT_INVALID_DIRECT_EGRESS",
                 "AGENT_PHYSICAL_NETWORK_UNAVAILABLE" => "AGENT_PHYSICAL_NETWORK_UNAVAILABLE",
                 "AGENT_PHYSICAL_NETWORK_OFFLINE" => "AGENT_PHYSICAL_NETWORK_OFFLINE",
@@ -7032,9 +7031,11 @@ mod tests {
             for code in [
                 "AGENT_OWNER_MISMATCH",
                 "AGENT_DIRECT_EGRESS_FAILED",
+                "AGENT_DIRECT_EGRESS_ROUTE_FAILED",
                 "AGENT_DIRECT_EGRESS_NOT_READY",
                 "AGENT_DIRECT_EGRESS_UNAVAILABLE",
                 "AGENT_DIRECT_EGRESS_LIMIT",
+                "AGENT_DIRECT_FAMILY_UNAVAILABLE",
                 "AGENT_INVALID_DIRECT_EGRESS",
                 "AGENT_PHYSICAL_NETWORK_UNAVAILABLE",
                 "AGENT_WFP_PROVIDER_NOT_FOUND",
@@ -7212,6 +7213,19 @@ mod tests {
             physical_watch: tokio::sync::watch::channel(PhysicalNetworkSnapshot::default()).0,
         };
         let mut observations = protector.subscribe_physical_network().unwrap();
+        let generation = protector.network_generation();
+        assert_ne!(
+            protector.socket_setup_error(
+                "ACQUIRE_DIRECT_EGRESS",
+                WindowsVpnError::Remote {
+                    code: "AGENT_PHYSICAL_NETWORK_UNAVAILABLE".into(),
+                    message: "target family unavailable".into(),
+                    retryable: true,
+                }
+            ),
+            STALE_GENERATION_REASON
+        );
+        assert_eq!(protector.network_generation(), generation);
         protector.observe_physical_snapshot(&PhysicalNetworkInfo {
             generation: 1,
             interfaces: vec![agent_v1::PhysicalInterface {
@@ -7245,7 +7259,8 @@ mod tests {
         assert!(unknown.generation > offline.generation);
         protector.observe_physical_error(&WindowsVpnError::RpcTimeout);
         assert!(!observations.has_changed().unwrap());
-        assert_eq!(
+        let generation = protector.network_generation();
+        assert_ne!(
             protector.socket_setup_error(
                 "VERIFY_PHYSICAL_NETWORK",
                 WindowsVpnError::Remote {
@@ -7256,6 +7271,7 @@ mod tests {
             ),
             STALE_GENERATION_REASON
         );
+        assert_eq!(protector.network_generation(), generation);
         assert_ne!(
             protector.socket_setup_error(
                 "ACQUIRE_DIRECT_EGRESS",
