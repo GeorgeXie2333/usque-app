@@ -15,6 +15,61 @@ use crate::journal::RecoveryPhase;
 pub const SERVICE_NAME: &str = "UsqueAgent";
 pub const PRESHUTDOWN_TIMEOUT_MS: u32 = 30_000;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NetworkSetup {
+    Stopping,
+    Requested,
+    AlreadyActive,
+}
+
+/// Ask Windows to process pending network setup work. This is a fixed local
+/// system service. Never change its start type, stop it or pass it arguments.
+/// A successful request does not establish that any interface was removed.
+pub(super) fn request_network_setup() -> io::Result<NetworkSetup> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_SERVICE_ALREADY_RUNNING,
+        System::Services::{
+            QueryServiceStatus, SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_STATUS,
+            SERVICE_STOP_PENDING, SERVICE_STOPPED, StartServiceW,
+        },
+    };
+    // SAFETY: null names select the local SCM. Both handles are checked
+    // and closed by their owners, including on the query and start errors.
+    let manager = OwnedServiceHandle::new(unsafe {
+        OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT)
+    })?;
+    // SAFETY: the service name is a static nul-terminated UTF-16 literal.
+    let service = OwnedServiceHandle::new(unsafe {
+        OpenServiceW(
+            manager.0,
+            windows_sys::core::w!("NetSetupSvc"),
+            SERVICE_QUERY_STATUS | SERVICE_START,
+        )
+    })?;
+    let mut status = SERVICE_STATUS::default();
+    // SAFETY: the handle grants status queries and the output is writable.
+    if unsafe { QueryServiceStatus(service.0, &mut status) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    match status.dwCurrentState {
+        SERVICE_STOP_PENDING => return Ok(NetworkSetup::Stopping),
+        SERVICE_STOPPED => {}
+        _ => return Ok(NetworkSetup::AlreadyActive),
+    }
+    // SAFETY: the handle grants start access. No arguments are supplied.
+    if unsafe { StartServiceW(service.0, 0, ptr::null()) } != 0 {
+        return Ok(NetworkSetup::Requested);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_SERVICE_ALREADY_RUNNING as i32) {
+        // Another caller won the race after the status query. This pass
+        // already issued its one request and must only observe from now on.
+        Ok(NetworkSetup::Requested)
+    } else {
+        Err(error)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceStartMode {
     Auto,

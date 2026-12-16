@@ -201,6 +201,26 @@ Agents without device-reuse capability require a matching application/Agent
 update. New TUN requests cannot fall back to the old per-connection device
 path. Do not delete the recovery journal to bypass an error.
 
+### Wintun retirement after a long session
+
+Windows can finish removing the Wintun PnP instance while the exact
+interface remains in `GetIfTable2`. On Windows 11 build 26300.9457 this
+also occurred with a bare adapter after the Windows Network Setup Service
+(`NetSetupSvc`) stopped on idle. Starting that service on demand cleared the
+rows without opening another adapter. A successful device uninstall, absent
+IPv4 and IPv6 bindings, or a down interface with unknown media state cannot
+establish that retirement is complete.
+
+During removal and recovery the Agent first allows two seconds for normal
+cleanup. If the exact PnP instance is absent and the journaled interface
+still matches, the Agent checks the local `NetSetupSvc` status. It can request
+one [demand start](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-startservicew)
+per pass when the service is stopped. It never stops the service, changes
+its configuration or reopens Wintun. Service startup alone cannot clear a
+receipt. Both the interface and the PnP instance must disappear within the
+existing confirmation process. If Windows cannot finish cleanup, the Agent
+retains the receipt for recovery. Passive diagnostics never start the service.
+
 The active tunnel pipe can close before an intentional disconnect completes.
 Its 30-second reattachment timer ends early only when the Agent has verified
 network cleanup and durably recorded device retirement or a pending device
