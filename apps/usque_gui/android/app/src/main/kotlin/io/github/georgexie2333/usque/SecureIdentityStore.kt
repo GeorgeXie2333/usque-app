@@ -9,6 +9,7 @@ import android.util.Base64
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -67,11 +68,28 @@ internal class SecureIdentityStore(
         DEVICE_ID("device-id"),
         LICENSE("license"),
         PENDING_CLEANUP_SECRET("pending-cleanup-secret"),
+        PENDING_LICENSE_REGISTRATION("pending-license-registration"),
+        RELEASE_ACK("release-ack"),
         PENDING_REPLACEMENT_IDENTITY("pending-replacement-identity"),
         ENDPOINT_PIN("endpoint-pin"),
         IDENTITY_METADATA("identity-metadata"),
         PROXY_PASSWORD("proxy-password"),
         INITIAL_IDENTITY_CANDIDATE("initial-identity-candidate"),
+    }
+
+    // Old encrypted filenames and authenticated data used the caller's
+    // spelling. Prefer canonical names, then migrate legacy aliases on read.
+    private fun targets(
+        profileId: String,
+        record: Record,
+    ): Set<String> {
+        val canonical = canonicalAccountId(profileId)
+        val ids = linkedSetOf(canonical, profileId)
+        if (uuidText.matches(canonical)) {
+            val compact = canonical.replace("-", "")
+            ids.addAll(listOf(canonical.uppercase(), compact, compact.uppercase()))
+        }
+        return ids.mapTo(linkedSetOf()) { target(it, record) }
     }
 
     private val legacyPreferences =
@@ -99,7 +117,7 @@ internal class SecureIdentityStore(
             "Secret size is outside the allowed range"
         }
 
-        val target = target(profileId, record)
+        val target = target(canonicalAccountId(profileId), record)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(target.toByteArray(Charsets.UTF_8))
@@ -118,12 +136,25 @@ internal class SecureIdentityStore(
                 val output = atomic.startWrite()
                 try {
                     output.write(encoded)
+                    output.fd.sync()
                     atomic.finishWrite(output)
                 } catch (error: Exception) {
                     atomic.failWrite(output)
                     throw error
                 }
-                legacyPreferences.edit().remove(target).commit()
+                // AtomicFile can log a failed rename without throwing.
+                val visible = atomic.readFully()
+                try {
+                    check(MessageDigest.isEqual(encoded, visible)) { "Identity write not confirmed" }
+                } finally {
+                    visible.fill(0)
+                }
+                val editor = legacyPreferences.edit()
+                for (alias in targets(profileId, record)) {
+                    if (alias != target) eraseRecord(recordFile(alias))
+                    editor.remove(alias)
+                }
+                check(editor.commit()) { "Legacy identity removal not confirmed" }
             } finally {
                 encoded.fill(0)
             }
@@ -141,9 +172,13 @@ internal class SecureIdentityStore(
         record: Record,
     ): ByteArray? {
         require(validProfileId(profileId)) { "Invalid profile ID" }
-        val target = target(profileId, record)
+        val names = targets(profileId, record)
+
+        // Older AtomicFile versions can leave just the backup after a crash.
+        fun hasFile(file: File) = file.isFile || File(file.path + ".bak").isFile
+        val target = names.firstOrNull { hasFile(recordFile(it)) || legacyPreferences.contains(it) } ?: return null
         val file = recordFile(target)
-        val legacy = !file.isFile
+        val legacy = !hasFile(file)
         val encoded =
             if (legacy) {
                 val encodedText = legacyPreferences.getString(target, null) ?: return null
@@ -175,7 +210,7 @@ internal class SecureIdentityStore(
                     iv.fill(0)
                     ciphertext.fill(0)
                 }
-            if (legacy) {
+            if (legacy || target != names.first()) {
                 try {
                     put(profileId, record, plaintext)
                 } catch (error: Exception) {
@@ -189,15 +224,29 @@ internal class SecureIdentityStore(
         }
     }
 
+    private fun eraseRecord(file: File) {
+        AtomicFile(file).delete()
+        // AtomicFile.delete has no success result. Do not retire a journal
+        // until both the main record and recovery copies are gone.
+        for (suffix in listOf("", ".bak", ".new")) {
+            check(Files.notExists(File(file.path + suffix).toPath())) {
+                "Encrypted identity record deletion is unconfirmed"
+            }
+        }
+    }
+
     @SuppressLint("ApplySharedPref", "UseKtx")
     fun delete(
         profileId: String,
         record: Record,
     ) {
         require(validProfileId(profileId)) { "Invalid profile ID" }
-        val target = target(profileId, record)
-        AtomicFile(recordFile(target)).delete()
-        legacyPreferences.edit().remove(target).commit()
+        val editor = legacyPreferences.edit()
+        for (alias in targets(profileId, record)) {
+            eraseRecord(recordFile(alias))
+            editor.remove(alias)
+        }
+        check(editor.commit())
     }
 
     @SuppressLint("ApplySharedPref", "UseKtx")
@@ -205,17 +254,18 @@ internal class SecureIdentityStore(
         require(validProfileId(profileId)) { "Invalid profile ID" }
         val editor = legacyPreferences.edit()
         Record.entries.forEach { record ->
-            val target = target(profileId, record)
-            AtomicFile(recordFile(target)).delete()
-            editor.remove(target)
+            for (alias in targets(profileId, record)) {
+                eraseRecord(recordFile(alias))
+                editor.remove(alias)
+            }
         }
-        editor.commit()
+        check(editor.commit()) { "Identity cleanup could not be confirmed" }
     }
 
     @SuppressLint("ApplySharedPref", "UseKtx")
     fun clearAll() {
-        identityDirectory.listFiles()?.forEach { file ->
-            if (file.isFile && file.name != "proxy-auth.lock") AtomicFile(file).delete()
+        checkNotNull(identityDirectory.listFiles()).forEach { file ->
+            if (file.isFile && file.name != "proxy-auth.lock") eraseRecord(file)
         }
         check(legacyPreferences.edit().clear().commit()) {
             "Encrypted identity preferences could not be cleared"

@@ -491,6 +491,7 @@ class MainActivity : FlutterFragmentActivity() {
                 controlClient = controlClient,
                 activityCommands = activityCommands,
                 maintenanceBridge = AndroidEngineMethodHandler.AndroidMaintenanceAdapter(this),
+                recoveryPolicy = { AndroidPolicyStore.recovery(this) },
             )
         controlClient.clearAllAcknowledgedListener =
             VpnControlClient.ClearAllAcknowledgedListener { result ->
