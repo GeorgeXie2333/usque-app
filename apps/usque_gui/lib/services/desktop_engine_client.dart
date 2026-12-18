@@ -44,6 +44,7 @@ class DesktopEngineClient
         MacosServiceClient,
         MacosKeychainClient,
         AdsRulesClient,
+        TunnelHostClient,
         EndpointSubscriptionClient {
   @override
   Future<MacosServiceState> getMacosServiceState() async =>
@@ -339,6 +340,38 @@ class DesktopEngineClient
     return _serializedSubscriptionActions.contains(request['action'])
         ? _serialized(send)
         : send();
+  }
+
+  @override
+  Future<Map<String, Object?>> tunnelHostCommand(
+    Map<String, Object?> command, {
+    String token = '',
+    String apiToken = '',
+  }) async {
+    final writer = ControlPayloadWriter()..string(1, jsonEncode(command));
+    if (token.isNotEmpty) writer.string(2, token);
+    if (apiToken.isNotEmpty) writer.string(3, apiToken);
+    final payload = writer.takeBytes();
+    try {
+      final response = await _request(
+        62,
+        payload,
+        timeout: switch (command['action']) {
+          'install' ||
+          'apply' ||
+          'remove' ||
+          'start' => const Duration(minutes: 4),
+          _ => const Duration(seconds: 15),
+        },
+      );
+      return response.tunnelHost ??
+          (throw const EngineException(
+            'TUNNEL_UNAVAILABLE',
+            'Cloudflare Tunnel',
+          ));
+    } finally {
+      payload.fillRange(0, payload.length, 0);
+    }
   }
 
   Future<Map<String, Object?>> _subscriptionRequest(

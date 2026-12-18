@@ -688,4 +688,63 @@ const Map<String, String> kFaCatalog = <String, String>{
       "قواعد مسدودسازی تبلیغات در دسترس نیستند. اتصال‌ها و قواعد سفارشی همچنان در دسترس‌اند.",
   "routing_pending": "قواعد دانلودشده پس از اتصال مجدد اعمال می‌شوند.",
   'routing_current': "اتصال فعلی",
+  'tunnelIntro':
+      "یک سرویس محلی یا شبکهٔ خصوصی را از طریق Cloudflare به اشتراک بگذارید. با خروج از Usque اشتراک‌گذاری متوقف می‌شود.",
+  'tunnelInstall': "دانلود رابط امضاشده",
+  'tunnelImport': "وارد کردن رابط امضاشده",
+  'tunnelPath': "مسیر بستهٔ محلی",
+  'tunnelMissing': "رابط در دسترس نیست",
+  'tunnelHost': "میزبان جدید",
+  'tunnelPrivate': "شبکهٔ خصوصی",
+  'tunnelPublic': "وب‌سایت عمومی",
+  'tunnelAccess': "وب‌سایت با Cloudflare Access",
+  'tunnelManaged': "ایجاد منابع اختصاصی Cloudflare",
+  'tunnelExisting': "استفاده از تونل موجود",
+  'tunnelRules': "هر قانون در یک خط · CIDR TCP/UDP درگاه یا بازهٔ درگاه‌ها",
+  'tunnelOrigin': "IP و درگاه محلی",
+  'tunnelTeam': "نام تیم",
+  'tunnelEmails': "نشانی‌های ایمیل مجاز، جداشده با ویرگول انگلیسی",
+  'tunnelEgress': "اتصال به Cloudflare",
+  'tunnelPhysical': "شبکهٔ فیزیکی · درگاه 7844",
+  'tunnelWarp': "فقط از طریق WARP",
+  'tunnelReview': "بازبینی اشتراک‌گذاری",
+  'tunnelConfirm':
+      "فقط مقصدهای محلی تأییدشده در دسترس خواهند بود. افراد دارای دسترسی می‌توانند از این سرویس‌ها استفاده کنند.",
+  'tunnelWarnPublic':
+      "هر کسی در اینترنت می‌تواند بدون ورود به حساب به این وب‌سایت دسترسی داشته باشد.",
+  'tunnelWarnPrivate':
+      "ممکن است سایر دستگاه‌های سازمان شما به این درگاه‌ها دسترسی داشته باشند. سیاست‌های Gateway را بررسی کنید.",
+  'tunnelWarnAccess':
+      "فقط نشانی‌های ایمیل فهرست‌شده با اطلاعات ورود معتبر Cloudflare Access مجازند.",
+  'tunnelCreate': "ایجاد منابع ابری",
+  'tunnelRemove': "حذف منابع ابری",
+  'tunnelStopAll': "توقف همهٔ اشتراک‌گذاری‌ها",
+  'tunnelVerifiedAbsent':
+      'در Cloudflare تأیید کردم که منبع بالا وجود ندارد. اگر در بررسی بعدی هم پیدا نشد، سابقه‌اش پاک شود.',
+  'tunnelRemoveWarn':
+      "منابع Cloudflare ایجادشده برای این میزبان حذف شوند؟ اگر فقط اشتراک‌گذاری را متوقف کنید، منابع باقی می‌مانند.",
+  'tunnelFailed': "اشتراک‌گذاری در دسترس نیست. تنظیمات و شبکه را بررسی کنید.",
+  'tunnelSecret':
+      "در مخزن اطلاعات ورود سیستم ذخیره می‌شود. برای استفادهٔ دوباره خالی بگذارید.",
+  'tunnelTemporary': "فقط یک بار استفاده می‌شود و ذخیره نمی‌شود.",
+  'tunnelOnline': "رابط آنلاین است",
+  'tunnelUnverified': "دسترسی خارجی تأیید نشده است",
+  'tunnelLocal': "اتصال به سرویس محلی برقرار شد",
+  'tunnelRunning': "اشتراک‌گذاری‌های فعال",
+  'tunnelStopped': "متوقف شد",
+  'tunnelStart': "شروع اشتراک‌گذاری",
+  'tunnelStop': "توقف اشتراک‌گذاری",
+  'tunnelPending': "در انتظار Cloudflare",
+  'tunnelRecovery': "منابع ابری باید بازبینی شوند",
+  'tunnelExit':
+      "برای ادامهٔ اشتراک‌گذاری، بگذارید Usque در سینی سیستم اجرا شود.",
+  'tunnelAcknowledge':
+      "می‌دانم چه کسانی می‌توانند به این سرویس دسترسی داشته باشند.",
+  'tunnelOffline': "ذخیره بدون شروع",
+  'tunnelDelete': "حذف میزبان",
+  'tunnelDeleteWarn': "میزبان و توکن ذخیره‌شدهٔ آن از این دستگاه حذف شوند؟",
+  'tunnelAddress': "نام دقیق میزبان",
+  'tunnelName': "نام میزبان",
+  'tunnelChecked': "مؤلفهٔ تأییدشده",
+  'tunnelUnknown': "در این نسخهٔ Usque در دسترس نیست",
 };

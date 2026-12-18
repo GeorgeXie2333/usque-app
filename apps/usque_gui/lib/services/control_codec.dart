@@ -178,7 +178,11 @@ class ControlCodec {
     return writer.takeBytes();
   }
 
-  ControlResponse decodeResponse(Uint8List frame, String expectedRequestId) {
+  ControlResponse decodeResponse(
+    Uint8List frame,
+    String expectedRequestId, {
+    bool requireEmptyAck = false,
+  }) {
     try {
       if (frame.length < 4) {
         throw const EngineException(
@@ -211,6 +215,7 @@ class ControlCodec {
       Map<String, Object?>? warpWireguard;
       Map<String, Object?>? scenario;
       Map<String, Object?>? endpointSubscription;
+      Map<String, Object?>? tunnelHost;
       ProtonVpnResult? protonVpn;
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
@@ -218,9 +223,21 @@ class ControlCodec {
       DesktopPerAppStatus? perAppStatus;
       DesktopAppPage? installedApps;
       var payloadCount = 0;
+      var emptyAck = false;
       while (!reader.isDone) {
         final field = reader.field();
-        if (field.number >= 10 && field.number <= 34) payloadCount++;
+        // ControlResponse.oneof uses consecutive fields through tunnel_host.
+        // Only a reset needs to reject an unknown future payload as well.
+        if (field.number >= 10 && (requireEmptyAck || field.number <= 35)) {
+          payloadCount++;
+        }
+        if (requireEmptyAck && field.number == 1 && requestId != null) {
+          throw const FormatException('Duplicate reset response ID');
+        }
+        if (requireEmptyAck && field.number == 10) {
+          emptyAck = reader.message(field).isDone;
+          continue;
+        }
         switch (field.number) {
           case 1:
             requestId = reader.string(field);
@@ -268,6 +285,8 @@ class ControlCodec {
             perAppDraft = _decodeDesktopPerAppDraft(reader.message(field));
           case 34:
             perAppStatus = _decodeDesktopPerAppStatus(reader.message(field));
+          case 35:
+            tunnelHost = _decodeChainJson(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -295,11 +314,13 @@ class ControlCodec {
           retryable: error.retryable,
         );
       }
-      if ((perAppDraft != null ||
-              installedApps != null ||
-              perAppStatus != null) &&
-          payloadCount != 1) {
-        throw const FormatException('Conflicting desktop per-app payloads');
+      if (requireEmptyAck && (!emptyAck || payloadCount != 1)) {
+        throw const FormatException(
+          'Missing or conflicting reset acknowledgement',
+        );
+      }
+      if (payloadCount > 1) {
+        throw const FormatException('Conflicting control response payloads');
       }
       return ControlResponse(
         snapshot,
@@ -317,6 +338,7 @@ class ControlCodec {
         warpWireguard: warpWireguard,
         scenario: scenario,
         endpointSubscription: endpointSubscription,
+        tunnelHost: tunnelHost,
         protonVpn: protonVpn,
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
@@ -358,6 +380,7 @@ class ControlCodec {
       var diagnosticsChanged = false;
       NetworkSettingsState? networkSettings;
       Map<String, Object?>? endpointSubscriptionProbeProgress;
+      int? activeTunnelHosts;
       while (!envelope.isDone) {
         final field = envelope.field();
         switch (field.number) {
@@ -425,6 +448,17 @@ class ControlCodec {
             endpointSubscriptionProbeProgress = _decodeChainJson(
               envelope.message(field),
             );
+          case 27:
+            final message = envelope.message(field);
+            activeTunnelHosts = 0;
+            while (!message.isDone) {
+              final item = message.field();
+              if (item.number == 1) {
+                activeTunnelHosts = message.varint(item);
+              } else {
+                message.skip(item);
+              }
+            }
           default:
             envelope.skip(field);
         }
@@ -438,6 +472,7 @@ class ControlCodec {
         networkQuality: networkQuality,
         capabilities: capabilities,
         endpointSubscriptionProbeProgress: endpointSubscriptionProbeProgress,
+        activeTunnelHosts: activeTunnelHosts,
       );
     } on FormatException catch (error) {
       throw _invalidIpcResponse(error);
@@ -474,6 +509,7 @@ class ControlResponse {
     this.warpWireguard,
     this.scenario,
     this.endpointSubscription,
+    this.tunnelHost,
     this.protonVpn,
     this.initialIdentityState,
     this.sensitiveClipboard,
@@ -497,6 +533,7 @@ class ControlResponse {
   final Map<String, Object?>? warpWireguard;
   final Map<String, Object?>? scenario;
   final Map<String, Object?>? endpointSubscription;
+  final Map<String, Object?>? tunnelHost;
   final ProtonVpnResult? protonVpn;
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;

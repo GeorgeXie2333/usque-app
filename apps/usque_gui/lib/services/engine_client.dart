@@ -289,6 +289,7 @@ class EngineSnapshotEvent {
     this.diagnosticsChanged = false,
     this.networkSettings,
     this.endpointSubscriptionProbeProgress,
+    this.activeTunnelHosts,
   });
 
   final EngineSnapshot? snapshot;
@@ -299,6 +300,7 @@ class EngineSnapshotEvent {
   final bool diagnosticsChanged;
   final NetworkSettingsState? networkSettings;
   final Map<String, Object?>? endpointSubscriptionProbeProgress;
+  final int? activeTunnelHosts;
 }
 
 /// Non-secret desktop startup data; identities still need full validation.
@@ -514,6 +516,14 @@ abstract interface class ProtonVpnClient {
 abstract interface class ProtonHumanVerificationClient {
   Future<Uint8List?> completeProtonHumanVerification(Uint8List handoff);
   Future<void> cancelProtonHumanVerification();
+}
+
+abstract interface class TunnelHostClient {
+  Future<Map<String, Object?>> tunnelHostCommand(
+    Map<String, Object?> command, {
+    String token = '',
+    String apiToken = '',
+  });
 }
 
 abstract interface class EndpointSubscriptionClient {

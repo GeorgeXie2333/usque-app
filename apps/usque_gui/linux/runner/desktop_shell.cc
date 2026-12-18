@@ -7,6 +7,7 @@
 #include "proton_verification.h"
 
 #include <fcntl.h>
+#include <initializer_list>
 #include <glib/gstdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -241,16 +242,17 @@ GVariant* menu_properties(Shell* self, int id) {
   } else {
     const char* key = id == 1 ? "open" : id == 2 ?
         (boolean(self->tray, "connected") ? "disconnect" : "connect") :
-        id == 3 ? "tunnel_label" : id == 4 ? "system_proxy_label" : "disconnect_exit";
+        id == 3 ? "tunnel_label" : id == 4 ? "system_proxy_label" :
+        id == 6 ? "stop_tunnel_hosts" : "disconnect_exit";
     g_variant_builder_add(&properties, "{sv}", "label", g_variant_new_string(string(self->tray, key, "Usque")));
-    bool enabled = id == 1 || id == 5 ||
+    bool enabled = id == 1 || id == 5 || id == 6 ||
         (id == 2 && boolean(self->tray, "connection_enabled")) ||
         (id != 2 && boolean(self->tray, "outputs_enabled") &&
             (id != 3 || boolean(self->tray, "tunnel") || boolean(self->tray, "tunnel_available")) &&
             (id != 4 || boolean(self->tray, "system_proxy") || boolean(self->tray, "system_proxy_available")));
     g_variant_builder_add(&properties, "{sv}", "enabled", g_variant_new_boolean(enabled));
     g_variant_builder_add(&properties, "{sv}", "visible", g_variant_new_boolean(
-        (id != 3 && id != 4) || strlen(string(self->tray, key)) != 0));
+        (id != 3 && id != 4 && id != 6) || strlen(string(self->tray, key)) != 0));
     if (id == 3 || id == 4) {
       g_variant_builder_add(&properties, "{sv}", "toggle-type", g_variant_new_string("checkmark"));
       g_variant_builder_add(&properties, "{sv}", "toggle-state", g_variant_new_int32(
@@ -263,7 +265,7 @@ GVariant* menu_layout(Shell* self, int id, int depth) {
   GVariantBuilder children;
   g_variant_builder_init(&children, G_VARIANT_TYPE("av"));
   if (id == 0 && depth != 0) {
-    for (int child = 1; child <= 5; ++child) {
+    for (int child : {1, 2, 3, 4, 6, 5}) {
       g_variant_builder_add(&children, "v", menu_layout(self, child, 0));
     }
   }
@@ -305,7 +307,7 @@ GVariant* tray_pixmap(Shell* self) {
 }
 
 bool menu_event(Shell* self, int id, const char* event) {
-  if (id < 0 || id > 5) return false;
+  if (id < 0 || id > 6) return false;
   if (strcmp(event, "clicked") != 0) return true;
   if (id == 1) show_window(self);
   if (id == 2 && boolean(self->tray, "connection_enabled")) tray_command(self, "toggle");
@@ -314,6 +316,7 @@ bool menu_event(Shell* self, int id, const char* event) {
     tray_command(self, "toggleTunnel");
   if (id == 4 && boolean(self->tray, "outputs_enabled")) tray_command(self, "toggleSystemProxy");
   if (id == 5) tray_command(self, "disconnectAndExit");
+  if (id == 6) tray_command(self, "stopTunnelHosts");
   return true;
 }
 
@@ -337,7 +340,7 @@ void dbus_method(GDBusConnection*, const gchar*, const gchar*, const gchar* inte
   } else if (strcmp(method, "GetGroupProperties") == 0) {
     GVariantBuilder items;
     g_variant_builder_init(&items, G_VARIANT_TYPE("a(ia{sv})"));
-    for (int id = 0; id <= 5; ++id)
+    for (int id = 0; id <= 6; ++id)
       g_variant_builder_add(&items, "(i@a{sv})", id, menu_properties(self, id));
     g_dbus_method_invocation_return_value(invocation, g_variant_new("(@a(ia{sv}))", g_variant_builder_end(&items)));
   } else if (strcmp(method, "AboutToShow") == 0) {

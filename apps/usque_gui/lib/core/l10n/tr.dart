@@ -695,4 +695,64 @@ const Map<String, String> kTrCatalog = <String, String>{
       "Reklam engelleme kuralları kullanılamıyor. Bağlantılar ve özel kurallar çalışmaya devam eder.",
   "routing_pending": "İndirilen kurallar yeniden bağlanınca uygulanır.",
   'routing_current': "Geçerli bağlantı",
+  'tunnelIntro':
+      "Cloudflare üzerinden yerel bir hizmeti veya özel ağı paylaşın. Usque’den çıktığınızda paylaşım durur.",
+  'tunnelInstall': "İmzalı bağlayıcıyı indir",
+  'tunnelImport': "İmzalı bağlayıcıyı içe aktar",
+  'tunnelPath': "Yerel paket yolu",
+  'tunnelMissing': "Bağlayıcı kullanılamıyor",
+  'tunnelHost': "Yeni ana makine",
+  'tunnelPrivate': "Özel ağ",
+  'tunnelPublic': "Herkese açık web sitesi",
+  'tunnelAccess': "Cloudflare Access korumalı web sitesi",
+  'tunnelManaged': "Özel Cloudflare kaynakları oluştur",
+  'tunnelExisting': "Mevcut bir tüneli kullan",
+  'tunnelRules':
+      "Her satıra bir kural · CIDR TCP/UDP bağlantı noktası veya aralığı",
+  'tunnelOrigin': "Yerel IP ve bağlantı noktası",
+  'tunnelTeam': "Ekip adı",
+  'tunnelEmails': "İzin verilen e-posta adresleri, virgülle ayırın",
+  'tunnelEgress': "Cloudflare bağlantısı",
+  'tunnelPhysical': "Fiziksel ağ · bağlantı noktası 7844",
+  'tunnelWarp': "Yalnızca WARP üzerinden",
+  'tunnelReview': "Paylaşımı gözden geçir",
+  'tunnelConfirm':
+      "Yalnızca onaylanan yerel hedeflere erişilebilir. Erişim izni olan kişiler bu hizmetleri kullanabilir.",
+  'tunnelWarnPublic':
+      "İnternetteki herkes oturum açmadan bu web sitesine erişebilir.",
+  'tunnelWarnPrivate':
+      "Kuruluşunuzdaki diğer cihazlar bu bağlantı noktalarına erişebilir. Gateway politikalarınızı kontrol edin.",
+  'tunnelWarnAccess':
+      "Yalnızca geçerli Cloudflare Access kimlik bilgilerine sahip, listede yer alan e-posta adreslerine izin verilir.",
+  'tunnelCreate': "Bulut kaynaklarını oluştur",
+  'tunnelRemove': "Bulut kaynaklarını sil",
+  'tunnelStopAll': "Tüm paylaşımları durdur",
+  'tunnelVerifiedAbsent':
+      'Yukarıdaki kaynağın Cloudflare üzerinde bulunmadığını doğruladım. Sonraki kontrolde de bulunmazsa kaydını sil.',
+  'tunnelRemoveWarn':
+      "Bu ana makine için oluşturulan Cloudflare kaynakları silinsin mi? Yalnızca paylaşımı durdurursanız kaynaklar korunur.",
+  'tunnelFailed': "Paylaşım kullanılamıyor. Ayarları ve ağı kontrol edin.",
+  'tunnelSecret':
+      "Sistemin kimlik bilgisi kasasında saklanır. Yeniden kullanmak için boş bırakın.",
+  'tunnelTemporary': "Bir kez kullanılır ve kaydedilmez.",
+  'tunnelOnline': "Bağlayıcı çevrimiçi",
+  'tunnelUnverified': "Dış erişim doğrulanmadı",
+  'tunnelLocal': "Yerel hizmete ulaşıldı",
+  'tunnelRunning': "Etkin paylaşımlar",
+  'tunnelStopped': "Durduruldu",
+  'tunnelStart': "Paylaşımı başlat",
+  'tunnelStop': "Paylaşımı durdur",
+  'tunnelPending': "Cloudflare bekleniyor",
+  'tunnelRecovery': "Bulut kaynakları gözden geçirilmeli",
+  'tunnelExit':
+      "Paylaşıma devam etmek için Usque’yi sistem tepsisinde çalışır durumda bırakın.",
+  'tunnelAcknowledge': "Bu hizmete kimlerin erişebileceğini anlıyorum.",
+  'tunnelOffline': "Başlatmadan kaydet",
+  'tunnelDelete': "Ana makineyi sil",
+  'tunnelDeleteWarn':
+      "Ana makine ve kayıtlı belirteci bu cihazdan kaldırılsın mı?",
+  'tunnelAddress': "Tam ana makine adı",
+  'tunnelName': "Ana makine adı",
+  'tunnelChecked': "Doğrulanmış bileşen",
+  'tunnelUnknown': "Usque’nin bu sürümünde kullanılamıyor",
 };

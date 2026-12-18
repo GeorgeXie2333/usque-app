@@ -217,6 +217,7 @@ constexpr UINT kTrayToggle = 41002;
 constexpr UINT kTrayDisconnectExit = 41003;
 constexpr UINT kTrayTunnel = 41005;
 constexpr UINT kTraySystemProxy = 41006;
+constexpr UINT kTrayStopTunnelHosts = 41007;
 constexpr wchar_t kCloseToTrayValue[] = L"CloseToTray";
 std::atomic<uint64_t> g_engine_event_generation = 0;
 const UINT kTaskbarCreated = ::RegisterWindowMessageW(L"TaskbarCreated");
@@ -838,6 +839,7 @@ bool FlutterWindow::OnCreate() {
           assign_label(tray_disconnect_, "disconnect");
           assign_label(tray_exit_, "disconnect_exit");
           tray_tunnel_label_ = Utf16FromUtf8(read_utf8("tunnel_label"));
+          tray_stop_tunnel_hosts_ = Utf16FromUtf8(read_utf8("stop_tunnel_hosts"));
           tray_system_proxy_label_ =
               Utf16FromUtf8(read_utf8("system_proxy_label"));
           tray_connection_enabled_ = read_bool("connection_enabled");
@@ -1192,6 +1194,10 @@ void FlutterWindow::ShowTrayMenu() {
                       (available ? MF_ENABLED : MF_GRAYED),
                   kTraySystemProxy, tray_system_proxy_label_.c_str());
   }
+  if (!tray_stop_tunnel_hosts_.empty()) {
+    ::AppendMenuW(menu, MF_STRING, kTrayStopTunnelHosts,
+                  tray_stop_tunnel_hosts_.c_str());
+  }
   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   ::AppendMenuW(menu, MF_STRING, kTrayDisconnectExit, tray_exit_.c_str());
   POINT point{};
@@ -1209,6 +1215,8 @@ void FlutterWindow::ShowTrayMenu() {
     InvokeTrayCommand("toggleTunnel", false);
   } else if (command == kTraySystemProxy) {
     InvokeTrayCommand("toggleSystemProxy", false);
+  } else if (command == kTrayStopTunnelHosts) {
+    InvokeTrayCommand("stopTunnelHosts", false);
   } else if (command == kTrayDisconnectExit) {
     RequestDisconnectAndExit();
   }

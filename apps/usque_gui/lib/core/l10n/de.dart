@@ -709,4 +709,64 @@ const Map<String, String> kDeCatalog = <String, String>{
       "Werbeblocker-Regeln sind nicht verfügbar. Verbindungen und eigene Regeln bleiben verfügbar.",
   "routing_pending": "Heruntergeladene Regeln gelten nach erneutem Verbinden.",
   'routing_current': "Aktuelle Verbindung",
+  'tunnelIntro':
+      "Teile einen lokalen Dienst oder ein privates Netzwerk über Cloudflare. Beim Beenden von Usque endet auch die Freigabe.",
+  'tunnelInstall': "Signierten Connector herunterladen",
+  'tunnelImport': "Signierten Connector importieren",
+  'tunnelPath': "Pfad zum lokalen Paket",
+  'tunnelMissing': "Connector nicht verfügbar",
+  'tunnelHost': "Neuer Host",
+  'tunnelPrivate': "Privates Netzwerk",
+  'tunnelPublic': "Öffentliche Website",
+  'tunnelAccess': "Website mit Cloudflare Access",
+  'tunnelManaged': "Eigene Cloudflare-Ressourcen erstellen",
+  'tunnelExisting': "Vorhandenen Tunnel verwenden",
+  'tunnelRules': "Eine Regel pro Zeile · CIDR TCP/UDP Port oder Portbereich",
+  'tunnelOrigin': "Lokale IP und Port",
+  'tunnelTeam': "Teamname",
+  'tunnelEmails': "Zulässige E-Mail-Adressen, durch Kommas getrennt",
+  'tunnelEgress': "Verbindung zu Cloudflare",
+  'tunnelPhysical': "Physisches Netzwerk · Port 7844",
+  'tunnelWarp': "Nur über WARP",
+  'tunnelReview': "Freigabe prüfen",
+  'tunnelConfirm':
+      "Nur genehmigte lokale Ziele sind erreichbar. Personen mit Zugriff können diese Dienste nutzen.",
+  'tunnelWarnPublic':
+      "Alle im Internet können diese Website ohne Anmeldung aufrufen.",
+  'tunnelWarnPrivate':
+      "Andere Geräte deiner Organisation können möglicherweise auf diese Ports zugreifen. Prüfe deine Gateway-Richtlinien.",
+  'tunnelWarnAccess':
+      "Nur die aufgeführten E-Mail-Adressen mit gültigen Anmeldedaten für Cloudflare Access sind zugelassen.",
+  'tunnelCreate': "Cloud-Ressourcen erstellen",
+  'tunnelRemove': "Cloud-Ressourcen löschen",
+  'tunnelStopAll': "Alle Freigaben beenden",
+  'tunnelVerifiedAbsent':
+      'Ich habe in Cloudflare geprüft, dass die obige Ressource fehlt. Den Eintrag löschen, wenn sie auch bei der nächsten Prüfung fehlt.',
+  'tunnelRemoveWarn':
+      "Die für diesen Host erstellten Cloudflare-Ressourcen löschen? Wenn du nur die Freigabe beendest, bleiben sie erhalten.",
+  'tunnelFailed':
+      "Freigabe nicht verfügbar. Prüfe die Einstellungen und das Netzwerk.",
+  'tunnelSecret':
+      "Wird im Anmeldedatenspeicher des Systems gesichert. Zur Wiederverwendung leer lassen.",
+  'tunnelTemporary': "Wird einmal verwendet und nie gespeichert.",
+  'tunnelOnline': "Connector online",
+  'tunnelUnverified': "Externer Zugriff ungeprüft",
+  'tunnelLocal': "Lokaler Dienst erreichbar",
+  'tunnelRunning': "Aktive Freigaben",
+  'tunnelStopped': "Beendet",
+  'tunnelStart': "Freigabe starten",
+  'tunnelStop': "Freigabe beenden",
+  'tunnelPending': "Warten auf Cloudflare",
+  'tunnelRecovery': "Cloud-Ressourcen prüfen",
+  'tunnelExit':
+      "Lass Usque im Infobereich laufen, damit die Freigabe aktiv bleibt.",
+  'tunnelAcknowledge': "Ich weiß, wer auf diesen Dienst zugreifen kann.",
+  'tunnelOffline': "Ohne Start speichern",
+  'tunnelDelete': "Host löschen",
+  'tunnelDeleteWarn':
+      "Den Host und sein gespeichertes Token von diesem Gerät entfernen?",
+  'tunnelAddress': "Genauer Hostname",
+  'tunnelName': "Hostname",
+  'tunnelChecked': "Geprüfte Komponente",
+  'tunnelUnknown': "In dieser Version von Usque nicht verfügbar",
 };

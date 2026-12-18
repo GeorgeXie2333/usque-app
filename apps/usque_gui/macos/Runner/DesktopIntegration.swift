@@ -364,6 +364,9 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
       proxy.isEnabled = tray.canToggleSystemProxy
       menu.addItem(proxy)
     }
+    if !tray.stopTunnelHostsLabel.isEmpty {
+      menu.addItem(item(tray.stopTunnelHostsLabel, #selector(stopTunnelHosts)))
+    }
     menu.addItem(.separator())
     menu.addItem(item(tray.disconnectExit, #selector(quitApplication), key: "q"))
     statusItem.menu = menu
@@ -391,6 +394,10 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
   @objc private func toggleConnection() {
     if tray.connectionEnabled { channel.invokeMethod("trayCommand", arguments: "toggle") }
   }
+  @objc private func stopTunnelHosts() {
+    channel.invokeMethod("trayCommand", arguments: "stopTunnelHosts")
+  }
+
   @objc private func toggleTunnel() {
     if tray.canToggleTunnel { channel.invokeMethod("trayCommand", arguments: "toggleTunnel") }
   }

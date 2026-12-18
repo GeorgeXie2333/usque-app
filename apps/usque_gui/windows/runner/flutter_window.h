@@ -93,6 +93,7 @@ class FlutterWindow : public Win32Window {
   std::wstring tray_exit_ = L"Disconnect and Exit";
   // An empty label hides the corresponding output item from the tray menu.
   std::wstring tray_tunnel_label_;
+  std::wstring tray_stop_tunnel_hosts_;
   std::wstring tray_system_proxy_label_;
   bool tray_tunnel_ = false;
   bool tray_system_proxy_ = false;

@@ -691,4 +691,62 @@ const Map<String, String> kIdCatalog = <String, String>{
   "routing_pending":
       "Aturan yang diunduh diterapkan setelah tersambung kembali.",
   'routing_current': "Koneksi saat ini",
+  'tunnelIntro':
+      "Bagikan layanan lokal atau jaringan privat melalui Cloudflare. Berbagi akan berhenti saat Anda keluar dari Usque.",
+  'tunnelInstall': "Unduh konektor bertanda tangan digital",
+  'tunnelImport': "Impor konektor bertanda tangan digital",
+  'tunnelPath': "Lokasi paket lokal",
+  'tunnelMissing': "Konektor tidak tersedia",
+  'tunnelHost': "Host baru",
+  'tunnelPrivate': "Jaringan privat",
+  'tunnelPublic': "Situs web publik",
+  'tunnelAccess': "Situs web dengan Cloudflare Access",
+  'tunnelManaged': "Buat sumber daya Cloudflare khusus",
+  'tunnelExisting': "Gunakan terowongan yang ada",
+  'tunnelRules': "Satu aturan per baris · CIDR TCP/UDP port atau rentang port",
+  'tunnelOrigin': "IP dan port lokal",
+  'tunnelTeam': "Nama tim",
+  'tunnelEmails': "Alamat email yang diizinkan, pisahkan dengan koma",
+  'tunnelEgress': "Koneksi ke Cloudflare",
+  'tunnelPhysical': "Jaringan fisik · port 7844",
+  'tunnelWarp': "Hanya melalui WARP",
+  'tunnelReview': "Tinjau pengaturan berbagi",
+  'tunnelConfirm':
+      "Hanya tujuan lokal yang disetujui yang dapat dijangkau. Orang dengan hak akses dapat menggunakan layanan ini.",
+  'tunnelWarnPublic':
+      "Siapa pun di Internet dapat mengakses situs web ini tanpa login.",
+  'tunnelWarnPrivate':
+      "Perangkat lain di organisasi Anda mungkin dapat mengakses port ini. Periksa kebijakan Gateway Anda.",
+  'tunnelWarnAccess':
+      "Hanya alamat email dalam daftar dengan kredensial Cloudflare Access yang valid yang diizinkan.",
+  'tunnelCreate': "Buat sumber daya cloud",
+  'tunnelRemove': "Hapus sumber daya cloud",
+  'tunnelStopAll': "Hentikan semua berbagi",
+  'tunnelVerifiedAbsent':
+      'Saya sudah memastikan di Cloudflare bahwa sumber daya di atas tidak ada. Hapus catatannya jika pemeriksaan berikutnya juga tidak menemukannya.',
+  'tunnelRemoveWarn':
+      "Hapus sumber daya Cloudflare yang dibuat untuk host ini? Jika Anda hanya berhenti berbagi, sumber daya akan tetap ada.",
+  'tunnelFailed': "Tidak dapat berbagi. Periksa pengaturan dan jaringan.",
+  'tunnelSecret':
+      "Disimpan di brankas kredensial sistem. Kosongkan untuk menggunakan kembali.",
+  'tunnelTemporary': "Digunakan sekali dan tidak disimpan.",
+  'tunnelOnline': "Konektor online",
+  'tunnelUnverified': "Akses eksternal belum diverifikasi",
+  'tunnelLocal': "Layanan lokal terjangkau",
+  'tunnelRunning': "Berbagi aktif",
+  'tunnelStopped': "Dihentikan",
+  'tunnelStart': "Mulai berbagi",
+  'tunnelStop': "Berhenti berbagi",
+  'tunnelPending': "Menunggu Cloudflare",
+  'tunnelRecovery': "Sumber daya cloud perlu ditinjau",
+  'tunnelExit':
+      "Biarkan Usque berjalan di baki sistem agar berbagi tetap aktif.",
+  'tunnelAcknowledge': "Saya memahami siapa yang dapat mengakses layanan ini.",
+  'tunnelOffline': "Simpan tanpa memulai",
+  'tunnelDelete': "Hapus host",
+  'tunnelDeleteWarn': "Hapus host dan token tersimpan dari perangkat ini?",
+  'tunnelAddress': "Nama host persis",
+  'tunnelName': "Nama host",
+  'tunnelChecked': "Komponen terverifikasi",
+  'tunnelUnknown': "Tidak tersedia di versi Usque ini",
 };

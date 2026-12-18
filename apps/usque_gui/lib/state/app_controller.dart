@@ -628,6 +628,49 @@ class AppController extends ChangeNotifier {
   bool startOnBoot = false;
   bool closeToTray = true;
   bool trayAvailable = true;
+  int activeTunnelHosts = 0;
+  int _tunnelObservation = 0;
+  bool get supportsTunnelHosting => _engine is TunnelHostClient;
+  Future<Map<String, Object?>> tunnelHostCommand(
+    Map<String, Object?> command, {
+    String token = '',
+    String apiToken = '',
+  }) async {
+    if (!supportsTunnelHosting || _disposed || _clearing) {
+      throw const EngineException('TUNNEL_UNAVAILABLE', 'Cloudflare Tunnel');
+    }
+    final generation = _dataGeneration;
+    final observation = ++_tunnelObservation;
+    final response = await (_engine as TunnelHostClient).tunnelHostCommand(
+      command,
+      token: token,
+      apiToken: apiToken,
+    );
+    if (response['error'] case final String code) {
+      throw EngineException(code, 'Cloudflare Tunnel');
+    }
+    if (_disposed || generation != _dataGeneration || _clearing) {
+      if (command['action'] == 'list') {
+        return const {'hosts': <Map<String, Object?>>[]};
+      }
+      throw const EngineException(
+        'TUNNEL_REVIEW_REQUIRED',
+        'Cloudflare Tunnel',
+      );
+    }
+    if (observation == _tunnelObservation) {
+      if (response['active'] case final int count) _onTunnelCount(count);
+    }
+    return response;
+  }
+
+  void _onTunnelCount(int count) {
+    if (!_disposed && !_clearing && activeTunnelHosts != count) {
+      activeTunnelHosts = count;
+      _notifyListeners();
+    }
+  }
+
   bool hideFromRecents = false;
   bool hideFromRecentsKnown = false;
   bool hideFromRecentsBusy = false;
@@ -3039,6 +3082,7 @@ class AppController extends ChangeNotifier {
           await _onboardingPreferenceWrites;
           await _recentsWork;
           await _engine.clearAllData(confirmed: true);
+          activeTunnelHosts = 0;
           final preferences =
               _preferences ?? await SharedPreferences.getInstance();
           if (!await preferences.clear()) {
@@ -3120,6 +3164,16 @@ class AppController extends ChangeNotifier {
       if (!_disposed) {
         if (_engine.supportsSnapshotEvents) await _subscribeToSnapshotEvents();
         if (!success) {
+          if (supportsTunnelHosting) {
+            // Broadcast events emitted while suspended are not replayed.
+            try {
+              await tunnelHostCommand({
+                'action': 'list',
+              }).timeout(const Duration(seconds: 2));
+            } on Object {
+              // Preserve the original reset failure. The stream is also live again.
+            }
+          }
           try {
             await _refreshProfileCatalog();
           } on Object {
@@ -4352,6 +4406,10 @@ class AppController extends ChangeNotifier {
     }
     if (event.networkSettings != null) {
       networkSettings.accept(event.networkSettings!);
+    }
+    if (event.activeTunnelHosts case final count?) {
+      _tunnelObservation++;
+      _onTunnelCount(count);
     }
     if (event.endpointSubscriptionProbeProgress case final progress?) {
       endpointSubscriptions.acceptProbeProgress(progress);

@@ -711,4 +711,63 @@ const Map<String, String> kEsCatalog = <String, String>{
       "Las reglas de bloqueo de anuncios no están disponibles. Las conexiones y las reglas personalizadas siguen disponibles.",
   "routing_pending": "Las reglas descargadas se aplican al volver a conectar.",
   'routing_current': "Conexión actual",
+  'tunnelIntro':
+      "Comparte un servicio local o una red privada a través de Cloudflare. Al salir de Usque, dejarás de compartir.",
+  'tunnelInstall': "Descargar conector firmado",
+  'tunnelImport': "Importar conector firmado",
+  'tunnelPath': "Ruta del paquete local",
+  'tunnelMissing': "Conector no disponible",
+  'tunnelHost': "Nuevo host",
+  'tunnelPrivate': "Red privada",
+  'tunnelPublic': "Sitio web público",
+  'tunnelAccess': "Sitio web con Cloudflare Access",
+  'tunnelManaged': "Crear recursos exclusivos de Cloudflare",
+  'tunnelExisting': "Usar un túnel existente",
+  'tunnelRules': "Una regla por línea · CIDR TCP/UDP puerto o intervalo",
+  'tunnelOrigin': "IP y puerto locales",
+  'tunnelTeam': "Nombre del equipo",
+  'tunnelEmails': "Correos permitidos, separados por comas",
+  'tunnelEgress': "Conexión a Cloudflare",
+  'tunnelPhysical': "Red física · puerto 7844",
+  'tunnelWarp': "Solo a través de WARP",
+  'tunnelReview': "Revisar lo que se comparte",
+  'tunnelConfirm':
+      "Solo se podrá acceder a los destinos locales aprobados. Las personas autorizadas podrán utilizar estos servicios.",
+  'tunnelWarnPublic':
+      "Cualquier persona en Internet puede acceder a este sitio web sin iniciar sesión.",
+  'tunnelWarnPrivate':
+      "Otros dispositivos de tu organización podrían acceder a estos puertos. Revisa las políticas de Gateway.",
+  'tunnelWarnAccess':
+      "Solo se permiten las direcciones de correo de la lista con credenciales válidas de Cloudflare Access.",
+  'tunnelCreate': "Crear recursos en la nube",
+  'tunnelRemove': "Eliminar recursos en la nube",
+  'tunnelStopAll': "Dejar de compartir todo",
+  'tunnelVerifiedAbsent':
+      'Verifiqué en Cloudflare que el recurso indicado no existe. Borrar su registro si la siguiente consulta tampoco lo encuentra.',
+  'tunnelRemoveWarn':
+      "¿Eliminar los recursos de Cloudflare creados para este host? Si solo dejas de compartir, se conservarán.",
+  'tunnelFailed': "No se puede compartir. Revisa la configuración y la red.",
+  'tunnelSecret':
+      "Se guarda en el almacén de credenciales del sistema. Deja el campo vacío para reutilizarlo.",
+  'tunnelTemporary': "Se usa una sola vez y no se guarda.",
+  'tunnelOnline': "Conector en línea",
+  'tunnelUnverified': "Acceso externo sin verificar",
+  'tunnelLocal': "Servicio local accesible",
+  'tunnelRunning': "Recursos compartidos activos",
+  'tunnelStopped': "Detenido",
+  'tunnelStart': "Empezar a compartir",
+  'tunnelStop': "Dejar de compartir",
+  'tunnelPending': "Esperando a Cloudflare",
+  'tunnelRecovery': "Revisa los recursos en la nube",
+  'tunnelExit':
+      "Mantén Usque en ejecución en la bandeja del sistema para seguir compartiendo.",
+  'tunnelAcknowledge': "Entiendo quién puede acceder a este servicio.",
+  'tunnelOffline': "Guardar sin iniciar",
+  'tunnelDelete': "Eliminar host",
+  'tunnelDeleteWarn':
+      "¿Eliminar el host y su token guardado de este dispositivo?",
+  'tunnelAddress': "Nombre de host exacto",
+  'tunnelName': "Nombre del host",
+  'tunnelChecked': "Componente verificado",
+  'tunnelUnknown': "No disponible en esta versión de Usque",
 };
