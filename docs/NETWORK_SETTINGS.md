@@ -615,6 +615,31 @@ session ID so it cannot finish a later session. Android drains older settings
 writes before acknowledging the stop, resets native settings and diagnostic
 state, and releases the service binding after the local wipe.
 
+Desktop reset checks the host catalogue and outstanding cloud operations
+before stopping the session. It waits for platform recovery before replacing
+the configuration or deleting credentials. A storage failure can leave
+partial work after the configuration has been replaced. The Engine records
+the affected account IDs before replacement and keeps the host index until
+its tokens are removed. To finish interrupted cleanup, confirm Clear All Data
+again. Startup and read-only receipt queries do not resume deletion. Each
+Engine instance remembers up to 1,024 successful reset IDs. At capacity,
+restart the Engine before issuing another reset with a new ID.
+
+For a custom desktop configuration, the Engine keeps auxiliary files under
+`<config>.usque-data` and downloaded rules under `<config>.usque-cache`.
+When upgrading, keep the old directory accessible. The Engine imports only
+referenced chain profiles, matching provider records, selected subscriptions
+and applicable rule data. Check the imported subscription URLs before
+re-enabling automatic refresh. Unrelated files and original shared copies
+remain in place. Review any old copies before removing them manually.
+`--validate-only` checks migrations in memory and never writes a backup.
+
+On Linux and macOS, new encrypted profile records use an OS vault key for
+the canonical data directory. Keep the directory at its original path.
+Clearing one store retires its key and preserves the older per-user key
+needed for legacy records and proxy recovery. A locked vault or an
+authentication failure never triggers creation of a replacement key.
+
 The updater holds file ownership through download, verification, publication
 and cleanup. A late publication after reset is discarded before a later download
 can reuse the same path. Stream, HTTP and file cleanup run independently; cleanup
