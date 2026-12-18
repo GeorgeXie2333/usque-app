@@ -13,6 +13,43 @@ import org.junit.Test
 
 class ServiceSnapshotStateTest {
     @Test
+    fun clearRoutesEachCallbackAndRetiresReentrantStartsOnlyAfterAcknowledgement() {
+        val snapshot = state()
+        assertNull(snapshot.busyReply(UsqueVpnService.MSG_RETRY))
+        snapshot.beginClear()
+        assertFalse(snapshot.clearAcknowledged)
+        val dedicated =
+            listOf(
+                UsqueVpnService.MSG_ENDPOINT_SUBSCRIPTIONS,
+                UsqueVpnService.MSG_DIAGNOSTIC_PROBE,
+                UsqueVpnService.MSG_VPN_GATE,
+                UsqueVpnService.MSG_PROTON_VPN,
+            )
+        for (type in dedicated) {
+            assertEquals(type, snapshot.busyReply(type))
+        }
+        assertEquals(UsqueVpnService.MSG_SNAPSHOT, snapshot.busyReply(UsqueVpnService.MSG_RETRY))
+        snapshot.acknowledgeClear()
+        assertTrue(snapshot.clearAcknowledged)
+        assertTrue(snapshot.clearing)
+        assertEquals("disconnected", snapshot.phase)
+    }
+
+    @Test
+    fun failedClearReleasesAdmissionAndAllowsAnExplicitRetry() {
+        val snapshot = state()
+        for (code in listOf("NATIVE_STOP_UNCONFIRMED", "POLICY_CLEAR_FAILED", "CLEAR_ALL_FAILED")) {
+            snapshot.beginClear()
+            snapshot.phase = "disconnecting"
+            assertTrue(snapshot.clearing)
+            snapshot.failClear(ConnectionFailure(code, "retry"))
+            assertFalse(snapshot.clearing)
+            assertEquals("error", snapshot.phase)
+            assertEquals(code, snapshot.errorCode)
+        }
+    }
+
+    @Test
     fun nativeMergeDefersQualityWhileApplyingPhaseAndFailureFields() {
         val snapshot = state()
         snapshot.killSwitchEnabled = true

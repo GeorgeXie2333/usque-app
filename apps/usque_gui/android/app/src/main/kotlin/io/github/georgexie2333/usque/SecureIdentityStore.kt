@@ -17,6 +17,33 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+private val uuidText = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+internal fun compactAccountUuid(value: String): String? {
+    val raw =
+        value
+            .trim()
+            .lowercase()
+            .removePrefix("urn:uuid:")
+            .removeSurrounding("{", "}")
+    return when {
+        uuidText.matches(raw) -> raw.replace("-", "")
+        raw.length == 32 && raw.all { it in '0'..'9' || it in 'a'..'f' } -> raw
+        else -> null
+    }
+}
+
+internal fun canonicalAccountId(value: String): String {
+    val raw = compactAccountUuid(value) ?: return value
+    return listOf(
+        raw.take(8),
+        raw.substring(8, 12),
+        raw.substring(12, 16),
+        raw.substring(16, 20),
+        raw.substring(20),
+    ).joinToString("-")
+}
+
 /**
  * Encrypted storage for identity material. Ciphertexts live in private app
  * preferences while the non-exportable AES key remains in Android Keystore.
