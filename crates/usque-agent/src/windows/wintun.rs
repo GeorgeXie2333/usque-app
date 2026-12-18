@@ -32,7 +32,7 @@ use windows_sys::{
     core::GUID,
 };
 
-use super::network;
+use super::{network, service_config::NetworkSetup};
 use crate::journal::MutationReceipt;
 use crate::recovery_diagnostics::{
     AdapterRemovalDiagnostic, RecoveryApi, RemovalFailure, RemovalStage,
@@ -494,6 +494,39 @@ struct AdapterObservation {
     error: Option<WintunError>,
 }
 
+// On Windows 11 the exact interface can outlive its PnP node while
+// NetSetupSvc is stopped. A second DIF_REMOVE has no target in this state.
+// Give normal removal its grace period, then allow one demand start per pass.
+// A service that is still active can stop during the confirmation window.
+struct NetworkSetupCheck {
+    next: Option<Duration>,
+    failure: Option<WintunError>,
+}
+
+impl NetworkSetupCheck {
+    fn new() -> Self {
+        Self {
+            next: Some(ADAPTER_REMOVAL_CLOSE_GRACE),
+            failure: None,
+        }
+    }
+
+    fn poll(&mut self, elapsed: Duration, request: impl FnOnce() -> io::Result<NetworkSetup>) {
+        if self.next.is_none_or(|next| elapsed < next) {
+            return;
+        }
+        self.next = match request() {
+            Ok(NetworkSetup::Stopping) => Some(elapsed + ADAPTER_REMOVAL_CONFIRM_INTERVAL),
+            Ok(NetworkSetup::AlreadyActive) => Some(elapsed + Duration::from_secs(1)),
+            Ok(NetworkSetup::Requested) => None,
+            Err(error) => {
+                self.failure = Some(WintunError::Windows("NetSetupSvc", error));
+                None
+            }
+        };
+    }
+}
+
 impl AdapterObservation {
     fn absent(&self) -> bool {
         self.error.is_none()
@@ -634,9 +667,9 @@ pub fn remove_adapter_if_present(
     let started = Instant::now();
     remove_adapter_observed(
         state,
-        ADAPTER_REMOVAL_CONFIRM_TIMEOUT,
         || observe_adapter(receipt, *adapter_guid),
         || remove_device_instance(*adapter_guid),
+        super::service_config::request_network_setup,
         || started.elapsed(),
         || thread::sleep(ADAPTER_REMOVAL_CONFIRM_INTERVAL),
     )
@@ -644,9 +677,9 @@ pub fn remove_adapter_if_present(
 
 fn remove_adapter_observed(
     state: &mut AdapterRemovalState,
-    timeout: Duration,
     mut observe: impl FnMut() -> AdapterObservation,
     mut remove: impl FnMut() -> Result<bool, WintunError>,
+    mut network_setup: impl FnMut() -> io::Result<NetworkSetup>,
     mut elapsed: impl FnMut() -> Duration,
     mut wait: impl FnMut(),
 ) -> Result<(), WintunError> {
@@ -655,6 +688,7 @@ fn remove_adapter_observed(
     // PnP removal that can reject the explicit request yet still finish within
     // the confirmation window. The request is issued at most once per pass.
     let mut request_failure: Option<WintunError> = None;
+    let mut setup = NetworkSetupCheck::new();
     loop {
         let mut observation = observe();
         if observation.absent() {
@@ -698,10 +732,11 @@ fn remove_adapter_observed(
                 ));
             }
         }
-        if elapsed() >= timeout {
+        let now = elapsed();
+        if now >= ADAPTER_REMOVAL_CONFIRM_TIMEOUT {
             // Report the rejected request, if any, so diagnostics keep its
             // API and Win32 code instead of a generic pending confirmation.
-            let (stage, error) = match request_failure.take() {
+            let (stage, error) = match request_failure.take().or(setup.failure) {
                 Some(error) => (RemovalStage::Request, Some(error)),
                 None => (RemovalStage::Confirm, None),
             };
@@ -712,6 +747,12 @@ fn remove_adapter_observed(
                 elapsed(),
                 error,
             ));
+        }
+        // Service status is never proof of removal. Only fresh observations
+        // of both resources can complete the journal step.
+        if observation.device_present == Some(false) && observation.interface_present == Some(true)
+        {
+            setup.poll(now, &mut network_setup);
         }
         wait();
     }
@@ -815,6 +856,8 @@ pub(super) fn retire_nonpresent_application_adapter(
         return Err(WintunError::InvalidRecoveryIdentity);
     }
     let request = remove_enumerated_device(set, device);
+    let mut setup = NetworkSetupCheck::new();
+    let started = Instant::now();
     wait_for_device_instance_removal(
         adapter_name,
         ADAPTER_REMOVAL_CONFIRM_TIMEOUT,
@@ -823,11 +866,16 @@ pub(super) fn retire_nonpresent_application_adapter(
             if device_instance_present(*adapter_guid)? {
                 return Ok(true);
             }
-            network::application::SourceInstallation::removal_pending(receipt)
-                .map_err(interface_error)
+            let pending = network::application::SourceInstallation::removal_pending(receipt)
+                .map_err(interface_error)?;
+            let elapsed = started.elapsed();
+            if pending && elapsed < ADAPTER_REMOVAL_CONFIRM_TIMEOUT {
+                setup.poll(elapsed, super::service_config::request_network_setup);
+            }
+            Ok(pending)
         },
     )
-    .map_err(|error| request.err().unwrap_or(error))
+    .map_err(|error| request.err().or(setup.failure).unwrap_or(error))
 }
 
 fn remove_device_instance(expected_guid: Uuid) -> Result<bool, WintunError> {
@@ -1277,13 +1325,116 @@ mod tests {
         }
     }
 
+    fn no_network_setup() -> io::Result<NetworkSetup> {
+        panic!("no verified lingering interface")
+    }
+
+    #[test]
+    fn lingering_interface_needs_one_network_setup_start_and_fresh_absence() {
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let mut requests = Vec::new();
+        let mut state = AdapterRemovalState::default();
+        remove_adapter_observed(
+            &mut state,
+            || observation(clock.get() < Duration::from_secs(5), false),
+            || panic!("no PnP node to remove"),
+            || {
+                requests.push(clock.get());
+                Ok(match requests.len() {
+                    1 => NetworkSetup::AlreadyActive,
+                    2 => NetworkSetup::Stopping,
+                    3 => NetworkSetup::Requested,
+                    _ => panic!("duplicate demand start"),
+                })
+            },
+            || clock.get(),
+            || clock.set(clock.get() + ADAPTER_REMOVAL_CONFIRM_INTERVAL),
+        )
+        .unwrap();
+        assert_eq!(
+            requests,
+            [
+                ADAPTER_REMOVAL_CLOSE_GRACE,
+                Duration::from_secs(3),
+                Duration::from_millis(3100),
+            ]
+        );
+        assert_eq!(clock.get(), Duration::from_secs(5));
+        assert!(!state.request_accepted);
+    }
+
+    #[test]
+    fn network_setup_cannot_turn_a_present_interface_into_success() {
+        for code in [None, Some(5), Some(1058)] {
+            let clock = std::cell::Cell::new(Duration::ZERO);
+            let mut calls = 0;
+            let error = remove_adapter_observed(
+                &mut AdapterRemovalState::default(),
+                || observation(true, false),
+                || panic!("no PnP node"),
+                || {
+                    calls += 1;
+                    match code {
+                        None => Ok(NetworkSetup::Requested),
+                        Some(value) => Err(io::Error::from_raw_os_error(value)),
+                    }
+                },
+                || clock.get(),
+                || clock.set(clock.get() + Duration::from_secs(1)),
+            )
+            .unwrap_err();
+            assert_eq!(calls, 1);
+            assert_eq!(clock.get(), ADAPTER_REMOVAL_CONFIRM_TIMEOUT);
+            let WintunError::Removal(detail) = error else {
+                panic!("typed removal result")
+            };
+            assert_eq!(detail.interface_present, Some(true));
+            assert_eq!(detail.device_present, Some(false));
+            assert!(!detail.request_accepted);
+            assert_eq!(detail.win32_code, code.map(|value| value as u32));
+            if code.is_some() {
+                assert_eq!(detail.failure, RemovalFailure::Native);
+                assert_eq!(detail.stage, RemovalStage::Request);
+            } else {
+                assert_eq!(detail.failure, RemovalFailure::Pending);
+                assert_eq!(detail.stage, RemovalStage::Confirm);
+            }
+        }
+    }
+
+    #[test]
+    fn accepted_dif_remove_can_leave_network_setup_work_in_the_same_pass() {
+        let clock = std::cell::Cell::new(ADAPTER_REMOVAL_CLOSE_GRACE);
+        let present = std::cell::Cell::new(true);
+        let mut setup_calls = 0;
+        let mut state = AdapterRemovalState::default();
+        remove_adapter_observed(
+            &mut state,
+            || observation(clock.get() < Duration::from_secs(3), present.get()),
+            || {
+                assert!(present.replace(false));
+                Ok(true)
+            },
+            || {
+                assert!(!present.get());
+                setup_calls += 1;
+                Err(io::Error::from_raw_os_error(5))
+            },
+            || clock.get(),
+            || clock.set(clock.get() + ADAPTER_REMOVAL_CONFIRM_INTERVAL),
+        )
+        .unwrap();
+        assert_eq!(setup_calls, 1);
+        assert!(!state.request_accepted);
+    }
+
     #[test]
     fn absent_adapter_is_idempotent_without_a_removal_request() {
         remove_adapter_observed(
             &mut AdapterRemovalState::default(),
-            Duration::from_secs(10),
             || observation(false, false),
             || panic!("must not remove an absent device"),
+            no_network_setup,
             || Duration::ZERO,
             || panic!("must not wait"),
         )
@@ -1295,9 +1446,9 @@ mod tests {
         let clock = std::cell::Cell::new(Duration::ZERO);
         remove_adapter_observed(
             &mut AdapterRemovalState::default(),
-            Duration::from_secs(10),
             || observation(clock.get() < Duration::from_secs(1), false),
             || panic!("PnP is already absent"),
+            no_network_setup,
             || clock.get(),
             || clock.set(clock.get() + Duration::from_millis(100)),
         )
@@ -1313,12 +1464,12 @@ mod tests {
             let clock = std::cell::Cell::new(Duration::ZERO);
             let error = remove_adapter_observed(
                 &mut state,
-                Duration::from_secs(10),
                 || observation(false, true),
                 || {
                     calls.set(calls.get() + 1);
                     Ok(true)
                 },
+                no_network_setup,
                 || clock.get(),
                 || clock.set(clock.get() + Duration::from_secs(1)),
             )
@@ -1335,9 +1486,9 @@ mod tests {
         assert_eq!(calls.get(), 1);
         remove_adapter_observed(
             &mut state,
-            Duration::from_secs(10),
             || observation(false, false),
             || panic!("already removed"),
+            no_network_setup,
             || Duration::ZERO,
             || panic!("already removed"),
         )
@@ -1350,7 +1501,6 @@ mod tests {
         let mut snapshots = [observation(true, true), observation(false, false)].into_iter();
         remove_adapter_observed(
             &mut AdapterRemovalState::default(),
-            Duration::from_secs(10),
             || snapshots.next().unwrap(),
             || {
                 Err(WintunError::Windows(
@@ -1358,6 +1508,7 @@ mod tests {
                     io::Error::from_raw_os_error(170),
                 ))
             },
+            no_network_setup,
             || Duration::from_secs(2),
             || panic!("absence was proved"),
         )
@@ -1369,7 +1520,6 @@ mod tests {
         for native in [false, true] {
             let error = remove_adapter_observed(
                 &mut AdapterRemovalState::default(),
-                Duration::from_secs(10),
                 || AdapterObservation {
                     interface_present: None,
                     device_present: Some(false),
@@ -1380,6 +1530,7 @@ mod tests {
                     }),
                 },
                 || panic!("unverified identity must not be deleted"),
+                no_network_setup,
                 || Duration::ZERO,
                 || panic!("must fail closed"),
             )
@@ -1400,7 +1551,6 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let error = remove_adapter_observed(
             &mut AdapterRemovalState::default(),
-            Duration::from_secs(10),
             || observation(false, true),
             || {
                 calls.set(calls.get() + 1);
@@ -1409,6 +1559,7 @@ mod tests {
                     io::Error::from_raw_os_error(5),
                 ))
             },
+            no_network_setup,
             || clock.get(),
             || clock.set(clock.get() + Duration::from_secs(1)),
         )
@@ -1433,7 +1584,6 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         remove_adapter_observed(
             &mut AdapterRemovalState::default(),
-            Duration::from_secs(10),
             || observation(false, clock.get() < Duration::from_secs(5)),
             || {
                 calls.set(calls.get() + 1);
@@ -1442,6 +1592,7 @@ mod tests {
                     io::Error::from_raw_os_error(0xE000_020B_u32 as i32),
                 ))
             },
+            no_network_setup,
             || clock.get(),
             || clock.set(clock.get() + Duration::from_millis(100)),
         )
