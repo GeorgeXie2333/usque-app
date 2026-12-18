@@ -1128,21 +1128,37 @@ impl ControlService {
 
     /// Stops forwarding immediately, then waits for privileged platform state
     /// to be restored before the Engine process is allowed to exit.
+    async fn signal_stop(&self) {
+        self.gate_startup_cancel.lock().await.cancel();
+        // Cancel startup before waiting for publication. A status reader may
+        // briefly hold this lock. Do not skip the signal and then wait on
+        // unrelated provider work or the mutation lock.
+        self.disable_continuous().await;
+        if let Some(active) = self.data_plane.lock().await.as_mut() {
+            active.runtime.cancel_immediately();
+        }
+    }
+
+    async fn clear_session_selection(&self) {
+        *self.session_congestion_control.lock().await = None;
+        *self.session_profile.lock().await = None;
+    }
+
     pub async fn shutdown(&self) -> Result<(), ControlServiceError> {
+        self.signal_stop().await;
         #[cfg(target_os = "macos")]
         self.macos_detaching.store(false, Ordering::Release);
-        self.gate_startup_cancel.lock().await.cancel();
         self.retire_continuous_startup().await;
-        self.cancel_warp_jobs().await?;
+        let jobs = self.cancel_warp_jobs().await;
         self.cancel_gate_refresh().await;
-        let _provider_lease = usque_core::proton_vpn::lifecycle_lease(&self.profile_dir)
-            .map_err(ControlServiceError::configuration)?;
+        let provider = usque_core::proton_vpn::lifecycle_lease(&self.profile_dir)
+            .map_err(ControlServiceError::configuration);
         self.settings_intent.fetch_add(1, Ordering::SeqCst);
         #[cfg(windows)]
         self.clear_windows_connection_intent().await;
         let _mutation = self.mutation_lock.lock().await;
         #[cfg(target_os = "macos")]
-        self.stop_reserved_macos().await?;
+        let reserved = self.stop_reserved_macos().await;
         let retry_cleanup = self.data_plane.lock().await.is_none();
         let disconnect = self.disconnect_locked().await;
         if retry_cleanup {
@@ -1156,9 +1172,11 @@ impl ControlService {
             .await
             .map_err(map_windows_vpn_error);
         let result = disconnect.and(cleanup);
+        #[cfg(target_os = "macos")]
+        let result = result.and(reserved);
         #[cfg(windows)]
         let result = result.and(release);
-        result
+        result.and(jobs).and(provider.map(drop))
     }
 
     /// Retries secure-record deletion left pending by a previous crash or
@@ -1243,7 +1261,10 @@ impl ControlService {
                 #[cfg(target_os = "macos")]
                 let snapshot = self.disconnect_confirmed().await?;
                 #[cfg(not(target_os = "macos"))]
-                let snapshot = self.disconnect().await?;
+                let snapshot = {
+                    self.disconnect().await?;
+                    self.status_snapshot().await
+                };
                 Ok(control_response::Payload::Status(Box::new(
                     self.snapshot_with_quality_to_proto(&snapshot),
                 )))
@@ -1868,8 +1889,15 @@ impl ControlService {
                 });
             }
         }
-        #[allow(unused_mut)]
         let mut snapshot = state.snapshot().clone();
+        if snapshot.phase == ConnectionPhase::Disconnected
+            && self
+                .disconnect_owners
+                .try_lock()
+                .map_or(true, |owners| !owners.is_empty())
+        {
+            snapshot.phase = ConnectionPhase::Disconnecting;
+        }
         #[cfg(target_os = "linux")]
         if data_plane.is_none() {
             self.project_linux_recovery(&mut snapshot).await;
@@ -3577,8 +3605,7 @@ impl ControlService {
         self.macos_detaching.store(false, Ordering::Release);
         // The startup owner must finish/retain its platform guard before the
         // serialized teardown runs. Signal it without waiting for that lock.
-        self.gate_startup_cancel.lock().await.cancel();
-        self.disable_continuous().await;
+        self.signal_stop().await;
         if confirm_cleanup {
             // Startup can temporarily release mutation_lock while it owns
             // unpublished proxy preferences. Join that owner before taking
@@ -3593,15 +3620,14 @@ impl ControlService {
         // A scene worker holds both lifecycle and provider ownership until its
         // cancelled runtime has finished; acquiring the provider lease in RPC
         // dispatch would reject this safety operation before cancellation.
-        self.cancel_warp_jobs().await?;
+        let jobs = self.cancel_warp_jobs().await;
         self.cancel_gate_refresh().await;
         let _mutation = self.mutation_lock.lock().await;
-        let _provider = usque_core::proton_vpn::lifecycle_lease(&self.profile_dir)
-            .map_err(ControlServiceError::configuration)?;
+        let provider = usque_core::proton_vpn::lifecycle_lease(&self.profile_dir)
+            .map_err(ControlServiceError::configuration);
         #[cfg(target_os = "macos")]
-        self.stop_reserved_macos().await?;
-        *self.session_congestion_control.lock().await = None;
-        *self.session_profile.lock().await = None;
+        let reserved = self.stop_reserved_macos().await;
+        self.clear_session_selection().await;
         let retry_cleanup = self.data_plane.lock().await.is_none();
         self.disconnect_locked().await?;
         let retried_cleanup = if retry_cleanup {
@@ -3654,6 +3680,11 @@ impl ControlService {
         if retry_cleanup && self.disconnect_owners.lock().await.is_empty() {
             self.recover_linux_orphan_on_disconnect().await?;
         }
+        // Auxiliary failures must never prevent the actual stop.
+        #[cfg(target_os = "macos")]
+        reserved?;
+        jobs?;
+        drop(provider?);
         Ok(self.state.lock().await.snapshot().clone())
     }
 

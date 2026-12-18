@@ -478,3 +478,151 @@ async fn disconnect_of_a_fresh_queued_startup_owner_finishes_the_starting_or_err
         assert!(service.state.lock().await.snapshot().error.is_none());
     }
 }
+
+#[tokio::test]
+async fn state_audit_provider_busy_should_not_keep_forwarding_on_stop_or_exit() {
+    let mut observed = vec![];
+    for exit in [false, true] {
+        let (_directory, svc) = service();
+        let mut profile = svc.config_snapshot().await.active_profile().unwrap();
+        profile.frontends.tunnel = true;
+        profile.canonicalize_mode();
+        svc.install_test_session(profile, true, 0).await.unwrap();
+        let stop = {
+            let plane = svc.data_plane.lock().await;
+            let ActiveRuntime::Harness(rt) = &plane.as_ref().unwrap().runtime else {
+                panic!()
+            };
+            rt.stop_requested.clone()
+        };
+        let other = usque_core::proton_vpn::lifecycle_lease(&svc.profile_dir).unwrap();
+        let failed = if exit {
+            svc.shutdown().await.is_err()
+        } else {
+            svc.disconnect().await.is_err()
+        };
+        let reported = svc.status_snapshot().await.phase;
+        let still_active = svc.data_plane.lock().await.is_some();
+        eprintln!(
+            "provider busy: exit={exit} failed={failed} reported={reported:?} live={still_active} stop={}",
+            stop.is_cancelled()
+        );
+        observed.push((reported, still_active, stop.is_cancelled()));
+        drop(other);
+        svc.shutdown().await.unwrap();
+    }
+    assert!(
+        observed
+            .iter()
+            .all(|(_, active, stopped)| !active && *stopped),
+        "stop must signal runtime independent of provider job"
+    );
+}
+
+#[tokio::test]
+async fn state_audit_disconnect_snapshot_while_restore_waits() {
+    let (_directory, svc) = service();
+    let mut profile = svc.config_snapshot().await.active_profile().unwrap();
+    profile.frontends.tunnel = true;
+    profile.canonicalize_mode();
+    svc.install_test_session(profile, true, 0).await.unwrap();
+    let release = CancellationToken::new();
+    {
+        let mut p = svc.data_plane.lock().await;
+        let ActiveRuntime::Harness(rt) = &mut p.as_mut().unwrap().runtime else {
+            panic!()
+        };
+        rt.shutdown_release = Some(release.clone());
+        rt.shutdown_failures = 1;
+    }
+    let early = svc.disconnect().await.unwrap();
+    let before = svc.status_snapshot().await;
+    release.cancel();
+    assert!(svc.await_disconnect_cleanup().await.is_err());
+    let after = svc.status_snapshot().await;
+    eprintln!(
+        "delayed rollback: reply={:?}/{:?}, query={:?}/{:?}, after={:?}/{:?}",
+        early.phase,
+        early.kill_switch_state,
+        before.phase,
+        before.kill_switch_state,
+        after.phase,
+        after.kill_switch_state
+    );
+    svc.shutdown().await.unwrap();
+    assert_ne!(
+        before.phase,
+        ConnectionPhase::Disconnected,
+        "no pending signal in the public connection snapshot"
+    );
+}
+
+#[tokio::test]
+async fn recheck_signal_stop_during_busy_publication_and_mutation() {
+    let (_directory, svc) = service();
+    let mut profile = svc.config_snapshot().await.active_profile().unwrap();
+    profile.frontends.tunnel = true;
+    profile.canonicalize_mode();
+    svc.install_test_session(profile, true, 0).await.unwrap();
+    let token = svc.gate_startup_cancel.lock().await.clone();
+    let mutation = svc.mutation_lock.lock().await;
+    let publication = svc.data_plane.lock().await;
+    let ActiveRuntime::Harness(rt) = &publication.as_ref().unwrap().runtime else {
+        panic!()
+    };
+    let stop = rt.stop_requested.clone();
+    let copy = svc.clone();
+    let stopping = tokio::spawn(async move { copy.disconnect().await });
+    tokio::time::timeout(std::time::Duration::from_secs(1), token.cancelled())
+        .await
+        .unwrap();
+    drop(publication);
+    let signalled = tokio::time::timeout(std::time::Duration::from_millis(300), stop.cancelled())
+        .await
+        .is_ok();
+    drop(mutation);
+    stopping.await.unwrap().unwrap();
+    assert!(stop.is_cancelled());
+    svc.shutdown().await.unwrap();
+    assert!(
+        signalled,
+        "the early stop signal was lost; only teardown after mutation unlocked stopped forwarding"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn recheck_fast_disconnect_reports_pending_then_completes() {
+    use usque_ipc::v1::{self, control_request, control_response};
+    let (_dir, svc) = service();
+    let mut profile = svc.config_snapshot().await.active_profile().unwrap();
+    profile.frontends.tunnel = true;
+    profile.canonicalize_mode();
+    svc.install_test_session(profile, true, 0).await.unwrap();
+    let release = CancellationToken::new();
+    {
+        let mut active = svc.data_plane.lock().await;
+        let ActiveRuntime::Harness(rt) = &mut active.as_mut().unwrap().runtime else {
+            panic!()
+        };
+        rt.shutdown_release = Some(release.clone());
+    }
+    let reply = svc
+        .handle(v1::ControlRequest {
+            request_id: "pending-cleanup".into(),
+            payload: Some(control_request::Payload::Disconnect(
+                v1::DisconnectRequest {},
+            )),
+        })
+        .await;
+    release.cancel();
+    let Some(control_response::Payload::Status(status)) = reply.payload else {
+        panic!()
+    };
+    assert_eq!(status.phase, v1::ConnectionPhase::Disconnecting as i32);
+    svc.await_disconnect_cleanup().await.unwrap();
+    assert_eq!(
+        svc.status_snapshot().await.phase,
+        ConnectionPhase::Disconnected
+    );
+}
