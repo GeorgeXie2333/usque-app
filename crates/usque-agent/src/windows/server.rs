@@ -3112,11 +3112,13 @@ fn select_direct_egress_interface_for(
     mut dns_route_available: impl FnMut(&agent_v1::PhysicalInterface) -> Result<bool, ServiceError>,
 ) -> Result<&agent_v1::PhysicalInterface, ServiceError> {
     let family_mask = if remote.is_ipv4() { 1 } else { 2 };
+    let mut available_families = 0;
     for interface in &physical.interfaces {
         if !managed.physical(interface.interface_luid) || interface.interface_index == 0 {
             continue;
         }
         if !is_dns_lookup {
+            available_families |= interface.address_family_mask & 3;
             if interface.address_family_mask & family_mask != 0 {
                 return Ok(interface);
             }
@@ -3141,11 +3143,12 @@ fn select_direct_egress_interface_for(
     }
     Err(if is_dns_lookup {
         ServiceError::DirectEgressTarget
+    } else if available_families != 0 {
+        // The snapshot is usable for other destinations. Only this target
+        // lacks a route family, so existing leases must keep their generation.
+        ServiceError::DirectEgressFamilyUnavailable
     } else {
-        ServiceError::PhysicalNetwork(format!(
-            "no verified physical interface supports {}",
-            if remote.is_ipv6() { "IPv6" } else { "IPv4" }
-        ))
+        ServiceError::PhysicalNetwork("no verified physical address family".to_owned())
     })
 }
 
@@ -3574,6 +3577,8 @@ enum ServiceError {
     PhysicalNetworkOffline,
     #[error("direct egress is available only for the prepared or active tunnel")]
     DirectEgressState,
+    #[error("no verified physical interface supports the target address family")]
+    DirectEgressFamilyUnavailable,
     #[error("direct egress operation owner does not match the authenticated Engine")]
     DirectEgressOwner,
     #[error("direct egress target must be a numeric unicast TCP/UDP endpoint")]
@@ -3615,6 +3620,7 @@ impl ServiceError {
                 ("AGENT_INVALID_DIRECT_EGRESS", false)
             }
             Self::DirectEgressState => ("AGENT_DIRECT_EGRESS_UNAVAILABLE", true),
+            Self::DirectEgressFamilyUnavailable => ("AGENT_DIRECT_FAMILY_UNAVAILABLE", true),
             Self::DirectEgressNotReady => ("AGENT_DIRECT_EGRESS_NOT_READY", true),
             Self::DirectEgressLimit => ("AGENT_DIRECT_EGRESS_LIMIT", true),
             Self::PhysicalNetwork(_) => ("AGENT_PHYSICAL_NETWORK_UNAVAILABLE", true),
@@ -4059,6 +4065,61 @@ mod tests {
     }
 
     #[test]
+    fn missing_physical_family_is_reported_as_a_target_error() {
+        let physical = agent_v1::PhysicalNetworkInfo {
+            generation: 42,
+            interfaces: vec![agent_v1::PhysicalInterface {
+                interface_luid: 111,
+                interface_index: 11,
+                dns_servers: Vec::new(),
+                address_family_mask: 1,
+            }],
+        };
+        let error = select_direct_egress_interface(
+            &physical,
+            "[2001:db8::7]:443".parse().unwrap(),
+            EgressPurpose::Generic,
+            |_| panic!("generic targets do not inspect DNS routes"),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ServiceError::DirectEgressFamilyUnavailable));
+        assert_eq!(error.code(), ("AGENT_DIRECT_FAMILY_UNAVAILABLE", true));
+        let selected = select_direct_egress_interface(
+            &physical,
+            "192.0.2.7:443".parse().unwrap(),
+            EgressPurpose::Generic,
+            |_| panic!("generic targets do not inspect DNS routes"),
+        )
+        .unwrap();
+        assert_eq!(selected.interface_luid, 111);
+    }
+
+    #[test]
+    fn unusable_physical_snapshot_is_not_a_single_family_miss() {
+        for (interface_luid, interface_index, address_family_mask) in
+            [(1, 11, 1), (111, 0, 1), (111, 11, 0)]
+        {
+            let physical = agent_v1::PhysicalNetworkInfo {
+                generation: 42,
+                interfaces: vec![agent_v1::PhysicalInterface {
+                    interface_luid,
+                    interface_index,
+                    address_family_mask,
+                    ..Default::default()
+                }],
+            };
+            let error = select_direct_egress_interface(
+                &physical,
+                "[2001:db8::7]:443".parse().unwrap(),
+                EgressPurpose::Generic,
+                |_| panic!("generic targets do not inspect DNS routes"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code(), ("AGENT_PHYSICAL_NETWORK_UNAVAILABLE", true));
+        }
+    }
+
+    #[test]
     fn automatic_egress_is_exact_ready_and_distinct_from_generic() {
         let mut plan = egress_plan();
         plan.automatic_endpoint_policy = Some(usque_core::AutomaticEndpointPolicy {
@@ -4310,6 +4371,10 @@ mod tests {
         assert_eq!(
             ServiceError::PhysicalNetworkOffline.code(),
             ("AGENT_PHYSICAL_NETWORK_OFFLINE", true)
+        );
+        assert_eq!(
+            ServiceError::DirectEgressFamilyUnavailable.code(),
+            ("AGENT_DIRECT_FAMILY_UNAVAILABLE", true)
         );
     }
 

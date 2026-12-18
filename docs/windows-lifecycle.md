@@ -234,6 +234,13 @@ The observer distinguishes confirmed `AGENT_PHYSICAL_NETWORK_OFFLINE` from faile
 queries and older Agents' generic errors. This does not relax the Agent's startup,
 exact-egress, cleanup or automatic-recovery checks.
 
+When a verified physical network supports only one address family, a DIRECT
+request for the other family returns `AGENT_DIRECT_FAMILY_UNAVAILABLE`.
+The Engine rejects that request and keeps the current network generation
+and existing leases. Offline, unreadable and stale network observations
+still trigger their normal recovery paths. DNS selection still requires a
+route through the interface that owns the DNS server.
+
 The physical-network observer keeps a separate authenticated read-only pipe
 instead of creating one for every 500 ms sample. Complete offline/unavailable
 observations retain that pipe; cancellation, malformed frames, mismatched reply
