@@ -908,7 +908,15 @@ class AppController extends ChangeNotifier {
     _ => false,
   };
 
-  UsqueProfile sharedNetwork = UsqueProfile.defaultProfile();
+  UsqueProfile _sharedNetwork = UsqueProfile.defaultProfile();
+  UsqueProfile get sharedNetwork => _sharedNetwork;
+  set sharedNetwork(UsqueProfile value) {
+    // Legacy catalogs can use a full account profile as their shared copy.
+    _sharedNetwork = value.privateNetwork.isEmpty && !value.meshInbound
+        ? value
+        : value.copyWith(privateNetwork: '', meshInbound: false);
+  }
+
   NetworkSettingsState? _acceptedSettings;
   bool _profilesLoaded = false;
   Future<void>? _profileLoadWork;
@@ -969,6 +977,8 @@ class AppController extends ChangeNotifier {
       subId = sharedNetwork.endpointSubscriptionId;
     }
     return sharedNetwork.copyWith(
+      privateNetwork: zeroTrust ? account.privateNetwork : '',
+      meshInbound: zeroTrust && account.meshInbound,
       id: account.id,
       name: account.name,
       // The Engine keeps the underlying Automatic/Preset/Manual fallback in
@@ -1065,6 +1075,8 @@ class AppController extends ChangeNotifier {
         for (final account in profiles)
           if (account.id == accountProfile.id)
             account.copyWith(
+              privateNetwork: accountProfile.privateNetwork,
+              meshInbound: accountProfile.meshInbound,
               endpointIpv4: accountProfile.endpointIpv4,
               endpointIpv6: accountProfile.endpointIpv6,
               endpointSubscriptionId: accountProfile.endpointSubscriptionId,
@@ -4099,11 +4111,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool canDeleteProfile(String id) {
+    if (!profileWritesAllowed || profiles.length <= 1) return false;
+    if (snapshot.isTransitional) return false;
+    if (!snapshot.isConnected) return true;
+    final running = scenarios.catalog?.appliedAccountId;
+    return scenarios.runtimeConfirmed && running != null && running != id;
+  }
+
   bool deleteProfile(String id) {
-    if (!profileWritesAllowed) return false;
-    if (profiles.length == 1) {
-      return false;
-    }
+    if (!canDeleteProfile(id)) return false;
     profiles = profiles.where((profile) => profile.id != id).toList();
     profileIdentityStates = Map<String, ProfileIdentityState>.from(
       profileIdentityStates,

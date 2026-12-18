@@ -2,6 +2,17 @@
 const Map<String, String> kViCatalog = <String, String>{
   'dns_doh_url': 'URL DoH',
   'dns_invalid_doh_url': 'Nhập URL HTTPS DNS hợp lệ',
+  'zt_mesh_inbound': 'Cho phép kết nối WARP-to-WARP đến',
+  'zt_mesh_hint': 'Chỉ dùng dải IP Mesh mặc định. Kết nối lại khi áp dụng.',
+  'zt_mesh_warning':
+      'Thiết bị khác trong tổ chức có thể truy cập dịch vụ trên thiết bị này qua Cloudflare bằng TCP, UDP và ping. Hãy kiểm tra tường lửa và chính sách của tổ chức trước.',
+  'zt_private_title': 'Mạng riêng Zero Trust',
+  'zt_private_help':
+      'Với tài khoản này, mỗi dòng nhập một CIDR riêng hoặc hậu tố tên miền và IP DNS riêng. Xóa hết để tắt. Không thử lại qua DNS công cộng.',
+  'zt_private_requires':
+      'Cần bật VPN, CONNECT-IP, Kill Switch và DNS đường hầm, đồng thời tắt chuỗi proxy.',
+  'zt_mesh_status':
+      'IP thiết bị · Chưa xác minh khả năng kết nối qua Cloudflare Mesh',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Không bắt buộc',
   'warp_dns_plain': 'DNS thường',

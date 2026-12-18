@@ -2,6 +2,16 @@
 const Map<String, String> kJaCatalog = <String, String>{
   'dns_doh_url': 'DoH URL',
   'dns_invalid_doh_url': '有効な HTTPS DNS URL を入力してください',
+  'zt_mesh_inbound': 'WARP-to-WARP の着信を許可',
+  'zt_mesh_hint': '既定の Mesh IP 範囲のみ。適用後に再接続します。',
+  'zt_mesh_warning':
+      '組織内の他のデバイスが Cloudflare 経由でこの端末のサービスにアクセスし、TCP、UDP、ping を使用できるようになります。事前にファイアウォールと組織のポリシーを確認してください。',
+  'zt_private_title': 'Zero Trust プライベートネットワーク',
+  'zt_private_help':
+      'このアカウント用のプライベート CIDR、またはドメイン接尾辞とプライベート DNS の IP を 1 行に 1 組入力します。空欄で無効になります。公開 DNS への再試行は行いません。',
+  'zt_private_requires':
+      'VPN、CONNECT-IP、Kill Switch、トンネル DNS が必要です。チェーンプロキシをオフにしてください。',
+  'zt_mesh_status': 'デバイス IP · Cloudflare Mesh の到達性は未確認',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': '任意',
   'warp_dns_plain': '通常の DNS',

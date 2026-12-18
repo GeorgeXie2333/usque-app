@@ -2,6 +2,17 @@
 const Map<String, String> kTrCatalog = <String, String>{
   'dns_doh_url': 'DoH URL’si',
   'dns_invalid_doh_url': 'Geçerli bir HTTPS DNS URL’si girin',
+  'zt_mesh_inbound': 'Gelen WARP-to-WARP bağlantılarına izin ver',
+  'zt_mesh_hint':
+      'Yalnızca varsayılan Mesh IP aralıkları. Uygulandığında yeniden bağlanır.',
+  'zt_mesh_warning':
+      'Kuruluşunuzdaki diğer cihazlar Cloudflare üzerinden TCP, UDP ve ping ile bu cihazdaki hizmetlere ulaşabilir. Önce güvenlik duvarını ve kuruluş politikalarını kontrol edin.',
+  'zt_private_title': 'Zero Trust özel ağı',
+  'zt_private_help':
+      'Bu hesap için her satıra bir özel CIDR veya alan adı son eki ve özel DNS IP adresi girin. Kapatmak için temizleyin. Genel DNS ile yeniden denenmez.',
+  'zt_private_requires':
+      'VPN, CONNECT-IP, Kill Switch ve tünel DNS’i gerekir. Proxy zincirini kapatın.',
+  'zt_mesh_status': 'Cihaz IP adresi · Cloudflare Mesh erişimi doğrulanmadı',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': 'İsteğe bağlı',
   'warp_dns_plain': 'Normal DNS',

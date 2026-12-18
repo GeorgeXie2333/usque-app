@@ -2,6 +2,17 @@
 const Map<String, String> kFrCatalog = <String, String>{
   'dns_doh_url': 'URL DoH',
   'dns_invalid_doh_url': 'Saisissez une URL HTTPS DNS valide',
+  'zt_mesh_inbound': 'Autoriser les connexions WARP-to-WARP entrantes',
+  'zt_mesh_hint':
+      'Plages IP Mesh par défaut uniquement. La connexion redémarre après application.',
+  'zt_mesh_warning':
+      'D’autres appareils de votre organisation peuvent accéder aux services de cet appareil via Cloudflare avec TCP, UDP et ping. Vérifiez le pare-feu et les règles de votre organisation.',
+  'zt_private_title': 'Réseau privé Zero Trust',
+  'zt_private_help':
+      'Pour ce compte, saisissez par ligne un CIDR privé ou un suffixe de domaine suivi de l’IP du DNS privé. Effacez tout pour désactiver. Aucun repli vers un DNS public.',
+  'zt_private_requires':
+      'Activez le VPN, CONNECT-IP, le Kill Switch et le DNS du tunnel sans chaîne de proxys.',
+  'zt_mesh_status': 'IP de l’appareil · Accès via Cloudflare Mesh non vérifié',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Facultatif',
   'warp_dns_plain': 'DNS classique',

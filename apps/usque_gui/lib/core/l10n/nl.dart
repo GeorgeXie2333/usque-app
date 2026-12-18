@@ -2,6 +2,18 @@
 const Map<String, String> kNlCatalog = <String, String>{
   'dns_doh_url': 'DoH-URL',
   'dns_invalid_doh_url': 'Voer een geldige HTTPS-DNS-URL in',
+  'zt_mesh_inbound': 'Inkomende WARP-to-WARP-verbindingen toestaan',
+  'zt_mesh_hint':
+      'Alleen de standaard IP-bereiken van Mesh. Na toepassen wordt opnieuw verbonden.',
+  'zt_mesh_warning':
+      'Andere apparaten in je organisatie kunnen via Cloudflare met TCP, UDP en ping de diensten op dit apparaat bereiken. Controleer eerst de firewall en het organisatiebeleid.',
+  'zt_private_title': 'Privénetwerk van Zero Trust',
+  'zt_private_help':
+      'Voer voor dit account per regel een privé-CIDR of domeinachtervoegsel met privé-DNS-IP in. Wis om uit te schakelen. Geen terugval op openbare DNS.',
+  'zt_private_requires':
+      'Vereist VPN, CONNECT-IP, Kill Switch en tunnel-DNS zonder proxyketen.',
+  'zt_mesh_status':
+      'Apparaat-IP · Bereikbaarheid via Cloudflare Mesh niet gecontroleerd',
   'warp_dns_type': 'WARP-DNS',
   'warp_dns_bootstrap_optional': 'Optioneel',
   'warp_dns_plain': 'Gewone DNS',

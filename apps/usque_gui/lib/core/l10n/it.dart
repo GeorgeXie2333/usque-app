@@ -2,6 +2,18 @@
 const Map<String, String> kItCatalog = <String, String>{
   'dns_doh_url': 'URL DoH',
   'dns_invalid_doh_url': 'Inserisci un URL HTTPS DNS valido',
+  'zt_mesh_inbound': 'Consenti connessioni WARP-to-WARP in ingresso',
+  'zt_mesh_hint':
+      'Solo intervalli IP Mesh predefiniti. La connessione verrà riavviata.',
+  'zt_mesh_warning':
+      'Altri dispositivi dell’organizzazione potranno accedere ai servizi di questo dispositivo tramite Cloudflare con TCP, UDP e ping. Verifica prima il firewall e le regole dell’organizzazione.',
+  'zt_private_title': 'Rete privata Zero Trust',
+  'zt_private_help':
+      'Per questo account, inserisci per riga un CIDR privato o un suffisso di dominio seguito dall’IP del DNS privato. Svuota per disattivare. Nessun ripiego sul DNS pubblico.',
+  'zt_private_requires':
+      'Richiede VPN, CONNECT-IP, Kill Switch e DNS del tunnel senza catena di proxy.',
+  'zt_mesh_status':
+      'IP del dispositivo · Raggiungibilità tramite Cloudflare Mesh non verificata',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Facoltativo',
   'warp_dns_plain': 'DNS normale',

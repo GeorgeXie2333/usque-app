@@ -2,6 +2,18 @@
 const Map<String, String> kUkCatalog = <String, String>{
   'dns_doh_url': 'URL DoH',
   'dns_invalid_doh_url': 'Введіть коректну HTTPS-адресу DNS',
+  'zt_mesh_inbound': 'Дозволити вхідні з’єднання WARP-to-WARP',
+  'zt_mesh_hint':
+      'Лише стандартні діапазони IP Mesh. Після застосування з’єднання перезапуститься.',
+  'zt_mesh_warning':
+      'Інші пристрої організації зможуть звертатися до служб цього пристрою через Cloudflare за допомогою TCP, UDP і ping. Спочатку перевірте брандмауер і правила організації.',
+  'zt_private_title': 'Приватна мережа Zero Trust',
+  'zt_private_help':
+      'Для цього облікового запису вкажіть у кожному рядку приватну мережу CIDR або суфікс домену та IP приватного DNS. Очистьте для вимкнення. Без повторних запитів до публічного DNS.',
+  'zt_private_requires':
+      'Потрібні VPN, CONNECT-IP, Kill Switch і DNS тунелю без ланцюжка проксі.',
+  'zt_mesh_status':
+      'IP пристрою · Доступність через Cloudflare Mesh не перевірено',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Необов’язково',
   'warp_dns_plain': 'Звичайний DNS',

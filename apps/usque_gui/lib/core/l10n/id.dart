@@ -2,6 +2,17 @@
 const Map<String, String> kIdCatalog = <String, String>{
   'dns_doh_url': 'URL DoH',
   'dns_invalid_doh_url': 'Masukkan URL HTTPS DNS yang valid',
+  'zt_mesh_inbound': 'Izinkan koneksi WARP-to-WARP masuk',
+  'zt_mesh_hint':
+      'Hanya rentang IP bawaan Mesh. Koneksi dimulai ulang saat diterapkan.',
+  'zt_mesh_warning':
+      'Perangkat lain di organisasi Anda dapat mengakses layanan di perangkat ini melalui Cloudflare dengan TCP, UDP, dan ping. Periksa firewall dan kebijakan organisasi terlebih dahulu.',
+  'zt_private_title': 'Jaringan privat Zero Trust',
+  'zt_private_help':
+      'Untuk akun ini, masukkan satu CIDR privat atau akhiran domain dan IP DNS privat per baris. Kosongkan untuk menonaktifkan. Tidak ada percobaan ulang lewat DNS publik.',
+  'zt_private_requires':
+      'Memerlukan VPN, CONNECT-IP, Kill Switch, dan DNS terowongan tanpa rantai proksi.',
+  'zt_mesh_status': 'IP perangkat · Akses Cloudflare Mesh belum diverifikasi',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Opsional',
   'warp_dns_plain': 'DNS biasa',

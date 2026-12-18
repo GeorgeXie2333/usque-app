@@ -2,6 +2,18 @@
 const Map<String, String> kEsCatalog = <String, String>{
   'dns_doh_url': 'URL de DoH',
   'dns_invalid_doh_url': 'Introduce una URL HTTPS de DNS válida',
+  'zt_mesh_inbound': 'Permitir conexiones WARP-to-WARP entrantes',
+  'zt_mesh_hint':
+      'Solo rangos IP predeterminados de Mesh. Al aplicar se vuelve a conectar.',
+  'zt_mesh_warning':
+      'Otros dispositivos de tu organización podrán acceder a los servicios de este dispositivo a través de Cloudflare mediante TCP, UDP y ping. Revisa antes el cortafuegos y las políticas de la organización.',
+  'zt_private_title': 'Red privada de Zero Trust',
+  'zt_private_help':
+      'Para esta cuenta, escribe por línea un CIDR privado o un sufijo de dominio seguido de la IP del DNS privado. Vacía el campo para desactivar. No se reintenta con DNS público.',
+  'zt_private_requires':
+      'Requiere VPN, CONNECT-IP, Kill Switch y DNS del túnel sin cadena de proxies.',
+  'zt_mesh_status':
+      'IP del dispositivo · Acceso por Cloudflare Mesh sin verificar',
   'warp_dns_type': 'DNS de WARP',
   'warp_dns_bootstrap_optional': 'Opcional',
   'warp_dns_plain': 'DNS normal',

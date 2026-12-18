@@ -2,6 +2,17 @@
 const Map<String, String> kDeCatalog = <String, String>{
   'dns_doh_url': 'DoH-URL',
   'dns_invalid_doh_url': 'Gib eine gültige HTTPS-DNS-URL ein',
+  'zt_mesh_inbound': 'Eingehende WARP-to-WARP-Verbindungen zulassen',
+  'zt_mesh_hint':
+      'Nur Standard-IP-Bereiche von Mesh. Beim Anwenden wird die Verbindung neu aufgebaut.',
+  'zt_mesh_warning':
+      'Andere Geräte Ihrer Organisation können über Cloudflare per TCP, UDP und Ping auf Dienste dieses Geräts zugreifen. Prüfen Sie zuerst Firewall und Organisationsrichtlinien.',
+  'zt_private_title': 'Privates Zero Trust-Netzwerk',
+  'zt_private_help':
+      'Pro Zeile ein privates CIDR oder eine Domainendung mit privater DNS-IP für dieses Konto eingeben. Zum Deaktivieren leeren. Kein Rückgriff auf öffentliches DNS.',
+  'zt_private_requires':
+      'Erfordert VPN, CONNECT-IP, Kill Switch und Tunnel-DNS ohne Proxy-Kette.',
+  'zt_mesh_status': 'Geräte-IP · Erreichbarkeit über Cloudflare Mesh ungeprüft',
   'warp_dns_type': 'WARP-DNS',
   'warp_dns_bootstrap_optional': 'Optional',
   'warp_dns_plain': 'Normales DNS',

@@ -2,6 +2,18 @@
 const Map<String, String> kRuCatalog = <String, String>{
   'dns_doh_url': 'URL DoH',
   'dns_invalid_doh_url': 'Введите корректный HTTPS URL для DNS',
+  'zt_mesh_inbound': 'Разрешить входящие подключения WARP-to-WARP',
+  'zt_mesh_hint':
+      'Только стандартные диапазоны IP Mesh. После применения связь будет установлена заново.',
+  'zt_mesh_warning':
+      'Другие устройства организации смогут обращаться к службам этого устройства через Cloudflare по TCP, UDP и с помощью ping. Сначала проверьте межсетевой экран и правила организации.',
+  'zt_private_title': 'Частная сеть Zero Trust',
+  'zt_private_help':
+      'Для этого аккаунта укажите в каждой строке частную сеть CIDR или суффикс домена и IP частного DNS. Очистите для отключения. Запросы не повторяются через публичный DNS.',
+  'zt_private_requires':
+      'Требуются VPN, CONNECT-IP, Kill Switch и DNS туннеля без цепочки прокси.',
+  'zt_mesh_status':
+      'IP устройства · Доступность через Cloudflare Mesh не проверена',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Необязательно',
   'warp_dns_plain': 'Обычный DNS',

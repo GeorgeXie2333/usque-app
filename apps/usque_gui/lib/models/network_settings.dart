@@ -135,6 +135,8 @@ Map<String, Object?> _fields(UsqueProfile p) => {
   'vpn_gate': p.vpnGate,
   'chain_exit': p.chainExit,
   'congestion_control': p.congestionControl,
+  'private_network': p.privateNetwork,
+  'mesh_inbound': p.meshInbound,
   'masque_connections': p.masqueConnections,
   'tls_fingerprint': p.tlsFingerprint,
   'endpoint.selection': p.endpointSelection,

@@ -2,6 +2,17 @@
 const Map<String, String> kFaCatalog = <String, String>{
   'dns_doh_url': 'نشانی DoH',
   'dns_invalid_doh_url': 'نشانی HTTPS معتبر برای DNS وارد کنید',
+  'zt_mesh_inbound': 'اجازه به اتصال‌های ورودی WARP-to-WARP',
+  'zt_mesh_hint':
+      'فقط محدوده‌های IP پیش‌فرض Mesh. پس از اعمال، اتصال دوباره برقرار می‌شود.',
+  'zt_mesh_warning':
+      'دستگاه‌های دیگر سازمان ممکن است از طریق Cloudflare با TCP، ‏UDP و ping به خدمات این دستگاه دسترسی پیدا کنند. ابتدا دیواره آتش و سیاست‌های سازمان را بررسی کنید.',
+  'zt_private_title': 'شبکه خصوصی Zero Trust',
+  'zt_private_help':
+      'برای این حساب در هر خط یک CIDR خصوصی یا پسوند دامنه و IP مربوط به DNS خصوصی وارد کنید. برای غیرفعال کردن، کادر را خالی کنید. درخواست با DNS عمومی تکرار نمی‌شود.',
+  'zt_private_requires':
+      'به VPN، ‏CONNECT-IP، ‏Kill Switch و DNS تونل بدون زنجیره پراکسی نیاز است.',
+  'zt_mesh_status': 'IP دستگاه · دسترسی از طریق Cloudflare Mesh تأیید نشده است',
   'warp_dns_type': 'DNS ‏WARP',
   'warp_dns_bootstrap_optional': 'اختیاری',
   'warp_dns_plain': 'DNS معمولی',

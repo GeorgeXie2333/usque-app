@@ -133,6 +133,10 @@ class ControlCodec {
     }
     writer.enumeration(26, profile.tlsFingerprint.protoValue);
     writer.optionalUnsigned(27, profile.masqueConnections);
+    if (profile.meshInbound) writer.boolean(29, true);
+    if (profile.privateNetwork.isNotEmpty) {
+      writer.string(28, profile.privateNetwork);
+    }
     writer.message(17, directDns.takeBytes());
     if (profile.warpDns != const WarpDnsSettings()) {
       writer.message(24, warpDns.takeBytes());
@@ -1053,6 +1057,8 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
         var cleanupPending = false;
         var provider = IdentityProvider.consumer;
         var organization = '';
+        var assignedIpv4 = '';
+        var assignedIpv6 = '';
         var registeredEndpointIpv4 = '';
         var registeredEndpointIpv6 = '';
         while (!status.isDone) {
@@ -1085,6 +1091,10 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
               registeredEndpointIpv4 = status.string(statusField);
             case 9:
               registeredEndpointIpv6 = status.string(statusField);
+            case 10:
+              assignedIpv4 = status.string(statusField);
+            case 11:
+              assignedIpv6 = status.string(statusField);
             default:
               status.skip(statusField);
           }
@@ -1098,6 +1108,8 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
             cleanupPending: cleanupPending,
             provider: provider,
             organization: organization,
+            assignedIpv4: assignedIpv4,
+            assignedIpv6: assignedIpv6,
             registeredEndpointIpv4: registeredEndpointIpv4,
             registeredEndpointIpv6: registeredEndpointIpv6,
           );
@@ -1139,6 +1151,8 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
   var disableQuic = false;
   var congestionControl = defaults.congestionControl;
   var tlsFingerprint = defaults.tlsFingerprint;
+  var privateNetwork = '';
+  var meshInbound = false;
   var masqueConnections = UsqueProfile.defaultMasqueConnections;
   var ipPolicy = defaults.ipPolicy;
   var endpointIpv4 = defaults.endpointIpv4;
@@ -1284,6 +1298,10 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
         congestionControl = value == 0
             ? CongestionControlAlgorithm.cubic
             : _decodeCongestionControl(value);
+      case 28:
+        privateNetwork = reader.string(field);
+      case 29:
+        meshInbound = reader.varint(field) != 0;
       case 27:
         masqueConnections = reader.varint(field);
         if (masqueConnections < 1 ||
@@ -1327,6 +1345,8 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
     disableQuic: disableQuic,
     congestionControl: congestionControl,
     tlsFingerprint: tlsFingerprint,
+    privateNetwork: privateNetwork,
+    meshInbound: meshInbound,
     masqueConnections: masqueConnections,
     ipPolicy: ipPolicy,
     endpointIpv4: endpointIpv4,
@@ -2162,6 +2182,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var networkQuality = false;
   var encryptedDirectDns = false;
   var encryptedWarpDns = false;
+  var zeroTrustPrivateNetwork = false;
+  var meshInbound = false;
   var zeroTrustEndpointEditing = false;
   var quicMigration = false;
   var automaticPmtu = false;
@@ -2255,6 +2277,10 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         encryptedWarpDns = reader.varint(field) != 0;
       case 45:
         zeroTrustEndpointEditing = reader.varint(field) != 0;
+      case 69:
+        zeroTrustPrivateNetwork = reader.varint(field) != 0;
+      case 70:
+        meshInbound = reader.varint(field) != 0;
       case 40:
         chainSocks5Proxy = reader.varint(field) != 0;
       case 38:
@@ -2349,6 +2375,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     networkQuality: networkQuality,
     encryptedDirectDns: encryptedDirectDns,
     encryptedWarpDns: encryptedWarpDns,
+    zeroTrustPrivateNetwork: zeroTrustPrivateNetwork,
+    meshInbound: meshInbound,
     zeroTrustEndpointEditing: zeroTrustEndpointEditing,
     quicMigration: quicMigration,
     automaticPmtu: automaticPmtu,

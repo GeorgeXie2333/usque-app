@@ -1562,6 +1562,8 @@ Map<String, ProfileIdentityStatus> _identityStatusesFromMap(
         orElse: () => IdentityProvider.consumer,
       ),
       organization: value['organization'] as String? ?? '',
+      assignedIpv4: value['assigned_ipv4'] as String? ?? '',
+      assignedIpv6: value['assigned_ipv6'] as String? ?? '',
       registeredEndpointIpv4:
           value['registered_endpoint_ipv4'] as String? ?? '',
       registeredEndpointIpv6:

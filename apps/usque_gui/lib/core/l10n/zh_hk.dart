@@ -2,6 +2,15 @@
 const Map<String, String> kZhHkCatalog = <String, String>{
   'dns_doh_url': 'DoH 網址',
   'dns_invalid_doh_url': '請輸入有效的 HTTPS DNS 網址',
+  'zt_mesh_inbound': '允許 WARP-to-WARP 連入',
+  'zt_mesh_hint': '只限預設 Mesh 位址範圍。套用後重新連線。',
+  'zt_mesh_warning':
+      '機構內其他裝置可透過 Cloudflare 向本機發起 TCP、UDP 連線及 ping 要求，可能存取本機服務。請先檢查防火牆及機構政策。',
+  'zt_private_title': 'Zero Trust 私人網絡',
+  'zt_private_help':
+      '只適用於此帳戶。每行輸入一個私人 CIDR，或以空格分隔網域後綴及私人 DNS 位址。清空即可停用。私人查詢失敗時不會改用公共 DNS。',
+  'zt_private_requires': '須啟用 VPN、CONNECT-IP、Kill Switch 和隧道 DNS，並關閉連鎖代理。',
+  'zt_mesh_status': '裝置 IP · 尚未驗證 Cloudflare Mesh 連線',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': '可選',
   'warp_dns_plain': '普通 DNS',

@@ -2,6 +2,18 @@
 const Map<String, String> kArCatalog = <String, String>{
   'dns_doh_url': 'عنوان DoH',
   'dns_invalid_doh_url': 'أدخل عنوان HTTPS صالحًا لـ DNS',
+  'zt_mesh_inbound': 'السماح باتصالات WARP-to-WARP الواردة',
+  'zt_mesh_hint':
+      'نطاقات IP الافتراضية في Mesh فقط. ستتم إعادة الاتصال عند التطبيق.',
+  'zt_mesh_warning':
+      'قد تصل أجهزة مؤسستك الأخرى إلى خدمات هذا الجهاز عبر Cloudflare باستخدام TCP وUDP وping. تحقّق أولًا من جدار الحماية وسياسات المؤسسة.',
+  'zt_private_title': 'شبكة Zero Trust الخاصة',
+  'zt_private_help':
+      'لهذا الحساب، أدخل في كل سطر نطاق CIDR خاصًا أو لاحقة نطاق وعنوان IP لخادم DNS خاص. امسح الحقل للتعطيل. لن تُعاد المحاولة عبر DNS عام.',
+  'zt_private_requires':
+      'يلزم تفعيل VPN وCONNECT-IP وKill Switch وDNS النفق دون سلسلة وكلاء.',
+  'zt_mesh_status':
+      'عنوان IP للجهاز · لم يتم التحقق من إمكانية الوصول عبر Cloudflare Mesh',
   'warp_dns_type': 'DNS ‏WARP',
   'warp_dns_bootstrap_optional': 'اختياري',
   'warp_dns_plain': 'DNS عادي',

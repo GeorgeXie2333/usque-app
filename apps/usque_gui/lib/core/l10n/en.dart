@@ -2,6 +2,16 @@
 const Map<String, String> kEnCatalog = <String, String>{
   'dns_doh_url': 'DoH URL',
   'dns_invalid_doh_url': 'Enter a valid HTTPS DNS URL',
+  'zt_mesh_inbound': 'Allow incoming WARP-to-WARP connections',
+  'zt_mesh_hint': 'Default Mesh IP ranges only. Apply to reconnect.',
+  'zt_mesh_warning':
+      'Other devices in your organization may reach services on this device through Cloudflare, including via TCP, UDP and ping. Check your firewall and organization policies first.',
+  'zt_private_title': 'Zero Trust private network',
+  'zt_private_help':
+      'For this account, enter one private CIDR or a domain suffix and private DNS IP per line. Clear to disable. Private queries never fall back to public DNS.',
+  'zt_private_requires':
+      'Requires VPN, CONNECT-IP, Kill Switch and tunnel DNS without a proxy chain.',
+  'zt_mesh_status': 'Device IP · Cloudflare Mesh reachability unverified',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': 'Optional',
   'warp_dns_plain': 'Plain DNS',

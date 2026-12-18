@@ -2,6 +2,18 @@
 const Map<String, String> kPtCatalog = <String, String>{
   'dns_doh_url': 'URL de DoH',
   'dns_invalid_doh_url': 'Digite uma URL HTTPS de DNS válida',
+  'zt_mesh_inbound': 'Permitir conexões WARP-to-WARP de entrada',
+  'zt_mesh_hint':
+      'Apenas intervalos IP padrão do Mesh. A conexão será reiniciada ao aplicar.',
+  'zt_mesh_warning':
+      'Outros dispositivos da organização poderão acessar serviços neste dispositivo via Cloudflare usando TCP, UDP e ping. Confira antes o firewall e as políticas da organização.',
+  'zt_private_title': 'Rede privada Zero Trust',
+  'zt_private_help':
+      'Para esta conta, insira por linha um CIDR privado ou um sufixo de domínio seguido do IP do DNS privado. Limpe para desativar. Sem novas tentativas por DNS público.',
+  'zt_private_requires':
+      'Requer VPN, CONNECT-IP, Kill Switch e DNS do túnel sem cadeia de proxies.',
+  'zt_mesh_status':
+      'IP do dispositivo · Acesso via Cloudflare Mesh não verificado',
   'warp_dns_type': 'DNS do WARP',
   'warp_dns_bootstrap_optional': 'Opcional',
   'warp_dns_plain': 'DNS comum',

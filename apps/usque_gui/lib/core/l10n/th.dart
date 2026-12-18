@@ -2,6 +2,18 @@
 const Map<String, String> kThCatalog = <String, String>{
   'dns_doh_url': 'URL ของ DoH',
   'dns_invalid_doh_url': 'ป้อน URL HTTPS ของ DNS ที่ถูกต้อง',
+  'zt_mesh_inbound': 'อนุญาตการเชื่อมต่อ WARP-to-WARP ขาเข้า',
+  'zt_mesh_hint':
+      'เฉพาะช่วง IP เริ่มต้นของ Mesh เมื่อใช้การตั้งค่าจะเชื่อมต่อใหม่',
+  'zt_mesh_warning':
+      'อุปกรณ์อื่นในองค์กรอาจเข้าถึงบริการในอุปกรณ์นี้ผ่าน Cloudflare ด้วย TCP, UDP และ ping โปรดตรวจสอบไฟร์วอลล์และนโยบายองค์กรก่อน',
+  'zt_private_title': 'เครือข่ายส่วนตัว Zero Trust',
+  'zt_private_help':
+      'สำหรับบัญชีนี้ ให้กรอก CIDR ส่วนตัว หรือส่วนท้ายโดเมนและ IP ของ DNS ส่วนตัวหนึ่งรายการต่อบรรทัด ล้างเพื่อปิด จะไม่ลองใหม่ผ่าน DNS สาธารณะ',
+  'zt_private_requires':
+      'ต้องเปิด VPN, CONNECT-IP, Kill Switch และ DNS ในอุโมงค์ พร้อมปิดพร็อกซีแบบลูกโซ่',
+  'zt_mesh_status':
+      'IP อุปกรณ์ · ยังไม่ได้ตรวจสอบการเข้าถึงผ่าน Cloudflare Mesh',
   'warp_dns_type': 'DNS ของ WARP',
   'warp_dns_bootstrap_optional': 'ไม่บังคับ',
   'warp_dns_plain': 'DNS ปกติ',

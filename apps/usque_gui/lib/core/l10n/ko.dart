@@ -2,6 +2,16 @@
 const Map<String, String> kKoCatalog = <String, String>{
   'dns_doh_url': 'DoH URL',
   'dns_invalid_doh_url': '올바른 HTTPS DNS URL을 입력하세요',
+  'zt_mesh_inbound': 'WARP-to-WARP 수신 연결 허용',
+  'zt_mesh_hint': '기본 Mesh IP 범위만 지원합니다. 적용하면 다시 연결합니다.',
+  'zt_mesh_warning':
+      '조직의 다른 기기에서 Cloudflare를 통해 TCP, UDP 및 ping으로 이 기기의 서비스에 접근할 수 있습니다. 먼저 방화벽과 조직 정책을 확인하세요.',
+  'zt_private_title': 'Zero Trust 사설 네트워크',
+  'zt_private_help':
+      '이 계정에 사용할 사설 CIDR 또는 도메인 접미사와 사설 DNS IP를 한 줄에 하나씩 입력하세요. 비우면 꺼집니다. 공용 DNS로 재시도하지 않습니다.',
+  'zt_private_requires':
+      'VPN, CONNECT-IP, Kill Switch 및 터널 DNS를 켜고 체인 프록시를 끄세요.',
+  'zt_mesh_status': '기기 IP · Cloudflare Mesh 연결 가능 여부 미확인',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': '선택 사항',
   'warp_dns_plain': '일반 DNS',

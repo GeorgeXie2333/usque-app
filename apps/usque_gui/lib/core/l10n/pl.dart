@@ -2,6 +2,18 @@
 const Map<String, String> kPlCatalog = <String, String>{
   'dns_doh_url': 'Adres URL DoH',
   'dns_invalid_doh_url': 'Wpisz prawidłowy adres URL HTTPS DNS',
+  'zt_mesh_inbound': 'Zezwalaj na przychodzące połączenia WARP-to-WARP',
+  'zt_mesh_hint':
+      'Tylko domyślne zakresy IP Mesh. Zastosowanie zmian wznowi połączenie.',
+  'zt_mesh_warning':
+      'Inne urządzenia organizacji mogą uzyskać dostęp do usług na tym urządzeniu przez Cloudflare przy użyciu TCP, UDP i ping. Sprawdź najpierw zaporę i reguły organizacji.',
+  'zt_private_title': 'Sieć prywatna Zero Trust',
+  'zt_private_help':
+      'Dla tego konta wpisz w każdym wierszu prywatny CIDR lub sufiks domeny i IP prywatnego DNS. Wyczyść, aby wyłączyć. Bez ponawiania zapytań przez publiczny DNS.',
+  'zt_private_requires':
+      'Wymaga VPN, CONNECT-IP, Kill Switch i DNS tunelu bez łańcucha proxy.',
+  'zt_mesh_status':
+      'IP urządzenia · Dostępność przez Cloudflare Mesh niesprawdzona',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Opcjonalnie',
   'warp_dns_plain': 'Zwykły DNS',
