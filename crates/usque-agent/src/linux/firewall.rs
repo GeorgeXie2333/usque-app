@@ -625,7 +625,9 @@ mod tests {
 
     #[test]
     fn protection_is_atomic_dual_stack_and_never_flushes_foreign_rules() {
-        let resources = Resources::for_operation(uuid::Uuid::new_v4());
+        // A random table name can itself contain the forbidden UID substring.
+        let resources =
+            Resources::for_operation(uuid::Uuid::from_u128(0xabcdef2345674abc8def234567abcdef));
         let batch = protection_transaction(&resources, &[]);
         assert_eq!(batch["nftables"][0]["create"]["table"]["family"], "inet");
         let serialized = batch.to_string();
