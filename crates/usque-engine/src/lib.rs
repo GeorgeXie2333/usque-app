@@ -50,6 +50,7 @@ use zeroize::Zeroizing;
 #[cfg(all(test, windows))]
 mod chain_dns_live_tests;
 mod chain_exit;
+mod clear_data;
 mod connection_evidence;
 mod continuous_connection;
 #[cfg(any(target_os = "macos", test))]
@@ -159,6 +160,18 @@ impl std::ops::Deref for ControlService {
     }
 }
 
+#[derive(Default)]
+struct ResetReceipts {
+    latest: Option<Uuid>,
+    completed: std::collections::HashSet<Uuid>,
+}
+
+impl ResetReceipts {
+    // UUIDv4 requests carry no ordering or expiry. Evicting even one would
+    // allow replay. Bound storage for this IPC owner and fail closed at capacity.
+    const MAX_COMPLETED: usize = 1024;
+}
+
 #[doc(hidden)]
 pub struct ControlServiceState {
     #[cfg(test)]
@@ -194,6 +207,10 @@ pub struct ControlServiceState {
     diagnostics: diagnostics::DiagnosticsManager,
     retained_connection_evidence: Arc<Mutex<Option<connection_evidence::ConnectionEvidence>>>,
     diagnostics_lifecycle: Mutex<()>,
+    // Held through provider cancellation and local cleanup. Queries can wait
+    // for a matching receipt without re-entering any destructive path.
+    clear_receipt: Mutex<ResetReceipts>,
+    geo_downloads: tokio::sync::RwLock<()>,
     cache_dir: PathBuf,
     profile_dir: PathBuf,
     per_app_store: usque_core::PerAppProxyStore,
@@ -750,6 +767,8 @@ impl ControlService {
                 gate_directory: usque_core::vpngate::DirectoryDownloader::new(
                     usque_core::vpngate::CatalogueStore::new(&cache_dir),
                 ),
+                clear_receipt: Mutex::default(),
+                geo_downloads: Default::default(),
                 gate_fetch_task: Mutex::new(None),
                 gate_status: watch::channel(Default::default()).0,
                 gate_supervisor: Mutex::new(None),
@@ -1195,6 +1214,9 @@ impl ControlService {
     pub async fn handle(&self, request: ControlRequest) -> ControlResponse {
         let request_id = request.request_id;
         let result = match request.payload {
+            Some(control_request::Payload::ClearAllData(clear)) => {
+                Box::pin(self.handle_clear(clear)).await
+            }
             // Keep the growing protocol dispatch future off the caller's stack.
             Some(payload) => Box::pin(self.handle_payload(payload)).await,
             None => Err(ControlServiceError::InvalidRequest(
@@ -1214,6 +1236,57 @@ impl ControlService {
                 payload: None,
             },
         }
+    }
+
+    async fn handle_clear(
+        &self,
+        clear: v1::ClearAllDataRequest,
+    ) -> Result<control_response::Payload, ControlServiceError> {
+        let invalid = || ControlServiceError::InvalidRequest("CLEAR_NOT_CONFIRMED".into());
+        let id = if clear.operation_id.is_empty() && !clear.query_only {
+            None // allow older clients
+        } else {
+            Some(
+                Uuid::parse_str(&clear.operation_id)
+                    .ok()
+                    .filter(|id| !id.is_nil())
+                    .ok_or_else(invalid)?,
+            )
+        };
+        if clear.query_only {
+            if clear.confirmed || self.clear_receipt.lock().await.latest != id {
+                return Err(invalid());
+            }
+            return Ok(control_response::Payload::Empty(v1::Empty {}));
+        }
+        if !clear.confirmed {
+            return Err(ControlServiceError::ConfirmationRequired);
+        }
+        let mut receipt = self.clear_receipt.try_lock().map_err(|_| invalid())?;
+        if let Some(id) = id {
+            if receipt.latest == Some(id) {
+                return Ok(control_response::Payload::Empty(v1::Empty {}));
+            }
+            if receipt.completed.contains(&id) {
+                return Err(invalid());
+            }
+            if receipt.completed.len() >= ResetReceipts::MAX_COMPLETED {
+                return Err(ControlServiceError::InvalidRequest(
+                    "clear receipt capacity reached; restart the Engine".into(),
+                ));
+            }
+        }
+        // A newer clear can fail after partial work. Its predecessor must
+        // never be used as an acknowledgement for the resulting state.
+        receipt.latest = None;
+        let response = self
+            .handle_payload(control_request::Payload::ClearAllData(clear))
+            .await?;
+        if let Some(id) = id {
+            receipt.completed.insert(id);
+        }
+        receipt.latest = id;
+        Ok(response)
     }
 
     async fn handle_payload(
@@ -1719,10 +1792,12 @@ impl ControlService {
                 control_response::Payload::GeoRulesList(self.list_geo_rules_locked()?),
             ),
             control_request::Payload::DownloadGeoRules(request) => {
+                let _download = self.geo_downloads.read().await;
                 let results = self.download_geo_rules(&request.country_code).await?;
                 Ok(control_response::Payload::GeoRulesUpdate(results))
             }
             control_request::Payload::UpdateAdsRules(_) => {
+                let _download = self.geo_downloads.read().await;
                 let results = usque_core::geo_rules::update_ads_rules(&self.geo_downloader()?)
                     .await
                     .map_err(ControlServiceError::geo_rules)?;
@@ -1731,6 +1806,7 @@ impl ControlService {
                 ))
             }
             control_request::Payload::UpdateAllGeoRules(_) => {
+                let _download = self.geo_downloads.read().await;
                 let results = self.update_all_geo_rules().await?;
                 Ok(control_response::Payload::GeoRulesUpdate(results))
             }
@@ -4001,16 +4077,35 @@ impl ControlService {
         if !confirmed {
             return Err(ControlServiceError::ConfirmationRequired);
         }
+        // Never queue a destructive operation behind a long-running transfer.
+        let _downloads = self
+            .geo_downloads
+            .try_write()
+            .map_err(|_| ControlServiceError::InvalidRequest("GEO_DOWNLOAD_BUSY".into()))?;
+        let pending = clear_data::PendingClear::load(&self.profile_dir)?;
+        self.cancel_gate_refresh().await;
         #[cfg(target_os = "macos")]
         self.retry_macos_proxy_recovery().await?;
         self.gate_startup_cancel.lock().await.cancel();
         self.retire_continuous_startup().await;
-        self.update_config(|config| {
-            config.initial_identity_operation = None;
-            Ok(())
-        })
-        .await?;
-        let _identity_lease = self.identity_execution_lease().await?;
+        // Fence only an in-flight registration. Keep completed operations
+        // and their recovery evidence intact if stopping later fails.
+        let _identity_lease = match self.store.initial_identity_lease(false)? {
+            Some(lease) => lease,
+            None => {
+                self.update_config(|config| {
+                    if let Some(operation) = &mut config.initial_identity_operation
+                        && operation.phase == usque_core::InitialIdentityPhase::Pending
+                    {
+                        operation.phase = usque_core::InitialIdentityPhase::Interrupted;
+                        operation.error_code = Some("INITIAL_IDENTITY_INTERRUPTED".into());
+                    }
+                    Ok(())
+                })
+                .await?;
+                self.identity_execution_lease().await?
+            }
+        };
         let _diagnostics_lifecycle = self.diagnostics_lifecycle.lock().await;
         // Cancel a disconnected Deep probe before waiting for its mutation
         // lease, and exclude new captures through the entire reset.
@@ -4020,6 +4115,7 @@ impl ControlService {
         self.clear_windows_connection_intent().await;
         let _submission = self.settings_submission.lock().await;
         let _mutation = self.mutation_lock.lock().await;
+        self.clear_session_selection().await;
         self.disconnect_locked().await?;
         self.await_disconnect_cleanup().await?;
         #[cfg(target_os = "macos")]
@@ -4027,34 +4123,27 @@ impl ControlService {
         #[cfg(all(target_os = "linux", not(test)))]
         self.recover_linux_user_state().await?;
         *self.retained_connection_evidence.lock().await = None;
-        let config = self.config.read().await;
-        let profile_ids = config
-            .profiles
-            .iter()
-            .map(|profile| profile.id)
-            .chain(config.pending_identity_deletions.iter().copied())
-            .chain(config.pending_identity_local_deletions.iter().copied())
-            .chain(
-                config
-                    .pending_identity_replacements
-                    .values()
-                    .filter_map(|replacement| replacement.backup_identity_id),
-            )
-            .collect::<std::collections::HashSet<_>>();
-        drop(config);
-        for profile_id in profile_ids {
+        let root = self.profile_dir.clone();
+        let pending = self
+            .update_config(move |latest| {
+                let pending = pending.stage(&root, latest)?;
+                *latest = AppConfig::default();
+                Ok(pending)
+            })
+            .await?;
+        for &profile_id in &pending.profiles {
             self.vault.delete_identity(profile_id).await?;
         }
         self.vault
             .delete(SHARED_NETWORK_SECRET_ID, SecretRecord::ProxyPassword)
             .await?;
-        self.update_config(|latest| {
-            *latest = AppConfig::default();
-            Ok(())
-        })
-        .await?;
         usque_core::chain_exit::store::clear_library(&self.profile_dir)
             .map_err(ControlServiceError::configuration)?;
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.clear_downloads_and_backup())
+            .await
+            .map_err(|error| ControlServiceError::PersistenceWorker(error.to_string()))??;
+        self.gate_directory.reset_after_clear().await;
         self.clear_per_app_draft().await?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.vault
@@ -4067,6 +4156,7 @@ impl ControlService {
         self.endpoint_subscriptions
             .cancel_active_tasks_and_clear()
             .await?;
+        pending.finish(&self.profile_dir)?;
         *self.settings.lock().await = Default::default();
         self.settings_tx.send_replace(0);
         Ok(())
@@ -9070,6 +9160,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clear_receipt_requires_matching_success_and_never_replays() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = ControlService::open_with_vault(
+            ConfigStore::new(dir.path().join("config.json")),
+            Arc::new(MemoryVault::default()),
+        )
+        .unwrap();
+        let id = Uuid::new_v4();
+        let clear = |id: Uuid, query_only: bool| {
+            request(
+                "reset",
+                control_request::Payload::ClearAllData(v1::ClearAllDataRequest {
+                    confirmed: !query_only,
+                    operation_id: id.to_string(),
+                    query_only,
+                }),
+            )
+        };
+        let download = svc.geo_downloads.read().await;
+        assert!(svc.handle(clear(id, false)).await.error.is_some());
+        assert!(svc.handle(clear(id, true)).await.error.is_some());
+        drop(download);
+        assert!(svc.handle(clear(id, false)).await.error.is_none());
+        let download = svc.geo_downloads.read().await;
+        assert!(
+            svc.handle(clear(Uuid::new_v4(), true))
+                .await
+                .error
+                .is_some()
+        );
+        assert!(svc.handle(clear(id, true)).await.error.is_none());
+        assert!(svc.handle(clear(id, false)).await.error.is_none());
+        drop(download);
+    }
+
+    #[tokio::test]
     async fn retry_and_clear_all_data_are_real_control_operations() {
         let directory = tempfile::tempdir().unwrap();
         let config_path = directory.path().join("config.json");
@@ -9114,6 +9240,7 @@ mod tests {
                 "clear-unconfirmed",
                 control_request::Payload::ClearAllData(v1::ClearAllDataRequest {
                     confirmed: false,
+                    ..Default::default()
                 }),
             ))
             .await;
@@ -9132,7 +9259,10 @@ mod tests {
         let cleared = service
             .handle(request(
                 "clear-confirmed",
-                control_request::Payload::ClearAllData(v1::ClearAllDataRequest { confirmed: true }),
+                control_request::Payload::ClearAllData(v1::ClearAllDataRequest {
+                    confirmed: true,
+                    ..Default::default()
+                }),
             ))
             .await;
         assert!(cleared.error.is_none(), "{:?}", cleared.error);
@@ -11959,6 +12089,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn state_audit_clear_incomplete_creation() {
+        let (_dir, vault, svc) = state_audit_fixture();
+        let id = audit_staged(&svc, &vault).await;
+        vault.fail.store(true, Ordering::SeqCst);
+        assert!(svc.reap_pending_identity_deletions().await.is_err());
+        vault.fail.store(false, Ordering::SeqCst);
+        svc.clear_all_data(true).await.unwrap();
+        svc.reap_pending_identity_deletions().await.unwrap();
+        let pending = svc.store.load().unwrap().pending_identity_creations.len();
+        let retained = vault
+            .get(id, SecretRecord::AccessToken)
+            .await
+            .unwrap()
+            .is_some();
+        eprintln!(
+            "after successful clear and reaper: staged record exists={retained}, pending={pending}"
+        );
+        assert!(!retained);
+    }
+
+    #[tokio::test]
     async fn post_rename_failure_preserves_created_identity_and_visible_config() {
         let (_dir, vault, svc) = state_audit_fixture();
         let id = audit_staged(&svc, &vault).await;
@@ -12016,6 +12167,34 @@ mod tests {
         assert_eq!(
             svc.load_warp_identity(id).await.unwrap().device_id(),
             new.device_id()
+        );
+    }
+
+    #[tokio::test]
+    async fn state_audit_reset_discards_previous_session_profile() {
+        let (_dir, _vault, svc) = state_audit_fixture();
+        let mut old = svc.config_snapshot().await.active_profile().unwrap();
+        old.frontends.tunnel = true;
+        old.kill_switch = false;
+        old.congestion_control = usque_core::CongestionControlAlgorithm::Reno;
+        old.canonicalize_mode();
+        svc.install_test_session(old.clone(), true, 0)
+            .await
+            .unwrap();
+        svc.clear_all_data(true).await.unwrap();
+        let stored = svc.store.load().unwrap().active_profile().unwrap();
+        assert_eq!(stored.id, old.id);
+        let selected = svc.profile_for_startup(stored.id).await.unwrap();
+        eprintln!(
+            "default account reset: saved Kill Switch={} CC={:?}, next startup Kill Switch={} CC={:?}",
+            stored.kill_switch,
+            stored.congestion_control,
+            selected.kill_switch,
+            selected.congestion_control
+        );
+        assert_eq!(
+            (stored.kill_switch, stored.congestion_control),
+            (selected.kill_switch, selected.congestion_control)
         );
     }
 
@@ -12096,5 +12275,144 @@ mod tests {
         eprintln!("confirmed scenario count before identity commit={before}, after={after}");
         assert_eq!(before, 1);
         assert_eq!(after, before);
+    }
+
+    #[tokio::test]
+    async fn recheck_custom_config_must_preserve_unowned_directories() {
+        let (dir, _, svc) = state_audit_fixture();
+        for name in ["geo", "vpngate"] {
+            let folder = dir.path().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("unrelated.txt"), "not an app file").unwrap();
+        }
+        svc.clear_all_data(true).await.unwrap();
+        let files =
+            ["geo", "vpngate"].map(|name| dir.path().join(name).join("unrelated.txt").exists());
+        assert_eq!(
+            files,
+            [true, true],
+            "a custom config path need not own its siblings"
+        );
+    }
+
+    #[tokio::test]
+    async fn audit3_custom_path_non_app_files_are_untouched() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().join("custom.json"))
+            .with_scoped_cache()
+            .unwrap();
+        let old = dir.path().join("update-state-v1.json");
+        let sentinel = dir.path().join("cache/flag-icons-7.5.0/sub/keep.txt");
+        let hosts = dir.path().join("tunnel-hosts/hosts.json");
+        fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+        fs::create_dir_all(hosts.parent().unwrap()).unwrap();
+        fs::write(&sentinel, b"unrelated").unwrap();
+        fs::write(&old, b"unrelated").unwrap();
+        fs::write(&hosts, b"[]").unwrap();
+        let svc = ControlService::open_with_vault(store, Arc::new(AuditVault::default())).unwrap();
+        eprintln!("after open, old exists={}", old.exists());
+        svc.clear_all_data(true).await.unwrap();
+        assert_eq!(
+            (sentinel.exists(), hosts.exists(), old.exists()),
+            (true, true, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn receipt_limit_never_reopens_an_old_destructive_request() {
+        let (_dir, vault, svc) = state_audit_fixture();
+        let pending = audit_staged(&svc, &vault).await;
+        let request = |id: usize| v1::ClearAllDataRequest {
+            operation_id: Uuid::from_u128(id as u128).to_string(),
+            confirmed: true,
+            query_only: false,
+        };
+        let limit = ResetReceipts::MAX_COMPLETED;
+        {
+            let mut receipts = svc.clear_receipt.lock().await;
+            receipts
+                .completed
+                .extend((1..=limit).map(|id| Uuid::from_u128(id as u128)));
+            receipts.latest = Some(Uuid::from_u128(limit as u128));
+        }
+        assert!(svc.handle_clear(request(limit + 1)).await.is_err());
+        assert!(svc.handle_clear(request(1)).await.is_err());
+        assert!(svc.handle_clear(request(limit)).await.is_ok());
+        assert!(
+            vault
+                .get(pending, SecretRecord::AccessToken)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn confirmed_retry_recovers_identity_ids_across_failed_vault_delete_and_restart() {
+        let (_dir, vault, svc) = state_audit_fixture();
+        let id = audit_staged(&svc, &vault).await;
+        vault.fail.store(true, Ordering::SeqCst);
+        assert!(svc.clear_all_data(true).await.is_err());
+        assert_eq!(svc.store.load().unwrap(), AppConfig::default());
+        let store = svc.store.clone();
+        drop(svc);
+        vault.fail.store(false, Ordering::SeqCst);
+        let reopened = ControlService::open_with_vault(store, vault.clone()).unwrap();
+        assert!(reopened.clear_all_data(false).await.is_err());
+        let additional = audit_staged(&reopened, &vault).await;
+        assert!(
+            vault
+                .get(id, SecretRecord::AccessToken)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        reopened.clear_all_data(true).await.unwrap();
+        for profile in [id, additional] {
+            assert!(
+                vault
+                    .get(profile, SecretRecord::AccessToken)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            clear_data::PendingClear::load(&reopened.profile_dir)
+                .unwrap()
+                .profiles
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn audit3_clear_replay_after_another_operation() {
+        let (_dir, vault, svc) = state_audit_fixture();
+        let cmd = |id: Uuid| {
+            request(
+                "clear",
+                control_request::Payload::ClearAllData(v1::ClearAllDataRequest {
+                    operation_id: id.to_string(),
+                    confirmed: true,
+                    query_only: false,
+                }),
+            )
+        };
+        let original = Uuid::new_v4();
+        assert!(svc.handle(cmd(original)).await.error.is_none());
+        let guard = svc.geo_downloads.read().await;
+        assert!(svc.handle(cmd(Uuid::new_v4())).await.error.is_some());
+        drop(guard);
+        let pending = audit_staged(&svc, &vault).await;
+        let _ = svc.handle(cmd(original)).await;
+        assert!(
+            vault
+                .get(pending, SecretRecord::AccessToken)
+                .await
+                .unwrap()
+                .is_some(),
+            "already successful reset replayed"
+        );
     }
 }

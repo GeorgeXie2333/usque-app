@@ -1217,6 +1217,9 @@ message ConnectionTimeline {
 }
 message ClearAllDataRequest {
   bool confirmed = 1;
+  // A query is always unconfirmed, including when decoded by older engines.
+  string operation_id = 2;
+  bool query_only = 3;
 }
 message ProvisionIdentityRequest {
   string profile_id = 1;
