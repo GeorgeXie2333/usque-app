@@ -1,0 +1,54 @@
+name: Tunnel Host compile checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Compile ${{ matrix.os }} ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, darwin, windows]
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout selected commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.14'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run native tests and race detector
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s companions/cloudflared -p 'test_*.py' -v
+          python companions/cloudflared/build.py test --race
+          python companions/cloudflared/build.py vet --offline
+      - name: Build and inspect unsigned executable
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          image="$RUNNER_TEMP/connector"
+          python companions/cloudflared/build.py build --output "$image"
+          python companions/cloudflared/bundle.py manifest "$image" --output "$RUNNER_TEMP/header.json"
+          python - "$RUNNER_TEMP/header.json" <<'PY'
+          import json, os, pathlib, sys
+          header = json.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          target = {"darwin": "macos"}.get(os.environ["GOOS"], os.environ["GOOS"])
+          arch = {"amd64": "x86_64", "arm64": "aarch64"}[os.environ["GOARCH"]]
+          if (header["os"], header["arch"]) != (target, arch):
+              raise SystemExit("Unexpected connector target")
+          PY
