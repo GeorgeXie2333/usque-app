@@ -3015,6 +3015,7 @@ class L4Snapshot {
 
 class EngineSnapshot {
   const EngineSnapshot({
+    this.pendingCleanup = false,
     this.adsRuleRevision = '',
     this.endpointSource,
     this.vpnGate = const VpnGateStatus(),
@@ -3048,6 +3049,7 @@ class EngineSnapshot {
   final String adsRuleRevision;
   final String? endpointSource;
   final ConnectionPhase phase;
+  final bool pendingCleanup;
   final VpnGateStatus vpnGate;
   final ChainExitStatus chainExit;
   final CongestionControlAlgorithm? sessionCongestionControl;
@@ -3120,6 +3122,7 @@ class EngineSnapshot {
       adsRuleRevision: map['ads_rule_revision'] as String? ?? '',
       endpointSource: map['endpoint_source'] as String?,
       phase: parsePhase(map['phase'] as String?),
+      pendingCleanup: map['pending_cleanup'] == true,
       dataPlane: DataPlaneMode.fromWire(map['data_plane']),
       l4: map['l4'] is Map ? L4Snapshot.fromMap(map['l4'] as Map) : null,
       chainExit: ChainExitStatus.fromMap(
@@ -3208,6 +3211,7 @@ class EngineSnapshot {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is EngineSnapshot &&
+            pendingCleanup == other.pendingCleanup &&
             adsRuleRevision == other.adsRuleRevision &&
             endpointSource == other.endpointSource &&
             sessionCongestionControl == other.sessionCongestionControl &&
@@ -3241,6 +3245,7 @@ class EngineSnapshot {
   @override
   int get hashCode => Object.hashAll(<Object?>[
     adsRuleRevision,
+    pendingCleanup,
     endpointSource,
     sessionCongestionControl,
     dataPlane,

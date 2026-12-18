@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../core/operation_uuid.dart';
 import '../models/app_models.dart';
 import '../models/diagnostics_models.dart';
 import 'control_codec.dart';
@@ -1536,9 +1537,41 @@ class DesktopEngineClient
     return _serialized(() async {
       _desktopPerAppRevision = null;
       _perAppStatus = null;
-      final payload = ControlPayloadWriter()..boolean(1, confirmed);
-      await _request(22, payload.takeBytes());
-      await _transport.resetEventStream();
+      final operation = newOperationUuid();
+      final payload = ControlPayloadWriter()
+        ..boolean(1, confirmed)
+        ..string(2, operation);
+      try {
+        try {
+          await _request(22, payload.takeBytes());
+        } on EngineException catch (error) {
+          if (!confirmed ||
+              !const {
+                'ENGINE_REQUEST_TIMEOUT',
+                'ENGINE_IPC_UNAVAILABLE',
+                'ENGINE_IPC_INVALID_RESPONSE',
+              }.contains(error.code)) {
+            rethrow;
+          }
+          // An old Engine sees confirmed=false. A new Engine waits for this
+          // exact operation to finish without replaying the reset.
+          final query = ControlPayloadWriter()
+            ..string(2, operation)
+            ..boolean(3, true);
+          await _request(
+            22,
+            query.takeBytes(),
+            timeout: const Duration(minutes: 4),
+          );
+        }
+      } finally {
+        try {
+          await _transport.resetEventStream();
+        } on Object {
+          // The committed reset must still reach the local preference cleanup.
+          // The transport detached the old stream before awaiting cancellation.
+        }
+      }
     });
   }
 
@@ -1620,61 +1653,69 @@ class DesktopEngineClient
     );
 
     final deadline = timeout ?? _timeoutFor(payloadField);
-    Object? lastError;
-    for (var attempt = 0; attempt < 20; attempt++) {
-      _checkConnectionIntent(connectionIntent);
-      Uint8List responseFrame;
-      try {
-        responseFrame = await _transport
-            .exchangeFrame(frame, timeout: deadline)
-            .timeout(deadline);
-      } on TimeoutException {
-        // Once a frame has reached the Engine it may still be executing.
-        // Retrying a mutating request could start a second registration or
-        // connection, so timeouts are never replayed.
-        throw const EngineException(
-          'ENGINE_REQUEST_TIMEOUT',
-          'The Usque Engine did not finish the operation before its safety deadline.',
-        );
-      } on Object catch (error) {
-        if (error is EngineException &&
-            error.code == 'ENGINE_REQUEST_TIMEOUT') {
-          rethrow;
+    try {
+      Object? lastError;
+      for (var attempt = 0; attempt < 20; attempt++) {
+        _checkConnectionIntent(connectionIntent);
+        Uint8List responseFrame;
+        try {
+          responseFrame = await _transport
+              .exchangeFrame(frame, timeout: deadline)
+              .timeout(deadline);
+        } on TimeoutException {
+          // Once a frame has reached the Engine it may still be executing.
+          // Retrying a mutating request could start a second registration or
+          // connection, so timeouts are never replayed.
+          throw const EngineException(
+            'ENGINE_REQUEST_TIMEOUT',
+            'The Usque Engine did not finish the operation before its safety deadline.',
+          );
+        } on Object catch (error) {
+          if (error is EngineException &&
+              error.code == 'ENGINE_REQUEST_TIMEOUT') {
+            rethrow;
+          }
+          lastError = error;
+          // Production: stop retrying once the sidecar process handle is gone.
+          // Test transports have no live process, so errors surface immediately.
+          const safeReads = {10, 11, 24, 33, 38, 39, 40, 42, 43};
+          if (!safeReads.contains(payloadField) || !_transport.hasLiveProcess) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          continue;
         }
-        lastError = error;
-        // Production: stop retrying once the sidecar process handle is gone.
-        // Test transports have no live process, so errors surface immediately.
-        const safeReads = {10, 11, 24, 33, 38, 39, 40, 42, 43};
-        if (!safeReads.contains(payloadField) || !_transport.hasLiveProcess) {
-          break;
+        // A valid response is authoritative. In particular, structured engine
+        // errors must reach the UI unchanged instead of being retried and later
+        // mislabeled as an IPC outage.
+        try {
+          final response = _codec.decodeResponse(
+            responseFrame,
+            requestId,
+            requireEmptyAck: payloadField == 22,
+          );
+          if (response.capabilities != null) {
+            _continuousConnection = response.capabilities!.continuousConnection;
+          }
+          return response;
+        } on FormatException catch (error) {
+          throw EngineException(
+            'ENGINE_IPC_INVALID_RESPONSE',
+            'The local Engine response could not be decoded: ${error.message}',
+          );
+        } finally {
+          if (payloadField == 28 || payloadField == 62) {
+            responseFrame.fillRange(0, responseFrame.length, 0);
+          }
         }
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        continue;
       }
-      // A valid response is authoritative. In particular, structured engine
-      // errors must reach the UI unchanged instead of being retried and later
-      // mislabeled as an IPC outage.
-      try {
-        final response = _codec.decodeResponse(responseFrame, requestId);
-        if (response.capabilities != null) {
-          _continuousConnection = response.capabilities!.continuousConnection;
-        }
-        return response;
-      } on FormatException catch (error) {
-        throw EngineException(
-          'ENGINE_IPC_INVALID_RESPONSE',
-          'The local Engine response could not be decoded: ${error.message}',
-        );
-      } finally {
-        if (payloadField == 28) {
-          responseFrame.fillRange(0, responseFrame.length, 0);
-        }
-      }
+      throw EngineException(
+        'ENGINE_IPC_UNAVAILABLE',
+        'Could not connect to the local Usque Engine: $lastError',
+      );
+    } finally {
+      if (payloadField == 62) frame.fillRange(0, frame.length, 0);
     }
-    throw EngineException(
-      'ENGINE_IPC_UNAVAILABLE',
-      'Could not connect to the local Usque Engine: $lastError',
-    );
   }
 
   Duration _timeoutFor(int payloadField) {
