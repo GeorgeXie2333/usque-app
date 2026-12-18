@@ -54,6 +54,7 @@ mod connection_evidence;
 mod continuous_connection;
 #[cfg(any(target_os = "macos", test))]
 mod data_plane_slot;
+mod legacy_auxiliary;
 #[cfg(any(target_os = "macos", test))]
 use data_plane_slot::DataPlaneSlot;
 #[cfg(not(any(target_os = "macos", test)))]
@@ -195,6 +196,8 @@ pub struct ControlServiceState {
     profile_dir: PathBuf,
     per_app_store: usque_core::PerAppProxyStore,
     per_app_epoch: Mutex<Uuid>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    chain_key_id: Uuid,
     chain_cipher: Option<Arc<dyn usque_core::chain_exit::store::ProfileCipher>>,
     geo_progress_tx: tokio::sync::broadcast::Sender<v1::GeoRulesProgress>,
     gate_directory: usque_core::vpngate::DirectoryDownloader,
@@ -587,15 +590,42 @@ fn runtime_path_changed(snapshot: &ConnectionSnapshot, path: RuntimePath) -> boo
 
 impl ControlService {
     pub fn open(store: ConfigStore) -> Result<Self, ControlServiceError> {
+        let store = Self::desktop_store(store)?;
+        let store = if store.auxiliary_config_path() != store.path() {
+            store.with_scoped_cache()?
+        } else {
+            store
+        };
+        Self::open_with_vault(store, platform_vault())
+    }
+
+    pub fn desktop_store(store: ConfigStore) -> Result<ConfigStore, ControlServiceError> {
         #[cfg(target_os = "linux")]
         let store = if let Some(paths) =
             usque_platform::linux_paths::LinuxPaths::for_config(store.path())
         {
             store.with_cache_directory(paths.cache)
         } else {
-            store
+            store.with_scoped_data()?
         };
-        Self::open_with_vault(store, platform_vault())
+        #[cfg(not(target_os = "linux"))]
+        let store = {
+            #[cfg(windows)]
+            let standard = std::env::var_os("LOCALAPPDATA")
+                .map(|dir| PathBuf::from(dir).join("Usque/config.json"));
+            #[cfg(target_os = "macos")]
+            let standard = std::env::var_os("HOME").map(|dir| {
+                PathBuf::from(dir).join("Library/Application Support/Usque/config.json")
+            });
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let standard: Option<PathBuf> = None;
+            if standard.as_deref() == Some(store.path()) {
+                store
+            } else {
+                store.with_scoped_data()?
+            }
+        };
+        Ok(store)
     }
 
     pub fn open_with_vault(
@@ -611,7 +641,7 @@ impl ControlService {
         }
         let cache_dir = store.cache_directory();
         let profile_dir = store
-            .path()
+            .auxiliary_config_path()
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
             .to_path_buf();
@@ -619,6 +649,10 @@ impl ControlService {
         let profile_dir = usque_platform::linux_paths::LinuxPaths::for_config(store.path())
             .map(|paths| paths.data)
             .unwrap_or(profile_dir);
+        legacy_auxiliary::import_referenced(&store, &config, &profile_dir)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let chain_key_id =
+            desktop_chain::directory_key_id(&profile_dir).map_err(StoreError::from)?;
         let chain_cipher: Option<Arc<dyn usque_core::chain_exit::store::ProfileCipher>> = {
             #[cfg(windows)]
             {
@@ -628,8 +662,9 @@ impl ControlService {
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
-                Some(Arc::new(desktop_chain::DesktopProfileCipher::new(
+                Some(Arc::new(desktop_chain::DesktopProfileCipher::with_key(
                     Arc::clone(&vault),
+                    chain_key_id,
                 )))
             }
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -637,6 +672,14 @@ impl ControlService {
                 None
             }
         };
+        #[cfg(target_os = "macos")]
+        let legacy_directory = store.path().parent().filter(|p| *p != profile_dir);
+        #[cfg(target_os = "macos")]
+        let macos_proxy_context = macos_system_proxy::Context::new(
+            &profile_dir,
+            Arc::clone(chain_cipher.as_ref().expect("desktop cipher")),
+        )
+        .with_legacy_directory(legacy_directory);
         let retained = usque_core::scenarios::retained_vpn_gate_selections(&config);
         let _ = usque_core::vpngate::CatalogueStore::new(&cache_dir).recover_references(&retained);
         let (geo_progress_tx, _) = tokio::sync::broadcast::channel(16);
@@ -645,7 +688,7 @@ impl ControlService {
         let (settings_tx, _) = watch::channel(0);
         Ok(Self {
             inner: Arc::new(ControlServiceState {
-                maintenance: maintenance::Maintenance::new(store.path()),
+                maintenance: maintenance::Maintenance::new(store.auxiliary_config_path()),
                 diagnostics: diagnostics::DiagnosticsManager::new(),
                 retained_connection_evidence: Arc::new(Mutex::new(None)),
                 diagnostics_lifecycle: Mutex::new(()),
@@ -692,10 +735,7 @@ impl ControlService {
                 #[cfg(target_os = "macos")]
                 macos_proxy_stop_pending: Default::default(),
                 #[cfg(target_os = "macos")]
-                macos_proxy_context: macos_system_proxy::Context::new(
-                    &profile_dir,
-                    Arc::clone(chain_cipher.as_ref().expect("desktop cipher")),
-                ),
+                macos_proxy_context,
                 #[cfg(target_os = "macos")]
                 macos_detaching: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 disconnect_cleanup: Mutex::new(None),
@@ -716,6 +756,8 @@ impl ControlService {
                 profile_dir: profile_dir.clone(),
                 per_app_store: usque_core::PerAppProxyStore::in_directory(&profile_dir),
                 per_app_epoch: Mutex::new(Uuid::new_v4()),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                chain_key_id,
                 chain_cipher,
                 geo_progress_tx,
                 network_quality_tx,
@@ -776,14 +818,16 @@ impl ControlService {
     }
 
     #[cfg(target_os = "linux")]
+    fn linux_proxy_cipher(&self) -> Arc<dyn usque_core::chain_exit::store::ProfileCipher> {
+        // The proxy state journal is per user, independent of the CLI config.
+        Arc::new(desktop_chain::DesktopProfileCipher::new(Arc::clone(
+            &self.vault,
+        )))
+    }
+
+    #[cfg(target_os = "linux")]
     pub async fn recover_linux_user_state(&self) -> Result<(), ControlServiceError> {
-        let cipher = self
-            .chain_cipher
-            .clone()
-            .ok_or(ControlServiceError::FeatureUnavailable(
-                "secure proxy recovery storage is unavailable",
-            ))?;
-        linux_system_proxy::LinuxSystemProxyGuard::recover(cipher)
+        linux_system_proxy::LinuxSystemProxyGuard::recover(self.linux_proxy_cipher())
             .await
             .map_err(ControlServiceError::LinuxSystemProxy)
     }
@@ -3020,12 +3064,7 @@ impl ControlService {
             }
             #[cfg(target_os = "linux")]
             {
-                let cipher =
-                    self.chain_cipher
-                        .clone()
-                        .ok_or(ControlServiceError::FeatureUnavailable(
-                            "secure Linux recovery storage is unavailable",
-                        ))?;
+                let cipher = self.linux_proxy_cipher();
                 match Box::pin(linux_runtime::LinuxVpnRuntime::start(
                     &profile,
                     identity,
@@ -3230,15 +3269,11 @@ impl ControlService {
                             .iter()
                             .copied()
                             .find(|address| address.ip().is_loopback());
-                        let (Some(listener), Some(cipher)) = (listener, self.chain_cipher.clone())
-                        else {
+                        let Some(listener) = listener else {
                             runtime.shutdown().await;
-                            let error =
-                                ControlServiceError::LinuxSystemProxy(if listener.is_none() {
-                                    linux_system_proxy::Error::InvalidListener
-                                } else {
-                                    linux_system_proxy::Error::Unavailable
-                                });
+                            let error = ControlServiceError::LinuxSystemProxy(
+                                linux_system_proxy::Error::InvalidListener,
+                            );
                             if !startup_cancel.is_cancelled() {
                                 self.mark_connection_error(&error).await;
                             }
@@ -3246,8 +3281,11 @@ impl ControlService {
                         };
                         Some(
                             self.finish_linux_system_proxy_start(
-                                linux_system_proxy::LinuxSystemProxyGuard::start(listener, cipher)
-                                    .await,
+                                linux_system_proxy::LinuxSystemProxyGuard::start(
+                                    listener,
+                                    self.linux_proxy_cipher(),
+                                )
+                                .await,
                                 runtime.shutdown(),
                             )
                             .await?,
@@ -3985,7 +4023,7 @@ impl ControlService {
         self.clear_per_app_draft().await?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.vault
-            .delete(desktop_chain::KEY_ID, SecretRecord::ChainEncryptionKey)
+            .delete(self.chain_key_id, SecretRecord::ChainEncryptionKey)
             .await?;
         if let Some(cipher) = &self.chain_cipher {
             cipher.reset_session_key();

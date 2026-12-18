@@ -1,4 +1,4 @@
-//! Authenticated desktop chain encryption with a per-user vault key.
+//! Authenticated desktop chain encryption with per-directory vault keys.
 //!
 //! Only encrypted records are written to disk. Unlock failures never generate
 //! a replacement for an existing key. A loaded key remains in zeroizing memory
@@ -28,15 +28,40 @@ pub(crate) const KEY_ID: Uuid = Uuid::from_bytes([
     0xa7, 0x33, 0x63, 0x43, 0x65, 0x85, 0x4f, 0xe1, 0xa2, 0x26, 0x4e, 0xeb, 0x51, 0xb8, 0x05, 0x39,
 ]);
 
+// The original user key also protects the shared proxy recovery journal.
+// It can never be retired by clearing just one profile directory.
+pub(crate) fn directory_key_id(directory: &std::path::Path) -> std::io::Result<Uuid> {
+    use sha2::{Digest, Sha256};
+    let directory = if directory.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        directory
+    };
+    let hash = Sha256::new()
+        .chain_update(b"usque/chain/v2\0")
+        .chain_update(KEY_ID.as_bytes())
+        .chain_update(directory.canonicalize()?.as_os_str().as_encoded_bytes())
+        .finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    Ok(uuid::Builder::from_custom_bytes(bytes).into_uuid())
+}
+
 pub(crate) struct DesktopProfileCipher {
     vault: Arc<dyn SecretVault>,
+    key_id: Uuid,
     key: Mutex<Option<Zeroizing<Vec<u8>>>>,
 }
 
 impl DesktopProfileCipher {
     pub(crate) fn new(vault: Arc<dyn SecretVault>) -> Self {
+        Self::with_key(vault, KEY_ID)
+    }
+
+    pub(crate) fn with_key(vault: Arc<dyn SecretVault>, key_id: Uuid) -> Self {
         Self {
             vault,
+            key_id,
             key: Mutex::new(None),
         }
     }
@@ -50,6 +75,7 @@ impl DesktopProfileCipher {
             return Ok(key.clone());
         }
         let vault = Arc::clone(&self.vault);
+        let key_id = self.key_id;
         // ProfileCipher is synchronous and used by the existing atomic storage
         // transaction. A dedicated thread owns the async keyring runtime so it
         // never nests block_on inside the Engine's Tokio runtime.
@@ -62,7 +88,7 @@ impl DesktopProfileCipher {
                 .map_err(|_| failure("keyring_unavailable"))?;
             let load = async move {
                 if let Some(key) = vault
-                    .get(KEY_ID, SecretRecord::ChainEncryptionKey)
+                    .get(key_id, SecretRecord::ChainEncryptionKey)
                     .await
                     .map_err(|_| failure("keyring_locked_or_unavailable"))?
                 {
@@ -79,11 +105,11 @@ impl DesktopProfileCipher {
                     .fill(&mut key)
                     .map_err(|_| failure("random_unavailable"))?;
                 vault
-                    .put(KEY_ID, SecretRecord::ChainEncryptionKey, &key)
+                    .put(key_id, SecretRecord::ChainEncryptionKey, &key)
                     .await
                     .map_err(|_| failure("keyring_locked_or_unavailable"))?;
                 let stored = vault
-                    .get(KEY_ID, SecretRecord::ChainEncryptionKey)
+                    .get(key_id, SecretRecord::ChainEncryptionKey)
                     .await
                     .map_err(|_| failure("keyring_locked_or_unavailable"))?
                     .ok_or_else(|| failure("keyring_key_missing"))?;
@@ -137,6 +163,9 @@ impl ProfileCipher for DesktopProfileCipher {
             .map_err(|_| failure("encryption_failed"))?;
         let mut envelope = Vec::with_capacity(MAGIC.len() + nonce.len() + ciphertext.len());
         envelope.extend_from_slice(MAGIC);
+        if self.key_id != KEY_ID {
+            envelope[MAGIC.len() - 1] = 2;
+        }
         envelope.extend_from_slice(&nonce);
         envelope.append(&mut ciphertext);
         Ok(envelope)
@@ -144,13 +173,20 @@ impl ProfileCipher for DesktopProfileCipher {
 
     fn open(&self, id: Uuid, value: &[u8]) -> Result<Zeroizing<Vec<u8>>, ImportError> {
         let header = MAGIC.len() + 12;
-        if !value.starts_with(MAGIC)
+        if !value.starts_with(&MAGIC[..MAGIC.len() - 1])
             || value.len() < header + aead::AES_256_GCM.tag_len()
             || value.len() > MAX_RECORD_CIPHERTEXT_BYTES
         {
             return Err(failure("encrypted_record_invalid"));
         }
-        let key = self.key(false)?;
+        // Select by format before accessing the vault. Authentication and
+        // unlock failures never trigger fallback or key creation.
+        let key = match value[MAGIC.len() - 1] {
+            1 if self.key_id != KEY_ID => Self::new(Arc::clone(&self.vault)).key(false)?,
+            1 => self.key(false)?,
+            2 if self.key_id != KEY_ID => self.key(false)?,
+            _ => return Err(failure("encrypted_record_invalid")),
+        };
         let cipher = aead::LessSafeKey::new(
             aead::UnboundKey::new(&aead::AES_256_GCM, &key)
                 .map_err(|_| failure("keyring_key_invalid"))?,
@@ -222,6 +258,69 @@ mod tests {
             unreachable!()
         }
     }
+    #[tokio::test]
+    async fn one_config_reset_keeps_other_keys_and_legacy_proxy_recovery_readable() {
+        use crate::{ControlService, tests::MemoryVault};
+        use usque_core::storage::ConfigStore;
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::default());
+        let open = |name: &str| {
+            ControlService::open_with_vault(
+                ConfigStore::new(dir.path().join(name))
+                    .with_scoped_cache()
+                    .unwrap(),
+                vault.clone(),
+            )
+            .unwrap()
+        };
+        let a = open("a.json");
+        let b = open("b.json");
+        let id = Uuid::new_v4();
+        let legacy = DesktopProfileCipher::new(vault.clone())
+            .seal(id, b"legacy")
+            .unwrap();
+        let first = a.chain_cipher.as_ref().unwrap().seal(id, b"first").unwrap();
+        let second = b
+            .chain_cipher
+            .as_ref()
+            .unwrap()
+            .seal(id, b"second")
+            .unwrap();
+        assert_ne!(a.chain_key_id, b.chain_key_id);
+        assert!(b.chain_cipher.as_ref().unwrap().open(id, &first).is_err());
+        assert_eq!(
+            a.chain_cipher
+                .as_ref()
+                .unwrap()
+                .open(id, &legacy)
+                .unwrap()
+                .as_slice(),
+            b"legacy"
+        );
+        let retired_id = a.chain_key_id;
+        a.clear_all_data(true).await.unwrap();
+        drop((a, b));
+        let other = open("b.json");
+        assert!(
+            vault
+                .get(retired_id, SecretRecord::ChainEncryptionKey)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let cipher = other.chain_cipher.as_ref().unwrap();
+        assert_eq!(cipher.open(id, &second).unwrap().as_slice(), b"second");
+        assert_eq!(cipher.open(id, &legacy).unwrap().as_slice(), b"legacy");
+        assert!(
+            open("a.json")
+                .chain_cipher
+                .as_ref()
+                .unwrap()
+                .open(id, &first)
+                .is_err()
+        );
+    }
+
     #[test]
     fn encrypted_records_bind_identity_key_nonce_and_ciphertext() {
         let vault = Arc::new(TestVault {

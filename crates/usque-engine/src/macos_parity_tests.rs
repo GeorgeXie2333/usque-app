@@ -89,7 +89,7 @@ async fn advertised_chain_import_reaches_encrypted_storage_and_connection_prepar
                 .join(format!("{}.profile", imported.id)),
         )
         .unwrap();
-        assert!(sealed.starts_with(b"USQUE-MACOS-CHAIN\0\x01"));
+        assert!(sealed.starts_with(b"USQUE-MACOS-CHAIN\0\x02"));
         assert!(
             !sealed
                 .windows(b"synthetic-password".len())
@@ -128,7 +128,7 @@ async fn advertised_chain_import_reaches_encrypted_storage_and_connection_prepar
     }
     assert!(
         vault
-            .get(desktop_chain::KEY_ID, SecretRecord::ChainEncryptionKey)
+            .get(service.chain_key_id, SecretRecord::ChainEncryptionKey)
             .await
             .unwrap()
             .is_some()
