@@ -43,7 +43,6 @@ const WINTUN_MIN_RING_CAPACITY: u32 = 0x20_000;
 const WINTUN_MAX_RING_CAPACITY: u32 = 0x400_0000;
 const WINTUN_MAX_IP_PACKET_SIZE: usize = 0xffff;
 const ADAPTER_REMOVAL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
-const ADAPTER_REMOVAL_ORPHAN_INTERFACE_GRACE: Duration = Duration::from_secs(2);
 const ADAPTER_REMOVAL_CLOSE_GRACE: Duration = Duration::from_secs(2);
 const ADAPTER_REMOVAL_CONFIRM_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -699,20 +698,6 @@ fn remove_adapter_observed(
                 ));
             }
         }
-        // SetupDi is authoritative for the exact device instance. After the
-        // device is gone, an interface row that IP Helper has not dropped yet
-        // is an orphan: it cannot carry traffic, and Windows retires it on its
-        // own schedule (observed from seconds up to minutes). Let the row
-        // settle for a short grace so an ordinary removal still confirms both
-        // observations, then accept the confirmed device absence instead of
-        // failing recovery until the orphan disappears.
-        if observation.device_present == Some(false)
-            && observation.interface_present == Some(true)
-            && elapsed() >= ADAPTER_REMOVAL_ORPHAN_INTERFACE_GRACE
-        {
-            state.request_accepted = false;
-            return Ok(());
-        }
         if elapsed() >= timeout {
             // Report the rejected request, if any, so diagnostics keep its
             // API and Win32 code instead of a generic pending confirmation.
@@ -1303,36 +1288,6 @@ mod tests {
             || panic!("must not wait"),
         )
         .unwrap();
-    }
-
-    #[test]
-    fn orphan_interface_after_device_absence_is_accepted_after_a_short_grace() {
-        let clock = std::cell::Cell::new(Duration::ZERO);
-        remove_adapter_observed(
-            &mut AdapterRemovalState::default(),
-            Duration::from_secs(10),
-            || observation(true, false),
-            || panic!("PnP is already absent"),
-            || clock.get(),
-            || clock.set(clock.get() + Duration::from_millis(100)),
-        )
-        .unwrap();
-        assert_eq!(clock.get(), Duration::from_secs(2));
-    }
-
-    #[test]
-    fn interface_row_clearing_within_the_grace_still_confirms_full_absence() {
-        let clock = std::cell::Cell::new(Duration::ZERO);
-        remove_adapter_observed(
-            &mut AdapterRemovalState::default(),
-            Duration::from_secs(10),
-            || observation(clock.get() < Duration::from_millis(500), false),
-            || panic!("PnP is already absent"),
-            || clock.get(),
-            || clock.set(clock.get() + Duration::from_millis(100)),
-        )
-        .unwrap();
-        assert_eq!(clock.get(), Duration::from_millis(500));
     }
 
     #[test]

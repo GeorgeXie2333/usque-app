@@ -3,7 +3,7 @@ use std::{
     future::Future,
     hash::{Hash, Hasher},
     io, mem,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     os::windows::io::AsRawHandle,
     ptr,
     sync::{
@@ -180,34 +180,11 @@ impl EgressPurpose {
     fn is_dns(self) -> bool {
         matches!(self, Self::PresetDns | Self::HostnameDns)
     }
-
-    /// Every direct-egress lease pins its socket to a physical interface with
-    /// `IP_UNICAST_IF`. Windows only honors that pin when route lookup selects
-    /// the same interface, and the tunnel's preferred default route otherwise
-    /// wins. Give every exact lease target a physical host route for the
-    /// lifetime of its lease, including MASQUE dialing, endpoint DNS lookups
-    /// and probes.
-    fn needs_direct_host_route(self) -> bool {
-        matches!(
-            self,
-            Self::Generic
-                | Self::Application(_)
-                | Self::AutomaticMasque
-                | Self::PresetDns
-                | Self::PresetMasque
-                | Self::HostnameDns
-                | Self::HostnameMasque
-                | Self::EndpointProbe
-        )
-    }
 }
 
 struct DirectEgressEntry {
     references: usize,
     _permit: Option<wfp::DynamicPermit>,
-    // Exact host route shared by every lease for this interface and target IP.
-    // Set only when this entry installed or joined a direct-egress route.
-    host_route: Option<DirectRouteKey>,
     // Only this registry entry owns the sender. Removing the entry closes
     // every matching connection, including idle sockets with no pending RPC.
     lifetime: watch::Sender<()>,
@@ -218,7 +195,6 @@ impl DirectEgressEntry {
         Self {
             references,
             _permit: permit,
-            host_route: None,
             lifetime: watch::channel(()).0,
         }
     }
@@ -310,21 +286,9 @@ impl ActiveProbeLease {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct DirectRouteKey {
-    destination: IpAddr,
-    interface_luid: u64,
-}
-
-struct DirectHostRoute {
-    references: usize,
-    receipt: RouteReceipt,
-}
-
 #[derive(Default)]
 struct DirectEgressRegistry {
     entries: HashMap<DirectEgressKey, DirectEgressEntry>,
-    host_routes: HashMap<DirectRouteKey, DirectHostRoute>,
     preset_candidates: HashMap<Uuid, PresetCandidates>,
     hostname_candidates: HashMap<Uuid, HostnameCandidates>,
     probe_leases: HashMap<Uuid, ActiveProbeLease>,
@@ -424,15 +388,8 @@ impl DirectEgressRegistry {
     fn invalidate_before(&mut self, generation: u64) {
         // Snapshot invalidation can run after a concurrent acquisition for
         // this or a newer generation. Never revoke that newer authorization.
-        let revoked: Vec<_> = self
-            .entries
-            .keys()
-            .filter(|key| key.network_generation < generation)
-            .copied()
-            .collect();
-        for key in revoked {
-            self.remove_entry(key);
-        }
+        self.entries
+            .retain(|key, _| key.network_generation >= generation);
         self.preset_candidates
             .retain(|_, value| value.generation >= generation);
         self.hostname_candidates
@@ -454,75 +411,6 @@ impl DirectEgressRegistry {
             .is_some_and(|entry| entry.lifetime.subscribe().same_channel(lifetime))
     }
 
-    fn remove_entry(&mut self, key: DirectEgressKey) {
-        let Some(entry) = self.entries.remove(&key) else {
-            return;
-        };
-        if let Some(route) = entry.host_route {
-            self.release_host_route(route);
-        }
-    }
-
-    fn release_host_route(&mut self, key: DirectRouteKey) {
-        let remove = self.host_routes.get_mut(&key).is_some_and(|route| {
-            route.references = route.references.saturating_sub(1);
-            route.references == 0
-        });
-        if remove
-            && let Some(route) = self.host_routes.remove(&key)
-            && let Err(error) = network::remove_direct_host_route(&route.receipt)
-        {
-            warn!(
-                %error,
-                "could not remove a direct-egress host route; the next Agent start will retry"
-            );
-        }
-    }
-
-    fn retain_host_route(
-        &mut self,
-        destination: IpAddr,
-        interface_luid: u64,
-        managed: network::ManagedInterfaces,
-    ) -> Result<DirectRouteKey, ServiceError> {
-        let key = DirectRouteKey {
-            destination,
-            interface_luid,
-        };
-        if let Some(route) = self.host_routes.get_mut(&key) {
-            route.references = route.references.saturating_add(1);
-            return Ok(key);
-        }
-        let mut receipt = network::plan_direct_host_route(destination, interface_luid, managed)
-            .map_err(ServiceError::DirectEgressRoute)?;
-        network::apply_direct_host_route(&mut receipt).map_err(ServiceError::DirectEgressRoute)?;
-        self.host_routes.insert(
-            key,
-            DirectHostRoute {
-                references: 1,
-                receipt,
-            },
-        );
-        Ok(key)
-    }
-
-    fn clear_entries(&mut self) {
-        let entries: Vec<_> = self.entries.keys().copied().collect();
-        for key in entries {
-            self.remove_entry(key);
-        }
-        let routes: Vec<_> = self
-            .host_routes
-            .drain()
-            .map(|(_, route)| route.receipt)
-            .collect();
-        for receipt in routes {
-            if let Err(error) = network::remove_direct_host_route(&receipt) {
-                warn!(%error, "could not remove a direct-egress host route during cleanup");
-            }
-        }
-    }
-
     fn release_pipe(&mut self, lease: PipeEgress) {
         // A receipt is for this exact installation. A clear followed by
         // re-acquisition can reuse every field in the logical key.
@@ -539,7 +427,7 @@ impl DirectEgressRegistry {
             entry.references == 0
         });
         if remove {
-            self.remove_entry(key);
+            self.entries.remove(&key);
         }
     }
 }
@@ -1454,12 +1342,7 @@ where
         {
             return Err(ServiceError::DirectEgressNotReady);
         }
-        let needs_host_route = purpose.needs_direct_host_route();
-        let entry = if let Some(mut pending) = pending {
-            if needs_host_route {
-                let route = registry.retain_host_route(remote.ip(), interface_luid, managed)?;
-                pending.host_route = Some(route);
-            }
+        let entry = if let Some(pending) = pending {
             registry.entries.entry(key).or_insert(pending)
         } else {
             let existing = registry
@@ -1537,7 +1420,7 @@ where
     async fn clear_direct_egress(&self) {
         let mut registry = self.direct_egress.lock().await;
         registry.clear_probe_leases();
-        registry.clear_entries();
+        registry.entries.clear();
         registry.preset_candidates.clear();
         registry.hostname_candidates.clear();
     }
@@ -3229,11 +3112,13 @@ fn select_direct_egress_interface_for(
     mut dns_route_available: impl FnMut(&agent_v1::PhysicalInterface) -> Result<bool, ServiceError>,
 ) -> Result<&agent_v1::PhysicalInterface, ServiceError> {
     let family_mask = if remote.is_ipv4() { 1 } else { 2 };
+    let mut available_families = 0;
     for interface in &physical.interfaces {
         if !managed.physical(interface.interface_luid) || interface.interface_index == 0 {
             continue;
         }
         if !is_dns_lookup {
+            available_families |= interface.address_family_mask & 3;
             if interface.address_family_mask & family_mask != 0 {
                 return Ok(interface);
             }
@@ -3258,8 +3143,12 @@ fn select_direct_egress_interface_for(
     }
     Err(if is_dns_lookup {
         ServiceError::DirectEgressTarget
-    } else {
+    } else if available_families != 0 {
+        // The snapshot is usable for other destinations. Only this target
+        // lacks a route family, so existing leases must keep their generation.
         ServiceError::DirectEgressFamilyUnavailable
+    } else {
+        ServiceError::PhysicalNetwork("no verified physical address family".to_owned())
     })
 }
 
@@ -3702,8 +3591,6 @@ enum ServiceError {
     DirectEgressLimit,
     #[error("could not install dynamic direct-egress policy: {0}")]
     DirectEgress(wfp::WfpError),
-    #[error("could not install the physical host route for direct egress: {0}")]
-    DirectEgressRoute(network::NetworkError),
     #[error("automatic recovery is blocked and cannot be restarted safely")]
     AutomaticRecoveryBlocked,
     #[error("automatic recovery is not supported by this Agent")]
@@ -3749,7 +3636,6 @@ impl ServiceError {
                 ("AGENT_WFP_SUBLAYER_NOT_FOUND", true)
             }
             Self::DirectEgress(_) => ("AGENT_DIRECT_EGRESS_FAILED", true),
-            Self::DirectEgressRoute(_) => ("AGENT_DIRECT_EGRESS_ROUTE_FAILED", true),
             Self::AutomaticRecoveryBlocked => ("AGENT_AUTOMATIC_RECOVERY_BLOCKED", false),
             Self::AutomaticRecoveryUnsupported => ("AGENT_AUTOMATIC_RECOVERY_UNSUPPORTED", false),
             Self::Lifecycle(AgentLifecycleError::StartMode(_)) => {
@@ -4198,21 +4084,38 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, ServiceError::DirectEgressFamilyUnavailable));
         assert_eq!(error.code(), ("AGENT_DIRECT_FAMILY_UNAVAILABLE", true));
+        let selected = select_direct_egress_interface(
+            &physical,
+            "192.0.2.7:443".parse().unwrap(),
+            EgressPurpose::Generic,
+            |_| panic!("generic targets do not inspect DNS routes"),
+        )
+        .unwrap();
+        assert_eq!(selected.interface_luid, 111);
     }
 
     #[test]
-    fn masque_dial_leases_also_get_exact_physical_host_routes() {
-        for purpose in [
-            EgressPurpose::Generic,
-            EgressPurpose::Application(Uuid::new_v4()),
-            EgressPurpose::AutomaticMasque,
-            EgressPurpose::PresetDns,
-            EgressPurpose::PresetMasque,
-            EgressPurpose::HostnameDns,
-            EgressPurpose::HostnameMasque,
-            EgressPurpose::EndpointProbe,
-        ] {
-            assert!(purpose.needs_direct_host_route(), "{purpose:?}");
+    fn unusable_physical_snapshot_is_not_a_single_family_miss() {
+        for (interface_luid, interface_index, address_family_mask) in
+            [(1, 11, 1), (111, 0, 1), (111, 11, 0)]
+        {
+            let physical = agent_v1::PhysicalNetworkInfo {
+                generation: 42,
+                interfaces: vec![agent_v1::PhysicalInterface {
+                    interface_luid,
+                    interface_index,
+                    address_family_mask,
+                    ..Default::default()
+                }],
+            };
+            let error = select_direct_egress_interface(
+                &physical,
+                "[2001:db8::7]:443".parse().unwrap(),
+                EgressPurpose::Generic,
+                |_| panic!("generic targets do not inspect DNS routes"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code(), ("AGENT_PHYSICAL_NETWORK_UNAVAILABLE", true));
         }
     }
 
@@ -4568,98 +4471,6 @@ mod tests {
         assert!(registry.entries.contains_key(&key(2)));
         registry.clear_probe_leases();
         assert!(registry.entries.is_empty());
-    }
-
-    #[test]
-    fn direct_host_route_is_shared_and_released_with_the_last_entry() {
-        let operation_id = Uuid::new_v4();
-        let destination: IpAddr = "203.0.113.9".parse().unwrap();
-        let route_key = DirectRouteKey {
-            destination,
-            interface_luid: 9,
-        };
-        let key = |port: u16| DirectEgressKey {
-            operation_id,
-            remote: SocketAddr::new(destination, port),
-            protocol: 17,
-            interface_luid: 9,
-            network_generation: 1,
-            purpose: EgressPurpose::Generic,
-            probe_lease_id: 0,
-        };
-        let mut registry = DirectEgressRegistry::default();
-        for port in [1, 2] {
-            let mut entry = DirectEgressEntry::new(1, None);
-            entry.host_route = Some(route_key);
-            registry.entries.insert(key(port), entry);
-        }
-        registry.host_routes.insert(
-            route_key,
-            DirectHostRoute {
-                references: 2,
-                receipt: RouteReceipt {
-                    destination: "203.0.113.9/32".into(),
-                    next_hop: Some("192.0.2.1".parse().unwrap()),
-                    next_hop_scope_id: 0,
-                    interface_luid: 9,
-                    metric: network::DIRECT_HOST_ROUTE_METRIC,
-                    owned: false,
-                },
-            },
-        );
-        registry.release(key(1));
-        assert_eq!(registry.host_routes[&route_key].references, 1);
-        registry.release(key(2));
-        assert!(registry.entries.is_empty());
-        assert!(registry.host_routes.is_empty());
-    }
-
-    #[test]
-    fn invalidation_and_clear_release_direct_host_routes() {
-        let operation_id = Uuid::new_v4();
-        let destination = |last: u8| -> IpAddr { IpAddr::from([203, 0, 113, last]) };
-        let key = |last: u8, generation: u64| DirectEgressKey {
-            operation_id,
-            remote: SocketAddr::new(destination(last), 443),
-            protocol: 6,
-            interface_luid: 9,
-            network_generation: generation,
-            purpose: EgressPurpose::Generic,
-            probe_lease_id: 0,
-        };
-        let route = |last: u8| DirectRouteKey {
-            destination: destination(last),
-            interface_luid: 9,
-        };
-        let receipt = |last: u8| RouteReceipt {
-            destination: format!("203.0.113.{last}/32"),
-            next_hop: Some("192.0.2.1".parse().unwrap()),
-            next_hop_scope_id: 0,
-            interface_luid: 9,
-            metric: network::DIRECT_HOST_ROUTE_METRIC,
-            owned: false,
-        };
-        let mut registry = DirectEgressRegistry::default();
-        for (last, generation) in [(1, 1), (2, 2)] {
-            let mut entry = DirectEgressEntry::new(1, None);
-            entry.host_route = Some(route(last));
-            registry.entries.insert(key(last, generation), entry);
-            registry.host_routes.insert(
-                route(last),
-                DirectHostRoute {
-                    references: 1,
-                    receipt: receipt(last),
-                },
-            );
-        }
-        registry.invalidate_before(2);
-        assert!(!registry.entries.contains_key(&key(1, 1)));
-        assert!(registry.entries.contains_key(&key(2, 2)));
-        assert!(!registry.host_routes.contains_key(&route(1)));
-        assert!(registry.host_routes.contains_key(&route(2)));
-        registry.clear_entries();
-        assert!(registry.entries.is_empty());
-        assert!(registry.host_routes.is_empty());
     }
 
     #[tokio::test]

@@ -58,10 +58,6 @@ use crate::{
 pub(super) mod application;
 const MAX_DNS_TEXT_UNITS: usize = 16 * 1024;
 const DEFAULT_ROUTE_METRIC: u32 = 0;
-/// Marks active-store host routes owned by direct-egress leases. A host
-/// prefix outranks every default route regardless of metric, so the value
-/// only identifies leftover routes eligible for startup cleanup.
-pub const DIRECT_HOST_ROUTE_METRIC: u32 = 0x5551;
 const MAX_OBSERVED_ROUTES: usize = 4_096;
 const MAX_OBSERVED_INTERFACES: usize = 64;
 const MAX_RECOVERY_INTERFACES: usize = 4_096;
@@ -807,85 +803,6 @@ fn restore_endpoint_bypass_with(
         remove,
         |_| Err(NetworkError::AdapterIdentity),
     )
-}
-
-/// Plans the exact host route that lets a physical direct-egress socket
-/// bypass the tunnel's default route. Windows only accepts `IP_UNICAST_IF`
-/// when the route lookup selects that same interface, so the TUN's more
-/// preferred default route otherwise discards every IPv4 direct packet.
-pub fn plan_direct_host_route(
-    target: IpAddr,
-    interface_luid: u64,
-    managed: ManagedInterfaces,
-) -> Result<RouteReceipt, NetworkError> {
-    require_luid(interface_luid)?;
-    if !managed.physical(interface_luid) {
-        return Err(NetworkError::AdapterIdentity);
-    }
-    // GetBestRoute2 ranks routes globally and ignores the interface argument
-    // for selection, so it would return the tunnel's preferred default route.
-    // Rank only physical rows from the table instead.
-    let (selected_route, _) = observed_physical_route(target, managed, &[])?;
-    if luid_value(selected_route.InterfaceLuid) != interface_luid {
-        return Err(NetworkError::RouteSnapshotChanged);
-    }
-    let (next_hop, next_hop_scope_id) = ip_from_sockaddr(&selected_route.NextHop)?;
-    let next_hop = (!next_hop.is_unspecified()).then_some(next_hop);
-    let mut receipt = RouteReceipt {
-        destination: host_network(target).to_string(),
-        next_hop,
-        next_hop_scope_id,
-        interface_luid,
-        metric: DIRECT_HOST_ROUTE_METRIC,
-        owned: true,
-    };
-    receipt.owned = !route_exists(&receipt)?;
-    Ok(receipt)
-}
-
-pub fn apply_direct_host_route(receipt: &mut RouteReceipt) -> Result<(), NetworkError> {
-    apply_route(receipt)
-}
-
-pub fn remove_direct_host_route(receipt: &RouteReceipt) -> Result<(), NetworkError> {
-    restore_route(receipt)
-}
-
-/// Removes host routes an Agent process left active after it exited without
-/// releasing its direct-egress leases. Only exact host prefixes carrying the
-/// marker metric and the standard network-management protocol are removed.
-pub fn remove_stale_direct_host_routes() -> Result<u32, NetworkError> {
-    let mut removed = 0_u32;
-    for family in [AF_INET, AF_INET6] {
-        let mut table = ptr::null_mut();
-        // SAFETY: `table` is writable pointer storage and the successful
-        // allocation is owned by the RAII guard until the loop ends.
-        check("GetIpForwardTable2(DIRECT)", unsafe {
-            GetIpForwardTable2(family, &mut table)
-        })?;
-        let table =
-            ObservedRouteTable(NonNull::new(table).ok_or(NetworkError::RouteSnapshotMissing)?);
-        for route in table.rows()? {
-            if !is_stale_direct_host_route(route, family) {
-                continue;
-            }
-            // SAFETY: the row is owned by the live table and read-only here.
-            let status = unsafe { DeleteIpForwardEntry2(route) };
-            if status == NO_ERROR {
-                removed = removed.saturating_add(1);
-            } else if status != ERROR_NOT_FOUND && status != ERROR_FILE_NOT_FOUND {
-                return Err(NetworkError::windows("DeleteIpForwardEntry2", status));
-            }
-        }
-    }
-    Ok(removed)
-}
-
-fn is_stale_direct_host_route(route: &MIB_IPFORWARD_ROW2, family: ADDRESS_FAMILY) -> bool {
-    let host_prefix = if family == AF_INET6 { 128 } else { 32 };
-    route.Metric == DIRECT_HOST_ROUTE_METRIC
-        && route.Protocol == MIB_IPPROTO_NETMGMT
-        && route.DestinationPrefix.PrefixLength == host_prefix
 }
 
 pub fn plan_interface_configuration(
@@ -2949,25 +2866,5 @@ mod tests {
             Err(NetworkError::windows("GetBestInterfaceEx", 5))
         });
         assert!(matches!(result, Err(NetworkError::Windows { code: 5, .. })));
-    }
-
-    #[test]
-    fn stale_direct_host_route_sweep_only_matches_tagged_host_prefixes() {
-        let mut tagged = observed_route("203.0.113.9/32", 7, DIRECT_HOST_ROUTE_METRIC);
-        tagged.Protocol = MIB_IPPROTO_NETMGMT;
-        assert!(is_stale_direct_host_route(&tagged, AF_INET));
-        assert!(!is_stale_direct_host_route(&tagged, AF_INET6));
-
-        let mut untagged = tagged;
-        untagged.Metric = DEFAULT_ROUTE_METRIC;
-        assert!(!is_stale_direct_host_route(&untagged, AF_INET));
-
-        let mut aggregate = tagged;
-        aggregate.DestinationPrefix.PrefixLength = 24;
-        assert!(!is_stale_direct_host_route(&aggregate, AF_INET));
-
-        let mut foreign_protocol = tagged;
-        foreign_protocol.Protocol = MIB_IPPROTO_NETMGMT - 1;
-        assert!(!is_stale_direct_host_route(&foreign_protocol, AF_INET));
     }
 }
