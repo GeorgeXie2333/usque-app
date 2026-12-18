@@ -2069,6 +2069,23 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
         })
         .transpose()?;
     let clear_all_data = matches!(&command, AndroidConfigCommand::ClearAllData);
+    // The UI process can download rules independently of the service. Use
+    // a separate stable lease so downloads never block ordinary settings.
+    let _downloads = if clear_all_data
+        || matches!(
+            &command,
+            AndroidConfigCommand::DownloadGeoRules { .. }
+                | AndroidConfigCommand::UpdateAdsRules
+                | AndroidConfigCommand::UpdateAllGeoRules
+        ) {
+        Some(
+            ConfigStore::new(config_path.with_file_name("geo-cache.json"))
+                .lock_exclusive()
+                .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
     let store = ConfigStore::new(config_path);
     if matches!(
         command,
@@ -2628,7 +2645,12 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
         if config.network.vpn_gate != previous_gate {
             vpngate::pin_settings(store.path(), &config.network.vpn_gate, &previous_gate)?;
         }
-        store.save(&config).map_err(|error| error.to_string())?;
+        store.save(&config).map_err(|error| match error {
+            usque_core::storage::StoreError::CommitUncertain(_) => {
+                "PROFILE_COMMIT_UNCERTAIN".to_owned()
+            }
+            other => other.to_string(),
+        })?;
         if config.network.vpn_gate.selection != previous_gate.selection {
             let mut retained = usque_core::scenarios::retained_vpn_gate_selections(&config);
             if let Some(server) = engine_snapshot()
@@ -2650,7 +2672,9 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             usque_core::chain_exit::store::clear_library(dir)
                 .map_err(|_| "Chain profile cleanup failed")?;
             endpoint_subscriptions::cancel_all_and_clear(dir)?;
-            let _ = std::fs::remove_file(store.backup_path());
+            store
+                .clear_downloads_and_backup()
+                .map_err(|_| "Cache cleanup failed")?;
         }
     }
     serde_json::to_string(&android_profile_catalog(&config)).map_err(|error| error.to_string())
@@ -6393,11 +6417,20 @@ mod tests {
                 .is_empty()
         );
 
+        let cache = config_path.parent().unwrap();
+        for file in ["geo/geoip/CN.dat", "vpngate/pool-cache.json"] {
+            let path = cache.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"test").unwrap();
+        }
+        std::fs::write(cache.join("unrelated"), b"keep").unwrap();
         let cleared = apply_profile_command(
             config_path.to_str().unwrap(),
             &serde_json::json!({"command": "clear_all_data"}).to_string(),
         )
         .unwrap();
+        assert!(cache.join("unrelated").exists());
+        assert!(!cache.join("geo").exists() && !cache.join("vpngate").exists());
         let cleared: serde_json::Value = serde_json::from_str(&cleared).unwrap();
         assert_eq!(cleared["profiles"].as_array().unwrap().len(), 1);
         assert_eq!(

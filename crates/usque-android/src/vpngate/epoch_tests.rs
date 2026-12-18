@@ -215,21 +215,56 @@ fn reset_joins_an_old_owner_worker_before_changing_its_epoch() {
     crate::network_settings::command(path.to_str().unwrap(), r#"{"command":"reset"}"#).unwrap();
     assert!(cancellation.is_cancelled());
     assert!(*done.0.lock().unwrap());
-    assert!(
-        CATALOGUE
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .job
-            .is_none()
-    );
+    // The old job is joined and its entire downloader is retired, so
+    // neither the worker nor its last completed operation can survive.
+    assert!(CATALOGUE.get().unwrap().lock().unwrap().is_none());
     assert_ne!(
         crate::network_settings::scenario_snapshot()
             .unwrap()
             .source_epoch,
         before
     );
+}
+
+#[test]
+fn recheck_same_process_clear_forgets_node_progress() {
+    let guard = crate::network_settings::TEST_STATE.lock().unwrap();
+    let (_directory, path, cleanup) = fixture();
+    cache_fixture(&path);
+    let old = crate::network_settings::scenario_snapshot()
+        .unwrap()
+        .source_epoch;
+    let operation = uuid::Uuid::new_v4().to_string();
+    prepare(&path, old, &operation);
+    crate::network_settings::command(path.to_str().unwrap(), r#"{"command":"reset"}"#).unwrap();
+    crate::apply_profile_command(path.to_str().unwrap(), r#"{"command":"clear_all_data"}"#)
+        .unwrap();
+    assert!(!prepared(&path).exists());
+    let list = parse_request(r#"{"command":"list","status_only":true}"#).unwrap();
+    let json = command(&path, list, None, GateStatus::default()).unwrap();
+    let data: Value = serde_json::from_str(&json).unwrap();
+    let stale = data["node_progress"]["operation_id"] == operation
+        && data["node_progress"]["server_id"] == SERVER;
+    drop(cleanup);
+    drop(guard);
+    assert!(
+        !stale,
+        "old node identity and operation remain in the new catalogue"
+    );
+}
+
+#[test]
+fn recheck_android_native_recognizes_same_id_with_different_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("profiles-v2.json");
+    let mut config = usque_core::AppConfig::default();
+    let id = config.active_profile_id.unwrap();
+    config
+        .insert_account(uuid::Uuid::new_v4(), "another".to_string(), None)
+        .unwrap();
+    let store = ConfigStore::new(&path);
+    store.save(&config).unwrap();
+    let request = json!({"command":"delete_profile","profile_id":id.to_string().to_uppercase()});
+    crate::apply_profile_command(path.to_str().unwrap(), &request.to_string()).unwrap();
+    assert!(store.load().unwrap().account(id).is_none());
 }
