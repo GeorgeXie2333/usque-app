@@ -212,6 +212,14 @@ impl PacketPump {
         })
     }
 
+    pub(super) fn is_live(&self) -> bool {
+        self.thread.as_ref().is_some_and(|worker| !worker.is_finished())
+            && self.terminal_error().is_none()
+            // SAFETY: the pump owns the mapping and its manual-reset event.
+            && unsafe { WaitForSingleObject(self.mapping.shutdown_event(), 0) }
+                == windows_sys::Win32::Foundation::WAIT_TIMEOUT
+    }
+
     pub fn terminal_error(&self) -> Option<String> {
         self.terminal_error
             .lock()

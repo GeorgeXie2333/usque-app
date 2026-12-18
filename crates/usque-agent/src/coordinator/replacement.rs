@@ -89,16 +89,16 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
                 if self.packet_session_attached() || self.tunnel_lease_attached() {
                     return Err(CoordinatorError::RecoveryBusy);
                 }
-                journal.owner_process_id = Some(caller.process_id);
-                journal
-                    .replacement
+                let mut next = journal.clone();
+                next.owner_process_id = Some(caller.process_id);
+                next.replacement
                     .as_mut()
                     .expect("replacement")
                     .owner_process_id = caller.process_id;
-                if let Some(device) = journal.device.as_mut() {
+                if let Some(device) = next.device.as_mut() {
                     device.owner_process_id = caller.process_id;
                 }
-                self.store.save(&mut journal)?;
+                self.publish_journal(&mut journal, next)?;
             }
             if replacement.phase == ReplacementPhase::Complete {
                 if journal.operation_id != Some(operation_id)
@@ -213,9 +213,10 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
                 abort_generation: None,
             };
             replacement.validate()?;
-            journal.owner_process_id = Some(caller.process_id);
-            journal.replacement = Some(replacement);
-            self.store.save(&mut journal)?;
+            let mut next = journal.clone();
+            next.owner_process_id = Some(caller.process_id);
+            next.replacement = Some(replacement);
+            self.publish_journal(&mut journal, next)?;
         }
 
         let replacement = journal.replacement.as_ref().expect("replacement").clone();
@@ -230,9 +231,6 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
             return Err(CoordinatorError::ReplacementPending);
         }
         if replacement.guard.state == MutationState::Intended {
-            // An earlier save may have failed after updating this process's
-            // in-memory journal. Retry the intent write before any native work.
-            self.store.save(&mut journal)?;
             // Retarget uses one native transaction: failure leaves the old guard intact.
             let receipt = self
                 .backend
@@ -300,13 +298,14 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
             .await?;
         self.prepare_replacement_device_locked(&mut journal, &caller)
             .await?;
-        journal.replacement.as_mut().expect("replacement").phase =
-            ReplacementPhase::PreparingTarget;
-        self.store.save(&mut journal)?;
+        let mut next = journal.clone();
+        next.replacement.as_mut().expect("replacement").phase = ReplacementPhase::PreparingTarget;
+        self.publish_journal(&mut journal, next)?;
         self.prepare_locked(&mut journal, operation_id, plan, caller)
             .await?;
-        journal.replacement.as_mut().expect("replacement").phase = ReplacementPhase::Prepared;
-        self.store.save(&mut journal)?;
+        let mut next = journal.clone();
+        next.replacement.as_mut().expect("replacement").phase = ReplacementPhase::Prepared;
+        self.publish_journal(&mut journal, next)?;
         Ok(journal.clone())
     }
 
@@ -315,10 +314,11 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         journal: &mut RecoveryJournal,
         revoke: impl std::future::Future<Output = ()> + Send,
     ) -> Result<(), CoordinatorError> {
+        let mut next = journal.clone();
+        next.phase = RecoveryPhase::Recovering;
+        self.publish_journal(journal, next)?;
         self.tunnel_lease_attached.store(false, Ordering::Release);
         self.tunnel_lease_epoch.fetch_add(1, Ordering::AcqRel);
-        journal.phase = RecoveryPhase::Recovering;
-        self.store.save(journal)?;
         let failures = self.restore_steps_locked(journal, revoke).await;
         journal.phase = RecoveryPhase::RecoveryRequired;
         self.store.save(journal)?;
@@ -327,8 +327,9 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         }
         // Every restore and the completed cleanup phase are durable. Retire
         // these receipts before a replacement device acquires a different LUID.
-        journal.steps.clear();
-        self.store.save(journal)?;
+        let mut next = journal.clone();
+        next.steps.clear();
+        self.publish_journal(journal, next)?;
         Ok(())
     }
 
@@ -368,9 +369,10 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
             state: DeviceState::Creating,
             receipt: receipt.clone(),
         };
-        journal.device_binding = Some(device.binding());
-        journal.device = Some(device);
-        self.store.save(journal)?;
+        let mut next = journal.clone();
+        next.device_binding = Some(device.binding());
+        next.device = Some(device);
+        self.publish_journal(journal, next)?;
         let receipt = self.backend.create_device(receipt).await?;
         if !matches!(&receipt, MutationReceipt::WintunAdapter { adapter_name, adapter_guid, interface_luid } if *adapter_guid == id && *adapter_name == ManagedDevice::name(id) && *interface_luid != 0)
         {
@@ -392,19 +394,21 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         }
         let replacement = journal.replacement.as_ref().expect("replacement");
         if journal.operation_id != Some(replacement.operation_id)
-            || !self.packet_session_attached()
+            || self.require_live_packet_session(journal).is_err()
             || self.backend.inspect_tunnel(journal).await? != TunnelInspection::Reattachable
         {
             return Err(CoordinatorError::ReplacementGuardUnavailable);
         }
-        journal.replacement.as_mut().expect("replacement").phase = ReplacementPhase::Committing;
-        self.store.save(journal)?;
+        let mut next = journal.clone();
+        next.replacement.as_mut().expect("replacement").phase = ReplacementPhase::Committing;
+        self.publish_journal(journal, next)?;
         let receipt = &journal
             .replacement
             .as_ref()
             .expect("replacement")
             .guard
             .receipt;
+        self.require_live_packet_session(journal)?;
         self.backend.restore_replacement_guard(receipt).await?;
         if self.backend.inspect_replacement_guard(receipt).await? {
             return Err(CoordinatorError::ReplacementGuardUnavailable);
@@ -453,17 +457,18 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         {
             return Err(CoordinatorError::RecoveryConflict);
         }
-        let replacement = journal.replacement.as_mut().expect("replacement");
+        let mut next = journal.clone();
+        let replacement = next.replacement.as_mut().expect("replacement");
         replacement
             .abort_generation
             .get_or_insert(expected_generation);
         replacement.phase = ReplacementPhase::Aborting;
         replacement.owner_process_id = caller.process_id;
-        journal.owner_process_id = Some(caller.process_id);
-        if let Some(device) = journal.device.as_mut() {
+        next.owner_process_id = Some(caller.process_id);
+        if let Some(device) = next.device.as_mut() {
             device.owner_process_id = caller.process_id;
         }
-        self.store.save(&mut journal)?;
+        self.publish_journal(&mut journal, next)?;
         self.restore_replacement_normal_locked(&mut journal, revoke)
             .await?;
         if let Some(device) = &journal.device
