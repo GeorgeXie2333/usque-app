@@ -5,6 +5,10 @@ use zeroize::Zeroizing;
 
 pub mod app_ingress;
 pub mod packet_ring;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod tunnel;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use tunnel::tunnel_edges;
 
 // Pure framing code; also compiled on Linux so the shared Unix TUN pump
 // exercises Darwin frames in Linux tests.

@@ -767,6 +767,12 @@ fn probe_failure(probe: bool, error: io::Error) -> p::MacosFailure {
 fn map_error(error: io::Error) -> p::MacosFailure {
     if error
         .get_ref()
+        .is_some_and(|e| e.is::<super::backend::TunnelRejected>())
+    {
+        return p::MacosFailure::TunnelRejected;
+    }
+    if error
+        .get_ref()
         .is_some_and(|e| e.is::<super::backend::SocketCapacity>())
     {
         return p::MacosFailure::SocketCapacity;

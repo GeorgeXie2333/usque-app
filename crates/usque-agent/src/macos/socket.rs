@@ -56,6 +56,11 @@ fn bind_interface(socket: &Socket, ipv4: bool, index: u32) -> io::Result<()> {
     Ok(())
 }
 impl PhysicalSocket {
+    pub(super) fn constrain_lan(&self, remote: SocketAddr) -> io::Result<()> {
+        let path = usque_platform::tunnel::lan_path(&usque_platform::tunnel::links()?, remote)?;
+        usque_platform::tunnel::pin_lan(&self.socket, path, true)
+    }
+
     #[cfg(test)]
     pub(super) fn unopened_fixture(permit: Permit) -> Self {
         Self {

@@ -183,6 +183,75 @@ impl WindowsPhysicalState {
 
 #[async_trait]
 impl SocketProtector for WindowsVpnSocketProtector {
+    async fn tunnel_source(
+        &self,
+        remote: SocketAddr,
+        purpose: usque_transport::PhysicalSocketPurpose,
+        generation: u64,
+    ) -> Result<std::net::IpAddr, String> {
+        let expected = self
+            .egress_generation(generation)?
+            .ok_or(STALE_GENERATION_REASON)?;
+        let info = self
+            .agent
+            .get_physical_network_info(self.operation_id)
+            .await
+            .map_err(|_| STALE_GENERATION_REASON)?;
+        self.observe_physical_snapshot(&info);
+        if expected != info.generation {
+            return Err(STALE_GENERATION_REASON.into());
+        }
+        self.verify_generation(generation, expected)?;
+        let mask = if remote.is_ipv4() { 1 } else { 2 };
+        let mut eligible = info
+            .interfaces
+            .iter()
+            .filter(|iface| iface.address_family_mask & mask != 0);
+        let source = match purpose {
+            usque_transport::PhysicalSocketPurpose::TunnelOrigin => {
+                let link = usque_platform::tunnel::links()
+                    .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                    .map_err(|_| STALE_GENERATION_REASON)?;
+                eligible
+                    .any(|iface| iface.interface_index == link.index)
+                    .then_some(link.address)
+            }
+            usque_transport::PhysicalSocketPurpose::TunnelEdge
+                if usque_platform::tunnel_edges().contains(&remote) =>
+            {
+                eligible.find_map(|iface| {
+                    usque_platform::tunnel::physical_source(iface.interface_index, remote).ok()
+                })
+            }
+            _ => None,
+        };
+        source.ok_or_else(|| "Tunnel source unavailable".to_owned())
+    }
+
+    async fn protect_tunnel_generation(
+        &self,
+        socket: SocketHandle,
+        remote: SocketAddr,
+        protocol: DirectProtocol,
+        generation: u64,
+        purpose: usque_transport::PhysicalSocketPurpose,
+    ) -> Result<DirectEgressLease, String> {
+        let purpose = match purpose {
+            usque_transport::PhysicalSocketPurpose::TunnelEdge => {
+                agent_v1::DirectEgressPurpose::TunnelEdge
+            }
+            usque_transport::PhysicalSocketPurpose::TunnelOrigin => {
+                agent_v1::DirectEgressPurpose::TunnelOrigin
+            }
+            _ => return Err("invalid Tunnel egress purpose".into()),
+        };
+        if self.proxy_mode.load(Ordering::Acquire) {
+            return Err(STALE_GENERATION_REASON.into());
+        }
+        self.protect_target_generation(socket, remote, protocol, generation, purpose)
+            .await
+    }
+
     fn subscribe_physical_network(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<PhysicalNetworkSnapshot>> {
@@ -574,7 +643,21 @@ impl WindowsVpnSocketProtector {
         expected_generation: u64,
         purpose: agent_v1::DirectEgressPurpose,
     ) -> Result<DirectEgressLease, String> {
+        let local = if matches!(
+            purpose,
+            agent_v1::DirectEgressPurpose::TunnelEdge | agent_v1::DirectEgressPurpose::TunnelOrigin
+        ) {
+            Some(
+                usque_platform::tunnel::bound_endpoint(socket.value() as usize)
+                    .map_err(|_| STALE_GENERATION_REASON)?,
+            )
+        } else {
+            None
+        };
         let Some(agent_generation) = self.egress_generation(expected_generation)? else {
+            if local.is_some() {
+                return Err(STALE_GENERATION_REASON.into());
+            }
             return NoopSocketProtector
                 .protect_for_target_generation(socket, remote, protocol, expected_generation)
                 .await;
@@ -586,7 +669,7 @@ impl WindowsVpnSocketProtector {
                 remote,
                 protocol,
                 agent_generation,
-                purpose,
+                (purpose, local),
             )
             .await
         {
@@ -598,6 +681,11 @@ impl WindowsVpnSocketProtector {
             }
         };
         self.verify_generation(expected_generation, agent_generation)?;
+        if local.is_some_and(|endpoint| {
+            usque_platform::tunnel::bound_endpoint(socket.value() as usize).ok() != Some(endpoint)
+        }) {
+            return Err(STALE_GENERATION_REASON.into());
+        }
         bind_socket_to_interface(socket, remote, lease.interface_index)?;
         self.finish_direct_egress(
             pipe,
@@ -650,7 +738,12 @@ impl WindowsVpnSocketProtector {
             return Err(STALE_GENERATION_REASON.to_owned());
         }
         self.verify_generation(expected_generation, agent_generation)?;
-        if purpose == agent_v1::DirectEgressPurpose::Unspecified {
+        if matches!(
+            purpose,
+            agent_v1::DirectEgressPurpose::Unspecified
+                | agent_v1::DirectEgressPurpose::TunnelEdge
+                | agent_v1::DirectEgressPurpose::TunnelOrigin
+        ) {
             // The generation readback above was the last request on this
             // dedicated pipe. Only the restricted pump polls for revocation.
             return Ok(DirectEgressLease::hold_monitored_for_generation(
@@ -4042,7 +4135,7 @@ impl WindowsAgentClient {
         remote: SocketAddr,
         protocol: DirectProtocol,
         expected_generation: u64,
-        purpose: agent_v1::DirectEgressPurpose,
+        (purpose, local): (agent_v1::DirectEgressPurpose, Option<SocketAddr>),
     ) -> Result<(NamedPipeClient, AgentDirectEgressLease), WindowsVpnError> {
         loop {
             let mut pipe = self.open_pipe().await?;
@@ -4056,6 +4149,7 @@ impl WindowsAgentClient {
                         protocol: u32::from(protocol.iana_number()),
                         expected_generation,
                         purpose: purpose as i32,
+                        tunnel_local_endpoint: local.map(|a| a.to_string()).unwrap_or_default(),
                     }),
                 ),
             )
@@ -4079,8 +4173,11 @@ impl WindowsAgentClient {
                 }
                 result => result?,
             };
-            return Self::validate_egress(response, remote, protocol, expected_generation)
-                .map(|lease| (pipe, lease));
+            let lease = Self::validate_egress(response, remote, protocol, expected_generation)?;
+            if lease.tunnel_local_endpoint != local.map(|a| a.to_string()).unwrap_or_default() {
+                return Err(WindowsVpnError::InvalidDirectEgressLease);
+            }
+            return Ok((pipe, lease));
         }
     }
 
@@ -5882,7 +5979,7 @@ mod tests {
             ]);
             let started = tokio::time::Instant::now();
             let lease = client
-                .acquire_direct_egress(operation, remote, DirectProtocol::Tcp, 7, purpose)
+                .acquire_direct_egress(operation, remote, DirectProtocol::Tcp, 7, (purpose, None))
                 .await
                 .unwrap();
             assert!(started.elapsed() >= 2 * usque_core::recovery::NETWORK_SETTLE);
@@ -5907,7 +6004,13 @@ mod tests {
             let (client, task) = scripted_recovery_client(vec![refusal(code)]);
             assert!(
                 client
-                    .acquire_direct_egress(operation, remote, DirectProtocol::Tcp, 7, purpose)
+                    .acquire_direct_egress(
+                        operation,
+                        remote,
+                        DirectProtocol::Tcp,
+                        7,
+                        (purpose, None)
+                    )
                     .await
                     .is_err()
             );

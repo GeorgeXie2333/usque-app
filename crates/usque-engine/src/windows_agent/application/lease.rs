@@ -233,6 +233,7 @@ impl SocketProtector for Protector {
                     protocol: u32::from(protocol.iana_number()),
                     expected_generation: agent_generation,
                     purpose: agent_v1::DirectEgressPurpose::Unspecified as i32,
+                    tunnel_local_endpoint: String::new(),
                 }),
             });
         let agent = &self.inner.agent;

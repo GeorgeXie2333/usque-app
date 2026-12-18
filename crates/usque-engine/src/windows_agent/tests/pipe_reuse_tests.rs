@@ -457,7 +457,7 @@ async fn lease_readback_reuses_acquisition_pipe_and_holds_permit_until_drop() {
                 remote,
                 DirectProtocol::Tcp,
                 7,
-                agent_v1::DirectEgressPurpose::Unspecified,
+                (agent_v1::DirectEgressPurpose::Unspecified, None),
             )
             .await
             .unwrap();
@@ -597,7 +597,7 @@ async fn cancelling_lease_readback_closes_the_acquired_lease_pipe() {
             remote,
             DirectProtocol::Tcp,
             7,
-            agent_v1::DirectEgressPurpose::Unspecified,
+            (agent_v1::DirectEgressPurpose::Unspecified, None),
         )
         .await
         .unwrap();

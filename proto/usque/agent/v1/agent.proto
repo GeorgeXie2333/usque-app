@@ -633,6 +633,9 @@ enum DirectEgressPurpose {
   DIRECT_EGRESS_PURPOSE_HOSTNAME_DNS = 4;
   DIRECT_EGRESS_PURPOSE_HOSTNAME_MASQUE = 5;
   DIRECT_EGRESS_PURPOSE_ENDPOINT_PROBE = 6;
+  // Exact active-session grants for the Engine's Cloudflare Tunnel broker.
+  DIRECT_EGRESS_PURPOSE_TUNNEL_EDGE = 7;
+  DIRECT_EGRESS_PURPOSE_TUNNEL_ORIGIN = 8;
 }
 
 message ProbeTarget {
@@ -671,6 +674,9 @@ message AcquireDirectEgressRequest {
   // Zero preserves the legacy request shape; non-zero must match exactly.
   uint64 expected_generation = 4;
   DirectEgressPurpose purpose = 5;
+  // Windows Tunnel sockets are bound before requesting the WFP grant.
+  // All other request types must leave this empty.
+  string tunnel_local_endpoint = 6;
 }
 
 message DirectEgressLease {
@@ -681,6 +687,7 @@ message DirectEgressLease {
   uint64 network_generation = 5;
   // Opaque Linux socket permit identity, never a process file descriptor.
   uint64 linux_lease_id = 6;
+  string tunnel_local_endpoint = 7;
 }
 
 message ReleaseLinuxDirectEgressRequest {
@@ -871,6 +878,8 @@ enum MacosSocketPurpose {
   MACOS_SOCKET_PURPOSE_DIRECT = 3;
   MACOS_SOCKET_PURPOSE_CONTROL = 4;
   MACOS_SOCKET_PURPOSE_ENDPOINT_PROBE = 5;
+  MACOS_SOCKET_PURPOSE_TUNNEL_EDGE = 6;
+  MACOS_SOCKET_PURPOSE_TUNNEL_ORIGIN = 7;
 }
 message MacosEndpointCandidates {
   MacosFence fence = 1;
@@ -958,6 +967,8 @@ enum MacosFailure {
   // CreateSocket was authorized but the lease table was full. No socket or
   // permit was created. Existing leases and the owner stream remain valid.
   MACOS_FAILURE_SOCKET_CAPACITY = 16;
+  // A Tunnel-only target was refused before any PF mutation or handoff.
+  MACOS_FAILURE_TUNNEL_REJECTED = 17;
 }
 message MacosPlatformStatus {
   uint32 protocol_version = 1;

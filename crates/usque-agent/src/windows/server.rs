@@ -161,10 +161,34 @@ enum EgressPurpose {
     HostnameDns,
     HostnameMasque,
     EndpointProbe,
+    TunnelEdge(SocketAddr),
+    TunnelOrigin(SocketAddr),
 }
 
 impl EgressPurpose {
-    fn from_proto(value: i32) -> Result<Self, ServiceError> {
+    fn from_proto(value: i32, source: &str) -> Result<Self, ServiceError> {
+        if matches!(value, 7 | 8) {
+            let local: SocketAddr = source
+                .parse()
+                .map_err(|_| ServiceError::DirectEgressTarget)?;
+            if local.port() == 0
+                || local.ip().is_unspecified()
+                || local.ip().is_multicast()
+                || local.ip().is_loopback()
+                || local.to_string() != source
+                || local != SocketAddr::new(local.ip(), local.port())
+            {
+                return Err(ServiceError::DirectEgressTarget);
+            }
+            return Ok(if value == 7 {
+                Self::TunnelEdge(local)
+            } else {
+                Self::TunnelOrigin(local)
+            });
+        }
+        if !source.is_empty() {
+            return Err(ServiceError::DirectEgressTarget);
+        }
         match value {
             0 => Ok(Self::Generic),
             1 => Ok(Self::AutomaticMasque),
@@ -174,6 +198,13 @@ impl EgressPurpose {
             5 => Ok(Self::HostnameMasque),
             6 => Ok(Self::EndpointProbe),
             _ => Err(ServiceError::DirectEgressTarget),
+        }
+    }
+
+    fn tunnel_local(self) -> Option<SocketAddr> {
+        match self {
+            Self::TunnelEdge(local) | Self::TunnelOrigin(local) => Some(local),
+            _ => None,
         }
     }
 
@@ -1179,8 +1210,35 @@ where
         if purpose == EgressPurpose::AutomaticMasque {
             validate_automatic_endpoint_egress(&journal, remote, protocol, expected_generation)?;
         }
-        let physical = self.physical_network_info(operation_id, caller).await?;
+        let mut physical = self.physical_network_info(operation_id, caller).await?;
         validate_expected_generation(expected_generation, physical.generation)?;
+        if let Some(local) = purpose.tunnel_local() {
+            if journal.phase != RecoveryPhase::Active
+                || journal.replacement_pending()
+                || expected_generation == 0
+            {
+                return Err(ServiceError::DirectEgressNotReady);
+            }
+            if matches!(purpose, EgressPurpose::TunnelEdge(_)) {
+                if !usque_platform::tunnel_edges().contains(&remote) {
+                    return Err(ServiceError::DirectEgressTarget);
+                }
+                physical.interfaces.retain(|iface| {
+                    usque_platform::tunnel::physical_source(iface.interface_index, remote).ok()
+                        == Some(local.ip())
+                });
+            } else {
+                let link = usque_platform::tunnel::links()
+                    .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                    .map_err(|_| ServiceError::DirectEgressTarget)?;
+                if link.address == remote.ip() || link.address != local.ip() {
+                    return Err(ServiceError::DirectEgressTarget);
+                }
+                physical
+                    .interfaces
+                    .retain(|iface| iface.interface_index == link.index);
+            }
+        }
         if matches!(
             purpose,
             EgressPurpose::PresetDns | EgressPurpose::PresetMasque
@@ -1328,6 +1386,7 @@ where
                             protocol,
                             interface_luid,
                             &caller.executable_path,
+                            purpose.tunnel_local(),
                         )
                     })
                     .map_err(ServiceError::DirectEgress)
@@ -1374,6 +1433,10 @@ where
                 protocol: u32::from(protocol),
                 network_generation: physical.generation,
                 linux_lease_id: 0,
+                tunnel_local_endpoint: purpose
+                    .tunnel_local()
+                    .map(|a| a.to_string())
+                    .unwrap_or_default(),
             },
             receipt,
         ))
@@ -2977,7 +3040,12 @@ fn acquire_egress_permit_for_purpose<Permit>(
         }
         return install().map(Some);
     }
-    if purpose == EgressPurpose::EndpointProbe {
+    if matches!(
+        purpose,
+        EgressPurpose::EndpointProbe
+            | EgressPurpose::TunnelEdge(_)
+            | EgressPurpose::TunnelOrigin(_)
+    ) {
         if phase != RecoveryPhase::Active {
             return Err(ServiceError::DirectEgressNotReady);
         }
@@ -4121,9 +4189,22 @@ mod tests {
             }
         }
         for code in 4..=6 {
-            assert!(EgressPurpose::from_proto(code).is_ok());
+            assert!(EgressPurpose::from_proto(code, "").is_ok());
+            assert!(EgressPurpose::from_proto(code, "192.168.1.7:45678").is_err());
         }
-        assert!(EgressPurpose::from_proto(7).is_err());
+        for code in [7, 8] {
+            assert!(EgressPurpose::from_proto(code, "192.168.1.7:45678").is_ok());
+            for invalid in [
+                "",
+                "0.0.0.0:45678",
+                "127.0.0.1:45678",
+                "[::1]:45678",
+                "192.168.1.7:0",
+            ] {
+                assert!(EgressPurpose::from_proto(code, invalid).is_err());
+            }
+        }
+        assert!(EgressPurpose::from_proto(9, "").is_err());
         let mut journal = RecoveryJournal::clean(1);
         journal.phase = RecoveryPhase::Prepared;
         journal.plan = Some(plan);
@@ -4233,6 +4314,57 @@ mod tests {
                 .unwrap_err();
                 assert_eq!(error.code(), ("AGENT_DIRECT_EGRESS_NOT_READY", true));
             }
+        }
+    }
+
+    #[test]
+    fn tunnel_permits_require_active_protection_and_do_not_fallback_on_failure() {
+        let plan = egress_plan();
+        let edge = usque_platform::tunnel_edges()[0];
+        for (purpose, peer) in [
+            (
+                EgressPurpose::TunnelEdge("192.168.1.7:45678".parse().unwrap()),
+                edge,
+            ),
+            (
+                EgressPurpose::TunnelOrigin("192.168.1.7:45678".parse().unwrap()),
+                "192.168.1.21:443".parse().unwrap(),
+            ),
+        ] {
+            assert!(
+                acquire_egress_permit_for_purpose::<()>(
+                    &plan,
+                    RecoveryPhase::Prepared,
+                    peer,
+                    6,
+                    purpose,
+                    || panic!("no bootstrap grant for Tunnel")
+                )
+                .is_err()
+            );
+            assert!(
+                acquire_egress_permit_for_purpose::<()>(
+                    &plan,
+                    RecoveryPhase::Active,
+                    peer,
+                    17,
+                    purpose,
+                    || Err(ServiceError::DirectEgress(wfp::WfpError::EmptyEngineHandle))
+                )
+                .is_err()
+            );
+            assert_eq!(
+                acquire_egress_permit_for_purpose(
+                    &plan,
+                    RecoveryPhase::Active,
+                    peer,
+                    17,
+                    purpose,
+                    || Ok(3)
+                )
+                .unwrap(),
+                Some(3)
+            );
         }
     }
 

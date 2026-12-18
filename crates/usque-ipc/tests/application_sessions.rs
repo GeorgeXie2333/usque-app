@@ -145,6 +145,7 @@ fn agent_socket_requests_and_ownership_are_distinct_from_ordinary_leases() {
                 protocol: 6,
                 expected_generation: 9,
                 purpose: 0,
+                tunnel_local_endpoint: String::new(),
             }),
         })),
     );

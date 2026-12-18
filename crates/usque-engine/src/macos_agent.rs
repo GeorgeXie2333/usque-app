@@ -163,6 +163,9 @@ impl MacAgentClient {
             let result = (|| {
                 connection.sequence = connection.sequence.checked_add(1).ok_or_else(invalid)?;
                 let dialing = matches!(operation, Operation::CreateSocket(_));
+                let tunnel = matches!(&operation, Operation::CreateSocket(socket)
+                    if matches!(p::MacosSocketPurpose::try_from(socket.purpose),
+                        Ok(p::MacosSocketPurpose::TunnelEdge | p::MacosSocketPurpose::TunnelOrigin)));
                 let status_request = matches!(operation, Operation::Status(_));
                 let lease_request = matches!(operation, Operation::AcquireProbeLease(_));
                 let probe = match &operation {
@@ -216,9 +219,10 @@ impl MacAgentClient {
                             p::MacosFailure::EndpointUnreachable | p::MacosFailure::SocketCapacity
                         )
                         || probe && failure == p::MacosFailure::ProbeRejected
+                        || tunnel && failure == p::MacosFailure::TunnelRejected
                     {
                         // The Agent revoked the failed dial's permit, refused a
-                        // socket before allocation, or rejected only a probe.
+                        // socket before publication, or rejected only a probe.
                         // Preserve the owner for Status and Disconnect.
                         return Ok(Err(AgentFailure(failure)));
                     }

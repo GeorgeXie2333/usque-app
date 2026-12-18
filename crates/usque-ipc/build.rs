@@ -49,6 +49,8 @@ fn main() {
         ".usque.agent.v1.ApplicationIngress.packet_session",
         ".usque.agent.v1.ApplicationEgressRequest.ingress_id",
         ".usque.agent.v1.ApplicationEgressRequest.target",
+        ".usque.agent.v1.AcquireDirectEgressRequest.tunnel_local_endpoint",
+        ".usque.agent.v1.DirectEgressLease.tunnel_local_endpoint",
     ] {
         config.field_attribute(field, "#[serde(skip)]");
     }
@@ -67,6 +69,8 @@ fn main() {
         ".usque.agent.v1.ApplicationIngressRequest",
         ".usque.agent.v1.ApplicationIngress",
         ".usque.agent.v1.ApplicationEgressRequest",
+        ".usque.agent.v1.AcquireDirectEgressRequest",
+        ".usque.agent.v1.DirectEgressLease",
     ]);
     for message in ["RecoveryObservation", "RecoveryResourceObservation"] {
         config.type_attribute(format!(".usque.agent.v1.{message}"), "#[serde(default)]");

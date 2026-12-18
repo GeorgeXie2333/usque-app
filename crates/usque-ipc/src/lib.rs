@@ -29,6 +29,7 @@ mod macos_contract_tests {
             (14, MacosFailure::EndpointUnreachable),
             (15, MacosFailure::ProbeRejected),
             (16, MacosFailure::SocketCapacity),
+            (17, MacosFailure::TunnelRejected),
         ] {
             let frame = [0x08, code];
             let response = MacosAgentResponse::decode(frame.as_slice()).unwrap();
@@ -92,6 +93,8 @@ redact_local_message!(agent_v1;
     ApplicationIngressRequest,
     ApplicationIngress,
     ApplicationEgressRequest,
+    AcquireDirectEgressRequest,
+    DirectEgressLease,
 );
 redact_local_message!(v1;
     SetPerAppRuntimeRequest,
@@ -1003,6 +1006,7 @@ mod tests {
                     protocol: 17,
                     expected_generation: 0,
                     purpose: 0,
+                    tunnel_local_endpoint: String::new(),
                 },
             )),
         };

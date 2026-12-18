@@ -351,6 +351,7 @@ impl LinuxAgentClient {
                     runtime,
                 };
                 if response.network_generation != request.expected_generation
+                    || !response.tunnel_local_endpoint.is_empty()
                     || response.remote_endpoint != request.remote_endpoint
                     || response.protocol != request.protocol
                 {
@@ -783,6 +784,7 @@ mod tests {
             protocol: 17,
             expected_generation: 7,
             purpose: agent_v1::DirectEgressPurpose::AutomaticMasque as i32,
+            tunnel_local_endpoint: String::new(),
         }
     }
 

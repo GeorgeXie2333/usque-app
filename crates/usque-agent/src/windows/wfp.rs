@@ -31,7 +31,8 @@ use windows_sys::{
             FWP_MATCH_EQUAL, FWP_MATCH_FLAGS_ALL_SET, FWP_UINT8, FWP_UINT16, FWP_UINT32,
             FWP_UINT64, FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_V6_ADDR_AND_MASK,
             FWP_V6_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0, FWPM_CONDITION_ALE_APP_ID,
-            FWPM_CONDITION_FLAGS, FWPM_CONDITION_IP_LOCAL_INTERFACE, FWPM_CONDITION_IP_LOCAL_PORT,
+            FWPM_CONDITION_FLAGS, FWPM_CONDITION_IP_LOCAL_ADDRESS,
+            FWPM_CONDITION_IP_LOCAL_INTERFACE, FWPM_CONDITION_IP_LOCAL_PORT,
             FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
             FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0,
             FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
@@ -307,6 +308,7 @@ enum ConditionSpec {
     Loopback,
     InterfaceLuid(u64),
     ApplicationId,
+    LocalNetwork(IpNet),
     RemoteNetwork(IpNet),
     Protocol(u8),
     LocalPort(u16),
@@ -735,6 +737,7 @@ pub fn acquire_dynamic_permit(
     protocol: u8,
     interface_luid: u64,
     engine_path: &Path,
+    local: Option<SocketAddr>,
 ) -> Result<DynamicPermit, WfpError> {
     if interface_luid == 0 {
         return Err(WfpError::EmptyLuid);
@@ -742,7 +745,7 @@ pub fn acquire_dynamic_permit(
     if !engine_path.is_absolute() {
         return Err(WfpError::EnginePath);
     }
-    let rule = dynamic_direct_rule(remote, protocol, interface_luid)?;
+    let rule = dynamic_bound_rule(remote, protocol, interface_luid, local)?;
     let engine = WfpEngine::open_dynamic()?;
     let application_id = ApplicationId::from_path(engine_path)?;
     let filter_key = Uuid::new_v4();
@@ -760,6 +763,29 @@ pub fn acquire_dynamic_permit(
         engine,
         filter_keys: vec![filter_key],
     })
+}
+
+fn dynamic_bound_rule(
+    remote: SocketAddr,
+    protocol: u8,
+    interface_luid: u64,
+    local: Option<SocketAddr>,
+) -> Result<FilterRule, WfpError> {
+    let mut rule = dynamic_direct_rule(remote, protocol, interface_luid)?;
+    if let Some(local) = local {
+        if local.port() == 0
+            || local.is_ipv4() != remote.is_ipv4()
+            || local.ip().is_unspecified()
+            || local.ip().is_loopback()
+            || local.ip().is_multicast()
+        {
+            return Err(WfpError::UnsafeDynamicTarget);
+        }
+        rule.conditions
+            .push(ConditionSpec::LocalNetwork(host_network(local.ip())));
+        rule.conditions.push(ConditionSpec::LocalPort(local.port()));
+    }
+    Ok(rule)
 }
 
 fn dynamic_direct_rule(
@@ -856,14 +882,19 @@ impl CompiledConditions {
                     },
                 }
             }
-            ConditionSpec::RemoteNetwork(IpNet::V4(network)) => {
+            ConditionSpec::RemoteNetwork(IpNet::V4(network))
+            | ConditionSpec::LocalNetwork(IpNet::V4(network)) => {
                 self.v4.push(Box::new(FWP_V4_ADDR_AND_MASK {
                     addr: u32::from_be_bytes(network.addr().octets()),
                     mask: prefix_mask(network.prefix_len()),
                 }));
                 let value = self.v4.last_mut().expect("just pushed");
                 FWPM_FILTER_CONDITION0 {
-                    fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                    fieldKey: if matches!(specification, ConditionSpec::LocalNetwork(_)) {
+                        FWPM_CONDITION_IP_LOCAL_ADDRESS
+                    } else {
+                        FWPM_CONDITION_IP_REMOTE_ADDRESS
+                    },
                     matchType: FWP_MATCH_EQUAL,
                     conditionValue: FWP_CONDITION_VALUE0 {
                         r#type: FWP_V4_ADDR_MASK,
@@ -873,14 +904,19 @@ impl CompiledConditions {
                     },
                 }
             }
-            ConditionSpec::RemoteNetwork(IpNet::V6(network)) => {
+            ConditionSpec::RemoteNetwork(IpNet::V6(network))
+            | ConditionSpec::LocalNetwork(IpNet::V6(network)) => {
                 self.v6.push(Box::new(FWP_V6_ADDR_AND_MASK {
                     addr: network.addr().octets(),
                     prefixLength: network.prefix_len(),
                 }));
                 let value = self.v6.last_mut().expect("just pushed");
                 FWPM_FILTER_CONDITION0 {
-                    fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                    fieldKey: if matches!(specification, ConditionSpec::LocalNetwork(_)) {
+                        FWPM_CONDITION_IP_LOCAL_ADDRESS
+                    } else {
+                        FWPM_CONDITION_IP_REMOTE_ADDRESS
+                    },
                     matchType: FWP_MATCH_EQUAL,
                     conditionValue: FWP_CONDITION_VALUE0 {
                         r#type: FWP_V6_ADDR_MASK,
@@ -1372,6 +1408,36 @@ mod tests {
             "[2001:db8::2]:443".parse().unwrap(),
             6
         ));
+    }
+
+    #[test]
+    fn tunnel_permit_binds_both_peers_and_interface_for_each_family() {
+        for (local, remote) in [
+            ("192.168.10.3:51234", "198.41.192.167:7844"),
+            ("[fd53::12]:52010", "[2606:4700:a8::10]:7844"),
+        ] {
+            let local: SocketAddr = local.parse().unwrap();
+            let remote: SocketAddr = remote.parse().unwrap();
+            for protocol in [6, 17] {
+                let rule = dynamic_bound_rule(remote, protocol, 17, Some(local)).unwrap();
+                assert_eq!(
+                    rule.conditions,
+                    vec![
+                        ConditionSpec::ApplicationId,
+                        ConditionSpec::InterfaceLuid(17),
+                        ConditionSpec::RemoteNetwork(host_network(remote.ip())),
+                        ConditionSpec::RemotePort(remote.port()),
+                        ConditionSpec::Protocol(protocol),
+                        ConditionSpec::LocalNetwork(host_network(local.ip())),
+                        ConditionSpec::LocalPort(local.port())
+                    ]
+                );
+                assert!(
+                    dynamic_bound_rule(remote, protocol, 17, Some(SocketAddr::new(local.ip(), 0)))
+                        .is_err()
+                );
+            }
+        }
     }
 
     #[test]

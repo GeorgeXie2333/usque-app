@@ -21,6 +21,8 @@ use usque_core::vpngate::{
 
 #[cfg(feature = "wireguard")]
 pub(crate) mod proton_https;
+mod tunnel;
+pub use tunnel::TunnelEdgeUdp;
 
 trait HttpsIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> HttpsIo for T {}
@@ -28,6 +30,7 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> HttpsIo for
 enum HttpsPurpose {
     General,
     Subscription,
+    TunnelComponent,
     #[cfg(feature = "wireguard")]
     WarpRegistration,
 }
@@ -817,7 +820,15 @@ impl InternalNetwork {
             limit,
             ipv6,
         } = options;
-        if limit == 0 || limit > MAX_DIRECTORY_BYTES {
+        let (max_bytes, timeout) = if purpose == HttpsPurpose::TunnelComponent {
+            (
+                tunnel::MAX_COMPONENT_BYTES,
+                std::time::Duration::from_secs(180),
+            )
+        } else {
+            (MAX_DIRECTORY_BYTES, RESPONSE_TIMEOUT)
+        };
+        if limit == 0 || limit > max_bytes {
             return Err(InternalHttpError::SizeLimit);
         }
         let uri: http::Uri = url.parse().map_err(|_| InternalHttpError::Protocol)?;
@@ -835,7 +846,7 @@ impl InternalNetwork {
             return Err(InternalHttpError::Protocol);
         }
         let connect_budget = match purpose {
-            HttpsPurpose::General => CONNECT_TIMEOUT,
+            HttpsPurpose::General | HttpsPurpose::TunnelComponent => CONNECT_TIMEOUT,
             HttpsPurpose::Subscription => std::time::Duration::from_secs(5),
             #[cfg(feature = "wireguard")]
             HttpsPurpose::WarpRegistration => std::time::Duration::from_secs(10),
@@ -850,7 +861,10 @@ impl InternalNetwork {
                         cancel,
                         connect_deadline,
                         ipv6,
-                        purpose == HttpsPurpose::Subscription,
+                        matches!(
+                            purpose,
+                            HttpsPurpose::Subscription | HttpsPurpose::TunnelComponent
+                        ),
                     )
                     .await?;
                 tracing::debug!(
@@ -909,7 +923,12 @@ impl InternalNetwork {
                 .header(http::header::ACCEPT_ENCODING, "identity")
                 .header(
                     http::header::CONNECTION,
-                    if matches!(purpose, HttpsPurpose::General | HttpsPurpose::Subscription) {
+                    if matches!(
+                        purpose,
+                        HttpsPurpose::General
+                            | HttpsPurpose::Subscription
+                            | HttpsPurpose::TunnelComponent
+                    ) {
                         "close"
                     } else {
                         "Keep-Alive"
@@ -988,7 +1007,7 @@ impl InternalNetwork {
             biased;
             _ = cancel.cancelled() => Err(InternalHttpError::Cancelled),
             _ = self.cancellation.cancelled() => Err(InternalHttpError::Cancelled),
-            result = tokio::time::timeout(RESPONSE_TIMEOUT, request) => result.map_err(|_| InternalHttpError::Timeout)?,
+            result = tokio::time::timeout(timeout, request) => result.map_err(|_| InternalHttpError::Timeout)?,
         }
     }
 
