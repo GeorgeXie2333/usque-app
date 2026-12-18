@@ -138,6 +138,7 @@ mod linux_runtime;
 mod linux_service;
 #[cfg(target_os = "linux")]
 mod linux_socket;
+mod tunnel_host;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix_tun_pump;
 
@@ -174,6 +175,7 @@ impl ResetReceipts {
 
 #[doc(hidden)]
 pub struct ControlServiceState {
+    tunnels: tunnel_host::Manager,
     #[cfg(test)]
     uncertain_after_writes: std::sync::atomic::AtomicUsize,
     store: ConfigStore,
@@ -707,6 +709,7 @@ impl ControlService {
         let (settings_tx, _) = watch::channel(0);
         Ok(Self {
             inner: Arc::new(ControlServiceState {
+                tunnels: tunnel_host::Manager::default(),
                 #[cfg(test)]
                 uncertain_after_writes: Default::default(),
                 maintenance: maintenance::Maintenance::new(store.auxiliary_config_path()),
@@ -1165,6 +1168,7 @@ impl ControlService {
 
     pub async fn shutdown(&self) -> Result<(), ControlServiceError> {
         self.signal_stop().await;
+        self.tunnels.shutdown().await;
         #[cfg(target_os = "macos")]
         self.macos_detaching.store(false, Ordering::Release);
         self.retire_continuous_startup().await;
@@ -1397,6 +1401,9 @@ impl ControlService {
             control_request::Payload::Scenario(request) => Ok(control_response::Payload::Scenario(
                 Box::pin(self.scenario_command(request)).await?,
             )),
+            control_request::Payload::TunnelHost(request) => Ok(
+                control_response::Payload::TunnelHost(Box::pin(self.tunnel_command(request)).await),
+            ),
             control_request::Payload::EndpointSubscription(request) => {
                 Ok(control_response::Payload::EndpointSubscription(
                     Box::pin(self.endpoint_subscription_command(request)).await?,
@@ -4082,6 +4089,7 @@ impl ControlService {
             .geo_downloads
             .try_write()
             .map_err(|_| ControlServiceError::InvalidRequest("GEO_DOWNLOAD_BUSY".into()))?;
+        let tunnels = self.prepare_tunnel_clear().await?;
         let pending = clear_data::PendingClear::load(&self.profile_dir)?;
         self.cancel_gate_refresh().await;
         #[cfg(target_os = "macos")]
@@ -4106,6 +4114,7 @@ impl ControlService {
                 self.identity_execution_lease().await?
             }
         };
+        self.tunnels.stop(None).await;
         let _diagnostics_lifecycle = self.diagnostics_lifecycle.lock().await;
         // Cancel a disconnected Deep probe before waiting for its mutation
         // lease, and exclude new captures through the entire reset.
@@ -4123,6 +4132,7 @@ impl ControlService {
         #[cfg(all(target_os = "linux", not(test)))]
         self.recover_linux_user_state().await?;
         *self.retained_connection_evidence.lock().await = None;
+        self.retire_tunnel_drafts(&tunnels).await?;
         let root = self.profile_dir.clone();
         let pending = self
             .update_config(move |latest| {
@@ -4156,6 +4166,7 @@ impl ControlService {
         self.endpoint_subscriptions
             .cancel_active_tasks_and_clear()
             .await?;
+        self.finish_tunnel_clear(&tunnels).await?;
         pending.finish(&self.profile_dir)?;
         *self.settings.lock().await = Default::default();
         self.settings_tx.send_replace(0);
@@ -8445,6 +8456,9 @@ mod tests {
 
     #[derive(Default)]
     pub(super) struct MemoryVault {
+        pub(crate) pause_put: std::sync::atomic::AtomicBool,
+        pub(crate) put_started: tokio::sync::Notify,
+        pub(crate) finish_put: tokio::sync::Notify,
         records: Mutex<HashMap<(Uuid, SecretRecord), Vec<u8>>>,
         #[cfg(target_os = "macos")]
         requires_approval: bool,
@@ -8458,6 +8472,10 @@ mod tests {
             record: SecretRecord,
             value: &[u8],
         ) -> Result<(), VaultError> {
+            if record == SecretRecord::TunnelToken && self.pause_put.swap(false, Ordering::SeqCst) {
+                self.put_started.notify_one();
+                self.finish_put.notified().await;
+            }
             self.records
                 .lock()
                 .await
@@ -12064,6 +12082,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn state_audit_clear_incomplete_creation() {
+        let (_dir, vault, svc) = state_audit_fixture();
+        let id = audit_staged(&svc, &vault).await;
+        vault.fail.store(true, Ordering::SeqCst);
+        assert!(svc.reap_pending_identity_deletions().await.is_err());
+        vault.fail.store(false, Ordering::SeqCst);
+        svc.clear_all_data(true).await.unwrap();
+        svc.reap_pending_identity_deletions().await.unwrap();
+        let pending = svc.store.load().unwrap().pending_identity_creations.len();
+        let retained = vault
+            .get(id, SecretRecord::AccessToken)
+            .await
+            .unwrap()
+            .is_some();
+        eprintln!(
+            "after successful clear and reaper: staged record exists={retained}, pending={pending}"
+        );
+        assert!(!retained);
+    }
+
+    #[tokio::test]
     async fn state_audit_abort_keeps_failed_creation_tombstone() {
         let (_dir, vault, svc) = state_audit_fixture();
         let id = audit_staged(&svc, &vault).await;
@@ -12086,27 +12125,6 @@ mod tests {
             "after failed abort then working reaper: kept retry id={was_pending}, staged record exists={retained}"
         );
         assert!(was_pending && !retained);
-    }
-
-    #[tokio::test]
-    async fn state_audit_clear_incomplete_creation() {
-        let (_dir, vault, svc) = state_audit_fixture();
-        let id = audit_staged(&svc, &vault).await;
-        vault.fail.store(true, Ordering::SeqCst);
-        assert!(svc.reap_pending_identity_deletions().await.is_err());
-        vault.fail.store(false, Ordering::SeqCst);
-        svc.clear_all_data(true).await.unwrap();
-        svc.reap_pending_identity_deletions().await.unwrap();
-        let pending = svc.store.load().unwrap().pending_identity_creations.len();
-        let retained = vault
-            .get(id, SecretRecord::AccessToken)
-            .await
-            .unwrap()
-            .is_some();
-        eprintln!(
-            "after successful clear and reaper: staged record exists={retained}, pending={pending}"
-        );
-        assert!(!retained);
     }
 
     #[tokio::test]

@@ -61,6 +61,8 @@ pub enum SecretRecord {
     IdentityMetadata,
     ProxyPassword,
     ChainEncryptionKey,
+    // Independent host UUIDs. Profile deletion must never remove these.
+    TunnelToken,
 }
 
 impl SecretRecord {
@@ -91,6 +93,7 @@ impl SecretRecord {
             Self::IdentityMetadata => "identity-metadata",
             Self::ProxyPassword => "proxy-password",
             Self::ChainEncryptionKey => "chain-encryption-key",
+            Self::TunnelToken => "tunnel-token",
         }
     }
 }

@@ -1123,6 +1123,7 @@ impl ControlService {
         Ok(Some(snapshot))
     }
     pub async fn detach_macos_process(&self) -> Result<(), ControlServiceError> {
+        self.tunnels.shutdown().await;
         self.macos_detaching
             .store(true, std::sync::atomic::Ordering::Release);
         self.disable_continuous().await;

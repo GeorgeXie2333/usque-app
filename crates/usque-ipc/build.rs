@@ -19,6 +19,10 @@ fn main() {
     // Logging/diagnostic JSON and Debug must never expose their bytes.
     config.field_attribute(".usque.v1.SensitiveClipboardValue.utf8", "#[serde(skip)]");
     for field in [
+        ".usque.v1.TunnelHostRequest.command_json",
+        ".usque.v1.TunnelHostRequest.tunnel_token",
+        ".usque.v1.TunnelHostRequest.api_token",
+        ".usque.v1.TunnelHostResponse.metadata_json",
         ".usque.v1.ProtonVpnRequest.sensitive_input",
         ".usque.v1.ProtonVpnResponse.sensitive_handoff",
         // Application identities and receipts belong only on the local wire.
@@ -55,6 +59,8 @@ fn main() {
         config.field_attribute(field, "#[serde(skip)]");
     }
     config.skip_debug([
+        ".usque.v1.TunnelHostRequest",
+        ".usque.v1.TunnelHostResponse",
         ".usque.v1.SensitiveClipboardValue",
         ".usque.v1.ProtonVpnRequest",
         ".usque.v1.ProtonVpnResponse",

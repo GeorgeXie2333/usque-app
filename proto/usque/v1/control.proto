@@ -329,6 +329,21 @@ message EndpointSubscriptionProbeProgress {
   string progress_json = 1;
 }
 
+// Authenticated desktop IPC only. Secrets travel separately from draft metadata.
+message TunnelHostRequest {
+  string command_json = 1;
+  bytes tunnel_token = 2;
+  bytes api_token = 3;
+}
+
+message TunnelHostResponse {
+  string metadata_json = 1;
+}
+
+message TunnelStatusChanged {
+  uint32 active_hosts = 1;
+}
+
 // Only command metadata may be serialized for diagnostics. Authentication and
 // human-verification inputs stay in a separate bounded, ephemeral byte field.
 message ProtonVpnRequest {
@@ -1570,6 +1585,7 @@ message ControlRequest {
     SavePerAppDraftRequest save_per_app_draft = 59;
     GetPerAppRuntimeRequest get_per_app_runtime = 60;
     SetPerAppRuntimeRequest set_per_app_runtime = 61;
+    TunnelHostRequest tunnel_host = 62;
   }
 }
 
@@ -1636,6 +1652,7 @@ message ControlResponse {
     InstalledAppsResponse installed_apps = 32;
     PerAppDraft per_app_draft = 33;
     PerAppRuntimeStatus per_app_runtime = 34;
+    TunnelHostResponse tunnel_host = 35;
   }
 }
 
@@ -1711,6 +1728,7 @@ message EventEnvelope {
     NetworkSettingsState network_settings_changed = 24;
     DiagnosticSessionSnapshot diagnostics_snapshot = 25;
     EndpointSubscriptionProbeProgress endpoint_subscription_probe_progress = 26;
+    TunnelStatusChanged tunnel_status_changed = 27;
   }
 }
 
