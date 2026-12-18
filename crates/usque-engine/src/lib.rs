@@ -161,6 +161,8 @@ impl std::ops::Deref for ControlService {
 
 #[doc(hidden)]
 pub struct ControlServiceState {
+    #[cfg(test)]
+    uncertain_after_writes: std::sync::atomic::AtomicUsize,
     store: ConfigStore,
     pub(crate) config: RwLock<AppConfig>,
     pub(crate) state: Arc<Mutex<StateMachine>>,
@@ -688,6 +690,8 @@ impl ControlService {
         let (settings_tx, _) = watch::channel(0);
         Ok(Self {
             inner: Arc::new(ControlServiceState {
+                #[cfg(test)]
+                uncertain_after_writes: Default::default(),
                 maintenance: maintenance::Maintenance::new(store.auxiliary_config_path()),
                 diagnostics: diagnostics::DiagnosticsManager::new(),
                 retained_connection_evidence: Arc::new(Mutex::new(None)),
@@ -4593,19 +4597,25 @@ impl ControlService {
             .persist_with_imported_scene(committed, profile_id, effects.consumer_endpoint)
             .await
         {
-            let _ = self.vault.delete_identity(profile_id).await;
-            self.abort_pending_identity_creation(profile_id).await;
+            if !error.commit_uncertain() {
+                self.abort_pending_identity_creation(profile_id).await;
+            }
             return Err(Self::after_zero_trust_registration(error, is_zero_trust));
         }
         Ok(())
     }
 
     async fn abort_pending_identity_creation(&self, profile_id: Uuid) {
-        let _ = self.vault.delete_identity(profile_id).await;
-        let mut next = self.config.read().await.clone();
-        next.pending_identity_creations
-            .retain(|pending| *pending != profile_id);
-        let _ = self.persist(next).await;
+        if self.vault.delete_identity(profile_id).await.is_err() {
+            return; // Keep the durable ID for the next reaper or full reset.
+        }
+        let _ = self
+            .update_config(move |next| {
+                next.pending_identity_creations
+                    .retain(|pending| *pending != profile_id);
+                Ok(())
+            })
+            .await;
     }
 
     async fn profile_catalog(&self) -> v1::ProfileList {
@@ -4618,7 +4628,8 @@ impl ControlService {
     async fn read_profile_catalog(&self) -> v1::ProfileList {
         let config = self.config.read().await.clone();
         let mut catalog = profile_list_to_proto(&config);
-        let cleanup_pending = !config.pending_identity_deletions.is_empty()
+        let cleanup_pending = !config.pending_identity_creations.is_empty()
+            || !config.pending_identity_deletions.is_empty()
             || !config.pending_identity_local_deletions.is_empty()
             || !config.pending_identity_replacements.is_empty();
         for account in &config.profiles {
@@ -5151,23 +5162,33 @@ impl ControlService {
             Err(error) => return Err(error),
         };
         let cleanup_id = previous.as_ref().map(|_| Uuid::new_v4());
-        if let (Some(cleanup_id), Some(previous)) = (cleanup_id, previous.as_ref()) {
-            self.persist_identity(cleanup_id, previous, None).await?;
-        }
-
+        // Record the backup ID before writing even the first vault record.
+        // Recovery must not restore an incomplete backup.
         let mut staged = current;
         staged.pending_identity_replacements.insert(
             profile_id,
             PendingIdentityReplacement {
                 backup_identity_id: cleanup_id,
-                armed: true,
+                armed: cleanup_id.is_none(),
             },
         );
-        if let Err(error) = self.persist(staged).await {
-            if let Some(cleanup_id) = cleanup_id {
-                let _ = self.vault.delete_identity(cleanup_id).await;
+        self.persist(staged).await?;
+        if let (Some(backup_id), Some(previous)) = (cleanup_id, previous.as_ref()) {
+            if let Err(error) = self.persist_identity(backup_id, previous, None).await {
+                self.recover_pending_identity_replacements_locked(Some(profile_id))
+                    .await?;
+                return Err(error);
             }
-            return Err(error);
+            self.update_config(move |config| {
+                let replacement = config
+                    .pending_identity_replacements
+                    .get_mut(&profile_id)
+                    .filter(|r| r.backup_identity_id == Some(backup_id))
+                    .ok_or(ControlServiceError::InvalidStoredIdentity)?;
+                replacement.armed = true;
+                Ok(())
+            })
+            .await?;
         }
 
         if let Err(error) = self.persist_identity(profile_id, new_identity, None).await {
@@ -5190,6 +5211,9 @@ impl ControlService {
             .persist_with_imported_scene(next, profile_id, consumer_endpoint)
             .await
         {
+            if error.commit_uncertain() {
+                return Err(error);
+            }
             if new_identity.license().is_some() {
                 let _ = ConsumerRegistrationClient::new()?
                     .unbind_license(new_identity)
@@ -5397,7 +5421,15 @@ impl ControlService {
         Ok(profile_list_to_proto(&config))
     }
 
+    async fn check_profile_idle(&self, id: Uuid) -> Result<(), ControlServiceError> {
+        if self.connected_profile_id().await == Some(id) || self.profile_starting(id).await {
+            return Err(ControlServiceError::AlreadyConnected(id));
+        }
+        Ok(())
+    }
+
     async fn delete_profile(&self, id: Uuid) -> Result<(), ControlServiceError> {
+        self.check_profile_idle(id).await?;
         self.settings_intent.fetch_add(1, Ordering::SeqCst);
         {
             let config = self.config.read().await;
@@ -5423,6 +5455,7 @@ impl ControlService {
         #[cfg(windows)]
         self.clear_windows_connection_intent().await;
         let _mutation = self.mutation_lock.lock().await;
+        self.check_profile_idle(id).await?;
         let mut next = self.config.read().await.clone();
         let Some(index) = next.profiles.iter().position(|profile| profile.id == id) else {
             return Err(ControlServiceError::ProfileNotFound(id));
@@ -5710,18 +5743,19 @@ impl ControlService {
         self.update_config(move |latest| {
             next.network = latest.network.clone();
             next.initial_identity_operation = latest.initial_identity_operation.clone();
-            if let Some(endpoint) = endpoint {
-                next.scenarios = latest.scenarios.clone();
-                if usque_core::scenarios::add_imported_endpoint_scene(
+            next.scenarios = latest.scenarios.clone();
+            next.scenario_selection = latest.scenario_selection.clone();
+            next.last_scenario_switch = latest.last_scenario_switch.clone();
+            if let Some(endpoint) = endpoint
+                && usque_core::scenarios::add_imported_endpoint_scene(
                     &mut next,
                     profile_id,
                     endpoint.ipv4,
                     endpoint.ipv6,
                 )
                 .is_none()
-                {
-                    tracing::info!("the imported endpoint pair was not saved as a scene");
-                }
+            {
+                tracing::info!("the imported endpoint pair was not saved as a scene");
             }
             *latest = next;
             Ok(())
@@ -5735,9 +5769,24 @@ impl ControlService {
     ) -> Result<T, ControlServiceError> {
         let mut config = self.config.write().await;
         let store = self.store.clone();
-        let (next, result) = tokio::task::spawn_blocking(move || store.update(change))
-            .await
-            .map_err(|error| ControlServiceError::PersistenceWorker(error.to_string()))??;
+        let (next, result) =
+            tokio::task::spawn_blocking(move || store.update_with_commit_status(change))
+                .await
+                .map_err(|error| ControlServiceError::PersistenceWorker(error.to_string()))??;
+        #[cfg(test)]
+        let result =
+            if self
+                .uncertain_after_writes
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                == Ok(1)
+            {
+                Err(StoreError::CommitUncertain(std::io::Error::other(
+                    "injected directory sync failure",
+                ))
+                .into())
+            } else {
+                result
+            };
         let gate_changed = next.network.vpn_gate.selection != config.network.vpn_gate.selection;
         *config = next;
         if gate_changed {
@@ -5751,7 +5800,16 @@ impl ControlService {
             let store = usque_core::vpngate::CatalogueStore::new(&self.cache_dir);
             let _ = tokio::task::spawn_blocking(move || store.retain_selections(&retained)).await;
         }
-        Ok(result)
+        result
+    }
+}
+
+impl ControlServiceError {
+    fn commit_uncertain(&self) -> bool {
+        matches!(
+            self,
+            Self::Persistence(StoreError::CommitUncertain(_)) | Self::PersistenceWorker(_)
+        )
     }
 }
 
@@ -11779,5 +11837,233 @@ mod tests {
             request_id: id.to_owned(),
             payload: Some(payload),
         }
+    }
+
+    #[derive(Default)]
+    struct AuditVault {
+        inner: MemoryVault,
+        fail: std::sync::atomic::AtomicBool,
+        pause: std::sync::atomic::AtomicBool,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl SecretVault for AuditVault {
+        async fn put(&self, id: Uuid, r: SecretRecord, v: &[u8]) -> Result<(), VaultError> {
+            self.inner.put(id, r, v).await
+        }
+
+        async fn get(
+            &self,
+            id: Uuid,
+            r: SecretRecord,
+        ) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
+            if self.pause.swap(false, Ordering::SeqCst) {
+                self.entered.notify_one();
+                tokio::time::timeout(std::time::Duration::from_secs(10), self.release.notified())
+                    .await
+                    .expect("mock vault must be released");
+            }
+            self.inner.get(id, r).await
+        }
+
+        async fn delete(&self, id: Uuid, r: SecretRecord) -> Result<(), VaultError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(VaultError::Unavailable("test-only".into()));
+            }
+            self.inner.delete(id, r).await
+        }
+    }
+
+    fn state_audit_fixture() -> (tempfile::TempDir, Arc<AuditVault>, ControlService) {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(AuditVault::default());
+        let svc = ControlService::open_with_vault(
+            ConfigStore::new(dir.path().join("config.json")),
+            vault.clone(),
+        )
+        .unwrap();
+        (dir, vault, svc)
+    }
+
+    async fn audit_staged(svc: &ControlService, vault: &AuditVault) -> Uuid {
+        let id = Uuid::new_v4();
+        svc.update_config(move |cfg| {
+            cfg.pending_identity_creations.push(id);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        vault
+            .put(id, SecretRecord::AccessToken, b"dummy")
+            .await
+            .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn state_audit_abort_keeps_failed_creation_tombstone() {
+        let (_dir, vault, svc) = state_audit_fixture();
+        let id = audit_staged(&svc, &vault).await;
+        vault.fail.store(true, Ordering::SeqCst);
+        svc.abort_pending_identity_creation(id).await;
+        let was_pending = svc
+            .store
+            .load()
+            .unwrap()
+            .pending_identity_creations
+            .contains(&id);
+        vault.fail.store(false, Ordering::SeqCst);
+        svc.reap_pending_identity_deletions().await.unwrap();
+        let retained = vault
+            .get(id, SecretRecord::AccessToken)
+            .await
+            .unwrap()
+            .is_some();
+        eprintln!(
+            "after failed abort then working reaper: kept retry id={was_pending}, staged record exists={retained}"
+        );
+        assert!(was_pending && !retained);
+    }
+
+    #[tokio::test]
+    async fn post_rename_failure_preserves_created_identity_and_visible_config() {
+        let (_dir, vault, svc) = state_audit_fixture();
+        let id = audit_staged(&svc, &vault).await;
+        let profile = Profile {
+            id,
+            name: "Created".into(),
+            ..svc.config_snapshot().await.active_profile().unwrap()
+        };
+        let identity = test_identity(IdentityProvider::Consumer, None);
+        svc.persist_identity(id, &identity, None).await.unwrap();
+        svc.uncertain_after_writes.store(1, Ordering::SeqCst);
+        let error = svc
+            .commit_pending_profile_identity(
+                profile,
+                IdentityProvider::Consumer,
+                IdentityCommitEffects::managed(None),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.commit_uncertain());
+        assert!(svc.store.load().unwrap().account(id).is_some());
+        assert!(svc.config_snapshot().await.account(id).is_some());
+        svc.reap_pending_identity_deletions_locked().await.unwrap();
+        assert_eq!(
+            svc.load_warp_identity(id).await.unwrap().device_id(),
+            identity.device_id()
+        );
+    }
+
+    #[tokio::test]
+    async fn post_rename_failure_does_not_rollback_new_identity_or_lose_backup() {
+        let (_dir, _vault, svc) = state_audit_fixture();
+        let id = svc.config_snapshot().await.active_profile_id.unwrap();
+        let old = test_identity(IdentityProvider::Consumer, None);
+        let new = test_identity(IdentityProvider::Consumer, None);
+        svc.persist_identity(id, &old, None).await.unwrap();
+        // Unarmed backup, armed backup, then final identity commit.
+        svc.uncertain_after_writes.store(3, Ordering::SeqCst);
+        let error = svc
+            .replace_identity_records_locked(id, &new, IdentityCommitEffects::managed(None))
+            .await
+            .unwrap_err();
+        assert!(error.commit_uncertain());
+        let disk = svc.store.load().unwrap();
+        assert!(disk.pending_identity_replacements.is_empty());
+        let backup = disk.pending_identity_deletions[0];
+        assert_eq!(
+            svc.load_warp_identity(backup).await.unwrap().device_id(),
+            old.device_id()
+        );
+        svc.recover_pending_identity_replacements_locked(None)
+            .await
+            .unwrap();
+        assert_eq!(
+            svc.load_warp_identity(id).await.unwrap().device_id(),
+            new.device_id()
+        );
+    }
+
+    #[tokio::test]
+    async fn state_audit_deleted_account_must_not_stay_live() {
+        let (_dir, _vault, svc) = state_audit_fixture();
+        let mut old = svc.config_snapshot().await.active_profile().unwrap();
+        old.frontends.tunnel = true;
+        old.canonicalize_mode();
+        let other = Profile {
+            id: Uuid::new_v4(),
+            name: "Second".to_string(),
+            ..old.clone()
+        };
+        svc.upsert_profile(other.clone()).await.unwrap();
+        svc.install_test_session(old.clone(), true, 0)
+            .await
+            .unwrap();
+        let reply = svc
+            .handle(request(
+                "delete",
+                control_request::Payload::DeleteProfile(v1::DeleteProfileRequest {
+                    profile_id: old.id.to_string(),
+                }),
+            ))
+            .await;
+        let disk = svc.store.load().unwrap();
+        let live = svc.connected_profile_id().await;
+        let phase = svc.status_snapshot().await.phase;
+        eprintln!(
+            "delete active: success={} removed_on_disk={} selected_other={} still_running_old={} phase={phase:?}",
+            reply.error.is_none(),
+            disk.account(old.id).is_none(),
+            disk.active_profile_id == Some(other.id),
+            live == Some(old.id)
+        );
+        svc.shutdown().await.unwrap();
+        assert_eq!(reply.error.unwrap().code, "ALREADY_CONNECTED");
+        assert!(disk.account(old.id).is_some());
+        assert_eq!(live, Some(old.id));
+    }
+
+    #[tokio::test]
+    async fn state_audit_concurrent_scenario_survives_identity_commit() {
+        let (_dir, vault, svc) = state_audit_fixture();
+        let cfg = svc.config_snapshot().await;
+        let id = cfg.active_profile_id.unwrap();
+        let mut template = usque_core::scenarios::ScenarioSettings::from_network(&cfg.network);
+        template.transport = usque_core::TransportPolicy::Http2;
+        vault.pause.store(true, Ordering::SeqCst);
+        let copy = svc.clone();
+        let identity = tokio::spawn(async move {
+            let _mutation = copy.mutation_lock.lock().await;
+            copy.replace_identity_locked(id, test_identity(IdentityProvider::Consumer, None), None)
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(3), vault.entered.notified())
+            .await
+            .unwrap();
+        let scenario = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            svc.scenario_command(v1::ScenarioRequest {
+                command_json: serde_json::json!({
+                    "action":"save","name":"Saved while waiting","settings":template
+                })
+                .to_string(),
+            }),
+        )
+        .await
+        .expect("scene save blocked")
+        .unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(&scenario.metadata_json).unwrap();
+        assert_eq!(metadata["persisted"], true);
+        let before = svc.store.load().unwrap().scenarios.len();
+        vault.release.notify_one();
+        identity.await.unwrap().unwrap();
+        let after = svc.store.load().unwrap().scenarios.len();
+        eprintln!("confirmed scenario count before identity commit={before}, after={after}");
+        assert_eq!(before, 1);
+        assert_eq!(after, before);
     }
 }
