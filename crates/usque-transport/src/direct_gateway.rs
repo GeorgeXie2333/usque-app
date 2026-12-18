@@ -460,7 +460,8 @@ impl DirectGatewayRouter {
         // A pushed resolver may be inside a LAN bypass. Publish our synthetic
         // DNS address to the OS and forward its queries inside the final stack.
         let gate_dns = profile.frontends.tunnel
-            && (profile.uses_encrypted_warp_dns()
+            && (!profile.private_network.is_empty()
+                || profile.uses_encrypted_warp_dns()
                 || (profile.chain_enabled()
                     && (profile.dns_mode == usque_core::DnsMode::Tunnel
                         || profile.custom_chain().is_some())));

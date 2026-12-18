@@ -2776,6 +2776,9 @@ impl ControlService {
                 "encrypted direct DNS is unavailable in this build",
             ));
         }
+        profile
+            .validate_private_session()
+            .map_err(ControlServiceError::configuration)?;
         if !usque_transport::ENCRYPTED_DIRECT_DNS_ENABLED && profile.warp_dns.is_encrypted() {
             return Err(ControlServiceError::FeatureUnavailable(
                 "encrypted WARP DNS is unavailable in this build",
@@ -4600,10 +4603,14 @@ impl ControlService {
                 }
                 Err(_) => self.load_warp_identity(account.id).await,
             };
+            let mut assigned_ipv4 = String::new();
+            let mut assigned_ipv6 = String::new();
             let (mut state, mut license_state, mut account_type, provider) = match identity {
                 Ok(identity)
                     if matches!(identity.provider(), IdentityProvider::ZeroTrust { .. }) =>
                 {
+                    assigned_ipv4 = identity.assigned_ipv4.to_string();
+                    assigned_ipv6 = identity.assigned_ipv6.to_string();
                     (
                         v1::ProfileIdentityState::Ready,
                         v1::LicenseState::NotApplicable,
@@ -4668,6 +4675,8 @@ impl ControlService {
                 cleanup_pending,
                 provider: provider as i32,
                 organization,
+                assigned_ipv4,
+                assigned_ipv6,
                 registered_endpoint_ipv4: account
                     .managed_endpoint_ips
                     .as_ref()
@@ -6557,6 +6566,11 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
                     .map_err(ControlServiceError::configuration)
             })
             .collect::<Result<Vec<_>, _>>()?,
+        mesh_inbound: source.mesh_inbound,
+        private_network: source
+            .private_network
+            .try_into()
+            .map_err(ControlServiceError::configuration)?,
         allow_lan: source.allow_lan,
         disable_quic: source.disable_quic,
         split_exclusions: source
@@ -6690,6 +6704,8 @@ pub(crate) fn profile_to_proto(profile: &Profile) -> v1::Profile {
         congestion_control: congestion::to_proto(profile.congestion_control),
         tls_fingerprint: tls_fingerprint_to_proto(profile.tls_fingerprint),
         masque_connections: Some(u32::from(profile.masque_connections)),
+        private_network: profile.private_network.clone().into(),
+        mesh_inbound: profile.mesh_inbound,
         id: profile.id.to_string(),
         name: profile.name.clone(),
         mode: match profile.mode {
@@ -6984,6 +7000,8 @@ fn current_capabilities() -> v1::Capabilities {
         automatic_endpoints: true,
         endpoint_presets: true,
         zero_trust_endpoint_editing: true,
+        zero_trust_private_network: true,
+        mesh_inbound: true,
         routing_rules: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         live_ads_rules: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         chain_openvpn_multi_endpoint: cfg!(any(windows, target_os = "macos", target_os = "linux")),
@@ -7559,6 +7577,8 @@ mod tests {
                 managed_endpoint_ips: None,
                 zero_trust_endpoint_override: None,
                 zero_trust_subscription_id: None,
+                private_network: Default::default(),
+                mesh_inbound: false,
             });
         }
         config.validate().unwrap();

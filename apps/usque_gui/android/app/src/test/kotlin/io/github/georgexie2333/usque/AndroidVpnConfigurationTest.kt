@@ -13,6 +13,18 @@ import java.net.InetAddress
 
 class AndroidVpnConfigurationTest {
     @Test
+    fun privateRoutesKeepLanInsideVpnUntilCleared() {
+        val source = jsonProfile().put("allow_lan", true)
+        assertTrue(AndroidVpnProfile.parse(source.toString()).allowLan)
+        source.put("private_network", "10.20.0.0/16\nhome.arpa 10.20.0.53")
+        val profile = AndroidVpnProfile.parse(source.toString())
+        assertTrue(!profile.allowLan)
+        assertTrue(profile.splitDnsEnabled)
+        source.put("private_network", "")
+        assertTrue(AndroidVpnProfile.parse(source.toString()).allowLan)
+    }
+
+    @Test
     fun adsToggleKeepsTunIdentityAndPhysicalDnsRequirements() {
         val before = AndroidVpnProfile.parse(jsonProfile().toString())
         val after =

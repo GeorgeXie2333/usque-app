@@ -155,6 +155,8 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "automatic_endpoints": engine_ready(),
             "endpoint_presets": engine_ready(),
             "zero_trust_endpoint_editing": engine_ready(),
+            "zero_trust_private_network": engine_ready(),
+            "mesh_inbound": engine_ready(),
             "endpoint_subscriptions": engine_ready(),
             "endpoint_subscription_domain_endpoints": engine_ready(),
             "endpoint_subscription_probe": engine_ready(),
@@ -1552,6 +1554,10 @@ struct AndroidProfile {
     dns_v6: String,
     dns_mode: String,
     kill_switch: bool,
+    #[serde(default)]
+    private_network: usque_core::config::PrivateNetwork,
+    #[serde(default)]
+    mesh_inbound: bool,
     allow_lan: bool,
     auto_connect: bool,
     #[serde(default)]
@@ -1775,6 +1781,8 @@ fn android_profile_to_core(source: AndroidProfile) -> Result<Profile, String> {
             parse_value(&source.dns_v4, "DNS IPv4")?,
             parse_value(&source.dns_v6, "DNS IPv6")?,
         ],
+        private_network: source.private_network,
+        mesh_inbound: source.mesh_inbound,
         allow_lan: source.allow_lan,
         disable_quic: source.disable_quic,
         split_exclusions: source
@@ -2859,6 +2867,8 @@ fn android_profile_fields(
             DnsMode::System => "system",
         },
         "kill_switch": profile.kill_switch,
+        "private_network": profile.private_network,
+        "mesh_inbound": profile.mesh_inbound,
         "allow_lan": profile.allow_lan,
         "auto_connect": profile.auto_connect,
         "bypass_cidrs": profile

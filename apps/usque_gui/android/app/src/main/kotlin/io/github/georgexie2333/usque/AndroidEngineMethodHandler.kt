@@ -242,6 +242,8 @@ internal class AndroidEngineMethodHandler(
 
         fun validateWarpSecret(secret: ByteArray): Int
 
+        fun inspectWarpSecret(secret: ByteArray): String? = null
+
         /**
          * Validates the bytes of a user-selected upstream `config.json` and
          * returns the identity envelope Kotlin commits. Null when the native
@@ -314,6 +316,8 @@ internal class AndroidEngineMethodHandler(
         override fun unbindConsumerWarp(warpSecret: ByteArray): Boolean = NativeEngine.unbindConsumerWarp(warpSecret)
 
         override fun validateWarpSecret(secret: ByteArray): Int = NativeEngine.validateWarpSecret(secret)
+
+        override fun inspectWarpSecret(secret: ByteArray): String? = NativeEngine.inspectWarpSecret(secret)
 
         override fun importUpstreamConfig(
             configuration: ByteArray,
@@ -3232,19 +3236,36 @@ internal class AndroidEngineMethodHandler(
         profileId: String,
         provider: StoredIdentityProvider,
         zeroTrustEndpointReady: Boolean,
+        status: JSONObject? = null,
     ): String {
         if (profileId.isBlank()) return "invalid"
         var identity: ByteArray? = null
         return try {
             identity = identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET)
             when {
-                identity == null -> "missing"
+                identity == null -> {
+                    "missing"
+                }
 
                 engineBridge.validateWarpSecret(identity) == warpSecretOkCode &&
                     provider.valid &&
-                    (provider.provider != "zeroTrust" || zeroTrustEndpointReady) -> "ready"
+                    (provider.provider != "zeroTrust" || zeroTrustEndpointReady) -> {
+                    if (status != null && provider.provider == "zeroTrust") {
+                        val assignment =
+                            runCatching {
+                                engineBridge.inspectWarpSecret(identity)?.let(WarpAddressAssignment::parse)
+                            }.getOrNull()
+                        if (assignment != null) {
+                            status.put("assigned_ipv4", assignment.ipv4.hostAddress)
+                            status.put("assigned_ipv6", assignment.ipv6.hostAddress)
+                        }
+                    }
+                    "ready"
+                }
 
-                else -> "invalid"
+                else -> {
+                    "invalid"
+                }
             }
         } catch (_: Exception) {
             "invalid"
@@ -3264,7 +3285,8 @@ internal class AndroidEngineMethodHandler(
             val zeroTrustEndpointReady =
                 !profile.has("zero_trust_endpoint_ready") ||
                     profile.optBoolean("zero_trust_endpoint_ready", true)
-            val state = identityState(profileId, provider, zeroTrustEndpointReady)
+            val status = JSONObject()
+            val state = identityState(profileId, provider, zeroTrustEndpointReady, status)
             try {
                 if (profileId.isNotBlank()) {
                     pendingCleanup =
@@ -3283,7 +3305,7 @@ internal class AndroidEngineMethodHandler(
                     else -> "free" to "Free"
                 }
             statuses.put(
-                JSONObject()
+                status
                     .put("profile_id", profileId)
                     .put("state", state)
                     .put("license_state", licenseState)

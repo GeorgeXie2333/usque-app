@@ -172,6 +172,8 @@ impl SharedNetworkSettings {
             dns_mode: self.dns_mode,
             dns_servers: self.dns_servers.clone(),
             warp_dns: self.warp_dns.clone(),
+            private_network: account.private_network.clone(),
+            mesh_inbound: account.mesh_inbound,
             allow_lan: self.allow_lan,
             disable_quic: self.disable_quic,
             split_exclusions: self.split_exclusions.clone(),

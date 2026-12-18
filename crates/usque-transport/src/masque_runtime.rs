@@ -465,6 +465,15 @@ impl MasqueRuntime {
         geo_policy: Arc<GeoDirectPolicy>,
         telemetry: crate::ConnectionTelemetry,
     ) -> Result<Self, TransportError> {
+        if profile.mesh_inbound != geo_policy.mesh_inbound
+            || profile.mesh_inbound
+                && (!matches!(
+                    identity.provider,
+                    Some(usque_core::IdentityProvider::ZeroTrust { .. })
+                ) || profile.validate_private_session().is_err())
+        {
+            return Err(TransportError::InvalidIdentity);
+        }
         crate::encrypted_dns::validate_direct_dns_support(&profile.direct_dns)?;
         let credentials = match profile.proxy.listener_credentials() {
             Ok(credentials) => credentials,
@@ -536,6 +545,10 @@ impl MasqueRuntime {
         policy: Arc<GeoDirectPolicy>,
         bound: Option<BoundFrontends>,
     ) -> Result<Self, TransportError> {
+        // Embedded/chain networks never inherit the WARP listener policy.
+        if profile.mesh_inbound || policy.mesh_inbound {
+            return Err(TransportError::InvalidIdentity);
+        }
         let bound = match bound {
             Some(bound) => bound,
             None => BoundFrontends::bind(profile)?,
@@ -644,7 +657,8 @@ impl MasqueRuntime {
         let mux_tun_sink = tun_sink.clone();
         let mux_cancel = cancellation.clone();
         let mux_quality = quality.clone();
-        let traffic_policy = Arc::clone(&stack.traffic_policy);
+        let flows = PacketMuxTable::with_traffic_policy(Arc::clone(&stack.traffic_policy))
+            .with_mesh(addresses, Arc::clone(&stack.geo_policy));
         let mux_task = tokio::spawn(async move {
             run_packet_mux(
                 &mut tunnel,
@@ -654,7 +668,7 @@ impl MasqueRuntime {
                 mux_tun_sink,
                 &mux_cancel,
                 mux_quality,
-                traffic_policy,
+                flows,
             )
             .await;
             tunnel.shutdown().await;
@@ -1057,7 +1071,7 @@ async fn run_packet_mux(
     tun_sink: watch::Sender<Option<TrackedSender<PacketBatch>>>,
     cancellation: &CancellationToken,
     quality: NetworkQualityTelemetry,
-    traffic_policy: Arc<crate::application_traffic::ApplicationTrafficPolicy>,
+    mut flows: PacketMuxTable,
 ) {
     let DirectGatewayMux {
         router,
@@ -1075,7 +1089,6 @@ async fn run_packet_mux(
         Ok(sender) => sender,
         Err(_) => return,
     };
-    let mut flows = PacketMuxTable::with_traffic_policy(traffic_policy);
     let mut maintenance = tokio::time::interval_at(
         tokio::time::Instant::now() + crate::packet_mux::MAINTENANCE_INTERVAL,
         crate::packet_mux::MAINTENANCE_INTERVAL,
@@ -1853,7 +1866,7 @@ mod tests {
                     tun_sink,
                     &task_cancel,
                     NetworkQualityTelemetry::default(),
-                    Arc::default(),
+                    PacketMuxTable::with_traffic_policy(Arc::default()),
                 )
                 .await;
             });
@@ -2826,7 +2839,7 @@ mod tests {
                 tun_sink,
                 &task_cancel,
                 NetworkQualityTelemetry::default(),
-                task_policy,
+                PacketMuxTable::with_traffic_policy(task_policy),
             )
             .await;
         });
@@ -2945,7 +2958,7 @@ mod tests {
                     tun_sink,
                     &task_cancellation,
                     NetworkQualityTelemetry::default(),
-                    Arc::default(),
+                    PacketMuxTable::with_traffic_policy(Arc::default()),
                 )
                 .await;
             });
@@ -3180,7 +3193,7 @@ mod tests {
                 tun_sink,
                 &task_cancellation,
                 quality,
-                Arc::default(),
+                PacketMuxTable::with_traffic_policy(Arc::default()),
             )
             .await;
         });

@@ -23,6 +23,8 @@ macro_rules! network_fields {
             "data_plane" => data_plane,
             "congestion_control" => congestion_control,
             "masque_connections" => masque_connections,
+            "private_network" => private_network,
+            "mesh_inbound" => mesh_inbound,
             "endpoint.ipv4" => endpoint.ipv4,
             "endpoint.ipv6" => endpoint.ipv6,
             "endpoint.port" => endpoint.port,
@@ -320,6 +322,21 @@ pub fn merge_patch_with_tier(
         network.endpoint.preset_region = config.network.endpoint.preset_region;
     }
     let mut updated_account = account.clone();
+    if patch.changed_fields.iter().any(|f| f == "private_network") {
+        if !config.is_zero_trust_account(account.id) {
+            return Err(SettingsError::InvalidField);
+        }
+        updated_account
+            .private_network
+            .clone_from(&profile.private_network);
+    }
+    if patch.changed_fields.iter().any(|f| f == "mesh_inbound") {
+        if !config.is_zero_trust_account(account.id) {
+            return Err(SettingsError::InvalidField);
+        }
+        updated_account.mesh_inbound = profile.mesh_inbound;
+    }
+    profile.validate_private_session()?;
     if managed {
         network.endpoint.ipv4 = config.network.endpoint.ipv4;
         network.endpoint.ipv6 = config.network.endpoint.ipv6;
@@ -669,6 +686,119 @@ mod tests {
             values: config.active_profile().unwrap(),
             changed_fields: fields.iter().map(|value| (*value).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn mesh_is_account_bound_explicit_and_replaces_the_session_in_both_directions() {
+        let mut config = AppConfig::default();
+        let id = config.active_profile_id.unwrap();
+        let mut change = patch(&config, &["mesh_inbound"]);
+        assert!(!change.values.mesh_inbound);
+        change.values.mesh_inbound = true;
+        assert!(merge_patch(&mut config, &change).is_err());
+        let other = Uuid::new_v4();
+        config
+            .insert_account(other, "Consumer".into(), None)
+            .unwrap();
+        config.active_profile_id = Some(id);
+        config
+            .set_managed_endpoint_ips(
+                id,
+                crate::ManagedEndpointIps {
+                    ipv4: "162.159.197.2".parse().unwrap(),
+                    ipv6: "2606:4700:102::2".parse().unwrap(),
+                },
+            )
+            .unwrap();
+        config
+            .identity_bindings
+            .insert(id, crate::IdentityProvider::zero_trust("example").unwrap());
+        let previous = config.active_profile().unwrap();
+        let enabled = merge_patch(&mut config, &change).unwrap();
+        assert!(enabled.mesh_inbound);
+        assert_eq!(changed_fields(&previous, &enabled), ["mesh_inbound"]);
+        assert_eq!(
+            crate::classify_reconfigure(&previous, &enabled),
+            ReconfigureClass::ColdReconnect
+        );
+        assert!(!config.runtime_profile(other).unwrap().mesh_inbound);
+        let mut unrelated = patch(&config, &["auto_connect"]);
+        unrelated.values.mesh_inbound = false;
+        assert!(merge_patch(&mut config, &unrelated).unwrap().mesh_inbound);
+        let restored: AppConfig =
+            serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert!(restored.active_profile().unwrap().mesh_inbound);
+        let mut incompatible = patch(&config, &["data_plane"]);
+        incompatible.values.data_plane = crate::DataPlaneMode::L4Proxy;
+        assert!(merge_patch(&mut config, &incompatible).is_err());
+        change.values.mesh_inbound = false;
+        let disabled = merge_patch(&mut config, &change).unwrap();
+        assert!(!disabled.mesh_inbound);
+        assert_eq!(
+            crate::classify_reconfigure(&enabled, &disabled),
+            ReconfigureClass::ColdReconnect
+        );
+    }
+
+    #[test]
+    fn private_network_stays_with_its_account_and_requires_reconnect() {
+        let mut config = AppConfig::default();
+        let id = config.active_profile_id.unwrap();
+        let mut edit = patch(&config, &["private_network"]);
+        edit.values.private_network = "10.0.0.0/8\nhome.arpa 10.0.0.53"
+            .to_owned()
+            .try_into()
+            .unwrap();
+        assert!(merge_patch(&mut config, &edit).is_err());
+        config
+            .set_managed_endpoint_ips(
+                id,
+                crate::ManagedEndpointIps {
+                    ipv4: "162.159.197.2".parse().unwrap(),
+                    ipv6: "2606:4700:102::2".parse().unwrap(),
+                },
+            )
+            .unwrap();
+        config
+            .identity_bindings
+            .insert(id, crate::IdentityProvider::zero_trust("example").unwrap());
+        let other = Uuid::new_v4();
+        config
+            .insert_account(other, "Consumer".into(), None)
+            .unwrap();
+        config.active_profile_id = Some(id);
+        let previous = config.active_profile().unwrap();
+        let stored = merge_patch(&mut config, &edit).unwrap();
+        assert_eq!(changed_fields(&previous, &stored), ["private_network"]);
+        assert_eq!(
+            crate::classify_reconfigure(&previous, &stored),
+            ReconfigureClass::ColdReconnect
+        );
+        assert!(!stored.exclude_lan_from_tun());
+        assert!(
+            config
+                .runtime_profile(other)
+                .unwrap()
+                .private_network
+                .is_empty()
+        );
+        let mut unsafe_change = patch(&config, &["kill_switch"]);
+        unsafe_change.values.kill_switch = false;
+        assert!(merge_patch(&mut config, &unsafe_change).is_err());
+        config.validate().unwrap();
+        let json = serde_json::to_string(&config).unwrap();
+        let restored: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            restored.active_profile().unwrap().private_network,
+            stored.private_network
+        );
+        edit.values.private_network = Default::default();
+        assert!(
+            merge_patch(&mut config, &edit)
+                .unwrap()
+                .private_network
+                .is_empty()
+        );
     }
 
     #[test]

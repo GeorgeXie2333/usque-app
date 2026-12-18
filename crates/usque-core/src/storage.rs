@@ -377,6 +377,8 @@ impl AppConfig {
                         managed_endpoint_ips,
                         zero_trust_endpoint_override: None,
                         zero_trust_subscription_id: None,
+                        private_network: Default::default(),
+                        mesh_inbound: false,
                     }
                 })
                 .collect(),

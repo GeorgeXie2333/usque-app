@@ -399,7 +399,13 @@ impl Resolver {
     ) -> Result<Vec<IpAddr>, TransportError> {
         let transaction_id = NEXT_DNS_ID.fetch_add(1, Ordering::Relaxed);
         let query = encode_query(transaction_id, name, query_type)?;
-        if let Some(doh) = &self.final_doh {
+        let private = self.routing.private_network.resolver(name);
+        if private.is_some_and(|ip| self.routing.rejects_ip(ip)) {
+            return Err(TransportError::Dns("routing_rejected".into()));
+        }
+        if private.is_none()
+            && let Some(doh) = &self.final_doh
+        {
             let response = doh
                 .query(&query, deadline)
                 .await
@@ -491,9 +497,16 @@ impl Resolver {
             .await
             .map_err(TransportError::Dns)
         } else {
-            query_servers(&self.servers, deadline, |server| {
-                query_server(server, crate::final_dns::Transport::Udp, deadline)
-            })
+            let servers = private.as_slice();
+            query_servers(
+                if private.is_some() {
+                    servers
+                } else {
+                    &self.servers
+                },
+                deadline,
+                |server| query_server(server, crate::final_dns::Transport::Udp, deadline),
+            )
             .await
         }?;
         self.decode_routed(&query, &response, query_type)

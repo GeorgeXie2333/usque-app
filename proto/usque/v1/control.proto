@@ -241,6 +241,9 @@ message Profile {
   RoutingSettings routing = 25;
   TlsFingerprint tls_fingerprint = 26;
   optional uint32 masque_connections = 27;
+  // Zero Trust account only. Empty disables local private routes and split DNS.
+  string private_network = 28;
+  bool mesh_inbound = 29;
 }
 
 message RoutingSettings {
@@ -612,6 +615,8 @@ message Capabilities {
   bool desktop_per_app_enforcement = 67;
   // Supports explicit, per-connection activation and compare-and-revoke.
   bool desktop_per_app_sessions = 68;
+  bool zero_trust_private_network = 69;
+  bool mesh_inbound = 70;
 }
 
 message FrontendStatus {
@@ -1287,6 +1292,8 @@ message ProfileIdentityStatus {
   string organization = 7;
   string registered_endpoint_ipv4 = 8;
   string registered_endpoint_ipv6 = 9;
+  string assigned_ipv4 = 10;
+  string assigned_ipv6 = 11;
 }
 
 message ReconfigureActiveProfileRequest {

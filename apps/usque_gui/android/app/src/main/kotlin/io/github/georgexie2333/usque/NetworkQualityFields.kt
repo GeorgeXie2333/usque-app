@@ -193,6 +193,8 @@ internal object NetworkQualityFields {
             "automatic_endpoints",
             "endpoint_presets",
             "zero_trust_endpoint_editing",
+            "zero_trust_private_network",
+            "mesh_inbound",
             "endpoint_subscriptions",
             "endpoint_subscription_domain_endpoints",
             "endpoint_subscription_probe",

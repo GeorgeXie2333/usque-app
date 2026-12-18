@@ -49,7 +49,7 @@ impl Fixture {
                 tun_sink,
                 &task_cancel,
                 task_quality,
-                Arc::default(),
+                PacketMuxTable::with_traffic_policy(Arc::default()),
             )
             .await;
         });
@@ -269,7 +269,7 @@ async fn issue_218_direct_upload_passes_a_stalled_tunnel_and_a_burst_of_syns() {
                 sink,
                 &stop,
                 NetworkQualityTelemetry::default(),
-                Arc::default(),
+                PacketMuxTable::with_traffic_policy(Arc::default()),
             )
             .await;
         }));
