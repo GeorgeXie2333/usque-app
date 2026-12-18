@@ -249,6 +249,10 @@ an organization identity for the MASQUE Internet tunnel and does not provide ful
 Cloudflare One™ Client compatibility. iOS, store distribution and a public CLI
 are outside this release's scope.
 
+In Advanced network settings, Zero Trust accounts can opt into private CIDRs and per-domain DNS for outbound access. Incoming WARP-to-WARP connections are off by default. Enable them separately on each receiving device for the selected Zero Trust account.
+
+On desktop, Settings → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) lets you prepare a private network or website for sharing. Starting requires a signed connector for this version. No connector is bundled. Sharing is off by default and stops when you quit.
+
 ### macOS
 
 Official macOS packages (Apple Silicon `arm64` and Intel `x86_64` DMGs on macOS 13 and later) are published on [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) with project self-signing (not notarized by Apple).

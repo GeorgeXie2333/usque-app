@@ -246,6 +246,10 @@ VPN/TUN (Windows, Linux, Android ve arka plan servisi kurulduktan sonra macOS'ta
 
 [Zero Trust kaydı](docs/ZERO_TRUST_EXPERIMENTAL.md) deneyseldir. MASQUE İnternet tüneli için bir kuruluş kimliği kullanır ve tam Cloudflare One™ İstemci uyumluluğu sağlamaz. iOS, mağaza dağıtımı ve genel bir CLI bu sürümün kapsamı dışındadır.
 
+Zero Trust hesapları, gelişmiş ağ ayarlarında giden bağlantılar için özel CIDR ve alan adına göre DNS kullanabilir. Gelen WARP-to-WARP bağlantıları varsayılan olarak kapalıdır. Her alıcı cihazda seçili hesap için ayrıca açılabilir.
+
+Masaüstünde Ayarlar → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) bölümünden özel ağ veya web sitesi paylaşımını yapılandırabilirsiniz. Paylaşım varsayılan olarak kapalıdır ve uygulamadan çıkınca durur. Başlatmak için bu sürüme uygun imzalı bağlayıcıyı ayrıca edinmeniz gerekir.
+
 ### macOS
 
 Resmi macOS paketleri (macOS 13 ve üzeri için Apple Silicon `arm64` ve Intel `x86_64` DMG'leri) proje tarafından yönetilen kendinden imzalı sertifikayla [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) üzerinde yayımlanır (Apple notarization uygulanmamıştır).

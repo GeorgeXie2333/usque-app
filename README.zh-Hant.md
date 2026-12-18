@@ -248,6 +248,10 @@ Windows、Linux、Android（以及安裝背景服務後的 macOS）預設開啟 
 但不提供完整的 Cloudflare One™ Client 功能。
 目前也不提供 iOS 版本、應用程式商店分發或公開命令列工具。
 
+Zero Trust 帳號可在進階網路設定中啟用私人 CIDR 和依網域分流的 DNS，主動存取遠端資源。WARP-to-WARP 連入預設關閉，可在每台接收裝置上為目前帳號單獨啟用。
+
+桌面版可在設定 → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) 中設定私人網路或網站分享。分享預設關閉，結束程式時停止。啟動需要與目前版本相符的已簽署元件，應用程式未內建此元件。
+
 ### macOS
 
 正式 macOS 安裝套件（適用於 macOS 13 及以上版本的 Apple Silicon `arm64` 和 Intel `x86_64` DMG）在 [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) 發佈，使用專案固定自我簽署憑證（未經 Apple 公證）。

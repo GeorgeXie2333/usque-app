@@ -38,7 +38,8 @@ Continuous connection behavior and control compatibility: [English technical ref
 | Proton VPN over MASQUE: [English](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) / [简体中文](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE-zh-CN) | Download a WireGuard configuration, import, apply, verify the exit and troubleshoot / 下载 WireGuard 配置、导入、应用、验证出口与排障 |
 | [VPN Gate directory](VPN_GATE.md) | Manage the volunteer directory and favorites / 管理志愿服务器目录与收藏 |
 | [Experimental L4](L4_PROXY.md) | Enable TCP proxy mode and understand its traffic limits / 启用 TCP 代理模式及了解限制 |
-| [Experimental Zero Trust](ZERO_TRUST_EXPERIMENTAL.md) | Enrollment, unsupported features, and validation requirements / 实验性注册、限制与验证要求 |
+| [Experimental Zero Trust](ZERO_TRUST_EXPERIMENTAL.md) | Enrollment, local private routes, split DNS and optional Mesh reception / 实验性注册、私网路由、DNS 分流与可选的 Mesh 入站连接 |
+| [Cloudflare Tunnel hosting](CLOUDFLARE_TUNNEL.md) | Desktop host setup, exposure review, connector verification and recovery / 桌面共享、访问范围确认、组件校验与恢复 |
 | [Security policy](../SECURITY.md) | Private vulnerability reporting and supported versions / 私密漏洞报告与支持范围 |
 
 ## Develop and maintain / 开发与维护
