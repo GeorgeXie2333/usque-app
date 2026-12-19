@@ -57,6 +57,7 @@ mod recovery_policy;
 mod relay;
 mod routing_reject;
 mod rustls_provider;
+pub use rustls_provider::webpki_client_config;
 mod socket;
 mod socks5;
 mod split_dns;

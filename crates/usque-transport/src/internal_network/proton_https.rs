@@ -62,11 +62,7 @@ impl Session {
                 elapsed_us = started.elapsed().as_micros(),
                 "Proton HTTPS timing"
             );
-            let roots =
-                rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let config = rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let config = crate::webpki_client_config().map_err(|_| InternalHttpError::Tls)?;
             let name = rustls::pki_types::ServerName::try_from("vpn-api.proton.me")
                 .map_err(|_| InternalHttpError::Protocol)?;
             let started = Instant::now();
