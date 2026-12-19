@@ -247,6 +247,10 @@ VPN/TUN（Windows、Linux、Android、およびバックグラウンドサービ
 [Zero Trust 登録](docs/ZERO_TRUST_EXPERIMENTAL.md)は実験的な機能です。組織の ID を使って MASQUE インターネットトンネルを構成しますが、Cloudflare One™ Client の全機能との互換性は提供しません。
 iOS、アプリストアでの配布、公開 CLI は今回のリリース範囲に含まれません。
 
+Zero Trust アカウントでは高度なネットワーク設定でプライベート CIDR とドメイン別 DNS を有効にして接続を開始できます。WARP-to-WARP の着信は既定で無効です。受信する端末ごとに対象のアカウントで有効にしてください。
+
+デスクトップ版の設定 → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) でプライベートネットワークやウェブサイトの共有を設定できます。共有は既定で無効で、アプリ終了時に停止します。開始には同じバージョンの署名済みコネクターが別途必要です。
+
 ### macOS
 
 正式な macOS パッケージ（macOS 13 以降向けの Apple Silicon `arm64` および Intel `x86_64` 用 DMG）は、プロジェクトの自己署名証明書を用いて [GitHub Releases](https://github.com/GeorgeXie2333/usque-app/releases) で公開されています（Apple の公証は未取得です）。

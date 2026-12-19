@@ -444,9 +444,7 @@ impl ControlService {
                                 operation_id,
                                 journal_generation,
                             } => {
-                                let recovery_target = if target.vpn_gate == previous.vpn_gate
-                                    && target.chain_exit == previous.chain_exit
-                                {
+                                let recovery_target = if can_restore_previous(&previous, &target) {
                                     &previous
                                 } else {
                                     &target
@@ -708,8 +706,7 @@ impl ControlService {
                 *self.session_profile.lock().await = Some(target.clone());
                 if let Err(error) = self.connect_locked(target.id).await {
                     if self.settings_intent.load(Ordering::SeqCst) == intent
-                        && (previous.vpn_gate == target.vpn_gate
-                            && previous.chain_exit == target.chain_exit)
+                        && can_restore_previous(previous, target)
                     {
                         *self.session_profile.lock().await = Some(previous.clone());
                         let _ = self.connect_locked(previous.id).await;
@@ -768,6 +765,13 @@ impl ControlService {
     }
 }
 
+// Recovery must not reopen a listener after the user revoked admission.
+fn can_restore_previous(previous: &Profile, target: &Profile) -> bool {
+    previous.vpn_gate == target.vpn_gate
+        && previous.chain_exit == target.chain_exit
+        && (!previous.mesh_inbound || target.mesh_inbound)
+}
+
 fn to_proto(state: &NetworkSettingsState) -> v1::NetworkSettingsState {
     v1::NetworkSettingsState {
         source_epoch: state.source_epoch.to_string(),
@@ -803,6 +807,18 @@ fn to_proto(state: &NetworkSettingsState) -> v1::NetworkSettingsState {
 mod tests {
     use super::*;
     use usque_core::{CongestionControlAlgorithm, storage::ConfigStore};
+
+    #[test]
+    fn recovery_never_reenables_mesh_after_an_opt_out() {
+        let off = Profile::default();
+        let on = Profile {
+            mesh_inbound: true,
+            ..off.clone()
+        };
+        assert!(!can_restore_previous(&on, &off));
+        assert!(can_restore_previous(&off, &on));
+        assert!(can_restore_previous(&off, &off));
+    }
 
     fn service() -> (tempfile::TempDir, ControlService) {
         let directory = tempfile::tempdir().unwrap();

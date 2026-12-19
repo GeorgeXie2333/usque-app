@@ -240,6 +240,18 @@ impl DirectoryDownloader {
             prepared_operation: std::sync::Mutex::new(None),
         }
     }
+    /// Called after joining the last job, while new starts are excluded.
+    pub async fn reset_after_clear(&self) {
+        let mut refresh = self.refresh.lock().await;
+        refresh.result = Err(DirectoryError::Unavailable);
+        self.prepared_operation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.progress.send_replace(DownloadProgress::default());
+        self.node_progress.send_replace(NodeProgress::default());
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<DownloadProgress> {
         self.progress.subscribe()
     }

@@ -166,6 +166,9 @@ impl DnsRouteCache {
         if policy.rejects_ip(ip) {
             return GeoRoute::Reject;
         }
+        if policy.requires_tunnel(ip) {
+            return GeoRoute::Tunnel;
+        }
         let hint = table.hints.get(&ip);
         if hint.is_some_and(|hint| hint.explicit_proxy_until.is_some_and(|until| until > now)) {
             return GeoRoute::Tunnel;
@@ -677,6 +680,21 @@ impl SplitDnsResolver {
         transport: QueryTransport,
         deadline: tokio::time::Instant,
     ) -> Result<Vec<u8>, String> {
+        // Private requests must never fall through to public DoH, DoT or
+        // shared resolvers, even after a timeout or malformed response.
+        if let Some(server) = private_resolver(query, &self.policy)
+            .map_err(|()| "incompatible private DNS question".to_owned())?
+        {
+            return self
+                .query_tunnel_servers(
+                    query_bytes,
+                    query,
+                    transport,
+                    &[SocketAddr::new(server, 53)],
+                    deadline,
+                )
+                .await;
+        }
         if let Some(doh) = &self.final_doh {
             let response = doh
                 .query(query_bytes, deadline)
@@ -1272,7 +1290,22 @@ where
     .map_err(|error| error.to_string())
 }
 
+fn private_resolver(query: &ParsedQuery, policy: &GeoDirectPolicy) -> Result<Option<IpAddr>, ()> {
+    let mut servers = query
+        .questions
+        .iter()
+        .map(|q| policy.private_network.resolver(&q.name));
+    let server = servers.next().ok_or(())?;
+    if server.is_some_and(|ip| policy.rejects_ip(ip)) || servers.any(|other| other != server) {
+        return Err(());
+    }
+    Ok(server)
+}
+
 fn classify_query(query: &ParsedQuery, policy: &GeoDirectPolicy) -> Result<QueryRoute, ()> {
+    if private_resolver(query, policy)?.is_some() {
+        return Ok(QueryRoute::Tunnel);
+    }
     let direct = query
         .questions
         .iter()
@@ -2253,6 +2286,64 @@ pub(crate) fn test_cname_response(query: &[u8], targets: &[String]) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     #[tokio::test]
+    async fn private_dns_timeout_never_retries_the_shared_server() {
+        use ts_netstack_smoltcp::HasChannel;
+        use ts_netstack_smoltcp::netcore::{Config, NetstackControl};
+
+        let (stack, mut pipe) = crate::netstack::bounded_piped(Config::default());
+        let channel = stack.command_channel();
+        let _task = tokio_util::task::AbortOnDropHandle::new(stack.spawn_tokio());
+        let client = Ipv4Addr::new(100, 96, 0, 2);
+        channel.set_ips([client.into()]).await.unwrap();
+        let profile = usque_core::Profile {
+            private_network: "home.arpa 10.20.0.53".to_owned().try_into().unwrap(),
+            ..Default::default()
+        };
+        let resolver = SplitDnsResolver {
+            tunnel_channel: Some(channel),
+            stream_dns: None,
+            assigned_ipv4: client,
+            assigned_ipv6: Ipv6Addr::UNSPECIFIED,
+            tunnel_servers: vec!["192.0.2.53:53".parse().unwrap()],
+            final_exit: false,
+            final_doh: None,
+            final_tcp: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
+            policy: Arc::new(
+                GeoDirectPolicy::disabled()
+                    .with_custom_rules(&profile)
+                    .unwrap(),
+            ),
+            protector: Arc::new(crate::socket::NoopSocketProtector),
+            hints: Arc::new(DnsRouteCache::default()),
+            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            service_tasks: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            quality: NetworkQualityTelemetry::default(),
+            direct_queue: None,
+        };
+        let request = query(33, "printer.home.arpa");
+        let lookup = resolver.handle(&request, QueryTransport::Udp);
+        tokio::pin!(lookup);
+        let mut sent = 0;
+        loop {
+            tokio::select! {
+                biased;
+                packet = pipe.rx.recv_async() => {
+                    let packet = packet.unwrap();
+                    assert_eq!(&packet[16..20], &[10, 20, 0, 53]);
+                    assert!(packet.ends_with(&request));
+                    sent += 1;
+                }
+                response = &mut lookup => {
+                    assert_eq!(read_u16(&response, 2).unwrap() & 15, RCODE_SERVFAIL);
+                    assert_eq!(sent, 1);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn final_dns_uses_and_reuses_tcp_when_udp_has_no_answer() {
         use std::sync::atomic::AtomicUsize;
         use tokio_util::task::AbortOnDropHandle;
@@ -3212,6 +3303,49 @@ pub(crate) mod tests {
         let failure = error_response(&request, RCODE_SERVFAIL);
         assert!(pending.filter(server, &failure, &policy).is_some());
         assert!(pending.filter(other, &response, &policy).is_some());
+    }
+
+    #[test]
+    fn private_rules_select_one_resolver_before_any_public_or_direct_lookup() {
+        let mut profile = crate::geo_direct::routing_test_profile(&[
+            ("example.cn", usque_core::RoutingAction::Direct),
+            ("10.1.2.3", usque_core::RoutingAction::Direct),
+            ("10.1.2.4", usque_core::RoutingAction::Reject),
+        ]);
+        profile.allow_lan = true;
+        profile.private_network = "10.1.0.0/16\nexample.cn 10.1.0.53\nlab.example.cn 10.1.0.54"
+            .to_owned()
+            .try_into()
+            .unwrap();
+        let policy = GeoDirectPolicy::disabled()
+            .with_custom_rules(&profile)
+            .unwrap();
+        let request = parse_query(&query(1, "_ldap._tcp.lab.example.cn")).unwrap();
+        assert_eq!(
+            private_resolver(&request, &policy),
+            Ok(Some("10.1.0.54".parse().unwrap()))
+        );
+        assert_eq!(classify_query(&request, &policy), Ok(QueryRoute::Tunnel));
+        assert_eq!(policy.route_host("host.example.cn"), GeoRoute::Tunnel);
+        assert_eq!(
+            private_resolver(
+                &parse_query(&query(2, "other.example.com")).unwrap(),
+                &policy
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            classify_query(&parse_query(&mixed_query()).unwrap(), &policy),
+            Err(())
+        );
+        let cache = DnsRouteCache::default();
+        for (ip, route) in [
+            ("10.1.2.3", GeoRoute::Tunnel),
+            ("10.1.2.4", GeoRoute::Reject),
+            ("10.2.2.3", GeoRoute::Direct),
+        ] {
+            assert_eq!(cache.route_ip(ip.parse().unwrap(), Some(1), &policy), route);
+        }
     }
 
     #[test]

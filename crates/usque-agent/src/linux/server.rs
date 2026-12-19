@@ -589,6 +589,9 @@ fn dispatch_inner(
             ));
         }
         Request::AcquireDirectEgress(request) => {
+            if !request.tunnel_local_endpoint.is_empty() {
+                return Err(denied("Linux egress requires a native descriptor"));
+            }
             coordinator.check_owner(&caller, parse_operation(&request.operation_id)?)?;
             require_physical_network(coordinator)?;
             validate_network_generation(
@@ -636,6 +639,7 @@ fn dispatch_inner(
                 remote,
                 request.protocol,
                 reserved_mark,
+                request.purpose == agent_v1::DirectEgressPurpose::TunnelOrigin as i32,
             )?;
             if is_probe {
                 coordinator
@@ -650,6 +654,7 @@ fn dispatch_inner(
                 interface_luid: 0,
                 interface_index: physical_index,
                 linux_lease_id: lease_id,
+                tunnel_local_endpoint: String::new(),
             })
         }
         Request::ReleaseLinuxDirectEgress(request) => {

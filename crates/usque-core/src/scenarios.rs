@@ -1236,7 +1236,8 @@ fn commit_target(
     Ok(profile)
 }
 
-fn retained_settings(config: &AppConfig) -> Vec<&ScenarioSettings> {
+/// Scene dependencies retained by the library, current selection and available undo.
+pub fn retained_settings(config: &AppConfig) -> Vec<&ScenarioSettings> {
     let mut values: Vec<_> = config.scenarios.iter().map(|s| &s.settings).collect();
     if let Some(selection) = &config.scenario_selection {
         values.push(&selection.settings);

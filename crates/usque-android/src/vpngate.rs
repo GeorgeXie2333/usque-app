@@ -48,6 +48,23 @@ impl Job {
     }
 }
 
+pub(crate) fn reset_catalogue() -> bool {
+    if !cancel_refresh() {
+        return false;
+    }
+    let Ok(mut current) = CATALOGUE.get_or_init(|| Mutex::new(None)).lock() else {
+        return false;
+    };
+    if current
+        .as_ref()
+        .is_some_and(|controller| controller.job.is_some())
+    {
+        return false;
+    }
+    *current = None;
+    true
+}
+
 pub(crate) fn cancel_refresh() -> bool {
     #[cfg(feature = "wireguard")]
     if !crate::warp_wireguard::stop() || !crate::proton_vpn::stop() {

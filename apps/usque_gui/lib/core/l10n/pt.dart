@@ -2,6 +2,18 @@
 const Map<String, String> kPtCatalog = <String, String>{
   'dns_doh_url': 'URL de DoH',
   'dns_invalid_doh_url': 'Digite uma URL HTTPS de DNS válida',
+  'zt_mesh_inbound': 'Permitir conexões WARP-to-WARP de entrada',
+  'zt_mesh_hint':
+      'Apenas intervalos IP padrão do Mesh. A conexão será reiniciada ao aplicar.',
+  'zt_mesh_warning':
+      'Outros dispositivos da organização poderão acessar serviços neste dispositivo via Cloudflare usando TCP, UDP e ping. Confira antes o firewall e as políticas da organização.',
+  'zt_private_title': 'Rede privada Zero Trust',
+  'zt_private_help':
+      'Para esta conta, insira por linha um CIDR privado ou um sufixo de domínio seguido do IP do DNS privado. Limpe para desativar. Sem novas tentativas por DNS público.',
+  'zt_private_requires':
+      'Requer VPN, CONNECT-IP, Kill Switch e DNS do túnel sem cadeia de proxies.',
+  'zt_mesh_status':
+      'IP do dispositivo · Acesso via Cloudflare Mesh não verificado',
   'warp_dns_type': 'DNS do WARP',
   'warp_dns_bootstrap_optional': 'Opcional',
   'warp_dns_plain': 'DNS comum',
@@ -691,4 +703,63 @@ const Map<String, String> kPtCatalog = <String, String>{
       "As regras de bloqueio de anúncios estão indisponíveis. As conexões e as regras personalizadas continuam disponíveis.",
   "routing_pending": "As regras baixadas entram em vigor após reconectar.",
   'routing_current': "Conexão atual",
+  'tunnelIntro':
+      "Compartilhe um serviço local ou uma rede privada pelo Cloudflare. Ao sair do Usque, o compartilhamento será interrompido.",
+  'tunnelInstall': "Baixar conector assinado",
+  'tunnelImport': "Importar conector assinado",
+  'tunnelPath': "Caminho do pacote local",
+  'tunnelMissing': "Conector indisponível",
+  'tunnelHost': "Novo host",
+  'tunnelPrivate': "Rede privada",
+  'tunnelPublic': "Site público",
+  'tunnelAccess': "Site com Cloudflare Access",
+  'tunnelManaged': "Criar recursos dedicados da Cloudflare",
+  'tunnelExisting': "Usar um túnel existente",
+  'tunnelRules': "Uma regra por linha · CIDR TCP/UDP porta ou intervalo",
+  'tunnelOrigin': "IP e porta locais",
+  'tunnelTeam': "Nome da equipe",
+  'tunnelEmails': "E-mails permitidos, separados por vírgulas",
+  'tunnelEgress': "Conexão com a Cloudflare",
+  'tunnelPhysical': "Rede física · porta 7844",
+  'tunnelWarp': "Somente via WARP",
+  'tunnelReview': "Revisar compartilhamento",
+  'tunnelConfirm':
+      "Somente os destinos locais aprovados estarão acessíveis. Pessoas com acesso poderão usar esses serviços.",
+  'tunnelWarnPublic':
+      "Qualquer pessoa na Internet pode acessar este site sem fazer login.",
+  'tunnelWarnPrivate':
+      "Outros dispositivos da sua organização podem ter acesso a essas portas. Confira as políticas do Gateway.",
+  'tunnelWarnAccess':
+      "Somente os e-mails listados com credenciais válidas do Cloudflare Access são permitidos.",
+  'tunnelCreate': "Criar recursos na nuvem",
+  'tunnelRemove': "Excluir recursos na nuvem",
+  'tunnelStopAll': "Parar todos os compartilhamentos",
+  'tunnelVerifiedAbsent':
+      'Confirmei no Cloudflare que o recurso acima não existe. Apagar o registro se a próxima consulta também não o encontrar.',
+  'tunnelRemoveWarn':
+      "Excluir os recursos da Cloudflare criados para este host? Se apenas parar de compartilhar, os recursos serão mantidos.",
+  'tunnelFailed':
+      "Compartilhamento indisponível. Confira as configurações e a rede.",
+  'tunnelSecret':
+      "Salvo no cofre de credenciais do sistema. Deixe em branco para reutilizar.",
+  'tunnelTemporary': "Usado uma única vez e nunca salvo.",
+  'tunnelOnline': "Conector online",
+  'tunnelUnverified': "Acesso externo não verificado",
+  'tunnelLocal': "Serviço local acessível",
+  'tunnelRunning': "Compartilhamentos ativos",
+  'tunnelStopped': "Parado",
+  'tunnelStart': "Iniciar compartilhamento",
+  'tunnelStop': "Parar de compartilhar",
+  'tunnelPending': "Aguardando a Cloudflare",
+  'tunnelRecovery': "Revise os recursos na nuvem",
+  'tunnelExit':
+      "Mantenha o Usque em execução na bandeja do sistema para continuar compartilhando.",
+  'tunnelAcknowledge': "Entendo quem pode acessar este serviço.",
+  'tunnelOffline': "Salvar sem iniciar",
+  'tunnelDelete': "Excluir host",
+  'tunnelDeleteWarn': "Remover deste dispositivo o host e o token salvo?",
+  'tunnelAddress': "Nome de host exato",
+  'tunnelName': "Nome do host",
+  'tunnelChecked': "Componente verificado",
+  'tunnelUnknown': "Indisponível nesta versão do Usque",
 };

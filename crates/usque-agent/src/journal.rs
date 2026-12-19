@@ -928,11 +928,35 @@ impl JournalStore {
     }
 
     pub fn save(&self, journal: &mut RecoveryJournal) -> Result<(), JournalError> {
+        let previous_generation = journal.generation;
         journal.generation = journal
             .generation
             .checked_add(1)
             .ok_or(JournalError::GenerationOverflow)?;
+        let result = self.write_journal(journal);
+        if result.is_err() {
+            journal.generation = previous_generation;
+        }
+        result
+    }
+
+    fn write_journal(&self, journal: &RecoveryJournal) -> Result<(), JournalError> {
         journal.validate()?;
+        #[cfg(test)]
+        if let Some(replacement) = &journal.replacement {
+            let marker = self.path.with_extension("review-injection");
+            let inject = std::fs::read_to_string(&marker).unwrap_or_default();
+            if (journal.phase == RecoveryPhase::Recovering
+                && replacement.phase == ReplacementPhase::SourceCleanup
+                && inject == "restore")
+                || (journal.phase == RecoveryPhase::Prepared
+                    && replacement.phase == ReplacementPhase::PreparingTarget
+                    && inject == "prepared")
+            {
+                std::fs::remove_file(marker).unwrap();
+                return Err(io::Error::other("review-only failure").into());
+            }
+        }
         #[cfg(test)]
         if journal.phase == RecoveryPhase::Active
             && self

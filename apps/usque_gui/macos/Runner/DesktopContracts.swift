@@ -14,6 +14,7 @@ struct DesktopTrayState {
   var settings = "Settings…"
   var quitFailed = "Disconnection cleanup is incomplete. Retry Disconnect and Quit; your window stays open until cleanup succeeds."
   var tunnelLabel = ""
+  var stopTunnelHostsLabel = ""
   var systemProxyLabel = ""
   var tunnel = false
   var systemProxy = false
@@ -46,6 +47,7 @@ struct DesktopTrayState {
     settings = label("settings", settings)
     quitFailed = label("quit_failed", quitFailed)
     tunnelLabel = label("tunnel_label")
+    stopTunnelHostsLabel = label("stop_tunnel_hosts")
     systemProxyLabel = label("system_proxy_label")
     tunnel = values["tunnel"] as? Bool ?? false
     systemProxy = values["system_proxy"] as? Bool ?? false

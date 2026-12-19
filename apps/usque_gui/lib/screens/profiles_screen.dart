@@ -104,10 +104,12 @@ class AccountsScreen extends StatelessWidget {
             profile: profile,
             selected: profile.id == selected,
             connected: profile.id == connected,
+            appliedProfile: controller.networkSettings.state?.appliedProfile,
             identityState: controller.identityState(profile.id),
             identityStatus: controller.identityStatus(profile.id),
             strings: strings,
-            canDelete: controller.profiles.length > 1,
+            canDelete: controller.canDeleteProfile(profile.id),
+            lastAccount: controller.profiles.length == 1,
             onActivate: () => _activateProfile(context, profile, strings),
             onConfigureIdentity: () => showProfileIdentityDialog(
               context,
@@ -691,8 +693,10 @@ class _ManagedAccountRow extends StatelessWidget {
     required this.connected,
     required this.identityState,
     required this.identityStatus,
+    required this.appliedProfile,
     required this.strings,
     required this.canDelete,
+    required this.lastAccount,
     required this.onActivate,
     required this.onConfigureIdentity,
     required this.onEdit,
@@ -701,9 +705,10 @@ class _ManagedAccountRow extends StatelessWidget {
   });
 
   final UsqueProfile profile;
-  final bool selected, connected, canDelete;
+  final bool selected, connected, canDelete, lastAccount;
   final ProfileIdentityState identityState;
   final ProfileIdentityStatus identityStatus;
+  final UsqueProfile? appliedProfile;
   final AppStrings strings;
   final VoidCallback onActivate;
   final VoidCallback onConfigureIdentity;
@@ -797,7 +802,13 @@ class _ManagedAccountRow extends StatelessWidget {
           child: _menuItem(
             context,
             LucideIcons.trash2,
-            strings.get(canDelete ? 'delete' : 'profile_required'),
+            strings.get(
+              canDelete
+                  ? 'delete'
+                  : lastAccount
+                  ? 'profile_required'
+                  : 'tray_disconnect_profile',
+            ),
             danger: canDelete,
           ),
         ),
@@ -851,6 +862,42 @@ class _ManagedAccountRow extends StatelessWidget {
                       ...tags,
                     ],
                   ),
+                  if (connected &&
+                      identityStatus.provider == IdentityProvider.zeroTrust &&
+                      identityState == ProfileIdentityState.ready &&
+                      identityStatus.assignedIpv4.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      strings.get('zt_mesh_status'),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    SelectableText(
+                      [
+                        identityStatus.assignedIpv4,
+                        identityStatus.assignedIpv6,
+                      ].where((ip) => ip.isNotEmpty).join('\n'),
+                      textDirection: TextDirection.ltr,
+                    ),
+                    if (appliedProfile case final session?
+                        when session.id == profile.id && session.meshInbound)
+                      Text(
+                        "${strings.get('zt_mesh_inbound')} · ${strings.get('on')}",
+                        style: theme.textTheme.labelMedium,
+                      ),
+                    if (appliedProfile case final active?
+                        when active.id == profile.id &&
+                            active.privateNetwork.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        strings.get('zt_private_title'),
+                        style: theme.textTheme.labelMedium,
+                      ),
+                      SelectableText(
+                        active.privateNetwork,
+                        textDirection: TextDirection.ltr,
+                      ),
+                    ],
+                  ],
                 ],
               );
               return Row(

@@ -182,6 +182,32 @@ class VpnControlClientTest {
     }
 
     @Test
+    fun rejectedCatalogueJobDoesNotKeepAPollingOwner() {
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val result = RecordingResult()
+        client.requestVpnGate("""{"command":"refresh"}""", result)
+        client.deliverVpnGateReply(endpoint.messages.single().requestId, null, "CLEAR_ALL_IN_PROGRESS")
+        assertEquals("CLEAR_ALL_IN_PROGRESS", result.errorCode)
+        assertEquals(0, scheduler.pendingTimeoutCount())
+        assertFalse(client.creatingBindingForTest())
+    }
+
+    @Test
+    fun protonBusyReplyRetiresItsCallbackAndTimeoutExactlyOnce() {
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val result = RecordingResult()
+        client.requestProtonVpn("""{"action":"login"}""", byteArrayOf(1, 2), result)
+        val id = endpoint.messages.single().requestId
+        client.deliverProtonReply(id, ByteArray(0), clearing = true)
+        client.deliverProtonReply(id, ByteArray(0))
+        assertEquals(1, result.completionCount)
+        assertEquals("CLEAR_ALL_IN_PROGRESS", result.errorCode)
+        assertEquals(0, scheduler.pendingTimeoutCount())
+    }
+
+    @Test
     fun protonVerificationOwnsItsServiceAfterTheInitialRpcWhileTheUiIsHidden() {
         val endpoint = RecordingEndpoint()
         client.attachEndpointForTest(endpoint)
@@ -1402,6 +1428,73 @@ class VpnControlClientTest {
         assertEquals(1, clearAllAcks.size)
         assertSame(result, client.inFlightClearAllForTest())
         assertEquals(0, result.completionCount)
+    }
+
+    @Test
+    fun audit3LateClearMustReleasePollingOwnership() {
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val login = RecordingResult()
+        client.requestProtonVpn("""{"action":"login"}""", byteArrayOf(1, 2), login)
+        val job = "10000000-0000-4000-8000-000000000002"
+        client.deliverProtonReply(
+            endpoint.messages.single().requestId,
+            """{"job":{"id":"$job","state":"waiting_verification"},"profiles":[],"error":null}""".toByteArray(),
+        )
+        client.setUiVisible(false)
+        assertTrue(client.creatingBindingForTest())
+        val result = RecordingResult()
+        assertTrue(client.requestClearAllData(result))
+        val id = endpoint.messages.last().requestId
+        scheduler.advanceBy(45001L)
+        assertEquals("ENGINE_IPC_TIMEOUT", result.errorCode)
+        client.deliverSnapshotReply(id, null, null, mapOf("phase" to "disconnected"))
+        val last = endpoint.messages.last()
+        if (last.requestId != id) client.deliverProtonReply(last.requestId, ByteArray(0), clearing = true)
+        val count = endpoint.messages.size
+        scheduler.advanceBy(1001L)
+        assertFalse("before=$count, after=" + endpoint.messages.size, client.creatingBindingForTest())
+        assertEquals(count, endpoint.messages.size)
+    }
+
+    @Test
+    fun lateClearSuccessDuringRejectedRetryRetiresServiceWithoutLocalWipe() {
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val first = RecordingResult()
+        assertTrue(client.requestClearAllData(first))
+        val id = endpoint.messages.last().requestId
+        scheduler.advanceBy(45001L)
+        val retry = RecordingResult()
+        assertTrue(client.requestClearAllData(retry))
+        val second = endpoint.messages.last().requestId
+        client.deliverSnapshotReply(id, null, null, mapOf("phase" to "disconnected"))
+        assertEquals(0, retry.completionCount)
+        assertTrue(client.hasEndpoint)
+        client.deliverSnapshotReply(second, "CLEAR_ALL_IN_PROGRESS", "busy", null)
+        assertEquals("CLEAR_ALL_IN_PROGRESS", retry.errorCode)
+        assertEquals(1, first.completionCount)
+        assertEquals(1, retry.completionCount)
+        assertFalse(client.hasEndpoint)
+        assertTrue(clearAllAcks.isEmpty())
+    }
+
+    @Test
+    fun firstLateAcknowledgementSurvivesAnotherTimeout() {
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val first = RecordingResult()
+        val second = RecordingResult()
+        assertTrue(client.requestClearAllData(first))
+        val id = endpoint.messages.last().requestId
+        scheduler.advanceBy(45001L)
+        assertTrue(client.requestClearAllData(second))
+        scheduler.advanceBy(45001L)
+        client.deliverSnapshotReply(id, null, null, mapOf("phase" to "disconnected"))
+        assertFalse(client.hasEndpoint)
+        assertEquals(1, first.completionCount)
+        assertEquals(1, second.completionCount)
+        assertTrue(clearAllAcks.isEmpty())
     }
 
     @Test

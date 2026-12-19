@@ -258,6 +258,35 @@ fn permission_cancellation_changes_nothing_and_is_retryable() {
     assert!(error.retryable);
 }
 
+#[tokio::test]
+async fn scoped_recovery_respects_the_legacy_directory_and_never_guesses_between_journals() {
+    let (directory, _, cipher, backend) = fixture();
+    let old = directory.path().join("macos-system-proxy-v1.sealed");
+    let mut guard =
+        Transaction::start(old.clone(), cipher.clone(), backend.clone(), listener()).unwrap();
+    backend.state.lock().unwrap().fail_restore = true;
+    assert!(guard.restore(false).is_err());
+    drop(guard);
+    backend.state.lock().unwrap().fail_restore = false;
+    let mut context = Context::new(&directory.path().join("scoped"), cipher)
+        .with_legacy_directory(Some(directory.path()));
+    context.backend = backend;
+    fs::create_dir_all(context.path.parent().unwrap()).unwrap();
+    fs::write(&context.path, b"conflicting").unwrap();
+    assert!(context.recover(false).await.is_err());
+    assert!(old.exists());
+    fs::remove_file(&context.path).unwrap();
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(context.recover(false).await.is_err());
+    assert_eq!(
+        fs::metadata(directory.path()).unwrap().mode() & 0o777,
+        0o755
+    );
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    context.recover(false).await.unwrap();
+    assert!(!old.exists());
+}
+
 #[test]
 fn failed_restore_retains_encrypted_journal_for_silent_startup_retry() {
     let (_directory, path, cipher, backend) = fixture();
@@ -276,6 +305,18 @@ fn failed_restore_retains_encrypted_journal_for_silent_startup_retry() {
     let state = backend.state.lock().unwrap();
     assert_eq!(state.interactive_requests, prompts);
     assert_eq!(state.services[0].values, original);
+}
+
+#[test]
+fn retry_after_unlink_never_removes_a_successor() {
+    let (_directory, path, cipher, backend) = fixture();
+    let mut transaction = Transaction::start(path.clone(), cipher, backend, listener()).unwrap();
+    fs::remove_file(&path).unwrap();
+    transaction.sync_pending = true;
+    fs::write(&path, b"successor").unwrap();
+    transaction.restore(false).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"successor");
+    assert!(transaction.journal.is_none());
 }
 
 #[test]
@@ -537,6 +578,7 @@ async fn failed_start_and_failed_rollback_register_recovery_before_connect_or_ke
     Arc::get_mut(&mut service.inner)
         .unwrap()
         .macos_proxy_context = Context {
+        legacy_path: None,
         path: path.clone(),
         cipher: cipher.clone(),
         backend: backend.clone(),
@@ -624,6 +666,7 @@ async fn retry_after_restart_finishes_a_cancelled_stop_without_connecting() {
         Arc::get_mut(&mut service.inner)
             .unwrap()
             .macos_proxy_context = Context {
+            legacy_path: None,
             path: path.clone(),
             cipher: cipher.clone(),
             backend: backend.clone(),

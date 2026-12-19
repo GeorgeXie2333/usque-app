@@ -8,7 +8,10 @@ the action for the entry or pasted batch — **Direct** (DIRECT), **Block**
 (REJECT) or **Through Usque** (PROXY) — then **Apply changes**. The list shows
 each target with its action and no numbering, because order does not affect
 matching.
-Settings are shared across accounts. During a stable connection, custom-rule
+These settings are shared across accounts. [Zero Trust private routes and DNS](ZERO_TRUST_EXPERIMENTAL.md#reach-a-private-network)
+are configured separately per account. On the matching account, private
+networks and suffixes use the tunnel even when LAN access or DIRECT rules
+are enabled. Explicit blocks still apply. During a stable connection, custom-rule
 edits apply to new flows without reconnecting. Check the apply result: a saved
 change can remain pending when disconnected, busy or recovering, or when the
 current platform cannot safely prepare DIRECT resources. Country, LAN, DNS and

@@ -72,6 +72,14 @@ impl ControlService {
             retirement.take();
         }
     }
+    pub(super) async fn profile_starting(&self, profile_id: Uuid) -> bool {
+        self.continuous_connection
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|intent| intent.profile_id == profile_id && !intent.task.is_finished())
+    }
+
     pub(super) async fn continuous_requested(&self, profile_id: Uuid) -> bool {
         self.continuous_connection
             .lock()

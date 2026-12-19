@@ -81,14 +81,18 @@ internal class InitialIdentityCoordinator(
                             throw Failure("INITIAL_IDENTITY_COMMIT_FAILED", uncertain = true)
                         }
                     val operation = readback.optJSONObject("initial_identity_operation")
-                    if (operation?.optString("operation_id") == request.operationId &&
-                        operation.optString("profile_id") == request.profileId &&
-                        operation.optString("phase") == "completed" && ready(readback, request.profileId)
-                    ) {
-                        committed = true
-                    } else {
-                        throw Failure("INITIAL_IDENTITY_COMMIT_FAILED")
+                    val matches =
+                        operation?.optString("operation_id") == request.operationId &&
+                            operation.optString("profile_id") == request.profileId
+                    // Only a matching, still pending operation permits compensation.
+                    if (!matches || operation.optString("phase") != "completed") {
+                        val pending = matches && operation.optString("phase") == "pending"
+                        throw Failure("INITIAL_IDENTITY_COMMIT_FAILED", uncertain = !pending)
                     }
+                    if (!runCatching { ready(readback, request.profileId) }.getOrDefault(false)) {
+                        throw Failure("INITIAL_IDENTITY_COMMIT_FAILED", uncertain = true)
+                    }
+                    committed = true
                 }
             }
             try {

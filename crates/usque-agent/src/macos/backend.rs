@@ -27,6 +27,10 @@ use usque_ipc::agent_v1::MacosSocketPurpose;
 #[error("physical socket lease limit reached")]
 pub(super) struct SocketCapacity;
 
+#[derive(Debug, thiserror::Error)]
+#[error("Tunnel destination rejected before permit installation")]
+pub(super) struct TunnelRejected;
+
 #[derive(Debug, Clone)]
 pub struct MacosActiveProbeLease {
     pub lease_id: u64,
@@ -228,6 +232,11 @@ impl<R: Runner> NativeBackend<R> {
             remote,
             protocol,
         )?;
+        if purpose == MacosSocketPurpose::TunnelOrigin {
+            socket
+                .constrain_lan(remote)
+                .map_err(|_| io::Error::other(TunnelRejected))?;
+        }
         let permit = socket.permit.clone();
         let id = self.next_lease.checked_add(1).ok_or_else(unavailable)?;
         self.next_lease = id;
@@ -450,6 +459,22 @@ impl<R: Runner> NativeBackend<R> {
             return Err(unavailable());
         }
         let allowed = match purpose {
+            MacosSocketPurpose::TunnelEdge => {
+                self.active
+                    && usque_platform::tunnel_edges().contains(&remote)
+                    && network.path(remote).is_ok()
+            }
+            MacosSocketPurpose::TunnelOrigin => {
+                self.active
+                    && usque_platform::tunnel::links()
+                        .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                        .is_ok_and(|link| {
+                            link.address != remote.ip()
+                                && network
+                                    .path(remote)
+                                    .is_ok_and(|path| path.index == link.index)
+                        })
+            }
             MacosSocketPurpose::Masque => {
                 // Under a hostname policy the plan anchors are only observation
                 // hints, as on Windows and Linux. Only the current resolution's
@@ -493,6 +518,12 @@ impl<R: Runner> NativeBackend<R> {
             _ => false,
         };
         if !allowed {
+            if matches!(
+                purpose,
+                MacosSocketPurpose::TunnelEdge | MacosSocketPurpose::TunnelOrigin
+            ) {
+                return Err(io::Error::other(TunnelRejected));
+            }
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "physical destination is outside the session policy",

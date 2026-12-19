@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::application_traffic::ApplicationTrafficPolicy;
 mod fragments;
+mod mesh;
 pub(crate) use fragments::FragmentTable;
 #[cfg(test)]
 pub(crate) mod fragment_tests;
@@ -147,6 +148,7 @@ impl FragmentBinding {
 
 #[derive(Debug)]
 pub(crate) struct PacketMuxTable {
+    mesh: Option<mesh::MeshIngress>,
     traffic_policy: Arc<ApplicationTrafficPolicy>,
     forward: HashMap<FlowKey, FlowMapping>,
     reverse: HashMap<WireKey, ReverseMapping>,
@@ -179,6 +181,7 @@ impl OutgoingPacketInspection {
 impl Default for PacketMuxTable {
     fn default() -> Self {
         Self {
+            mesh: None,
             traffic_policy: Arc::default(),
             forward: HashMap::new(),
             reverse: HashMap::new(),
@@ -306,7 +309,12 @@ impl PacketMuxTable {
         parsed: Option<ParsedPacket>,
     ) -> bool {
         let Some(parsed) = parsed else {
-            return is_outgoing_icmp_error(packet);
+            return is_outgoing_icmp_error(packet)
+                || origin == PacketOrigin::Tunnel
+                    && self
+                        .mesh
+                        .as_ref()
+                        .is_some_and(|mesh| mesh.echo(packet, Direction::Outgoing));
         };
         let (tuple, fragment) = match parsed {
             ParsedPacket::Flow { tuple, fragment } => (tuple, fragment),
@@ -435,6 +443,13 @@ impl PacketMuxTable {
         packet: &[u8],
     ) -> Option<(PacketOrigin, Option<IncomingRewrite>)> {
         let Some(parsed) = ParsedPacket::parse(packet, Direction::Incoming) else {
+            if self
+                .mesh
+                .as_ref()
+                .is_some_and(|mesh| mesh.echo(packet, Direction::Incoming))
+            {
+                return Some((PacketOrigin::Tunnel, None));
+            }
             return self.inspect_incoming_icmp_error(packet);
         };
         let (tuple, fragment) = match parsed {
@@ -459,8 +474,19 @@ impl PacketMuxTable {
         let Some(reverse) = self.reverse.get(&wire) else {
             if let Some(fragment) = &fragment {
                 self.incoming_fragments.invalidate(fragment);
+                return None;
             }
-            return None;
+            // A first packet cannot claim a wire identifier already translated
+            // for the TUN. Only the host reply may allocate a normal mapping.
+            let mesh = self.mesh.as_ref()?;
+            if self
+                .forward
+                .contains_key(&flow_key(PacketOrigin::Tunnel, tuple))
+                || !mesh.admits(packet, &self.traffic_policy)
+            {
+                return None;
+            }
+            return Some((PacketOrigin::Tunnel, None));
         };
         let flow = reverse.flow.clone();
         let application_quic = flow.protocol == 17 && flow.remote_id == 443;
@@ -1572,6 +1598,25 @@ mod tests {
                 .inspect_outgoing(PacketOrigin::Tunnel, &retransmission)
                 .is_owned()
         );
+    }
+
+    #[test]
+    fn mesh_client_accepts_replies_but_does_not_expose_local_services() {
+        // Model two assigned Mesh IPs. Only the local mux is under test.
+        let mut mux = PacketMuxTable::default();
+        let local = [100, 96, 1, 2];
+        let peer = [100, 96, 1, 3];
+        let mut request = udp_packet(50000, 8080, false);
+        request[12..16].copy_from_slice(&local);
+        request[16..20].copy_from_slice(&peer);
+        let mut reply = udp_packet(8080, 50000, true);
+        reply[12..16].copy_from_slice(&peer);
+        reply[16..20].copy_from_slice(&local);
+        assert_eq!(mux.route_incoming(&mut reply), None);
+        assert!(mux.route_outgoing(PacketOrigin::Tunnel, &mut request));
+        assert_eq!(mux.route_incoming(&mut reply), Some(PacketOrigin::Tunnel));
+        reply[15] = 4;
+        assert_eq!(mux.route_incoming(&mut reply), None);
     }
 
     #[test]

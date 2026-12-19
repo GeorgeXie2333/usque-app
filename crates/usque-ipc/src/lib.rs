@@ -29,6 +29,7 @@ mod macos_contract_tests {
             (14, MacosFailure::EndpointUnreachable),
             (15, MacosFailure::ProbeRejected),
             (16, MacosFailure::SocketCapacity),
+            (17, MacosFailure::TunnelRejected),
         ] {
             let frame = [0x08, code];
             let response = MacosAgentResponse::decode(frame.as_slice()).unwrap();
@@ -92,8 +93,12 @@ redact_local_message!(agent_v1;
     ApplicationIngressRequest,
     ApplicationIngress,
     ApplicationEgressRequest,
+    AcquireDirectEgressRequest,
+    DirectEgressLease,
 );
 redact_local_message!(v1;
+    TunnelHostRequest,
+    TunnelHostResponse,
     SetPerAppRuntimeRequest,
     PerAppRuntimeStatus,
     PerAppProxySettings,
@@ -1003,6 +1008,7 @@ mod tests {
                     protocol: 17,
                     expected_generation: 0,
                     purpose: 0,
+                    tunnel_local_endpoint: String::new(),
                 },
             )),
         };
@@ -1697,6 +1703,42 @@ mod tests {
                 .unwrap()
                 .warp_config_import
         );
+    }
+
+    #[test]
+    fn mesh_inbound_is_an_independent_opt_in() {
+        let legacy = crate::v1::Profile::decode(&[0xe2, 1, 1, b'x'][..]).unwrap();
+        assert!(!legacy.mesh_inbound);
+        let profile = crate::v1::Profile {
+            mesh_inbound: true,
+            ..Default::default()
+        };
+        assert_eq!(profile.encode_to_vec(), [0xe8, 1, 1]);
+        let caps = crate::v1::Capabilities {
+            mesh_inbound: true,
+            ..Default::default()
+        };
+        assert_eq!(caps.encode_to_vec(), [0xb0, 4, 1]);
+    }
+
+    #[test]
+    fn private_network_wire_fields_are_append_only() {
+        let profile = crate::v1::Profile {
+            private_network: "x".into(),
+            ..Default::default()
+        };
+        assert_eq!(profile.encode_to_vec(), [0xe2, 1, 1, b'x']);
+        let caps = crate::v1::Capabilities {
+            zero_trust_private_network: true,
+            ..Default::default()
+        };
+        assert_eq!(caps.encode_to_vec(), [0xa8, 4, 1]);
+        let status = crate::v1::ProfileIdentityStatus {
+            assigned_ipv4: "a".into(),
+            assigned_ipv6: "b".into(),
+            ..Default::default()
+        };
+        assert_eq!(status.encode_to_vec(), [0x52, 1, b'a', 0x5a, 1, b'b']);
     }
 
     #[test]

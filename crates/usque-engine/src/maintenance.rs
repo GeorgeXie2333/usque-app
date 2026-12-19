@@ -139,9 +139,16 @@ impl Maintenance {
         tokio::task::spawn_blocking(move || {
             remove_file_if_present(&update_state_path)?;
             remove_file_if_present(&config_backup_path)?;
-            if flag_cache_directory.is_dir() {
-                fs::remove_dir_all(&flag_cache_directory)?;
+            if let Some(parent) = flag_cache_directory.parent()
+                && usque_core::storage::cache_directory_exists(parent)?
+            {
+                usque_core::storage::clear_cache_files(&flag_cache_directory, |name| {
+                    name.strip_suffix(".svg").is_some_and(|code| {
+                        code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase())
+                    })
+                })?;
             }
+            usque_core::storage::cache_directory_exists(&log_directory)?;
             logging::clear_logs(&log_directory, Duration::from_secs(5))
         })
         .await

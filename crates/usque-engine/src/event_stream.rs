@@ -44,6 +44,9 @@ where
     let mut diagnostics = service.subscribe_diagnostics();
     let mut quality_updates = service.subscribe_network_quality();
     let mut settings_updates = service.settings_tx.subscribe();
+    let mut tunnel_updates = service.tunnels.active.subscribe();
+    // A resubscribing client may have missed the last host stopping.
+    tunnel_updates.mark_changed();
     let initial_quality = service.network_quality_payload();
     let mut quality_gate = NetworkQualityEventGate::new(initial_quality);
     let mut diagnostic_revision = None;
@@ -51,6 +54,16 @@ where
 
     loop {
         tokio::select! {
+            changed = tunnel_updates.changed() => {
+                if changed.is_err() { return Ok(()); }
+                let active_hosts = *tunnel_updates.borrow_and_update();
+                write_event(&mut stream, EventEnvelope {
+                    sequence: service.next_event_sequence(),
+                    payload: Some(event_envelope::Payload::TunnelStatusChanged(
+                        v1::TunnelStatusChanged { active_hosts }
+                    )),
+                }).await?;
+            }
             changed = settings_updates.changed() => {
                 if changed.is_err() { return Ok(()); }
                 write_event(&mut stream, EventEnvelope {
@@ -394,6 +407,7 @@ mod tests {
         let mut previous_sequence = capabilities.sequence;
         let mut state_count = 0;
         let mut quality_count = 0;
+        let mut host_counts = Vec::new();
         while state_count < 3 {
             let event = read_event(&mut client).await.expect("stream event");
             assert!(event.sequence > previous_sequence);
@@ -401,9 +415,13 @@ mod tests {
             match event.payload {
                 Some(event_envelope::Payload::StateChanged(_)) => state_count += 1,
                 Some(event_envelope::Payload::NetworkQualityUpdated(_)) => quality_count += 1,
+                Some(event_envelope::Payload::TunnelStatusChanged(status)) => {
+                    host_counts.push(status.active_hosts)
+                }
                 payload => panic!("unexpected stream payload: {payload:?}"),
             }
         }
+        assert_eq!(host_counts, [0]);
         assert_eq!(quality_count, 1, "unchanged quality emits only once");
 
         drop(client);
@@ -499,6 +517,43 @@ mod tests {
                 .and_then(|snapshot| snapshot.direct_dns.as_ref())
                 .map(|quality| quality.failure_count),
             Some(10_000)
+        );
+    }
+
+    #[tokio::test]
+    async fn state_audit_event_resubscribe_includes_zero_host_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = Arc::new(
+            ControlService::open_with_vault(
+                ConfigStore::new(dir.path().join("config.json")),
+                Arc::new(crate::tests::MemoryVault::default()),
+            )
+            .unwrap(),
+        );
+        let mut previous = svc.tunnels.active.subscribe();
+        svc.tunnels.active.send_replace(1);
+        previous.changed().await.unwrap();
+        let mut displayed = *previous.borrow_and_update();
+        drop(previous);
+        svc.tunnels.active.send_replace(0);
+        let (mut reader, writer) = duplex(128 * 1024);
+        let task = tokio::spawn(handle_event_stream(writer, svc));
+        let mut snapshots = 0;
+        while snapshots < 2 {
+            let event = timeout(Duration::from_secs(3), read_event(&mut reader))
+                .await
+                .unwrap()
+                .unwrap();
+            match event.payload {
+                Some(event_envelope::Payload::StateChanged(_)) => snapshots += 1,
+                Some(event_envelope::Payload::TunnelStatusChanged(x)) => displayed = x.active_hosts,
+                _ => {}
+            }
+        }
+        task.abort();
+        assert_eq!(
+            displayed, 0,
+            "re-subscribing after the final host stopped should deliver zero"
         );
     }
 }

@@ -2,6 +2,16 @@
 const Map<String, String> kEnCatalog = <String, String>{
   'dns_doh_url': 'DoH URL',
   'dns_invalid_doh_url': 'Enter a valid HTTPS DNS URL',
+  'zt_mesh_inbound': 'Allow incoming WARP-to-WARP connections',
+  'zt_mesh_hint': 'Default Mesh IP ranges only. Apply to reconnect.',
+  'zt_mesh_warning':
+      'Other devices in your organization may reach services on this device through Cloudflare, including via TCP, UDP and ping. Check your firewall and organization policies first.',
+  'zt_private_title': 'Zero Trust private network',
+  'zt_private_help':
+      'For this account, enter one private CIDR or a domain suffix and private DNS IP per line. Clear to disable. Private queries never fall back to public DNS.',
+  'zt_private_requires':
+      'Requires VPN, CONNECT-IP, Kill Switch and tunnel DNS without a proxy chain.',
+  'zt_mesh_status': 'Device IP · Cloudflare Mesh reachability unverified',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': 'Optional',
   'warp_dns_plain': 'Plain DNS',
@@ -676,4 +686,61 @@ const Map<String, String> kEnCatalog = <String, String>{
       "Ad-blocking rules are unavailable. Connections and custom rules remain available.",
   "routing_pending": "Downloaded rules apply after reconnecting.",
   'routing_current': "Current connection",
+  'tunnelIntro':
+      "Share a local service or private network through Cloudflare. Sharing stops when you quit Usque.",
+  'tunnelInstall': "Download signed connector",
+  'tunnelImport': "Import signed connector",
+  'tunnelPath': "Local package path",
+  'tunnelMissing': "Connector unavailable",
+  'tunnelHost': "New host",
+  'tunnelPrivate': "Private network",
+  'tunnelPublic': "Public website",
+  'tunnelAccess': "Website with Cloudflare Access",
+  'tunnelManaged': "Create dedicated Cloudflare resources",
+  'tunnelExisting': "Use an existing tunnel",
+  'tunnelRules': "One rule per line · CIDR TCP/UDP port or range",
+  'tunnelOrigin': "Local IP and port",
+  'tunnelTeam': "Team name",
+  'tunnelEmails': "Allowed emails, separated by commas",
+  'tunnelEgress': "Connection to Cloudflare",
+  'tunnelPhysical': "Physical network · port 7844",
+  'tunnelWarp': "Through WARP only",
+  'tunnelReview': "Review sharing",
+  'tunnelConfirm':
+      "Only approved local destinations will be reachable. People with access can interact with these services.",
+  'tunnelWarnPublic':
+      "Anyone on the Internet can reach this website without signing in.",
+  'tunnelWarnPrivate':
+      "Other devices in your organization may reach these ports. Check your Gateway policies.",
+  'tunnelWarnAccess':
+      "Only the listed email addresses with valid Cloudflare Access credentials are allowed.",
+  'tunnelCreate': "Create cloud resources",
+  'tunnelRemove': "Delete cloud resources",
+  'tunnelStopAll': "Stop all sharing",
+  'tunnelVerifiedAbsent':
+      'I checked Cloudflare and confirmed the resource above is absent. Clear its record if the next check also finds nothing.',
+  'tunnelRemoveWarn':
+      "Delete the Cloudflare resources created for this host? Stopping sharing alone keeps them.",
+  'tunnelFailed': "Sharing unavailable. Review the settings and network.",
+  'tunnelSecret':
+      "Stored in your system credential vault. Leave blank to reuse.",
+  'tunnelTemporary': "Used once and never saved.",
+  'tunnelOnline': "Connector online",
+  'tunnelUnverified': "External access unverified",
+  'tunnelLocal': "Local service reached",
+  'tunnelRunning': "Active shares",
+  'tunnelStopped': "Stopped",
+  'tunnelStart': "Start sharing",
+  'tunnelStop': "Stop sharing",
+  'tunnelPending': "Waiting for Cloudflare",
+  'tunnelRecovery': "Cloud resources need review",
+  'tunnelExit': "Keep Usque running in the tray to continue sharing.",
+  'tunnelAcknowledge': "I understand who can access this service.",
+  'tunnelOffline': "Save without starting",
+  'tunnelDelete': "Delete host",
+  'tunnelDeleteWarn': "Remove the host and its saved token from this device?",
+  'tunnelAddress': "Exact hostname",
+  'tunnelName': "Host name",
+  'tunnelChecked': "Verified component",
+  'tunnelUnknown': "Unavailable on this version of Usque",
 };

@@ -399,6 +399,7 @@ impl DataPlaneRuntime {
         policy: Arc<GeoDirectPolicy>,
         telemetry: crate::ConnectionTelemetry,
     ) -> Result<Self, TransportError> {
+        validate_private_policy(profile, &identity, &policy)?;
         policy.start_ads_watcher();
         if profile.chain_enabled() {
             // Every caller must supply a validated pinned profile explicitly.
@@ -505,6 +506,7 @@ impl DataPlaneRuntime {
         gate: VpnGateStart,
         telemetry: crate::ConnectionTelemetry,
     ) -> Result<Self, TransportError> {
+        validate_private_policy(profile, &identity, &policy)?;
         policy.start_ads_watcher();
         let VpnGateStart {
             continuous,
@@ -1650,6 +1652,24 @@ fn validate_routing_resources(
         return Err(TransportError::Dns(
             "physical DNS unavailable for configured direct routes".into(),
         ));
+    }
+    Ok(())
+}
+
+fn validate_private_policy(
+    profile: &Profile,
+    identity: &MasqueTlsIdentity,
+    policy: &GeoDirectPolicy,
+) -> Result<(), TransportError> {
+    if *policy.private_network != profile.private_network
+        || policy.mesh_inbound != profile.mesh_inbound
+        || (profile.mesh_inbound || !profile.private_network.is_empty())
+            && (!matches!(
+                identity.provider,
+                Some(usque_core::IdentityProvider::ZeroTrust { .. })
+            ) || profile.validate_private_session().is_err())
+    {
+        return Err(TransportError::InvalidIdentity);
     }
     Ok(())
 }
@@ -3044,6 +3064,34 @@ mod tests {
         ));
         runtime.shutdown().await;
     }
+    #[test]
+    fn mesh_requires_verified_zero_trust_credentials_and_matching_policy() {
+        let key = usque_core::MasqueKeyPair::generate();
+        let mut identity = MasqueTlsIdentity::new(
+            key.private_sec1_der().unwrap(),
+            &key.public_spki_der().unwrap(),
+            "100.96.1.1".parse().unwrap(),
+            "2606:4700:cf1:1000::1".parse().unwrap(),
+        )
+        .unwrap();
+        let profile = Profile {
+            mesh_inbound: true,
+            ..Profile::default()
+        };
+        let policy = GeoDirectPolicy::disabled()
+            .with_custom_rules(&profile)
+            .unwrap();
+        assert!(validate_private_policy(&profile, &identity, &policy).is_err());
+        identity.provider = Some(usque_core::IdentityProvider::Consumer);
+        assert!(validate_private_policy(&profile, &identity, &policy).is_err());
+        identity.provider = Some(usque_core::IdentityProvider::zero_trust("example").unwrap());
+        assert!(validate_private_policy(&profile, &identity, &policy).is_ok());
+        assert!(
+            validate_private_policy(&profile, &identity, &GeoDirectPolicy::disabled()).is_err()
+        );
+        assert!(validate_private_policy(&Profile::default(), &identity, &policy).is_err());
+    }
+
     #[tokio::test]
     async fn caller_keeps_startup_evidence_when_no_runtime_is_created() {
         struct Denied;

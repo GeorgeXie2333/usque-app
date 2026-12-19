@@ -10,6 +10,51 @@ import java.time.Instant
  * standing up the full VPN service.
  */
 internal class ServiceSnapshotState {
+    @Volatile var clearing = false
+        private set
+
+    // After acknowledgement the activity still owns a creating bind until
+    // local deletion finishes. Retire any new started owner in this window.
+    var clearAcknowledged = false
+        private set
+
+    fun beginClear() {
+        clearAcknowledged = false
+        clearing = true
+    }
+
+    fun acknowledgeClear() {
+        reset("disconnected")
+        clearAcknowledged = true
+    }
+
+    fun busyReply(what: Int): Int? {
+        if (!clearing) return null
+        return when (what) {
+            UsqueVpnService.MSG_ENDPOINT_SUBSCRIPTIONS,
+            UsqueVpnService.MSG_DIAGNOSTIC_PROBE,
+            UsqueVpnService.MSG_VPN_GATE,
+            UsqueVpnService.MSG_PROTON_VPN,
+            -> what
+
+            UsqueVpnService.MSG_CLEAR_ALL_DATA,
+            UsqueVpnService.MSG_DISCONNECT,
+            UsqueVpnService.MSG_TILE_TOGGLE,
+            UsqueVpnService.MSG_RETRY,
+            UsqueVpnService.MSG_RECONFIGURE,
+            UsqueVpnService.MSG_APPLY_PER_APP,
+            -> UsqueVpnService.MSG_SNAPSHOT
+
+            else -> null
+        }
+    }
+
+    fun failClear(reason: ConnectionFailure) {
+        resetForDisconnect(reason)
+        clearAcknowledged = false
+        clearing = false
+    }
+
     @Volatile var phase: String = "disconnected"
     var warning: String? = null
     var errorCode: String? = null

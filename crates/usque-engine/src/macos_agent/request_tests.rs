@@ -284,6 +284,54 @@ async fn failed_endpoint_dial_preserves_owner_for_status_and_disconnect() {
 }
 
 #[tokio::test]
+async fn tunnel_rejections_preserve_the_vpn_owner() {
+    for purpose in [
+        p::MacosSocketPurpose::TunnelEdge,
+        p::MacosSocketPurpose::TunnelOrigin,
+    ] {
+        let socket = Operation::CreateSocket(p::MacosSocketRequest {
+            fence: Some(p::MacosFence::default()),
+            remote_endpoint: "192.0.2.2:7844".into(),
+            protocol: 17,
+            purpose: purpose as i32,
+        });
+        refused_socket_preserves_owner(socket, 17).await;
+    }
+}
+
+#[test]
+fn repeated_unmodified_status_does_not_revoke_tunnel_sockets() {
+    use usque_transport::SocketProtector;
+    let (client, _socket) = local_pair();
+    let fence = p::MacosFence {
+        network: 1,
+        ..Default::default()
+    };
+    let network = p::PhysicalNetworkInfo {
+        generation: 1,
+        interfaces: vec![p::PhysicalInterface {
+            address_family_mask: 1,
+            dns_servers: vec!["127.0.0.1:53".into()],
+            ..Default::default()
+        }],
+    };
+    let protector =
+        crate::macos_socket::MacSocketProtector::new(client, fence.clone(), &network, vec![], None)
+            .unwrap();
+    let observation = protector.subscribe_physical_network().unwrap();
+    let mut status = p::MacosPlatformStatus {
+        fence: Some(fence),
+        physical_network: Some(network),
+        ..Default::default()
+    };
+    assert!(protector.observe(&status));
+    assert!(!observation.has_changed().unwrap());
+    status.physical_network.as_mut().unwrap().generation = 2;
+    assert!(!protector.observe(&status));
+    assert!(observation.has_changed().unwrap());
+}
+
+#[tokio::test]
 async fn direct_capacity_rejection_preserves_owner_for_status_and_disconnect() {
     let direct = Operation::CreateSocket(p::MacosSocketRequest {
         fence: Some(p::MacosFence::default()),
@@ -452,6 +500,7 @@ async fn protocol_and_guard_failures_still_close_the_owner_connection() {
         ),
         (dial(), p::MacosFailure::RecoveryIncomplete, None),
         (dial(), p::MacosFailure::ProbeRejected, None),
+        (dial(), p::MacosFailure::TunnelRejected, None),
         (dial(), p::MacosFailure::OwnershipConflict, None),
         (dial(), p::MacosFailure::NetworkChanged, None),
         (dial(), p::MacosFailure::Journal, None),

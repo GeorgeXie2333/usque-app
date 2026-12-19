@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
@@ -23,6 +23,83 @@ mod file_lock;
 pub struct ConfigStore {
     path: PathBuf,
     cache_directory: Option<PathBuf>,
+    auxiliary_config: Option<PathBuf>,
+}
+
+// Migration and cleanup visit only explicitly named regular files or directories.
+fn local_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err(io::Error::other("unexpected storage reparse point"));
+        }
+    }
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::other("unexpected storage symlink"));
+    }
+    Ok(Some(meta))
+}
+
+pub fn cache_directory_exists(path: &Path) -> io::Result<bool> {
+    match local_metadata(path)? {
+        None => Ok(false),
+        Some(meta) if meta.is_dir() => Ok(true),
+        _ => Err(io::Error::other("unexpected cache directory")),
+    }
+}
+
+pub fn clear_cache_files(path: &Path, owned: impl Fn(&str) -> bool) -> io::Result<()> {
+    if !cache_directory_exists(path)? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(&owned) {
+            if !entry.file_type()?.is_file() {
+                return Err(io::Error::other("unexpected cache entry"));
+            }
+            fs::remove_file(entry.path())?;
+        }
+    }
+    match fs::remove_dir(path) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn clear_geo_cache(root: &Path) -> io::Result<()> {
+    let geo = root.join("geo");
+    if !cache_directory_exists(&geo)? {
+        return Ok(());
+    }
+    let country = |code: &str| code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase());
+    clear_cache_files(&geo.join("geoip"), |name| {
+        name == "geoip.dat" || name.strip_suffix(".dat").is_some_and(country)
+    })?;
+    clear_cache_files(&geo.join("geosite"), |name| {
+        matches!(name, "dlc.dat" | "ads-last-good.dat")
+            || name
+                .strip_suffix(".bin")
+                .or_else(|| name.strip_suffix(".txt"))
+                .is_some_and(country)
+    })?;
+    clear_cache_files(&geo, |name| name == "last-update.json")
 }
 
 impl ConfigStore {
@@ -125,19 +202,37 @@ impl ConfigStore {
     where
         E: From<StoreError>,
     {
+        let (config, result) = self.update_with_commit_status(change)?;
+        Ok((config, result?))
+    }
+
+    /// After a successful rename the new file is already visible, even if
+    /// directory sync failed. Return that exact version under the writer lock
+    /// together with the durability error; callers must not acknowledge it.
+    pub fn update_with_commit_status<T, E>(
+        &self,
+        change: impl FnOnce(&mut AppConfig) -> Result<T, E>,
+    ) -> Result<(AppConfig, Result<T, E>), E>
+    where
+        E: From<StoreError>,
+    {
         let _lock = self.lock_exclusive()?;
         let mut config = self.load_or_default()?;
         let before = config.clone();
         let result = change(&mut config)?;
         crate::scenarios::retire_restore_after_change(&before, &mut config);
-        self.save(&config)?;
-        Ok((config, result))
+        match self.save(&config) {
+            Ok(()) => Ok((config, Ok(result))),
+            Err(error @ StoreError::CommitUncertain(_)) => Ok((config, Err(error.into()))),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
             cache_directory: None,
+            auxiliary_config: None,
         }
     }
 
@@ -146,6 +241,129 @@ impl ConfigStore {
     pub fn with_cache_directory(mut self, directory: PathBuf) -> Self {
         self.cache_directory = Some(directory);
         self
+    }
+
+    /// A CLI-supplied desktop configuration can live in a shared directory.
+    /// Do not adopt or purge arbitrary legacy siblings, even when their names
+    /// resemble cache files. Keep explicit platform overrides unchanged.
+    pub fn with_scoped_data(mut self) -> Result<Self, StoreError> {
+        if self.auxiliary_config.is_none() {
+            // A shared CLI parent never grants ownership of its logs, legacy
+            // update files, backup, host records or other auxiliary stores.
+            let mut data = self.path.as_os_str().to_owned();
+            data.push(".usque-data");
+            let data = PathBuf::from(data);
+            if !cache_directory_exists(&data)? {
+                fs::create_dir_all(&data)?;
+                cache_directory_exists(&data)?;
+            }
+            self.auxiliary_config = Some(data.join("config.json"));
+        }
+        Ok(self)
+    }
+
+    pub fn with_scoped_cache(mut self) -> Result<Self, StoreError> {
+        self = self.with_scoped_data()?;
+        if self.cache_directory.is_none() {
+            let mut name = self.path.as_os_str().to_owned();
+            name.push(".usque-cache");
+            let path = PathBuf::from(name);
+            let scoped_geo =
+                cache_directory_exists(&path)? && cache_directory_exists(&path.join("geo"))?;
+            if !scoped_geo && self.path.try_exists()? {
+                self.import_active_geo(&path)?;
+            }
+            self.cache_directory = Some(path);
+        }
+        Ok(self)
+    }
+
+    // Custom configurations previously used their parent as the cache root.
+    // Stage only the classifier inputs actually selected by this profile. A
+    // partial or invalid cache must never replace a working one or prevent
+    // opening the application to download fresh rules.
+    fn import_active_geo(&self, destination: &Path) -> Result<(), StoreError> {
+        let Some(profile) = self.load_config(false)?.active_profile() else {
+            return Ok(());
+        };
+        let direct = !profile.geo_direct_countries.is_empty();
+        if !direct && !profile.routing.ads_enabled {
+            return Ok(());
+        }
+        let root = self.cache_directory();
+        let geo = root.join("geo");
+        if !cache_directory_exists(&geo)?
+            || (direct && !cache_directory_exists(&geo.join("geoip"))?)
+        {
+            return Ok(());
+        }
+        let has_site = cache_directory_exists(&geo.join("geosite"))?;
+        let stage = tempfile::tempdir_in(if root.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            &root
+        })?;
+        let copy = |name: &str| -> io::Result<bool> {
+            let from = geo.join(name);
+            let Some(meta) = local_metadata(&from)? else {
+                return Ok(false);
+            };
+            if !meta.is_file() {
+                return Err(io::Error::other("unexpected GEO artifact"));
+            }
+            let limit = if name.starts_with("geoip/") {
+                usque_geo::MAX_GEOIP_BYTES
+            } else {
+                usque_geo::MAX_GEOSITE_BYTES
+            };
+            if meta.len() > limit as u64 {
+                return Ok(false);
+            }
+            let to = stage.path().join("geo").join(name);
+            fs::create_dir_all(to.parent().expect("GEO directory"))?;
+            fs::copy(from, to)?;
+            Ok(true)
+        };
+        let global = has_site && copy("geosite/dlc.dat")?;
+        for value in &profile.geo_direct_countries {
+            let code = usque_geo::CountryCode::parse(value)
+                .map_err(|e| ConfigError::InvalidGeoDirectCountry(e.to_string()))?;
+            if !copy(&format!("geoip/{code}.dat"))? {
+                return Ok(());
+            }
+            if has_site && !global && !copy(&format!("geosite/{code}.txt"))? {
+                copy(&format!("geosite/{code}.bin"))?;
+            }
+        }
+        if profile.routing.ads_enabled
+            && has_site
+            && usque_geo::AdsRules::load_primary(stage.path()).is_err()
+        {
+            if !direct && global {
+                fs::remove_file(stage.path().join("geo/geosite/dlc.dat"))?;
+            }
+            if copy("geosite/ads-last-good.dat")?
+                && usque_geo::AdsRules::load(stage.path()).is_err()
+            {
+                fs::remove_file(stage.path().join("geo/geosite/ads-last-good.dat"))?;
+            }
+        }
+        if !direct && usque_geo::AdsRules::load(stage.path()).is_err() {
+            return Ok(());
+        }
+        if profile.validate_geo_cache(stage.path()).is_ok() {
+            // A VPN Gate catalogue may already exist under this cache root.
+            // Publish only the GEO subtree so unrelated files are untouched.
+            fs::create_dir_all(destination)?;
+            fs::rename(stage.path().join("geo"), destination.join("geo"))?;
+        }
+        Ok(())
+    }
+
+    pub fn auxiliary_config_path(&self) -> &Path {
+        self.auxiliary_config
+            .as_deref()
+            .unwrap_or_else(|| self.path())
     }
 
     pub fn cache_directory(&self) -> PathBuf {
@@ -161,24 +379,57 @@ impl ConfigStore {
         &self.path
     }
 
+    /// Caller has retired catalogue workers and fenced rule downloads. Never
+    /// recursively remove the cache root: it can also contain user settings.
+    pub fn clear_downloads_and_backup(&self) -> Result<(), StoreError> {
+        let root = self.cache_directory();
+        if !root.as_os_str().is_empty() {
+            cache_directory_exists(&root)?;
+        }
+        crate::vpngate::clear_catalogue(&root)?;
+        clear_geo_cache(&root)?;
+        match fs::remove_file(self.backup_path()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn backup_path(&self) -> PathBuf {
-        self.path.with_extension("json.bak")
+        self.auxiliary_config_path().with_extension("json.bak")
     }
 
     pub fn load_or_default(&self) -> Result<AppConfig, StoreError> {
-        if !self.path.exists() {
+        if !self.path.try_exists()? {
             return Ok(AppConfig::default());
         }
         self.load()
     }
 
+    /// Decode, migrate in memory and validate without creating a file, lock,
+    /// backup or directory. Used before the service owns its storage.
+    pub fn load_read_only_or_default(&self) -> Result<AppConfig, StoreError> {
+        if !self.path.try_exists()? {
+            let config = AppConfig::default();
+            config.validate()?;
+            return Ok(config);
+        }
+        self.load_config(false)
+    }
+
     pub fn load(&self) -> Result<AppConfig, StoreError> {
+        self.load_config(true)
+    }
+
+    fn load_config(&self, persist_migration: bool) -> Result<AppConfig, StoreError> {
         let file = File::open(&self.path)?;
-        let value: serde_json::Value = serde_json::from_reader(BufReader::new(file))?;
+        let value: serde_json::Value = serde_json::from_reader(BufReader::new(&file))?;
         let schema = value
             .get("schema_version")
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0) as u32;
+            .unwrap_or(0)
+            .try_into()
+            .unwrap_or(u32::MAX);
         if schema > CURRENT_SCHEMA_VERSION {
             return Err(StoreError::Config(ConfigError::NewerSchema {
                 found: schema,
@@ -186,31 +437,46 @@ impl ConfigStore {
             }));
         }
         let config = if schema < 9 {
-            self.back_up_existing()?;
             let mut legacy: LegacyStoredConfig = serde_json::from_value(value)?;
             migrate_legacy(&mut legacy)?;
-            let config = AppConfig::from_legacy(legacy);
-            self.save(&config)?;
-            config
+            AppConfig::from_legacy(legacy)
         } else if schema < CURRENT_SCHEMA_VERSION {
             let mut config: AppConfig = serde_json::from_value(value)?;
-            let preserve_recovery_backup = schema == 11
-                && recover_schema_eleven_managed_endpoint_ips(&mut config, &self.backup_path());
-            if !preserve_recovery_backup {
-                self.back_up_existing()?;
+            if schema == 11 {
+                recover_schema_eleven_managed_endpoint_ips(&mut config, &self.backup_path(), false);
+                // A previous migration can have saved a schema-11 backup and
+                // stopped before replacing the live file. Retry legacy recovery
+                // only for addresses still missing after reading scoped storage.
+                if self.auxiliary_config.is_some()
+                    && config.profiles.iter().any(|account| {
+                        config.zero_trust_endpoint_needs_reauthentication(account.id)
+                    })
+                {
+                    recover_schema_eleven_managed_endpoint_ips(
+                        &mut config,
+                        &self.path.with_extension("json.bak"),
+                        true,
+                    );
+                }
             }
             migrate_app_config(&mut config);
-            self.save(&config)?;
             config
         } else {
             serde_json::from_value(value)?
         };
         config.validate()?;
+        if persist_migration && schema < CURRENT_SCHEMA_VERSION {
+            self.save_validated(&config, Some(file))?;
+        }
         Ok(config)
     }
 
     pub fn save(&self, config: &AppConfig) -> Result<(), StoreError> {
         config.validate()?;
+        self.save_validated(config, None)
+    }
+
+    fn save_validated(&self, config: &AppConfig, original: Option<File>) -> Result<(), StoreError> {
         let parent = self
             .path
             .parent()
@@ -229,43 +495,71 @@ impl ConfigStore {
         }
         temporary.as_file().sync_all()?;
 
+        if let Some(original) = original {
+            self.back_up_existing(original)?;
+        }
         replace_file(temporary.path(), &self.path)?;
         let _ = temporary.keep();
         sync_parent(parent).map_err(StoreError::CommitUncertain)?;
         Ok(())
     }
 
-    fn back_up_existing(&self) -> Result<(), StoreError> {
-        if self.path.exists() {
-            fs::copy(&self.path, self.backup_path())?;
+    fn back_up_existing(&self, mut original: File) -> Result<(), StoreError> {
+        let path = self.backup_path();
+        // Preserve the first recovery copy, including the only source of
+        // registration addresses on schema 11. Never follow a backup link.
+        if let Some(meta) = local_metadata(&path)? {
+            if !meta.is_file() {
+                return Err(io::Error::other("invalid backup path").into());
+            }
+            return Ok(());
         }
+        let parent = path
+            .parent()
+            .ok_or_else(|| StoreError::MissingParent(path.clone()))?;
+        let mut backup = NamedTempFile::new_in(parent)?;
+        original.rewind()?;
+        io::copy(&mut original, &mut backup)?;
+        backup.as_file().sync_all()?;
+        backup.persist_noclobber(&path).map_err(|e| e.error)?;
+        sync_parent(parent)?;
         Ok(())
     }
 }
 
 /// Schema 11 intentionally discarded per-account Zero Trust endpoints. Its
 /// migration backup is the only durable source that can still identify the
-/// exact registration-returned address pair, so consume it before the normal
-/// pre-migration backup step could overwrite it.
-///
-/// A recognized pre-schema-11 backup is preserved even when it is incomplete.
-/// Callers can then fail closed and request reauthentication without destroying
-/// the last potentially recoverable artifact.
-fn recover_schema_eleven_managed_endpoint_ips(config: &mut AppConfig, backup_path: &Path) -> bool {
+/// exact registration-returned address pair. A custom configuration's old
+/// sibling backup must also prove the same Zero Trust organization.
+fn recover_schema_eleven_managed_endpoint_ips(
+    config: &mut AppConfig,
+    backup_path: &Path,
+    shared: bool,
+) {
+    if !matches!(local_metadata(backup_path), Ok(Some(meta)) if meta.is_file()) {
+        return;
+    }
     let Ok(file) = File::open(backup_path) else {
-        return false;
+        return;
     };
     let Ok(value) = serde_json::from_reader::<_, serde_json::Value>(BufReader::new(file)) else {
-        return false;
+        return;
     };
     let schema = value
         .get("schema_version")
         .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0) as u32;
+        .unwrap_or(0);
     if schema >= 11 {
-        return false;
+        return;
     }
 
+    let matches_binding = |id: Uuid, bindings: &BTreeMap<Uuid, IdentityProvider>| {
+        config.is_zero_trust_account(id)
+            && match bindings.get(&id) {
+                Some(binding) => config.identity_bindings.get(&id) == Some(binding),
+                None => !shared,
+            }
+    };
     let recovered = if schema < 9 {
         serde_json::from_value::<LegacyStoredConfig>(value)
             .ok()
@@ -273,6 +567,7 @@ fn recover_schema_eleven_managed_endpoint_ips(config: &mut AppConfig, backup_pat
                 legacy
                     .profiles
                     .into_iter()
+                    .filter(|profile| matches_binding(profile.id, &legacy.identity_bindings))
                     .map(|profile| {
                         (
                             profile.id,
@@ -288,6 +583,7 @@ fn recover_schema_eleven_managed_endpoint_ips(config: &mut AppConfig, backup_pat
                 backup
                     .profiles
                     .into_iter()
+                    .filter(|account| matches_binding(account.id, &backup.identity_bindings))
                     .filter_map(|account| {
                         account
                             .managed_endpoint_ips
@@ -298,16 +594,8 @@ fn recover_schema_eleven_managed_endpoint_ips(config: &mut AppConfig, backup_pat
     };
 
     if let Some(recovered) = recovered {
-        let zero_trust_ids = config
-            .identity_bindings
-            .iter()
-            .filter_map(|(profile_id, provider)| {
-                matches!(provider, IdentityProvider::ZeroTrust { .. }).then_some(*profile_id)
-            })
-            .collect::<std::collections::HashSet<_>>();
         for account in &mut config.profiles {
             if account.managed_endpoint_ips.is_none()
-                && zero_trust_ids.contains(&account.id)
                 && let Some(endpoint) = recovered
                     .get(&account.id)
                     .filter(|endpoint| endpoint.matches_zero_trust_contract())
@@ -316,7 +604,6 @@ fn recover_schema_eleven_managed_endpoint_ips(config: &mut AppConfig, backup_pat
             }
         }
     }
-    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -377,6 +664,8 @@ impl AppConfig {
                         managed_endpoint_ips,
                         zero_trust_endpoint_override: None,
                         zero_trust_subscription_id: None,
+                        private_network: Default::default(),
+                        mesh_inbound: false,
                     }
                 })
                 .collect(),
@@ -1035,6 +1324,36 @@ mod tests {
     }
 
     #[test]
+    fn failed_migration_preserves_source_and_previous_backup() {
+        let mut invalid = AppConfig {
+            schema_version: 19,
+            ..Default::default()
+        };
+        invalid.profiles.clear();
+        let mut missing_geo = AppConfig {
+            schema_version: 29,
+            ..Default::default()
+        };
+        missing_geo.network.geo_direct_countries = vec!["CN".to_owned()];
+        for bytes in [
+            b"{}".to_vec(),
+            br#"{"schema_version":1}"#.to_vec(),
+            serde_json::to_vec(&invalid).unwrap(),
+            serde_json::to_vec(&missing_geo).unwrap(),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = ConfigStore::new(directory.path().join("config.json"));
+            fs::write(store.path(), &bytes).unwrap();
+            assert!(store.load().is_err());
+            assert!(!store.backup_path().exists());
+            fs::write(store.backup_path(), b"keep").unwrap();
+            assert!(store.load().is_err());
+            assert_eq!(fs::read(store.path()).unwrap(), bytes);
+            assert_eq!(fs::read(store.backup_path()).unwrap(), b"keep");
+        }
+    }
+
+    #[test]
     fn schema_nineteen_preserves_manual_endpoints_and_backup() {
         for custom in [false, true] {
             let directory = tempfile::tempdir().unwrap();
@@ -1469,6 +1788,57 @@ mod tests {
     }
 
     #[test]
+    fn custom_schema_eleven_uses_only_the_matching_legacy_organization() {
+        let id = Uuid::new_v4();
+        let mut config = AppConfig {
+            schema_version: 11,
+            ..Default::default()
+        };
+        config.insert_account(id, "Work".to_owned(), None).unwrap();
+        config
+            .identity_bindings
+            .insert(id, IdentityProvider::zero_trust("example-team").unwrap());
+        let input = serde_json::to_vec(&config).unwrap();
+        config.schema_version = 10;
+        let mut backup = serde_json::to_value(&config).unwrap();
+        backup["profiles"][1]["managed_endpoint"] = serde_json::json!({
+            "ipv4": "162.159.197.8",
+            "ipv6": "2606:4700:102::8",
+            "port": 443,
+            "sni": "zt-masque.cloudflareclient.com"
+        });
+        for (team, interrupted, recovered) in [
+            ("example-team", false, true),
+            ("example-team", true, true),
+            ("another-team", true, false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = ConfigStore::new(directory.path().join("custom.json"));
+            let sibling = store.backup_path();
+            backup["identity_bindings"][id.to_string()]["organization"] = team.into();
+            let previous = serde_json::to_vec(&backup).unwrap();
+            fs::write(&sibling, &previous).unwrap();
+            fs::write(store.path(), &input).unwrap();
+            let store = store.with_scoped_cache().unwrap();
+            let preview = store.load_read_only_or_default().unwrap();
+            assert_eq!(fs::read(store.path()).unwrap(), input);
+            assert!(!store.backup_path().exists());
+            if interrupted {
+                fs::write(store.backup_path(), &input).unwrap();
+            }
+            let migrated = store.load().unwrap();
+            assert_eq!(preview, migrated);
+            assert_eq!(
+                migrated.account(id).unwrap().managed_endpoint_ips.is_some(),
+                recovered
+            );
+            assert_eq!(fs::read(store.backup_path()).unwrap(), input);
+            store.clear_downloads_and_backup().unwrap();
+            assert_eq!(fs::read(sibling).unwrap(), previous);
+        }
+    }
+
+    #[test]
     fn schema_ten_repairs_a_legacy_zero_trust_shared_endpoint() {
         let directory = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(directory.path().join("config.json"));
@@ -1550,6 +1920,114 @@ mod tests {
             DirectDnsSettings::default()
         );
         assert!(store.backup_path().exists());
+    }
+
+    #[test]
+    fn scoped_cache_preserves_enabled_geo_without_adopting_unrelated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().join("custom.json"));
+        let mut config = AppConfig::default();
+        config.network.geo_direct_countries = vec!["CN".to_owned()];
+        fs::create_dir_all(dir.path().join("geo/geoip")).unwrap();
+        fs::create_dir_all(dir.path().join("geo/geosite")).unwrap();
+        let ip = dir.path().join("geo/geoip/CN.dat");
+        fs::write(
+            &ip,
+            include_bytes!("../../usque-geo/tests/fixtures/geoip-cn.dat"),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("geo/geosite/CN.txt"),
+            include_bytes!("../../usque-geo/tests/fixtures/geosite-cn.txt"),
+        )
+        .unwrap();
+        fs::write(dir.path().join("geo/geoip/US.dat"), b"unrelated").unwrap();
+        store.save(&config).unwrap();
+        let scoped = store.clone().with_scoped_cache().unwrap();
+        scoped.save(&config).unwrap();
+        assert!(!scoped.cache_directory().join("geo/geoip/US.dat").exists());
+        scoped.save(&AppConfig::default()).unwrap();
+        scoped.clear_downloads_and_backup().unwrap();
+        assert!(ip.exists());
+        assert!(
+            !store
+                .with_scoped_cache()
+                .unwrap()
+                .cache_directory()
+                .join("geo/geoip/CN.dat")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn scoped_cache_recovers_ads_without_direct_countries_or_an_empty_cache_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(directory.path().join("custom.json"));
+        let cache = directory.path().join("custom.json.usque-cache");
+        fs::create_dir(&cache).unwrap();
+        fs::write(cache.join("keep"), b"unrelated").unwrap();
+        let mut config = AppConfig::default();
+        config.network.routing.ads_enabled = true;
+        store.save(&config).unwrap();
+        let site = directory.path().join("geo/geosite");
+        fs::create_dir_all(&site).unwrap();
+        fs::write(site.join("dlc.dat"), b"invalid").unwrap();
+        // One category-ads-all GeoSite matching the ads.test suffix.
+        let rules = b"\x0a\x20\x0a\x10category-ads-all\x12\x0c\x08\x02\x12\x08ads.test";
+        fs::write(site.join("ads-last-good.dat"), rules).unwrap();
+        let scoped = store.with_scoped_cache().unwrap();
+        assert!(
+            usque_geo::AdsRules::load(&cache)
+                .unwrap()
+                .contains("ads.test")
+        );
+        assert!(!cache.join("geo/geosite/dlc.dat").exists());
+        scoped.clear_downloads_and_backup().unwrap();
+        assert_eq!(fs::read(cache.join("keep")).unwrap(), b"unrelated");
+        assert_eq!(fs::read(site.join("ads-last-good.dat")).unwrap(), rules);
+    }
+
+    #[test]
+    fn shared_parent_keeps_lookalikes_and_nested_unknown_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().join("user.json"))
+            .with_scoped_cache()
+            .unwrap();
+        let cache = store.cache_directory();
+        for root in [dir.path(), cache.as_path()] {
+            fs::create_dir_all(root.join("geo/geoip")).unwrap();
+            fs::create_dir_all(root.join("vpngate/objects")).unwrap();
+            for name in [
+                "geo/geoip/CN.dat",
+                "vpngate/favorites.json",
+                "vpngate/objects/notes.json",
+                "geo/geoip/keep.txt",
+            ] {
+                fs::write(root.join(name), b"sentinel").unwrap();
+            }
+        }
+        crate::record_successful_geo_update(&cache).unwrap();
+        assert!(cache.join("geo/last-update.json").exists());
+        store.clear_downloads_and_backup().unwrap();
+        assert!(!cache.join("geo/last-update.json").exists());
+        for name in ["geo/geoip/CN.dat", "vpngate/favorites.json"] {
+            assert!(dir.path().join(name).exists());
+            assert!(!cache.join(name).exists());
+        }
+        assert!(cache.join("geo/geoip/keep.txt").exists());
+        assert!(cache.join("vpngate/objects/notes.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_cache_symlink_cannot_redirect_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().join("user.json"));
+        fs::create_dir(dir.path().join("geo")).unwrap();
+        fs::write(dir.path().join("CN.dat"), b"keep").unwrap();
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("geo/geoip")).unwrap();
+        assert!(store.clear_downloads_and_backup().is_err());
+        assert!(dir.path().join("CN.dat").exists());
     }
 
     #[test]

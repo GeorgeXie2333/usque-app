@@ -19,6 +19,10 @@ fn main() {
     // Logging/diagnostic JSON and Debug must never expose their bytes.
     config.field_attribute(".usque.v1.SensitiveClipboardValue.utf8", "#[serde(skip)]");
     for field in [
+        ".usque.v1.TunnelHostRequest.command_json",
+        ".usque.v1.TunnelHostRequest.tunnel_token",
+        ".usque.v1.TunnelHostRequest.api_token",
+        ".usque.v1.TunnelHostResponse.metadata_json",
         ".usque.v1.ProtonVpnRequest.sensitive_input",
         ".usque.v1.ProtonVpnResponse.sensitive_handoff",
         // Application identities and receipts belong only on the local wire.
@@ -49,10 +53,14 @@ fn main() {
         ".usque.agent.v1.ApplicationIngress.packet_session",
         ".usque.agent.v1.ApplicationEgressRequest.ingress_id",
         ".usque.agent.v1.ApplicationEgressRequest.target",
+        ".usque.agent.v1.AcquireDirectEgressRequest.tunnel_local_endpoint",
+        ".usque.agent.v1.DirectEgressLease.tunnel_local_endpoint",
     ] {
         config.field_attribute(field, "#[serde(skip)]");
     }
     config.skip_debug([
+        ".usque.v1.TunnelHostRequest",
+        ".usque.v1.TunnelHostResponse",
         ".usque.v1.SensitiveClipboardValue",
         ".usque.v1.ProtonVpnRequest",
         ".usque.v1.ProtonVpnResponse",
@@ -67,6 +75,8 @@ fn main() {
         ".usque.agent.v1.ApplicationIngressRequest",
         ".usque.agent.v1.ApplicationIngress",
         ".usque.agent.v1.ApplicationEgressRequest",
+        ".usque.agent.v1.AcquireDirectEgressRequest",
+        ".usque.agent.v1.DirectEgressLease",
     ]);
     for message in ["RecoveryObservation", "RecoveryResourceObservation"] {
         config.type_attribute(format!(".usque.agent.v1.{message}"), "#[serde(default)]");

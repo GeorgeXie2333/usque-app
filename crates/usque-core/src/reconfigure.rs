@@ -70,6 +70,15 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
             ReconfigureClass::PersistOnly
         };
     }
+    // Admission is scoped to an authenticated mux and its address assignment.
+    // Never carry its authorization across a TUN detach or chain replacement.
+    if previous.mesh_inbound != next.mesh_inbound
+        || previous.mesh_inbound
+            && (previous.frontends.tunnel != next.frontends.tunnel
+                || previous.chain_enabled() != next.chain_enabled())
+    {
+        return ReconfigureClass::ColdReconnect;
+    }
     if previous.vpn_gate != next.vpn_gate || previous.chain_exit != next.chain_exit {
         if !previous.chain_enabled() && next.chain_enabled() && previous.mtu != 1280 {
             return ReconfigureClass::ColdReconnect;
@@ -107,6 +116,7 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
         || rules_changed && previous.frontends.tunnel != next.frontends.tunnel
         || previous.geo_direct_countries != next.geo_direct_countries
         || previous.direct_dns != next.direct_dns
+        || previous.private_network != next.private_network
         || previous.warp_dns != next.warp_dns
         // Final proxy DNS is shared by TUN and local frontends for the session.
         || previous.chain_enabled() && previous.chain_exit.as_ref().is_some_and(|chain| chain.source.is_proxy())

@@ -243,7 +243,8 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
                 adapter_guid: device_id,
                 interface_luid: 0,
             };
-            journal.device = Some(ManagedDevice {
+            let mut next = journal.clone();
+            next.device = Some(ManagedDevice {
                 device_id,
                 generation: journal.generation.saturating_add(1),
                 agent_instance: self.agent_instance,
@@ -253,7 +254,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
                 receipt: receipt.clone(),
             });
             // No native work is allowed until the creation intent is durable.
-            self.store.save(&mut journal)?;
+            self.publish_journal(&mut journal, next)?;
             match self.backend.create_device(receipt).await {
                 Ok(receipt) => {
                     let device = journal.device.as_mut().expect("creation intent");
@@ -334,6 +335,13 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
             {
                 return Ok(false);
             }
+        }
+        if journal.replacement_pending() {
+            if !self.tunnel_lease_attached() {
+                self.detach_pending_replacement(&mut journal, revoke)
+                    .await?;
+            }
+            return Err(CoordinatorError::ReplacementPending);
         }
         if journal.phase != RecoveryPhase::Clean {
             self.recover_locked_with_egress(&mut journal, revoke)

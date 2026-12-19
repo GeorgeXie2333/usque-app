@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:ui' show Locale;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/app_strings.dart';
+import '../core/operation_uuid.dart';
 import '../core/user_facing_errors.dart';
 import '../models/app_models.dart';
 import '../models/endpoint_subscriptions.dart';
@@ -438,7 +438,7 @@ class AppController extends ChangeNotifier {
 
   @visibleForTesting
   final Future<bool> Function()? onboardingCompletionWriter;
-  String newVpnGateOperationId() => _newUuidV4();
+  String newVpnGateOperationId() => newOperationUuid();
   int get connectionIntent => _connectionIntent;
   Future<VpnGateDirectory> listVpnGate({
     String? countryCode,
@@ -628,6 +628,49 @@ class AppController extends ChangeNotifier {
   bool startOnBoot = false;
   bool closeToTray = true;
   bool trayAvailable = true;
+  int activeTunnelHosts = 0;
+  int _tunnelObservation = 0;
+  bool get supportsTunnelHosting => _engine is TunnelHostClient;
+  Future<Map<String, Object?>> tunnelHostCommand(
+    Map<String, Object?> command, {
+    String token = '',
+    String apiToken = '',
+  }) async {
+    if (!supportsTunnelHosting || _disposed || _clearing) {
+      throw const EngineException('TUNNEL_UNAVAILABLE', 'Cloudflare Tunnel');
+    }
+    final generation = _dataGeneration;
+    final observation = ++_tunnelObservation;
+    final response = await (_engine as TunnelHostClient).tunnelHostCommand(
+      command,
+      token: token,
+      apiToken: apiToken,
+    );
+    if (response['error'] case final String code) {
+      throw EngineException(code, 'Cloudflare Tunnel');
+    }
+    if (_disposed || generation != _dataGeneration || _clearing) {
+      if (command['action'] == 'list') {
+        return const {'hosts': <Map<String, Object?>>[]};
+      }
+      throw const EngineException(
+        'TUNNEL_REVIEW_REQUIRED',
+        'Cloudflare Tunnel',
+      );
+    }
+    if (observation == _tunnelObservation) {
+      if (response['active'] case final int count) _onTunnelCount(count);
+    }
+    return response;
+  }
+
+  void _onTunnelCount(int count) {
+    if (!_disposed && !_clearing && activeTunnelHosts != count) {
+      activeTunnelHosts = count;
+      _notifyListeners();
+    }
+  }
+
   bool hideFromRecents = false;
   bool hideFromRecentsKnown = false;
   bool hideFromRecentsBusy = false;
@@ -908,7 +951,15 @@ class AppController extends ChangeNotifier {
     _ => false,
   };
 
-  UsqueProfile sharedNetwork = UsqueProfile.defaultProfile();
+  UsqueProfile _sharedNetwork = UsqueProfile.defaultProfile();
+  UsqueProfile get sharedNetwork => _sharedNetwork;
+  set sharedNetwork(UsqueProfile value) {
+    // Legacy catalogs can use a full account profile as their shared copy.
+    _sharedNetwork = value.privateNetwork.isEmpty && !value.meshInbound
+        ? value
+        : value.copyWith(privateNetwork: '', meshInbound: false);
+  }
+
   NetworkSettingsState? _acceptedSettings;
   bool _profilesLoaded = false;
   Future<void>? _profileLoadWork;
@@ -969,6 +1020,8 @@ class AppController extends ChangeNotifier {
       subId = sharedNetwork.endpointSubscriptionId;
     }
     return sharedNetwork.copyWith(
+      privateNetwork: zeroTrust ? account.privateNetwork : '',
+      meshInbound: zeroTrust && account.meshInbound,
       id: account.id,
       name: account.name,
       // The Engine keeps the underlying Automatic/Preset/Manual fallback in
@@ -1065,6 +1118,8 @@ class AppController extends ChangeNotifier {
         for (final account in profiles)
           if (account.id == accountProfile.id)
             account.copyWith(
+              privateNetwork: accountProfile.privateNetwork,
+              meshInbound: accountProfile.meshInbound,
               endpointIpv4: accountProfile.endpointIpv4,
               endpointIpv6: accountProfile.endpointIpv6,
               endpointSubscriptionId: accountProfile.endpointSubscriptionId,
@@ -1544,7 +1599,7 @@ class AppController extends ChangeNotifier {
                 );
               }
               _onboardingProfileId = profileId;
-              _onboardingOperationId = _newUuidV4();
+              _onboardingOperationId = newOperationUuid();
               onboardingPhase = OnboardingPhase.submitting;
               _notifyListeners();
               try {
@@ -2659,6 +2714,8 @@ class AppController extends ChangeNotifier {
       return;
     }
     final generation = _updateOperationGeneration;
+    final intent = _connectionIntent;
+    var handedOff = false;
     updatePhase = UpdateOperationPhase.installing;
     updateError = null;
     _notifyListeners();
@@ -2677,19 +2734,56 @@ class AppController extends ChangeNotifier {
       if (_disposed || generation != _updateOperationGeneration) return;
       await flushProfileWrites();
       if (_disposed || generation != _updateOperationGeneration) return;
-      if (snapshot.phase != ConnectionPhase.disconnected) {
-        final disconnected = await _engine.disconnect();
+      const unsafe = EngineException(
+        'UPDATE_DISCONNECT_FAILED',
+        'Usque could not disconnect safely before installing the update.',
+      );
+      if (intent != _connectionIntent) throw unsafe;
+      bool stopped(EngineSnapshot value) =>
+          value.phase == ConnectionPhase.disconnected && !value.pendingCleanup;
+      bool pending(EngineSnapshot value) =>
+          value.phase == ConnectionPhase.disconnecting ||
+          (value.phase == ConnectionPhase.disconnected && value.pendingCleanup);
+      if (!stopped(snapshot) && !pending(snapshot)) {
+        final revision = _snapshotRevision;
+        final reply = await _engine.disconnect();
         if (_disposed || generation != _updateOperationGeneration) return;
-        if (disconnected.phase != ConnectionPhase.disconnected) {
-          throw const EngineException(
-            'UPDATE_DISCONNECT_FAILED',
-            'Usque could not disconnect safely before installing the update.',
-          );
+        if (intent != _connectionIntent) throw unsafe;
+        if (!pending(reply) && !stopped(reply)) throw unsafe;
+        if (_snapshotRevision == revision || !stopped(snapshot)) {
+          snapshot = reply;
+          _notifyListeners();
         }
-        snapshot = disconnected;
+      }
+      final wait = Stopwatch()..start();
+      const limit = Duration(seconds: 5);
+      while (pending(snapshot)) {
+        if (wait.elapsed >= limit || intent != _connectionIntent) throw unsafe;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (_disposed || generation != _updateOperationGeneration) return;
+        if (_snapshotSubscription == null || snapshotStreamDegraded) {
+          await refreshSnapshot(silent: true).timeout(limit - wait.elapsed);
+        }
+      }
+      if (!stopped(snapshot) ||
+          wait.elapsed >= limit ||
+          intent != _connectionIntent) {
+        throw unsafe;
+      }
+      // Always confirm with the owner, even for an apparently idle retry.
+      final revision = _snapshotRevision;
+      final live = await _engine.snapshot().timeout(limit - wait.elapsed);
+      if (_disposed || generation != _updateOperationGeneration) return;
+      if (intent != _connectionIntent) throw unsafe;
+      if (_snapshotRevision == revision) {
+        snapshot = live;
         _notifyListeners();
       }
       if (_disposed || generation != _updateOperationGeneration) return;
+      if (!stopped(live) || !stopped(snapshot) || intent != _connectionIntent) {
+        throw unsafe;
+      }
+      handedOff = true;
       await _engine.installUpdatePackage(
         path: path,
         version: version,
@@ -2698,7 +2792,8 @@ class AppController extends ChangeNotifier {
     }, affectsConnection: false);
     if (!success && !_disposed && generation == _updateOperationGeneration) {
       updateError = lastError;
-      if (package.platform == 'linux') {
+      if (!handedOff || package.platform == 'linux') {
+        // An inconclusive disconnect leaves the verified download retryable.
         // Linux authorization cancellation, a busy package manager or a
         // read-only AppImage location can be retried with the verified file.
         // The maintenance helper independently verifies it again each time.
@@ -3027,6 +3122,7 @@ class AppController extends ChangeNotifier {
           await _onboardingPreferenceWrites;
           await _recentsWork;
           await _engine.clearAllData(confirmed: true);
+          activeTunnelHosts = 0;
           final preferences =
               _preferences ?? await SharedPreferences.getInstance();
           if (!await preferences.clear()) {
@@ -3101,6 +3197,18 @@ class AppController extends ChangeNotifier {
         allowDuringClear: true,
       );
     } finally {
+      if (!success && updateOperationActive) {
+        // The cancelled generation's completion must not edit a later retry.
+        _updateCancellation = null;
+        if (downloadedUpdatePath != null) {
+          updatePhase = UpdateOperationPhase.ready;
+        } else {
+          updateDownloadedBytes = 0;
+          updatePhase = updateResult?.available == true
+              ? UpdateOperationPhase.available
+              : UpdateOperationPhase.idle;
+        }
+      }
       _clearing = false;
       busy = _activeOperations > 0;
       diagnostics.resumeAfterReset();
@@ -3108,6 +3216,16 @@ class AppController extends ChangeNotifier {
       if (!_disposed) {
         if (_engine.supportsSnapshotEvents) await _subscribeToSnapshotEvents();
         if (!success) {
+          if (supportsTunnelHosting) {
+            // Broadcast events emitted while suspended are not replayed.
+            try {
+              await tunnelHostCommand({
+                'action': 'list',
+              }).timeout(const Duration(seconds: 2));
+            } on Object {
+              // Preserve the original reset failure. The stream is also live again.
+            }
+          }
           try {
             await _refreshProfileCatalog();
           } on Object {
@@ -3447,7 +3565,7 @@ class AppController extends ChangeNotifier {
       throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
     }
     final generation = _dataGeneration;
-    final operationId = _newUuidV4();
+    final operationId = newOperationUuid();
     final token = Object();
     _perAppSaveToken = token;
     try {
@@ -3516,7 +3634,7 @@ class AppController extends ChangeNotifier {
       throw const EngineException('PER_APP_UNAVAILABLE', 'Unavailable');
     }
     final generation = _dataGeneration;
-    final operationId = _newUuidV4();
+    final operationId = newOperationUuid();
     final token = Object();
     _perAppSaveToken = token;
     _desktopPerAppRevision = null;
@@ -3683,7 +3801,7 @@ class AppController extends ChangeNotifier {
     if (normalized.isEmpty || normalized.runes.length > 64) {
       return;
     }
-    final id = _newUuidV4();
+    final id = newOperationUuid();
     final added = sharedNetwork.copyWith(id: id, name: normalized);
     profiles = <UsqueProfile>[...profiles, added];
     profileIdentityStates = <String, ProfileIdentityState>{
@@ -3758,7 +3876,10 @@ class AppController extends ChangeNotifier {
   }) async {
     final normalized = name.trim();
     if (normalized.isEmpty || normalized.runes.length > 64) return false;
-    final profile = sharedNetwork.copyWith(id: _newUuidV4(), name: normalized);
+    final profile = sharedNetwork.copyWith(
+      id: newOperationUuid(),
+      name: normalized,
+    );
     final generation = _dataGeneration;
     final imported = method == IdentityProvisioningMethod.importConfig;
     ProfileCatalog? catalog;
@@ -4099,11 +4220,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool canDeleteProfile(String id) {
+    if (!profileWritesAllowed || profiles.length <= 1) return false;
+    if (snapshot.isTransitional) return false;
+    if (!snapshot.isConnected) return true;
+    final running = scenarios.catalog?.appliedAccountId;
+    return scenarios.runtimeConfirmed && running != null && running != id;
+  }
+
   bool deleteProfile(String id) {
-    if (!profileWritesAllowed) return false;
-    if (profiles.length == 1) {
-      return false;
-    }
+    if (!canDeleteProfile(id)) return false;
     profiles = profiles.where((profile) => profile.id != id).toList();
     profileIdentityStates = Map<String, ProfileIdentityState>.from(
       profileIdentityStates,
@@ -4336,6 +4462,10 @@ class AppController extends ChangeNotifier {
     if (event.networkSettings != null) {
       networkSettings.accept(event.networkSettings!);
     }
+    if (event.activeTunnelHosts case final count?) {
+      _tunnelObservation++;
+      _onTunnelCount(count);
+    }
     if (event.endpointSubscriptionProbeProgress case final progress?) {
       endpointSubscriptions.acceptProbeProgress(progress);
     }
@@ -4518,17 +4648,4 @@ class _ConnectionCommand {
       a.tunnelInterfacePresent == b.tunnelInterfacePresent &&
       a.platformLockdown == b.platformLockdown &&
       a.alwaysOn == b.alwaysOn;
-}
-
-String _newUuidV4() {
-  final random = Random.secure();
-  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  final hex = bytes
-      .map((value) => value.toRadixString(16).padLeft(2, '0'))
-      .join();
-  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
-      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
-      '${hex.substring(20)}';
 }

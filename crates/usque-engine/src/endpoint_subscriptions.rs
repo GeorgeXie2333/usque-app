@@ -79,7 +79,7 @@ async fn await_probe_finished(mut finished: tokio::sync::watch::Receiver<bool>) 
     .await;
 }
 
-enum SubscriptionFetchRoute {
+pub(crate) enum SubscriptionFetchRoute {
     Protected(usque_transport::InternalNetwork),
     Physical {
         _permit: tokio::sync::OwnedRwLockReadGuard<()>,
@@ -622,7 +622,9 @@ impl ControlService {
     /// the WARP tunnel; a disconnected Engine may use the physical network only
     /// while no data plane or retained platform protection exists. Every other
     /// phase fails closed instead of leaving the tunnel or Kill Switch.
-    async fn subscription_fetch_route(&self) -> Result<SubscriptionFetchRoute, SubscriptionError> {
+    pub(crate) async fn subscription_fetch_route(
+        &self,
+    ) -> Result<SubscriptionFetchRoute, SubscriptionError> {
         let mut state = self.state.lock().await;
         let phase = state.snapshot().phase;
         let direct = state.disconnected_activity().map(|disconnected| {

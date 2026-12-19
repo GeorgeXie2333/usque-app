@@ -242,6 +242,11 @@ pub trait PrivilegedBackend: Send + Sync {
         (Default::default(), Default::default())
     }
 
+    /// An applied receipt alone cannot establish that a volatile pump is alive.
+    fn packet_session_live(&self, _receipt: &MutationReceipt) -> bool {
+        false
+    }
+
     /// Read-only verification of the durable resources needed for reattachment.
     async fn inspect_tunnel(
         &self,
@@ -702,7 +707,7 @@ where
             device.owner_process_id = caller.process_id;
             device
         });
-        *journal = RecoveryJournal {
+        let next = RecoveryJournal {
             schema_version: crate::journal::JOURNAL_SCHEMA_VERSION,
             replacement: journal
                 .replacement
@@ -722,7 +727,7 @@ where
             pause_deadline_unix_seconds: None,
             steps: Vec::new(),
         };
-        self.store.save(journal)?;
+        self.publish_journal(journal, next)?;
 
         // Complete every fallible, non-blocking interface preparation here.
         // The persistent WFP policy is deliberately deferred until commit,
@@ -778,8 +783,9 @@ where
                 };
             }
         }
-        journal.phase = RecoveryPhase::Prepared;
-        if let Err(error) = self.store.save(journal) {
+        let mut prepared = journal.clone();
+        prepared.phase = RecoveryPhase::Prepared;
+        if let Err(error) = self.publish_journal(journal, prepared) {
             let recovery = self.recover_locked(journal).await;
             return match recovery {
                 Ok(()) => Err(error.into()),
@@ -818,6 +824,7 @@ where
         if journal.owns_ingress() {
             return Err(CoordinatorError::RecoveryBusy);
         }
+        let mut next = journal.clone();
         if journal.owner_process_id != Some(caller.process_id) {
             // Same authenticated Engine/SID takeover follows ResumeTunnel's
             // detached-session boundary, before negotiating a replacement exit.
@@ -830,9 +837,9 @@ where
             {
                 return Err(CoordinatorError::OwnerMismatch);
             }
-            journal.owner_process_id = Some(caller.process_id);
+            next.owner_process_id = Some(caller.process_id);
         }
-        ensure_owner(&journal, operation_id, caller)?;
+        ensure_owner(&next, operation_id, caller)?;
         ensure_operation_kind(&journal, OperationKind::Tunnel)?;
         if !matches!(
             journal.phase,
@@ -848,8 +855,8 @@ where
         // replaced. A stale request must not revoke a successor's probes.
         revoke_probes.await;
         plan.vpn_chain = true;
-        journal.plan = Some(plan.clone());
-        self.store.save(&mut journal)?;
+        next.plan = Some(plan.clone());
+        self.publish_journal(&mut journal, next)?;
         if !self.tunnel_lease_attached() {
             // A retained startup pipe supersedes an earlier orphan watchdog.
             self.tunnel_lease_epoch.fetch_add(1, Ordering::AcqRel);
@@ -941,8 +948,9 @@ where
                     "previous chain requires platform recovery".into(),
                 ));
             }
-            journal.owner_process_id = Some(caller.process_id);
-            self.store.save(&mut journal)?;
+            let mut next = journal.clone();
+            next.owner_process_id = Some(caller.process_id);
+            self.publish_journal(&mut journal, next)?;
         }
         ensure_owner(&journal, operation_id, caller)?;
         if !journal.steps.iter().any(|step| {
@@ -967,13 +975,15 @@ where
                         .restore_step_with_adapter(&journal.steps[index].receipt, adapter.as_ref())
                         .await?;
                 }
-                journal.steps.remove(index);
-                self.store.save(&mut journal)?;
+                let mut next = journal.clone();
+                next.steps.remove(index);
+                self.publish_journal(&mut journal, next)?;
             }
         }
-        journal.phase = RecoveryPhase::Prepared;
-        journal.plan = Some(plan.clone());
-        self.store.save(&mut journal)?;
+        let mut next = journal.clone();
+        next.phase = RecoveryPhase::Prepared;
+        next.plan = Some(plan.clone());
+        self.publish_journal(&mut journal, next)?;
         for kind in [MutationKind::InterfaceConfiguration, MutationKind::Dns] {
             self.apply_new_step(&mut journal, kind, &plan, caller, StepParameter::None)
                 .await?;
@@ -1102,9 +1112,10 @@ where
             self.store.save(&mut journal)?;
             return Ok(journal.clone());
         }
-        journal.steps.remove(index);
+        let mut next = journal.clone();
+        next.steps.remove(index);
         self.packet_session_attached.store(false, Ordering::Release);
-        self.store.save(&mut journal)?;
+        self.publish_journal(&mut journal, next)?;
         Ok(journal.clone())
     }
 
@@ -1168,12 +1179,13 @@ where
         // PID may have died; all other mutation APIs continue requiring the
         // exact owner PID. Persist the new owner before creating volatile
         // handles so a crash cannot leave an unowned resumed transaction.
-        journal.owner_process_id = Some(caller.process_id);
-        if let Some(device) = journal.device.as_mut() {
+        let mut next = journal.clone();
+        next.owner_process_id = Some(caller.process_id);
+        if let Some(device) = next.device.as_mut() {
             device.owner_process_id = caller.process_id;
             device.agent_instance = self.agent_instance;
         }
-        self.store.save(&mut journal)?;
+        self.publish_journal(&mut journal, next)?;
         let handles = self
             .backend
             .resume_packet_session(&adapter, &session, &plan, caller)
@@ -1316,6 +1328,21 @@ where
         Ok(())
     }
 
+    // A replacement owns a separate protection guard. On lease loss retire
+    // only the old process resources and keep the transaction for takeover.
+    async fn detach_pending_replacement(
+        &self,
+        journal: &mut RecoveryJournal,
+        revoke: impl std::future::Future<Output = ()> + Send,
+    ) -> Result<(), CoordinatorError> {
+        let restricted = self.retire_restricted_locked(journal).await;
+        let stopped = self.stop_detached_packet_session(journal).await;
+        revoke.await;
+        restricted?;
+        stopped?;
+        Ok(())
+    }
+
     /// Recovers Prepared, or the narrow post-Commit/pre-lease Active window,
     /// when the Engine connection that owned startup disappears.
     pub async fn recover_orphaned_startup_tunnel(
@@ -1347,6 +1374,11 @@ where
             || self.tunnel_lease_attached.load(Ordering::Acquire)
             || self.tunnel_lease_epoch.load(Ordering::Acquire) != lease_epoch
         {
+            return Ok(false);
+        }
+        if journal.replacement_pending() {
+            self.detach_pending_replacement(&mut journal, revoke_egress)
+                .await?;
             return Ok(false);
         }
         self.recover_locked_with_egress(&mut journal, revoke_egress)
@@ -1413,6 +1445,21 @@ where
         Ok(true)
     }
 
+    fn require_live_packet_session(
+        &self,
+        journal: &RecoveryJournal,
+    ) -> Result<(), CoordinatorError> {
+        let step = journal
+            .steps
+            .iter()
+            .find(|s| s.kind == MutationKind::PacketSession && s.state == MutationState::Applied)
+            .ok_or(CoordinatorError::PacketSessionRequired)?;
+        if !self.packet_session_attached() || !self.backend.packet_session_live(&step.receipt) {
+            return Err(CoordinatorError::PacketSessionNotAttached);
+        }
+        Ok(())
+    }
+
     pub async fn commit(
         &self,
         operation_id: Uuid,
@@ -1434,24 +1481,18 @@ where
                 actual: journal.phase,
             });
         }
-        if !journal.steps.iter().any(|step| {
-            step.kind == MutationKind::PacketSession && step.state == MutationState::Applied
-        }) {
-            return Err(CoordinatorError::PacketSessionRequired);
-        }
+        self.require_live_packet_session(&journal)?;
         let plan = journal.plan.clone().ok_or(CoordinatorError::MissingPlan)?;
         if plan.defer_network_configuration {
             return Err(CoordinatorError::InvalidPlan(
                 "final network configuration is pending".into(),
             ));
         }
-        if let Some(replacement) = journal
-            .replacement
-            .as_mut()
-            .filter(|replacement| replacement.pending())
-        {
-            replacement.phase = crate::journal::ReplacementPhase::Committing;
-            self.store.save(&mut journal)?;
+        if journal.replacement_pending() {
+            let mut next = journal.clone();
+            next.replacement.as_mut().expect("replacement").phase =
+                crate::journal::ReplacementPhase::Committing;
+            self.publish_journal(&mut journal, next)?;
         }
         let mut commit_steps = Vec::with_capacity(2);
         for kind in [
@@ -1484,6 +1525,7 @@ where
             commit_steps.push(MutationKind::DefaultRoutes);
         }
         for kind in commit_steps {
+            self.require_live_packet_session(&journal)?;
             if let Err(error) = self
                 .apply_new_step(&mut journal, kind, &plan, caller, StepParameter::None)
                 .await
@@ -1501,6 +1543,7 @@ where
                 };
             }
         }
+        self.require_live_packet_session(&journal)?;
         // GetState must only acknowledge Active after its journal is durable.
         let mut committed = journal.clone();
         committed.phase = RecoveryPhase::Active;
@@ -1619,12 +1662,13 @@ where
                     actual: receipt.kind(),
                 });
             }
-            journal.steps.push(MutationRecord {
+            let mut next = journal.clone();
+            next.steps.push(MutationRecord {
                 kind: MutationKind::SystemProxy,
                 state: MutationState::Intended,
                 receipt,
             });
-            self.store.save(&mut journal)?;
+            self.publish_journal(&mut journal, next)?;
             let index = journal.steps.len() - 1;
             let applied = match self
                 .backend
@@ -1669,7 +1713,7 @@ where
         } else {
             ensure_clean(&journal)?;
         }
-        *journal = RecoveryJournal {
+        let next = RecoveryJournal {
             schema_version: crate::journal::JOURNAL_SCHEMA_VERSION,
             replacement: None,
             device: journal.device.clone(),
@@ -1686,7 +1730,7 @@ where
             pause_deadline_unix_seconds: None,
             steps: Vec::new(),
         };
-        self.store.save(&mut journal)?;
+        self.publish_journal(&mut journal, next)?;
 
         let receipt = match self
             .backend
@@ -1707,12 +1751,16 @@ where
                 return Err(error.into());
             }
         };
-        journal.steps.push(MutationRecord {
+        let mut next = journal.clone();
+        next.steps.push(MutationRecord {
             kind: MutationKind::SystemProxy,
             state: MutationState::Intended,
             receipt,
         });
-        self.store.save(&mut journal)?;
+        if let Err(error) = self.publish_journal(&mut journal, next) {
+            self.recover_locked(&mut journal).await?;
+            return Err(error.into());
+        }
 
         let applied = match self
             .backend
@@ -1789,13 +1837,26 @@ where
             {
                 return Err(error.into());
             }
-            journal.steps.remove(index);
-            self.store.save(&mut journal)?;
+            let mut next = journal.clone();
+            next.steps.remove(index);
+            self.publish_journal(&mut journal, next)?;
         } else {
             ensure_operation_kind(&journal, OperationKind::SystemProxy)?;
             self.recover_locked(&mut journal).await?;
         }
         Ok(journal.clone())
+    }
+
+    /// Publish ownership, intent and receipt removal only after the exact
+    /// journal is durable. On failure a retry still sees the last receipt.
+    fn publish_journal(
+        &self,
+        journal: &mut RecoveryJournal,
+        mut next: RecoveryJournal,
+    ) -> Result<(), JournalError> {
+        self.store.save(&mut next)?;
+        *journal = next;
+        Ok(())
     }
 
     async fn rollback_appended_system_proxy(
@@ -1809,8 +1870,9 @@ where
             .await;
         match recovery {
             Ok(()) => {
-                journal.steps.remove(index);
-                match self.store.save(journal) {
+                let mut next = journal.clone();
+                next.steps.remove(index);
+                match self.publish_journal(journal, next) {
                     Ok(()) => CoordinatorError::Backend(BackendError::Operation(apply)),
                     Err(error) => CoordinatorError::ApplyAndRecovery {
                         apply,
@@ -1870,12 +1932,13 @@ where
                 actual: receipt.kind(),
             });
         }
-        journal.steps.push(MutationRecord {
+        let mut next = journal.clone();
+        next.steps.push(MutationRecord {
             kind,
             state: MutationState::Intended,
             receipt,
         });
-        self.store.save(journal)?;
+        self.publish_journal(journal, next)?;
 
         let index = journal.steps.len() - 1;
         match self
@@ -2517,6 +2580,7 @@ mod tests {
 
     #[derive(Default)]
     struct MockBackend {
+        pump_exited: AtomicBool,
         restricted: restricted_tests::DeviceProbe,
         replacement_guard: AtomicBool,
         fail_replacement_apply: AtomicBool,
@@ -2545,6 +2609,10 @@ mod tests {
 
     #[async_trait]
     impl PrivilegedBackend for MockBackend {
+        fn packet_session_live(&self, _: &MutationReceipt) -> bool {
+            !self.pump_exited.load(Ordering::Acquire)
+        }
+
         async fn create_restricted_device(
             &self,
             primary: &MutationReceipt,
@@ -5769,5 +5837,198 @@ mod tests {
             step.kind == MutationKind::KillSwitch && step.state == MutationState::Applied
         }));
         assert!(coordinator.packet_session_attached());
+    }
+
+    #[tokio::test]
+    async fn state_audit_sidecar_restore_reply_matches_disk() {
+        let backend = Arc::new(MockBackend::default());
+        let (_directory, coordinator, op, owner) = active_tunnel(backend).await;
+        let settings = SystemProxySettings {
+            proxy_uri: "127.0.0.1:8080".into(),
+            bypass_hosts: vec![],
+        };
+        coordinator
+            .apply_system_proxy(op, settings, owner.clone())
+            .await
+            .unwrap();
+        coordinator.store.fail_next_active_save();
+        assert!(coordinator.restore_system_proxy(op, &owner).await.is_err());
+        let reply = coordinator.restore_system_proxy(op, &owner).await.unwrap();
+        let disk = coordinator.store.load_or_clean().unwrap();
+        let proxy = |j: &RecoveryJournal| {
+            j.steps
+                .iter()
+                .find(|s| s.kind == MutationKind::SystemProxy)
+                .map(|s| s.state)
+        };
+        eprintln!(
+            "sidecar retry after failed save: reply={:?}, disk={:?}",
+            proxy(&reply),
+            proxy(&disk)
+        );
+        assert_eq!(
+            proxy(&reply),
+            proxy(&disk),
+            "successful retry must also retire the receipt on disk"
+        );
+    }
+
+    #[tokio::test]
+    async fn state_audit_sidecar_apply_intent_may_be_retried() {
+        let backend = Arc::new(MockBackend::default());
+        let (_directory, coordinator, op, owner) = active_tunnel(backend).await;
+        let settings = || SystemProxySettings {
+            proxy_uri: "127.0.0.1:8080".into(),
+            bypass_hosts: vec![],
+        };
+        coordinator.store.fail_next_active_save();
+        assert!(
+            coordinator
+                .apply_system_proxy(op, settings(), owner.clone())
+                .await
+                .is_err()
+        );
+        let disk = coordinator.store.load_or_clean().unwrap();
+        let mem = coordinator.state().await;
+        eprintln!(
+            "sidecar after intent storage failure: memory={} disk={}",
+            mem.steps.len(),
+            disk.steps.len()
+        );
+        assert!(
+            disk.steps
+                .iter()
+                .all(|s| s.kind != MutationKind::SystemProxy)
+        );
+        coordinator
+            .apply_system_proxy(op, settings(), owner.clone())
+            .await
+            .expect("no new step was ever started");
+    }
+
+    #[tokio::test]
+    async fn state_audit_standalone_proxy_first_save_fails_before_apply() {
+        let backend = Arc::new(MockBackend::default());
+        let (_directory, coordinator) = coordinator(backend.clone());
+        let settings = || SystemProxySettings {
+            proxy_uri: "127.0.0.1:8080".into(),
+            bypass_hosts: vec![],
+        };
+        let path = coordinator.store.path().to_path_buf();
+        std::fs::create_dir(&path).unwrap();
+        let op = Uuid::new_v4();
+        let result = coordinator
+            .apply_system_proxy(op, settings(), caller())
+            .await;
+        assert!(matches!(result, Err(CoordinatorError::Journal(_))));
+        std::fs::remove_dir(&path).unwrap();
+        assert!(backend.applied.lock().await.is_empty());
+        let disk = coordinator.store.load_or_clean().unwrap().phase;
+        let memory = coordinator.state().await.phase;
+        let retry = coordinator
+            .apply_system_proxy(Uuid::new_v4(), settings(), caller())
+            .await;
+        eprintln!(
+            "initial journal failure before any OS work: disk={disk:?}, memory={memory:?}, subsequent request={:?}",
+            retry.as_ref().err()
+        );
+        assert!(
+            retry.is_ok(),
+            "failed first save must not strand a nonexistent operation"
+        );
+    }
+
+    #[tokio::test]
+    async fn state_audit_resume_failure_must_not_publish_a_new_owner() {
+        let backend = Arc::new(MockBackend::default());
+        let (_dir, old, op, prior_owner) = active_tunnel(Arc::clone(&backend)).await;
+        let store = old.store.clone();
+        let profile = old.state().await.plan.unwrap().profile_id;
+        drop(old);
+        let restarted = AgentCoordinator::open(store.clone(), backend).unwrap();
+        let mut successor = prior_owner.clone();
+        successor.process_id += 1;
+        store.fail_next_active_save();
+        assert!(matches!(
+            restarted.resume_tunnel(op, profile, &successor).await,
+            Err(CoordinatorError::Journal(_))
+        ));
+        let disk = store.load_or_clean().unwrap().owner_process_id;
+        let memory = restarted.state().await.owner_process_id;
+        eprintln!(
+            "resume failed before packet attachment: old owner on disk={} successor in memory={}",
+            disk == Some(prior_owner.process_id),
+            memory == Some(successor.process_id)
+        );
+        assert_eq!(
+            disk, memory,
+            "failed owner save should not publish ownership"
+        );
+    }
+
+    #[tokio::test]
+    async fn recheck_close_save_failure_must_not_allow_commit() {
+        let (dir, c) = coordinator(Arc::new(MockBackend::default()));
+        let op = Uuid::new_v4();
+        let owner = caller();
+        let key = c.acquire_device_lease(&owner).await.unwrap();
+        c.prepare_managed(op, plan(), owner.clone(), key, c.state().await.generation)
+            .await
+            .unwrap();
+        c.open_packet_session(op, MIN_PACKET_RING_CAPACITY, &owner)
+            .await
+            .unwrap();
+        let file = dir.path().join("recovery.json");
+        let saved = dir.path().join("saved");
+        std::fs::rename(&file, &saved).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let close = c.close_packet_session(op, &owner).await;
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&saved, &file).unwrap();
+        assert!(
+            matches!(close, Err(CoordinatorError::Journal(_))),
+            "unexpected close: {close:?}"
+        );
+        assert!(!c.packet_session_attached());
+        let commit = c.commit(op, &owner).await;
+        eprintln!(
+            "close failed to save, attached={}, commit={:?}, disk={:?}",
+            c.packet_session_attached(),
+            commit.as_ref().map(|j| j.phase),
+            c.store.load_or_clean().unwrap().phase
+        );
+        assert!(commit.is_err(), "no real session, commit must be refused");
+    }
+
+    #[tokio::test]
+    async fn recheck_creation_intent_first_save_must_be_retryable() {
+        let (dir, c) = coordinator(Arc::new(MockBackend::default()));
+        let op = Uuid::new_v4();
+        let owner = caller();
+        let key = c.acquire_device_lease(&owner).await.unwrap();
+        let generation = c.state().await.generation;
+        let file = dir.path().join("recovery.json");
+        std::fs::create_dir(&file).unwrap();
+        let prepare = c
+            .prepare_managed(op, plan(), owner.clone(), key, generation)
+            .await;
+        std::fs::remove_dir(&file).unwrap();
+        assert!(
+            matches!(prepare, Err(CoordinatorError::Journal(_))),
+            "unexpected prepare: {prepare:?}"
+        );
+        let before = c.state().await;
+        let retry = c
+            .prepare_managed(op, plan(), owner.clone(), key, generation)
+            .await;
+        eprintln!(
+            "in-memory={:?}, retry={:?}",
+            before.device.map(|d| d.state),
+            retry.as_ref().map(|j| j.phase)
+        );
+        assert!(
+            retry.is_ok(),
+            "failed before create, retry must still be possible"
+        );
     }
 }

@@ -52,6 +52,7 @@ pub(crate) fn tunnel_plan_from_assignment(
     split_dns: bool,
 ) -> agent_v1::TunnelPlan {
     let split_dns = split_dns
+        || !profile.private_network.is_empty()
         || profile.uses_encrypted_warp_dns()
         || profile.chain_enabled()
             && (profile.dns_mode == usque_core::DnsMode::Tunnel
@@ -163,7 +164,7 @@ pub(crate) fn tunnel_plan_from_assignment(
                 .collect()
         },
         split_exclusions: Vec::new(),
-        allow_lan: profile.allow_lan,
+        allow_lan: profile.exclude_lan_from_tun(),
         kill_switch: profile.kill_switch,
         assigned_ipv4: if assigned_ipv4.is_unspecified() {
             String::new()

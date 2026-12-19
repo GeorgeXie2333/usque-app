@@ -622,6 +622,11 @@ async fn failed_intent_write_is_retried_before_native_guard_installation() {
     );
     assert!(!backend.replacement_guard.load(Ordering::Acquire));
     assert!(backend.restored.lock().await.is_empty());
+    assert_eq!(
+        coordinator.state().await,
+        coordinator.store.load_or_clean().unwrap()
+    );
+    assert!(!coordinator.state().await.replacement_pending());
     replace(&coordinator, old, new, target, key).await.unwrap();
     assert!(backend.replacement_guard.load(Ordering::Acquire));
 }
@@ -723,4 +728,129 @@ async fn maintenance_recovery_reports_a_failed_replacement_abort_and_retains_its
     assert_eq!(outcome.failures, Vec::<String>::new());
     assert!(outcome.journal_clean);
     assert!(!backend.replacement_guard.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn recheck_same_replacement_takeover_retry_must_persist_owner() {
+    let backend = Arc::new(MockBackend::default());
+    let (dir, c) = coordinator(backend.clone());
+    let (old, key) = source(&c).await;
+    let new = Uuid::new_v4();
+    let target = plan();
+    replace(&c, old, new, target.clone(), key).await.unwrap();
+    c.open_packet_session(new, MIN_PACKET_RING_CAPACITY, &caller())
+        .await
+        .unwrap();
+    let committed = c.commit(new, &caller()).await.unwrap();
+    assert_eq!(
+        committed.replacement.unwrap().phase,
+        ReplacementPhase::Complete
+    );
+    drop(c);
+    let c = AgentCoordinator::open(JournalStore::new(dir.path().join("recovery.json")), backend)
+        .unwrap();
+    let mut next = caller();
+    next.process_id += 1;
+    let key = c.acquire_device_lease(&next).await.unwrap();
+    let g = c.state().await.generation;
+    c.store.fail_next_active_save();
+    let err = c
+        .replace_tunnel(old, g, new, target.clone(), next.clone(), key, async {})
+        .await;
+    assert!(
+        matches!(err, Err(CoordinatorError::Journal(_))),
+        "unexpected takeover: {err:?}"
+    );
+    let reply = c
+        .replace_tunnel(old, g, new, target, next, key, async {})
+        .await
+        .unwrap();
+    let disk = c.store.load_or_clean().unwrap();
+    assert_eq!(
+        reply.owner_process_id, disk.owner_process_id,
+        "retry reported success for the wrong durable owner"
+    );
+}
+
+#[tokio::test]
+async fn audit3_target_lease_loss_must_allow_recovery() {
+    let (_dir, c) = coordinator(Arc::new(MockBackend::default()));
+    let (old, key) = source(&c).await;
+    c.close_packet_session(old, &caller()).await.unwrap();
+    let new = Uuid::new_v4();
+    replace(&c, old, new, plan(), key).await.unwrap();
+    c.open_packet_session(new, MIN_PACKET_RING_CAPACITY, &caller())
+        .await
+        .unwrap();
+    let epoch = c
+        .release_startup_tunnel_lease(new, &caller())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(c.detach_device_lease(key, &caller()));
+    let r = c.recover_orphaned_startup_tunnel(new, epoch).await;
+    let d = c.retire_orphaned_device(key).await;
+    let mut owner = caller();
+    owner.process_id += 1;
+    let result = c.acquire_device_lease(&owner).await;
+    eprintln!(
+        "orphan={r:?}, device={d:?}, attached={}, takeover={result:?}",
+        c.packet_session_attached()
+    );
+    assert!(result.is_ok());
+}
+
+#[tokio::test]
+async fn audit3_failed_replacement_prepared_must_not_publish() {
+    let (dir, c) = coordinator(Arc::new(MockBackend::default()));
+    let (old, key) = source(&c).await;
+    c.close_packet_session(old, &caller()).await.unwrap();
+    let new = Uuid::new_v4();
+    std::fs::write(dir.path().join("recovery.review-injection"), "prepared").unwrap();
+    assert!(replace(&c, old, new, plan(), key).await.is_err());
+    let ram = c.state().await.phase;
+    let disk = c.store.load_or_clean().unwrap().phase;
+    let allowed = c
+        .open_packet_session(new, MIN_PACKET_RING_CAPACITY, &caller())
+        .await
+        .is_ok();
+    eprintln!("RAM={ram:?}, disk={disk:?}, permitted packet open={allowed}");
+    assert_eq!(ram, disk);
+}
+
+#[tokio::test]
+async fn audit3_failed_recovering_save_must_preserve_detach() {
+    let (dir, c) = coordinator(Arc::new(MockBackend::default()));
+    let (old, key) = source(&c).await;
+    c.acquire_tunnel_lease(old, &caller()).await.unwrap();
+    std::fs::write(dir.path().join("recovery.review-injection"), "restore").unwrap();
+    assert!(replace(&c, old, Uuid::new_v4(), plan(), key).await.is_err());
+    assert!(!dir.path().join("recovery.review-injection").exists());
+    let loss = c.detach_tunnel_lease(old, &caller()).await.unwrap();
+    eprintln!(
+        "detached={}, attached={}",
+        loss.is_some(),
+        c.packet_session_attached()
+    );
+    assert!(loss.is_some() && !c.packet_session_attached());
+}
+
+#[tokio::test]
+async fn exited_native_pump_is_not_commit_authority() {
+    let backend = Arc::new(MockBackend::default());
+    let (_dir, c) = coordinator(backend.clone());
+    let (old, key) = source(&c).await;
+    c.close_packet_session(old, &caller()).await.unwrap();
+    let new = Uuid::new_v4();
+    replace(&c, old, new, plan(), key).await.unwrap();
+    c.open_packet_session(new, MIN_PACKET_RING_CAPACITY, &caller())
+        .await
+        .unwrap();
+    backend.pump_exited.store(true, Ordering::Release);
+    assert!(matches!(
+        c.commit(new, &caller()).await,
+        Err(CoordinatorError::PacketSessionNotAttached)
+    ));
+    assert_eq!(c.state().await.phase, RecoveryPhase::Prepared);
+    assert!(backend.replacement_guard.load(Ordering::Acquire));
 }

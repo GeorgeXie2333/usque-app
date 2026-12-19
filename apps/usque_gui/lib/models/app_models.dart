@@ -1016,6 +1016,8 @@ class ProfileIdentityStatus {
     this.cleanupPending = false,
     this.provider = IdentityProvider.consumer,
     this.organization = '',
+    this.assignedIpv4 = '',
+    this.assignedIpv6 = '',
     this.registeredEndpointIpv4 = '',
     this.registeredEndpointIpv6 = '',
   });
@@ -1026,6 +1028,8 @@ class ProfileIdentityStatus {
   final bool cleanupPending;
   final IdentityProvider provider;
   final String organization;
+  final String assignedIpv4;
+  final String assignedIpv6;
   final String registeredEndpointIpv4;
   final String registeredEndpointIpv6;
 }
@@ -1241,6 +1245,8 @@ class UsqueProfile {
     this.transport = TransportPolicy.automatic,
     this.dataPlane = DataPlaneMode.connectIp,
     this.congestionControl = CongestionControlAlgorithm.cubic,
+    this.privateNetwork = '',
+    this.meshInbound = false,
     this.masqueConnections = defaultMasqueConnections,
     this.tlsFingerprint = TlsFingerprint.chrome155,
     this.ipPolicy = IpPolicy.automatic,
@@ -1286,6 +1292,8 @@ class UsqueProfile {
   final TransportPolicy transport;
   final DataPlaneMode dataPlane;
   final CongestionControlAlgorithm congestionControl;
+  final String privateNetwork;
+  final bool meshInbound;
   final int masqueConnections;
   final TlsFingerprint tlsFingerprint;
   final IpPolicy ipPolicy;
@@ -1349,6 +1357,7 @@ class UsqueProfile {
     return copyWith(
       congestionControl: CongestionControlAlgorithm.cubic,
       masqueConnections: defaultMasqueConnections,
+      meshInbound: false,
       tlsFingerprint: TlsFingerprint.chrome155,
       transport: TransportPolicy.automatic,
       dataPlane: DataPlaneMode.connectIp,
@@ -1379,6 +1388,8 @@ class UsqueProfile {
     TransportPolicy? transport,
     DataPlaneMode? dataPlane,
     CongestionControlAlgorithm? congestionControl,
+    String? privateNetwork,
+    bool? meshInbound,
     int? masqueConnections,
     TlsFingerprint? tlsFingerprint,
     IpPolicy? ipPolicy,
@@ -1422,6 +1433,8 @@ class UsqueProfile {
       transport: transport ?? this.transport,
       dataPlane: dataPlane ?? this.dataPlane,
       congestionControl: congestionControl ?? this.congestionControl,
+      privateNetwork: privateNetwork ?? this.privateNetwork,
+      meshInbound: meshInbound ?? this.meshInbound,
       masqueConnections: masqueConnections ?? this.masqueConnections,
       tlsFingerprint: tlsFingerprint ?? this.tlsFingerprint,
       ipPolicy: ipPolicy ?? this.ipPolicy,
@@ -1467,6 +1480,8 @@ class UsqueProfile {
       'vpn_gate': vpnGate.toMap(),
       if (chainExit != null) 'chain_exit': chainExit!.toMap(),
       'congestion_control': congestionControl.name,
+      if (privateNetwork.isNotEmpty) 'private_network': privateNetwork,
+      if (meshInbound) 'mesh_inbound': true,
       'masque_connections': masqueConnections,
       'tls_fingerprint': tlsFingerprint.wireName,
       'ip_policy': ipPolicy.name,
@@ -1567,6 +1582,8 @@ class UsqueProfile {
           ? TlsFingerprint.fromWire(map['tls_fingerprint']) ??
                 (throw const FormatException('Invalid tls_fingerprint'))
           : TlsFingerprint.chrome155,
+      privateNetwork: map['private_network'] as String? ?? '',
+      meshInbound: map['mesh_inbound'] == true,
       masqueConnections: map.containsKey('masque_connections')
           ? _boundedInt(map, 'masque_connections', 1, maxMasqueConnections)
           : defaultMasqueConnections,
@@ -2547,6 +2564,8 @@ class EngineCapabilities {
     this.automaticEndpoints = false,
     this.endpointPresets = false,
     this.continuousConnection = false,
+    this.zeroTrustPrivateNetwork = false,
+    this.meshInbound = false,
     this.zeroTrustEndpointEditing = false,
     this.chainOpenvpnMultiEndpoint = false,
     this.vpnGatePoolFavorites = false,
@@ -2613,6 +2632,8 @@ class EngineCapabilities {
       64 << 20,
     ),
     continuousConnection: map['continuous_connection'] == true,
+    zeroTrustPrivateNetwork: map['zero_trust_private_network'] == true,
+    meshInbound: map['mesh_inbound'] == true,
     zeroTrustEndpointEditing: map['zero_trust_endpoint_editing'] == true,
     chainOpenvpnMultiEndpoint: map['chain_openvpn_multi_endpoint'] == true,
     vpnGatePoolFavorites: map['vpn_gate_pool_favorites'] == true,
@@ -2667,6 +2688,8 @@ class EngineCapabilities {
   final bool endpointPresets;
   final bool continuousConnection;
   final bool connectionScenarios;
+  final bool zeroTrustPrivateNetwork;
+  final bool meshInbound;
   final bool zeroTrustEndpointEditing;
   final bool networkQuality;
   final bool vpnGateTcp;
@@ -2756,6 +2779,8 @@ class EngineCapabilities {
           automaticEndpoints == other.automaticEndpoints &&
           endpointPresets == other.endpointPresets &&
           continuousConnection == other.continuousConnection &&
+          zeroTrustPrivateNetwork == other.zeroTrustPrivateNetwork &&
+          meshInbound == other.meshInbound &&
           zeroTrustEndpointEditing == other.zeroTrustEndpointEditing &&
           chainOpenvpnMultiEndpoint == other.chainOpenvpnMultiEndpoint &&
           vpnGatePoolFavorites == other.vpnGatePoolFavorites &&
@@ -2818,6 +2843,8 @@ class EngineCapabilities {
       automaticEndpoints,
       endpointPresets,
       continuousConnection,
+      zeroTrustPrivateNetwork,
+      meshInbound,
       zeroTrustEndpointEditing,
     ),
     chainOpenvpnMultiEndpoint,
@@ -2988,6 +3015,7 @@ class L4Snapshot {
 
 class EngineSnapshot {
   const EngineSnapshot({
+    this.pendingCleanup = false,
     this.adsRuleRevision = '',
     this.endpointSource,
     this.vpnGate = const VpnGateStatus(),
@@ -3021,6 +3049,7 @@ class EngineSnapshot {
   final String adsRuleRevision;
   final String? endpointSource;
   final ConnectionPhase phase;
+  final bool pendingCleanup;
   final VpnGateStatus vpnGate;
   final ChainExitStatus chainExit;
   final CongestionControlAlgorithm? sessionCongestionControl;
@@ -3093,6 +3122,7 @@ class EngineSnapshot {
       adsRuleRevision: map['ads_rule_revision'] as String? ?? '',
       endpointSource: map['endpoint_source'] as String?,
       phase: parsePhase(map['phase'] as String?),
+      pendingCleanup: map['pending_cleanup'] == true,
       dataPlane: DataPlaneMode.fromWire(map['data_plane']),
       l4: map['l4'] is Map ? L4Snapshot.fromMap(map['l4'] as Map) : null,
       chainExit: ChainExitStatus.fromMap(
@@ -3181,6 +3211,7 @@ class EngineSnapshot {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is EngineSnapshot &&
+            pendingCleanup == other.pendingCleanup &&
             adsRuleRevision == other.adsRuleRevision &&
             endpointSource == other.endpointSource &&
             sessionCongestionControl == other.sessionCongestionControl &&
@@ -3214,6 +3245,7 @@ class EngineSnapshot {
   @override
   int get hashCode => Object.hashAll(<Object?>[
     adsRuleRevision,
+    pendingCleanup,
     endpointSource,
     sessionCongestionControl,
     dataPlane,

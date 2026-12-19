@@ -112,6 +112,15 @@ impl WindowsBackend {
 
 #[async_trait]
 impl PrivilegedBackend for WindowsBackend {
+    fn packet_session_live(&self, receipt: &MutationReceipt) -> bool {
+        lock_resources(&self.inner).is_ok_and(|resources| {
+            resources
+                .pump
+                .as_ref()
+                .is_some_and(|owned| owned.matches(receipt) && owned.pump.is_live())
+        })
+    }
+
     async fn plan_replacement_guard(
         &self,
         plan: &crate::journal::ReplacementGuardPlan,
@@ -261,7 +270,7 @@ impl PrivilegedBackend for WindowsBackend {
                 if *adapter_guid==grant.primary.device_id&&*interface_luid!=0)
             || pump.session_id != grant.session_id
             || grant.session_id.is_nil()
-            || pump.pump.terminal_error().is_some()
+            || !pump.pump.is_live()
         {
             return Err(BackendError::AdapterIdentity);
         }

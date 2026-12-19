@@ -114,7 +114,15 @@ impl MacSocketProtector {
                     availability: PhysicalNetworkAvailability::Offline,
                 });
         let unchanged = current && value.generation == self.fence.network;
-        self.physical.send_replace(value);
+        // Status heartbeats are not network transitions. A spurious watch
+        // publication would permanently revoke every live Tunnel permit.
+        self.physical.send_if_modified(|previous| {
+            if *previous == value {
+                return false;
+            }
+            *previous = value;
+            true
+        });
         unchanged
     }
     async fn open(
@@ -125,6 +133,8 @@ impl MacSocketProtector {
         generation: u64,
     ) -> Result<(std::os::fd::OwnedFd, DirectEgressLease, SocketAddr), String> {
         let purpose = match purpose {
+            PhysicalSocketPurpose::TunnelEdge => p::MacosSocketPurpose::TunnelEdge,
+            PhysicalSocketPurpose::TunnelOrigin => p::MacosSocketPurpose::TunnelOrigin,
             PhysicalSocketPurpose::Masque => p::MacosSocketPurpose::Masque,
             PhysicalSocketPurpose::BootstrapDns => p::MacosSocketPurpose::BootstrapDns,
             PhysicalSocketPurpose::Direct | PhysicalSocketPurpose::DirectDns => {
@@ -132,6 +142,20 @@ impl MacSocketProtector {
             }
             PhysicalSocketPurpose::Control => p::MacosSocketPurpose::Control,
         };
+        if matches!(
+            purpose,
+            p::MacosSocketPurpose::TunnelEdge | p::MacosSocketPurpose::TunnelOrigin
+        ) {
+            let physical = self.physical.subscribe();
+            let (socket, lease, local) = self
+                .open_with_purpose(remote, protocol, purpose, generation)
+                .await?;
+            return Ok((
+                socket,
+                DirectEgressLease::hold_observed_for_generation(lease, generation, physical),
+                local,
+            ));
+        }
         self.open_with_purpose(remote, protocol, purpose, generation)
             .await
     }

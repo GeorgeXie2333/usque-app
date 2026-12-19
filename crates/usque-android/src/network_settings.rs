@@ -381,7 +381,7 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
             // A node request may have been admitted after the service's first
             // stop barrier. Join it under the same epoch lock before replacing
             // the owner, so its async preparation cannot publish into that owner.
-            if !crate::vpngate::cancel_refresh() {
+            if !crate::vpngate::reset_catalogue() {
                 return Err("VPN_GATE_CLEANUP_PENDING".into());
             }
             crate::endpoint_subscriptions::signal_cancel();

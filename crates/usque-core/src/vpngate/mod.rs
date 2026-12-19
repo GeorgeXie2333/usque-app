@@ -602,6 +602,40 @@ struct CacheRecord {
 pub struct CatalogueStore {
     directory: PathBuf,
 }
+pub(crate) fn clear_catalogue(root: &Path) -> std::io::Result<()> {
+    let _writer = favorites::STORE_WRITE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    use crate::storage::{cache_directory_exists, clear_cache_files};
+    let dir = CatalogueStore::new(root).directory;
+    if !cache_directory_exists(&dir)? {
+        return Ok(());
+    }
+    for category in ["selected", "prepared", "preparing", "objects"] {
+        clear_cache_files(&dir.join(category), |name| owned_node_file(category, name))?;
+    }
+    clear_cache_files(&dir, |name| {
+        matches!(
+            name,
+            "directory.json" | "pool-cache.json" | "favorites.json"
+        )
+    })
+}
+
+fn owned_node_file(category: &str, name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".json") else {
+        return false;
+    };
+    match category {
+        "objects" => valid_hash(stem),
+        "preparing" => uuid::Uuid::parse_str(stem).is_ok(),
+        "selected" | "prepared" => stem
+            .split_once('-')
+            .is_some_and(|(id, hash)| valid_hash(id) && valid_hash(hash)),
+        _ => false,
+    }
+}
+
 impl CatalogueStore {
     pub fn new(cache_directory: &Path) -> Self {
         Self {

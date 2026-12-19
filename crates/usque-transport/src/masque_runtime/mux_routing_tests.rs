@@ -77,7 +77,7 @@ async fn hot_reject_preserves_live_tcp_but_blocks_reuse_after_close() {
                 tun_sink,
                 &task_cancel,
                 NetworkQualityTelemetry::default(),
-                Arc::default(),
+                PacketMuxTable::with_traffic_policy(Arc::default()),
             )
             .await;
         }));
@@ -147,4 +147,92 @@ async fn hot_reject_preserves_live_tcp_but_blocks_reuse_after_close() {
             .unwrap()
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn mesh_server_syn_reaches_tun_and_syn_ack_returns_on_the_same_port() {
+    let (mut tunnel, mut wire, from_peer) = ManagedTunnelRuntime::packet_mux_test_channels(8);
+    let (mut tun, raw, tx) = test_tun_io(8, 8);
+    let (sink, _watch) = watch::channel(Some(tx));
+    let (pipes, _proxy) = WakingPipe::bounded(4);
+    let cancel = CancellationToken::new();
+    let mut profile = crate::geo_direct::routing_test_profile(&[(
+        "100.96.0.0/12",
+        usque_core::RoutingAction::Direct,
+    )]);
+    profile.mesh_inbound = true;
+    let geo = Arc::new(
+        GeoDirectPolicy::disabled()
+            .with_custom_rules(&profile)
+            .unwrap(),
+    );
+    let local = "100.96.2.3".parse::<std::net::Ipv4Addr>().unwrap();
+    let peer = "100.96.2.4".parse::<std::net::IpAddr>().unwrap();
+    assert_eq!(geo.route_ip(peer), crate::geo_direct::GeoRoute::Tunnel);
+    let flows =
+        PacketMuxTable::default().with_mesh((local, std::net::Ipv6Addr::UNSPECIFIED), geo.clone());
+    let (router, incoming) = DirectGatewayRouter::start(
+        &profile,
+        geo,
+        crate::socket::noop_socket_protector(),
+        Arc::default(),
+        None,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    let task_cancel = cancel.clone();
+    let task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        run_packet_mux(
+            &mut tunnel,
+            pipes,
+            raw,
+            DirectGatewayMux { router, incoming },
+            sink,
+            &task_cancel,
+            NetworkQualityTelemetry::default(),
+            flows,
+        )
+        .await;
+    }));
+    let packet = |inbound: bool, flags: u8| {
+        let (src, dst, src_port, dst_port) = if inbound {
+            (peer, local.into(), 51000_u16, 8080_u16)
+        } else {
+            (local.into(), peer, 8080, 51000)
+        };
+        let mut body = vec![0; 20];
+        body[0..2].copy_from_slice(&src_port.to_be_bytes());
+        body[2..4].copy_from_slice(&dst_port.to_be_bytes());
+        body[12] = 0x50;
+        body[13] = flags;
+        crate::l4::tun_wire::ip_packet(src, dst, 6, body)
+    };
+    // An unsolicited ACK cannot precede the SYN. After the host replies the
+    // same ACK belongs to the normal TUN mapping.
+    for flags in [0x10, 0x02] {
+        let data = packet(true, flags);
+        let n = data.len();
+        from_peer.send(PacketBatch::single(data), n).await.unwrap();
+    }
+    let wait = Duration::from_secs(2);
+    assert_eq!(
+        timeout(wait, tun.receive_packet()).await.unwrap().unwrap(),
+        packet(true, 2)
+    );
+    let syn_ack = packet(false, 0x12);
+    tun.send_owned_packet(syn_ack.clone()).await.unwrap();
+    let forwarded = timeout(wait, wire.recv()).await.unwrap().unwrap();
+    assert_eq!(&forwarded[20..], &syn_ack[20..]);
+    let ack = packet(true, 0x10);
+    from_peer
+        .send(PacketBatch::single(ack.clone()), ack.len())
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(wait, tun.receive_packet()).await.unwrap().unwrap(),
+        ack
+    );
+    cancel.cancel();
+    timeout(wait, task).await.unwrap().unwrap();
 }

@@ -151,6 +151,7 @@ struct Transaction {
     cipher: Arc<dyn ProfileCipher>,
     backend: Arc<dyn Backend>,
     journal: Option<Journal>,
+    sync_pending: bool,
     _lease: File,
 }
 
@@ -226,6 +227,7 @@ impl LinuxSystemProxyGuard {
                 cipher,
                 backend,
                 journal: None,
+                sync_pending: false,
             };
             transaction.load()?;
             transaction.restore()
@@ -274,6 +276,7 @@ impl Transaction {
             cipher,
             backend,
             journal: None,
+            sync_pending: false,
         };
         transaction.load()?;
         transaction.restore()?;
@@ -375,6 +378,9 @@ impl Transaction {
     }
 
     fn restore(&mut self) -> io::Result<()> {
+        if self.sync_pending {
+            return self.finish_removal();
+        }
         let Some(journal) = self.journal.as_ref() else {
             return Ok(());
         };
@@ -408,7 +414,15 @@ impl Transaction {
             return Err(error);
         }
         fs::remove_file(&self.path)?;
+        self.sync_pending = true;
+        self.finish_removal()
+    }
+
+    fn finish_removal(&mut self) -> io::Result<()> {
+        // Unlink succeeded. A retry must not repeat OS writes or unlink a
+        // successor that now occupies this path.
         File::open(self.path.parent().ok_or_else(failed)?)?.sync_all()?;
+        self.sync_pending = false;
         self.journal = None;
         Ok(())
     }
@@ -764,6 +778,33 @@ mod tests {
         assert!(!values.contains_key("mode"));
         assert!(!path.exists());
     }
+    #[test]
+    fn retry_after_unlink_only_syncs_the_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("journal");
+        let backend = Arc::new(FakeBackend {
+            values: Mutex::default(),
+            fail_key: None,
+        });
+        let mut transaction = Transaction::start(
+            path.clone(),
+            Arc::new(TestCipher),
+            backend,
+            Desktop::Gnome,
+            "127.0.0.1:8080".parse().unwrap(),
+        )
+        .unwrap();
+        fs::remove_file(&path).unwrap();
+        transaction.sync_pending = true;
+        transaction.path = directory.path().join("absent/journal");
+        assert!(transaction.restore().is_err());
+        transaction.path = path.clone();
+        fs::write(&path, b"successor").unwrap();
+        transaction.restore().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"successor");
+        assert!(transaction.journal.is_none());
+    }
+
     #[test]
     fn every_apply_failure_restores_the_successful_prefix() {
         for (key, _) in desired(Desktop::Gnome, "127.0.0.1:8080".parse().unwrap()) {

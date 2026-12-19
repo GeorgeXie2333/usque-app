@@ -133,6 +133,10 @@ class ControlCodec {
     }
     writer.enumeration(26, profile.tlsFingerprint.protoValue);
     writer.optionalUnsigned(27, profile.masqueConnections);
+    if (profile.meshInbound) writer.boolean(29, true);
+    if (profile.privateNetwork.isNotEmpty) {
+      writer.string(28, profile.privateNetwork);
+    }
     writer.message(17, directDns.takeBytes());
     if (profile.warpDns != const WarpDnsSettings()) {
       writer.message(24, warpDns.takeBytes());
@@ -174,7 +178,11 @@ class ControlCodec {
     return writer.takeBytes();
   }
 
-  ControlResponse decodeResponse(Uint8List frame, String expectedRequestId) {
+  ControlResponse decodeResponse(
+    Uint8List frame,
+    String expectedRequestId, {
+    bool requireEmptyAck = false,
+  }) {
     try {
       if (frame.length < 4) {
         throw const EngineException(
@@ -207,6 +215,7 @@ class ControlCodec {
       Map<String, Object?>? warpWireguard;
       Map<String, Object?>? scenario;
       Map<String, Object?>? endpointSubscription;
+      Map<String, Object?>? tunnelHost;
       ProtonVpnResult? protonVpn;
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
@@ -214,9 +223,21 @@ class ControlCodec {
       DesktopPerAppStatus? perAppStatus;
       DesktopAppPage? installedApps;
       var payloadCount = 0;
+      var emptyAck = false;
       while (!reader.isDone) {
         final field = reader.field();
-        if (field.number >= 10 && field.number <= 34) payloadCount++;
+        // ControlResponse.oneof uses consecutive fields through tunnel_host.
+        // Only a reset needs to reject an unknown future payload as well.
+        if (field.number >= 10 && (requireEmptyAck || field.number <= 35)) {
+          payloadCount++;
+        }
+        if (requireEmptyAck && field.number == 1 && requestId != null) {
+          throw const FormatException('Duplicate reset response ID');
+        }
+        if (requireEmptyAck && field.number == 10) {
+          emptyAck = reader.message(field).isDone;
+          continue;
+        }
         switch (field.number) {
           case 1:
             requestId = reader.string(field);
@@ -264,6 +285,8 @@ class ControlCodec {
             perAppDraft = _decodeDesktopPerAppDraft(reader.message(field));
           case 34:
             perAppStatus = _decodeDesktopPerAppStatus(reader.message(field));
+          case 35:
+            tunnelHost = _decodeChainJson(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -291,11 +314,13 @@ class ControlCodec {
           retryable: error.retryable,
         );
       }
-      if ((perAppDraft != null ||
-              installedApps != null ||
-              perAppStatus != null) &&
-          payloadCount != 1) {
-        throw const FormatException('Conflicting desktop per-app payloads');
+      if (requireEmptyAck && (!emptyAck || payloadCount != 1)) {
+        throw const FormatException(
+          'Missing or conflicting reset acknowledgement',
+        );
+      }
+      if (payloadCount > 1) {
+        throw const FormatException('Conflicting control response payloads');
       }
       return ControlResponse(
         snapshot,
@@ -313,6 +338,7 @@ class ControlCodec {
         warpWireguard: warpWireguard,
         scenario: scenario,
         endpointSubscription: endpointSubscription,
+        tunnelHost: tunnelHost,
         protonVpn: protonVpn,
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
@@ -354,6 +380,7 @@ class ControlCodec {
       var diagnosticsChanged = false;
       NetworkSettingsState? networkSettings;
       Map<String, Object?>? endpointSubscriptionProbeProgress;
+      int? activeTunnelHosts;
       while (!envelope.isDone) {
         final field = envelope.field();
         switch (field.number) {
@@ -421,6 +448,17 @@ class ControlCodec {
             endpointSubscriptionProbeProgress = _decodeChainJson(
               envelope.message(field),
             );
+          case 27:
+            final message = envelope.message(field);
+            activeTunnelHosts = 0;
+            while (!message.isDone) {
+              final item = message.field();
+              if (item.number == 1) {
+                activeTunnelHosts = message.varint(item);
+              } else {
+                message.skip(item);
+              }
+            }
           default:
             envelope.skip(field);
         }
@@ -434,6 +472,7 @@ class ControlCodec {
         networkQuality: networkQuality,
         capabilities: capabilities,
         endpointSubscriptionProbeProgress: endpointSubscriptionProbeProgress,
+        activeTunnelHosts: activeTunnelHosts,
       );
     } on FormatException catch (error) {
       throw _invalidIpcResponse(error);
@@ -470,6 +509,7 @@ class ControlResponse {
     this.warpWireguard,
     this.scenario,
     this.endpointSubscription,
+    this.tunnelHost,
     this.protonVpn,
     this.initialIdentityState,
     this.sensitiveClipboard,
@@ -493,6 +533,7 @@ class ControlResponse {
   final Map<String, Object?>? warpWireguard;
   final Map<String, Object?>? scenario;
   final Map<String, Object?>? endpointSubscription;
+  final Map<String, Object?>? tunnelHost;
   final ProtonVpnResult? protonVpn;
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;
@@ -1053,6 +1094,8 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
         var cleanupPending = false;
         var provider = IdentityProvider.consumer;
         var organization = '';
+        var assignedIpv4 = '';
+        var assignedIpv6 = '';
         var registeredEndpointIpv4 = '';
         var registeredEndpointIpv6 = '';
         while (!status.isDone) {
@@ -1085,6 +1128,10 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
               registeredEndpointIpv4 = status.string(statusField);
             case 9:
               registeredEndpointIpv6 = status.string(statusField);
+            case 10:
+              assignedIpv4 = status.string(statusField);
+            case 11:
+              assignedIpv6 = status.string(statusField);
             default:
               status.skip(statusField);
           }
@@ -1098,6 +1145,8 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
             cleanupPending: cleanupPending,
             provider: provider,
             organization: organization,
+            assignedIpv4: assignedIpv4,
+            assignedIpv6: assignedIpv6,
             registeredEndpointIpv4: registeredEndpointIpv4,
             registeredEndpointIpv6: registeredEndpointIpv6,
           );
@@ -1139,6 +1188,8 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
   var disableQuic = false;
   var congestionControl = defaults.congestionControl;
   var tlsFingerprint = defaults.tlsFingerprint;
+  var privateNetwork = '';
+  var meshInbound = false;
   var masqueConnections = UsqueProfile.defaultMasqueConnections;
   var ipPolicy = defaults.ipPolicy;
   var endpointIpv4 = defaults.endpointIpv4;
@@ -1284,6 +1335,10 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
         congestionControl = value == 0
             ? CongestionControlAlgorithm.cubic
             : _decodeCongestionControl(value);
+      case 28:
+        privateNetwork = reader.string(field);
+      case 29:
+        meshInbound = reader.varint(field) != 0;
       case 27:
         masqueConnections = reader.varint(field);
         if (masqueConnections < 1 ||
@@ -1327,6 +1382,8 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
     disableQuic: disableQuic,
     congestionControl: congestionControl,
     tlsFingerprint: tlsFingerprint,
+    privateNetwork: privateNetwork,
+    meshInbound: meshInbound,
     masqueConnections: masqueConnections,
     ipPolicy: ipPolicy,
     endpointIpv4: endpointIpv4,
@@ -2162,6 +2219,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var networkQuality = false;
   var encryptedDirectDns = false;
   var encryptedWarpDns = false;
+  var zeroTrustPrivateNetwork = false;
+  var meshInbound = false;
   var zeroTrustEndpointEditing = false;
   var quicMigration = false;
   var automaticPmtu = false;
@@ -2255,6 +2314,10 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         encryptedWarpDns = reader.varint(field) != 0;
       case 45:
         zeroTrustEndpointEditing = reader.varint(field) != 0;
+      case 69:
+        zeroTrustPrivateNetwork = reader.varint(field) != 0;
+      case 70:
+        meshInbound = reader.varint(field) != 0;
       case 40:
         chainSocks5Proxy = reader.varint(field) != 0;
       case 38:
@@ -2349,6 +2412,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     networkQuality: networkQuality,
     encryptedDirectDns: encryptedDirectDns,
     encryptedWarpDns: encryptedWarpDns,
+    zeroTrustPrivateNetwork: zeroTrustPrivateNetwork,
+    meshInbound: meshInbound,
     zeroTrustEndpointEditing: zeroTrustEndpointEditing,
     quicMigration: quicMigration,
     automaticPmtu: automaticPmtu,

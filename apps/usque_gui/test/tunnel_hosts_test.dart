@@ -1,0 +1,145 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:usque/screens/tunnel_hosts_screen.dart';
+import 'package:usque/services/engine_client.dart';
+import 'package:usque/state/app_controller.dart';
+
+import 'endpoint_selection_test.dart' show EndpointEngine, screen;
+import 'ui_workflow_test.dart' show workflowHost;
+
+class _HostEngine extends EndpointEngine implements TunnelHostClient {
+  Completer<Map<String, Object?>>? pendingList;
+  final hostCalls = <String>[];
+  final host = <String, Object?>{
+    'id': 'host-1',
+    'revision': 2,
+    'name': 'Docs',
+    'kind': 'public',
+    'hostname': 'docs.example.org',
+    'origin': '127.0.0.1:3100',
+    'https': false,
+    'account': '',
+    'zone': '',
+    'managed': false,
+    'tunnel_id': 'test-tunnel',
+    'egress': 'warp',
+  };
+  @override
+  Future<Map<String, Object?>> tunnelHostCommand(
+    Map<String, Object?> command, {
+    String token = '',
+    String apiToken = '',
+  }) async {
+    expect(token, isEmpty);
+    expect(apiToken, isEmpty);
+    hostCalls.add(command['action']! as String);
+    switch (command['action']) {
+      case 'list':
+        if (pendingList != null) return pendingList!.future;
+        return {
+          'hosts': [
+            {
+              'draft': host,
+              'status': {'phase': 'stopped', 'protocol': ''},
+              'journal': false,
+            },
+          ],
+          'installed': true,
+          'active': 0,
+        };
+      case 'review':
+        expect(command['purpose'], 'start');
+        return {'draft': host, 'approval': 'receipt', 'sha256': 'abc'};
+      case 'start':
+        expect(command['id'], 'host-1');
+        expect(command['revision'], 2);
+        expect(command['approval'], 'receipt');
+        return {};
+      default:
+        throw StateError('Unexpected request');
+    }
+  }
+}
+
+void main() {
+  testWidgets('audit3 no editor with a permanently missing epoch', (
+    tester,
+  ) async {
+    final engine = _HostEngine()
+      ..pendingList = Completer<Map<String, Object?>>();
+    final app = await screen(tester, engine);
+    await tester.pumpWidget(
+      workflowHost(
+        app,
+        dark: false,
+        scale: 1,
+        home: TunnelHostsScreen(controller: app),
+      ),
+    );
+    await tester.pump();
+    final button = find.ancestor(
+      of: find.text(app.strings.get('tunnelHost')),
+      matching: find.byWidgetPredicate((w) => w is FilledButton),
+    );
+    final enabled = tester.widget<FilledButton>(button.first).onPressed != null;
+    engine.pendingList!.complete({'hosts': [], 'active': 0, 'epoch': 'fresh'});
+    await tester.pumpAndSettle();
+    expect(enabled, false, reason: 'opening now captures null epoch');
+  });
+  test('port ranges are explicit and naked addresses mean one host', () {
+    final rules = parseTunnelRules('10.0.0.2 TCP 22\nfd00::1 udp 1000-2000');
+    expect(rules.first['cidr'], '10.0.0.2/32');
+    expect(rules.last['cidr'], 'fd00::1/128');
+    expect(rules.last['last'], 2000);
+    for (final line in [
+      '',
+      '10.0.0.1 TCP',
+      '10.0.0.1 ANY 53',
+      '10.0.0.1 TCP 1-65535',
+      '10.0.0.1 UDP 0',
+      '10.0.0.1 UDP 6-5',
+    ]) {
+      expect(() => parseTunnelRules(line), throwsFormatException);
+    }
+  });
+  testWidgets(
+    'no implicit start, cancel review, then explicitly approve a public site',
+    (tester) async {
+      final engine = _HostEngine();
+      final AppController app = await screen(tester, engine);
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          dark: false,
+          scale: 1,
+          home: TunnelHostsScreen(controller: app),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final start = app.strings.get('tunnelStart');
+      expect(engine.hostCalls, ['list']);
+      expect(find.text('Docs'), findsOneWidget);
+      await tester.tap(find.text(start));
+      await tester.pumpAndSettle();
+      expect(find.text(app.strings.get('tunnelWarnPublic')), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, start).last)
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.text(app.strings.get('cancel')));
+      await tester.pumpAndSettle();
+      expect(engine.hostCalls, isNot(contains('start')));
+      await tester.tap(find.text(start));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(start).last);
+      await tester.pumpAndSettle();
+      expect(engine.hostCalls.where((a) => a == 'start'), hasLength(1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+}

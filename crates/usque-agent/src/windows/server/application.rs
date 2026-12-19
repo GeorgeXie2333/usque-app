@@ -38,13 +38,17 @@ pub(super) fn egress_request(
 ) -> Result<(agent_v1::AcquireDirectEgressRequest, EgressPurpose), ServiceError> {
     match payload {
         agent_request::Payload::AcquireDirectEgress(target) => {
-            let purpose = EgressPurpose::from_proto(target.purpose)?;
+            let purpose = EgressPurpose::from_proto(target.purpose, &target.tunnel_local_endpoint)?;
             Ok((target, purpose))
         }
         agent_request::Payload::ApplicationEgress(request) => {
             let id = parse_operation_id(&request.ingress_id)?;
             let target = request.target.ok_or(ServiceError::DirectEgressTarget)?;
-            if target.purpose != 0 || target.expected_generation == 0 || id.is_nil() {
+            if target.purpose != 0
+                || !target.tunnel_local_endpoint.is_empty()
+                || target.expected_generation == 0
+                || id.is_nil()
+            {
                 return Err(ServiceError::DirectEgressTarget);
             }
             Ok((target, EgressPurpose::Application(id)))

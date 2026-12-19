@@ -103,6 +103,7 @@ fn app_sockets_cannot_request_bootstrap_privileges_or_legacy_generations() {
                 protocol: 17,
                 expected_generation: generation,
                 purpose,
+                tunnel_local_endpoint: String::new(),
             }),
         })
     };

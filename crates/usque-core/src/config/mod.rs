@@ -14,6 +14,8 @@ use zeroize::Zeroizing;
 use crate::identity::IdentityProvider;
 
 mod account;
+mod private_network;
+pub use private_network::{PrivateNetwork, is_mesh_device_ip};
 #[cfg(test)]
 mod bypass_tests;
 mod congestion;
@@ -260,6 +262,8 @@ impl AppConfig {
                     managed_endpoint_ips: None,
                     zero_trust_endpoint_override: None,
                     zero_trust_subscription_id: None,
+                    private_network: Default::default(),
+                    mesh_inbound: false,
                 });
             }
             Some(index) => {
@@ -335,6 +339,8 @@ impl AppConfig {
             managed_endpoint_ips,
             zero_trust_endpoint_override: None,
             zero_trust_subscription_id: None,
+            private_network: Default::default(),
+            mesh_inbound: false,
         });
         let profile = self
             .runtime_profile(id)
@@ -411,6 +417,11 @@ impl AppConfig {
             let name = account.name.trim();
             if name.is_empty() || name.chars().count() > 64 {
                 return Err(ConfigError::InvalidProfileName);
+            }
+            if (account.mesh_inbound || !account.private_network.is_empty())
+                && !self.is_zero_trust_account(account.id)
+            {
+                return Err(ConfigError::InvalidPrivateNetwork);
             }
             if let Some(sub_id) = account.zero_trust_subscription_id
                 && (sub_id.is_nil()
@@ -637,6 +648,11 @@ pub struct Profile {
     /// numeric DNS servers and existing DNS-mode behavior.
     #[serde(default)]
     pub warp_dns: WarpDnsSettings,
+    #[serde(default, skip_serializing_if = "PrivateNetwork::is_empty")]
+    pub private_network: PrivateNetwork,
+    /// Allow peer-initiated Mesh traffic only on this Zero Trust account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mesh_inbound: bool,
     pub allow_lan: bool,
     /// Block application UDP/443 on tunnel paths, after GEO direct routing.
     #[serde(default)]
@@ -682,6 +698,8 @@ impl Default for Profile {
             dns_mode: DnsMode::Tunnel,
             dns_servers: default_dns_servers(),
             warp_dns: WarpDnsSettings::default(),
+            private_network: Default::default(),
+            mesh_inbound: false,
             allow_lan: true,
             disable_quic: false,
             split_exclusions: Vec::new(),
@@ -1697,6 +1715,8 @@ fn valid_dns_name(value: &str) -> bool {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
+    #[error("invalid Zero Trust private network or incompatible session settings")]
+    InvalidPrivateNetwork,
     #[error("connection scenarios are invalid")]
     InvalidScenarios,
     #[error("endpoint presets require custom endpoint selection")]

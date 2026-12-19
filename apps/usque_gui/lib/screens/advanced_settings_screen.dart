@@ -37,6 +37,8 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
   late final TextEditingController _port;
   late final TextEditingController _sni;
   late final TextEditingController _mtu;
+  final _privateNetwork = TextEditingController();
+  bool _meshInbound = false;
   late final TextEditingController _masqueConnections;
   late final TextEditingController _dnsV4;
   late final TextEditingController _dnsV6;
@@ -126,6 +128,8 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
     _usingPreset ? _presetRegion.name : '',
     _masqueConnections.text,
     _usingSubscription ? (_endpointSubscriptionId ?? '') : '',
+    _privateNetwork.text.trim(),
+    _meshInbound,
   ];
   bool get _dirty => !listEquals(_values, _baseline);
 
@@ -334,6 +338,8 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
     _sni.text = profile.sni;
     _mtu.text = profile.mtu.toString();
     _masqueConnections.text = profile.masqueConnections.toString();
+    _privateNetwork.text = profile.privateNetwork;
+    _meshInbound = profile.meshInbound;
     _dnsV4.text = profile.dnsIpv4;
     _dnsV6.text = profile.dnsIpv6;
     _transport = profile.transport;
@@ -372,6 +378,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
       _sni,
       _mtu,
       _masqueConnections,
+      _privateNetwork,
       _dnsV4,
       _dnsV6,
     ]) {
@@ -500,6 +507,13 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
                 message: strings.get('advanced_warning'),
               ),
               _warpDnsSection(),
+              if (_zeroTrustEndpointIpsManaged &&
+                  widget
+                          .controller
+                          .engineCapabilities
+                          ?.zeroTrustPrivateNetwork ==
+                      true)
+                _privateNetworkSection(),
               DirectDnsEditor(
                 key: _directDnsKey,
                 grouped: true,
@@ -575,6 +589,103 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Future<void> _setMeshInbound(bool value) async {
+    if (_saving || _editingAccountId != widget.controller.activeProfile.id) {
+      return;
+    }
+    if (value) {
+      final strings = widget.controller.strings;
+      final generation = _endpointEditGeneration;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => UsqueDialog(
+          icon: LucideIcons.network,
+          title: strings.get('zt_mesh_inbound'),
+          width: 440,
+          content: Text(strings.get('zt_mesh_warning')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(strings.get('cancel')),
+            ),
+            FilledButton(
+              key: const ValueKey('zt-mesh-confirm'),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(strings.get('continue')),
+            ),
+          ],
+        ),
+      );
+      if (!mounted ||
+          confirmed != true ||
+          generation != _endpointEditGeneration ||
+          !_zeroTrustEndpointIpsManaged ||
+          widget.controller.engineCapabilities?.meshInbound != true) {
+        return;
+      }
+    }
+    _meshInbound = value;
+    _edited();
+  }
+
+  Widget _privateNetworkSection() {
+    final strings = widget.controller.strings;
+    final profile = widget.controller.activeProfile;
+    return FormGroup(
+      title: strings.get('zt_private_title'),
+      children: [
+        if (widget.controller.engineCapabilities?.meshInbound == true) ...[
+          SwitchListTile(
+            key: const ValueKey('zt-mesh-inbound'),
+            contentPadding: EdgeInsets.zero,
+            title: Text(strings.get('zt_mesh_inbound')),
+            subtitle: Text(strings.get('zt_mesh_hint')),
+            value: _meshInbound,
+            onChanged: _saving ? null : _setMeshInbound,
+          ),
+          const SizedBox(height: 12),
+        ],
+        HintText(strings.get('zt_private_help')),
+        const SizedBox(height: 12),
+        tvTextFormField(
+          key: const ValueKey('zt-private-network'),
+          enabled: !_saving,
+          controller: _privateNetwork,
+          textDirection: TextDirection.ltr,
+          minLines: 3,
+          maxLines: 8,
+          maxLength: 4096,
+          autocorrect: false,
+          enableSuggestions: false,
+          keyboardType: TextInputType.multiline,
+          onChanged: (_) => _edited(),
+          decoration: InputDecoration(
+            labelText: 'CIDR / Split DNS',
+            hintText: '10.20.0.0/16\nhome.arpa 10.20.0.53',
+            hintTextDirection: TextDirection.ltr,
+            errorMaxLines: 8,
+          ),
+          validator: (value) {
+            if (!_meshInbound && (value == null || value.trim().isEmpty)) {
+              return null;
+            }
+            if (!profile.frontends.tunnel ||
+                !profile.killSwitch ||
+                profile.chainEnabled ||
+                _dataPlane != DataPlaneMode.connectIp ||
+                _dnsMode != DnsMode.tunnel ||
+                _proxy.dnsMode != ProxyDnsMode.remote) {
+              return strings.get('zt_private_requires');
+            }
+            return null;
+          },
+        ),
+        const SizedBox(height: 8),
+        HintText(strings.get('zt_private_requires')),
+      ],
     );
   }
 
@@ -1264,9 +1375,11 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
       'endpoint.preset_region',
       'masque_connections',
       'endpoint.subscription_id',
+      'private_network',
+      'mesh_inbound',
     ];
     final selectedManual =
-        _baseline.last != '' &&
+        _baseline[26] != '' &&
         !_usingSubscription &&
         !_usingPreset &&
         _endpointSelection == EndpointSelection.custom;
@@ -1287,6 +1400,8 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
         transport: _transport,
         dataPlane: _dataPlane,
         congestionControl: _congestionControl,
+        privateNetwork: _privateNetwork.text.trim(),
+        meshInbound: _meshInbound,
         masqueConnections: int.parse(_masqueConnections.text),
         tlsFingerprint: _tlsFingerprint,
         ipPolicy: _ipPolicy,

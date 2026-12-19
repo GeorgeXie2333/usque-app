@@ -2,8 +2,8 @@
 //! caching. Successfully unlocked records do not need another Keychain read on
 //! every connect/disconnect. Writes and deletes invalidate before native access.
 //!
-//! The login Keychain holds one vault key; every record is sealed with it in a
-//! local file (see `sealed`). Ad-hoc and self-signed builds get a new Keychain
+//! The login Keychain holds one vault key for sealed account records and a
+//! separate, uncached item for each Tunnel token. Ad-hoc and self-signed builds get a new Keychain
 //! partition per build, so each update costs one approval instead of one per
 //! account and shared record.
 
@@ -56,13 +56,16 @@ impl Default for MacOsKeychainVault {
     fn default() -> Self {
         let directory =
             std::env::home_dir().map(|home| home.join("Library/Application Support/Usque"));
-        Self::with_store(Box::new(account::AccountKeychain::new(
-            Box::new(sealed::SealedKeychain::new(
-                Box::new(SystemKeychain),
-                directory.clone(),
+        Self::with_stores(
+            Box::new(account::AccountKeychain::new(
+                Box::new(sealed::SealedKeychain::new(
+                    Box::new(SystemKeychain),
+                    directory.clone(),
+                )),
+                directory,
             )),
-            directory,
-        )))
+            Some(Box::new(SystemKeychain)),
+        )
     }
 }
 impl std::fmt::Debug for MacOsKeychainVault {
@@ -74,9 +77,15 @@ impl std::fmt::Debug for MacOsKeychainVault {
 }
 struct State {
     store: Box<dyn KeychainStore>,
+    tunnel: Option<Box<dyn KeychainStore>>,
     records: BTreeMap<String, Zeroizing<Vec<u8>>>,
 }
 impl State {
+    fn tunnel(&mut self) -> Result<&mut (dyn KeychainStore + 'static), VaultError> {
+        self.tunnel
+            .as_deref_mut()
+            .ok_or_else(|| VaultError::Platform("Tunnel Keychain unavailable".into()))
+    }
     fn remember(&mut self, account: String, value: Zeroizing<Vec<u8>>) {
         if self.records.len() >= MAX_CACHED_RECORDS {
             self.records.pop_first();
@@ -185,10 +194,15 @@ impl KeychainStore for SystemKeychain {
     }
 }
 impl MacOsKeychainVault {
+    #[cfg(test)]
     fn with_store(store: Box<dyn KeychainStore>) -> Self {
+        Self::with_stores(store, None)
+    }
+    fn with_stores(store: Box<dyn KeychainStore>, tunnel: Option<Box<dyn KeychainStore>>) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
                 store,
+                tunnel,
                 records: BTreeMap::new(),
             })),
         }
@@ -257,6 +271,9 @@ impl SecretVault for MacOsKeychainVault {
         let value = Zeroizing::new(value.to_vec());
         self.operation(move |state| {
             state.records.remove(&account);
+            if record == SecretRecord::TunnelToken {
+                return state.tunnel()?.put(&account, &value);
+            }
             // A later get must perform the real Keychain readback before the
             // new value is cached (the encryption-key initializer verifies it).
             state.store.put(&account, &value)
@@ -271,6 +288,13 @@ impl SecretVault for MacOsKeychainVault {
     ) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
         let account = account_name(profile_id, record);
         self.operation(move |state| {
+            if record == SecretRecord::TunnelToken {
+                let value = state.tunnel()?.get(&account)?;
+                if let Some(bytes) = &value {
+                    validate_size(bytes)?;
+                }
+                return Ok(value);
+            }
             if let Some(value) = state.records.get(&account) {
                 return Ok(Some(value.clone()));
             }
@@ -289,6 +313,9 @@ impl SecretVault for MacOsKeychainVault {
         let account = account_name(profile_id, record);
         self.operation(move |state| {
             state.records.remove(&account);
+            if record == SecretRecord::TunnelToken {
+                return state.tunnel()?.delete(&account);
+            }
             state.store.delete(&account)
         })
         .await
@@ -386,6 +413,30 @@ mod tests {
         );
         let vault = MacOsKeychainVault::with_store(Box::new(FakeKeychain(state.clone())));
         (vault, state, profile)
+    }
+
+    #[tokio::test]
+    async fn tunnel_tokens_use_only_the_dedicated_uncached_keychain() {
+        let sealed = Arc::new(Mutex::new(FakeState::default()));
+        let native = Arc::new(Mutex::new(FakeState::default()));
+        let vault = MacOsKeychainVault::with_stores(
+            Box::new(FakeKeychain(sealed.clone())),
+            Some(Box::new(FakeKeychain(native.clone()))),
+        );
+        let id = Uuid::new_v4();
+        let key = SecretRecord::TunnelToken;
+        vault.put(id, key, b"synthetic").await.unwrap();
+        assert_eq!(
+            vault.get(id, key).await.unwrap().unwrap().as_slice(),
+            b"synthetic"
+        );
+        native.lock().unwrap().fail_read = true;
+        assert!(vault.get(id, key).await.is_err());
+        vault.delete(id, key).await.unwrap();
+        assert!(vault.get(id, key).await.unwrap().is_none());
+        assert_eq!(native.lock().unwrap().reads, 3);
+        let sealed = sealed.lock().unwrap();
+        assert_eq!((sealed.reads, sealed.writes, sealed.deletes), (0, 0, 0));
     }
 
     #[tokio::test]

@@ -36,6 +36,7 @@ pub(super) enum RecoveryRequest {
 #[derive(Clone)]
 pub(crate) struct Context {
     path: PathBuf,
+    legacy_path: Option<PathBuf>,
     cipher: Arc<dyn ProfileCipher>,
     backend: Arc<dyn Backend>,
     pending_lease: Arc<Mutex<Option<Uuid>>>,
@@ -44,16 +45,34 @@ impl Context {
     pub(crate) fn new(directory: &Path, cipher: Arc<dyn ProfileCipher>) -> Self {
         Self {
             path: directory.join("macos-system-proxy-v1.sealed"),
+            legacy_path: None,
             cipher,
             backend: Arc::new(NativeBackend::default()),
             pending_lease: Default::default(),
         }
     }
+    pub(crate) fn with_legacy_directory(mut self, directory: Option<&Path>) -> Self {
+        self.legacy_path = directory.map(|d| d.join("macos-system-proxy-v1.sealed"));
+        self
+    }
+
+    fn journal(&self) -> Result<Option<PathBuf>> {
+        let mut found = None;
+        for path in std::iter::once(&self.path).chain(self.legacy_path.iter()) {
+            match fs::symlink_metadata(path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Ok(meta) if meta.is_file() && found.is_none() => found = Some(path.clone()),
+                _ => return Err(Error::RecoveryPending),
+            }
+        }
+        Ok(found)
+    }
+
     /// A failed start can have committed preferences before native apply or
     /// rollback failed. The durable intent is then a cleanup owner even though
     /// no live guard was returned. Treat an unreadable path as pending too.
     pub(crate) fn recovery_pending(&self) -> bool {
-        self.path.try_exists().unwrap_or(true)
+        !matches!(self.journal(), Ok(None))
             || self
                 .pending_lease
                 .lock()
@@ -143,14 +162,15 @@ impl Context {
                 *pending = None;
             }
         }
-        if !self.path.try_exists().map_err(|_| Error::RecoveryPending)? {
+        let Some(path) = self.journal()? else {
             return Ok(());
-        }
+        };
         let context = self.clone();
         tokio::task::spawn_blocking(move || {
             usque_platform::macos_keychain::INTERACTIVE.sync_scope(interactive, || {
+                let legacy = path != context.path;
                 let mut transaction =
-                    Transaction::open(context.path, context.cipher, context.backend)?;
+                    Transaction::open_inner(path, context.cipher, context.backend, legacy)?;
                 transaction.restore(interactive)
             })
         })
@@ -201,16 +221,29 @@ struct Transaction {
     cipher: Arc<dyn ProfileCipher>,
     backend: Arc<dyn Backend>,
     journal: Option<Journal>,
+    sync_pending: bool,
     _lease: File,
 }
 impl Transaction {
+    #[cfg(test)]
     fn open(
         path: PathBuf,
         cipher: Arc<dyn ProfileCipher>,
         backend: Arc<dyn Backend>,
     ) -> Result<Self> {
+        Self::open_inner(path, cipher, backend, false)
+    }
+
+    fn open_inner(
+        path: PathBuf,
+        cipher: Arc<dyn ProfileCipher>,
+        backend: Arc<dyn Backend>,
+        legacy: bool,
+    ) -> Result<Self> {
         let parent = path.parent().ok_or(Error::Unavailable)?;
-        fs::create_dir_all(parent).map_err(|_| Error::Unavailable)?;
+        if !legacy {
+            fs::create_dir_all(parent).map_err(|_| Error::Unavailable)?;
+        }
         let directory = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
@@ -220,9 +253,17 @@ impl Transaction {
         if !metadata.is_dir() || metadata.uid() != effective_uid() {
             return Err(Error::Unavailable);
         }
-        directory
-            .set_permissions(fs::Permissions::from_mode(0o700))
-            .map_err(|_| Error::Unavailable)?;
+        if legacy {
+            // The old location can be a shared CLI parent. Never change its
+            // permissions or claim an unrelated, non-private journal.
+            if metadata.mode() & 0o077 != 0 {
+                return Err(Error::RecoveryPending);
+            }
+        } else {
+            directory
+                .set_permissions(fs::Permissions::from_mode(0o700))
+                .map_err(|_| Error::Unavailable)?;
+        }
         let lease = OpenOptions::new()
             .read(true)
             .write(true)
@@ -246,6 +287,7 @@ impl Transaction {
             cipher,
             backend,
             journal: None,
+            sync_pending: false,
             _lease: lease,
         };
         result.load()?;
@@ -344,13 +386,17 @@ impl Transaction {
         let Some(journal) = self.journal.as_ref() else {
             return Ok(());
         };
-        self.backend.transaction(interactive, &mut |services| {
-            Ok(journal.restore_patches(services))
-        })?;
-        fs::remove_file(&self.path).map_err(|_| Error::RecoveryPending)?;
+        if !self.sync_pending {
+            self.backend.transaction(interactive, &mut |services| {
+                Ok(journal.restore_patches(services))
+            })?;
+            fs::remove_file(&self.path).map_err(|_| Error::RecoveryPending)?;
+            self.sync_pending = true;
+        }
         File::open(self.path.parent().ok_or(Error::RecoveryPending)?)
             .and_then(|file| file.sync_all())
             .map_err(|_| Error::RecoveryPending)?;
+        self.sync_pending = false;
         self.journal = None;
         Ok(())
     }

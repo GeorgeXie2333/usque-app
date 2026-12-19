@@ -108,6 +108,8 @@ pub enum PhysicalSocketPurpose {
     DirectDns,
     Direct,
     Control,
+    TunnelEdge,
+    TunnelOrigin,
 }
 
 impl DirectProtocol {
@@ -190,8 +192,33 @@ impl DirectEgressLease {
         self.generation
     }
 
+    /// Unix Agents keep physical permits on their owner connection. A new
+    /// physical snapshot or loss of its publisher permanently retires the
+    /// authorization, even if the previous values are later restored.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn hold_observed_for_generation(
+        lease: Self,
+        generation: u64,
+        mut physical: watch::Receiver<PhysicalNetworkSnapshot>,
+    ) -> Self {
+        let mut lost = Box::pin(async move {
+            if physical.borrow().generation == generation {
+                let _ = physical.changed().await;
+            }
+        });
+        Self::hold_monitored_for_generation(generation, move |cx| {
+            if !lease.issued_for_generation
+                || lease.resource.is_none()
+                || lease.generation != Some(generation)
+            {
+                return Poll::Ready(());
+            }
+            lost.as_mut().poll(cx)
+        })
+    }
+
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    pub(crate) fn holds_authorization(&self, generation: u64) -> bool {
+    pub fn holds_authorization(&self, generation: u64) -> bool {
         self.issued_for_generation
             && matches!(self.resource, Some(LeaseResource::Monitored(_)))
             && self.generation == Some(generation)
@@ -200,7 +227,7 @@ impl DirectEgressLease {
     /// Restricted sockets must observe a separate, live health signal. Loss
     /// is terminal, but the resource remains owned until after socket close.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    pub(crate) fn poll_revoked(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    pub fn poll_revoked(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if self.issued_for_generation
             && let Some(LeaseResource::Monitored(poll)) = &mut self.resource
             && poll(cx).is_pending()
@@ -376,6 +403,16 @@ pub trait SocketProtector: Send + Sync {
         false
     }
 
+    #[cfg(windows)]
+    async fn tunnel_source(
+        &self,
+        _remote: SocketAddr,
+        _purpose: PhysicalSocketPurpose,
+        _generation: u64,
+    ) -> Result<std::net::IpAddr, String> {
+        Err("Tunnel source unavailable".into())
+    }
+
     async fn prepare_tcp(
         &self,
         remote: SocketAddr,
@@ -388,6 +425,16 @@ pub trait SocketProtector: Send + Sync {
             tokio::net::TcpSocket::new_v6()
         }
         .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if matches!(
+            purpose,
+            PhysicalSocketPurpose::TunnelEdge | PhysicalSocketPurpose::TunnelOrigin
+        ) {
+            let source = self.tunnel_source(remote, purpose, generation).await?;
+            socket
+                .bind(SocketAddr::new(source, 0))
+                .map_err(|e| e.to_string())?;
+        }
         let lease = self
             .authorize_created_socket(
                 socket_handle(&socket),
@@ -406,12 +453,22 @@ pub trait SocketProtector: Send + Sync {
         purpose: PhysicalSocketPurpose,
         generation: u64,
     ) -> Result<(std::net::UdpSocket, DirectEgressLease), String> {
-        let socket = std::net::UdpSocket::bind(if remote.is_ipv4() {
-            "0.0.0.0:0"
+        let source: std::net::IpAddr = if remote.is_ipv4() {
+            std::net::Ipv4Addr::UNSPECIFIED.into()
         } else {
-            "[::]:0"
-        })
-        .map_err(|e| e.to_string())?;
+            std::net::Ipv6Addr::UNSPECIFIED.into()
+        };
+        #[cfg(windows)]
+        let source = if matches!(
+            purpose,
+            PhysicalSocketPurpose::TunnelEdge | PhysicalSocketPurpose::TunnelOrigin
+        ) {
+            self.tunnel_source(remote, purpose, generation).await?
+        } else {
+            source
+        };
+        let socket =
+            std::net::UdpSocket::bind(SocketAddr::new(source, 0)).map_err(|e| e.to_string())?;
         socket.set_nonblocking(true).map_err(|e| e.to_string())?;
         let lease = self
             .authorize_created_socket(
@@ -437,6 +494,10 @@ pub trait SocketProtector: Send + Sync {
             return Err("platform requires an Agent-created socket".into());
         }
         match purpose {
+            PhysicalSocketPurpose::TunnelEdge | PhysicalSocketPurpose::TunnelOrigin => {
+                self.protect_tunnel_generation(socket, remote, protocol, generation, purpose)
+                    .await
+            }
             PhysicalSocketPurpose::Masque => {
                 self.protect_masque_endpoint_generation(socket, remote, protocol, generation)
                     .await
@@ -460,6 +521,19 @@ pub trait SocketProtector: Send + Sync {
                     .await
             }
         }
+    }
+
+    /// A Tunnel socket always needs an explicit platform grant. No generic
+    /// socket protector, proxy or probe may silently authorize it.
+    async fn protect_tunnel_generation(
+        &self,
+        _socket: SocketHandle,
+        _remote: SocketAddr,
+        _protocol: DirectProtocol,
+        _generation: u64,
+        _purpose: PhysicalSocketPurpose,
+    ) -> Result<DirectEgressLease, String> {
+        Err("Tunnel physical egress unavailable".into())
     }
 
     /// Latest-value observations for reconnect scheduling. Unsupported platforms
@@ -880,6 +954,52 @@ mod tests {
         assert!(!lease.holds_authorization(8));
         assert!(lease.poll_revoked(&mut cx).is_pending());
         assert!(lease.poll_revoked(&mut cx).is_ready());
+        assert!(lease.poll_revoked(&mut cx).is_ready());
+        assert!(!lease.holds_authorization(7));
+        assert!(!released.load(Ordering::Acquire));
+        drop(lease);
+        assert!(released.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn tunnel_socket_never_inherits_generic_direct_permission() {
+        for purpose in [
+            PhysicalSocketPurpose::TunnelOrigin,
+            PhysicalSocketPurpose::TunnelEdge,
+        ] {
+            assert!(
+                NoopSocketProtector
+                    .prepare_tcp("127.0.0.1:7844".parse().unwrap(), purpose, 0)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                NoopSocketProtector
+                    .prepare_udp("127.0.0.1:7844".parse().unwrap(), purpose, 0)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn unix_tunnel_grants_retire_on_changed_then_restored_snapshot() {
+        let snapshot = PhysicalNetworkSnapshot {
+            generation: 7,
+            ..Default::default()
+        };
+        let (tx, rx) = watch::channel(snapshot);
+        let released = Arc::new(AtomicBool::new(false));
+        let holder = DirectEgressLease::hold_for_generation(LeaseDropFlag(released.clone()), 7);
+        let mut lease = DirectEgressLease::hold_observed_for_generation(holder, 7, rx);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(lease.poll_revoked(&mut cx).is_pending());
+        tx.send_replace(PhysicalNetworkSnapshot {
+            generation: 8,
+            ..snapshot
+        });
+        tx.send_replace(snapshot);
         assert!(lease.poll_revoked(&mut cx).is_ready());
         assert!(!lease.holds_authorization(7));
         assert!(!released.load(Ordering::Acquire));
