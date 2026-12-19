@@ -21,6 +21,7 @@ fn globals(network: &SharedNetworkSettings) -> Value {
         "transport",
         "ip_policy",
         "chain_exit",
+        "exit_region",
         "vpn_gate",
     ] {
         value.as_object_mut().unwrap().remove(key);

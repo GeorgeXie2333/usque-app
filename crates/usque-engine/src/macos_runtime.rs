@@ -956,6 +956,7 @@ impl ControlService {
             .await
             .runtime_profile(profile_id)
             .ok_or(ControlServiceError::ProfileNotFound(profile_id))?;
+        profile.apply_region_transport();
         self.hydrate_profile_subscription_endpoint(&mut profile)
             .await?;
         self.attach_proxy_auth(&mut profile).await?;
@@ -1007,8 +1008,11 @@ impl ControlService {
                         .await?;
                 }
                 crate::ActiveRuntime::Vpn(runtime) => {
-                    let tls = usque_transport::MasqueTlsIdentity::from_warp_identity(&identity)
-                        .map_err(ControlServiceError::Transport)?;
+                    let tls = self.bind_region_identity(
+                        usque_transport::MasqueTlsIdentity::from_warp_identity(&identity)
+                            .map_err(ControlServiceError::Transport)?,
+                        target,
+                    )?;
                     let refresher = Arc::new(crate::VaultEndpointPinRefresher {
                         profile_id: target.id,
                         vault: self.vault.clone(),

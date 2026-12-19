@@ -166,7 +166,7 @@ pub struct TunnelEdgeUdp(InternalUdp);
 
 impl TunnelEdgeUdp {
     pub fn local_addr(&self) -> SocketAddr {
-        self.0.socket.local_addr()
+        self.0.local_addr()
     }
 
     pub async fn send(&self, packet: &[u8]) -> io::Result<usize> {

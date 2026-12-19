@@ -285,6 +285,14 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                     )
                     .map_err(StoreError::NetworkSettings)?;
                 }
+                if patch.changed_fields.iter().any(|f| f == "exit_region")
+                    && let Some(selection) =
+                        patch.values.active_region().and_then(|r| r.node.as_ref())
+                {
+                    usque_core::vpngate::CatalogueStore::new(dir)
+                        .pin(selection)
+                        .map_err(|error| StoreError::NetworkSettings(error.to_string()))?;
+                }
                 // As on desktop: merge only the explicit fields first, then
                 // resolve the merged binding. An unrelated edit must not fail
                 // or rewrite selection because the submitted copy carries a
@@ -302,6 +310,10 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                 );
                 if sub_changed && profile.endpoint.subscription_id.is_some() {
                     hydrated.map_err(StoreError::NetworkSettings)?;
+                }
+                if let Some(helper) = profile.manual_region_helper() {
+                    crate::chain_exit::prepare(dir, &helper)
+                        .map_err(StoreError::NetworkSettings)?;
                 }
                 if profile.chain_enabled() && profile.custom_chain().is_some() {
                     crate::chain_exit::prepare(
@@ -420,6 +432,7 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
             // The applied endpoint is what the runtime dials. A catalogue edit
             // made after the session started must not read as applied.
             if let Some(p) = &mut profile {
+                p.apply_region_transport();
                 p.subscription_endpoint = running_subscription_endpoint(p);
             }
             // Polling the unchanged session cannot turn a rejected application
@@ -474,6 +487,7 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                 let confirmed_profile = confirmed_profile
                     .and_then(|profile| android_profile_to_core(profile).ok())
                     .map(|mut profile| {
+                        profile.apply_region_transport();
                         profile.subscription_endpoint = running_subscription_endpoint(&profile);
                         profile
                     });

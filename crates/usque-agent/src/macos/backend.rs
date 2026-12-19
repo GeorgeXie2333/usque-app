@@ -232,7 +232,10 @@ impl<R: Runner> NativeBackend<R> {
             remote,
             protocol,
         )?;
-        if purpose == MacosSocketPurpose::TunnelOrigin {
+        if purpose == MacosSocketPurpose::TunnelOrigin
+            || purpose == MacosSocketPurpose::RegionHelper
+                && ValidatedTunnelPlan::region_helper_lan(remote.ip())
+        {
             socket
                 .constrain_lan(remote)
                 .map_err(|_| io::Error::other(TunnelRejected))?;
@@ -501,6 +504,21 @@ impl<R: Runner> NativeBackend<R> {
                     })
             }
             MacosSocketPurpose::BootstrapDns => network.dns.contains(&remote),
+            MacosSocketPurpose::RegionHelper => {
+                plan.permits_region_helper(remote, u32::from(protocol))
+                    && (!ValidatedTunnelPlan::region_helper_lan(remote.ip())
+                        || usque_platform::tunnel::links()
+                            .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                            .is_ok_and(|link| {
+                                link.address != remote.ip()
+                                    && network
+                                        .path(remote)
+                                        .is_ok_and(|path| path.index == link.index)
+                            }))
+            }
+            MacosSocketPurpose::RegionDns => {
+                plan.permits_region_dns(remote, u32::from(protocol), network.dns.contains(&remote))
+            }
             MacosSocketPurpose::Direct => self.active,
             MacosSocketPurpose::Control => {
                 protocol == 6 && plan.control_api_candidates.contains(&remote)

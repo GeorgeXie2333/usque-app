@@ -106,6 +106,8 @@ pub enum PhysicalSocketPurpose {
     Masque,
     BootstrapDns,
     DirectDns,
+    RegionHelper,
+    RegionDns,
     Direct,
     Control,
     TunnelEdge,
@@ -260,6 +262,12 @@ impl std::fmt::Debug for DirectEgressLease {
 pub(crate) struct LeasedIo<T> {
     inner: T,
     _egress_lease: DirectEgressLease,
+}
+
+impl crate::tcp::TcpIo for LeasedIo<tokio::net::TcpStream> {
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.inner.local_addr()
+    }
 }
 
 impl<T> LeasedIo<T> {
@@ -506,6 +514,16 @@ pub trait SocketProtector: Send + Sync {
                 self.protect_endpoint_preset_dns_generation(socket, remote, protocol, generation)
                     .await
             }
+            PhysicalSocketPurpose::RegionHelper | PhysicalSocketPurpose::RegionDns => {
+                self.protect_region_generation(
+                    socket,
+                    remote,
+                    protocol,
+                    generation,
+                    purpose == PhysicalSocketPurpose::RegionDns,
+                )
+                .await
+            }
             PhysicalSocketPurpose::Direct => {
                 if self.network_generation().unwrap_or_default() != generation {
                     return Err(STALE_GENERATION_REASON.into());
@@ -580,6 +598,18 @@ pub trait SocketProtector: Send + Sync {
     /// Protects a MASQUE ingress separately from ordinary direct egress. An
     /// automatic endpoint policy must be enforced in both bootstrap and active
     /// phases, without falling through to generic direct-target authorization.
+    async fn protect_region_generation(
+        &self,
+        socket: SocketHandle,
+        remote: SocketAddr,
+        protocol: DirectProtocol,
+        generation: u64,
+        _dns: bool,
+    ) -> Result<DirectEgressLease, String> {
+        self.protect_for_target_generation(socket, remote, protocol, generation)
+            .await
+    }
+
     async fn protect_masque_endpoint_generation(
         &self,
         socket: SocketHandle,

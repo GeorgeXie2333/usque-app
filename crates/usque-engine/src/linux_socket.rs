@@ -344,6 +344,23 @@ impl SocketProtector for LinuxSocketProtector {
         )
         .await
     }
+    async fn protect_region_generation(
+        &self,
+        socket: SocketHandle,
+        remote: SocketAddr,
+        protocol: DirectProtocol,
+        generation: u64,
+        dns: bool,
+    ) -> Result<DirectEgressLease, String> {
+        let purpose = if dns {
+            agent_v1::DirectEgressPurpose::RegionDns
+        } else {
+            agent_v1::DirectEgressPurpose::RegionHelper
+        };
+        self.grant(socket, remote, protocol, generation, purpose)
+            .await
+    }
+
     async fn protect_masque_endpoint_generation(
         &self,
         socket: SocketHandle,

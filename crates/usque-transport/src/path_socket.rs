@@ -118,6 +118,36 @@ impl PathSocket {
         quality: NetworkQualityTelemetry,
         receive_pool: UdpReceivePool,
     ) -> io::Result<Self> {
+        Self::spawn_with_relay(
+            path_id,
+            local_addr,
+            peer_addr,
+            network_generation,
+            role,
+            socket,
+            egress_lease,
+            quality,
+            receive_pool,
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a path socket atomically binds identity, generation, I/O, lease, and role"
+    )]
+    pub(crate) fn spawn_with_relay(
+        path_id: PathId,
+        local_addr: SocketAddr,
+        peer_addr: SocketAddr,
+        network_generation: u64,
+        role: PathSocketRole,
+        socket: tokio::net::UdpSocket,
+        egress_lease: DirectEgressLease,
+        quality: NetworkQualityTelemetry,
+        receive_pool: UdpReceivePool,
+        relay: Option<Arc<crate::exit_region::Relay>>,
+    ) -> io::Result<Self> {
         if egress_lease.generation() != Some(network_generation)
             || socket.local_addr()? != local_addr
         {
@@ -127,7 +157,7 @@ impl PathSocket {
             ));
         }
         let io_lease = Arc::new(PathIoLease {
-            io: UdpBatchIo::with_receive_pool(socket, quality, receive_pool)?,
+            io: UdpBatchIo::with_receive_pool(socket, quality, receive_pool)?.with_relay(relay),
             _egress_lease: egress_lease,
         });
         let (sender, receiver) = mpsc::channel(PATH_RECEIVE_CHANNEL_CAPACITY);

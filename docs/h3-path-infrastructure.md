@@ -9,6 +9,20 @@ The internal `PRODUCTION_NETWORK_FEATURES.quic_migration` build switch controls 
 advertisement and netstack dispatch. Setting it false retains active socket
 ownership while restoring complete reconnect, without a second socket path.
 
+## Regional WARP admission
+
+The [exit-region setup](WARP_EXIT_REGION.md) temporarily carries the target
+session's datagrams over a helper. Its real protected UDP socket, endpoint and
+generation are established before dialing. After CONNECT-IP, a barrier stops
+relay sends and receives before switching the same QUIC connection to that
+socket. This initial rebinding does not require an additional path ID.
+The helper and any bootstrap MASQUE session are torn down before the HTTPS
+exit check. Only the verified target can carry application data.
+
+On later physical migration, the packet pump suspends application delivery
+and waits for both promotion and a fresh exit check on the current generation.
+Failure closes the unverified path and restarts the full regional setup.
+
 ## Ownership and resource bounds
 
 - The set has one slot each for active, candidate, and retiring paths: at most

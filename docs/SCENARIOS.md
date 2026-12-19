@@ -69,6 +69,16 @@ WARP Free，或带组织名的 Zero Trust）。点击其他账号所在行即设
 
 ## Create and edit / 创建与编辑
 
+Choose [WARP exit region](WARP_EXIT_REGION.md) to save a country and automatic
+or manual selection with the scene. The helper reference and direct option are
+independent of the saved chain exit. Only one exit mode can be enabled at once.
+Old scenes omit the region field. Applying one turns off any current regional
+requirement after preview. The selection alone never establishes a verified exit.
+
+在场景中选择 [WARP 出口地区](WARP_EXIT_REGION.md)，可保存目标地区和自动或手动选点方式。
+辅助节点引用与直连选项独立于长期链式出口，两种模式互斥。旧场景没有地区字段，
+预览并应用后会关闭当前地区要求。选中场景不代表已核验出口。
+
 1. Choose **New scene** to capture the current confirmed saved network settings.
 2. Keep or replace the suggested name. Open **WARP account** and pick **Use the current account**
    (which names the account it follows) or a specific account; the pick returns
@@ -88,7 +98,7 @@ WARP Free，或带组织名的 Zero Trust）。点击其他账号所在行即设
 **保存并使用** 先保存，再显示切换预览。取消预览不会撤销模板保存。
 离开尚未保存的编辑器时，可以继续编辑或放弃修改。
 
-Scenes contain optional account binding, the chain-proxy switch and exit
+Scenes contain optional account binding, WARP exit region, the chain-proxy switch and exit
 reference, Proton server preferences, transport and IP-family preferences, and
 endpoint selection, presets, addresses, port and SNI. VPN/TUN, SOCKS5, HTTP and
 system-proxy switches, LAN access, ad blocking, custom routing, country direct
@@ -104,7 +114,7 @@ deleting the referenced subscription or mismatched account tiers fail closed wit
 `SCENARIO_DEPENDENCY_UNAVAILABLE`. See [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md).
 The selected chain exit retains its own final DNS configuration.
 
-场景保存可选账号绑定、链式代理开关及出口引用、Proton 节点偏好、传输协议、IP 策略
+场景保存可选账号绑定、WARP 出口地区、链式代理开关及出口引用、Proton 节点偏好、传输协议、IP 策略
 和端点。VPN/TUN、SOCKS5、HTTP、系统代理开关，局域网访问、广告拦截、自定义分流、
 国家／地区直连，以及 WARP、直连、本地代理 DNS 全部沿用全局设置。监听地址与认证、
 Kill Switch、自动连接、Android 按应用选择及高级调优也保持全局。

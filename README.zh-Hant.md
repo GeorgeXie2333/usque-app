@@ -71,6 +71,7 @@
 
 - **效能** — Rust 編寫的 MASQUE 引擎，基於 HTTP/3 並自動回退到 HTTP/2；支援 Android/Linux 批次收發與 UDP 分段卸載（Linux/Android GSO、Windows 傳送卸載），Windows 與 Android 申請更大的 UDP 收發緩衝，擁塞控制可選 BBRv2 和實驗性 BBRv3。
 - **VPN 與本機代理** — 系統 VPN（虛擬網卡）、SOCKS5 和 HTTP 代理共用一條 WARP 連線，可以同時使用。
+- **[WARP 出口地區](docs/WARP_EXIT_REGION.md)** — 在**代理**頁或情境中選擇目標地區。中斷輔助節點連線並驗證出口後，才會透過 WARP 轉送流量。
 - **鏈式代理** — 在 WARP 之後經 OpenVPN、WireGuard、Proton VPN、VPN Gate、HTTP 或 SOCKS5 出口存取網路。
 - **分流與廣告攔截** — 針對網域名稱和 CIDR 的 DIRECT／REJECT／PROXY 規則、Ads 廣告攔截和依國家直連。
 - **加密 DNS** — WARP 出口和直連規則的網域名稱查詢都可以使用 DoH 或 DoT。

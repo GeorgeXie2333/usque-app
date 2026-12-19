@@ -44,6 +44,24 @@ class ControlCodec {
     return output;
   }
 
+  Uint8List _encodeChain(ChainExitSettings chain) {
+    final payload = ControlPayloadWriter()
+      ..boolean(1, chain.enabled)
+      ..string(2, chain.source.wire)
+      ..string(3, chain.profileId ?? '')
+      ..string(4, chain.revision ?? '');
+    if (chain.endpointOverride case final endpoint?) {
+      payload
+        ..string(5, endpoint.host)
+        ..unsigned(6, endpoint.port);
+    }
+    if (chain.protonServerId case final server?) {
+      // An explicitly empty value means Automatic, so retain wire presence.
+      payload.message(7, Uint8List.fromList(utf8.encode(server)));
+    }
+    return payload.takeBytes();
+  }
+
   Uint8List encodeProfile(UsqueProfile profile) {
     final endpoint = ControlPayloadWriter()
       ..string(1, profile.endpointIpv4)
@@ -148,21 +166,27 @@ class ControlCodec {
     writer.enumeration(19, profile.dataPlane.index + 1);
     writer.boolean(21, profile.disableQuic);
     if (profile.chainExit case final chain?) {
+      writer.message(22, _encodeChain(chain));
+    }
+    if (profile.exitRegion case final region?) {
       final payload = ControlPayloadWriter()
-        ..boolean(1, chain.enabled)
-        ..string(2, chain.source.wire)
-        ..string(3, chain.profileId ?? '')
-        ..string(4, chain.revision ?? '');
-      if (chain.endpointOverride case final endpoint?) {
-        payload
-          ..string(5, endpoint.host)
-          ..unsigned(6, endpoint.port);
+        ..boolean(1, region.enabled)
+        ..string(2, region.country)
+        ..boolean(5, region.direct);
+      if (region.node case final node?) {
+        payload.message(
+          3,
+          (ControlPayloadWriter()
+                ..boolean(1, true)
+                ..string(2, node.serverId)
+                ..string(3, node.configSha256))
+              .takeBytes(),
+        );
       }
-      if (chain.protonServerId case final server?) {
-        // An explicitly empty value means Automatic, so retain wire presence.
-        payload.message(7, Uint8List.fromList(utf8.encode(server)));
+      if (region.custom case final helper?) {
+        payload.message(4, _encodeChain(helper));
       }
-      writer.message(22, payload.takeBytes());
+      writer.message(30, payload.takeBytes());
     }
 
     if (profile.vpnGate != const VpnGateSettings()) {
@@ -864,6 +888,13 @@ class ControlPayloadWriter {
 
 Map<String, Object?> _decodeVpnGate(_ProtoReader reader, String kind) {
   const schemas = <String, Map<int, (String, String)>>{
+    'exit_region': {
+      1: ('enabled', 'b'),
+      2: ('country', 's'),
+      3: ('node', 'settings'),
+      4: ('custom', 'chain_settings'),
+      5: ('direct', 'b'),
+    },
     'chain_settings': {
       1: ('enabled', 'b'),
       2: ('source', 's'),
@@ -1179,6 +1210,7 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
 UsqueProfile _decodeProfile(_ProtoReader reader) {
   var vpnGate = const VpnGateSettings();
   ChainExitSettings? chainExit;
+  ExitRegionSettings? exitRegion;
   final defaults = UsqueProfile.defaultProfile();
   var id = defaults.id;
   var name = defaults.name;
@@ -1339,6 +1371,10 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
         privateNetwork = reader.string(field);
       case 29:
         meshInbound = reader.varint(field) != 0;
+      case 30:
+        exitRegion = ExitRegionSettings.fromMap(
+          _decodeVpnGate(reader.message(field), 'exit_region'),
+        );
       case 27:
         masqueConnections = reader.varint(field);
         if (masqueConnections < 1 ||
@@ -1379,6 +1415,7 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
     dataPlane: dataPlane,
     vpnGate: vpnGate,
     chainExit: chainExit,
+    exitRegion: exitRegion,
     disableQuic: disableQuic,
     congestionControl: congestionControl,
     tlsFingerprint: tlsFingerprint,
@@ -2220,6 +2257,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var encryptedDirectDns = false;
   var encryptedWarpDns = false;
   var zeroTrustPrivateNetwork = false;
+  var exitRegion = false;
   var meshInbound = false;
   var zeroTrustEndpointEditing = false;
   var quicMigration = false;
@@ -2318,6 +2356,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         zeroTrustPrivateNetwork = reader.varint(field) != 0;
       case 70:
         meshInbound = reader.varint(field) != 0;
+      case 71:
+        exitRegion = reader.varint(field) != 0;
       case 40:
         chainSocks5Proxy = reader.varint(field) != 0;
       case 38:
@@ -2413,6 +2453,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     encryptedDirectDns: encryptedDirectDns,
     encryptedWarpDns: encryptedWarpDns,
     zeroTrustPrivateNetwork: zeroTrustPrivateNetwork,
+    exitRegion: exitRegion,
     meshInbound: meshInbound,
     zeroTrustEndpointEditing: zeroTrustEndpointEditing,
     quicMigration: quicMigration,

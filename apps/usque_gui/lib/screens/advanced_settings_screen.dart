@@ -14,6 +14,7 @@ import '../widgets/context_help_button.dart';
 import '../widgets/controller_selector.dart';
 import '../widgets/direct_dns_editor.dart';
 import '../widgets/endpoint_fields.dart';
+import '../widgets/exit_region.dart';
 import '../widgets/save_changes_bar.dart';
 import '../widgets/tv_text_input.dart';
 import '../widgets/unsaved_changes_guard.dart';
@@ -927,6 +928,10 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
     return FormGroup(
       title: strings.get('transport'),
       children: <Widget>[
+        if (widget.controller.activeProfile.regionEnabled) ...[
+          HintText(regionRuntimeHint(strings, widget.controller.activeProfile)),
+          const SizedBox(height: 12),
+        ],
         LayoutBuilder(
           builder: (context, constraints) => SegmentedButton<String>(
             direction:
@@ -1094,7 +1099,8 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
           session != null &&
           session != controller.sharedNetwork.congestionControl;
       final h2 =
-          (_dataPlane == DataPlaneMode.connectIp &&
+          (!controller.activeProfile.regionEnabled &&
+              _dataPlane == DataPlaneMode.connectIp &&
               _transport == TransportPolicy.http2) ||
           const [
             'h2',
@@ -1135,7 +1141,8 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
                 .toList(),
         onChanged:
             _saving ||
-                (_dataPlane == DataPlaneMode.connectIp &&
+                (!controller.activeProfile.regionEnabled &&
+                    _dataPlane == DataPlaneMode.connectIp &&
                     _transport == TransportPolicy.http2) ||
                 algorithms.isEmpty
             ? null
@@ -1394,50 +1401,73 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
       // subscription. Both sources may already show the same mode and IPs.
       if (selectedManual) 'endpoint.preset_region',
     }.toList();
+    final target = profile.copyWith(
+      id: _editingAccountId,
+      transport: _transport,
+      dataPlane: _dataPlane,
+      congestionControl: _congestionControl,
+      privateNetwork: _privateNetwork.text.trim(),
+      meshInbound: _meshInbound,
+      masqueConnections: int.parse(_masqueConnections.text),
+      tlsFingerprint: _tlsFingerprint,
+      ipPolicy: _ipPolicy,
+      endpointSelection: endpointIpsManaged
+          ? EndpointSelection.custom
+          : _endpointSelection,
+      endpointPresetRegion: _usingPreset ? _presetRegion : null,
+      clearEndpointPresetRegion: !_usingPreset,
+      endpointSubscriptionId: _usingSubscription
+          ? _endpointSubscriptionId
+          : null,
+      clearEndpointSubscriptionId: !_usingSubscription,
+      endpointIpv4: preserveEndpointIps
+          ? profile.endpointIpv4
+          : _endpointV4.text.trim(),
+      endpointIpv6: preserveEndpointIps
+          ? profile.endpointIpv6
+          : _endpointV6.text.trim(),
+      endpointPort: _usingSubscription
+          ? profile.endpointPort
+          : int.parse(_port.text),
+      sni: _sni.text.trim(),
+      mtu: int.parse(_mtu.text),
+      dnsIpv4: _warpDns.mode == WarpDnsMode.plain
+          ? _dnsV4.text.trim()
+          : profile.dnsIpv4,
+      dnsIpv6: _warpDns.mode == WarpDnsMode.plain
+          ? _dnsV6.text.trim()
+          : profile.dnsIpv6,
+      allowLan: _allowLan,
+      disableQuic: _disableQuic,
+      directDns: _directDns,
+      warpDns: _warpDns,
+      dnsMode: _dnsMode,
+      proxy: _proxy.copyWith(authUsername: profile.proxy.authUsername),
+    );
+    if (target.regionEnabled &&
+        changedFields.any(
+          const {
+            'transport',
+            'data_plane',
+            'masque_connections',
+            'proxy.dns_mode',
+          }.contains,
+        )) {
+      if (!mounted ||
+          !await confirmExitChange(
+            context,
+            widget.controller.strings,
+            regionRuntimeHint(widget.controller.strings, target),
+          ) ||
+          !mounted ||
+          widget.controller.activeProfile.id != target.id ||
+          widget.controller.activeProfile.exitRegion != target.exitRegion) {
+        if (mounted) setState(() => _saving = false);
+        return;
+      }
+    }
     final saved = await widget.controller.saveNetwork(
-      profile.copyWith(
-        id: _editingAccountId,
-        transport: _transport,
-        dataPlane: _dataPlane,
-        congestionControl: _congestionControl,
-        privateNetwork: _privateNetwork.text.trim(),
-        meshInbound: _meshInbound,
-        masqueConnections: int.parse(_masqueConnections.text),
-        tlsFingerprint: _tlsFingerprint,
-        ipPolicy: _ipPolicy,
-        endpointSelection: endpointIpsManaged
-            ? EndpointSelection.custom
-            : _endpointSelection,
-        endpointPresetRegion: _usingPreset ? _presetRegion : null,
-        clearEndpointPresetRegion: !_usingPreset,
-        endpointSubscriptionId: _usingSubscription
-            ? _endpointSubscriptionId
-            : null,
-        clearEndpointSubscriptionId: !_usingSubscription,
-        endpointIpv4: preserveEndpointIps
-            ? profile.endpointIpv4
-            : _endpointV4.text.trim(),
-        endpointIpv6: preserveEndpointIps
-            ? profile.endpointIpv6
-            : _endpointV6.text.trim(),
-        endpointPort: _usingSubscription
-            ? profile.endpointPort
-            : int.parse(_port.text),
-        sni: _sni.text.trim(),
-        mtu: int.parse(_mtu.text),
-        dnsIpv4: _warpDns.mode == WarpDnsMode.plain
-            ? _dnsV4.text.trim()
-            : profile.dnsIpv4,
-        dnsIpv6: _warpDns.mode == WarpDnsMode.plain
-            ? _dnsV6.text.trim()
-            : profile.dnsIpv6,
-        allowLan: _allowLan,
-        disableQuic: _disableQuic,
-        directDns: _directDns,
-        warpDns: _warpDns,
-        dnsMode: _dnsMode,
-        proxy: _proxy.copyWith(authUsername: profile.proxy.authUsername),
-      ),
+      target,
       changedFields: changedFields,
     );
     if (!mounted) return;

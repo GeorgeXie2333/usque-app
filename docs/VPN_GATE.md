@@ -21,6 +21,14 @@ lists, preparation and favorites remain available offline. See
 [macOS TUN Agent](MACOS_TUN_AGENT.md) and the
 [macOS follow-up notes](MACOS_VPN_GATE_TUN_FOLLOWUP.md).
 
+## Temporary use for regional WARP
+
+For [WARP exit region](WARP_EXIT_REGION.md), VPN Gate carries only the setup of
+a separate HTTP/3 session. Usque tears down the volunteer tunnel and its
+underlying MASQUE session before checking that WARP's exit matches the selected
+region. Automatic selection reads the public pool without favorite ordering.
+The long-lived chain behavior described below applies when **Chain proxy** is on.
+
 ## Set up an exit
 
 1. Open **Proxy → Chain proxy**, select **VPN Gate**, and turn on the shared **Enable chain proxy**

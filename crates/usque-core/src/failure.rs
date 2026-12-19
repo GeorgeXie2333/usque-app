@@ -512,7 +512,14 @@ impl TransportFailure {
         }
         if matches!(
             detail,
-            "LINUX_OSTREE_MANAGED"
+            "exit_region_no_verified_nodes"
+                | "exit_region_missing_helper"
+                | "exit_region_helper_unavailable"
+                | "exit_region_unverified"
+                | "exit_region_wrong_country"
+                | "exit_region_timeout"
+                | "exit_region_cleanup"
+                | "LINUX_OSTREE_MANAGED"
                 | "LINUX_SERVICE_NOT_INSTALLED"
                 | "LINUX_SERVICE_INCOMPATIBLE"
                 | "LINUX_SERVICE_RUNTIME_MISSING"

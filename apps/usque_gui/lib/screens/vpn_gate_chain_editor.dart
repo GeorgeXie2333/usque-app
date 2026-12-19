@@ -12,6 +12,7 @@ import '../widgets/chain_editor_layout.dart';
 import '../widgets/common.dart';
 import '../widgets/controller_selector.dart';
 import '../widgets/desktop_shortcuts.dart';
+import '../widgets/exit_region.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import '../widgets/vpn_gate_filters.dart';
 import '../widgets/vpn_gate_server_row.dart';
@@ -484,9 +485,27 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       widget.onDraftSelected!(selected);
       return;
     }
+    final switching = selected.chainEnabled && selected.regionEnabled;
+    if (switching &&
+        (!await confirmExitChange(
+              context,
+              _controller.strings,
+              _controller.strings.get('region_disable'),
+            ) ||
+            !mounted ||
+            account != _controller.activeProfile.id ||
+            intent != _controller.connectionIntent ||
+            _controller.activeProfile.exitRegion != selected.exitRegion)) {
+      if (mounted) setState(() => _saving = false);
+      return;
+    }
     final saved = await _controller.saveNetwork(
-      selected,
-      changedFields: ['vpn_gate', 'chain_exit'],
+      switching
+          ? selected.copyWith(
+              exitRegion: selected.exitRegion?.withEnabled(false),
+            )
+          : selected,
+      changedFields: ['vpn_gate', 'chain_exit', if (switching) 'exit_region'],
     );
     if (!mounted) return;
     setState(() {

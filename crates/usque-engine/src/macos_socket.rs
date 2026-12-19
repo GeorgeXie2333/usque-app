@@ -135,6 +135,8 @@ impl MacSocketProtector {
         let purpose = match purpose {
             PhysicalSocketPurpose::TunnelEdge => p::MacosSocketPurpose::TunnelEdge,
             PhysicalSocketPurpose::TunnelOrigin => p::MacosSocketPurpose::TunnelOrigin,
+            PhysicalSocketPurpose::RegionHelper => p::MacosSocketPurpose::RegionHelper,
+            PhysicalSocketPurpose::RegionDns => p::MacosSocketPurpose::RegionDns,
             PhysicalSocketPurpose::Masque => p::MacosSocketPurpose::Masque,
             PhysicalSocketPurpose::BootstrapDns => p::MacosSocketPurpose::BootstrapDns,
             PhysicalSocketPurpose::Direct | PhysicalSocketPurpose::DirectDns => {

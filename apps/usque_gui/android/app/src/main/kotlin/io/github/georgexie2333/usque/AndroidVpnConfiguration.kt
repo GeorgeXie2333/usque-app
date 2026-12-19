@@ -174,7 +174,7 @@ internal data class AndroidVpnProfile(
                 ipPolicy = ipPolicy,
                 mtu = mtu,
                 dnsMode = dnsMode,
-                dataPlane = dataPlane,
+                dataPlane = ChainProfileFields.runtimeDataPlane(source),
                 vpnGateEnabled = ChainProfileFields.enabled(source),
                 customChain = ChainProfileFields.custom(source),
                 proxyChainEnabled = ChainProfileFields.proxy(source),

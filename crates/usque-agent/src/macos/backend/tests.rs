@@ -320,6 +320,39 @@ fn final_plan() -> usque_ipc::agent_v1::TunnelPlan {
 }
 
 #[test]
+fn only_planned_helper_sockets_are_admitted_before_activation() {
+    use usque_ipc::agent_v1::{RegionHelperPolicy, RegionHelperTarget};
+    let (_dir, mut backend, fence) = fixture();
+    let mut plan = final_plan();
+    plan.region_helper = Some(RegionHelperPolicy {
+        targets: vec![RegionHelperTarget {
+            address: "8.8.8.8".into(),
+            port: 1194,
+        }],
+        protocol: 17,
+        ..Default::default()
+    });
+    backend.set_plan(plan.try_into().unwrap()).unwrap();
+    backend.apply_and_verify(fence, Step::Protection).unwrap();
+    let remote = "8.8.8.8:1194".parse().unwrap();
+    backend
+        .check_socket_admission(fence, remote, 17, MacosSocketPurpose::RegionHelper)
+        .unwrap();
+    for (protocol, purpose) in [
+        (6, MacosSocketPurpose::RegionHelper),
+        (17, MacosSocketPurpose::Direct),
+        (17, MacosSocketPurpose::RegionDns),
+    ] {
+        assert!(
+            backend
+                .check_socket_admission(fence, remote, protocol, purpose)
+                .is_err()
+        );
+    }
+    assert!(backend.leases.is_empty());
+}
+
+#[test]
 fn socket_capacity_is_checked_after_authorization_and_before_allocation() {
     let (_dir, mut backend, fence) = fixture();
     backend.set_plan(final_plan().try_into().unwrap()).unwrap();
@@ -481,6 +514,7 @@ fn lan_capture_is_independent_of_allow_lan_and_keeps_both_families_in_shared_rul
         defer_network_configuration: false,
         automatic_endpoint_policy: None,
         preset_endpoint_policy: None,
+        region_helper: None,
         hostname_endpoint_policy: None,
     };
     let interface = InterfaceReceipt {

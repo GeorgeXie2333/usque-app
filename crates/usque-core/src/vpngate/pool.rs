@@ -369,7 +369,58 @@ struct PoolCache {
     fetched_at_unix_ms: u64,
     skip_raw: bool,
 }
+impl ServerSummary {
+    pub(super) fn verified_for_region(&self, country: &str, now_ms: i64) -> bool {
+        const DAY_MS: i64 = 86_400_000;
+        self.country_code.as_deref() == Some(country)
+            && self.unsupported_reason.is_none()
+            && self.pool.as_ref().is_some_and(|m| {
+                m.in_pool
+                    && m.present_in_latest_source
+                    && m.vpn_status == VpnProbeStatus::Verified
+                    && m.vpn_checked_at
+                        .as_deref()
+                        .and_then(|s| timestamp(s).ok())
+                        .is_some_and(|checked| {
+                            (0..=DAY_MS).contains(&now_ms.saturating_sub(checked))
+                        })
+            })
+    }
+}
+
+pub(super) fn select_region_nodes(
+    entries: impl IntoIterator<Item = Result<ServerSummary, DirectoryError>>,
+    country: &str,
+    now_ms: i64,
+) -> Result<Vec<ServerSummary>, DirectoryError> {
+    let mut servers = Vec::new();
+    for entry in entries {
+        let summary = entry?;
+        if summary.verified_for_region(country, now_ms) {
+            servers.push(summary);
+        }
+    }
+    servers.sort_by(|a, b| ListSort::Latency.compare(a, b));
+    let mut seen = HashSet::new();
+    servers.retain(|s| seen.insert(s.ip.to_canonical()));
+    servers.truncate(crate::exit_region::MAX_NODES);
+    Ok(servers)
+}
+
 impl CatalogueStore {
+    /// Read the public snapshot directly. A favorite can be eligible only by
+    /// virtue of its public entry and is never promoted by its favorite flag.
+    pub fn region_candidates(&self, country: &str) -> Result<Vec<ServerSummary>, DirectoryError> {
+        let Some((pool, ..)) = self.load_pool()? else {
+            return Ok(Vec::new());
+        };
+        select_region_nodes(
+            pool.nodes.into_iter().map(|node| node.summary()),
+            country,
+            crate::UtcTimestamp::now().timestamp_millis(),
+        )
+    }
+
     pub(super) fn load_pool(
         &self,
     ) -> Result<Option<(PoolCatalogue, u64, String, bool)>, DirectoryError> {

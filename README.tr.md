@@ -71,6 +71,7 @@
 
 - **Performans** — otomatik HTTP/2 geri dönüşlü HTTP/3 üzerinde çalışan bir Rust MASQUE motoru, Android ve Linux'ta toplu UDP G/Ç ve UDP bölümleme boşaltması (Linux/Android GSO, Windows gönderme boşaltması), Windows ve Android'de daha büyük UDP gönderme ve alma arabellekleri ve BBRv2 ile deneysel BBRv3 dahil seçilebilir tıkanıklık kontrolü.
 - **VPN ve yerel proxy'ler** — sistem VPN'i (TUN), SOCKS5 ve HTTP proxy tek bir WARP bağlantısını paylaşır ve birlikte çalışabilir.
+- **[WARP çıkış bölgesi](docs/WARP_EXIT_REGION.md)** — **Proxy** bölümünden veya bir senaryodan ülke ya da bölge seçin. Usque geçici sunucu bağlantısını keser ve WARP üzerinden trafik göndermeden önce çıkış bölgesini doğrular.
 - **Zincir proxy** — WARP çıkışını OpenVPN, WireGuard, Proton VPN, VPN Gate, HTTP veya SOCKS5 üzerinden yapın.
 - **Yönlendirme ve reklam engelleme** — alan adları ve CIDR'ler için DIRECT / REJECT / PROXY kuralları, reklam (Ads) kuralları ve ülke tabanlı doğrudan yönlendirme.
 - **Şifreli DNS** — WARP çıkışı ve doğrudan kural sorguları için DoH veya DoT.

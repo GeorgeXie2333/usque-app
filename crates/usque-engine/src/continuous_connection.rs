@@ -135,6 +135,7 @@ impl ControlService {
                 .await
                 .runtime_profile(profile_id)
                 .ok_or(ControlServiceError::ProfileNotFound(profile_id))?;
+            requested.apply_region_transport();
             self.hydrate_profile_subscription_endpoint(&mut requested)
                 .await?;
             let mut owner = self.continuous_connection.lock().await;

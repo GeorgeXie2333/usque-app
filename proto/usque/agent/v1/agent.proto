@@ -232,6 +232,23 @@ message TunnelPlan {
   AutomaticEndpointPolicy automatic_endpoint_policy = 15;
   PresetEndpointPolicy preset_endpoint_policy = 16;
   HostnameEndpointPolicy hostname_endpoint_policy = 17;
+  RegionHelperPolicy region_helper = 18;
+}
+
+// Only the authenticated Engine may request these per-socket grants. No
+// credentials, provider identifiers, DNS names or live resolutions are sent.
+message RegionHelperPolicy {
+  repeated RegionHelperTarget targets = 1;
+  uint32 protocol = 2;
+  bool socks5 = 3;
+  repeated string encrypted_dns = 4;
+}
+
+message RegionHelperTarget {
+  // Empty for public names resolved by the Engine. Private hosts require a
+  // literal address and an on-link physical route. Loopback stays local.
+  string address = 1;
+  uint32 port = 2;
 }
 
 // Replaces only this operation's volatile DNS-derived authorization. It is
@@ -636,6 +653,8 @@ enum DirectEgressPurpose {
   // Exact active-session grants for the Engine's Cloudflare Tunnel broker.
   DIRECT_EGRESS_PURPOSE_TUNNEL_EDGE = 7;
   DIRECT_EGRESS_PURPOSE_TUNNEL_ORIGIN = 8;
+  DIRECT_EGRESS_PURPOSE_REGION_HELPER = 9;
+  DIRECT_EGRESS_PURPOSE_REGION_DNS = 10;
 }
 
 message ProbeTarget {
@@ -880,6 +899,8 @@ enum MacosSocketPurpose {
   MACOS_SOCKET_PURPOSE_ENDPOINT_PROBE = 5;
   MACOS_SOCKET_PURPOSE_TUNNEL_EDGE = 6;
   MACOS_SOCKET_PURPOSE_TUNNEL_ORIGIN = 7;
+  MACOS_SOCKET_PURPOSE_REGION_HELPER = 8;
+  MACOS_SOCKET_PURPOSE_REGION_DNS = 9;
 }
 message MacosEndpointCandidates {
   MacosFence fence = 1;

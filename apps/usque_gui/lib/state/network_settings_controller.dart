@@ -479,6 +479,7 @@ class NetworkSettingsController extends ChangeNotifier {
   );
   if (!changesExit ||
       changesDns ||
+      target.regionEnabled ||
       target.proxy.dnsMode != ProxyDnsMode.edgeResolved ||
       target.dataPlane == DataPlaneMode.l4Proxy ||
       target.chainExit?.enabled == true && target.chainSource.isProxy) {

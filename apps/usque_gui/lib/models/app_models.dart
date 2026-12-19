@@ -5,12 +5,14 @@ import 'package:flutter/foundation.dart';
 
 import 'chain_exit_models.dart';
 import 'diagnostics_models.dart';
+import 'exit_region.dart';
 import 'l4_performance.dart';
 import 'routing_settings.dart';
 import 'transport_performance.dart';
 import 'vpngate_models.dart';
 
 export 'chain_exit_models.dart';
+export 'exit_region.dart';
 export 'l4_performance.dart';
 export 'proton_vpn_models.dart';
 export 'routing_settings.dart';
@@ -1275,6 +1277,7 @@ class UsqueProfile {
     this.warpDns = const WarpDnsSettings(),
     this.vpnGate = const VpnGateSettings(),
     this.chainExit,
+    this.exitRegion,
   });
 
   static const defaultEndpointIpv4 = '162.159.198.2';
@@ -1322,6 +1325,8 @@ class UsqueProfile {
   final WarpDnsSettings warpDns;
   final VpnGateSettings vpnGate;
   final ChainExitSettings? chainExit;
+  final ExitRegionSettings? exitRegion;
+  bool get regionEnabled => exitRegion?.enabled == true;
   bool get chainEnabled => chainExit?.enabled ?? vpnGate.enabled;
   ChainSource get chainSource =>
       chainExit?.source ??
@@ -1421,6 +1426,8 @@ class UsqueProfile {
     VpnGateSettings? vpnGate,
     ChainExitSettings? chainExit,
     bool clearChainExit = false,
+    ExitRegionSettings? exitRegion,
+    bool clearExitRegion = false,
   }) {
     final nextFrontends = frontends ?? this.frontends;
     final nextMode = frontends != null
@@ -1467,6 +1474,7 @@ class UsqueProfile {
       warpDns: warpDns ?? this.warpDns,
       vpnGate: vpnGate ?? this.vpnGate,
       chainExit: clearChainExit ? null : chainExit ?? this.chainExit,
+      exitRegion: clearExitRegion ? null : exitRegion ?? this.exitRegion,
     );
   }
 
@@ -1479,6 +1487,7 @@ class UsqueProfile {
       'data_plane': dataPlane.wireName,
       'vpn_gate': vpnGate.toMap(),
       if (chainExit != null) 'chain_exit': chainExit!.toMap(),
+      if (exitRegion != null) 'exit_region': exitRegion!.toMap(),
       'congestion_control': congestionControl.name,
       if (privateNetwork.isNotEmpty) 'private_network': privateNetwork,
       if (meshInbound) 'mesh_inbound': true,
@@ -1561,6 +1570,9 @@ class UsqueProfile {
       id: id,
       name: name,
       mode: modeFromFrontends(migratedFrontends),
+      exitRegion: map['exit_region'] is Map
+          ? ExitRegionSettings.fromMap(map['exit_region'] as Map)
+          : null,
       chainExit: map['chain_exit'] is Map
           ? ChainExitSettings.fromMap(map['chain_exit'] as Map)
           : null,
@@ -2565,6 +2577,7 @@ class EngineCapabilities {
     this.endpointPresets = false,
     this.continuousConnection = false,
     this.zeroTrustPrivateNetwork = false,
+    this.exitRegion = false,
     this.meshInbound = false,
     this.zeroTrustEndpointEditing = false,
     this.chainOpenvpnMultiEndpoint = false,
@@ -2633,6 +2646,7 @@ class EngineCapabilities {
     ),
     continuousConnection: map['continuous_connection'] == true,
     zeroTrustPrivateNetwork: map['zero_trust_private_network'] == true,
+    exitRegion: map['exit_region'] == true,
     meshInbound: map['mesh_inbound'] == true,
     zeroTrustEndpointEditing: map['zero_trust_endpoint_editing'] == true,
     chainOpenvpnMultiEndpoint: map['chain_openvpn_multi_endpoint'] == true,
@@ -2689,6 +2703,7 @@ class EngineCapabilities {
   final bool continuousConnection;
   final bool connectionScenarios;
   final bool zeroTrustPrivateNetwork;
+  final bool exitRegion;
   final bool meshInbound;
   final bool zeroTrustEndpointEditing;
   final bool networkQuality;
@@ -2780,6 +2795,7 @@ class EngineCapabilities {
           endpointPresets == other.endpointPresets &&
           continuousConnection == other.continuousConnection &&
           zeroTrustPrivateNetwork == other.zeroTrustPrivateNetwork &&
+          exitRegion == other.exitRegion &&
           meshInbound == other.meshInbound &&
           zeroTrustEndpointEditing == other.zeroTrustEndpointEditing &&
           chainOpenvpnMultiEndpoint == other.chainOpenvpnMultiEndpoint &&
@@ -2844,6 +2860,7 @@ class EngineCapabilities {
       endpointPresets,
       continuousConnection,
       zeroTrustPrivateNetwork,
+      exitRegion,
       meshInbound,
       zeroTrustEndpointEditing,
     ),

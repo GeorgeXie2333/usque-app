@@ -161,6 +161,8 @@ enum EgressPurpose {
     HostnameDns,
     HostnameMasque,
     EndpointProbe,
+    RegionHelper,
+    RegionDns,
     TunnelEdge(SocketAddr),
     TunnelOrigin(SocketAddr),
 }
@@ -197,6 +199,8 @@ impl EgressPurpose {
             4 => Ok(Self::HostnameDns),
             5 => Ok(Self::HostnameMasque),
             6 => Ok(Self::EndpointProbe),
+            9 => Ok(Self::RegionHelper),
+            10 => Ok(Self::RegionDns),
             _ => Err(ServiceError::DirectEgressTarget),
         }
     }
@@ -1202,6 +1206,8 @@ where
                     | EgressPurpose::PresetMasque
                     | EgressPurpose::HostnameDns
                     | EgressPurpose::HostnameMasque
+                    | EgressPurpose::RegionHelper
+                    | EgressPurpose::RegionDns
             )
             && !wfp::is_bootstrap_endpoint(plan, remote, protocol)
         {
@@ -1292,6 +1298,43 @@ where
         // A lease target on port 53 is a MASQUE endpoint, not a DNS lookup.
         let mut probe_lease_id = 0;
         let mut is_dns_lookup = purpose.is_dns();
+        if matches!(
+            purpose,
+            EgressPurpose::RegionHelper | EgressPurpose::RegionDns
+        ) {
+            if expected_generation == 0
+                || !journal.steps.iter().any(|step| {
+                    step.kind == MutationKind::WfpMetadata && step.state == MutationState::Applied
+                })
+            {
+                return Err(ServiceError::DirectEgressNotReady);
+            }
+            if purpose == EgressPurpose::RegionDns {
+                let physical_dns = physical.interfaces.iter().any(|iface| {
+                    iface
+                        .dns_servers
+                        .iter()
+                        .any(|s| s.parse::<std::net::IpAddr>().ok() == Some(remote.ip()))
+                });
+                if !plan.permits_region_dns(remote, protocol.into(), physical_dns) {
+                    return Err(ServiceError::DirectEgressTarget);
+                }
+                is_dns_lookup = plan
+                    .region_helper
+                    .as_ref()
+                    .is_some_and(|p| p.encrypted_dns.is_empty());
+            } else if ValidatedTunnelPlan::region_helper_lan(remote.ip()) {
+                let link = usque_platform::tunnel::links()
+                    .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                    .map_err(|_| ServiceError::DirectEgressTarget)?;
+                if link.address == remote.ip() {
+                    return Err(ServiceError::DirectEgressTarget);
+                }
+                physical
+                    .interfaces
+                    .retain(|iface| iface.interface_index == link.index);
+            }
+        }
         if purpose == EgressPurpose::EndpointProbe {
             if journal.phase != RecoveryPhase::Active || journal.replacement_pending() {
                 return Err(ServiceError::DirectEgressNotReady);
@@ -2999,6 +3042,23 @@ fn acquire_egress_permit_for_purpose<Permit>(
     if !matches!(phase, RecoveryPhase::Prepared | RecoveryPhase::Active) {
         return Err(ServiceError::DirectEgressState);
     }
+    if matches!(
+        purpose,
+        EgressPurpose::RegionHelper | EgressPurpose::RegionDns
+    ) {
+        // DNS interface membership and LAN reachability are checked against
+        // the current physical snapshot before this exact WFP grant.
+        let allowed = if purpose == EgressPurpose::RegionDns {
+            plan.permits_region_dns(remote, protocol.into(), true)
+        } else {
+            plan.permits_region_helper(remote, protocol.into())
+        };
+        return if allowed {
+            install().map(Some)
+        } else {
+            Err(ServiceError::DirectEgressTarget)
+        };
+    }
     if matches!(purpose, EgressPurpose::Application(_)) {
         if phase != RecoveryPhase::Active
             || !plan.kill_switch
@@ -4265,7 +4325,14 @@ mod tests {
                 assert!(EgressPurpose::from_proto(code, invalid).is_err());
             }
         }
-        assert!(EgressPurpose::from_proto(9, "").is_err());
+        for (value, purpose) in [
+            (9, EgressPurpose::RegionHelper),
+            (10, EgressPurpose::RegionDns),
+        ] {
+            assert_eq!(EgressPurpose::from_proto(value, "").unwrap(), purpose);
+            assert!(EgressPurpose::from_proto(value, "192.168.1.7:45678").is_err());
+        }
+        assert!(EgressPurpose::from_proto(11, "").is_err());
         let mut journal = RecoveryJournal::clean(1);
         journal.phase = RecoveryPhase::Prepared;
         journal.plan = Some(plan);
@@ -4376,6 +4443,44 @@ mod tests {
                 assert_eq!(error.code(), ("AGENT_DIRECT_EGRESS_NOT_READY", true));
             }
         }
+    }
+
+    #[test]
+    fn regional_permits_never_authorize_generic_egress_or_outlive_preparation() {
+        let mut plan = egress_plan();
+        let target = "8.8.8.8:1194".parse().unwrap();
+        let issue = |plan: &ValidatedTunnelPlan, phase, purpose, protocol| {
+            acquire_egress_permit_for_purpose(plan, phase, target, protocol, purpose, || Ok(1))
+        };
+        let helper = EgressPurpose::RegionHelper;
+        assert!(issue(&plan, RecoveryPhase::Prepared, helper, 17).is_err());
+        plan.region_helper = Some(agent_v1::RegionHelperPolicy {
+            targets: vec![agent_v1::RegionHelperTarget {
+                address: "8.8.8.8".into(),
+                port: 1194,
+            }],
+            protocol: 17,
+            ..Default::default()
+        });
+        assert_eq!(
+            issue(&plan, RecoveryPhase::Prepared, helper, 17).unwrap(),
+            Some(1)
+        );
+        assert!(issue(&plan, RecoveryPhase::Prepared, helper, 6).is_err());
+        assert!(issue(&plan, RecoveryPhase::Prepared, EgressPurpose::Generic, 17).is_err());
+        assert!(issue(&plan, RecoveryPhase::Active, EgressPurpose::RegionDns, 17).is_err());
+        assert!(issue(&plan, RecoveryPhase::Clean, helper, 17).is_err());
+        assert!(
+            acquire_egress_permit_for_purpose::<()>(
+                &plan,
+                RecoveryPhase::Prepared,
+                target,
+                17,
+                helper,
+                || Err(ServiceError::DirectEgressNotReady)
+            )
+            .is_err()
+        );
     }
 
     #[test]

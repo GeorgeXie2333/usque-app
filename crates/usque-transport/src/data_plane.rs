@@ -470,14 +470,14 @@ impl DataPlaneRuntime {
         policy: Arc<GeoDirectPolicy>,
         context: StartupContext,
     ) -> Result<Self, TransportError> {
-        let startup = Self::start_with_geo_policy_and_telemetry(
+        let startup = Box::pin(Self::start_with_geo_policy_and_telemetry(
             profile,
             identity,
             protector,
             refresher,
             policy,
             context.telemetry.clone(),
-        );
+        ));
         tokio::pin!(startup);
         let failure = tokio::select! {
             biased;
@@ -704,6 +704,7 @@ impl DataPlaneRuntime {
     pub fn headless_profile(profile: &Profile) -> Profile {
         let mut headless = profile.clone();
         headless.disable_chain();
+        headless.exit_region = None;
         headless.disable_quic = false;
         headless.frontends = usque_core::FrontendSettings {
             tunnel: false,
@@ -1661,6 +1662,15 @@ fn validate_private_policy(
     identity: &MasqueTlsIdentity,
     policy: &GeoDirectPolicy,
 ) -> Result<(), TransportError> {
+    if profile.active_region().is_some()
+        && (profile.chain_enabled()
+            || profile.transport != usque_core::TransportPolicy::Http3
+            || profile.data_plane != DataPlaneMode::ConnectIp
+            || profile.masque_connections != 1
+            || identity.region.is_none())
+    {
+        return Err(crate::RegionError::MissingHelper.into());
+    }
     if *policy.private_network != profile.private_network
         || policy.mesh_inbound != profile.mesh_inbound
         || (profile.mesh_inbound || !profile.private_network.is_empty())
@@ -1771,7 +1781,7 @@ fn proxy_exit_network(
     network
 }
 
-fn final_profile(profile: &Profile, network: &FinalNetworkParameters) -> Profile {
+pub(crate) fn final_profile(profile: &Profile, network: &FinalNetworkParameters) -> Profile {
     let mut final_profile = profile.clone();
     final_profile.warp_dns = usque_core::WarpDnsSettings::default();
     if !profile.custom_chain().is_some_and(|c| c.source.is_proxy()) {

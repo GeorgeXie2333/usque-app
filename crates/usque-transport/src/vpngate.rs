@@ -542,7 +542,9 @@ impl GateDriver {
             biased;
             _ = startup_cancel.cancelled() => {
                 tracing::info!(gate_event = "STARTUP_CANCELLED", "VPN Gate startup cancelled");
-                driver.shutdown().await;
+                if !driver.shutdown().await {
+                    return Err(TransportError::VpnGate(GateFailure::Cleanup));
+                }
                 return Err(TransportError::TunnelClosed);
             }
             result = tokio::time::timeout_at(deadline, ready_rx) => result,
