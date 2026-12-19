@@ -115,6 +115,7 @@ type H3QuicConnection = quiche::Connection<H3BufferFactory>;
 
 /// An established Cloudflare CONNECT-IP stream over HTTP/3 and QUIC.
 pub struct H3Tunnel {
+    relay: Option<Arc<crate::exit_region::Relay>>,
     send: H3SendHalf,
     receive: H3ReceiveHalf,
     driver: H3Driver,
@@ -125,6 +126,23 @@ pub struct H3Tunnel {
 }
 
 impl H3Tunnel {
+    pub(crate) fn driver_cancellation(&self) -> CancellationToken {
+        self.driver.cancellation.clone()
+    }
+
+    pub(crate) async fn finish_region_handshake(&mut self) -> Result<(), TransportError> {
+        let relay = self
+            .relay
+            .take()
+            .ok_or(crate::exit_region::RegionError::MissingHelper)?;
+        relay.switch_to_local().await;
+        Ok(())
+    }
+
+    pub(crate) fn probe_io(&mut self) -> (&mut H3SendHalf, &mut H3ReceiveHalf) {
+        (&mut self.send, &mut self.receive)
+    }
+
     pub(crate) fn packet_budget(
         &self,
     ) -> watch::Receiver<Option<crate::tcp_packet_budget::H3PacketBudget>> {
@@ -630,7 +648,16 @@ async fn connect_h3_application(
     let (control_tx, control_rx) = watch::channel(PeerNetworkState::default());
     let (startup_tx, startup_rx) = oneshot::channel();
     let (budget_tx, packet_budget) = watch::channel(None);
-    let active_path = PathSocket::spawn(
+    // Keep the real protected socket, lease, local address and peer for the
+    // QUIC path. Only the handshake's datagram transport is temporary.
+    let relay = match identity.region.as_deref() {
+        Some(crate::exit_region::RegionRoute::Relay(helper)) if l4.is_none() => {
+            Some(Box::pin(helper.open(endpoint, &cancellation)).await?)
+        }
+        Some(_) => return Err(crate::exit_region::RegionError::MissingHelper.into()),
+        None => None,
+    };
+    let active_path = PathSocket::spawn_with_relay(
         PathId::new(0),
         prepared.local_addr,
         prepared.peer_addr,
@@ -640,6 +667,7 @@ async fn connect_h3_application(
         prepared.egress_lease,
         quality.clone(),
         UdpReceivePool::default(),
+        relay.clone(),
     )?;
     let path_sockets = PathSocketSet::with_active(active_path)
         .map_err(|error| TransportError::Http3(error.to_string()))?;
@@ -676,6 +704,7 @@ async fn connect_h3_application(
     };
     match startup {
         Ok(Ok(())) => Ok(H3Tunnel {
+            relay,
             send: H3SendHalf {
                 sender: Some(outgoing_tx),
             },

@@ -145,7 +145,7 @@ impl NodePreparation<'_> {
         self.store
             .stage_configuration_at(summary, wire, &self.path, cancel)
     }
-    fn node(&self) -> Result<StoredNode, DirectoryError> {
+    pub(super) fn node(&self) -> Result<StoredNode, DirectoryError> {
         let bytes =
             bounded_read(&self.path, MAX_CONFIG_JSON_BYTES).map_err(|_| DirectoryError::CacheIo)?;
         let node: StoredNode =

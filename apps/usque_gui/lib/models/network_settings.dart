@@ -134,6 +134,7 @@ Map<String, Object?> _fields(UsqueProfile p) => {
   'data_plane': p.dataPlane,
   'vpn_gate': p.vpnGate,
   'chain_exit': p.chainExit,
+  'exit_region': p.exitRegion,
   'congestion_control': p.congestionControl,
   'private_network': p.privateNetwork,
   'mesh_inbound': p.meshInbound,

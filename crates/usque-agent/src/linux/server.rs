@@ -639,7 +639,9 @@ fn dispatch_inner(
                 remote,
                 request.protocol,
                 reserved_mark,
-                request.purpose == agent_v1::DirectEgressPurpose::TunnelOrigin as i32,
+                request.purpose == agent_v1::DirectEgressPurpose::TunnelOrigin as i32
+                    || (request.purpose == agent_v1::DirectEgressPurpose::RegionHelper as i32
+                        && crate::plan::ValidatedTunnelPlan::region_helper_lan(remote.ip())),
             )?;
             if is_probe {
                 coordinator

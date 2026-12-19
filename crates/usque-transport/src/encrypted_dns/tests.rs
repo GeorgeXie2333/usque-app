@@ -758,10 +758,13 @@ pub(crate) fn test_certificates(
     .unwrap();
     leaf.append_extension(ExtendedKeyUsage::new().server_auth().build().unwrap())
         .unwrap();
-    let san = SubjectAlternativeName::new()
-        .dns(name)
-        .build(&leaf.x509v3_context(Some(&ca), None))
-        .unwrap();
+    let mut names = SubjectAlternativeName::new();
+    if name.parse::<std::net::IpAddr>().is_ok() {
+        names.ip(name);
+    } else {
+        names.dns(name);
+    }
+    let san = names.build(&leaf.x509v3_context(Some(&ca), None)).unwrap();
     leaf.append_extension(san).unwrap();
     leaf.sign(&ca_key, MessageDigest::sha256()).unwrap();
     let leaf = CertificateDer::from(leaf.build().to_der().unwrap());

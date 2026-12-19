@@ -1706,6 +1706,60 @@ mod tests {
     }
 
     #[test]
+    fn exit_region_is_append_only_and_absent_on_legacy_profiles() {
+        let legacy = crate::v1::Profile::decode(&[0xe8, 1, 1][..]).unwrap();
+        assert!(legacy.exit_region.is_none());
+        let profile = crate::v1::Profile {
+            exit_region: Some(crate::v1::ExitRegionSettings {
+                enabled: true,
+                country: "JP".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            profile.encode_to_vec(),
+            [0xf2, 1, 6, 8, 1, 18, 2, b'J', b'P']
+        );
+        let caps = crate::v1::Capabilities {
+            exit_region: true,
+            ..Default::default()
+        };
+        assert_eq!(caps.encode_to_vec(), [0xb8, 4, 1]);
+    }
+
+    #[test]
+    fn direct_region_grants_are_separate_append_only_agent_purposes() {
+        let legacy = agent_v1::TunnelPlan::decode(&[0x8a, 1, 0][..]).unwrap();
+        assert!(legacy.region_helper.is_none());
+        let plan = agent_v1::TunnelPlan {
+            region_helper: Some(Default::default()),
+            ..Default::default()
+        };
+        assert_eq!(plan.encode_to_vec(), [0x92, 1, 0]);
+        for (purpose, tag) in [
+            (agent_v1::DirectEgressPurpose::RegionHelper, 9),
+            (agent_v1::DirectEgressPurpose::RegionDns, 10),
+        ] {
+            let grant = agent_v1::AcquireDirectEgressRequest {
+                purpose: purpose as i32,
+                ..Default::default()
+            };
+            assert_eq!(grant.encode_to_vec(), [0x28, tag]);
+        }
+        for (purpose, tag) in [
+            (agent_v1::MacosSocketPurpose::RegionHelper, 8),
+            (agent_v1::MacosSocketPurpose::RegionDns, 9),
+        ] {
+            let grant = agent_v1::MacosSocketRequest {
+                purpose: purpose as i32,
+                ..Default::default()
+            };
+            assert_eq!(grant.encode_to_vec(), [0x20, tag]);
+        }
+    }
+
+    #[test]
     fn mesh_inbound_is_an_independent_opt_in() {
         let legacy = crate::v1::Profile::decode(&[0xe2, 1, 1, b'x'][..]).unwrap();
         assert!(!legacy.mesh_inbound);

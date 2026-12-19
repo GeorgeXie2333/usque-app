@@ -4170,6 +4170,13 @@ class AppController extends ChangeNotifier {
     }
     final fields =
         changedFields ?? networkSettingsChangedFields(activeProfile, updated);
+    if (fields.contains('exit_region') &&
+        (engineCapabilities?.exitRegion != true ||
+            updated.regionEnabled && updated.chainEnabled)) {
+      lastError = strings.get('region_changed');
+      _notifyListeners();
+      return false;
+    }
     final generation = _dataGeneration;
     if (fields.contains('routing') &&
         updated.routing.adsEnabled &&

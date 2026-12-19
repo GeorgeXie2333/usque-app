@@ -236,6 +236,14 @@ impl AppConfig {
     /// updating the shared port, SNI, and remaining network settings.
     pub fn upsert_runtime_profile(&mut self, incoming: Profile) -> Result<Profile, ConfigError> {
         let mut incoming = incoming;
+        // A legacy whole-profile replacement must not silently drop a strict
+        // region. Current clients disable it explicitly or use a field mask.
+        if self.account(incoming.id).is_some()
+            && self.network.exit_region.is_some()
+            && incoming.exit_region.is_none()
+        {
+            return Err(ConfigError::InvalidExitRegion);
+        }
         if self.account(incoming.id).is_some()
             && incoming.chain_exit.is_none()
             && self.network.chain_exit.as_ref().is_some_and(|s| {
@@ -677,6 +685,8 @@ pub struct Profile {
     pub vpn_gate: crate::vpngate::VpnGateSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_exit: Option<crate::chain_exit::ChainExitSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_region: Option<Box<crate::exit_region::ExitRegionSettings>>,
 }
 
 impl Default for Profile {
@@ -712,6 +722,7 @@ impl Default for Profile {
             direct_dns: DirectDnsSettings::default(),
             vpn_gate: crate::vpngate::VpnGateSettings::default(),
             chain_exit: None,
+            exit_region: None,
         };
         profile.canonicalize_mode();
         profile
@@ -745,6 +756,12 @@ impl Profile {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(region) = &self.exit_region {
+            region.validate()?;
+            if region.enabled && (self.chain_enabled() || self.vpn_gate.enabled) {
+                return Err(ConfigError::InvalidExitRegion);
+            }
+        }
         let trimmed_name = self.name.trim();
         if trimmed_name.is_empty() || trimmed_name.chars().count() > 64 {
             return Err(ConfigError::InvalidProfileName);
@@ -863,6 +880,7 @@ impl Profile {
         self.proxy.validate()?;
         if self.proxy.dns_mode == ProxyDnsMode::EdgeResolved
             && self.data_plane != DataPlaneMode::L4Proxy
+            && self.active_region().is_none()
             && !self
                 .custom_chain()
                 .is_some_and(|c| c.enabled && c.source.is_proxy())
@@ -912,6 +930,7 @@ impl Profile {
         self.direct_dns = DirectDnsSettings::default();
         self.vpn_gate = crate::vpngate::VpnGateSettings::default();
         self.chain_exit = None;
+        self.exit_region = None;
     }
 
     pub fn has_domain_direct_rules(&self) -> bool {
@@ -1749,6 +1768,8 @@ pub enum ConfigError {
     ChainExitCapabilityRequired,
     #[error("VPN Gate requires a valid pinned server selection")]
     InvalidVpnGateSelection,
+    #[error("invalid WARP exit region or conflicting chain")]
+    InvalidExitRegion,
     #[error("edge-resolved proxy DNS requires the L4 data plane")]
     EdgeDnsRequiresL4,
     #[error("profile name must contain 1 to 64 visible characters")]

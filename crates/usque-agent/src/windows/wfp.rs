@@ -1256,6 +1256,7 @@ mod tests {
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            region_helper: None,
             hostname_endpoint_policy: None,
             profile_id: Uuid::new_v4(),
             endpoint,

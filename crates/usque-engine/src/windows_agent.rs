@@ -302,6 +302,23 @@ impl SocketProtector for WindowsVpnSocketProtector {
         .await
     }
 
+    async fn protect_region_generation(
+        &self,
+        socket: SocketHandle,
+        remote: SocketAddr,
+        protocol: DirectProtocol,
+        generation: u64,
+        dns: bool,
+    ) -> Result<DirectEgressLease, String> {
+        let purpose = if dns {
+            agent_v1::DirectEgressPurpose::RegionDns
+        } else {
+            agent_v1::DirectEgressPurpose::RegionHelper
+        };
+        self.protect_target_generation(socket, remote, protocol, generation, purpose)
+            .await
+    }
+
     async fn protect_masque_endpoint_generation(
         &self,
         socket: SocketHandle,
@@ -1297,8 +1314,10 @@ fn direct_egress_interface_matches(
     let dns_lookup = matches!(
         purpose,
         agent_v1::DirectEgressPurpose::PresetDns | agent_v1::DirectEgressPurpose::HostnameDns
-    ) || purpose == agent_v1::DirectEgressPurpose::EndpointProbe
-        && remote.port() == 53
+    ) || matches!(
+        purpose,
+        agent_v1::DirectEgressPurpose::EndpointProbe | agent_v1::DirectEgressPurpose::RegionDns
+    ) && remote.port() == 53
         && names_dns_server;
     if !dns_lookup {
         return interface.address_family_mask & if remote.is_ipv4() { 1 } else { 2 } != 0;

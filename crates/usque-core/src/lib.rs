@@ -5,6 +5,7 @@ pub mod diagnostics_contract_generated;
 pub mod endpoint_subscriptions;
 pub mod endpoints;
 pub mod exit_probe;
+pub mod exit_region;
 pub mod failure;
 pub mod geo_rules;
 pub mod identity;

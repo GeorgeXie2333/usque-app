@@ -1,7 +1,12 @@
 part of 'chain_proxy_screen.dart';
 
 class _ProxyDialog extends StatefulWidget {
-  const _ProxyDialog({required this.controller, required this.source});
+  const _ProxyDialog({
+    required this.controller,
+    required this.source,
+    required this.regionHelper,
+  });
+  final bool regionHelper;
   final AppController controller;
   final ChainSource source;
   @override
@@ -98,7 +103,11 @@ class _ProxyDialogState extends State<_ProxyDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 12,
           children: [
-            Text(s.chain('proxy_hint')),
+            Text(
+              widget.regionHelper
+                  ? s.get('region_socks')
+                  : s.chain('proxy_hint'),
+            ),
             tvTextField(
               key: const ValueKey('chain-proxy-name'),
               controller: _name,
@@ -112,7 +121,10 @@ class _ProxyDialogState extends State<_ProxyDialog> {
               enabled: !_busy,
               autocorrect: false,
               enableSuggestions: false,
-              decoration: InputDecoration(labelText: s.chain('endpoint')),
+              decoration: InputDecoration(
+                labelText: s.chain('endpoint'),
+                hintText: widget.regionHelper ? 'localhost' : null,
+              ),
             ),
             tvTextField(
               key: const ValueKey('chain-proxy-port'),

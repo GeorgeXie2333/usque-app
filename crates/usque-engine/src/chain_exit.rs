@@ -183,6 +183,9 @@ impl ControlService {
         profile: &usque_core::Profile,
         cipher: Option<&dyn usque_core::chain_exit::store::ProfileCipher>,
     ) -> Result<(), ControlServiceError> {
+        if let Some(helper) = profile.manual_region_helper() {
+            Self::validate_chain_selection_at(parent, cache, &helper, cipher)?;
+        }
         crate::vpngate::validate_gate_data_plane_at(cache, profile)?;
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let _ = (parent, cipher);

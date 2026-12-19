@@ -70,6 +70,15 @@ the existing bounded connection timeline. Repeated recovery reasons share a row
 with a repetition count. No addresses or credentials are added
 to these counters.
 
+## Regional WARP recovery
+
+[WARP exit region](WARP_EXIT_REGION.md) owns a bounded connection round. A
+successful session can attempt migration on a new physical network, with a
+fresh region check before forwarding resumes. A failed migration or a lost
+session starts a complete round using the original selection. The ordinary
+one-second retry loop and H2 fallback do not extend a regional round. Exhaustion
+produces a terminal error. An explicit connection request can start again.
+
 ## Control protocol
 
 `Capabilities.continuous_connection` uses field 51. A capable client sends

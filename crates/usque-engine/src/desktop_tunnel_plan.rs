@@ -18,6 +18,7 @@ pub(crate) fn tunnel_plan(
         split_dns,
     );
     plan.defer_network_configuration = profile.chain_enabled();
+    plan.region_helper = direct_region_policy(profile, identity);
     if profile.endpoint.selection == usque_core::EndpointSelection::Automatic
         && profile.endpoint.subscription_id.is_none()
     {
@@ -42,6 +43,48 @@ pub(crate) fn tunnel_plan(
         ));
     }
     plan
+}
+
+fn direct_region_policy(
+    profile: &Profile,
+    identity: &MasqueTlsIdentity,
+) -> Option<agent_v1::RegionHelperPolicy> {
+    use usque_core::chain_exit::ChainProtocol;
+    profile
+        .active_region()
+        .filter(|r| r.direct && r.custom.is_some())?;
+    let (protocol, endpoints) = identity.direct_region_endpoints()?;
+    let socks5 = protocol == ChainProtocol::Socks5;
+    let mut dns = false;
+    let mut targets = Vec::new();
+    for endpoint in endpoints {
+        // Only a local SOCKS service can use loopback, with no physical grant.
+        if endpoint.host.eq_ignore_ascii_case("localhost") {
+            return None;
+        }
+        let literal = endpoint.address().map(|socket| socket.ip());
+        dns |= literal.is_none()
+            || (socks5
+                && literal
+                    .is_some_and(usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip));
+        targets.push(agent_v1::RegionHelperTarget {
+            address: literal.map(|ip| ip.to_string()).unwrap_or_default(),
+            port: endpoint.port.into(),
+        });
+    }
+    let encrypted_dns = profile
+        .direct_dns
+        .bootstrap_ips
+        .iter()
+        .filter(|_| dns)
+        .map(|ip| SocketAddr::new(*ip, profile.direct_dns.port).to_string())
+        .collect();
+    Some(agent_v1::RegionHelperPolicy {
+        targets,
+        protocol: if protocol.requires_udp() { 17 } else { 6 },
+        socks5,
+        encrypted_dns,
+    })
 }
 
 pub(crate) fn tunnel_plan_from_assignment(
@@ -184,6 +227,7 @@ pub(crate) fn tunnel_plan_from_assignment(
         automatic_endpoint_policy: automatic_policy.map(automatic_policy_to_proto),
         preset_endpoint_policy: None,
         hostname_endpoint_policy,
+        region_helper: None,
     }
 }
 

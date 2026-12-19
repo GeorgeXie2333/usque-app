@@ -283,6 +283,7 @@ impl RecvBatch {
 }
 
 pub struct UdpBatchIo {
+    relay: Option<Arc<crate::exit_region::Relay>>,
     socket: UdpSocket,
     local_address: SocketAddr,
     mode: AtomicU8,
@@ -408,6 +409,7 @@ impl UdpBatchIo {
         let segmentation =
             quality.features().udp_segmentation_offload && segmentation_supported(&socket, mode);
         Ok(Self {
+            relay: None,
             socket,
             local_address,
             mode: AtomicU8::new(mode as u8),
@@ -417,6 +419,11 @@ impl UdpBatchIo {
             pool: pool.inner,
             quality,
         })
+    }
+
+    pub(crate) fn with_relay(mut self, relay: Option<Arc<crate::exit_region::Relay>>) -> Self {
+        self.relay = relay;
+        self
     }
 
     pub fn mode(&self) -> UdpBatchMode {
@@ -453,6 +460,27 @@ impl UdpBatchIo {
         cancel: &CancellationToken,
     ) -> io::Result<usize> {
         output.clear();
+        if let Some(relay) = &self.relay
+            && let Some(data) = relay.receive(cancel).await?
+        {
+            if data.is_empty() || data.len() > UDP_RECEIVE_SLOT_SIZE {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut buffer = loop {
+                if let Some(buffer) = output.acquire_buffer(&self.quality) {
+                    break buffer;
+                }
+                self.pool.wait_for_capacity(cancel).await?;
+            };
+            buffer.as_mut_slice(data.len()).copy_from_slice(&data);
+            output.push(ReceivedDatagram {
+                buffer,
+                length: data.len(),
+                source: relay.peer,
+                destination: self.local_address,
+            });
+            return Ok(1);
+        }
         loop {
             tokio::select! {
                 biased;
@@ -507,6 +535,14 @@ impl UdpBatchIo {
             return Ok(0);
         }
         let batch = &batch[..eligible];
+        if let Some(relay) = &self.relay
+            && relay
+                .send(batch[0].destination, batch[0].payload, cancel)
+                .await?
+        {
+            // The actor retains the unsent tail, including across the switch.
+            return Ok(1);
+        }
         loop {
             tokio::select! {
                 biased;

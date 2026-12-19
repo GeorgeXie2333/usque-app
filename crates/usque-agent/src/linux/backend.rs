@@ -743,7 +743,28 @@ impl NativeBackend {
         if !matches!(protocol, 6 | 17) {
             return Err(denied("invalid Linux egress protocol"));
         }
+        if matches!(purpose, 9 | 10)
+            && (!matches!(
+                phase,
+                super::journal::Phase::Prepared | super::journal::Phase::Active
+            ) || resources.network_generation == 0)
+        {
+            return Err(denied("region helper requires a live protected operation"));
+        }
         let allowed = match purpose {
+            9 => {
+                plan.permits_region_helper(remote, protocol)
+                    && (!ValidatedTunnelPlan::region_helper_lan(remote.ip())
+                        || usque_platform::tunnel::links()
+                            .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                            .is_ok_and(|link| link.address != remote.ip()))
+            }
+            10 => plan.permits_region_dns(
+                remote,
+                protocol,
+                egress_interface(resources, remote)
+                    .is_ok_and(|link| link.dns_servers.contains(&remote.ip())),
+            ),
             7 => {
                 phase == super::journal::Phase::Active
                     && usque_platform::tunnel_edges().contains(&remote)
@@ -1783,6 +1804,7 @@ mod tests {
                 tcp: true,
                 udp: true,
             }),
+            region_helper: None,
             hostname_endpoint_policy: None,
         };
         let backend = NativeBackend::default();
@@ -1880,6 +1902,7 @@ mod tests {
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            region_helper: None,
             hostname_endpoint_policy: Some(crate::plan::HostnameEndpointPolicy {
                 hostname: "edge.example.com".into(),
                 port: 443,
@@ -1900,6 +1923,41 @@ mod tests {
             dns_servers: vec!["9.9.9.9".parse().unwrap()],
         }];
         resources
+    }
+
+    #[test]
+    fn region_helper_grants_are_distinct_from_startup_and_application_egress() {
+        use super::super::journal::Phase;
+        let mut plan = hostname_plan();
+        let resources = active_resources(7);
+        let backend = NativeBackend::default();
+        let allowed = |plan: &ValidatedTunnelPlan, phase, addr: &str, purpose| {
+            backend
+                .validate_egress_purpose(
+                    plan,
+                    &resources,
+                    phase,
+                    addr.parse().unwrap(),
+                    17,
+                    purpose,
+                )
+                .is_ok()
+        };
+        assert!(!allowed(&plan, Phase::Prepared, "8.8.8.8:1194", 9));
+        plan.region_helper = Some(usque_ipc::agent_v1::RegionHelperPolicy {
+            targets: vec![usque_ipc::agent_v1::RegionHelperTarget {
+                address: String::new(),
+                port: 1194,
+            }],
+            protocol: 17,
+            ..Default::default()
+        });
+        assert!(allowed(&plan, Phase::Prepared, "8.8.8.8:1194", 9));
+        assert!(!allowed(&plan, Phase::Prepared, "8.8.8.8:1194", 0));
+        assert!(!allowed(&plan, Phase::Recovering, "8.8.8.8:1194", 9));
+        assert!(!allowed(&plan, Phase::Active, "8.8.8.8:1195", 9));
+        assert!(!allowed(&plan, Phase::Prepared, "8.8.8.8:53", 10));
+        assert!(allowed(&plan, Phase::Prepared, "9.9.9.9:53", 10));
     }
 
     #[test]

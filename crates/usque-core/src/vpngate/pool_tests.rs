@@ -848,3 +848,72 @@ fn udp_selections_are_rejected_in_l4_proxy_mode() {
         }
     }
 }
+
+fn verified_japanese_server() -> (ServerSummary, i64) {
+    let mut fixture = Fixture::new();
+    let checked = "2026-09-13T04:00:00.000Z";
+    fixture.edit_servers(|document| {
+        for node in document["servers"].as_array_mut().unwrap() {
+            node["vpn_probe"] = scheduled(node, "verified", "connected", checked);
+        }
+    });
+    let jp = pool_list(&fixture, ListSort::Status)
+        .into_iter()
+        .find(|s| s.country_code.as_deref() == Some("JP"))
+        .unwrap();
+    (jp, pool::timestamp(checked).unwrap())
+}
+
+#[test]
+fn regional_auto_requires_a_current_positive_public_result() {
+    let (mut jp, now) = verified_japanese_server();
+    assert!(jp.verified_for_region("JP", now));
+    assert!(!jp.verified_for_region("US", now));
+    assert!(!jp.verified_for_region("JP", now - 1));
+    assert!(!jp.verified_for_region("JP", now + 86_400_001));
+    jp.pool.as_mut().unwrap().present_in_latest_source = false;
+    assert!(!jp.verified_for_region("JP", now));
+    jp.pool.as_mut().unwrap().present_in_latest_source = true;
+    for status in [VpnProbeStatus::Unknown, VpnProbeStatus::Failed] {
+        jp.pool.as_mut().unwrap().vpn_status = status;
+        assert!(!jp.verified_for_region("JP", now));
+    }
+    jp.pool = None;
+    assert!(!jp.verified_for_region("JP", now));
+}
+
+#[test]
+fn regional_auto_keeps_five_distinct_fast_verified_servers_without_padding() {
+    let (template, now) = verified_japanese_server();
+    let make = |octet: u8, latency: u64| {
+        let mut s = template.clone();
+        s.ip = [192, 0, 2, octet].into();
+        s.id = format!("server-{octet}-{latency}");
+        s.pool.as_mut().unwrap().vpn_https_ms = Some(latency);
+        s
+    };
+    let mut failed = make(11, 1);
+    failed.pool.as_mut().unwrap().vpn_status = VpnProbeStatus::Failed;
+    let mut other = make(12, 1);
+    other.country_code = Some("KR".into());
+    let mut nodes = vec![other, failed, make(1, 30), make(1, 10)];
+    let selected = |nodes: &[ServerSummary]| {
+        pool::select_region_nodes(nodes.iter().cloned().map(Ok), "JP", now)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selected(&nodes), ["server-1-10"]);
+    nodes.extend((2..=10).rev().map(|n| make(n, 10 * u64::from(n))));
+    assert_eq!(
+        selected(&nodes),
+        [
+            "server-1-10",
+            "server-2-20",
+            "server-3-30",
+            "server-4-40",
+            "server-5-50"
+        ]
+    );
+}

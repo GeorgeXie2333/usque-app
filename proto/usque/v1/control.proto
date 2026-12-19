@@ -244,6 +244,17 @@ message Profile {
   // Zero Trust account only. Empty disables local private routes and split DNS.
   string private_network = 28;
   bool mesh_inbound = 29;
+  ExitRegionSettings exit_region = 30;
+}
+
+// A missing helper means automatic selection from the verified public pool.
+// References only. No imported credentials or transient network observations.
+message ExitRegionSettings {
+  bool enabled = 1;
+  string country = 2;
+  VpnGateSettings node = 3;
+  ChainExitSettings custom = 4;
+  bool direct = 5;
 }
 
 message RoutingSettings {
@@ -632,6 +643,7 @@ message Capabilities {
   bool desktop_per_app_sessions = 68;
   bool zero_trust_private_network = 69;
   bool mesh_inbound = 70;
+  bool exit_region = 71;
 }
 
 message FrontendStatus {

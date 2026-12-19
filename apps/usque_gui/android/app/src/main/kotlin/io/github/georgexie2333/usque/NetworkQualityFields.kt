@@ -195,6 +195,7 @@ internal object NetworkQualityFields {
             "zero_trust_endpoint_editing",
             "zero_trust_private_network",
             "mesh_inbound",
+            "exit_region",
             "endpoint_subscriptions",
             "endpoint_subscription_domain_endpoints",
             "endpoint_subscription_probe",

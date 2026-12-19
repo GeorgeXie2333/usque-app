@@ -15,6 +15,7 @@ fn main() {
 
     let mut config = prost_build::Config::new();
     config.type_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]");
+    config.type_attribute(".usque.agent.v1.RegionHelperPolicy", "#[derive(Eq)]");
     // Clipboard credentials travel only in the authenticated protobuf reply.
     // Logging/diagnostic JSON and Debug must never expose their bytes.
     config.field_attribute(".usque.v1.SensitiveClipboardValue.utf8", "#[serde(skip)]");

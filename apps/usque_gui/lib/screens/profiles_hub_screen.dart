@@ -17,6 +17,7 @@ import '../widgets/common.dart';
 import '../widgets/desktop_shortcuts.dart';
 import '../widgets/endpoint_subscription_dialog.dart';
 import '../widgets/endpoint_subscriptions_view.dart';
+import '../widgets/exit_region.dart';
 import '../widgets/profiles_status.dart';
 import '../widgets/proton_vpn_panel.dart' show loadCachedProtonServers;
 import '../widgets/usque_dialog.dart';
@@ -276,7 +277,9 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
     return [
       _SceneFact(
         icon: profile.chainEnabled ? LucideIcons.route : LucideIcons.globe,
-        label: profile.chainEnabled
+        label: profile.regionEnabled
+            ? regionLabel(strings, profile.exitRegion)
+            : profile.chainEnabled
             ? scenarioValueLabel(
                 strings,
                 scene.settings.values,
@@ -394,7 +397,9 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                 : theme.colorScheme.onSurfaceVariant,
           ),
           child: ExcludeSemantics(
-            child: profile.chainEnabled
+            child: profile.regionEnabled
+                ? const Icon(LucideIcons.mapPin, size: 24)
+                : profile.chainEnabled
                 ? ChainSourceIcon(source: profile.chainSource)
                 : const Icon(LucideIcons.cloud, size: 24),
           ),
@@ -1324,7 +1329,20 @@ Future<bool> _previewAndUseScenario(
   bool canPresent() => app.section == section && (route?.isCurrent ?? true);
   final preview = await load();
   if (preview == null || !context.mounted || !canPresent()) return false;
+  final enablingRegion =
+      scenarioMap(preview.targetSettings['exit_region'])['enabled'] == true;
+  final appliedRegion = scenarioMap(preview.appliedSettings?['exit_region']);
+  final previousRegion = appliedRegion['enabled'] == true
+      ? ExitRegionSettings.fromMap(appliedRegion)
+      : app.activeProfile.exitRegion;
+  final leavingRegion = !enablingRegion && previousRegion?.enabled == true;
+  if (enablingRegion && app.engineCapabilities?.exitRegion != true) {
+    app.scenarios.previewUnavailable();
+    return false;
+  }
   if (direct &&
+      !enablingRegion &&
+      !leavingRegion &&
       preview.applyKind == 'select' &&
       !preview.accountChanged &&
       !preview.killSwitchOutputRemoved &&
@@ -1429,6 +1447,34 @@ Future<bool> _previewAndUseScenario(
               tone: impact.tone,
               message: strings.get(impact.key),
             ),
+            if (enablingRegion || leavingRegion) ...[
+              const SizedBox(height: 12),
+              WarningBanner(
+                title: strings.get('region_title'),
+                message: leavingRegion
+                    ? '${regionLabel(strings, previousRegion)} → ${strings.get('off')}'
+                    : [
+                        if (app.activeProfile.chainEnabled)
+                          replaceChainHint(strings),
+                        regionRuntimeHint(
+                          strings,
+                          app.activeProfile.copyWith(
+                            transport:
+                                switch (preview.targetSettings['transport']) {
+                                  'http2' => TransportPolicy.http2,
+                                  'http3' => TransportPolicy.http3,
+                                  _ => TransportPolicy.automatic,
+                                },
+                          ),
+                        ),
+                        if (scenarioMap(
+                              preview.targetSettings['exit_region'],
+                            )['direct'] ==
+                            true)
+                          strings.get('region_direct_warning'),
+                      ].join('\n'),
+              ),
+            ],
             if (preview.killSwitchOutputRemoved) ...[
               const SizedBox(height: 12),
               WarningBanner(
@@ -1568,6 +1614,7 @@ String scenarioFieldLabel(AppStrings strings, String field) =>
       'proxy.dns_servers' => 'dns',
       'proxy.system_proxy' => 'home_system_proxy',
       'vpn_gate' || 'chain_exit' => 'scenario_exit',
+      'exit_region' => 'region_title',
       _ => 'scenario_connection',
     });
 
@@ -1583,6 +1630,7 @@ const _managedScenarioFields = {
   'ip_policy',
   'vpn_gate',
   'chain_exit',
+  'exit_region',
 };
 
 final _protonNameCaches = Expando<_ScenarioProtonNames>();
@@ -1812,6 +1860,16 @@ String scenarioValueLabel(
     )[field.split('.').last];
   } else {
     value = settings[field];
+  }
+  if (field == 'exit_region') {
+    if (value is! Map || value['enabled'] != true) return strings.get('off');
+    final region = ExitRegionSettings.fromMap(value);
+    final name = exitNames[region.custom?.profileId];
+    return [
+      regionLabel(strings, region),
+      ?name,
+      if (region.direct) strings.get('region_direct'),
+    ].join(' · ');
   }
   if (field == 'endpoint.subscription_id') {
     if (value == null) return strings.get('off');

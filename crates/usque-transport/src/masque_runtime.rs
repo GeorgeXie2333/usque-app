@@ -1009,7 +1009,9 @@ impl MasqueRuntime {
         }
         self.stack.cancel_immediately();
         self.cancellation.cancel();
-        if let Some(task) = self.mux_task.as_ref() {
+        if !self.monitor.join_on_shutdown()
+            && let Some(task) = self.mux_task.as_ref()
+        {
             task.abort();
         }
     }

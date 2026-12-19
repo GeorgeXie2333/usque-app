@@ -2902,6 +2902,7 @@ impl ControlService {
                 return Err(error);
             }
         };
+        profile.apply_region_transport();
         #[cfg(target_os = "macos")]
         let macos_dial_request = startup_wake
             .filter(|_| profile.frontends.tunnel)
@@ -3072,6 +3073,7 @@ impl ControlService {
         let ads_rule_revision = geo_policy.ads_revision().unwrap_or_default().to_owned();
         let ads_unavailable = profile.routing.ads_enabled && geo_policy.ads_revision().is_none();
         let selected_gate = self.prepare_gate_selection(&profile)?;
+        let identity = self.bind_region_identity(identity, &profile)?;
         if !profile.geo_direct_countries.is_empty() && !geo_policy.is_enabled() {
             let error = ControlServiceError::GeoRules(
                 "the configured GeoIP/GeoSite cache is missing or invalid".to_owned(),
@@ -5433,6 +5435,13 @@ impl ControlService {
         profile: Profile,
         routing_present: bool,
     ) -> Result<Profile, ControlServiceError> {
+        if let Some(node) = profile.active_region().and_then(|r| r.node.clone()) {
+            self.pin_gate_settings(&usque_core::vpngate::VpnGateSettings {
+                enabled: true,
+                selection: Some(node),
+            })
+            .await?;
+        }
         // All profile APIs, including older clients, must pin an exact Gate
         // configuration before persisting its reference.
         if profile.custom_chain().is_none() {
@@ -5515,6 +5524,20 @@ impl ControlService {
                     return Err(ControlServiceError::configuration(
                         usque_core::ConfigError::ChainExitCapabilityRequired,
                     ));
+                }
+                if self.config.read().await.network.exit_region.is_some()
+                    && active.exit_region.is_none()
+                {
+                    return Err(ControlServiceError::configuration(
+                        usque_core::ConfigError::InvalidExitRegion,
+                    ));
+                }
+                if let Some(node) = active.active_region().and_then(|r| r.node.clone()) {
+                    self.pin_gate_settings(&usque_core::vpngate::VpnGateSettings {
+                        enabled: true,
+                        selection: Some(node),
+                    })
+                    .await?;
                 }
                 self.pin_gate_settings(&active.vpn_gate).await?;
                 let mut network = SharedNetworkSettings::from_profile(active);
@@ -5662,6 +5685,7 @@ impl ControlService {
                     .await
                     .runtime_profile(id)
                     .ok_or(ControlServiceError::ProfileNotFound(id))?;
+                target.apply_region_transport();
                 self.hydrate_profile_subscription_endpoint(&mut target)
                     .await?;
                 self.attach_proxy_auth(&mut target).await?;
@@ -6795,6 +6819,27 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
             })
             .collect::<Result<Vec<_>, _>>()?,
         mesh_inbound: source.mesh_inbound,
+        exit_region: source
+            .exit_region
+            .map(|r| {
+                if r.node.as_ref().is_some_and(|n| !n.enabled) {
+                    return Err(ControlServiceError::configuration(
+                        usque_core::ConfigError::InvalidExitRegion,
+                    ));
+                }
+                let region = usque_core::exit_region::ExitRegionSettings {
+                    enabled: r.enabled,
+                    country: r.country,
+                    node: vpngate::settings_from_proto(r.node)?.selection,
+                    custom: r.custom.map(chain_exit::settings_from_proto).transpose()?,
+                    direct: r.direct,
+                };
+                region
+                    .validate()
+                    .map_err(ControlServiceError::configuration)?;
+                Ok(Box::new(region))
+            })
+            .transpose()?,
         private_network: source
             .private_network
             .try_into()
@@ -6934,6 +6979,20 @@ pub(crate) fn profile_to_proto(profile: &Profile) -> v1::Profile {
         masque_connections: Some(u32::from(profile.masque_connections)),
         private_network: profile.private_network.clone().into(),
         mesh_inbound: profile.mesh_inbound,
+        exit_region: profile
+            .exit_region
+            .as_ref()
+            .map(|r| v1::ExitRegionSettings {
+                enabled: r.enabled,
+                country: r.country.clone(),
+                node: r.node.as_ref().map(|s| v1::VpnGateSettings {
+                    enabled: true,
+                    server_id: s.server_id.clone(),
+                    config_sha256: s.config_sha256.clone(),
+                }),
+                custom: r.custom.as_ref().map(chain_exit::settings_to_proto),
+                direct: r.direct,
+            }),
         id: profile.id.to_string(),
         name: profile.name.clone(),
         mode: match profile.mode {
@@ -7229,6 +7288,7 @@ fn current_capabilities() -> v1::Capabilities {
         endpoint_presets: true,
         zero_trust_endpoint_editing: true,
         zero_trust_private_network: true,
+        exit_region: true,
         mesh_inbound: true,
         routing_rules: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         live_ads_rules: cfg!(any(windows, target_os = "macos", target_os = "linux")),

@@ -81,6 +81,17 @@ String userFacingFailure(
   String? details,
   String? sanitizedDetail,
 }) {
+  final regionKey = switch (sanitizedDetail) {
+    'exit_region_no_verified_nodes' => 'region_no_nodes',
+    'exit_region_missing_helper' ||
+    'exit_region_helper_unavailable' => 'region_failed',
+    'exit_region_wrong_country' ||
+    'exit_region_unverified' => 'region_unverified',
+    'exit_region_timeout' => 'operation_timeout',
+    'exit_region_cleanup' => 'disconnect_cleanup_failed',
+    _ => null,
+  };
+  if (regionKey != null) return strings.get(regionKey);
   final serviceCode = code == 'LINUX_PLATFORM_FAILED' ? sanitizedDetail : code;
   final serviceKey = switch (serviceCode) {
     'LINUX_OSTREE_MANAGED' => 'linux_ostree_hint',

@@ -129,6 +129,44 @@ impl DirectoryDownloader {
         });
         result
     }
+    /// The operation reference lives only until the validated configuration is in
+    /// memory. Do not replace a user's selected, prepared or favorite node.
+    pub async fn prepare_region_node(
+        &self,
+        candidate: &ServerSummary,
+        country: &str,
+        primary: Arc<dyn CatalogueHttp>,
+        warp: &dyn WarpCatalogueSource,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedProfile, DirectoryError> {
+        let selection = Selection {
+            server_id: candidate.id.clone(),
+            config_sha256: candidate.config_sha256.clone(),
+        };
+        let preparation = self.store.prepare_operation(&selection)?;
+        self.prepare_node(&selection, &preparation, primary, warp, cancel)
+            .await?;
+        let (summary, prepared) = self.store.validate_node(&preparation.node()?)?;
+        // A directory update may have retired the server or revoked the
+        // verdict while the configuration was downloading.
+        let (pool, ..) = self
+            .store
+            .load_pool()?
+            .ok_or(DirectoryError::StaleSelection)?;
+        let current = pool.selected(&selection)?.summary()?;
+        if cancel.is_cancelled() {
+            return Err(DirectoryError::Cancelled);
+        }
+        if current.ip != candidate.ip
+            || current.ip != summary.ip
+            || current.protocol != summary.protocol
+            || !current.verified_for_region(country, crate::UtcTimestamp::now().timestamp_millis())
+        {
+            return Err(DirectoryError::StaleSelection);
+        }
+        Ok(prepared)
+    }
+
     async fn prepare_node(
         &self,
         selection: &Selection,

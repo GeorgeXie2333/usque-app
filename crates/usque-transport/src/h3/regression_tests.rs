@@ -56,6 +56,7 @@ pub(crate) fn scripted_tunnel_with_generation(
     });
     (
         H3Tunnel {
+            relay: None,
             send: H3SendHalf {
                 sender: Some(outgoing_tx),
             },
@@ -124,6 +125,7 @@ pub(crate) fn tunnel_with_closed_channel(
         result
     });
     H3Tunnel {
+        relay: None,
         send: H3SendHalf {
             sender: Some(outgoing_tx),
         },

@@ -48,6 +48,7 @@ macro_rules! network_fields {
             "direct_dns" => direct_dns,
             "vpn_gate" => vpn_gate,
             "chain_exit" => chain_exit,
+            "exit_region" => exit_region,
             "proxy.socks5_listeners" => proxy.socks5_listeners,
             "proxy.http_listeners" => proxy.http_listeners,
             "proxy.system_proxy" => proxy.system_proxy,
@@ -161,7 +162,9 @@ impl NetworkSettingsState {
         self.sequence = self.sequence.saturating_add(1);
         self.deferred_fields = match (&self.applied_profile, &self.stored_profile) {
             (Some(applied), Some(stored)) if applied.id == stored.id => {
-                let mut fields = changed_fields(applied, stored)
+                let mut effective = stored.clone();
+                effective.apply_region_transport();
+                let mut fields = changed_fields(applied, &effective)
                     .into_iter()
                     .filter(|field| field != "auto_connect")
                     .collect::<Vec<_>>();
@@ -432,6 +435,16 @@ pub fn plan_application(
         return Ok(deferred_plan());
     }
     let mut target = previous.clone();
+    if previous.active_region().is_some()
+        && stored.active_region().is_none()
+        && fields.iter().any(|f| f == "exit_region")
+    {
+        // The running H3 projection cannot restore preferences by itself.
+        target.transport = stored.transport;
+        target.data_plane = stored.data_plane;
+        target.masque_connections = stored.masque_connections;
+        target.proxy.dns_mode = stored.proxy.dns_mode;
+    }
     for field in fields {
         if !matches!(field.as_str(), "congestion_control" | "auto_connect") {
             copy_field(&mut target, stored, field)?;
@@ -450,15 +463,20 @@ pub fn plan_application(
             }
         }
     }
+    target.apply_region_transport();
     normalize(&mut target)?;
     let class = crate::reconfigure::platform_class(crate::classify_reconfigure(previous, &target));
     if class == ReconfigureClass::PersistOnly {
         return Ok(ApplicationPlan {
             target: None,
             class,
-            status: if changed_fields(previous, stored)
-                .iter()
-                .any(|field| field != "auto_connect")
+            status: if changed_fields(previous, &{
+                let mut effective = stored.clone();
+                effective.apply_region_transport();
+                effective
+            })
+            .iter()
+            .any(|field| field != "auto_connect")
                 || !crate::endpoint_subscriptions::same_subscription_target(
                     previous.subscription_endpoint.as_ref(),
                     stored.subscription_endpoint.as_ref(),

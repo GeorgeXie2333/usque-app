@@ -157,6 +157,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "zero_trust_endpoint_editing": engine_ready(),
             "zero_trust_private_network": engine_ready(),
             "mesh_inbound": engine_ready(),
+            "exit_region": engine_ready(),
             "endpoint_subscriptions": engine_ready(),
             "endpoint_subscription_domain_endpoints": engine_ready(),
             "endpoint_subscription_probe": engine_ready(),
@@ -1558,6 +1559,8 @@ struct AndroidProfile {
     private_network: usque_core::config::PrivateNetwork,
     #[serde(default)]
     mesh_inbound: bool,
+    #[serde(default)]
+    exit_region: Option<Box<usque_core::exit_region::ExitRegionSettings>>,
     allow_lan: bool,
     auto_connect: bool,
     #[serde(default)]
@@ -1783,6 +1786,7 @@ fn android_profile_to_core(source: AndroidProfile) -> Result<Profile, String> {
         ],
         private_network: source.private_network,
         mesh_inbound: source.mesh_inbound,
+        exit_region: source.exit_region,
         allow_lan: source.allow_lan,
         disable_quic: source.disable_quic,
         split_exclusions: source
@@ -2642,6 +2646,18 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                 &active,
             )?;
         }
+        if let Some(helper) = config
+            .active_profile()
+            .and_then(|p| p.manual_region_helper())
+        {
+            let parent = store.path().parent().ok_or("Invalid storage path")?;
+            if let Some(s) = &helper.vpn_gate.selection {
+                usque_core::vpngate::CatalogueStore::new(parent)
+                    .pin(s)
+                    .map_err(|e| e.to_string())?;
+            }
+            chain_exit::prepare(parent, &helper)?;
+        }
         if config.network.vpn_gate != previous_gate {
             vpngate::pin_settings(store.path(), &config.network.vpn_gate, &previous_gate)?;
         }
@@ -2893,6 +2909,7 @@ fn android_profile_fields(
         "kill_switch": profile.kill_switch,
         "private_network": profile.private_network,
         "mesh_inbound": profile.mesh_inbound,
+        "exit_region": profile.exit_region,
         "allow_lan": profile.allow_lan,
         "auto_connect": profile.auto_connect,
         "bypass_cidrs": profile

@@ -12,10 +12,12 @@ import '../models/app_models.dart';
 import '../state/app_controller.dart';
 import '../widgets/chain_proxy_entry.dart';
 import '../widgets/common.dart';
+import '../widgets/exit_region.dart';
 import '../widgets/local_proxy_outputs.dart';
 import '../widgets/save_changes_bar.dart';
 import '../widgets/tv_text_input.dart';
 import 'chain_proxy_screen.dart';
+import 'exit_region_screen.dart';
 
 ({String key, bool username})? proxyAuthError(
   String username,
@@ -310,6 +312,24 @@ class _ProxyScreenState extends State<ProxyScreen> {
                       ContentGroup(
                         title: strings.get('proxy_exit_group'),
                         children: [
+                          if (widget
+                                  .controller
+                                  .engineCapabilities
+                                  ?.exitRegion ==
+                              true)
+                            ExitRegionEntry(
+                              strings: strings,
+                              profile: profile,
+                              onTap: _saving
+                                  ? null
+                                  : () => Navigator.of(context).push<void>(
+                                      MaterialPageRoute(
+                                        builder: (_) => ExitRegionScreen(
+                                          controller: widget.controller,
+                                        ),
+                                      ),
+                                    ),
+                            ),
                           ChainProxyEntry(
                             controller: widget.controller,
                             onOpen:
@@ -515,7 +535,8 @@ class _ProxyScreenState extends State<ProxyScreen> {
 
   bool get _invalidDnsMode {
     final profile = widget.controller.activeProfile;
-    return profile.proxy.dnsMode == ProxyDnsMode.edgeResolved &&
+    return !profile.regionEnabled &&
+        profile.proxy.dnsMode == ProxyDnsMode.edgeResolved &&
         profile.dataPlane != DataPlaneMode.l4Proxy &&
         !(profile.chainExit?.enabled == true && profile.chainSource.isProxy);
   }

@@ -37,8 +37,11 @@ class ScenarioSettings {
   static Map<String, Object?> _settings(Map<String, Object?> value) {
     final endpoint = scenarioMap(value['endpoint']);
     const endpointFields = {'selection', 'ipv4', 'ipv6', 'port', 'sni'};
-    if (value.length != managedFields.length ||
-        !managedFields.containsAll(value.keys) ||
+    // Earlier scenes have exactly the original fields. Only the appended
+    // region setting may be absent, and absence clears a previously active one.
+    if (!value.keys.toSet().containsAll(managedFields) ||
+        !{...managedFields, 'exit_region'}.containsAll(value.keys) ||
+        value['exit_region'] != null && value['exit_region'] is! Map ||
         !endpoint.keys.toSet().containsAll(endpointFields) ||
         !{
           ...endpointFields,
@@ -75,6 +78,8 @@ class ScenarioSettings {
             : _snake(profile.ipPolicy.name),
         'vpn_gate': profile.vpnGate.toMap(),
         'chain_exit': profile.chainExit?.toMap(),
+        if (profile.exitRegion case final region?)
+          'exit_region': region.toMap(),
       });
 
   final Map<String, Object?> values;
@@ -122,6 +127,10 @@ class ScenarioSettings {
           ? ChainExitSettings.fromMap(values['chain_exit'] as Map)
           : null,
       clearChainExit: values['chain_exit'] == null,
+      exitRegion: values['exit_region'] is Map
+          ? ExitRegionSettings.fromMap(values['exit_region'] as Map)
+          : null,
+      clearExitRegion: values['exit_region'] == null,
     );
   }
 }

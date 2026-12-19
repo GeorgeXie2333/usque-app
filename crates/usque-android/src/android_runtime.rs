@@ -167,6 +167,8 @@ fn spawn_runtime(
     geo_cache_dir: PathBuf,
     protector: Arc<AndroidSocketProtector>,
 ) -> i32 {
+    let mut profile = profile;
+    profile.apply_region_transport();
     let connection_deadline =
         Arc::new(Mutex::new((!continuous).then(|| {
             Instant::now() + usque_core::endpoint_connection_budget(&profile)
@@ -188,7 +190,7 @@ fn spawn_runtime(
         },
         None => None,
     };
-    let tls_identity = match MasqueTlsIdentity::from_warp_identity(&identity) {
+    let mut tls_identity = match MasqueTlsIdentity::from_warp_identity(&identity) {
         Ok(identity) => identity,
         Err(_) => return START_TRANSPORT_FAILURE,
     };
@@ -208,6 +210,21 @@ fn spawn_runtime(
             return START_TRANSPORT_FAILURE;
         }
     };
+    if profile.active_region().is_some() {
+        let manual = match profile.manual_region_helper() {
+            None => None,
+            Some(helper) => match super::chain_exit::prepare(&geo_cache_dir, &helper) {
+                Ok(selected) => selected,
+                Err(_) => return START_INVALID_PROFILE,
+            },
+        };
+        if tls_identity
+            .bind_exit_region(&profile, &geo_cache_dir, manual)
+            .is_err()
+        {
+            return START_INVALID_PROFILE;
+        }
+    }
     let selected_gate = if profile.chain_enabled() {
         let selected = super::chain_exit::prepare(&geo_cache_dir, &profile)
             .ok()
@@ -1179,6 +1196,7 @@ async fn handle_runtime_command(
             cancelled,
         } => {
             // Store updates are next-session preferences, not live CC changes.
+            next.apply_region_transport();
             next.congestion_control = profile.congestion_control;
             if super::jni_command_abandoned(&cancelled) {
                 let _ = reply.send(START_PLATFORM_FAILURE);
@@ -1405,6 +1423,7 @@ async fn handle_runtime_command(
             reply,
             cancelled,
         } => {
+            next.apply_region_transport();
             next.congestion_control = profile.congestion_control;
             if super::jni_command_abandoned(&cancelled) {
                 let _ = reply.send(START_PLATFORM_FAILURE);

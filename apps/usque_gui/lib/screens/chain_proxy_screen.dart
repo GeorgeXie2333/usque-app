@@ -17,6 +17,7 @@ import '../widgets/chain_current_connection.dart';
 import '../widgets/chain_editor_layout.dart';
 import '../widgets/chain_source_picker.dart';
 import '../widgets/common.dart';
+import '../widgets/exit_region.dart';
 import '../widgets/proton_vpn_panel.dart';
 import '../widgets/save_changes_bar.dart';
 import '../widgets/tv_text_input.dart';
@@ -36,6 +37,8 @@ class ChainProxyScreen extends StatefulWidget {
     this.draftProfile,
     this.onDraftSelected,
     this.preparedGateDraft,
+    this.regionHelper = false,
+    this.onRegionServer,
     this.onDraftGateLease,
     super.key,
   }) : assert((draftProfile == null) == (onDraftSelected == null));
@@ -51,6 +54,8 @@ class ChainProxyScreen extends StatefulWidget {
   /// An unsaved VPN Gate selection whose temporary reference the scene owns.
   /// Nested edits borrow it and must not release it when cancelled.
   final ScenarioGateLease? preparedGateDraft;
+  final bool regionHelper;
+  final ValueChanged<VpnGateServer?>? onRegionServer;
 
   /// Reports the exact temporary reference handed to the parent immediately
   /// before [onDraftSelected]. A borrowed reference is retained even when its
@@ -140,6 +145,7 @@ class _ChainProxyScreenState extends State<ChainProxyScreen> {
         .firstOrNull;
     if (_sameGateLease(_retainedGate, lease)) _retainedGate = null;
     _acceptedGate = null;
+    widget.onRegionServer?.call(_gateServer);
     widget.onDraftGateLease?.call(lease);
     widget.onDraftSelected!(selected);
   }
@@ -205,12 +211,20 @@ class _ChainProxyScreenState extends State<ChainProxyScreen> {
 
   void _switch(ChainSource? source) {
     if (source == null || source == _source) return;
+    if (widget.regionHelper &&
+        source != ChainSource.vpnGate &&
+        !ExitRegionSettings.sources.contains(source)) {
+      return;
+    }
     setState(() => _source = source);
   }
 
   /// Moves an import to the source its text belongs to and reopens it there.
   void _switchWithImport(ChainSource source, _CarriedImport carried) {
-    if (source == _source) return;
+    if (source == _source ||
+        widget.regionHelper && !ExitRegionSettings.sources.contains(source)) {
+      return;
+    }
     setState(() {
       _source = source;
       _carried = carried;
@@ -228,7 +242,7 @@ class _ChainProxyScreenState extends State<ChainProxyScreen> {
         chainPageBuilder: _buildPage,
         initialDraft: _gateDraft?.copyWith(enabled: _enabled),
         initialServer: _gateServer,
-        initialEnabled: _enabled,
+        initialEnabled: widget.regionHelper ? true : _enabled,
         onDraftChanged: _retainGate,
         otherPending: _otherPending(ChainSource.vpnGate),
         draftProfile: widget.draftProfile,
@@ -250,6 +264,7 @@ class _ChainProxyScreenState extends State<ChainProxyScreen> {
       source: _source,
       pageBuilder: _buildPage,
       guard: _guard,
+      regionHelper: widget.regionHelper,
       initialDraft: _initialDraft(_source),
       onDraftChanged: _retain,
       otherPending: _otherPending(_source),
@@ -268,8 +283,12 @@ class _ChainProxyScreenState extends State<ChainProxyScreen> {
     required List<Widget> slivers,
     Widget? warning,
   }) => SubPage(
-    title: _app.strings.chain('title'),
-    subtitle: widget.draftProfile == null
+    title: widget.regionHelper
+        ? _app.strings.get('region_helper')
+        : _app.strings.chain('title'),
+    subtitle: widget.regionHelper
+        ? _app.strings.get('region_intro')
+        : widget.draftProfile == null
         ? _app.strings.chain('subtitle')
         : _app.strings.get('scenario_library_hint'),
     backLabel: _app.strings.get('back'),
@@ -302,21 +321,22 @@ class _ChainProxyScreenState extends State<ChainProxyScreen> {
           child: PanelStack(
             spacing: 20,
             children: [
-              RowTileTheme(
-                child: SwitchListTile.adaptive(
-                  key: ValueKey(
-                    _source == ChainSource.vpnGate
-                        ? 'vpn-gate-toggle'
-                        : 'chain-proxy-toggle',
+              if (!widget.regionHelper)
+                RowTileTheme(
+                  child: SwitchListTile.adaptive(
+                    key: ValueKey(
+                      _source == ChainSource.vpnGate
+                          ? 'vpn-gate-toggle'
+                          : 'chain-proxy-toggle',
+                    ),
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(LucideIcons.link),
+                    title: Text(_app.strings.chain('enable')),
+                    subtitle: Text(_app.strings.chain('scope')),
+                    value: enabled,
+                    onChanged: onEnabledChanged,
                   ),
-                  contentPadding: EdgeInsets.zero,
-                  secondary: const Icon(LucideIcons.link),
-                  title: Text(_app.strings.chain('enable')),
-                  subtitle: Text(_app.strings.chain('scope')),
-                  value: enabled,
-                  onChanged: onEnabledChanged,
                 ),
-              ),
               // The running exit comes before browsing, so a failure stays
               // in view whichever source is open below.
               if (widget.draftProfile == null)
@@ -327,6 +347,7 @@ class _ChainProxyScreenState extends State<ChainProxyScreen> {
               ChainSourcePicker(
                 controller: _app,
                 source: _source,
+                regionHelper: widget.regionHelper,
                 onChanged: _switch,
               ),
               ?warning,
@@ -357,6 +378,7 @@ class _CustomChainEditor extends StatefulWidget {
     required this.pageBuilder,
     required this.guard,
     required this.initialDraft,
+    required this.regionHelper,
     required this.onDraftChanged,
     required this.otherPending,
     required this.onSwitchWithImport,
@@ -371,6 +393,7 @@ class _CustomChainEditor extends StatefulWidget {
   final ChainPageBuilder pageBuilder;
   final GlobalKey<UnsavedChangesGuardState> guard;
   final ChainExitSettings initialDraft;
+  final bool regionHelper;
   final ValueChanged<ChainExitSettings> onDraftChanged;
   final bool otherPending;
   final _CarriedImport? carriedImport;
@@ -509,7 +532,11 @@ class _CustomChainEditorState extends State<_CustomChainEditor> {
   Future<void> _addProxy() async {
     final outcome = await showDialog<_ImportOutcome>(
       context: context,
-      builder: (_) => _ProxyDialog(controller: _app, source: widget.source),
+      builder: (_) => _ProxyDialog(
+        controller: _app,
+        source: widget.source,
+        regionHelper: widget.regionHelper,
+      ),
     );
     if (mounted) await _finishImport(outcome);
   }
@@ -645,13 +672,33 @@ class _CustomChainEditorState extends State<_CustomChainEditor> {
       setState(() => _saving = false);
       return;
     }
+    final switching = target.enabled && latest.regionEnabled;
+    if (switching &&
+        (!await confirmExitChange(
+              context,
+              _app.strings,
+              _app.strings.get('region_disable'),
+            ) ||
+            !mounted ||
+            _app.activeProfile.id != account ||
+            _app.connectionIntent != intent ||
+            latest.exitRegion != _app.activeProfile.exitRegion)) {
+      if (mounted) setState(() => _saving = false);
+      return;
+    }
     final saved = await _app.saveNetwork(
       latest.copyWith(
+        exitRegion: switching ? latest.exitRegion?.withEnabled(false) : null,
         chainExit: target,
         vpnGate: latest.vpnGate.copyWith(enabled: false),
         dataPlane: switchMode ? DataPlaneMode.connectIp : latest.dataPlane,
       ),
-      changedFields: ['chain_exit', 'vpn_gate', if (switchMode) 'data_plane'],
+      changedFields: [
+        'chain_exit',
+        'vpn_gate',
+        if (switching) 'exit_region',
+        if (switchMode) 'data_plane',
+      ],
     );
     if (!mounted) return;
     setState(() {

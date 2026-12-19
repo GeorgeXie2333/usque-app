@@ -1,8 +1,9 @@
-//! Display-only OpenVPN tunnel observations published by the pool mirror.
+//! OpenVPN tunnel observations published by the pool mirror.
 //!
 //! The mirror publishes a scheduled Render result (`vpn_probe`) and an
 //! operator sweep result (`local_vpn_probe`). Both are optional and only order
-//! or annotate nodes: configuration integrity never depends on them. A malformed,
+//! or annotate nodes in the normal directory. Automatic region selection requires
+//! a recent verified result. Configuration integrity never depends on it. A malformed,
 //! foreign or stale-configuration observation is therefore dropped instead of
 //! rejecting the whole directory.
 use super::*;

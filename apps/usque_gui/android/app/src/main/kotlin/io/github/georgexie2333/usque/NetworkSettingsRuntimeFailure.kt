@@ -61,7 +61,7 @@ internal sealed class NetworkSettingsRuntimeFailure {
                 }
                 val profile = JSONObject(previousProfile)
                 if (VpnReconfigure.tunnelFrontendEnabled(profile) && !tunnelOwned) return null
-                if (nativeSnapshot.getString("data_plane") != profile.optString("data_plane", "connect_ip")) return null
+                if (nativeSnapshot.getString("data_plane") != ChainProfileFields.runtimeDataPlane(profile)) return null
                 val frontends = profile.getJSONObject("frontends")
                 val proxy = profile.getJSONObject("proxy")
                 val expectedFrontends = mutableSetOf<String>()

@@ -1,0 +1,192 @@
+//! Temporary datagram I/O for the initial QUIC path. The real, authorized
+//! socket is already bound. No loopback listener, fake peer or generation.
+use super::*;
+use crate::internal_network::InternalUdp;
+use crate::proxy_exit::ProxyDialer;
+use crate::tcp::{DialError, TcpStream, TcpTarget};
+use bytes::Bytes;
+use std::io;
+use std::net::SocketAddr;
+use tokio::io::AsyncReadExt;
+use tokio::sync::{Mutex, RwLock};
+
+/// WireGuard helper routes must cover the concrete WARP peer before the
+/// first datagram. This check also covers automatic and DNS-derived endpoints.
+type AllowsPeer = Box<dyn Fn(std::net::IpAddr) -> bool + Send + Sync>;
+
+pub(crate) enum Helper {
+    Tunnel(Box<InternalNetwork>, Option<AllowsPeer>),
+    Socks(Arc<ProxyDialer>),
+}
+
+impl Helper {
+    pub(super) fn tunnel(network: InternalNetwork, prepared: &PreparedProfile) -> Self {
+        let filter = match prepared.custom.as_deref() {
+            Some(usque_core::chain_exit::ValidatedProfile::WireGuard(wg)) => {
+                let ranges = wg.allowed_ips.clone();
+                Some(Box::new(move |ip: std::net::IpAddr| {
+                    ranges.iter().any(|net| net.contains(&ip))
+                }) as AllowsPeer)
+            }
+            _ => None,
+        };
+        Self::Tunnel(Box::new(network), filter)
+    }
+
+    pub(crate) async fn open(
+        &self,
+        peer: SocketAddr,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<Relay>, TransportError> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let work = async {
+            let (udp, control) = match self {
+                Self::Tunnel(net, allows) => {
+                    if allows.as_ref().is_some_and(|check| !check(peer.ip())) {
+                        return Err(DialError::InvalidTarget);
+                    }
+                    (net.bind_protocol_udp(peer, cancel).await?, None)
+                }
+                Self::Socks(proxy) => {
+                    let (mut control, server) = proxy.control_server(deadline, cancel).await?;
+                    proxy.authenticate(&mut control, deadline, cancel).await?;
+                    let request = TcpTarget::address(SocketAddr::from(([0; 4], 0)));
+                    let (host, port) =
+                        crate::proxy_exit::socks_command(&mut control, 3, &request).await?;
+                    let address =
+                        super::direct::relay_address(&proxy.network, server, &host, port, cancel)
+                            .await?;
+                    let udp = proxy.network.bind_protocol_udp(address, cancel).await?;
+                    (udp, Some(Mutex::new(control)))
+                }
+            };
+            Ok::<_, DialError>(Arc::new(Relay {
+                peer,
+                channel: RwLock::new(Some(Channel { udp, control })),
+                switching: CancellationToken::new(),
+                switched: CancellationToken::new(),
+            }))
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(TransportError::TunnelClosed),
+            result = tokio::time::timeout_at(deadline, work) =>
+                result.ok().and_then(Result::ok).ok_or_else(|| RegionError::HelperUnavailable.into()),
+        }
+    }
+}
+
+struct Channel {
+    udp: InternalUdp,
+    control: Option<Mutex<TcpStream>>,
+}
+
+impl Channel {
+    async fn send(&self, peer: SocketAddr, payload: &[u8]) -> Result<(), DialError> {
+        let packet = if self.control.is_some() {
+            crate::proxy_udp::encode_datagram(
+                &TcpTarget::address(peer),
+                payload,
+                crate::chain_udp::MAX_PAYLOAD,
+            )?
+            .into()
+        } else {
+            Bytes::copy_from_slice(payload)
+        };
+        self.udp.send_owned(packet).await
+    }
+
+    async fn receive(&self, peer: SocketAddr) -> Result<Bytes, DialError> {
+        let Some(control) = &self.control else {
+            return self.udp.recv().await;
+        };
+        let mut control = control.lock().await;
+        loop {
+            let data = tokio::select! {
+                biased;
+                _ = control.read_u8() => return Err(DialError::Closed),
+                result = self.udp.recv() => result?,
+            };
+            let (source, data) = crate::proxy_udp::decode(data)?;
+            if source.socket_address() == Some(peer) {
+                return Ok(data);
+            }
+        }
+    }
+}
+
+pub(crate) struct Relay {
+    pub(crate) peer: SocketAddr,
+    channel: RwLock<Option<Channel>>,
+    switching: CancellationToken,
+    switched: CancellationToken,
+}
+
+impl Relay {
+    /// A failed upstream cannot trigger this switch. Only the selected
+    /// CONNECT-IP connection can request it after completing the handshake.
+    pub(crate) async fn switch_to_local(&self) {
+        self.switching.cancel();
+        let mut guard = self.channel.write().await;
+        if let Some(mut old) = guard.take() {
+            old.udp.shutdown().await;
+        }
+        self.switched.cancel();
+    }
+
+    async fn wait_for_switch(&self, cancel: &CancellationToken) -> io::Result<()> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
+            _ = self.switched.cancelled() => Ok(()),
+        }
+    }
+
+    pub(crate) async fn send(
+        &self,
+        peer: SocketAddr,
+        payload: &[u8],
+        cancel: &CancellationToken,
+    ) -> io::Result<bool> {
+        if peer != self.peer {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.switched.is_cancelled() {
+            return Ok(false);
+        }
+        {
+            let channel = self.channel.read().await;
+            let Some(channel) = channel.as_ref() else {
+                return Ok(false);
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                _ = self.switching.cancelled() => {},
+                result = channel.send(peer, payload) => return result.map(|_| true).map_err(|_| io::ErrorKind::BrokenPipe.into()),
+            }
+        }
+        self.wait_for_switch(cancel).await?;
+        Ok(false)
+    }
+
+    pub(crate) async fn receive(&self, cancel: &CancellationToken) -> io::Result<Option<Bytes>> {
+        if self.switched.is_cancelled() {
+            return Ok(None);
+        }
+        {
+            let channel = self.channel.read().await;
+            let Some(channel) = channel.as_ref() else {
+                return Ok(None);
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                _ = self.switching.cancelled() => {},
+                result = channel.receive(self.peer) => return result.map(Some).map_err(|_| io::ErrorKind::BrokenPipe.into()),
+            }
+        }
+        self.wait_for_switch(cancel).await?;
+        Ok(None)
+    }
+}

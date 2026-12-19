@@ -87,6 +87,7 @@ impl ControlService {
             .await
             .runtime_profile(profile_id)
             .ok_or(ControlServiceError::ProfileNotFound(profile_id))?;
+        target.apply_region_transport();
         self.hydrate_profile_subscription_endpoint(&mut target)
             .await?;
         self.attach_proxy_auth(&mut target).await?;
@@ -186,7 +187,10 @@ impl ControlService {
                 .map(Some);
         }
         let warp_identity = self.load_warp_identity(target.id).await?;
-        let identity = usque_transport::MasqueTlsIdentity::from_warp_identity(&warp_identity)?;
+        let identity = self.bind_region_identity(
+            usque_transport::MasqueTlsIdentity::from_warp_identity(&warp_identity)?,
+            target,
+        )?;
         let refresher = std::sync::Arc::new(crate::VaultEndpointPinRefresher {
             profile_id: target.id,
             vault: std::sync::Arc::clone(&self.vault),

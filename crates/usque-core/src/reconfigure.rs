@@ -42,7 +42,27 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
         return ReconfigureClass::Reject;
     }
 
+    // A different country, source or access path needs a fresh authenticated B.
+    // A long-lived chain must never be hot-installed on the temporary route.
+    if previous.active_region() != next.active_region() {
+        return ReconfigureClass::ColdReconnect;
+    }
+    // A direct helper is bound to its exact physical permissions and checks
+    // local control/relay ports against the listeners on every recovery.
+    if next.active_region().is_some_and(|r| r.direct)
+        && ((!previous.frontends.tunnel && next.frontends.tunnel)
+            || previous.proxy.socks5_listeners != next.proxy.socks5_listeners
+            || previous.proxy.http_listeners != next.proxy.http_listeners
+            || previous.frontends.socks5 != next.frontends.socks5
+            || previous.frontends.http != next.frontends.http)
+    {
+        return ReconfigureClass::ColdReconnect;
+    }
     let mut runtime_next = next.clone();
+    // A remembered, disabled selection has no effect on the live carrier.
+    if previous.active_region().is_none() {
+        runtime_next.exit_region.clone_from(&previous.exit_region);
+    }
     runtime_next.congestion_control = previous.congestion_control;
     runtime_next.disable_quic = previous.disable_quic;
     runtime_next.routing.ads_enabled = previous.routing.ads_enabled;
