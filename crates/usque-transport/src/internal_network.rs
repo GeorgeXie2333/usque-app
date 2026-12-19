@@ -901,12 +901,7 @@ impl InternalNetwork {
                     let stream = crate::warp_wireguard::registration_tls::connect(stream).await?;
                     return Ok::<Box<dyn HttpsIo>, InternalHttpError>(Box::new(stream));
                 }
-                let roots = rustls::RootCertStore::from_iter(
-                    webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-                );
-                let config = rustls::ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth();
+                let config = crate::webpki_client_config().map_err(|_| InternalHttpError::Tls)?;
                 // A loopback test may trust its own short-lived CA within
                 // just this task. Production always uses the WebPKI root set.
                 #[cfg(test)]

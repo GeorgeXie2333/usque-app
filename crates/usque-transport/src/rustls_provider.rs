@@ -9,6 +9,7 @@
 
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::ring::kx_group;
+use std::sync::Arc;
 
 /// Builds the *ring* provider with Usque's fixed key exchange preference.
 pub(crate) fn ring_provider() -> CryptoProvider {
@@ -21,9 +22,20 @@ pub(crate) fn ring_provider() -> CryptoProvider {
     provider
 }
 
+/// TLS for auxiliary HTTPS clients that use WebPKI roots and no client identity.
+pub fn webpki_client_config() -> Result<rustls::ClientConfig, rustls::Error> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    Ok(
+        rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ring_provider;
+    use super::{ring_provider, webpki_client_config};
 
     #[test]
     fn ring_provider_prefers_x25519_then_nist_curves() {
@@ -44,13 +56,16 @@ mod tests {
     }
 
     #[test]
-    fn ring_provider_keeps_safe_default_protocol_versions() {
-        let provider = std::sync::Arc::new(ring_provider());
-
+    fn webpki_client_uses_pinned_groups_with_safe_default_versions() {
+        let config = webpki_client_config().expect("ring supports the safe default TLS versions");
+        let provider = ring_provider();
         assert!(
-            rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .is_ok()
+            config
+                .crypto_provider()
+                .kx_groups
+                .iter()
+                .map(|group| group.name())
+                .eq(provider.kx_groups.iter().map(|group| group.name()))
         );
     }
 }

@@ -160,12 +160,7 @@ impl Broker {
             let s = self.network.tcp(target).await?;
             let local = s.local_addr();
             let stream: Box<dyn Stream> = if req.kind == "web" && self.draft.https {
-                let roots = rustls::RootCertStore::from_iter(
-                    webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-                );
-                let cfg = rustls::ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth();
+                let cfg = usque_transport::webpki_client_config().map_err(|_| DENIED)?;
                 let name = self.draft.hostname.clone().try_into().map_err(|_| DENIED)?;
                 Box::new(
                     tokio_rustls::TlsConnector::from(Arc::new(cfg))
