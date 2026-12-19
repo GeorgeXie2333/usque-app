@@ -66,7 +66,10 @@ enum EndpointSelection { automatic, custom }
 enum EndpointPresetRegion {
   us,
   de,
-  fi;
+  fi,
+  nl,
+  gb,
+  my;
 
   static EndpointPresetRegion? parse(Object? value) {
     if (value == null || value == '') return null;

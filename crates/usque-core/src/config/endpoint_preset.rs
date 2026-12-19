@@ -7,6 +7,9 @@ pub enum EndpointPresetRegion {
     Us,
     De,
     Fi,
+    Nl,
+    Gb,
+    My,
 }
 
 /// Resolve the domain using the authenticated account's current entitlement.
@@ -23,13 +26,16 @@ impl EndpointPresetTier {
 }
 
 impl EndpointPresetRegion {
-    pub const ALL: [Self; 3] = [Self::Us, Self::De, Self::Fi];
+    pub const ALL: [Self; 6] = [Self::Us, Self::De, Self::Fi, Self::Nl, Self::Gb, Self::My];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Us => "us",
             Self::De => "de",
             Self::Fi => "fi",
+            Self::Nl => "nl",
+            Self::Gb => "gb",
+            Self::My => "my",
         }
     }
 
@@ -38,6 +44,9 @@ impl EndpointPresetRegion {
             "us" => Some(Self::Us),
             "de" => Some(Self::De),
             "fi" => Some(Self::Fi),
+            "nl" => Some(Self::Nl),
+            "gb" => Some(Self::Gb),
+            "my" => Some(Self::My),
             _ => None,
         }
     }
@@ -53,6 +62,15 @@ impl EndpointPresetRegion {
             (Self::Fi, EndpointPresetTier::Free) => "fi.v6.free.orangesky.dev",
             (Self::Fi, EndpointPresetTier::Plus) => "fi.v6.plus.orangesky.dev",
             (Self::Fi, EndpointPresetTier::ZeroTrust) => "fi.v6.zt.orangesky.dev",
+            (Self::Nl, EndpointPresetTier::Free) => "nl.v6.free.orangesky.dev",
+            (Self::Nl, EndpointPresetTier::Plus) => "nl.v6.plus.orangesky.dev",
+            (Self::Nl, EndpointPresetTier::ZeroTrust) => "nl.v6.zt.orangesky.dev",
+            (Self::Gb, EndpointPresetTier::Free) => "gb.v6.free.orangesky.dev",
+            (Self::Gb, EndpointPresetTier::Plus) => "gb.v6.plus.orangesky.dev",
+            (Self::Gb, EndpointPresetTier::ZeroTrust) => "gb.v6.zt.orangesky.dev",
+            (Self::My, EndpointPresetTier::Free) => "my.v6.free.orangesky.dev",
+            (Self::My, EndpointPresetTier::Plus) => "my.v6.plus.orangesky.dev",
+            (Self::My, EndpointPresetTier::ZeroTrust) => "my.v6.zt.orangesky.dev",
         }
     }
 }
@@ -62,7 +80,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_exactly_the_nine_curated_hosts() {
+    fn catalog_has_exactly_the_curated_hosts() {
+        assert_eq!(
+            EndpointPresetRegion::ALL.map(EndpointPresetRegion::as_str),
+            ["us", "de", "fi", "nl", "gb", "my"]
+        );
         for region in EndpointPresetRegion::ALL {
             for (tier, label) in [
                 (EndpointPresetTier::Free, "free"),

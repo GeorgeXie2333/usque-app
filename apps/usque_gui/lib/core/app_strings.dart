@@ -175,6 +175,7 @@ class AppStrings {
     'error_field',
     'password',
     'endpoint_preset_fi',
+    'endpoint_preset_my',
     'endpoint_preset_de',
     'endpoint_preset_us',
     // French spells it the same.

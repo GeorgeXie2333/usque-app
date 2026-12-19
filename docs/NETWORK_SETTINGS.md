@@ -290,7 +290,8 @@ Open **Settings → Advanced network settings → Endpoint → Custom → Built-
 presets**, choose a country, and **Apply changes**. Zero Trust can open the
 built-in picker directly. The country is shared across accounts; the native
 engine matches the preset to the authenticated account. The available countries
-are United States, Germany and Finland. The picker shows the country and a short
+are the United States, Germany, Finland, the Netherlands, the United Kingdom
+and Malaysia. The picker shows the country and a short
 IPv6-only hint. An unverified account must be verified before using a preset.
 
 Selecting a preset guides incompatible IP policies to **IPv6 endpoint only**
@@ -308,7 +309,8 @@ never saved in place of the country selection. Port and SNI keep their existing
 values; preset resolution only selects the endpoint address. The normal
 observed exit region remains authoritative, including with a chain exit.
 
-Schema 26 adds optional `endpoint.preset_region` (`us`, `de`, `fi`). Older
+Schema 26 introduced the optional `endpoint.preset_region` field. Supported
+codes are `us`, `de`, `fi`, `nl`, `gb` and `my`. Older
 configurations default to no preset. Saving Automatic or Manual entry and
 restoring defaults clear the active preset while retaining numeric custom
 addresses. Reauthentication keeps the shared country and clears the manual ZT
@@ -324,7 +326,7 @@ Diagnostic handshakes retain the discovery generation through socket admission;
 their fallback check distinguishes IPv6-to-IPv4 attempts from H3-to-H2 fallback.
 
 进入 **设置 → 高级网络设置 → 端点 → 自定义 → 内置预设**，选择国家后点击
-**应用修改**。可选择美国、德国、芬兰，国家由所有账号共享，按已验证的账号自动匹配。
+**应用修改**。可选择美国、德国、芬兰、荷兰、英国、马来西亚，国家由所有账号共享，按已验证的账号自动匹配。
 界面显示国家和“仅使用 IPv6 端点”简短说明。
 选择时按需引导至“仅使用 IPv6 端点”或“优先 IPv6 端点”；取消不改变草稿。
 优先 IPv6 失败后可使用原 IPv4，界面会提示地区可能变化。每次连接或重连重新

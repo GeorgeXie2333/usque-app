@@ -35,7 +35,15 @@ class PresetEngine extends EndpointEngine {
 }
 
 void main() {
-  test('preset registry follows verified account tier for all nine hosts', () {
+  test('preset registry follows verified account tier for every region', () {
+    expect(EndpointPresetRegion.values.map((region) => region.name), [
+      'us',
+      'de',
+      'fi',
+      'nl',
+      'gb',
+      'my',
+    ]);
     const tiers = [
       (IdentityProvider.consumer, LicenseState.free, 'free'),
       (IdentityProvider.consumer, LicenseState.warpPlus, 'plus'),
@@ -379,6 +387,9 @@ void main() {
       expect(AppStrings.debugCatalogsAreComplete, isTrue);
       expect(AppStrings.debugUntranslatedFeatureKeys(), isEmpty);
       for (final catalog in kEndpointPresetCatalogs.values) {
+        for (final region in EndpointPresetRegion.values) {
+          expect(catalog['endpoint_preset_${region.name}'], isNotEmpty);
+        }
         expect(catalog['endpoint_preset_prefer_hint']!.length, lessThan(100));
       }
     },

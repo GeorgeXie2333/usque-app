@@ -144,10 +144,11 @@ class AndroidVpnConfigurationTest {
         val source =
             jsonProfile()
                 .put("endpoint_selection", "custom")
-                .put("endpoint_preset_region", "us")
                 .put("ip_policy", "ipv6Only")
                 .put("endpoint_v6", "2606:4700:4700::1111")
-        AndroidVpnProfile.parse(source.toString())
+        for (region in listOf("us", "de", "fi", "nl", "gb", "my")) {
+            AndroidVpnProfile.parse(source.put("endpoint_preset_region", region).toString())
+        }
         source.put("ip_policy", "automatic")
         assertThrows(IllegalArgumentException::class.java) { AndroidVpnProfile.parse(source.toString()) }
         source.put("ip_policy", "preferIpv6").put("endpoint_preset_region", "invalid")

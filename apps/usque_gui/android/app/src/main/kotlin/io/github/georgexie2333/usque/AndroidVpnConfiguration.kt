@@ -124,7 +124,7 @@ internal data class AndroidVpnProfile(
             ) {
                 "Invalid endpoint subscription ID"
             }
-            require(presetRegion == null || presetRegion in setOf("us", "de", "fi")) {
+            require(presetRegion == null || presetRegion in setOf("us", "de", "fi", "nl", "gb", "my")) {
                 "Invalid endpoint preset region"
             }
             require(
