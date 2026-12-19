@@ -194,7 +194,10 @@ where
             } else {
                 Transport::Http2
             };
-            let token = cancellation.child_token();
+            // A successful candidate keeps this token for the lifetime of its
+            // H3 actor. The registry cancels pending candidates on every exit.
+            // Removing the winner must detach it from the Smart startup round.
+            let token = CancellationToken::new();
             let id = next_id;
             next_id = next_id.wrapping_add(1);
             cancellations.0.insert(id, token.clone());
@@ -628,6 +631,40 @@ mod tests {
             Err(TransportError::Http3ConnectRejected(403))
         ));
         assert_eq!(closed.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finishing_smart_startup_does_not_cancel_the_winning_driver() {
+        struct Driver(CancellationToken);
+        #[async_trait]
+        impl RaceConnection for Driver {
+            async fn shutdown(self) {
+                self.0.cancel();
+            }
+            fn is_alive(&self) -> bool {
+                !self.0.is_cancelled()
+            }
+        }
+        let region = CancellationToken::new();
+        let winner = race_automatic(
+            Profile {
+                transport: usque_core::TransportPolicy::Http3,
+                ..profile()
+            },
+            EndpointPool::Free,
+            crate::socket::noop_socket_protector(),
+            Some(region.clone()),
+            Arc::new(tokio::sync::Semaphore::new(4)),
+            |_, _, cancel| async move { Ok(Driver(cancel.child_token())) },
+        )
+        .await
+        .unwrap();
+        region.cancel();
+        tokio::task::yield_now().await;
+        assert!(winner.is_alive());
+        let lifetime = winner.0.clone();
+        winner.shutdown().await;
+        assert!(lifetime.is_cancelled());
     }
 
     #[tokio::test(start_paused = true)]

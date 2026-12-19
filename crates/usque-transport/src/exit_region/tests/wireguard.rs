@@ -29,6 +29,47 @@ pub(super) fn profile() -> PreparedProfile {
     PreparedProfile::imported(summary, profile, ImportSecrets::default())
 }
 
+#[test]
+fn helper_needs_both_an_assigned_family_and_a_matching_wireguard_route() {
+    let (health, receiver) =
+        tokio::sync::watch::channel(crate::netstack::RuntimeHealth::Connected {
+            path: RuntimePath {
+                transport: Transport::Http3,
+                endpoint_family: AddressFamily::Ipv6,
+                ipv4_available: true,
+                ipv6_available: false,
+            },
+            reconnect_count: 0,
+        });
+    let network = InternalNetwork::for_streams(
+        Arc::new(crate::tcp::DeferredDialer(Default::default())),
+        receiver,
+        CancellationToken::new(),
+    );
+    let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, 443));
+    let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 443));
+    let mut prepared = profile();
+    let restricted = relay::Setup::new(Helper::tunnel(network.clone(), &prepared), true);
+    assert!(restricted.permits(v4));
+    assert!(!restricted.permits(SocketAddr::from(([127, 0, 0, 2], 443))));
+
+    // Proton advertises both default routes but assigns only an IPv4 address.
+    let Some(ValidatedProfile::WireGuard(wg)) = prepared.custom.as_deref_mut() else {
+        unreachable!()
+    };
+    wg.allowed_ips = vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()];
+    let both = relay::Setup::new(Helper::tunnel(network, &prepared), false);
+    assert!(both.permits(v4));
+    assert!(!both.permits(v6));
+    health.send_modify(|state| {
+        if let crate::netstack::RuntimeHealth::Connected { path, .. } = state {
+            path.ipv6_available = true;
+        }
+    });
+    assert!(both.permits(v6));
+    assert!(!restricted.permits(v6));
+}
+
 pub(super) async fn serve(outer: QuerySocket, relay: UdpSocket, server: SocketAddr) {
     assert!(server.ip().is_loopback());
     let mut peer = Tunn::new(
@@ -72,6 +113,11 @@ pub(super) async fn serve(outer: QuerySocket, relay: UdpSocket, server: SocketAd
             request = inner.recv_from_bytes() => {
                 let (src, datagram) = request.unwrap();
                 assert_eq!(*client.get_or_insert(src), src);
+                // The helper can carry a QUIC Initial but cannot prove
+                // CONNECT-IP's minimum payload for the final path.
+                if datagram.len() > quiche::MIN_CLIENT_INITIAL_LEN {
+                    continue;
+                }
                 relay.send_to(&datagram, server).await.unwrap();
             }
             reply = relay.recv_from(&mut wire) => {

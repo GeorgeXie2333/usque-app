@@ -1597,26 +1597,24 @@ pub(crate) async fn connect_single_with_policy(
     {
         return connect_automatic_policy(profile, identity, protector, telemetry).await;
     }
+    // A regional dial nests a complete underlay startup on the Android
+    // service thread. Keep both family races off that thread's bounded stack.
+    let dial = |transport| {
+        Box::pin(connect_happy_eyeballs(
+            profile,
+            identity,
+            transport,
+            protector.clone(),
+            telemetry,
+        ))
+    };
     match profile.transport {
-        TransportPolicy::Http3 => {
-            connect_happy_eyeballs(profile, identity, Transport::Http3, protector, telemetry).await
-        }
-        TransportPolicy::Http2 => {
-            connect_happy_eyeballs(profile, identity, Transport::Http2, protector, telemetry).await
-        }
+        TransportPolicy::Http3 => dial(Transport::Http3).await,
+        TransportPolicy::Http2 => dial(Transport::Http2).await,
         TransportPolicy::Auto => {
-            let h3 = connect_happy_eyeballs(
-                profile,
-                identity,
-                Transport::Http3,
-                protector.clone(),
-                telemetry,
-            );
-            let h2 =
-                connect_happy_eyeballs(profile, identity, Transport::Http2, protector, telemetry);
             match race_candidates(
-                h3,
-                h2,
+                dial(Transport::Http3),
+                dial(Transport::Http2),
                 usque_core::recovery::TRANSPORT_RACE_DELAY,
                 |error| !RecoveryDecision::may_try_another_candidate(error),
             )
@@ -1742,7 +1740,7 @@ async fn connect_happy_eyeballs(
                 preferred_family_label(alternate_family),
             )));
         }
-        return connect_endpoint(
+        return Box::pin(connect_endpoint(
             transport,
             EndpointCandidate::new(alternate, alternate_family),
             &profile.endpoint.sni,
@@ -1751,7 +1749,7 @@ async fn connect_happy_eyeballs(
             profile.congestion_control,
             protector,
             telemetry,
-        )
+        ))
         .await
         .map(|tunnel| (tunnel, alternate_family));
     }
@@ -1770,7 +1768,7 @@ async fn connect_happy_eyeballs(
         ))
         .await;
     }
-    let preferred_connect = connect_endpoint(
+    let preferred_connect = Box::pin(connect_endpoint(
         transport,
         EndpointCandidate::new(preferred, preferred_family),
         &profile.endpoint.sni,
@@ -1779,8 +1777,7 @@ async fn connect_happy_eyeballs(
         profile.congestion_control,
         Arc::clone(&protector),
         telemetry,
-    );
-    tokio::pin!(preferred_connect);
+    ));
 
     if single_family {
         return preferred_connect
@@ -1794,7 +1791,7 @@ async fn connect_happy_eyeballs(
             .map(|tunnel| (tunnel, preferred_family));
     }
 
-    let alternate_connect = connect_endpoint(
+    let alternate_connect = Box::pin(connect_endpoint(
         transport,
         EndpointCandidate::new(alternate, alternate_family),
         &profile.endpoint.sni,
@@ -1803,7 +1800,7 @@ async fn connect_happy_eyeballs(
         profile.congestion_control,
         protector,
         telemetry,
-    );
+    ));
     match race_candidates(
         preferred_connect,
         alternate_connect,
@@ -2279,6 +2276,14 @@ async fn connect_endpoint_cancellable(
         family,
         automatic,
     } = target;
+    // A helper can cover just one family or a subset of peers. Skip the
+    // unusable candidate before allocating a socket, without aborting the
+    // entire race or weakening the helper's AllowedIPs check.
+    if let Some(crate::exit_region::RegionRoute::Relay(setup)) = identity.region.as_deref()
+        && !setup.permits(endpoint)
+    {
+        return Err(TransportError::EndpointFamilyUnavailable(family));
+    }
     // Automatic candidates already acquire this shared semaphore in
     // endpoint_race. Include preset and fixed endpoints in a Smart round.
     let _region_slot = if telemetry.region_race && !automatic {

@@ -456,6 +456,7 @@ async fn full_actor_wakes_immediately_on_returned_receive_capacity() {
         1472,
         PmtuPathKey::new(client_address, peer_address),
         None,
+        None,
         CancellationToken::new(),
     )));
     let (commands_tx, commands_rx) = mpsc::channel(1);

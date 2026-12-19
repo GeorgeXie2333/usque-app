@@ -32,6 +32,72 @@ impl Helper {
         };
         Self::Tunnel(Box::new(network), filter)
     }
+}
+
+/// Shared by endpoint candidates of one helper. The observation must go
+/// through this helper before any of its accepted paths switch to local UDP.
+pub(crate) struct Setup {
+    helper: Helper,
+    observation: Option<Arc<ManualObservation>>,
+}
+
+#[derive(Default)]
+struct ManualObservation {
+    accepted: tokio::sync::Notify,
+    measured: CancellationToken,
+}
+
+impl Setup {
+    pub(super) fn new(helper: Helper, manual: bool) -> Self {
+        Self {
+            helper,
+            observation: manual.then(Arc::default),
+        }
+    }
+
+    /// Keep the lookup in the dial task, even when several H3 actors
+    /// authenticate at once. One measurement releases all accepted paths.
+    pub(super) async fn observe(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let check = self.observation.as_ref()?;
+        check.accepted.notified().await;
+        // Reserve time for switching and proving the actual WARP path.
+        let budget = deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(Duration::from_secs(8))
+            .min(Duration::from_secs(3));
+        let country = tokio::time::timeout(
+            budget,
+            Box::pin(probe::helper_country(&self.helper, cancel)),
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+        check.measured.cancel();
+        Some(country)
+    }
+
+    pub(crate) fn permits(&self, peer: SocketAddr) -> bool {
+        let Helper::Tunnel(network, allowed) = &self.helper else {
+            return true;
+        };
+        if allowed.as_ref().is_some_and(|check| !check(peer.ip())) {
+            return false;
+        }
+        let crate::netstack::RuntimeHealth::Connected { path, .. } = network.health_snapshot()
+        else {
+            return false;
+        };
+        if peer.is_ipv4() {
+            path.ipv4_available
+        } else {
+            path.ipv6_available
+        }
+    }
 
     pub(crate) async fn open(
         &self,
@@ -40,14 +106,14 @@ impl Helper {
     ) -> Result<Arc<Relay>, TransportError> {
         let deadline = Instant::now() + Duration::from_secs(8);
         let work = async {
-            let (udp, control) = match self {
-                Self::Tunnel(net, allows) => {
-                    if allows.as_ref().is_some_and(|check| !check(peer.ip())) {
+            let (udp, control) = match &self.helper {
+                Helper::Tunnel(net, _) => {
+                    if !self.permits(peer) {
                         return Err(DialError::InvalidTarget);
                     }
                     (net.bind_protocol_udp(peer, cancel).await?, None)
                 }
-                Self::Socks(proxy) => {
+                Helper::Socks(proxy) => {
                     let (mut control, server) = proxy.control_server(deadline, cancel).await?;
                     proxy.authenticate(&mut control, deadline, cancel).await?;
                     let request = TcpTarget::address(SocketAddr::from(([0; 4], 0)));
@@ -63,6 +129,7 @@ impl Helper {
             Ok::<_, DialError>(Arc::new(Relay {
                 peer,
                 channel: RwLock::new(Some(Channel { udp, control })),
+                observation: self.observation.clone(),
                 switching: CancellationToken::new(),
                 switched: CancellationToken::new(),
             }))
@@ -118,20 +185,37 @@ impl Channel {
 pub(crate) struct Relay {
     pub(crate) peer: SocketAddr,
     channel: RwLock<Option<Channel>>,
+    observation: Option<Arc<ManualObservation>>,
     switching: CancellationToken,
     switched: CancellationToken,
 }
 
 impl Relay {
-    /// A failed upstream cannot trigger this switch. Only the selected
-    /// CONNECT-IP connection can request it after completing the handshake.
-    pub(crate) async fn switch_to_local(&self) {
+    pub(crate) fn switched(&self) -> bool {
+        self.switched.is_cancelled()
+    }
+
+    /// A failed upstream cannot trigger this switch. Only a successful
+    /// authenticated CONNECT-IP response permits rebinding this path.
+    pub(crate) async fn switch_to_local(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<(), TransportError> {
+        if let Some(check) = &self.observation {
+            check.accepted.notify_one();
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(TransportError::TunnelClosed),
+                _ = check.measured.cancelled() => {}
+            }
+        }
         self.switching.cancel();
         let mut guard = self.channel.write().await;
         if let Some(mut old) = guard.take() {
             old.udp.shutdown().await;
         }
         self.switched.cancel();
+        Ok(())
     }
 
     async fn wait_for_switch(&self, cancel: &CancellationToken) -> io::Result<()> {

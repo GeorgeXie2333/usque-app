@@ -130,13 +130,8 @@ impl H3Tunnel {
         self.driver.cancellation.clone()
     }
 
-    pub(crate) async fn finish_region_handshake(&mut self) -> Result<(), TransportError> {
-        let relay = self
-            .relay
-            .take()
-            .ok_or(crate::exit_region::RegionError::MissingHelper)?;
-        relay.switch_to_local().await;
-        Ok(())
+    pub(crate) fn region_switched(&self) -> bool {
+        self.relay.as_ref().is_some_and(|relay| relay.switched())
     }
 
     pub(crate) fn probe_io(&mut self) -> (&mut H3SendHalf, &mut H3ReceiveHalf) {
@@ -691,6 +686,7 @@ async fn connect_h3_application(
         family_ceiling,
         PmtuPathKey::new(local_address, endpoint),
         l4,
+        relay.clone(),
         actor_cancellation.clone(),
     )));
 
@@ -915,6 +911,7 @@ async fn run_h3_actor(
     family_ceiling: usize,
     initial_path: PmtuPathKey,
     l4: Option<crate::l4::L4Actor>,
+    region_relay: Option<Arc<crate::exit_region::Relay>>,
     cancellation: CancellationToken,
 ) -> Result<(), TransportError> {
     let mut startup_tx = Some(startup_tx);
@@ -943,6 +940,7 @@ async fn run_h3_actor(
         family_ceiling,
         initial_path,
         l4,
+        region_relay,
         cancellation,
     )
     .await;
@@ -973,6 +971,7 @@ async fn drive_h3_actor(
     family_ceiling: usize,
     initial_path: PmtuPathKey,
     mut l4: Option<crate::l4::L4Actor>,
+    mut region_relay: Option<Arc<crate::exit_region::Relay>>,
     cancellation: CancellationToken,
 ) -> Result<(), TransportError> {
     let mut http3 = None;
@@ -1138,6 +1137,13 @@ async fn drive_h3_actor(
                     }
                 }
 
+                // The helper only has to carry the handshake. Measure path
+                // capacity on the protected local socket that will actually
+                // carry CONNECT-IP, before declaring any candidate ready.
+                if response_accepted && let Some(relay) = region_relay.take() {
+                    relay.switch_to_local(&io_cancel).await?;
+                }
+
                 // A successful CONNECT is not a usable IPv6 link until an
                 // acknowledged QUIC packet size can carry its minimum packet.
                 // In particular, do not let a fast, undersized candidate win
@@ -1220,7 +1226,14 @@ async fn drive_h3_actor(
                 &mut wire_datagrams,
                 &mut free_wire_buffers,
                 send_quantum,
-                family_ceiling,
+                // quiche only emits a PMTU probe when the output buffer
+                // fits the probe. Keep discovery pending on a temporary
+                // (possibly nested WireGuard) path, even after TLS finishes.
+                if region_relay.is_some() {
+                    quiche::MIN_CLIENT_INITIAL_LEN
+                } else {
+                    family_ceiling
+                },
                 wire_queue,
                 quality,
                 active,

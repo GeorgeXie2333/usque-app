@@ -550,6 +550,13 @@ async fn verified_loopback(
         profile.endpoint.selection = usque_core::EndpointSelection::Custom;
         profile.endpoint.ipv4 = Ipv4Addr::LOCALHOST;
         profile.endpoint.port = target.port();
+        #[cfg(feature = "wireguard")]
+        if matches!(route, Route::MasqueWireGuard) {
+            // Prefer IPv6 like the default app profile. The helper has
+            // only an IPv4 route and the alternate must still get a turn.
+            profile.endpoint.ipv6 = std::net::Ipv6Addr::LOCALHOST;
+            profile.ip_policy = usque_core::IpPolicy::Auto;
+        }
         profile.apply_region_transport();
         let client_key = usque_core::MasqueKeyPair::generate();
         let server_key = usque_core::MasqueKeyPair::generate();
@@ -681,7 +688,7 @@ async fn wrong_country_after_successful_h3_migration_does_not_admit_the_tunnel()
 
 #[cfg(feature = "wireguard")]
 #[tokio::test]
-async fn temporary_masque_carries_wireguard_then_closes_before_the_trace() {
+async fn ipv4_only_wireguard_skips_ipv6_and_probes_capacity_after_rebinding() {
     assert_eq!(
         Box::pin(verified_loopback("JP", Route::MasqueWireGuard, false)).await,
         Ok(())

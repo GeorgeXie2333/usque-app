@@ -67,7 +67,7 @@ pub(crate) struct RegionSelection {
 
 pub(crate) enum RegionRoute {
     Selection(Box<RegionSelection>),
-    Relay(Helper),
+    Relay(Arc<relay::Setup>),
 }
 
 impl MasqueTlsIdentity {
@@ -533,45 +533,37 @@ impl Attempt<'_> {
     }
 
     async fn dial_target(&self, helper: Helper) -> DialResult {
-        let identity = self.identity.on_route(Some(RegionRoute::Relay(helper)));
+        let manual = self
+            .profile
+            .active_region()
+            .is_some_and(|region| !region.automatic());
+        let setup = Arc::new(relay::Setup::new(helper, manual));
+        let identity = self
+            .identity
+            .on_route(Some(RegionRoute::Relay(setup.clone())));
         let telemetry = self
             .telemetry
             .clone()
             .with_startup_cancellation(self.cancel.clone());
-        let (mut tunnel, family) = Box::pin(crate::netstack::connect_single_with_policy(
+        let mut dial = Box::pin(crate::netstack::connect_single_with_policy(
             self.profile,
             &identity,
             self.protector.clone(),
             &telemetry,
-        ))
-        .await?;
-        if let MasqueTunnel::Http3(h3) = &mut tunnel {
-            if self
-                .profile
-                .active_region()
-                .is_some_and(|region| !region.automatic())
-                && let Some(RegionRoute::Relay(helper)) = identity.region.as_deref()
-            {
-                // Keep the helper alive while measuring it, but reserve time
-                // for switching and proving the actual WARP path.
-                let budget = self
-                    .deadline
-                    .saturating_duration_since(Instant::now())
-                    .saturating_sub(Duration::from_secs(8))
-                    .min(Duration::from_secs(3));
-                let observed = tokio::time::timeout(
-                    budget,
-                    Box::pin(probe::helper_country(helper, &self.cancel)),
-                )
-                .await
-                .ok()
-                .flatten();
-                self.telemetry
-                    .set_helper_country(Some(observed.unwrap_or_default()));
+        ));
+        let mut observed = None;
+        let (tunnel, family) = tokio::select! {
+            result = &mut dial => result,
+            country = Box::pin(setup.observe(self.deadline, &self.cancel)), if manual => {
+                observed = country;
+                dial.await
             }
-            if h3.finish_region_handshake().await.is_ok() {
-                return Ok((tunnel, family));
-            }
+        }?;
+        if let MasqueTunnel::Http3(h3) = &tunnel
+            && h3.region_switched()
+        {
+            self.telemetry.set_helper_country(observed);
+            return Ok((tunnel, family));
         }
         tunnel.shutdown().await;
         Err(RegionError::MissingHelper.into())
