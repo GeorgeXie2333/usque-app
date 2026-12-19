@@ -12,7 +12,7 @@ The published 0.30.1 archive was verified against crates.io SHA-256
 The original 0.29.3 archive was also checksum-verified before deriving the local
 patch. All 93 new upstream files were extracted before applying that patch.
 The retained patches and removal criteria are in
-[USQUE-PATCH.md](../third_party/quiche-0.30.1/USQUE-PATCH.md).
+[the archived 0.30.1 patch record](https://github.com/GeorgeXie2333/usque-app/blob/c662ffcc7e1ce997faea2ac54cea2bd34b7cb974/third_party/quiche-0.30.1/USQUE-PATCH.md).
 
 - Retain per-path PMTUD, DATAGRAM admission limits, explicit local probe
   rejection, independent BBRv3 and separate PTO/loss-time callback accounting.

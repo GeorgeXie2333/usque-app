@@ -232,7 +232,7 @@ sources are unchanged, and a sanitized oracle header fixture verifies the
 unchanged extended CONNECT shape. All protobuf additions (including continuous
 recovery fields) are strictly append-only, and reviewed vendored `quiche`
 patches (including `on_pmtu_probe_send_error` and independent PTO counting) are
-documented in [the quiche patch record](../third_party/quiche-0.30.1/USQUE-PATCH.md).
+documented in [the quiche patch record](../third_party/quiche-0.30.2/USQUE-PATCH.md).
 
 Regressions cover packed small DATAGRAM bursts (including 64 wire packets
 carrying two DATAGRAMs each), pre-ready data retention, complete-actor channel

@@ -3274,7 +3274,16 @@ pub(crate) mod tests {
 
     #[test]
     fn actor_completes_handshake_with_every_algorithm_and_family_ceiling() {
-        for algorithm in usque_core::CongestionControlAlgorithm::ALL {
+        use usque_core::CongestionControlAlgorithm;
+
+        // Also exercise BBRv2's single-packet budget with a WAN first RTT.
+        // quiche 0.30.2 applies the startup gain on the first ACK. At 400 ms,
+        // even 10 * 1472 bytes * 2.773 / 0.4 s is below its 1.2 Mbit/s threshold.
+        let cases = CongestionControlAlgorithm::ALL
+            .into_iter()
+            .map(|algorithm| (algorithm, Duration::ZERO))
+            .chain([(CongestionControlAlgorithm::Bbr, Duration::from_millis(400))]);
+        for (algorithm, first_rtt) in cases {
             for (from, to, ceiling) in [
                 (
                     "127.0.0.1:12340",
@@ -3344,10 +3353,8 @@ pub(crate) mod tests {
                         packet.queue_entry.complete();
                         recycle_wire_buffer(&mut free, packet.bytes, &quality);
                     }
-                    if flight == 0 {
-                        // Model a WAN RTT. A near-zero in-memory RTT inflates
-                        // BBRv2's send quantum and hides the one-packet case.
-                        std::thread::sleep(Duration::from_millis(200));
+                    if flight == 0 && !first_rtt.is_zero() {
+                        std::thread::sleep(first_rtt);
                     }
                     transfer_test_flight(&mut server, &mut client, None, None).unwrap();
                 }
@@ -3356,8 +3363,8 @@ pub(crate) mod tests {
                     "{} with ceiling {ceiling} stalled at quantum {minimum_quantum}",
                     algorithm.as_str()
                 );
-                if algorithm == usque_core::CongestionControlAlgorithm::Bbr {
-                    assert!(minimum_quantum < ceiling);
+                if !first_rtt.is_zero() {
+                    assert_eq!(minimum_quantum, quiche::MIN_CLIENT_INITIAL_LEN);
                 }
                 assert_eq!(server.dgram_recv_buf().unwrap().as_ref(), b"probe");
             }
