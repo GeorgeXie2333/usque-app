@@ -16,10 +16,17 @@ impl Drop for Cancellations {
     }
 }
 
+struct RaceScope {
+    slots: Arc<tokio::sync::Semaphore>,
+    cancellation: CancellationToken,
+    strict: bool,
+}
+
 pub(crate) async fn race_automatic<T, F, Fut>(
     profile: Profile,
     pool: EndpointPool,
     protector: Arc<dyn crate::socket::SocketProtector>,
+    region: Option<CancellationToken>,
     slots: Arc<tokio::sync::Semaphore>,
     connect: F,
 ) -> Result<T, TransportError>
@@ -28,15 +35,21 @@ where
     F: Fn(Transport, SocketAddr, CancellationToken) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = Result<T, TransportError>> + Send + 'static,
 {
-    let cancellation = CancellationToken::new();
+    let strict = region.is_some();
+    let cancellation = region
+        .as_ref()
+        .map_or_else(CancellationToken::new, CancellationToken::child_token);
     let mut owner = RaceOwner {
         task: Some(tokio::spawn(run(
             profile,
             pool,
             protector,
-            slots,
+            RaceScope {
+                slots,
+                cancellation: cancellation.clone(),
+                strict,
+            },
             connect,
-            cancellation.clone(),
         ))),
         cancellation,
     };
@@ -96,9 +109,12 @@ async fn run<T, F, Fut>(
     profile: Profile,
     pool: EndpointPool,
     protector: Arc<dyn crate::socket::SocketProtector>,
-    slots: Arc<tokio::sync::Semaphore>,
+    RaceScope {
+        slots,
+        cancellation,
+        strict,
+    }: RaceScope,
     connect: F,
-    cancellation: CancellationToken,
 ) -> Result<T, TransportError>
 where
     T: RaceConnection,
@@ -123,6 +139,16 @@ where
     let mut tasks = JoinSet::new();
     let mut cancellations = Cancellations(HashMap::new());
     let mut failures = CandidateFailures::default();
+    // Ordinary automatic endpoints can retain a verified sibling after a
+    // pin rejection. Smart must invalidate the entire round, including
+    // failures reported while draining a losing carrier.
+    let mut record = |error| {
+        if strict && matches!(error, TransportError::EndpointPinMismatch) {
+            Err(error)
+        } else {
+            failures.record(error)
+        }
+    };
     let mut terminal = None;
     let mut winner = None;
 
@@ -229,7 +255,7 @@ where
                         if lane == 0 && h3.is_empty() && in_flight[0] == 0 { h3_completed = true; }
                         match result {
                             Ok(connection) => { winner = Some(connection); break; },
-                            Err(error) => if let Err(error) = failures.record(error) { terminal = Some(error); break; },
+                            Err(error) => if let Err(error) = record(error) { terminal = Some(error); break; },
                         }
                     },
                     _ => { terminal = Some(TransportError::Netstack("endpoint candidate task failed".into())); break; },
@@ -242,7 +268,7 @@ where
         match joined {
             Ok((_, _, Ok((connection, _slot)))) => connection.shutdown().await,
             Ok((_, _, Err(error))) if !matches!(error, TransportError::TunnelClosed) => {
-                if let Err(error) = failures.record(error)
+                if let Err(error) = record(error)
                     && terminal.as_ref().is_none_or(|previous| {
                         recovery_priority(previous) < recovery_priority(&error)
                     })
@@ -258,7 +284,7 @@ where
             _ => {}
         }
     }
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled() && (!strict || terminal.is_none()) {
         terminal = Some(TransportError::TunnelClosed);
     }
     if let Some((connection, _slot)) = winner {
@@ -299,6 +325,7 @@ mod tests {
             profile(),
             EndpointPool::WarpPlus,
             crate::socket::noop_socket_protector(),
+            None,
             Arc::new(tokio::sync::Semaphore::new(
                 recovery::AUTOMATIC_CANDIDATE_LIMIT,
             )),
@@ -324,6 +351,7 @@ mod tests {
             selected,
             EndpointPool::WarpPlus,
             crate::socket::noop_socket_protector(),
+            None,
             Arc::new(tokio::sync::Semaphore::new(
                 recovery::AUTOMATIC_CANDIDATE_LIMIT,
             )),
@@ -352,6 +380,7 @@ mod tests {
             profile(),
             EndpointPool::WarpPlus,
             crate::socket::noop_socket_protector(),
+            None,
             Arc::new(tokio::sync::Semaphore::new(
                 recovery::AUTOMATIC_CANDIDATE_LIMIT,
             )),
@@ -391,6 +420,7 @@ mod tests {
             policy,
             EndpointPool::Free,
             crate::socket::noop_socket_protector(),
+            None,
             Arc::new(tokio::sync::Semaphore::new(
                 recovery::AUTOMATIC_CANDIDATE_LIMIT,
             )),
@@ -455,6 +485,7 @@ mod tests {
             profile,
             EndpointPool::WarpPlus,
             crate::socket::noop_socket_protector(),
+            None,
             slots.clone(),
             move |_, _, _| {
                 let barrier = barrier.clone();
@@ -485,6 +516,7 @@ mod tests {
             profile,
             EndpointPool::WarpPlus,
             crate::socket::noop_socket_protector(),
+            None,
             Arc::new(tokio::sync::Semaphore::new(
                 recovery::AUTOMATIC_CANDIDATE_LIMIT,
             )),
@@ -518,6 +550,7 @@ mod tests {
             profile(),
             EndpointPool::WarpPlus,
             crate::socket::noop_socket_protector(),
+            None,
             Arc::new(tokio::sync::Semaphore::new(
                 recovery::AUTOMATIC_CANDIDATE_LIMIT,
             )),
@@ -539,6 +572,7 @@ mod tests {
             profile(),
             EndpointPool::WarpPlus,
             crate::socket::noop_socket_protector(),
+            None,
             Arc::new(tokio::sync::Semaphore::new(
                 recovery::AUTOMATIC_CANDIDATE_LIMIT,
             )),
@@ -570,6 +604,7 @@ mod tests {
             profile(),
             EndpointPool::WarpPlus,
             crate::socket::noop_socket_protector(),
+            None,
             Arc::new(tokio::sync::Semaphore::new(
                 recovery::AUTOMATIC_CANDIDATE_LIMIT,
             )),
@@ -596,12 +631,51 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn smart_rejects_pin_failure_even_during_endpoint_cancellation() {
+        for cancel_first in [false, true] {
+            let region = CancellationToken::new();
+            let first = Arc::<AtomicUsize>::default();
+            let result = race_automatic(
+                Profile {
+                    transport: usque_core::TransportPolicy::Http3,
+                    ..profile()
+                },
+                EndpointPool::WarpPlus,
+                crate::socket::noop_socket_protector(),
+                Some(region.clone()),
+                Arc::new(tokio::sync::Semaphore::new(
+                    recovery::AUTOMATIC_CANDIDATE_LIMIT,
+                )),
+                move |_, _, cancel| {
+                    let region = region.clone();
+                    let n = first.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if n == 0 {
+                            if cancel_first {
+                                region.cancel();
+                                cancel.cancelled().await;
+                            }
+                            Err(TransportError::EndpointPinMismatch)
+                        } else {
+                            tokio::task::yield_now().await;
+                            Ok(Connected)
+                        }
+                    }
+                },
+            )
+            .await;
+            assert!(matches!(result, Err(TransportError::EndpointPinMismatch)));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn mixed_exhaustion_retains_pin_evidence_and_terminal_identity_wins() {
         for terminal in [false, true] {
             let result = race_automatic(
                 profile(),
                 EndpointPool::WarpPlus,
                 crate::socket::noop_socket_protector(),
+                None,
                 Arc::new(tokio::sync::Semaphore::new(
                     recovery::AUTOMATIC_CANDIDATE_LIMIT,
                 )),

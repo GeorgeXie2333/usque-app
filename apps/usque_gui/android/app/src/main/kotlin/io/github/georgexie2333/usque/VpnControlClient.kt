@@ -2386,6 +2386,7 @@ internal class VpnControlClient(
                 "vpn_gate" to VpnGateFields.decodeStatus(bundle.getString(ServiceSnapshotState.WireKeys.VPN_GATE)),
                 "address_family" to bundle.getString("address_family"),
                 "endpoint_source" to bundle.getString(ServiceSnapshotState.WireKeys.ENDPOINT_SOURCE),
+                "region_helper_country" to bundle.getString(ServiceSnapshotState.WireKeys.REGION_HELPER_COUNTRY),
                 "connected_at" to bundle.getString("connected_at"),
                 "download_bytes_per_second" to bundle.getLong("download_bytes_per_second"),
                 "upload_bytes_per_second" to bundle.getLong("upload_bytes_per_second"),

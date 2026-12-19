@@ -1865,6 +1865,16 @@ impl SocketProtector for ConfiguredDnsProtector {
             .authorize_endpoint_preset_candidates(host, candidates, expected_generation)
             .await
     }
+    async fn authorize_region_preset_candidates(
+        &self,
+        host: &str,
+        candidates: &[SocketAddr],
+        generation: u64,
+    ) -> Result<(), String> {
+        self.protector
+            .authorize_region_preset_candidates(host, candidates, generation)
+            .await
+    }
     async fn resolve_endpoint_hostname(
         &self,
         host: &str,
@@ -1930,6 +1940,9 @@ impl SocketProtector for ConfiguredDnsProtector {
     }
     fn endpoint_family_available(&self, endpoint: SocketAddr) -> Option<bool> {
         self.protector.endpoint_family_available(endpoint)
+    }
+    fn region_ipv6_available(&self) -> bool {
+        self.protector.region_ipv6_available()
     }
     fn network_generation(&self) -> Option<u64> {
         self.protector.network_generation()

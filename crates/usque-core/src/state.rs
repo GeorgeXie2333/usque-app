@@ -108,6 +108,9 @@ pub struct ConnectionSnapshot {
     pub address_family: Option<AddressFamily>,
     #[serde(default)]
     pub endpoint_source: Option<EndpointSource>,
+    /// UI-only observation. Do not serialize into stored state or reports.
+    #[serde(skip)]
+    pub region_helper_country: Option<String>,
     pub ipv4_available: bool,
     pub ipv6_available: bool,
     pub statistics: Statistics,
@@ -137,6 +140,7 @@ impl Default for ConnectionSnapshot {
             transport: None,
             address_family: None,
             endpoint_source: None,
+            region_helper_country: None,
             ipv4_available: false,
             ipv6_available: false,
             statistics: Statistics::default(),
@@ -245,6 +249,12 @@ impl StateMachine {
             activity.cancel();
         }
         self.snapshot.phase = phase;
+        if !matches!(
+            phase,
+            ConnectionPhase::Connected | ConnectionPhase::Degraded
+        ) {
+            self.snapshot.region_helper_country = None;
+        }
         self.snapshot.changed_at = UtcTimestamp::now();
     }
 
@@ -279,6 +289,7 @@ impl StateMachine {
         self.snapshot.transport = None;
         self.snapshot.address_family = None;
         self.snapshot.endpoint_source = None;
+        self.snapshot.region_helper_country = None;
         self.snapshot.ipv4_available = false;
         self.snapshot.ipv6_available = false;
         self.snapshot.exit = None;
@@ -345,6 +356,15 @@ impl StateMachine {
 
     pub fn update_endpoint_source(&mut self, source: Option<EndpointSource>) {
         self.snapshot.endpoint_source = source;
+    }
+
+    pub fn update_region_helper_country(&mut self, country: Option<String>) {
+        if matches!(
+            self.snapshot.phase,
+            ConnectionPhase::Connected | ConnectionPhase::Degraded
+        ) {
+            self.snapshot.region_helper_country = country;
+        }
     }
 
     pub fn clear_exit_info(&mut self) {
@@ -602,6 +622,31 @@ mod tests {
             ConnectionPhase::connected_tunnel(true, true, Some(&gate)),
             ConnectionPhase::Connected
         );
+    }
+
+    #[test]
+    fn manual_region_observation_is_ephemeral_and_cannot_survive_rebuilding() {
+        use ConnectionPhase::*;
+        let mut state = StateMachine::default();
+        state.transition(Preparing).unwrap();
+        state.transition(ConnectingHttp3).unwrap();
+        state.transition(Connected).unwrap();
+        state.update_region_helper_country(Some("CA".into()));
+        state.transition(Degraded).unwrap();
+        assert_eq!(
+            state.snapshot().region_helper_country.as_deref(),
+            Some("CA")
+        );
+        let serialized = serde_json::to_value(state.snapshot()).unwrap();
+        assert!(serialized.get("region_helper_country").is_none());
+        state.transition(Reconnecting).unwrap();
+        state.update_region_helper_country(Some("CA".into()));
+        state.transition(Connected).unwrap();
+        assert!(state.snapshot().region_helper_country.is_none());
+        state.update_region_helper_country(Some(String::new()));
+        assert_eq!(state.snapshot().region_helper_country.as_deref(), Some(""));
+        state.transition(Disconnecting).unwrap();
+        assert!(state.snapshot().region_helper_country.is_none());
     }
 
     #[test]

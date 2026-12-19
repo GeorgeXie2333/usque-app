@@ -247,7 +247,8 @@ message Profile {
   ExitRegionSettings exit_region = 30;
 }
 
-// A missing helper means automatic selection from the verified public pool.
+// Smart sets a target country and omits both helpers. Manual sets exactly
+// one helper and leaves country empty. Observations are runtime-only.
 // References only. No imported credentials or transient network observations.
 message ExitRegionSettings {
   bool enabled = 1;
@@ -506,6 +507,8 @@ message VpnGateDirectory {
   uint32 favorite_count = 12;
   string source_fetched_at = 13;
   VpnGateNodeProgress node_progress = 14;
+  // Physical IPv6 reachability at the time of the local inventory read.
+  bool region_ipv6_available = 15;
 }
 
 message Statistics {
@@ -681,6 +684,9 @@ message ConnectionSnapshot {
   ChainExitStatus chain_exit = 22;
   string ads_rule_revision = 23;
   string endpoint_source = 24;
+  // Manual regional connections only. Present but empty when the helper
+  // did not provide a location. Never copied into the persistent profile.
+  optional string region_helper_country = 25;
 }
 
 // No destinations, DNS content, connection IDs, or credential material.

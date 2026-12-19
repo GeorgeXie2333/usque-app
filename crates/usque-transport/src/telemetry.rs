@@ -134,6 +134,8 @@ pub struct ConnectionTelemetry {
     continuous_connection: Arc<AtomicBool>,
     recovery_wake: Arc<tokio::sync::Notify>,
     pub(crate) candidate_slots: Arc<tokio::sync::Semaphore>,
+    pub(crate) region_race: bool,
+    pub(crate) region_endpoints: Option<Arc<crate::exit_region::Endpoints>>,
     waiting_requests: Arc<AtomicU64>,
     peak_waiting_requests: Arc<AtomicU64>,
     candidate_sequence: Arc<AtomicU64>,
@@ -243,6 +245,8 @@ impl ConnectionAttemptTelemetry {
 }
 
 struct TelemetryState {
+    // Local UI state for the active connection, excluded from timeline exports.
+    helper_country: Option<String>,
     capacity: usize,
     attempt_started: Instant,
     events: VecDeque<ConnectionEvent>,
@@ -268,6 +272,7 @@ impl ConnectionTelemetry {
         );
         Self {
             inner: Arc::new(Mutex::new(TelemetryState {
+                helper_country: None,
                 capacity,
                 attempt_started: Instant::now(),
                 events: VecDeque::with_capacity(capacity),
@@ -282,6 +287,8 @@ impl ConnectionTelemetry {
             candidate_slots: Arc::new(tokio::sync::Semaphore::new(
                 usque_core::recovery::AUTOMATIC_CANDIDATE_LIMIT,
             )),
+            region_race: false,
+            region_endpoints: None,
             waiting_requests: Arc::new(AtomicU64::new(0)),
             peak_waiting_requests: Arc::new(AtomicU64::new(0)),
             candidate_sequence: Arc::new(AtomicU64::new(0)),
@@ -293,6 +300,14 @@ impl ConnectionTelemetry {
             send_queue_wait_count: Arc::new(AtomicU64::new(0)),
             quality: NetworkQualityTelemetry::configured(features),
         }
+    }
+
+    pub(crate) fn set_helper_country(&self, country: Option<String>) {
+        self.state().helper_country = country;
+    }
+
+    pub(crate) fn helper_country(&self) -> Option<String> {
+        self.state().helper_country.clone()
     }
 
     pub fn reset_attempt(&self) {
@@ -333,6 +348,14 @@ impl ConnectionTelemetry {
         self.startup_cancellation = token;
         self.join_on_shutdown = true;
         self
+    }
+
+    pub(crate) fn for_region_underlay(&self, token: CancellationToken) -> Self {
+        let mut private = Self::default().with_startup_cancellation(token);
+        private.candidate_slots = self.candidate_slots.clone();
+        private.region_race = self.region_race;
+        private.region_endpoints.clone_from(&self.region_endpoints);
+        private
     }
 
     pub(crate) fn cancel_startup(&self) {

@@ -354,6 +354,19 @@ impl ActiveRuntime {
             Self::MacVpn(_) => None,
         }
     }
+    pub(crate) fn region_helper_country(&self) -> Option<String> {
+        match self {
+            Self::Proxy(r) => r.runtime.region_helper_country(),
+            #[cfg(windows)]
+            Self::Vpn(r) => r.region_helper_country(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::Vpn(r) => r.underlay_monitor().region_helper_country(),
+            #[cfg(target_os = "macos")]
+            Self::MacVpn(_) => None,
+            #[cfg(test)]
+            Self::Harness(_) => None,
+        }
+    }
     pub(crate) fn gate_status(&self) -> usque_core::vpngate::GateStatus {
         match self {
             Self::Proxy(r) => r.runtime.gate_status(),

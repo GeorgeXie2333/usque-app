@@ -31,6 +31,43 @@ pub(crate) struct LinuxSocketProtector {
     retained_device: std::sync::Mutex<Option<OwnedFd>>,
 }
 impl LinuxSocketProtector {
+    async fn publish_preset_batch(
+        &self,
+        host: &str,
+        candidates: &[SocketAddr],
+        generation: u64,
+        region_helper: bool,
+    ) -> Result<(), String> {
+        if !region_helper && self.preset.as_deref() != Some(host) {
+            return Err("preset hostname does not match the active policy".into());
+        }
+        if self.network_generation() != Some(generation) {
+            return Err(STALE_GENERATION_REASON.into());
+        }
+        let result = self
+            .agent
+            .request(
+                agent_request::Payload::SetPresetEndpointCandidates(
+                    agent_v1::SetPresetEndpointCandidatesRequest {
+                        operation_id: self.operation.to_string(),
+                        hostname: host.into(),
+                        region_helper,
+                        expected_generation: generation,
+                        ipv6_candidates: candidates.iter().map(ToString::to_string).collect(),
+                    },
+                ),
+                None,
+            )
+            .await
+            .map_err(|error| authorization_error(error, "preset endpoint authorization failed"))?;
+        if !matches!(result.0, agent_response::Payload::Empty(_)) {
+            return Err("preset endpoint acknowledgement mismatch".into());
+        }
+        if self.network_generation() != Some(generation) {
+            return Err(STALE_GENERATION_REASON.into());
+        }
+        Ok(())
+    }
     pub(crate) async fn new(
         agent: LinuxAgentClient,
         operation: Uuid,
@@ -411,34 +448,18 @@ impl SocketProtector for LinuxSocketProtector {
         candidates: &[SocketAddr],
         generation: u64,
     ) -> Result<(), String> {
-        if self.preset.as_deref() != Some(host) {
-            return Err("preset hostname does not match the active policy".into());
-        }
-        if self.network_generation() != Some(generation) {
-            return Err(STALE_GENERATION_REASON.into());
-        }
-        let result = self
-            .agent
-            .request(
-                agent_request::Payload::SetPresetEndpointCandidates(
-                    agent_v1::SetPresetEndpointCandidatesRequest {
-                        operation_id: self.operation.to_string(),
-                        hostname: host.into(),
-                        expected_generation: generation,
-                        ipv6_candidates: candidates.iter().map(ToString::to_string).collect(),
-                    },
-                ),
-                None,
-            )
+        self.publish_preset_batch(host, candidates, generation, false)
             .await
-            .map_err(|error| authorization_error(error, "preset endpoint authorization failed"))?;
-        if !matches!(result.0, agent_response::Payload::Empty(_)) {
-            return Err("preset endpoint acknowledgement mismatch".into());
-        }
-        if self.network_generation() != Some(generation) {
-            return Err(STALE_GENERATION_REASON.into());
-        }
-        Ok(())
+    }
+
+    async fn authorize_region_preset_candidates(
+        &self,
+        host: &str,
+        candidates: &[SocketAddr],
+        generation: u64,
+    ) -> Result<(), String> {
+        self.publish_preset_batch(host, candidates, generation, true)
+            .await
     }
     async fn resolve_endpoint_hostname(
         &self,

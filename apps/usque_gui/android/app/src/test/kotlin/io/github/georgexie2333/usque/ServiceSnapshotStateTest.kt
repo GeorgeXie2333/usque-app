@@ -204,6 +204,19 @@ class ServiceSnapshotStateTest {
     }
 
     @Test
+    fun manualHelperLocationIsSessionOnlyAndIndependentOfTheWarpExit() {
+        val snapshot = state()
+        val key = ServiceSnapshotState.WireKeys.REGION_HELPER_COUNTRY
+        val source = JSONObject().put("phase", "connected").put("exit_country_code", "US")
+        for (value in listOf("CA", "", "unknown", "us")) {
+            snapshot.applyNativeSnapshot(source.put(key, value))
+            assertEquals(value.takeIf { it == "CA" || it.isEmpty() }, snapshot.wireEntries(platform())[key])
+        }
+        snapshot.applyNativeSnapshot(source.put(key, "DE").put("phase", "reconnecting"))
+        assertNull(snapshot.wireEntries(platform())[key])
+    }
+
+    @Test
     fun presetEndpointSourceIsObservedAllowlistedAndCleared() {
         val snapshot = state()
         for (source in listOf("preset_ipv6", "manual_ipv4_fallback")) {
@@ -523,6 +536,7 @@ class ServiceSnapshotStateTest {
                 keys.SESSION_CONGESTION_CONTROL,
                 keys.ADS_RULE_REVISION,
                 keys.ENDPOINT_SOURCE,
+                keys.REGION_HELPER_COUNTRY,
                 keys.DATA_PLANE,
                 keys.L4,
                 keys.VPN_GATE,

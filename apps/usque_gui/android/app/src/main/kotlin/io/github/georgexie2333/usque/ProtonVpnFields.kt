@@ -112,7 +112,19 @@ internal object ProtonVpnFields {
             require(item is Int || item is Long)
             return (item as Number).toLong().also { require(it in 0..20000) }
         }
+        val counts = value.optJSONObject("region_counts") ?: JSONObject()
+        require(counts.length() <= 676)
+        val regions =
+            buildMap {
+                for (code in counts.keys()) {
+                    require(code.length == 2 && code.all { it in 'A'..'Z' })
+                    val count = counts.get(code)
+                    require(count is Int && count in 1..2_560_000)
+                    put(code, count)
+                }
+            }
         return mapOf(
+            "region_counts" to regions,
             "job" to job,
             "profiles" to publicProfiles,
             "error" to scalar(value, "error"),

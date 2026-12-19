@@ -224,6 +224,10 @@ fn spawn_runtime(
         {
             return START_INVALID_PROFILE;
         }
+        #[cfg(feature = "wireguard")]
+        if let Ok(cipher) = super::chain_exit::profile_cipher() {
+            tls_identity.bind_smart_proton(&geo_cache_dir, cipher);
+        }
     }
     let selected_gate = if profile.chain_enabled() {
         let selected = super::chain_exit::prepare(&geo_cache_dir, &profile)
@@ -1554,6 +1558,7 @@ fn update_health(
     let path = health.path();
     snapshot.endpoint_source =
         usque_core::EndpointSource::for_profile(profile, path.endpoint_family);
+    snapshot.region_helper_country = tunnel.underlay_monitor().region_helper_country();
     snapshot.transport = Some(
         match path.transport {
             Transport::Http3 => "h3",

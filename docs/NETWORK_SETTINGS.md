@@ -30,15 +30,18 @@ GEO 校验在内存中保留一份已解析规则，每次保存仍读取规则�
 
 ## WARP exit region / WARP 出口地区
 
-[WARP exit region](WARP_EXIT_REGION.md) is a shared setting also owned by
-scenes. Changing the active requirement, helper or access method requires
+[WARP exit region](WARP_EXIT_REGION.md) saves a **Smart** target country or a
+manual helper reference. Scenes use the same settings. Smart verifies the final
+WARP country. A manual selection shows the temporary server's location at setup.
+Changing the active requirement, helper or access method requires
 a reconnect. The engine derives one H3 CONNECT-IP connection from the saved
 profile and temporarily uses remote proxy DNS when edge resolution requires L4.
 The confirmation covers these overrides and turning off a long-lived chain.
 Switching the region off restores the saved preferences. Failure to apply a
 regional exit cannot trigger automatic rollback to another exit.
 
-[WARP 出口地区](WARP_EXIT_REGION.md)可按场景保存。更改生效中的地区、辅助节点或接入方式时需要重连。
+[WARP 出口地区](WARP_EXIT_REGION.md)可按场景保存 Smart 目标地区或手动辅助节点引用。
+Smart 核验最终 WARP 出口地区，手动模式显示建连时的辅助节点地区。更改生效中的地区、辅助节点或接入方式时需要重连。
 确认后临时使用单条 H3 CONNECT-IP，必要时切换代理 DNS，并停用长期链式代理。
 关闭地区模式会恢复已保存的偏好，核验失败不会自动回到其他出口。
 

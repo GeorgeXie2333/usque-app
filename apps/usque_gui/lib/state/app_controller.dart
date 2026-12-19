@@ -555,6 +555,22 @@ class AppController extends ChangeNotifier {
       networkSettings.state?.operationId != null &&
           networkSettings.state?.status == NetworkSettingsApplyStatus.unknown;
   SharedPreferences? _preferences;
+  bool get regionSetupComplete =>
+      _preferences?.getBool('exit_region_setup_complete') ?? false;
+
+  Future<void> rememberRegionSetup() async {
+    if (regionSetupComplete) return;
+    try {
+      await _writeOnboardingPreference(
+        (preferences) =>
+            preferences.setBool('exit_region_setup_complete', true),
+      );
+    } on Object {
+      // The active editor still has the verified local source inventory.
+      // Recheck that inventory next time if the preference store is locked.
+    }
+  }
+
   Timer? _snapshotTimer;
   Future<void>? _snapshotRefresh;
   int _snapshotRevision = 0;

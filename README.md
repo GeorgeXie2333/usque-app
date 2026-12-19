@@ -71,7 +71,7 @@
 
 - **Performance** — a Rust MASQUE engine over HTTP/3 with automatic HTTP/2 fallback, batched UDP I/O and segmentation offload (Linux/Android GSO, Windows send offload), larger UDP send and receive buffers on Windows and Android, and selectable congestion control including BBRv2 and experimental BBRv3.
 - **VPN and local proxies** — system VPN (TUN), SOCKS5 and HTTP proxy share one WARP connection and can run together.
-- **[WARP exit region](docs/WARP_EXIT_REGION.md)** — Choose a country or region in **Proxy** or in a scene. Usque disconnects the temporary helper and verifies the WARP exit before forwarding traffic through it.
+- **[WARP exit region](docs/WARP_EXIT_REGION.md)** — In **Proxy** or a scene, choose a country with **Smart** to require a verified WARP exit there. You can also pick a temporary server manually and see its location at setup.
 - **Chain proxy** — leave WARP through OpenVPN, WireGuard, Proton VPN, VPN Gate, HTTP or SOCKS5.
 - **Routing and ad blocking** — DIRECT / REJECT / PROXY rules for domains and CIDRs, Ads rules and country-based direct routing.
 - **Encrypted DNS** — DoH or DoT for the WARP exit and for direct-rule queries.

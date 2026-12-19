@@ -210,6 +210,7 @@ internal object VpnGateFields {
                 "source_fetched_at",
             ),
         ).toMutableMap().apply {
+            put("region_ipv6_available", source.opt("region_ipv6_available") == true)
             put("servers", List(servers.length()) { server(servers.getJSONObject(it)) })
             put(
                 "countries",

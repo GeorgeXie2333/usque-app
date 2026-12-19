@@ -343,6 +343,16 @@ impl Manager {
             SessionStore::new(parent, &*self.cipher)
                 .records()
                 .and_then(|mut records| {
+                    let library = usque_core::chain_exit::store::ChainProfileStore::new(
+                        parent,
+                        &*self.cipher,
+                    )
+                    .list()?;
+                    let counts = if request.action == "list" {
+                        super::regions::counts(&records, &library)
+                    } else {
+                        Default::default()
+                    };
                     let mut profiles = Vec::new();
                     while let Some(record) = records.pop() {
                         let mut related = vec![record];
@@ -367,11 +377,6 @@ impl Manager {
                         summary.related_ids = related.iter().map(|record| record.id).collect();
                         profiles.push(summary);
                     }
-                    let library = usque_core::chain_exit::store::ChainProfileStore::new(
-                        parent,
-                        &*self.cipher,
-                    )
-                    .list()?;
                     for profile in &mut profiles {
                         if let Some(summary) = library.iter().find(|item| {
                             item.id == profile.id && item.source == ChainSource::ProtonVpn
@@ -379,15 +384,16 @@ impl Manager {
                             profile.name.clone_from(&summary.name);
                         }
                     }
-                    Ok(profiles)
+                    Ok((profiles, counts))
                 });
-        let (profiles, error) = match catalogue {
-            Ok(profiles) => (profiles, None),
-            Err(failure) => (Vec::new(), Some(failure.reason)),
+        let (profiles, region_counts, error) = match catalogue {
+            Ok((profiles, counts)) => (profiles, counts, None),
+            Err(failure) => (Vec::new(), Default::default(), Some(failure.reason)),
         };
         Ok(Output {
             metadata: Response {
                 job,
+                region_counts,
                 profiles,
                 error,
                 servers,
@@ -509,6 +515,15 @@ pub fn attach(
     cipher: Arc<dyn ProfileCipher>,
     prepared: &mut PreparedProfile,
 ) -> Result<(), ImportError> {
+    attach_checked(parent, cipher, prepared, |_| true)
+}
+
+pub(super) fn attach_checked(
+    parent: &Path,
+    cipher: Arc<dyn ProfileCipher>,
+    prepared: &mut PreparedProfile,
+    eligible: impl FnOnce(&usque_core::proton_vpn::Record) -> bool,
+) -> Result<(), ImportError> {
     let Some(summary) = prepared.summary.as_ref() else {
         return Ok(());
     };
@@ -521,7 +536,10 @@ pub fn attach(
         cipher,
     });
     let record = persistence.load()?;
-    if record.revision != summary.revision || record.node.endpoint != summary.endpoint {
+    if record.revision != summary.revision
+        || record.node.endpoint != summary.endpoint
+        || !eligible(&record)
+    {
         return Err(usque_core::proton_vpn::error("reauthentication_required"));
     }
     let keys = KeyMaterial::from_seed(

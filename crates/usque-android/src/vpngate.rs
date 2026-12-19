@@ -104,6 +104,8 @@ pub(crate) fn signal_cancel() {
 #[derive(Deserialize)]
 pub(crate) struct Request {
     pub command: String,
+    #[serde(skip)]
+    pub region_ipv6_available: bool,
     pub chain_profile: Option<usque_core::chain_exit::ChainProfileRequest>,
     pub warp_wireguard: Option<usque_core::warp_wireguard::Request>,
     #[serde(default)]
@@ -388,6 +390,7 @@ pub(crate) fn command(
         });
     }
     let mut value = serde_json::to_value(&list).map_err(|_| "VPN_GATE_UNAVAILABLE")?;
+    value["region_ipv6_available"] = json!(request.region_ipv6_available);
     value["node_progress"] = json!(controller.downloader.node_progress());
     value["refresh_stage"] = json!(progress.stage);
     value["refresh_failures"] = json!(

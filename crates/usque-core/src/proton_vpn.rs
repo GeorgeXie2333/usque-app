@@ -300,6 +300,10 @@ pub struct AccountSummary {
 }
 #[derive(Default, Serialize)]
 pub struct Response {
+    /// Deduplicated Smart inventory for the account list, without credential
+    /// material or an unbounded export of logical server IDs.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub region_counts: std::collections::BTreeMap<String, usize>,
     pub job: Option<Job>,
     pub profiles: Vec<AccountSummary>,
     pub error: Option<String>,

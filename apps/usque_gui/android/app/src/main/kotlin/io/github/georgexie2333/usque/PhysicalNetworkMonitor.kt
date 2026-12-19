@@ -61,6 +61,9 @@ internal class PhysicalNetworkMonitor(
     private val selector = PhysicalNetworkSelector<Network, LinkProperties>({ it.networkHandle }, ::familyMask)
     private val underlyingNetwork = AtomicReference<Network?>(null)
     private val underlyingFamilyMask = AtomicInteger()
+
+    @Volatile
+    private var regionIpv6Available = false
     private val underlyingDnsServers = AtomicReference<List<InetAddress>>(emptyList())
     private val networkRestartGeneration = NetworkRestartGeneration()
     private val recoverySnapshot = AtomicReference(RecoveryNetworkSnapshot())
@@ -144,6 +147,7 @@ internal class PhysicalNetworkMonitor(
             // The callback may already have been revoked while the process exited.
         }
         selector.clear()
+        regionIpv6Available = false
         generationNetworks.clear()
         recoverySnapshot.set(RecoveryNetworkSnapshot(generation = generation()))
     }
@@ -151,6 +155,8 @@ internal class PhysicalNetworkMonitor(
     fun underlyingNetwork(): Network? = underlyingNetwork.get()
 
     fun underlyingFamilyMask(): Int = underlyingFamilyMask.get()
+
+    fun hasRegionIpv6(): Boolean = regionIpv6Available
 
     fun underlyingDnsServers(): List<InetAddress> = underlyingDnsServers.get()
 
@@ -217,6 +223,8 @@ internal class PhysicalNetworkMonitor(
             )
         val selectedNetwork = selection?.network
         val selectedFamilyMask = selection?.familyMask ?: 0
+        regionIpv6Available =
+            usableRegionIpv6(selectedFamilyMask, selection?.linkProperties?.linkAddresses?.map { it.address })
         val selectedDnsServers =
             selection
                 ?.linkProperties
@@ -270,6 +278,18 @@ private fun dnsServerKey(address: InetAddress): String =
         is Inet6Address -> "${address.hostAddress?.substringBefore('%')}|${address.scopeId}"
         else -> "${address.hostAddress}|0"
     }
+
+// Ordinary endpoint discovery can try both families when Android has not
+// reported link properties yet. A Smart preset needs a confirmed IPv6 path.
+internal fun usableRegionIpv6(
+    mask: Int,
+    addresses: List<InetAddress>?,
+): Boolean =
+    mask and FAMILY_IPV6 != 0 &&
+        addresses?.any {
+            it is Inet6Address && !it.isAnyLocalAddress && !it.isLinkLocalAddress &&
+                !it.isLoopbackAddress && !it.isMulticastAddress && !it.isSiteLocalAddress
+        } == true
 
 internal fun familyMask(linkProperties: LinkProperties?): Int {
     if (linkProperties == null) return FAMILY_IPV4 or FAMILY_IPV6

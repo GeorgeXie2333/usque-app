@@ -236,6 +236,7 @@ class _ChainProxyScreenState extends State<ChainProxyScreen> {
     if (_source == ChainSource.vpnGate) {
       return VpnGateChainEditor(
         controller: _app,
+        downloadOnFirstVisit: !widget.regionHelper,
         active: widget.active,
         now: widget.now,
         leaveGuardKey: _guard,
@@ -1128,6 +1129,11 @@ class _CustomChainEditorState extends State<_CustomChainEditor> {
                             enabled: true,
                             profileId: profile.id,
                             revision: profile.revision,
+                            protonServerId: widget.regionHelper
+                                ? (_draft.profileId == id
+                                      ? _draft.protonServerId ?? ''
+                                      : '')
+                                : null,
                           ),
                         ),
                       );

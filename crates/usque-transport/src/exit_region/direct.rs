@@ -111,15 +111,11 @@ impl MasqueTlsIdentity {
     /// The platform plan only needs the authorized destinations. Credentials
     /// and imported configuration text remain in the transport.
     pub fn direct_region_endpoints(&self) -> Option<(ChainProtocol, Vec<Endpoint>)> {
-        let RegionRoute::Selection {
-            settings,
-            manual: Some(p),
-            ..
-        } = self.region.as_deref()?
-        else {
+        let RegionRoute::Selection(selection) = self.region.as_deref()? else {
             return None;
         };
-        if !settings.direct {
+        let p = selection.manual.as_deref()?;
+        if !selection.settings.direct {
             return None;
         }
         Some((p.protocol, helper_endpoints(p).ok()?))

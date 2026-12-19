@@ -2004,6 +2004,74 @@ async fn regional_proton_selection_is_temporary_country_scoped_and_pinned_across
     }
 }
 
+#[test]
+fn smart_proton_combines_unique_servers_from_usable_distinct_accounts() {
+    let (mut a, profile_a, _) = fixture();
+    let (mut b, profile_b, _) = fixture();
+    b.session.user_id = "other".into();
+    a.server_catalog.push(a.node.metadata.clone());
+    b.server_catalog.push(a.node.metadata.clone());
+    let mut extra = a.node.metadata.clone();
+    extra.id = "second".into();
+    b.server_catalog.push(extra.clone());
+    extra.id = "third".into();
+    extra.country = "US".into();
+    b.server_catalog.push(extra);
+    let profiles = [*profile_a.summary.unwrap(), *profile_b.summary.unwrap()];
+    let counts = |a: &Record, b: &Record| {
+        crate::proton_vpn::regions::counts(&[a.clone(), b.clone()], &profiles)
+    };
+    let all = counts(&a, &b);
+    assert_eq!(all.get("IS"), Some(&2));
+    assert_eq!(all.get("US"), Some(&1));
+    let current = crate::proton_vpn::regions::catalogue(&[a.clone(), b.clone()], &profiles, "IS");
+    let shared = current.iter().find(|node| node.available_to(&a)).unwrap();
+    assert!(shared.available_to(&b));
+    let exclusive = current.iter().find(|node| !node.available_to(&a)).unwrap();
+    assert!(exclusive.available_to(&b));
+    b.rotation_pending = true;
+    assert!(!shared.available_to(&b));
+    assert!(shared.available_to(&a));
+    assert!(!exclusive.available_to(&b));
+    assert_eq!(counts(&a, &b).get("IS"), Some(&1));
+    assert!(!counts(&a, &b).contains_key("US"));
+    b.rotation_pending = false;
+    b.session.user_id.clone_from(&a.session.user_id);
+    b.expires_at = a.expires_at - 1;
+    assert!(!counts(&a, &b).contains_key("US"));
+    b.session.user_id = "other".into();
+    b.revision = Uuid::new_v4();
+    assert!(!counts(&a, &b).contains_key("US"));
+}
+
+#[tokio::test]
+async fn manual_proton_automatic_can_pick_another_country_without_changing_chain() {
+    let (mut record, mut profile, store) = fixture();
+    cache_record(&mut record);
+    let cache = record.connection_cache.as_mut().unwrap();
+    let mut us = cache.peers[0].clone();
+    us.metadata.id = "fast".into();
+    us.metadata.country = "US".into();
+    us.domain = "us.example.invalid".into();
+    us.endpoint.host = "1.1.1.1".into();
+    cache.peers.push(us);
+    store.save(&record).unwrap();
+    profile.proton_server_id = None;
+    let probe = Arc::new(RecordingProbe(Mutex::new(Vec::new())));
+    let (_, lease) = super::prepare_with_http(
+        &mut profile,
+        mock(vec![]),
+        &Selector::default(),
+        probe.clone(),
+        &CancellationToken::new(),
+        Some(""),
+    )
+    .await
+    .unwrap();
+    assert_eq!(lease.peer.as_ref().unwrap().metadata.country, "US");
+    assert_eq!(store.load().unwrap().server_id.as_deref(), Some("logical"));
+}
+
 #[tokio::test]
 async fn regional_proton_automatic_never_probes_unrelated_countries() {
     let (mut record, mut profile, store) = fixture();
@@ -2035,7 +2103,7 @@ fn regional_proton_binding_requires_the_selected_server_and_both_credentials() {
     let profile = usque_core::Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
             enabled: true,
-            country: "IS".into(),
+            country: String::new(),
             node: None,
             custom: Some(choice),
             direct: false,

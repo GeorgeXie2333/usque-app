@@ -239,8 +239,8 @@ pub(crate) struct GateDriver {
     proton_renewal: Option<JoinHandle<()>>,
 }
 
-/// Temporary helpers never publish a long-lived chain status. Their
-/// managed automatic server choice is scoped to the requested country.
+/// Temporary helpers never publish a long-lived chain status. An empty
+/// region is manual, with automatic selection across the chosen account.
 pub(crate) enum GatePurpose<'a> {
     Chain(Option<watch::Sender<GateStatus>>),
     Region(&'a str),

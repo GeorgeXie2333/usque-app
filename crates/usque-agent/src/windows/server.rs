@@ -325,6 +325,7 @@ impl ActiveProbeLease {
 struct DirectEgressRegistry {
     entries: HashMap<DirectEgressKey, DirectEgressEntry>,
     preset_candidates: HashMap<Uuid, PresetCandidates>,
+    region_candidates: HashMap<Uuid, PresetCandidates>,
     hostname_candidates: HashMap<Uuid, HostnameCandidates>,
     probe_leases: HashMap<Uuid, ActiveProbeLease>,
     next_probe_lease_id: u64,
@@ -427,6 +428,8 @@ impl DirectEgressRegistry {
             .retain(|key, _| key.network_generation >= generation);
         self.preset_candidates
             .retain(|_, value| value.generation >= generation);
+        self.region_candidates
+            .retain(|_, value| value.generation >= generation);
         self.hostname_candidates
             .retain(|_, value| value.generation >= generation);
         self.probe_leases
@@ -437,6 +440,7 @@ impl DirectEgressRegistry {
         self.entries.is_empty()
             && self.probe_leases.is_empty()
             && self.preset_candidates.is_empty()
+            && self.region_candidates.is_empty()
             && self.hostname_candidates.is_empty()
     }
 
@@ -1323,6 +1327,15 @@ where
                     .region_helper
                     .as_ref()
                     .is_some_and(|p| p.encrypted_dns.is_empty());
+            } else if let Some(policy) = plan.region_preset() {
+                let registry = self.direct_egress.lock().await;
+                if !registry
+                    .region_candidates
+                    .get(&operation_id)
+                    .is_some_and(|set| set.permits(&policy, remote, protocol, expected_generation))
+                {
+                    return Err(ServiceError::DirectEgressTarget);
+                }
             } else if ValidatedTunnelPlan::region_helper_lan(remote.ip()) {
                 let link = usque_platform::tunnel::links()
                     .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
@@ -1528,6 +1541,7 @@ where
         registry.clear_probe_leases();
         registry.entries.clear();
         registry.preset_candidates.clear();
+        registry.region_candidates.clear();
         registry.hostname_candidates.clear();
     }
 
@@ -1554,7 +1568,16 @@ where
         )?;
         // Updating admission does not revoke independently owned live socket
         // leases. They close with their sockets; only new leases use this set.
-        registry.preset_candidates.insert(
+        let batches = if request.region_helper {
+            &mut registry.region_candidates
+        } else {
+            &mut registry.preset_candidates
+        };
+        if request.region_helper && endpoints.is_empty() {
+            batches.remove(&operation_id);
+            return Ok(());
+        }
+        batches.insert(
             operation_id,
             PresetCandidates {
                 generation: request.expected_generation,
@@ -3152,19 +3175,26 @@ fn parse_preset_candidates(
     plan: &ValidatedTunnelPlan,
     request: &agent_v1::SetPresetEndpointCandidatesRequest,
 ) -> Result<Vec<SocketAddr>, ServiceError> {
-    let policy = plan
-        .preset_endpoint_policy
-        .as_ref()
-        .filter(|policy| request.hostname == policy.hostname)
-        .ok_or(ServiceError::DirectEgressTarget)?;
+    if request.ipv6_candidates.len() > crate::plan::MAX_PRESET_IPV6_CANDIDATES {
+        return Err(ServiceError::DirectEgressTarget);
+    }
     let endpoints = request
         .ipv6_candidates
         .iter()
         .map(|value| value.parse().map_err(|_| ServiceError::DirectEgressTarget))
         .collect::<Result<Vec<_>, _>>()?;
-    policy
-        .validate_candidates(&endpoints)
-        .map_err(|_| ServiceError::DirectEgressTarget)?;
+    if request.region_helper {
+        if !plan.valid_region_candidates(&request.hostname, &endpoints) {
+            return Err(ServiceError::DirectEgressTarget);
+        }
+    } else {
+        plan.preset_endpoint_policy
+            .as_ref()
+            .filter(|policy| request.hostname == policy.hostname)
+            .ok_or(ServiceError::DirectEgressTarget)?
+            .validate_candidates(&endpoints)
+            .map_err(|_| ServiceError::DirectEgressTarget)?;
+    }
     Ok(endpoints)
 }
 
@@ -3173,10 +3203,9 @@ fn validate_preset_endpoint_ready(
     generation: u64,
 ) -> Result<(), ServiceError> {
     if generation == 0
-        || journal
-            .plan
-            .as_ref()
-            .is_none_or(|plan| plan.preset_endpoint_policy.is_none())
+        || journal.plan.as_ref().is_none_or(|plan| {
+            plan.preset_endpoint_policy.is_none() && plan.region_preset().is_none()
+        })
     {
         return Err(ServiceError::DirectEgressTarget);
     }

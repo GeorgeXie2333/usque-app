@@ -7,9 +7,23 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicReference
 
 class PhysicalNetworkMonitorTest {
+    @Test
+    fun regionalPresetRequiresBothAnIpv6DefaultRouteAndAnAddress() {
+        val addresses = listOf(InetAddress.getByName("2001:db8::1"))
+        assertFalse(usableRegionIpv6(FAMILY_IPV4 or FAMILY_IPV6, null))
+        assertFalse(usableRegionIpv6(FAMILY_IPV4, addresses))
+        assertFalse(usableRegionIpv6(FAMILY_IPV6, emptyList()))
+        for (local in listOf("::", "::1", "fe80::1", "ff02::1", "192.0.2.1")) {
+            assertFalse(usableRegionIpv6(FAMILY_IPV6, listOf(InetAddress.getByName(local))))
+        }
+        assertTrue(usableRegionIpv6(FAMILY_IPV6, addresses))
+        assertTrue(usableRegionIpv6(FAMILY_IPV4 or FAMILY_IPV6, addresses))
+    }
+
     @Test
     fun standbyCellularCannotReplaceWifiUntilAvailableToApps() {
         val cellular =

@@ -8,6 +8,15 @@ import org.junit.Test
 
 class ProtonVpnFieldsTest {
     @Test
+    fun smartCountsCarryOnlyCountriesAndBoundedTotals() {
+        fun decode(counts: String) = ProtonVpnFields.response("""{"region_counts":$counts}""".toByteArray())
+        assertEquals(mapOf("US" to 5), decode("""{"US":5}""")["region_counts"])
+        for (invalid in listOf("""{"user_id":2}""", """{"US":-1}""", """{"DE":"2"}""")) {
+            assertTrue(runCatching { decode(invalid) }.isFailure)
+        }
+    }
+
+    @Test
     fun ordinaryCommandsRejectCredentialFields() {
         assertEquals("get", JSONObject(ProtonVpnFields.command("""{"action":"get"}""")).getString("action"))
         for (field in listOf("password", "username", "token", "url", "sensitive_input")) {

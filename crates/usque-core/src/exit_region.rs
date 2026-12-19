@@ -14,8 +14,10 @@ pub const ROUND_LIMIT: std::time::Duration = std::time::Duration::from_secs(120)
 #[serde(deny_unknown_fields)]
 pub struct ExitRegionSettings {
     pub enabled: bool,
+    /// Only Smart has a target. Never persist an observed helper location.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub country: String,
-    /// Both references absent means automatic selection from the public pool.
+    /// Both references absent means Smart. A manual choice pins one helper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,9 +31,25 @@ impl ExitRegionSettings {
         self.node.is_none() && self.custom.is_none()
     }
 
+    pub fn target_country(&self) -> Option<&str> {
+        self.automatic().then_some(self.country.as_str())
+    }
+
+    pub fn smart_preset(&self) -> Option<crate::EndpointPresetRegion> {
+        let country = self.target_country()?;
+        crate::EndpointPresetRegion::ALL
+            .into_iter()
+            .find(|r| r.as_str().eq_ignore_ascii_case(country))
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if !usque_geo::CountryCode::parse(&self.country)
-            .is_ok_and(|code| code.as_str() == self.country)
+        let valid_country = match self.target_country() {
+            Some(country) => {
+                usque_geo::CountryCode::parse(country).is_ok_and(|code| code.as_str() == country)
+            }
+            None => self.country.is_empty(),
+        };
+        if !valid_country
             || self.direct && self.custom.is_none()
             || self.node.is_some() && self.custom.is_some()
         {
@@ -253,6 +271,7 @@ mod tests {
     #[test]
     fn proton_helper_preserves_the_server_reference_but_cannot_bypass_masque() {
         let mut region = automatic();
+        assert_eq!(region.target_country(), Some("JP"));
         region.custom = Some(ChainExitSettings {
             enabled: true,
             source: ChainSource::ProtonVpn,
@@ -261,6 +280,15 @@ mod tests {
             proton_server_id: Some("logical-us".into()),
             ..Default::default()
         });
+        assert!(region.validate().is_err());
+        region.country.clear();
+        assert_eq!(region.target_country(), None);
+        let encoded = serde_json::to_value(&region).unwrap();
+        assert!(encoded.get("country").is_none());
+        assert_eq!(
+            serde_json::from_value::<ExitRegionSettings>(encoded).unwrap(),
+            region
+        );
         let profile = Profile {
             exit_region: Some(Box::new(region.clone())),
             ..Default::default()
@@ -283,6 +311,7 @@ mod tests {
         let mut r = automatic();
         r.direct = true;
         assert!(r.validate().is_err());
+        r.country.clear();
         r.custom = Some(ChainExitSettings {
             enabled: true,
             source: ChainSource::Socks5Proxy,

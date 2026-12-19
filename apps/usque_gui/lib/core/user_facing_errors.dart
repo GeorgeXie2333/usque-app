@@ -81,18 +81,19 @@ String userFacingFailure(
   String? details,
   String? sanitizedDetail,
 }) {
-  final regionKey = switch (sanitizedDetail) {
-    'exit_region_no_verified_nodes' => 'region_no_nodes',
-    'exit_region_directory_unavailable' => 'gate_fetch_error',
+  final regionError = switch (sanitizedDetail) {
+    'exit_region_no_verified_nodes' => strings.get('region_no_nodes'),
+    'exit_region_directory_unavailable' => strings.get('gate_fetch_error'),
     'exit_region_missing_helper' ||
-    'exit_region_helper_unavailable' => 'region_failed',
+    'exit_region_helper_unavailable' => strings.get('region_failed'),
     'exit_region_wrong_country' ||
-    'exit_region_unverified' => 'region_unverified',
-    'exit_region_timeout' => 'operation_timeout',
-    'exit_region_cleanup' => 'disconnect_cleanup_failed',
+    'exit_region_unverified' => strings.get('region_unverified'),
+    'exit_region_warp_unavailable' => strings.chain('warp_failed'),
+    'exit_region_timeout' => strings.get('operation_timeout'),
+    'exit_region_cleanup' => strings.get('disconnect_cleanup_failed'),
     _ => null,
   };
-  if (regionKey != null) return strings.get(regionKey);
+  if (regionError != null) return regionError;
   final serviceCode = code == 'LINUX_PLATFORM_FAILED' ? sanitizedDetail : code;
   final serviceKey = switch (serviceCode) {
     'LINUX_OSTREE_MANAGED' => 'linux_ostree_hint',

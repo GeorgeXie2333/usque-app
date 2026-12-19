@@ -602,7 +602,7 @@ impl Service {
                     .as_mut()
                     .unwrap()
                     .backend_mut()
-                    .endpoint_candidates(&value.hostname, candidates)
+                    .endpoint_candidates(&value.hostname, candidates, value.region_helper)
                     .map_err(map_error)?;
             }
             Op::SetHostnameEndpointCandidates(value) => {

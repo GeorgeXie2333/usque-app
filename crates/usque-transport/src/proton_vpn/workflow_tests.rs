@@ -742,7 +742,7 @@ async fn legacy_duplicates_are_one_account_and_every_related_active_or_selected_
     let mut selected = sessions.load(id).unwrap();
     selected.rotation_pending = true;
     sessions.save(&selected).unwrap();
-    let selected_summary = manager
+    let mut listed = manager
         .command_scoped(
             request("list", id),
             Zeroizing::new(Vec::new()),
@@ -754,11 +754,20 @@ async fn legacy_duplicates_are_one_account_and_every_related_active_or_selected_
             },
         )
         .unwrap()
-        .metadata
-        .profiles
-        .remove(0);
+        .metadata;
+    let selected_summary = listed.profiles.remove(0);
     assert_eq!(selected_summary.id, id);
     assert!(selected_summary.needs_login); // never hide the selected stale lease behind a healthy duplicate
+    let country = &selected.server_catalog[0].country;
+    assert_eq!(listed.region_counts.get(country), Some(&1));
+    let accounts = regions::Accounts {
+        root: parent.to_owned(),
+        cipher: Arc::new(FixtureCipher),
+    };
+    let candidate = accounts.candidates(country).unwrap().remove(0);
+    let prepared = accounts.prepare(candidate).unwrap();
+    assert_eq!(prepared.summary.unwrap().id, legacy);
+    assert_eq!(sessions.load(id).unwrap().server_id, selected.server_id);
 
     for action in ["refresh", "forget", "logout", "choose_server"] {
         let failure = manager
@@ -826,6 +835,23 @@ async fn local_catalogue_pages_are_complete_revision_bound_and_choices_do_not_re
     sessions.save(&record).unwrap();
     let requests = http.seen.lock().unwrap().len();
     let manager = manager(parent);
+    let inventory = manager
+        .command(request("list", id), Zeroizing::new(Vec::new()), None)
+        .unwrap()
+        .metadata;
+    assert_eq!(inventory.region_counts.get("IS"), Some(&301));
+    let accounts = regions::Accounts {
+        root: parent.to_owned(),
+        cipher: Arc::new(FixtureCipher),
+    };
+    let nodes = accounts.candidates("IS").unwrap();
+    assert_eq!(nodes.len(), usque_core::exit_region::MAX_NODES);
+    assert!(accounts.candidates("US").unwrap().is_empty());
+    assert!(
+        accounts
+            .prepare(nodes.into_iter().next().unwrap())
+            .is_some()
+    );
     let mut ids = Vec::new();
     for (offset, count) in [(0, 128), (128, 128), (256, 45), (301, 0)] {
         let mut command = request("servers", id);

@@ -4,6 +4,7 @@ use super::*;
 use crate::h3::{H3ReceiveHalf, H3SendHalf};
 use crate::internal_network::InternalRequest;
 use crate::netstack::{RuntimeHealth, RuntimePath};
+use crate::tcp::{DialError, FlowClass, TcpDialer, TcpStream, TcpTarget};
 use std::net::IpAddr;
 use ts_netstack_smoltcp::netcore::{HasChannel, NetstackControl};
 
@@ -12,7 +13,7 @@ const V6: [u8; 16] = [
     0x26, 0x06, 0x47, 0x00, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11,
 ];
 
-fn trace_country(body: &[u8], v6: bool) -> Option<&str> {
+fn trace(body: &[u8], warp_family: Option<bool>) -> Option<Option<&str>> {
     let text = std::str::from_utf8(body).ok()?;
     let field = |prefix: &str| {
         let mut fields = text.lines().filter_map(|line| line.strip_prefix(prefix));
@@ -20,13 +21,93 @@ fn trace_country(body: &[u8], v6: bool) -> Option<&str> {
         fields.next().is_none().then_some(value)
     };
     let ip = field("ip=")?.parse::<IpAddr>().ok()?;
-    let country = field("loc=")?;
-    (matches!(field("warp=")?, "on" | "plus")
-        && ip.is_ipv6() == v6
-        && usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(ip)
-        && country.len() == 2
-        && country.bytes().all(|b| b.is_ascii_uppercase()))
-    .then_some(country)
+    if !usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(ip) {
+        return None;
+    }
+    if let Some(v6) = warp_family
+        && (ip.is_ipv6() != v6 || !matches!(field("warp=")?, "on" | "plus"))
+    {
+        return None;
+    }
+    Some(field("loc=").filter(|country| {
+        *country != "XX" && country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())
+    }))
+}
+
+fn admit(body: &[u8], v6: bool, expected: Option<&str>) -> Result<(), RegionError> {
+    let location = trace(body, Some(v6)).ok_or(RegionError::Unverified)?;
+    if let Some(expected) = expected
+        && location.ok_or(RegionError::Unverified)? != expected
+    {
+        return Err(RegionError::WrongCountry);
+    }
+    Ok(())
+}
+
+fn request(v6: bool) -> InternalRequest<'static> {
+    InternalRequest {
+        url: if v6 {
+            "https://[2606:4700:4700::1111]/cdn-cgi/trace"
+        } else {
+            "https://1.1.1.1/cdn-cgi/trace"
+        },
+        method: http::Method::GET,
+        headers: vec![("Cache-Control", "no-cache")],
+        body: bytes::Bytes::new(),
+        limit: 4096,
+        ipv6: Some(v6),
+    }
+}
+
+/// The direct helper capability only permits carrier/control sockets.
+/// Keep CONNECT isolated from the business dialer and restrict its target.
+struct SocksTrace(Arc<crate::proxy_exit::ProxyDialer>);
+
+#[async_trait::async_trait]
+impl TcpDialer for SocksTrace {
+    async fn connect(
+        &self,
+        target: TcpTarget,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        _: FlowClass,
+    ) -> Result<TcpStream, DialError> {
+        if target.socket_address() != Some((V4, 443).into()) {
+            return Err(DialError::InvalidTarget);
+        }
+        let (mut stream, _) = self.0.control_server(deadline, cancel).await?;
+        self.0.authenticate(&mut stream, deadline, cancel).await?;
+        crate::proxy_exit::socks_command(&mut stream, 1, &target).await?;
+        Ok(stream)
+    }
+}
+
+/// Observe only the selected manual helper. No resolver, listener, cached
+/// trace or ordinary WARP connection can be substituted on failure.
+pub(super) async fn helper_country(helper: &Helper, cancel: &CancellationToken) -> Option<String> {
+    let (network, v6) = match helper {
+        Helper::Tunnel(network, allows) => {
+            let RuntimeHealth::Connected { path, .. } = network.health_snapshot() else {
+                return None;
+            };
+            let eligible = |ip| allows.as_ref().is_none_or(|check| check(ip));
+            let v6 = !path.ipv4_available || !eligible(IpAddr::from(V4));
+            if v6 && (!path.ipv6_available || !eligible(IpAddr::from(V6))) {
+                return None;
+            }
+            (network.as_ref().clone(), v6)
+        }
+        Helper::Socks(proxy) => (
+            InternalNetwork::for_streams(
+                Arc::new(SocksTrace(proxy.clone())),
+                proxy.network.health(),
+                cancel.child_token(),
+            ),
+            false,
+        ),
+    };
+    let body = network.request_https(request(v6), cancel).await.ok()?;
+    trace(&body, None)?.map(str::to_owned)
 }
 
 // During a network handover B can still receive packets for old application
@@ -81,18 +162,13 @@ pub(crate) async fn verify(
     recv: &mut H3ReceiveHalf,
     identity: &MasqueTlsIdentity,
     path: RuntimePath,
-    expected: &str,
+    expected: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<(), RegionError> {
     let v6 = !path.ipv4_available || identity.assigned_ipv4.is_unspecified();
     if v6 && (!path.ipv6_available || identity.assigned_ipv6.is_unspecified()) {
         return Err(RegionError::Unverified);
     }
-    let url = if v6 {
-        "https://[2606:4700:4700::1111]/cdn-cgi/trace"
-    } else {
-        "https://1.1.1.1/cdn-cgi/trace"
-    };
     let (config, _) = crate::netstack::proxy_netstack_config(&Profile {
         mtu: 1280,
         ..Profile::default()
@@ -136,24 +212,10 @@ pub(crate) async fn verify(
         )
         .with_resolver(resolver);
         let body = network
-            .request_https(
-                InternalRequest {
-                    url,
-                    method: http::Method::GET,
-                    headers: vec![("Cache-Control", "no-cache")],
-                    body: bytes::Bytes::new(),
-                    limit: 4096,
-                    ipv6: Some(v6),
-                },
-                &child,
-            )
+            .request_https(request(v6), &child)
             .await
             .map_err(|_| RegionError::Unverified)?;
-        match trace_country(&body, v6) {
-            Some(country) if country == expected => Ok(()),
-            Some(_) => Err(RegionError::WrongCountry),
-            None => Err(RegionError::Unverified),
-        }
+        admit(&body, v6, expected)
     };
     let pump = async {
         let mut local = None;
@@ -191,6 +253,31 @@ pub(crate) async fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn trace_country(body: &[u8], v6: bool) -> Option<&str> {
+        trace(body, Some(v6)).flatten()
+    }
+
+    #[test]
+    fn helper_location_never_authorizes_warp_or_limits_a_manual_exit() {
+        let helper = b"ip=1.1.1.1\nwarp=off\nloc=CA\n";
+        assert_eq!(trace(helper, None).flatten(), Some("CA"));
+        assert_eq!(admit(helper, false, None), Err(RegionError::Unverified));
+        let target = b"ip=1.1.1.1\nwarp=on\nloc=US\n";
+        assert_eq!(admit(target, false, None), Ok(()));
+        assert_eq!(
+            admit(target, false, Some("CA")),
+            Err(RegionError::WrongCountry)
+        );
+        for location in ["", "loc=XX\n", "loc=us\n", "loc=US\nloc=CA\n"] {
+            let body = format!("ip=1.1.1.1\nwarp=plus\n{location}");
+            assert_eq!(trace(body.as_bytes(), None).flatten(), None);
+            assert_eq!(admit(body.as_bytes(), false, None), Ok(()));
+            assert_eq!(
+                admit(body.as_bytes(), false, Some("US")),
+                Err(RegionError::Unverified)
+            );
+        }
+    }
     #[test]
     fn require_warp_country_and_valid_address_from_one_family() {
         let trace = "ip=1.1.1.1\nloc=JP\nwarp=on\ncolo=HKG\n";

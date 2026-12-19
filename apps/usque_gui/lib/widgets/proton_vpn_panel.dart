@@ -28,6 +28,7 @@ class ProtonVpnPanel extends StatefulWidget {
     this.onSelectProfile,
     this.beforeRemove,
     this.selectionEnabled = true,
+    this.accountsOnly = false,
     this.selectedServerId,
     this.onSelectServer,
     super.key,
@@ -42,6 +43,10 @@ class ProtonVpnPanel extends StatefulWidget {
   final ValueChanged<String>? onSelectProfile;
   final Future<bool> Function(List<String>)? beforeRemove;
   final bool selectionEnabled;
+
+  /// Region setup shares the authentication flow without editing the
+  /// long-lived chain or its saved server preference.
+  final bool accountsOnly;
   final String? selectedServerId;
   final void Function(String profileId, String serverId)? onSelectServer;
 
@@ -555,6 +560,31 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
               );
     final count = profile['server_count'] as int? ?? 0;
     final waiting = _blocked || _serversLoading;
+    if (widget.accountsOnly) {
+      final needsLogin = profile['needs_login'] == true;
+      return ListTile(
+        key: ValueKey('proton-setup-account-$id'),
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(LucideIcons.userRound),
+        title: Text(profile['name'] as String? ?? p('account')),
+        subtitle: Text(
+          needsLogin
+              ? p('session_requires_login')
+              : "${p('available_servers')} · $count",
+        ),
+        trailing: IconButton(
+          tooltip: p(needsLogin ? 'needs_login' : 'refresh_servers'),
+          icon: Icon(needsLogin ? LucideIcons.logIn : LucideIcons.refreshCw),
+          onPressed: waiting || current
+              ? null
+              : () => unawaited(
+                  needsLogin
+                      ? _login(profileId: id)
+                      : _command({'action': 'refresh', 'profile_id': id}),
+                ),
+        ),
+      );
+    }
     final theme = Theme.of(context);
     final status = widget.currentStatus;
     // A connected or connecting session already shows that it uses the saved

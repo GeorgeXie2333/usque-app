@@ -130,6 +130,7 @@ fn fixture() -> (tempfile::TempDir, NativeBackend<FakeRunner>, Fence) {
         active: false,
         uncertain: false,
         preset_candidates: vec![],
+        region_candidates: vec![],
         hostname_candidates: vec![],
         active_probe_lease: None,
         next_probe_lease: 0,

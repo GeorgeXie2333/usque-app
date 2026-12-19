@@ -885,6 +885,42 @@ fn regional_auto_requires_a_current_positive_public_result() {
 }
 
 #[test]
+fn smart_picker_counts_distinct_verified_ips_before_paging_or_attempt_limits() {
+    let (template, now) = verified_japanese_server();
+    let mut servers = Vec::new();
+    for index in 1..=26 {
+        let mut server = template.clone();
+        server.ip = [1, 1, 1, index].into();
+        server.id = format!("entry-{index}");
+        servers.push(server);
+    }
+    let mut duplicate = servers[0].clone();
+    duplicate.id = "other-id".into();
+    servers.insert(1, duplicate);
+    let mut failed = servers[0].clone();
+    failed.pool.as_mut().unwrap().vpn_status = VpnProbeStatus::Failed;
+    servers.insert(0, failed);
+    let totals = favorites::country_summaries(&servers, false, now);
+    assert_eq!(totals.len(), 1);
+    assert_eq!(totals[0].server_count, 28);
+    assert_eq!(totals[0].verified_count, 26);
+    assert_eq!(
+        favorites::country_summaries(&servers, true, now)[0].verified_count,
+        0
+    );
+    assert_eq!(
+        favorites::country_summaries(&servers, false, now + 86_400_001)[0].verified_count,
+        0
+    );
+    assert_eq!(
+        pool::select_region_nodes(servers.into_iter().map(Ok), "JP", now)
+            .unwrap()
+            .len(),
+        crate::exit_region::MAX_NODES
+    );
+}
+
+#[test]
 fn regional_auto_keeps_five_distinct_fast_verified_servers_without_padding() {
     let (template, now) = verified_japanese_server();
     let make = |octet: u8, latency: u64| {

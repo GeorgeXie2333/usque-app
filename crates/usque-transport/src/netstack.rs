@@ -879,6 +879,16 @@ impl ManagedTunnelMonitor {
         self.telemetry.snapshot()
     }
 
+    /// Present only on an admitted manual session. An empty value means
+    /// that the helper did not return a usable location.
+    pub fn region_helper_country(&self) -> Option<String> {
+        if matches!(self.health(), RuntimeHealth::Connected { .. }) {
+            self.telemetry.helper_country()
+        } else {
+            None
+        }
+    }
+
     pub fn network_quality(&self) -> NetworkQualitySnapshot {
         self.quality.borrow().clone()
     }
@@ -1528,6 +1538,27 @@ pub(crate) async fn connect_single_with_policy(
     if profile.data_plane != usque_core::DataPlaneMode::ConnectIp {
         return Err(TransportError::UnsupportedOperatingMode);
     }
+    if let Some(endpoints) = telemetry.region_endpoints.as_ref() {
+        let connect = |candidates| {
+            Box::pin(connect_resolved_candidate_set(
+                profile,
+                identity,
+                candidates,
+                endpoints.generation,
+                protector.clone(),
+                telemetry,
+            ))
+        };
+        let result = connect(&endpoints.candidates).await;
+        if let (Err(error), Some(fallback)) = (&result, endpoints.fallback)
+            && crate::endpoint_preset::may_fallback(profile, error)
+            && !telemetry.startup_is_cancelled()
+        {
+            telemetry.increment_fallback();
+            return connect(std::slice::from_ref(&fallback)).await;
+        }
+        return result;
+    }
     if profile.endpoint.subscription_id.is_some() {
         let Some(sub_ep) = profile.subscription_endpoint.as_ref() else {
             return Err(TransportError::AllEndpointsFailed(
@@ -1725,6 +1756,20 @@ async fn connect_happy_eyeballs(
         .map(|tunnel| (tunnel, alternate_family));
     }
 
+    if telemetry.region_race && !single_family && alternate_available != Some(false) {
+        // Smart must join the losing family before it can release a helper.
+        // Use the owned batch race with the usual Happy Eyeballs head start.
+        let generation = protector.network_generation().unwrap_or_default();
+        return Box::pin(connect_resolved_candidate_set(
+            profile,
+            identity,
+            &[preferred, alternate],
+            generation,
+            protector,
+            telemetry,
+        ))
+        .await;
+    }
     let preferred_connect = connect_endpoint(
         transport,
         EndpointCandidate::new(preferred, preferred_family),
@@ -1981,13 +2026,21 @@ async fn connect_preset_candidate_set(
             if protector.network_generation().unwrap_or_default() != generation {
                 return Err(TransportError::UnderlyingNetworkChanged);
             }
+            let stagger = telemetry.region_race
+                && profile.endpoint.subscription_id.is_none()
+                && profile.endpoint.preset_region.is_none();
             let targets = batch
                 .iter()
                 .copied()
                 .filter(|endpoint| protector.endpoint_family_available(*endpoint) != Some(false))
-                .map(|endpoint| crate::endpoint_race::RaceTarget {
+                .enumerate()
+                .map(|(index, endpoint)| crate::endpoint_race::RaceTarget {
                     endpoint,
-                    delay: Duration::ZERO,
+                    delay: if stagger && index > 0 {
+                        HAPPY_EYEBALLS_DELAY
+                    } else {
+                        Duration::ZERO
+                    },
                 })
                 .collect();
             let deadline = (transport == Transport::Http2)
@@ -2046,6 +2099,9 @@ async fn connect_automatic_policy(
         profile.clone(),
         pool,
         protector,
+        telemetry
+            .region_race
+            .then(|| telemetry.startup_cancellation()),
         telemetry.candidate_slots.clone(),
         move |transport, endpoint: std::net::SocketAddr, cancellation| {
             let profile = candidate_profile.clone();
@@ -2223,6 +2279,18 @@ async fn connect_endpoint_cancellable(
         family,
         automatic,
     } = target;
+    // Automatic candidates already acquire this shared semaphore in
+    // endpoint_race. Include preset and fixed endpoints in a Smart round.
+    let _region_slot = if telemetry.region_race && !automatic {
+        Some(tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(TransportError::TunnelClosed),
+            _ = telemetry.startup_cancelled() => return Err(TransportError::TunnelClosed),
+            slot = telemetry.candidate_slots.acquire() => slot.map_err(|_| TransportError::TunnelClosed)?,
+        })
+    } else {
+        None
+    };
     telemetry.record_attempt(transport, family);
     let started = Instant::now();
     for _ in 0..8 {
@@ -2275,7 +2343,11 @@ async fn connect_endpoint_cancellable(
             biased;
             _ = telemetry.startup_cancelled() => {
                 attempt_cancellation.cancel();
-                if let Ok(tunnel) = connecting.await { crate::endpoint_race::RaceConnection::shutdown(tunnel).await; }
+                match connecting.await {
+                    Ok(tunnel) => crate::endpoint_race::RaceConnection::shutdown(tunnel).await,
+                    Err(error) if telemetry.region_race && crate::exit_region::terminal_failure(&error) => return Err(error),
+                    Err(_) => {}
+                }
                 return Err(TransportError::TunnelClosed);
             }
             result = &mut connecting => {
@@ -2301,7 +2373,10 @@ async fn connect_endpoint_cancellable(
             },
             _ = wait_for_network_change(&protector, network_generation), if network_generation.is_some() => {
                 attempt_cancellation.cancel();
-                let _ = connecting.await;
+                if let Ok(tunnel) = connecting.await {
+                    crate::endpoint_race::RaceConnection::shutdown(tunnel).await;
+                }
+                if telemetry.region_race { return Err(TransportError::UnderlyingNetworkChanged); }
                 if cancellation.is_cancelled() { return Err(TransportError::TunnelClosed); }
                 if preset_generation.is_some() { return Err(TransportError::UnderlyingNetworkChanged); }
                 telemetry.increment_network_change();
@@ -3394,7 +3469,7 @@ async fn pump_active_tunnel(
                         let (crate::tunnel::MasqueSendHalf::Http3(tx), crate::tunnel::MasqueReceiveHalf::Http3(rx))
                             = (&mut send, &mut receive) else { return false; };
                         Box::pin(crate::exit_region::probe::verify(tx, rx, &identity, current_path,
-                            &region.country, cancellation)).await.is_ok()
+                            region.target_country(), cancellation)).await.is_ok()
                             && protector.network_generation() == Some(target_generation)
                     };
                     tokio::pin!(work);

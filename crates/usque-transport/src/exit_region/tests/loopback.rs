@@ -20,16 +20,49 @@ async fn accept_association(
         .unwrap();
 }
 
-async fn socks(listener: TcpListener, udp: UdpSocket, target: SocketAddr) -> usize {
+async fn socks(
+    listener: TcpListener,
+    udp: UdpSocket,
+    target: SocketAddr,
+    helper_tls: Option<rustls::ServerConfig>,
+) -> usize {
     let (mut stream, _) = listener.accept().await.unwrap();
     accept_association(&mut stream, udp.local_addr().unwrap().port()).await;
     let mut wire = vec![0; 4096];
     let mut client = None;
     let mut forwarded = 0;
+    let mut observed = false;
     loop {
         tokio::select! {
+            incoming = listener.accept(), if !observed => {
+                observed = true;
+                let (mut probe, _) = incoming.unwrap();
+                let mut greeting = [0; 3];
+                probe.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting, [5, 1, 0]);
+                probe.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0; 10];
+                probe.read_exact(&mut request).await.unwrap();
+                assert_eq!(request, [5,1,0,1,1,1,1,1,1,187]);
+                let Some(config) = &helper_tls else {
+                    probe.write_all(&[5,7,0,1,0,0,0,0,0,0]).await.unwrap();
+                    continue;
+                };
+                probe.write_all(&[5,0,0,1,0,0,0,0,0,0]).await.unwrap();
+                let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(config.clone())).accept(probe).await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 4096);
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let body = "loc=CA\nwarp=off\nip=8.8.8.8\n";
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                stream.flush().await.unwrap();
+                let _ = stream.shutdown().await;
+            }
             result = stream.read_u8() => {
                 assert!(result.is_err());
+                assert!(observed);
                 return forwarded;
             }
             received = udp.recv_from(&mut wire) => {
@@ -50,11 +83,20 @@ async fn socks(listener: TcpListener, udp: UdpSocket, target: SocketAddr) -> usi
     }
 }
 
+#[cfg(feature = "wireguard")]
+mod concurrent;
+
+struct TraceGate {
+    arrived: Arc<tokio::sync::Barrier>,
+    release: Option<Arc<tokio::sync::Notify>>,
+}
+
 struct Trace {
     tls: rustls::ServerConfig,
     country: &'static str,
     ipv6: bool,
     served: tokio::sync::oneshot::Sender<()>,
+    gate: Option<TraceGate>,
 }
 
 impl Trace {
@@ -78,6 +120,12 @@ impl Trace {
         };
         assert!(request.contains(&format!("\r\nhost: {host}\r\n")));
         assert!(request.contains("\r\ncache-control: no-cache\r\n"));
+        if let Some(gate) = self.gate {
+            gate.arrived.wait().await;
+            if let Some(release) = gate.release {
+                release.notified().await;
+            }
+        }
         let trace = format!("ip={ip}\nloc={}\nwarp=on\n", self.country);
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{trace}",
@@ -132,6 +180,7 @@ async fn peer(
 
 enum Service {
     Socks(UdpSocket),
+    Tunnel(UdpSocket, SocketAddr),
     #[cfg(feature = "wireguard")]
     WireGuard(UdpSocket),
     Trace(SocketAddr, Box<Trace>),
@@ -195,6 +244,7 @@ async fn serve_masque(
             Some(*peer),
         ),
         Service::Socks(_) => ("192.0.2.42:1080".parse().unwrap(), None),
+        Service::Tunnel(_, target) => (*target, None),
         #[cfg(feature = "wireguard")]
         Service::WireGuard(_) => (wireguard::endpoint(), None),
     };
@@ -204,6 +254,31 @@ async fn serve_masque(
     let mut send_peer = Some(send_peer);
     // Bind first. A UDP handshake must not race a newly spawned listener.
     let task = match service {
+        Service::Tunnel(udp, target) => {
+            assert!(target.ip().is_loopback());
+            send_peer = None;
+            let inner = crate::dns::QuerySocket::bind_protocol(channel, target)
+                .await
+                .unwrap();
+            tokio::spawn(async move {
+                let mut wire = vec![0; 4096];
+                let mut client = None;
+                loop {
+                    tokio::select! {
+                        request = inner.recv_from_bytes() => {
+                            let (src, data) = request.unwrap();
+                            assert_eq!(*client.get_or_insert(src), src);
+                            udp.send_to(&data, target).await.unwrap();
+                        }
+                        response = udp.recv_from(&mut wire) => {
+                            let (len, from) = response.unwrap();
+                            assert_eq!(from, target);
+                            inner.send_to(client.unwrap(), &wire[..len]).await.unwrap();
+                        }
+                    }
+                }
+            })
+        }
         Service::Trace(_, trace) => {
             let listener = crate::stack_tcp::OnceListener::bind(channel, addr)
                 .await
@@ -318,6 +393,111 @@ enum Route {
     MasqueWireGuard,
 }
 
+async fn single_peer(socket: UdpSocket, identity: MasqueTlsIdentity, service: Service) {
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let receive = async {
+        let mut wire = vec![0; 65535];
+        loop {
+            let (size, addr) = socket.recv_from(&mut wire).await.unwrap();
+            if tx.send((wire[..size].to_vec(), addr)).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        _ = receive => {},
+        _ = serve_masque(&socket, &identity, rx, service) => {}
+    }
+}
+
+/// No public route is involved. The temporary H3 peer listens on IPv6
+/// loopback and supplies UDP forwarding inside CONNECT-IP. The target H3
+/// peer requires the first packets via the relay and the trace via local UDP.
+#[tokio::test]
+async fn ipv6_h3_underlay_carries_target_h3_then_exits_before_admission() {
+    let Ok(outer) = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)).await else {
+        panic!("IPv6 loopback is required for the nested H3 fixture")
+    };
+    let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let first = outer.local_addr().unwrap();
+    let target = server.local_addr().unwrap();
+    let relayed = relay.local_addr().unwrap();
+    let (tls, client_tls) = crate::encrypted_dns::tests::test_certificates(
+        usque_core::DirectDnsMode::PhysicalSystem,
+        "1.1.1.1",
+        false,
+    );
+    let client_key = usque_core::MasqueKeyPair::generate();
+    let server_key = usque_core::MasqueKeyPair::generate();
+    let identity = fixture_identity(&client_key, &server_key);
+    let remote = fixture_identity(&server_key, &client_key);
+    let (served, complete) = tokio::sync::oneshot::channel();
+    let _a = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(single_peer(
+        outer,
+        remote.clone(),
+        Service::Tunnel(relay, target),
+    )));
+    let _b = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(single_peer(
+        server,
+        remote,
+        Service::Trace(
+            relayed,
+            Box::new(Trace {
+                tls,
+                country: "US",
+                ipv6: false,
+                served,
+                gate: None,
+            }),
+        ),
+    )));
+    let mut profile = Profile {
+        exit_region: Some(Box::new(ExitRegionSettings {
+            country: "US".into(),
+            enabled: true,
+            direct: false,
+            node: None,
+            custom: None,
+        })),
+        ip_policy: usque_core::IpPolicy::Ipv4Only,
+        ..Default::default()
+    };
+    profile.endpoint.selection = usque_core::EndpointSelection::Custom;
+    profile.endpoint.ipv4 = Ipv4Addr::LOCALHOST;
+    profile.endpoint.port = target.port();
+    profile.apply_region_transport();
+    let protector = crate::socket::noop_socket_protector();
+    let attempt = Attempt {
+        profile: &profile,
+        identity: &identity,
+        protector: protector.clone(),
+        telemetry: &ConnectionTelemetry::default(),
+        generation: None,
+        cancel: CancellationToken::new(),
+        deadline: Instant::now() + Duration::from_secs(15),
+    };
+    let mut private = attempt.private_profile();
+    private.ip_policy = usque_core::IpPolicy::Ipv6Only;
+    private.endpoint.ipv6 = std::net::Ipv6Addr::LOCALHOST;
+    private.endpoint.port = first.port();
+    let test = async {
+        let target = Box::pin(attempt.dial_via_preset(&private, protector))
+            .await
+            .unwrap();
+        let accepted = Box::pin(attempt.admit(target, Some("US"))).await.unwrap();
+        complete.await.unwrap();
+        assert!(accepted.is_alive());
+        accepted.shutdown().await;
+    };
+    tokio::time::timeout_at(
+        attempt.deadline,
+        crate::internal_network::FIXTURE_HTTPS_TLS.scope(client_tls, Box::pin(test)),
+    )
+    .await
+    .unwrap();
+}
+
 async fn verified_loopback(
     country: &'static str,
     route: Route,
@@ -345,7 +525,7 @@ async fn verified_loopback(
                 helper(listener.local_addr().unwrap().port()),
                 None,
                 Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
-                    socks(listener, udp, target),
+                    socks(listener, udp, target, (!ipv6).then(|| tls.clone())),
                 ))),
             ),
             Route::MasqueSocks => (
@@ -358,7 +538,7 @@ async fn verified_loopback(
         };
         let mut profile = Profile {
             exit_region: Some(Box::new(ExitRegionSettings {
-                country: "JP".into(),
+                country: String::new(),
                 enabled: true,
                 direct,
                 node: None,
@@ -387,6 +567,7 @@ async fn verified_loopback(
                 country,
                 ipv6,
                 served,
+                gate: None,
             },
             nested,
         )));
@@ -405,8 +586,12 @@ async fn verified_loopback(
                 )
                 .await;
             }
-            // Observe a single wrong-country attempt. The refusal test
-            // independently exercises exhaustion of the two-attempt round.
+            // Exercise strict Smart admission with the same fixture helper.
+            // The helper is injected here instead of reading a public directory.
+            let smart = profile.exit_region.as_deref_mut().unwrap();
+            smart.custom = None;
+            smart.direct = false;
+            smart.country = "JP".into();
             let attempt = Attempt {
                 profile: &profile,
                 identity: &identity,
@@ -430,6 +615,10 @@ async fn verified_loopback(
             result = Box::pin(run) => result,
         };
         if let Some(helper) = helper {
+            assert_eq!(
+                telemetry.helper_country().as_deref(),
+                Some(if ipv6 { "" } else { "CA" })
+            );
             assert!(
                 helper.await.unwrap() > 0,
                 "no QUIC datagrams through helper"
@@ -485,7 +674,7 @@ async fn ipv6_only_target_verifies_with_one_fresh_ipv6_request() {
 #[tokio::test]
 async fn wrong_country_after_successful_h3_migration_does_not_admit_the_tunnel() {
     assert_eq!(
-        Box::pin(verified_loopback("KR", Route::DirectSocks, false)).await,
+        Box::pin(verified_loopback("KR", Route::MasqueSocks, false)).await,
         Err(RegionError::WrongCountry)
     );
 }

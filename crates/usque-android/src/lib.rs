@@ -1135,7 +1135,18 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeVpn
             let request = request_json
                 .try_to_string(environment)
                 .map_err(|_| "VPN_GATE_REQUEST_INVALID")?;
-            let request = vpngate::parse_request(&request)?;
+            let mut request = vpngate::parse_request(&request)?;
+            if request.command == "list" {
+                request.region_ipv6_available = environment
+                    .call_method(
+                        &vpn_service,
+                        jni_str!("hasRegionIpv6"),
+                        jni_sig!("()Z"),
+                        &[],
+                    )
+                    .and_then(|v| v.z())
+                    .unwrap_or(false);
+            }
             #[cfg(target_os = "android")]
             let networks = android_runtime::internal_networks();
             #[cfg(not(target_os = "android"))]
@@ -3363,6 +3374,21 @@ impl SocketProtector for AndroidSocketProtector {
         self.policy.requires_vpn_protection()
     }
 
+    fn region_ipv6_available(&self) -> bool {
+        self.java_vm
+            .attach_current_thread(|environment| -> jni::errors::Result<_> {
+                environment
+                    .call_method(
+                        &self.service,
+                        jni_str!("hasRegionIpv6"),
+                        jni_sig!("()Z"),
+                        &[],
+                    )
+                    .and_then(|v| v.z())
+            })
+            .unwrap_or(false)
+    }
+
     fn endpoint_family_available(&self, endpoint: SocketAddr) -> Option<bool> {
         let mask = self
             .java_vm
@@ -4021,6 +4047,8 @@ struct NativeSnapshot {
     download_bytes_per_second: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     endpoint_source: Option<usque_core::EndpointSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region_helper_country: Option<String>,
     upload_bytes_per_second: u64,
     downloaded_bytes: u64,
     uploaded_bytes: u64,
@@ -4050,6 +4078,7 @@ impl NativeSnapshot {
     fn finish_runtime(&mut self, mut gate: usque_core::vpngate::GateStatus) {
         use usque_core::vpngate::{GateFailure, GateFailureSource, GateStage};
         self.ads_rule_revision.clear();
+        self.region_helper_country = None;
         self.active_frontends.clear();
         self.active_listeners.clear();
         self.final_network = None;
@@ -4088,6 +4117,7 @@ impl NativeSnapshot {
             transport: None,
             address_family: None,
             endpoint_source: None,
+            region_helper_country: None,
             download_bytes_per_second: 0,
             upload_bytes_per_second: 0,
             downloaded_bytes: 0,

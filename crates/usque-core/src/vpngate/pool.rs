@@ -421,14 +421,24 @@ impl CatalogueStore {
     /// Read the public snapshot directly. A favorite can be eligible only by
     /// virtue of its public entry and is never promoted by its favorite flag.
     pub fn region_candidates(&self, country: &str) -> Result<Vec<ServerSummary>, DirectoryError> {
+        Ok(self.cached_region_candidates(country)?.unwrap_or_default())
+    }
+
+    /// No local pool means the user has not downloaded the public list yet.
+    /// Only an existing pool can trigger a subsequent automatic refresh.
+    pub fn cached_region_candidates(
+        &self,
+        country: &str,
+    ) -> Result<Option<Vec<ServerSummary>>, DirectoryError> {
         let Some((pool, ..)) = self.load_pool()? else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         select_region_nodes(
             pool.nodes.into_iter().map(|node| node.summary()),
             country,
             crate::UtcTimestamp::now().timestamp_millis(),
         )
+        .map(Some)
     }
 
     pub(super) fn load_pool(

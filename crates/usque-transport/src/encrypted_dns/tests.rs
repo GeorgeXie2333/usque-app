@@ -34,6 +34,13 @@ async fn encrypted_dns_wrapper_forwards_reconnect_observations() {
         fn protect(&self, _: SocketHandle) -> Result<(), String> {
             panic!("no socket needed");
         }
+        fn endpoint_family_available(&self, _: SocketAddr) -> Option<bool> {
+            Some(true)
+        }
+        fn region_ipv6_available(&self) -> bool {
+            // Android allows ordinary discovery while link details are pending.
+            false
+        }
         fn subscribe_physical_network(
             &self,
         ) -> Option<tokio::sync::watch::Receiver<PhysicalNetworkSnapshot>> {
@@ -52,6 +59,7 @@ async fn encrypted_dns_wrapper_forwards_reconnect_observations() {
         &CancellationToken::new(),
     )
     .unwrap();
+    assert!(!wrapped.region_ipv6_available());
     let mut receiver = wrapped.subscribe_physical_network().unwrap();
     let generations = wrapped.subscribe_network_generation().unwrap();
     changes.send_replace(());

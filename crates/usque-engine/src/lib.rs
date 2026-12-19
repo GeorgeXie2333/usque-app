@@ -1907,6 +1907,7 @@ impl ControlService {
                     _ => {}
                 }
             }
+            state.update_region_helper_country(active.runtime.region_helper_country());
             state.update_reconnect_count(active.runtime.health().reconnect_count());
             state.update_frontends(active.runtime.frontend_statuses(active.frontends));
             let ads_revision = active.runtime.ads_revision();
@@ -3538,6 +3539,7 @@ impl ControlService {
                     )?;
                 }
             }
+            state.update_region_helper_country(runtime.region_helper_country());
             state.update_ads_revision(ads_rule_revision);
             let mut warnings = Vec::new();
             if ads_unavailable {
@@ -7368,6 +7370,7 @@ fn current_capabilities() -> v1::Capabilities {
 
 pub(crate) fn snapshot_to_proto(snapshot: &ConnectionSnapshot) -> v1::ConnectionSnapshot {
     v1::ConnectionSnapshot {
+        region_helper_country: snapshot.region_helper_country.clone(),
         endpoint_source: snapshot
             .endpoint_source
             .map(|source| source.as_str().to_owned())

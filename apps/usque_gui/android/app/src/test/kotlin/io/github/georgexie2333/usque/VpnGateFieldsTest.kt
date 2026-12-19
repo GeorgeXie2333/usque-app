@@ -21,6 +21,7 @@ class VpnGateFieldsTest {
             VpnGateFields.directory(
                 JSONObject()
                     .put("servers", JSONArray())
+                    .put("region_ipv6_available", true)
                     .put("countries", JSONArray().put(country))
                     .toString(),
             )
@@ -28,6 +29,7 @@ class VpnGateFieldsTest {
         assertEquals("US", summary["country_code"])
         assertEquals(179, summary["server_count"])
         assertEquals(26, summary["verified_count"])
+        assertEquals(true, wire["region_ipv6_available"])
         assertFalse(wire.toString().contains("hidden"))
     }
 

@@ -19,6 +19,9 @@ pub(crate) fn tunnel_plan(
     );
     plan.defer_network_configuration = profile.chain_enabled();
     plan.region_helper = direct_region_policy(profile, identity);
+    if let Ok(tier) = identity.endpoint_preset_tier() {
+        apply_smart_preset(&mut plan, profile, tier);
+    }
     if profile.endpoint.selection == usque_core::EndpointSelection::Automatic
         && profile.endpoint.subscription_id.is_none()
     {
@@ -43,6 +46,27 @@ pub(crate) fn tunnel_plan(
         ));
     }
     plan
+}
+
+pub(crate) fn apply_smart_preset(
+    plan: &mut agent_v1::TunnelPlan,
+    profile: &Profile,
+    tier: usque_core::EndpointPresetTier,
+) {
+    if let Some(region) = profile
+        .active_region()
+        .and_then(|settings| settings.smart_preset())
+    {
+        plan.region_helper = Some(agent_v1::RegionHelperPolicy {
+            smart_preset: Some(agent_v1::PresetEndpointPolicy {
+                hostname: region.hostname(tier).into(),
+                port: profile.endpoint.port.into(),
+                udp: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
 }
 
 fn direct_region_policy(
@@ -81,6 +105,7 @@ fn direct_region_policy(
         .collect();
     Some(agent_v1::RegionHelperPolicy {
         targets,
+        smart_preset: None,
         protocol: if protocol.requires_udp() { 17 } else { 6 },
         socks5,
         encrypted_dns,

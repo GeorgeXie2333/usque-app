@@ -48,6 +48,28 @@ impl Drop for Lease {
     }
 }
 impl MacSocketProtector {
+    async fn publish_preset_batch(
+        &self,
+        host: &str,
+        candidates: &[SocketAddr],
+        generation: u64,
+        region_helper: bool,
+    ) -> Result<(), String> {
+        if generation != self.fence.network {
+            return Err(STALE_GENERATION_REASON.into());
+        }
+        self.agent
+            .empty(Operation::SetEndpointCandidates(
+                p::MacosEndpointCandidates {
+                    fence: Some(self.fence.clone()),
+                    hostname: host.into(),
+                    region_helper,
+                    ipv6_candidates: candidates.iter().map(ToString::to_string).collect(),
+                },
+            ))
+            .await
+            .map_err(|e| e.to_string())
+    }
     pub fn invalidate(&self) {
         self.physical.send_replace(PhysicalNetworkSnapshot {
             generation: self.fence.network.saturating_add(1),
@@ -324,19 +346,18 @@ impl SocketProtector for MacSocketProtector {
         candidates: &[SocketAddr],
         generation: u64,
     ) -> Result<(), String> {
-        if generation != self.fence.network {
-            return Err(STALE_GENERATION_REASON.into());
-        }
-        self.agent
-            .empty(Operation::SetEndpointCandidates(
-                p::MacosEndpointCandidates {
-                    fence: Some(self.fence.clone()),
-                    hostname: host.into(),
-                    ipv6_candidates: candidates.iter().map(ToString::to_string).collect(),
-                },
-            ))
+        self.publish_preset_batch(host, candidates, generation, false)
             .await
-            .map_err(|e| e.to_string())
+    }
+
+    async fn authorize_region_preset_candidates(
+        &self,
+        host: &str,
+        candidates: &[SocketAddr],
+        generation: u64,
+    ) -> Result<(), String> {
+        self.publish_preset_batch(host, candidates, generation, true)
+            .await
     }
     async fn resolve_endpoint_hostname(
         &self,

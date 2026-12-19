@@ -8,7 +8,7 @@ import 'vpngate_models.dart';
 @immutable
 class ExitRegionSettings {
   const ExitRegionSettings({
-    required this.country,
+    this.country = '',
     this.enabled = true,
     this.node,
     this.custom,
@@ -16,6 +16,8 @@ class ExitRegionSettings {
   });
 
   final bool enabled;
+
+  /// Smart's target. Manual profiles have no stored or inferred country.
   final String country;
   final VpnGateSettings? node;
   final ChainExitSettings? custom;
@@ -32,13 +34,15 @@ class ExitRegionSettings {
   );
 
   factory ExitRegionSettings.fromMap(Map<Object?, Object?> map) {
-    final country = map['country'];
+    final country = map.containsKey('country') ? map['country'] : '';
     final node = map['node'];
     final custom = map['custom'];
     if ((map.containsKey('enabled') && map['enabled'] is! bool) ||
         (map.containsKey('direct') && map['direct'] is! bool) ||
         country is! String ||
-        !RegExp(r'^[A-Z]{2}$').hasMatch(country) ||
+        (node == null && custom == null
+            ? !RegExp(r'^[A-Z]{2}$').hasMatch(country)
+            : country.isNotEmpty) ||
         (node != null && node is! Map) ||
         (custom != null && custom is! Map) ||
         node != null && custom != null ||
@@ -79,7 +83,7 @@ class ExitRegionSettings {
 
   Map<String, Object?> toMap() => {
     'enabled': enabled,
-    'country': country,
+    if (country.isNotEmpty) 'country': country,
     if (node case final server?)
       'node': {
         'server_id': server.serverId,

@@ -1,0 +1,221 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../core/iso_countries.dart';
+import '../models/app_models.dart';
+import 'app_controller.dart';
+
+/// One inventory per editor, shared with its country picker. No individual
+/// server, credential, or previous connection result is needed for the list.
+class ExitRegionSources extends ChangeNotifier {
+  ExitRegionSources(this.app, this.profileId);
+
+  final AppController app;
+  final String profileId;
+  static final _countries = kIsoCountries.map((c) => c.code).toSet();
+  Map<String, int> _gate = const {};
+  Map<String, int> _proton = const {};
+  bool _ipv6 = false;
+  bool _closed = false;
+  int _protonRequest = 0;
+  Timer? _poll;
+  bool loading = true;
+  bool refreshing = false;
+  bool gateFailed = false;
+  bool protonFailed = false;
+  bool gateDownloaded = false;
+  bool _admitted = false;
+
+  bool get ready => _gate.isNotEmpty || _proton.isNotEmpty;
+  bool get setupComplete => _admitted || app.regionSetupComplete;
+  int get gateTotal => _gate.values.fold(0, (a, b) => a + b);
+  int get protonTotal => _proton.values.fold(0, (a, b) => a + b);
+
+  Map<String, int> totals() {
+    final result = Map.of(_gate);
+    for (final entry in _proton.entries) {
+      result.update(
+        entry.key,
+        (count) => count + entry.value,
+        ifAbsent: () => entry.value,
+      );
+    }
+    if (_ipv6 && app.engineCapabilities?.endpointPresets == true) {
+      final identity = app.identityStatus(profileId);
+      for (final region in EndpointPresetRegion.values) {
+        if (region.hostname(identity) != null) {
+          result.update(
+            region.name.toUpperCase(),
+            (count) => count + 1,
+            ifAbsent: () => 1,
+          );
+        }
+      }
+    }
+    return result;
+  }
+
+  Iterable<String> sourcesFor(String code) sync* {
+    if (_ipv6 &&
+        app.engineCapabilities?.endpointPresets == true &&
+        EndpointPresetRegion.values.any(
+          (p) =>
+              p.name.toUpperCase() == code &&
+              p.hostname(app.identityStatus(profileId)) != null,
+        )) {
+      yield 'IPv6';
+    }
+    if (_proton.containsKey(code)) yield 'Proton VPN';
+    if (_gate.containsKey(code)) yield 'VPN Gate';
+  }
+
+  void _publish() {
+    if (_closed) return;
+    if (ready && !_admitted) {
+      _admitted = true;
+      unawaited(app.rememberRegionSetup());
+    }
+    notifyListeners();
+  }
+
+  Future<void> load() async {
+    await Future.wait([readProton(), readGate()]);
+    loading = false;
+    _publish();
+  }
+
+  Future<void> readProton() async {
+    if (_closed || app.engineCapabilities?.chainProtonVpn != true) return;
+    final request = ++_protonRequest;
+    try {
+      final result = await app.protonVpn({'action': 'list'});
+      try {
+        if (_closed || request != _protonRequest) return;
+        final metadata = result.metadata;
+        final counts = metadata['region_counts'];
+        protonFailed = metadata['error'] != null;
+        // The chain summary intentionally prefers a selected account that
+        // needs login. Another record for the same user may still be ready.
+        // The engine filters and deduplicates the underlying records first.
+        _proton = {
+          if (!protonFailed && counts is Map)
+            for (final entry in counts.entries)
+              if (_countries.contains(entry.key) &&
+                  entry.value is int &&
+                  (entry.value as int) > 0)
+                entry.key as String: entry.value as int,
+        };
+      } finally {
+        result.clearHandoff();
+      }
+    } on Object {
+      if (_closed || request != _protonRequest) return;
+      _proton = const {};
+      protonFailed = true;
+    }
+    _publish();
+  }
+
+  void _show(VpnGateDirectory directory) {
+    _ipv6 = directory.regionIpv6Available;
+    gateDownloaded = directory.fetchedAt != null;
+    _gate = {
+      for (final c in directory.countries)
+        if (_countries.contains(c.code) &&
+            c.verifiedCount > 0 &&
+            c.verifiedCount <= c.count)
+          c.code!: c.verifiedCount,
+    };
+  }
+
+  Future<void> readGate({bool refresh = false}) async {
+    if (refreshing || _closed) return;
+    refreshing = true;
+    gateFailed = false;
+    _publish();
+    try {
+      final directory = await app.listVpnGate(limit: 1);
+      if (_closed) return;
+      _show(directory);
+      final fetched = directory.fetchedAt;
+      final stale =
+          fetched != null &&
+          DateTime.now().difference(fetched) > const Duration(hours: 1);
+      if (directory.refreshing) {
+        _publish();
+        await _progress(0);
+        return;
+      }
+      if (!refresh && !stale) {
+        refreshing = false;
+        _publish();
+        return;
+      }
+    } on Object {
+      if (_closed) return;
+      _gate = const {};
+      if (!refresh) {
+        // Cache corruption must not initiate a first download or hide a
+        // working IPv6 underlay. The status-only read skips the cache.
+        try {
+          _ipv6 = (await app.listVpnGate(
+            statusOnly: true,
+            limit: 1,
+          )).regionIpv6Available;
+        } on Object {
+          _ipv6 = false;
+        }
+        _fail();
+        return;
+      }
+    }
+    _publish();
+    try {
+      await app.refreshVpnGate();
+      if (!_closed) await _progress(0);
+    } on Object {
+      _fail();
+    }
+  }
+
+  Future<void> _progress(int attempt) async {
+    try {
+      final status = await app.listVpnGate(statusOnly: true, limit: 1);
+      if (_closed) return;
+      if (status.refreshing) {
+        if (attempt >= 120) {
+          _fail();
+          return;
+        }
+        _poll = Timer(
+          const Duration(milliseconds: 500),
+          () => unawaited(_progress(attempt + 1)),
+        );
+        return;
+      }
+      final directory = await app.listVpnGate(limit: 1);
+      if (_closed) return;
+      _show(directory);
+      refreshing = false;
+      gateFailed =
+          directory.refreshStage == 'failed' || status.refreshStage == 'failed';
+      _publish();
+    } on Object {
+      _fail();
+    }
+  }
+
+  void _fail() {
+    gateFailed = true;
+    refreshing = false;
+    _publish();
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    _poll?.cancel();
+    super.dispose();
+  }
+}

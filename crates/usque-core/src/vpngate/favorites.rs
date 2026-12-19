@@ -181,6 +181,35 @@ impl Drop for NodePreparation<'_> {
     }
 }
 
+pub(super) fn country_summaries(
+    servers: &[ServerSummary],
+    favorites_only: bool,
+    now_ms: i64,
+) -> Vec<CountrySummary> {
+    let mut verified = HashSet::new();
+    let mut countries = BTreeMap::<Option<String>, CountrySummary>::new();
+    for server in servers {
+        let country = countries
+            .entry(server.country_code.clone())
+            .or_insert_with(|| CountrySummary {
+                country_code: server.country_code.clone(),
+                country_name: server.country_name.clone(),
+                server_count: 0,
+                verified_count: 0,
+            });
+        country.server_count += 1;
+        // A favorite may carry its own saved (even retired) verdict.
+        if !favorites_only
+            && let Some(code) = server.country_code.as_deref()
+            && server.verified_for_region(code, now_ms)
+            && verified.insert((code, server.ip.to_canonical()))
+        {
+            country.verified_count += 1;
+        }
+    }
+    countries.into_values().collect()
+}
+
 impl CatalogueStore {
     pub(super) fn prepare_operation(
         &self,
@@ -669,27 +698,11 @@ impl CatalogueStore {
         }
         list.servers
             .retain(|s| query.include_unsupported || s.unsupported_reason.is_none());
-        let now_ms = crate::UtcTimestamp::now().timestamp_millis();
-        let mut countries = BTreeMap::<Option<String>, CountrySummary>::new();
-        for server in &list.servers {
-            let country = countries
-                .entry(server.country_code.clone())
-                .or_insert_with(|| CountrySummary {
-                    country_code: server.country_code.clone(),
-                    country_name: server.country_name.clone(),
-                    server_count: 0,
-                    verified_count: 0,
-                });
-            country.server_count += 1;
-            // A favorite may carry its own saved (even retired) verdict.
-            if !query.favorites_only
-                && let Some(code) = server.country_code.as_deref()
-                && server.verified_for_region(code, now_ms)
-            {
-                country.verified_count += 1;
-            }
-        }
-        list.countries = countries.into_values().collect();
+        list.countries = country_summaries(
+            &list.servers,
+            query.favorites_only,
+            crate::UtcTimestamp::now().timestamp_millis(),
+        );
         list.servers.retain(|s| {
             if query.unknown_country {
                 s.country_code.is_none()

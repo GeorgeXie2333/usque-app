@@ -69,15 +69,15 @@ WARP Free，或带组织名的 Zero Trust）。点击其他账号所在行即设
 
 ## Create and edit / 创建与编辑
 
-Choose [WARP exit region](WARP_EXIT_REGION.md) to save a country and automatic
-or manual selection with the scene. The helper reference and direct option are
-independent of the saved chain exit. Only one exit mode can be enabled at once.
-Old scenes omit the region field. Applying one turns off any current regional
-requirement after preview. The selection alone never establishes a verified exit.
+Choose [WARP exit region](WARP_EXIT_REGION.md) to save a **Smart** target
+country or a manual helper reference and applicable direct option. Each
+connection checks current sources again. The winning Smart server, its account
+and observed countries stay out of the scene. Region and long-lived chain
+settings are independent. Only one exit mode can be enabled at once.
 
-在场景中选择 [WARP 出口地区](WARP_EXIT_REGION.md)，可保存目标地区和自动或手动选点方式。
-辅助节点引用与直连选项独立于长期链式出口，两种模式互斥。旧场景没有地区字段，
-预览并应用后会关闭当前地区要求。选中场景不代表已核验出口。
+在场景中选择 [WARP 出口地区](WARP_EXIT_REGION.md)，可保存 **Smart** 目标地区，或手动辅助节点引用和适用的直连选项。
+建连时重新检查当前来源。Smart 自动选中的服务器、账号及实测地区不写入场景。
+辅助节点选择独立于长期链式出口，两种模式互斥。
 
 1. Choose **New scene** to capture the current confirmed saved network settings.
 2. Keep or replace the suggested name. Open **WARP account** and pick **Use the current account**

@@ -236,12 +236,14 @@ message TunnelPlan {
 }
 
 // Only the authenticated Engine may request these per-socket grants. No
-// credentials, provider identifiers, DNS names or live resolutions are sent.
+// credentials or live resolutions are sent. A temporary built-in preset
+// uses its allowlisted hostname and has no manual helper targets.
 message RegionHelperPolicy {
   repeated RegionHelperTarget targets = 1;
   uint32 protocol = 2;
   bool socks5 = 3;
   repeated string encrypted_dns = 4;
+  PresetEndpointPolicy smart_preset = 5;
 }
 
 message RegionHelperTarget {
@@ -258,6 +260,8 @@ message SetPresetEndpointCandidatesRequest {
   string hostname = 2;
   uint64 expected_generation = 3;
   repeated string ipv6_candidates = 4;
+  // Separate even when the target uses the exact same preset hostname.
+  bool region_helper = 5;
 }
 
 // Replaces only this operation's volatile hostname DNS-derived authorization.
@@ -906,6 +910,7 @@ message MacosEndpointCandidates {
   MacosFence fence = 1;
   string hostname = 2;
   repeated string ipv6_candidates = 3;
+  bool region_helper = 4;
 }
 message MacosHostnameEndpointCandidates {
   MacosFence fence = 1;

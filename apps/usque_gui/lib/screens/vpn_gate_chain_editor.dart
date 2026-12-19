@@ -41,6 +41,7 @@ class VpnGateChainEditor extends StatefulWidget {
     this.initialServer,
     this.initialEnabled,
     this.onDraftChanged,
+    this.downloadOnFirstVisit = true,
     this.otherPending = false,
     this.draftProfile,
     this.onDraftSelected,
@@ -52,6 +53,10 @@ class VpnGateChainEditor extends StatefulWidget {
   });
   final AppController controller;
   final bool active;
+
+  /// The exit-region picker requires an explicit first download. Its parent
+  /// can already have been set up using only a Proton account.
+  final bool downloadOnFirstVisit;
   final GlobalKey<UnsavedChangesGuardState>? leaveGuardKey;
   final DateTime Function() now;
 
@@ -179,7 +184,10 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
     _controller.addListener(_settingsChanged);
     unawaited(_load(refreshIfOld: true));
     _hourly = Timer.periodic(const Duration(hours: 1), (_) {
-      if (_foreground) unawaited(_refresh());
+      if (_foreground &&
+          (widget.downloadOnFirstVisit || _directory.fetchedAt != null)) {
+        unawaited(_refresh());
+      }
     });
     _ageTick = Timer.periodic(const Duration(minutes: 1), (_) {
       if (_foreground) setState(() {});
@@ -309,9 +317,10 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
         }
       });
       if (refreshIfOld &&
-          (value.fetchedAt == null ||
-              DateTime.now().difference(value.fetchedAt!) >
-                  const Duration(hours: 1))) {
+          (value.fetchedAt == null
+              ? widget.downloadOnFirstVisit
+              : widget.now().difference(value.fetchedAt!) >
+                    const Duration(hours: 1))) {
         await _refresh();
       }
     } on Object {
@@ -320,7 +329,12 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
           () => _fetchError = _controller.strings.get('gate_fetch_error'),
         );
       }
-      if (refreshIfOld && mounted && query == _query) await _refresh();
+      if (refreshIfOld &&
+          widget.downloadOnFirstVisit &&
+          mounted &&
+          query == _query) {
+        await _refresh();
+      }
     } finally {
       if (mounted && query == _query) setState(() => _loading = false);
     }

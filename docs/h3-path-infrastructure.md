@@ -17,7 +17,13 @@ generation are established before dialing. After CONNECT-IP, a barrier stops
 relay sends and receives before switching the same QUIC connection to that
 socket. This initial rebinding does not require an additional path ID.
 The helper and any bootstrap MASQUE session are torn down before the HTTPS
-exit check. Only the verified target can carry application data.
+exit check. Smart gives each source its own temporary path and shares the
+target endpoint lookup and socket budget across concurrent attempts. The
+IPv6 helper's volatile authorization has its own namespace, even when the
+target has the same preset hostname. Only the first region-verified target
+can carry application data, after the other attempts have closed. Manual
+mode observes the helper before rebinding and requires a working WARP path
+afterward, with no country constraint.
 
 On later physical migration, the packet pump suspends application delivery
 and waits for both promotion and a fresh exit check on the current generation.

@@ -53,6 +53,7 @@ pub struct NativeBackend<R: Runner = NativeRunner> {
     active: bool,
     uncertain: bool,
     preset_candidates: Vec<SocketAddr>,
+    region_candidates: Vec<SocketAddr>,
     hostname_candidates: Vec<SocketAddr>,
     active_probe_lease: Option<MacosActiveProbeLease>,
     next_probe_lease: u64,
@@ -79,6 +80,7 @@ impl NativeBackend {
             active: false,
             uncertain: false,
             preset_candidates: vec![],
+            region_candidates: vec![],
             hostname_candidates: vec![],
             active_probe_lease: None,
             next_probe_lease: 0,
@@ -308,7 +310,19 @@ impl<R: Runner> NativeBackend<R> {
         &mut self,
         hostname: &str,
         candidates: Vec<SocketAddr>,
+        region_helper: bool,
     ) -> io::Result<()> {
+        if region_helper {
+            if !self
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.valid_region_candidates(hostname, &candidates))
+            {
+                return Err(unavailable());
+            }
+            self.region_candidates = candidates;
+            return Ok(());
+        }
         let policy = self
             .plan
             .as_ref()
@@ -506,6 +520,7 @@ impl<R: Runner> NativeBackend<R> {
             MacosSocketPurpose::BootstrapDns => network.dns.contains(&remote),
             MacosSocketPurpose::RegionHelper => {
                 plan.permits_region_helper(remote, u32::from(protocol))
+                    && (plan.region_preset().is_none() || self.region_candidates.contains(&remote))
                     && (!ValidatedTunnelPlan::region_helper_lan(remote.ip())
                         || usque_platform::tunnel::links()
                             .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
@@ -869,6 +884,7 @@ impl<R: Runner> Backend for NativeBackend<R> {
         // path below, including the early returns for an already clean state.
         // A new session restarts at generation 1 and must not inherit them.
         self.preset_candidates.clear();
+        self.region_candidates.clear();
         self.hostname_candidates.clear();
         self.active_probe_lease = None;
         self.require_certain()?;
@@ -915,6 +931,7 @@ impl<R: Runner> Backend for NativeBackend<R> {
         self.leases.clear();
         self.active = false;
         self.preset_candidates.clear();
+        self.region_candidates.clear();
         self.hostname_candidates.clear();
         self.active_probe_lease = None;
         Ok(())

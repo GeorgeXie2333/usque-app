@@ -396,6 +396,21 @@ impl ControlService {
         .map_err(|_| error(DirectoryError::CacheIo))?
         .map_err(error)?;
         let progress = self.gate_directory.progress();
+        // Prefer the live physical monitor when a TUN is active. A tunnel
+        // IPv6 address alone says nothing about the underlying network.
+        let region_ipv6_available = match self.data_plane.try_lock() {
+            Ok(active) => match active.as_ref() {
+                Some(active) => active
+                    .runtime
+                    .diagnostic_dns_context()
+                    .is_some_and(|(protector, _)| protector.region_ipv6_available()),
+                None => matches!(
+                    crate::proxy_network::observe().1,
+                    usque_transport::PhysicalNetworkAvailability::Online { ipv6: true, .. }
+                ),
+            },
+            Err(_) => false,
+        };
         let (status, warp_stage) = if let Ok(active) = self.data_plane.try_lock()
             && let Some(active) = active.as_ref()
         {
@@ -410,6 +425,7 @@ impl ControlService {
             (self.gate_status.borrow().clone(), None)
         };
         Ok(v1::VpnGateDirectory {
+            region_ipv6_available,
             favorite_count: list.favorite_count as u32,
             source_fetched_at: list.source_fetched_at.unwrap_or_default(),
             node_progress: Some(node_progress_to_proto(&self.gate_directory.node_progress())),
@@ -663,6 +679,13 @@ impl ControlService {
         identity
             .bind_exit_region(profile, &self.cache_dir, manual)
             .map_err(|e| ControlServiceError::Transport(e.into()))?;
+        #[cfg(all(
+            feature = "wireguard",
+            any(windows, target_os = "macos", target_os = "linux")
+        ))]
+        if let Some(cipher) = self.chain_cipher.clone() {
+            identity.bind_smart_proton(&self.profile_dir, cipher);
+        }
         Ok(identity)
     }
 

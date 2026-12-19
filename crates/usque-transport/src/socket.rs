@@ -659,6 +659,24 @@ pub trait SocketProtector: Send + Sync {
         Ok(())
     }
 
+    /// Independent, volatile IPv6 grants for the Smart underlay. Never
+    /// replace the ordinary endpoint policy used by the target session.
+    async fn authorize_region_preset_candidates(
+        &self,
+        _host: &str,
+        _candidates: &[SocketAddr],
+        expected_generation: u64,
+    ) -> Result<(), String> {
+        if self.network_generation().unwrap_or_default() != expected_generation {
+            return Err(STALE_GENERATION_REASON.into());
+        }
+        #[cfg(not(target_os = "android"))]
+        if self.tun_direct_available() || self.requires_owned_sockets() {
+            return Err("regional preset policy unavailable".into());
+        }
+        Ok(())
+    }
+
     /// Resolves a GeoSite-selected host using the platform's selected physical
     /// DNS path. Implementations must not fall back to the tunnel resolver.
     async fn resolve_direct(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
@@ -682,6 +700,18 @@ pub trait SocketProtector: Send + Sync {
     /// supplied authoritative link properties yet.
     fn endpoint_family_available(&self, _endpoint: SocketAddr) -> Option<bool> {
         None
+    }
+
+    /// Smart may use an IPv6 underlay only if the physical link supports it.
+    /// Unknown connectivity must never be inferred from a tunnel address.
+    fn region_ipv6_available(&self) -> bool {
+        self.endpoint_family_available(SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), 443))
+            .or_else(|| {
+                self.subscribe_physical_network()?
+                    .borrow()
+                    .usable_for(usque_core::IpPolicy::Ipv6Only)
+            })
+            == Some(true)
     }
 
     /// Monotonically increasing generation for the selected physical network.

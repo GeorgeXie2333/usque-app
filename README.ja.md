@@ -71,7 +71,7 @@
 
 - **パフォーマンス** — Rust 製の MASQUE エンジンが HTTP/3 を使い、HTTP/2 へ自動でフォールバックします。Android と Linux での UDP 一括送受信と UDP セグメンテーションオフロード（Linux/Android GSO、Windows 送信オフロード）、Windows と Android での大きな UDP 送受信バッファを備え、輻輳制御では BBRv2 や実験的な BBRv3 も選べます。
 - **VPN とローカルプロキシ** — システム VPN（仮想ネットワークアダプター）、SOCKS5、HTTP プロキシが 1 つの WARP 接続を共有し、同時に使用できます。
-- **[WARP の出口地域](docs/WARP_EXIT_REGION.md)** — **プロキシ**またはシーンで国や地域を指定します。一時サーバーを切断し、出口地域を確認してから WARP 経由の通信を開始します。
+- **[WARP の出口地域](docs/WARP_EXIT_REGION.md)** — **プロキシ**またはシーンで **Smart** を使って国や地域を選ぶと、WARP の出口が指定地域にあることを確認してから通信を開始します。一時サーバーを手動で選ぶと、接続時に測定したサーバーの地域が表示されます。
 - **チェーンプロキシ** — WARP の先に OpenVPN、WireGuard、Proton VPN、VPN Gate、HTTP、SOCKS5 の出口を追加できます。
 - **ルーティングと広告ブロック** — ドメインと CIDR に対する DIRECT／REJECT／PROXY ルール、Ads、国別の直結ルーティング。
 - **暗号化 DNS** — WARP 出口と直結規則の問い合わせに DoH または DoT を使用できます。

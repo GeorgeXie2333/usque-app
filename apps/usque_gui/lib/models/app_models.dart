@@ -3038,6 +3038,7 @@ class EngineSnapshot {
     this.pendingCleanup = false,
     this.adsRuleRevision = '',
     this.endpointSource,
+    this.regionHelperCountry,
     this.vpnGate = const VpnGateStatus(),
     this.chainExit = const ChainExitStatus(),
     this.sessionCongestionControl,
@@ -3068,6 +3069,9 @@ class EngineSnapshot {
 
   final String adsRuleRevision;
   final String? endpointSource;
+
+  /// Manual helper at setup. Empty means the location could not be measured.
+  final String? regionHelperCountry;
   final ConnectionPhase phase;
   final bool pendingCleanup;
   final VpnGateStatus vpnGate;
@@ -3141,6 +3145,7 @@ class EngineSnapshot {
     return EngineSnapshot(
       adsRuleRevision: map['ads_rule_revision'] as String? ?? '',
       endpointSource: map['endpoint_source'] as String?,
+      regionHelperCountry: map['region_helper_country'] as String?,
       phase: parsePhase(map['phase'] as String?),
       pendingCleanup: map['pending_cleanup'] == true,
       dataPlane: DataPlaneMode.fromWire(map['data_plane']),
@@ -3234,6 +3239,7 @@ class EngineSnapshot {
             pendingCleanup == other.pendingCleanup &&
             adsRuleRevision == other.adsRuleRevision &&
             endpointSource == other.endpointSource &&
+            regionHelperCountry == other.regionHelperCountry &&
             sessionCongestionControl == other.sessionCongestionControl &&
             dataPlane == other.dataPlane &&
             vpnGate == other.vpnGate &&
@@ -3267,6 +3273,7 @@ class EngineSnapshot {
     adsRuleRevision,
     pendingCleanup,
     endpointSource,
+    regionHelperCountry,
     sessionCongestionControl,
     dataPlane,
     vpnGate,

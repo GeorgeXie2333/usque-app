@@ -218,6 +218,7 @@ class VpnGateStatus {
 
 class VpnGateDirectory {
   const VpnGateDirectory({
+    this.regionIpv6Available = false,
     this.servers = const [],
     this.countries = const [],
     this.total = 0,
@@ -235,6 +236,7 @@ class VpnGateDirectory {
   });
   final List<VpnGateServer> servers;
   final List<VpnGateCountry> countries;
+  final bool regionIpv6Available;
   final int total, sourceCount;
   final DateTime? fetchedAt;
   final String? sourceUrl;
@@ -250,6 +252,7 @@ class VpnGateDirectory {
       !const ['idle', 'complete', 'failed', 'cancelled'].contains(refreshStage);
   factory VpnGateDirectory.fromMap(Map<Object?, Object?> map) =>
       VpnGateDirectory(
+        regionIpv6Available: map['region_ipv6_available'] == true,
         favoriteCount: (map['favorite_count'] as num?)?.toInt() ?? 0,
         sourceFetchedAt: DateTime.tryParse(
           map['source_fetched_at'] as String? ?? '',

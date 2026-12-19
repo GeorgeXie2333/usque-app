@@ -10,7 +10,7 @@ use usque_core::chain_exit::{
     ChainSource, ImportSecrets, ProxyExitConfiguration, ValidatedProfile,
 };
 
-fn fixture_identity(
+pub(super) fn fixture_identity(
     local: &usque_core::MasqueKeyPair,
     peer: &usque_core::MasqueKeyPair,
 ) -> MasqueTlsIdentity {
@@ -47,7 +47,7 @@ fn manual_profile(prepared: &PreparedProfile, port: u16) -> (Profile, MasqueTlsI
     let summary = prepared.summary.as_ref().unwrap();
     let mut profile = Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
-            country: "JP".into(),
+            country: String::new(),
             enabled: true,
             direct: true,
             node: None,
@@ -218,7 +218,7 @@ async fn manual_helper_denies_self_reference_and_private_route_conflicts() {
     let mut p = helper(1080);
     let mut profile = Profile {
         exit_region: Some(Box::new(ExitRegionSettings {
-            country: "JP".into(),
+            country: String::new(),
             enabled: true,
             direct: true,
             node: None,

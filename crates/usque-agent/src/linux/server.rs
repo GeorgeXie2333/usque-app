@@ -696,13 +696,9 @@ fn dispatch_inner(
                 .resources
                 .clone()
                 .expect("active resources");
-            coordinator.backend_mut().set_preset_candidates(
-                &plan,
-                &resources,
-                &request.hostname,
-                request.expected_generation,
-                candidates,
-            )?;
+            coordinator
+                .backend_mut()
+                .set_preset_candidates(&plan, &resources, &request, candidates)?;
             Response::Empty(agent_v1::Empty {})
         }
         Request::SetHostnameEndpointCandidates(request) => {

@@ -12,6 +12,7 @@ import '../common.dart';
 import '../connection_ring.dart';
 import '../controller_selector.dart';
 import '../country_flag.dart';
+import '../exit_region.dart';
 import '../live_duration.dart';
 import '../profile_identity_dialog.dart';
 import '../setup_handoff.dart';
@@ -434,6 +435,7 @@ typedef _SessionView = ({
 _SessionView _sessionView(AppController app) {
   final snapshot = app.snapshot;
   final strings = app.strings;
+  final helper = snapshot.regionHelperCountry;
   return (
     catalogId: strings.catalogId,
     transport: snapshot.dataPlane == DataPlaneMode.l4Proxy
@@ -442,10 +444,16 @@ _SessionView _sessionView(AppController app) {
     family: snapshot.addressFamily,
     since: snapshot.connectedAt,
     connected: snapshot.isConnected,
-    location: snapshot.exit.country?.trim().isNotEmpty == true
+    location: helper != null
+        ? observedHelperLabel(strings, helper)
+        : snapshot.exit.country?.trim().isNotEmpty == true
         ? snapshot.exit.country!.trim()
         : strings.get('home_exit_unknown'),
-    countryCode: snapshot.exit.countryCode,
+    countryCode: helper == null
+        ? snapshot.exit.countryCode
+        : helper.isEmpty
+        ? null
+        : helper,
     killKey: killSwitchStatusKey(
       profile: app.activeProfile,
       snapshot: snapshot,
@@ -656,7 +664,9 @@ class _CompactSessionLine extends StatelessWidget {
         runSpacing: UsqueSpace.xxs,
         children: [
           Tooltip(
-            message: '${strings.get('home_exit_region')}: ${view.location}',
+            message: controller.snapshot.regionHelperCountry != null
+                ? view.location
+                : '${strings.get('home_exit_region')}: ${view.location}',
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [

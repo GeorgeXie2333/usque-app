@@ -81,6 +81,9 @@ impl ProxyRuntime {
     pub fn gate_status(&self) -> usque_core::vpngate::GateStatus {
         self.inner().gate_status()
     }
+    pub fn region_helper_country(&self) -> Option<String> {
+        self.inner().underlay_monitor().region_helper_country()
+    }
     fn inner(&self) -> &DataPlaneRuntime {
         self.runtime.as_ref().expect("proxy MASQUE runtime")
     }

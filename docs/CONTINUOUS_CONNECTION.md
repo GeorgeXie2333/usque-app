@@ -74,7 +74,9 @@ to these counters.
 
 [WARP exit region](WARP_EXIT_REGION.md) owns a bounded connection round. A
 successful session can attempt migration on a new physical network, with a
-fresh region check before forwarding resumes. A failed migration or a lost
+fresh WARP check before forwarding resumes. Smart also checks the requested
+country. Manual mode retains the original helper observation until a full
+rebuild measures the same selection again. A failed migration or a lost
 session starts a complete round using the original selection. The ordinary
 one-second retry loop and H2 fallback do not extend a regional round. Exhaustion
 produces a terminal error. An explicit connection request can start again.

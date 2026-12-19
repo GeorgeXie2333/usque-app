@@ -53,6 +53,8 @@ pub struct NativeBackend {
     leases: Vec<EgressLease>,
     preset_candidates: Vec<SocketAddr>,
     preset_generation: u64,
+    region_candidates: Vec<SocketAddr>,
+    region_generation: u64,
     hostname_candidates: Vec<SocketAddr>,
     hostname_generation: u64,
     active_probe_lease: Option<ActiveProbeLease>,
@@ -517,6 +519,8 @@ impl NativeBackend {
     fn clear_volatile_authorizations(&mut self) {
         self.preset_candidates.clear();
         self.preset_generation = 0;
+        self.region_candidates.clear();
+        self.region_generation = 0;
         self.hostname_candidates.clear();
         self.hostname_generation = 0;
         self.active_probe_lease = None;
@@ -591,10 +595,22 @@ impl NativeBackend {
         &mut self,
         plan: &ValidatedTunnelPlan,
         resources: &Resources,
-        hostname: &str,
-        generation: u64,
+        request: &usque_ipc::agent_v1::SetPresetEndpointCandidatesRequest,
         mut candidates: Vec<SocketAddr>,
     ) -> io::Result<()> {
+        let generation = request.expected_generation;
+        let hostname = request.hostname.as_str();
+        if request.region_helper {
+            if generation == 0
+                || generation != resources.network_generation
+                || !plan.valid_region_candidates(hostname, &candidates)
+            {
+                return Err(denied("invalid Linux regional candidates"));
+            }
+            self.region_candidates = candidates;
+            self.region_generation = generation;
+            return Ok(());
+        }
         let policy = plan
             .preset_endpoint_policy
             .as_ref()
@@ -754,6 +770,9 @@ impl NativeBackend {
         let allowed = match purpose {
             9 => {
                 plan.permits_region_helper(remote, protocol)
+                    && (plan.region_preset().is_none()
+                        || (self.region_generation == resources.network_generation
+                            && self.region_candidates.contains(&remote)))
                     && (!ValidatedTunnelPlan::region_helper_lan(remote.ip())
                         || usque_platform::tunnel::links()
                             .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))

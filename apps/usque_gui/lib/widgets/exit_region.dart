@@ -10,11 +10,16 @@ import 'usque_dialog.dart';
 
 String regionLabel(AppStrings strings, ExitRegionSettings? region) {
   if (region == null || !region.enabled) return strings.get('off');
-  final name = strings.countryName(region.country);
-  final helper = region.automatic
-      ? strings.get('automatic')
-      : region.custom?.source.label ?? 'VPN Gate';
-  return '$name · $helper';
+  if (region.automatic) return '${strings.countryName(region.country)} · Smart';
+  final helper = region.custom?.source.label ?? 'VPN Gate';
+  return "${strings.get('region_manual')} · $helper";
+}
+
+String observedHelperLabel(AppStrings strings, String code) {
+  final country = code.isEmpty
+      ? strings.get('region_unknown')
+      : strings.countryName(code);
+  return "${strings.get('region_observed')} · $country";
 }
 
 String regionRuntimeHint(AppStrings s, UsqueProfile profile) => [

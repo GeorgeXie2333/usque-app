@@ -25,9 +25,11 @@ lists, preparation and favorites remain available offline. See
 
 For [WARP exit region](WARP_EXIT_REGION.md), VPN Gate carries only the setup of
 a separate HTTP/3 session. Usque tears down the volunteer tunnel and its
-underlying MASQUE session before checking that WARP's exit matches the selected
-region. Automatic selection reads the public pool without favorite ordering.
-The region picker counts supported servers with a passing test for the current
+underlying MASQUE session before checking WARP. **Smart** requires the requested
+region and races available sources. Manual mode shows the volunteer server's
+observed country at setup. Download the first list from **Server sources**.
+Smart reads the public pool without favorite ordering. The region picker
+counts distinct public IPs with supported servers and a passing test for the current
 configuration in the past 24 hours. The most recent upstream list affects
 priority only. A server can remain in the public pool and pass its tunnel test
 even when it is missing from that list.

@@ -1,8 +1,13 @@
 //! Exit-region admission for one H3 CONNECT-IP carrier. A is a private
 //! underlay for a helper. Only B is ever returned to the application's stack.
 pub(crate) mod direct;
+mod preset;
 pub(crate) mod probe;
+mod race;
 mod relay;
+mod smart;
+pub(crate) use race::terminal as terminal_failure;
+pub(crate) use smart::Endpoints;
 #[cfg(test)]
 mod tests;
 use relay::Helper;
@@ -40,6 +45,8 @@ pub enum RegionError {
     HelperUnavailable,
     #[error("exit_region_unverified")]
     Unverified,
+    #[error("exit_region_warp_unavailable")]
+    WarpUnavailable,
     #[error("exit_region_wrong_country")]
     WrongCountry,
     #[error("exit_region_timeout")]
@@ -50,12 +57,16 @@ pub enum RegionError {
 
 /// A credential-bearing selection never enters telemetry or a persisted
 /// profile. During a target dial it is replaced by a UDP-only capability.
+pub(crate) struct RegionSelection {
+    settings: ExitRegionSettings,
+    store: CatalogueStore,
+    manual: Option<Box<PreparedProfile>>,
+    #[cfg(feature = "wireguard")]
+    accounts: Option<crate::proton_vpn::regions::Accounts>,
+}
+
 pub(crate) enum RegionRoute {
-    Selection {
-        settings: ExitRegionSettings,
-        store: CatalogueStore,
-        manual: Option<Box<PreparedProfile>>,
-    },
+    Selection(Box<RegionSelection>),
     Relay(Helper),
 }
 
@@ -119,12 +130,34 @@ impl MasqueTlsIdentity {
                 }
             }
         }
-        self.region = Some(Arc::new(RegionRoute::Selection {
-            settings: settings.clone(),
-            store: CatalogueStore::new(cache_dir),
-            manual,
-        }));
+        self.region = Some(Arc::new(RegionRoute::Selection(Box::new(
+            RegionSelection {
+                settings: settings.clone(),
+                store: CatalogueStore::new(cache_dir),
+                manual,
+                #[cfg(feature = "wireguard")]
+                accounts: None,
+            },
+        ))));
         Ok(())
+    }
+
+    /// Only the outer Smart intent carries the local account store. Neither
+    /// the temporary underlay nor the migrated carrier inherits this grant.
+    #[cfg(feature = "wireguard")]
+    pub fn bind_smart_proton(
+        &mut self,
+        root: &Path,
+        cipher: Arc<dyn usque_core::chain_exit::store::ProfileCipher>,
+    ) {
+        if let Some(RegionRoute::Selection(selection)) = self.region.as_mut().and_then(Arc::get_mut)
+            && selection.settings.automatic()
+        {
+            selection.accounts = Some(crate::proton_vpn::regions::Accounts {
+                root: root.into(),
+                cipher,
+            });
+        }
     }
 
     fn on_route(&self, route: Option<RegionRoute>) -> Self {
@@ -162,33 +195,32 @@ impl Selection<'_> {
         let primary: Arc<dyn CatalogueHttp> = Arc::new(network.clone());
         let mirror = Catalogue(network.clone());
         if self.candidates.is_none() {
-            let mut nodes = self
+            if !self.settings.automatic() {
+                return Err(RegionError::MissingHelper);
+            }
+            // Smart reaches this only after confirming a prior manual
+            // download. All refresh traffic, including mirrors, stays on A.
+            downloader
+                .refresh(primary.clone(), &mirror, cancel)
+                .await
+                .map_err(|_| RegionError::DirectoryUnavailable)?;
+            let nodes = self
                 .store
                 .region_candidates(&self.settings.country)
-                .unwrap_or_default();
-            if nodes.is_empty() {
-                // Directory access, including CDN fallback, stays inside A.
-                downloader
-                    .refresh(primary.clone(), &mirror, cancel)
-                    .await
-                    .map_err(|_| RegionError::DirectoryUnavailable)?;
-                nodes = self
-                    .store
-                    .region_candidates(&self.settings.country)
-                    .map_err(|_| RegionError::DirectoryUnavailable)?;
-            }
+                .map_err(|_| RegionError::DirectoryUnavailable)?;
             if nodes.is_empty() {
                 return Err(RegionError::NoNodes);
             }
             self.candidates = Some(nodes.into_iter());
         }
+        // The scheduler consumes this slot even if A could not be opened.
         let node = self
             .candidates
-            .as_mut()
-            .and_then(Iterator::next)
+            .as_ref()
+            .and_then(|nodes| nodes.as_slice().first())
             .ok_or(RegionError::NoNodes)?;
         downloader
-            .prepare_region_node(&node, &self.settings.country, primary, &mirror, cancel)
+            .prepare_region_node(node, &self.settings.country, primary, &mirror, cancel)
             .await
             .map_err(|_| RegionError::HelperUnavailable)
     }
@@ -246,14 +278,16 @@ pub(crate) fn connect<'a>(
     telemetry: &'a ConnectionTelemetry,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = DialResult> + Send + 'a>> {
     Box::pin(async move {
-        let Some(RegionRoute::Selection {
+        telemetry.set_helper_country(None);
+        let Some(RegionRoute::Selection(intent)) = identity.region.as_deref() else {
+            return Err(RegionError::MissingHelper.into());
+        };
+        let RegionSelection {
             settings,
             store,
             manual,
-        }) = identity.region.as_deref()
-        else {
-            return Err(RegionError::MissingHelper.into());
-        };
+            ..
+        } = intent.as_ref();
         if profile.active_region() != Some(settings)
             || profile.chain_enabled()
             || profile.transport != TransportPolicy::Http3
@@ -262,22 +296,21 @@ pub(crate) fn connect<'a>(
         {
             return Err(RegionError::MissingHelper.into());
         }
+        if settings.automatic() {
+            return Box::pin(smart::connect(
+                profile, identity, protector, telemetry, intent,
+            ))
+            .await;
+        }
         let mut selection = Selection {
             settings,
             store,
             manual: manual.as_deref(),
             candidates: None,
         };
-        let mut round = Round::new(settings.automatic());
+        let mut round = Round::new(false);
         let mut last = RegionError::HelperUnavailable;
         while let Some(deadline) = round.next_deadline()? {
-            if selection
-                .candidates
-                .as_ref()
-                .is_some_and(|it| it.len() == 0)
-            {
-                break;
-            }
             if telemetry.startup_is_cancelled() {
                 return Err(TransportError::TunnelClosed);
             }
@@ -352,13 +385,18 @@ pub(crate) fn connect<'a>(
 }
 
 impl Attempt<'_> {
-    async fn run(&self, selection: &mut Selection<'_>) -> DialResult {
+    fn private_profile(&self) -> Profile {
         let mut private = crate::DataPlaneRuntime::headless_profile(self.profile);
         private.exit_region = None;
         private.mesh_inbound = false;
         private.private_network = Default::default();
         private.mtu = crate::chain_mss::WARP_MTU;
         private.proxy.dns_mode = usque_core::ProxyDnsMode::Remote;
+        private
+    }
+
+    async fn run(&self, selection: &mut Selection<'_>) -> DialResult {
+        let private = self.private_profile();
         let mut underlay = None;
         let network = if selection.settings.direct {
             direct::network(
@@ -374,7 +412,7 @@ impl Attempt<'_> {
                 self.protector.clone(),
                 None,
                 Arc::new(GeoDirectPolicy::disabled()),
-                ConnectionTelemetry::default().with_startup_cancellation(self.cancel.clone()),
+                self.telemetry.for_region_underlay(self.cancel.clone()),
             ))
             .await?;
             let network = runtime.internal_network();
@@ -394,12 +432,17 @@ impl Attempt<'_> {
                 "region helper authorization denied".into(),
             ));
         }
-        let (mut tunnel, family) = result?;
-        let verified = self
-            .verify(&mut tunnel, family, &selection.settings.country)
-            .await;
+        self.admit(result?, selection.settings.target_country())
+            .await
+    }
+
+    async fn admit(&self, (mut tunnel, family): Connection, country: Option<&str>) -> DialResult {
+        let verified = self.verify(&mut tunnel, family, country).await;
         if let Err(error) = verified {
             tunnel.shutdown().await;
+            if country.is_none() && error == RegionError::Unverified {
+                return Err(RegionError::WarpUnavailable.into());
+            }
             return Err(error.into());
         }
         Ok((tunnel, family))
@@ -502,10 +545,33 @@ impl Attempt<'_> {
             &telemetry,
         ))
         .await?;
-        if let MasqueTunnel::Http3(h3) = &mut tunnel
-            && h3.finish_region_handshake().await.is_ok()
-        {
-            return Ok((tunnel, family));
+        if let MasqueTunnel::Http3(h3) = &mut tunnel {
+            if self
+                .profile
+                .active_region()
+                .is_some_and(|region| !region.automatic())
+                && let Some(RegionRoute::Relay(helper)) = identity.region.as_deref()
+            {
+                // Keep the helper alive while measuring it, but reserve time
+                // for switching and proving the actual WARP path.
+                let budget = self
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .saturating_sub(Duration::from_secs(8))
+                    .min(Duration::from_secs(3));
+                let observed = tokio::time::timeout(
+                    budget,
+                    Box::pin(probe::helper_country(helper, &self.cancel)),
+                )
+                .await
+                .ok()
+                .flatten();
+                self.telemetry
+                    .set_helper_country(Some(observed.unwrap_or_default()));
+            }
+            if h3.finish_region_handshake().await.is_ok() {
+                return Ok((tunnel, family));
+            }
         }
         tunnel.shutdown().await;
         Err(RegionError::MissingHelper.into())
@@ -515,7 +581,7 @@ impl Attempt<'_> {
         &self,
         tunnel: &mut MasqueTunnel,
         family: AddressFamily,
-        country: &str,
+        country: Option<&str>,
     ) -> Result<(), RegionError> {
         if self.cancel.is_cancelled() || self.generation != self.protector.network_generation() {
             return Err(RegionError::Unverified);

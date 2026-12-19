@@ -385,27 +385,18 @@ impl SocketProtector for WindowsVpnSocketProtector {
         candidates: &[SocketAddr],
         expected_generation: u64,
     ) -> Result<(), String> {
-        if self.proxy_mode.load(Ordering::Acquire) {
-            return NoopSocketProtector
-                .authorize_endpoint_preset_candidates(host, candidates, expected_generation)
-                .await;
-        }
-        if self.preset_hostname.as_deref() != Some(host) {
-            return Err("preset hostname does not match the active policy".to_owned());
-        }
-        let generation = self
-            .egress_generation(expected_generation)?
-            .ok_or_else(|| STALE_GENERATION_REASON.to_owned())?;
-        if let Err(error) = self
-            .agent
-            .set_preset_endpoint_candidates(self.operation_id, host, candidates, generation)
+        self.publish_preset_batch(host, candidates, expected_generation, false)
             .await
-        {
-            return Err(self
-                .handle_socket_setup_error("AUTHORIZE_PRESET_ENDPOINTS", error)
-                .await);
-        }
-        self.verify_generation(expected_generation, generation)
+    }
+
+    async fn authorize_region_preset_candidates(
+        &self,
+        host: &str,
+        candidates: &[SocketAddr],
+        expected_generation: u64,
+    ) -> Result<(), String> {
+        self.publish_preset_batch(host, candidates, expected_generation, true)
+            .await
     }
 
     async fn resolve_endpoint_preset(
@@ -612,6 +603,41 @@ impl SocketProtector for WindowsVpnSocketProtector {
 }
 
 impl WindowsVpnSocketProtector {
+    async fn publish_preset_batch(
+        &self,
+        host: &str,
+        candidates: &[SocketAddr],
+        expected_generation: u64,
+        region_helper: bool,
+    ) -> Result<(), String> {
+        if self.proxy_mode.load(Ordering::Acquire) {
+            return NoopSocketProtector
+                .authorize_endpoint_preset_candidates(host, candidates, expected_generation)
+                .await;
+        }
+        if !region_helper && self.preset_hostname.as_deref() != Some(host) {
+            return Err("preset hostname does not match the active policy".to_owned());
+        }
+        let generation = self
+            .egress_generation(expected_generation)?
+            .ok_or_else(|| STALE_GENERATION_REASON.to_owned())?;
+        if let Err(error) = self
+            .agent
+            .set_preset_endpoint_candidates(
+                self.operation_id,
+                host,
+                candidates,
+                generation,
+                region_helper,
+            )
+            .await
+        {
+            return Err(self
+                .handle_socket_setup_error("AUTHORIZE_PRESET_ENDPOINTS", error)
+                .await);
+        }
+        self.verify_generation(expected_generation, generation)
+    }
     /// Only an acknowledged, fully closed Agent transaction may release the
     /// VPN binding policy. A failed rollback must keep exact-egress checks.
     fn complete_proxy_detach(
@@ -2155,6 +2181,10 @@ impl WindowsVpnRuntime {
         self.monitor.statistics()
     }
 
+    pub(crate) fn region_helper_country(&self) -> Option<String> {
+        self.monitor.tunnel.region_helper_country()
+    }
+
     pub(crate) fn connection_timeline(&self) -> ConnectionTimelineSnapshot {
         self.tunnel.as_ref().map_or_else(
             || self.monitor.connection_timeline(),
@@ -2648,6 +2678,9 @@ impl WindowsVpnRuntime {
                 return Err((tunnel, TransportError::InvalidIdentity.into()));
             };
             plan.preset_endpoint_policy = Some(preset_policy(profile, region.hostname(tier)));
+        }
+        if let Some(tier) = tunnel.endpoint_preset_tier() {
+            crate::desktop_tunnel_plan::apply_smart_preset(&mut plan, profile, tier);
         }
         let startup_lease = match agent
             .prepare(operation_id, plan, &device_lease, state.journal_generation)
@@ -4231,11 +4264,13 @@ impl WindowsAgentClient {
         hostname: &str,
         candidates: &[SocketAddr],
         expected_generation: u64,
+        region_helper: bool,
     ) -> Result<(), WindowsVpnError> {
         let response = self
             .call(agent_request::Payload::SetPresetEndpointCandidates(
                 agent_v1::SetPresetEndpointCandidatesRequest {
                     operation_id: operation_id.to_string(),
+                    region_helper,
                     hostname: hostname.to_owned(),
                     ipv6_candidates: candidates.iter().map(ToString::to_string).collect(),
                     expected_generation,

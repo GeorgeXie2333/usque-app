@@ -3502,6 +3502,8 @@ class UsqueVpnService : VpnService() {
     @Keep
     fun getUnderlyingFamilyMask(): Int = networkMonitor.underlyingFamilyMask()
 
+    fun hasRegionIpv6(): Boolean = networkMonitor.hasRegionIpv6()
+
     @Keep
     fun getUnderlyingNetworkGeneration(): Long = networkMonitor.generation()
 

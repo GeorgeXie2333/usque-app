@@ -171,8 +171,8 @@ class ControlCodec {
     if (profile.exitRegion case final region?) {
       final payload = ControlPayloadWriter()
         ..boolean(1, region.enabled)
-        ..string(2, region.country)
         ..boolean(5, region.direct);
+      if (region.country.isNotEmpty) payload.string(2, region.country);
       if (region.node case final node?) {
         payload.message(
           3,
@@ -994,6 +994,7 @@ Map<String, Object?> _decodeVpnGate(_ProtoReader reader, String kind) {
       12: ('favorite_count', 'u'),
       13: ('source_fetched_at', 's'),
       14: ('node_progress', 'node_progress'),
+      15: ('region_ipv6_available', 'b'),
     },
   };
   final schema = schemas[kind]!;
@@ -3377,6 +3378,7 @@ EngineSnapshot _decodeSnapshot(_ProtoReader reader) {
   L4Snapshot? l4;
   var adsRuleRevision = '';
   String? endpointSource;
+  String? regionHelperCountry;
   var phase = ConnectionPhase.error;
   String? transport;
   String? family;
@@ -3399,6 +3401,8 @@ EngineSnapshot _decodeSnapshot(_ProtoReader reader) {
   while (!reader.isDone) {
     final field = reader.field();
     switch (field.number) {
+      case 25:
+        regionHelperCountry = reader.string(field);
       case 24:
         endpointSource = _emptyToNull(reader.string(field));
       case 23:
@@ -3482,6 +3486,7 @@ EngineSnapshot _decodeSnapshot(_ProtoReader reader) {
   return EngineSnapshot(
     adsRuleRevision: adsRuleRevision,
     endpointSource: endpointSource,
+    regionHelperCountry: regionHelperCountry,
     phase: phase,
     sessionCongestionControl: sessionCongestionControl,
     dataPlane: dataPlane,

@@ -23,15 +23,19 @@ workstation probe notes remain in the
 
 ## Use Proton as a temporary helper / 使用 Proton 作为临时辅助节点
 
-In [WARP exit region](WARP_EXIT_REGION.md), choose **Choose server → Proton VPN**.
-The account connects over a temporary MASQUE session. Select a server or let
-Proton's **Automatic** option choose within the requested country. After the
-target HTTP/3 session switches to local UDP, Usque closes Proton and the
-temporary MASQUE session, then checks the WARP exit before forwarding traffic.
+In [WARP exit region](WARP_EXIT_REGION.md), **Smart** combines the eligible
+servers of all ready accounts, counting each logical server once. A single
+Proton attempt runs alongside the other available sources. For a particular
+account, choose **Choose server → Temporary server → Proton VPN**. Pick a
+server or use **Automatic** across all countries available to that account.
+The helper always connects over temporary MASQUE, leaving the long-lived
+chain preference intact. Smart verifies the final WARP region. Manual mode
+shows the helper's observed country at setup and checks WARP connectivity.
 
-在 [WARP 出口地区](WARP_EXIT_REGION.md)中选择 **手动指定 → 辅助节点 → Proton VPN**。
-通过临时 MASQUE 连接 Proton，可指定服务器或在 Proton 内选“自动”以限定在目标地区内选点。
-目标 HTTP/3 会话切回本机 UDP 后，Usque 关闭 Proton 和临时 MASQUE 会话，核验 WARP 出口后再放行。
+在 [WARP 出口地区](WARP_EXIT_REGION.md)中，**Smart** 合并所有就绪账号的可用服务器，按逻辑服务器去重。
+Proton 同时只尝试一个节点，与其他可用来源并发。要指定账号，请选 **手动指定 → 辅助节点 → Proton VPN**。
+可指定服务器，或选“自动”在该账号可用的所有国家中选服。Proton 始终通过临时 MASQUE 连接，保留长期链式代理的选服偏好。
+Smart 核验最终 WARP 出口地区，手动模式显示辅助链实测地区，迁移后核验 WARP 连通性。
 
 ## Prepare an account / 准备账号
 

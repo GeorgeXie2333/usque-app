@@ -1729,6 +1729,68 @@ mod tests {
     }
 
     #[test]
+    fn smart_inventory_and_manual_observations_have_distinct_wire_states() {
+        let directory = crate::v1::VpnGateDirectory {
+            region_ipv6_available: true,
+            ..Default::default()
+        };
+        assert_eq!(directory.encode_to_vec(), [0x78, 1]);
+        assert!(
+            !crate::v1::VpnGateDirectory::decode(&[][..])
+                .unwrap()
+                .region_ipv6_available
+        );
+        for (location, bytes) in [
+            (None, vec![]),
+            (Some(""), vec![0xca, 1, 0]),
+            (Some("US"), vec![0xca, 1, 2, b'U', b'S']),
+        ] {
+            let snapshot = crate::v1::ConnectionSnapshot {
+                region_helper_country: location.map(str::to_owned),
+                ..Default::default()
+            };
+            assert_eq!(snapshot.encode_to_vec(), bytes);
+            assert_eq!(
+                crate::v1::ConnectionSnapshot::decode(bytes.as_slice()).unwrap(),
+                snapshot
+            );
+        }
+        for malformed in [&[0xca, 1, 2, b'U'][..], &[0xca, 1, 1, 0xff], &[0xc8, 1, 1]] {
+            assert!(crate::v1::ConnectionSnapshot::decode(malformed).is_err());
+        }
+    }
+
+    #[test]
+    fn temporary_preset_grants_are_opt_in_on_both_agent_protocols() {
+        let policy = agent_v1::RegionHelperPolicy {
+            smart_preset: Some(Default::default()),
+            ..Default::default()
+        };
+        assert_eq!(policy.encode_to_vec(), [0x2a, 0]);
+        let update = agent_v1::SetPresetEndpointCandidatesRequest {
+            region_helper: true,
+            ..Default::default()
+        };
+        assert_eq!(update.encode_to_vec(), [0x28, 1]);
+        let mac = agent_v1::MacosEndpointCandidates {
+            region_helper: true,
+            ..Default::default()
+        };
+        assert_eq!(mac.encode_to_vec(), [0x20, 1]);
+        assert!(
+            !agent_v1::SetPresetEndpointCandidatesRequest::decode(&[0x18, 1][..])
+                .unwrap()
+                .region_helper
+        );
+        assert!(
+            !agent_v1::MacosEndpointCandidates::decode(&[0x1a, 0][..])
+                .unwrap()
+                .region_helper
+        );
+        assert!(agent_v1::RegionHelperPolicy::decode(&[0x2a, 2, 0][..]).is_err());
+    }
+
+    #[test]
     fn direct_region_grants_are_separate_append_only_agent_purposes() {
         let legacy = agent_v1::TunnelPlan::decode(&[0x8a, 1, 0][..]).unwrap();
         assert!(legacy.region_helper.is_none());

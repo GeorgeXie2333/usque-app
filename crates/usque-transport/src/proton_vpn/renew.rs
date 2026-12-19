@@ -683,6 +683,9 @@ async fn prepare_with_http(
     }
     let preference = match &profile.proton_server_id {
         Some(id) => (!id.is_empty()).then(|| id.clone()),
+        // An account-only helper is always automatic, even when the same
+        // account has a pinned server in its persistent chain.
+        None if helper_country.is_some() => None,
         None => record.selected_server().map(str::to_owned),
     };
     let pinned = profile
@@ -728,13 +731,18 @@ async fn prepare_with_http(
     let peer = if let Some(id) = selected.as_deref() {
         directory
             .into_iter()
-            .find(|node| node.metadata.id == id)
+            .find(|node| {
+                node.metadata.id == id
+                    && helper_country.is_none_or(|country| {
+                        country.is_empty() || node.metadata.country == country
+                    })
+            })
             .ok_or_else(|| Failure::new("selected_server_unavailable"))?
     } else {
-        // Only Proton's Automatic choice is filtered. An explicit logical
-        // server is always honored and WARP still has to prove the exit.
+        // Manual automatic selection spans the selected account. It still
+        // uses temporary affinity and cannot overwrite a saved chain choice.
         let mut directory = directory;
-        if let Some(country) = helper_country {
+        if let Some(country) = helper_country.filter(|c| !c.is_empty()) {
             directory.retain(|node| node.metadata.country == country);
             if directory.is_empty() {
                 return Err(Failure::new("selected_server_unavailable"));
