@@ -2688,8 +2688,8 @@ fn region_failure_message(error: &TransportError, failure: &TransportFailure) ->
     }
 }
 
-// A round owns its own monotonic budget and handles generation changes.
-// The generic reconnect scheduler must not drop it or start a sixth node.
+// A round owns its own monotonic budget. Only a different physical network
+// can supersede it. Always finish the old helper's cleanup before redialing.
 async fn regional_dial(
     profile: &Profile,
     identity: &MasqueTlsIdentity,
@@ -2698,24 +2698,66 @@ async fn regional_dial(
     cancel: &CancellationToken,
     telemetry: &ConnectionTelemetry,
 ) -> Option<Result<(MasqueTunnel, AddressFamily), TransportError>> {
-    let scoped = telemetry
-        .clone()
-        .with_startup_cancellation(cancel.child_token());
-    let dial = crate::exit_region::connect(profile, identity, protector.clone(), &scoped);
-    tokio::pin!(dial);
+    let mut settle = false;
     loop {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => break,
-            result = &mut dial => return Some(result),
-            batch = io.receive_outgoing_batch() => if batch.is_none() { break; }
+        if !reconnect::wait_for_region_network(
+            protector.as_ref(),
+            profile.ip_policy,
+            io,
+            cancel,
+            settle,
+        )
+        .await
+        {
+            return None;
         }
+        let generation = protector.network_generation();
+        let scoped = telemetry
+            .clone()
+            .with_startup_cancellation(cancel.child_token());
+        let mut dial = crate::exit_region::connect(profile, identity, protector.clone(), &scoped);
+        let result = loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break None,
+                result = &mut dial => break Some(result),
+                batch = io.receive_outgoing_batch() => if batch.is_none() { break None; }
+            }
+        };
+        let Some(result) = result else {
+            scoped.cancel_startup();
+            if let Ok((tunnel, _)) = dial.await {
+                crate::endpoint_race::RaceConnection::shutdown(tunnel).await;
+            }
+            return None;
+        };
+        if generation == protector.network_generation()
+            || result
+                .as_ref()
+                .is_err_and(|error| !region_interrupted(error))
+        {
+            return Some(result);
+        }
+        if let Ok((tunnel, _)) = result {
+            crate::endpoint_race::RaceConnection::shutdown(tunnel).await;
+        }
+        settle = true;
     }
-    scoped.cancel_startup();
-    if let Ok((tunnel, _)) = dial.await {
-        crate::endpoint_race::RaceConnection::shutdown(tunnel).await;
-    }
-    None
+}
+
+fn region_interrupted(error: &TransportError) -> bool {
+    use crate::exit_region::RegionError;
+    matches!(
+        error,
+        TransportError::UnderlyingNetworkChanged
+            | TransportError::TunnelClosed
+            | TransportError::ExitRegion(
+                RegionError::HelperUnavailable
+                    | RegionError::Unverified
+                    | RegionError::WarpUnavailable
+                    | RegionError::Timeout
+            )
+    )
 }
 
 async fn run_initial_transport_supervisor(
@@ -3425,9 +3467,8 @@ async fn pump_active_tunnel(
                 if current == observed_generation {
                     continue;
                 }
-                observed_generation = current;
                 record_migration_network_change(telemetry, active_path);
-                if profile.active_region().is_some() {
+                let current = if regional {
                     network_path.deactivate();
                     // Cancel any old application batch before requesting the
                     // new path. The H3 actor discards closed producers.
@@ -3439,7 +3480,16 @@ async fn pump_active_tunnel(
                         last_path: current_path, attempt: 1, reconnect_count,
                         reason: failure.code.to_string(), failure,
                     });
-                }
+                    if !reconnect::wait_for_region_network(
+                        protector.as_ref(), profile.ip_policy, packet_io, cancellation, true,
+                    ).await {
+                        break ActiveOutcome::Shutdown;
+                    }
+                    protector.network_generation()
+                } else {
+                    current
+                };
+                observed_generation = current;
                 if profile.endpoint.preset_region.is_some()
                     || profile
                         .subscription_endpoint
@@ -3639,6 +3689,11 @@ async fn pump_active_tunnel(
                         );
                         continue;
                     }
+                    let packet = if regional {
+                        crate::chain_mss::clamp_regional_ipv6(packet)
+                    } else {
+                        packet
+                    };
                     allowed
                         .push_back(packet)
                         .expect("filtering cannot grow a bounded packet batch");
@@ -3661,6 +3716,11 @@ async fn pump_active_tunnel(
                                 );
                                 continue;
                             }
+                            let packet = if regional {
+                                crate::chain_mss::clamp_regional_ipv6(packet)
+                            } else {
+                                packet
+                            };
                             allowed
                                 .push_back(packet)
                                 .expect("filtering cannot grow a bounded packet batch");

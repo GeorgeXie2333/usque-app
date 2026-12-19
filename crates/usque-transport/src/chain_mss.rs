@@ -1,10 +1,24 @@
-//! TCP SYN sizing for UDP exits nested inside CONNECT-IP. The private
-//! WARP stack has the same MTU over HTTP/2 and HTTP/3.
+//! TCP SYN sizing for UDP exits nested inside CONNECT-IP and for IPv6
+//! connections on a WARP session rebound from a regional helper.
 //! Interface MTU and non-TCP datagrams retain their existing semantics.
 use bytes::Bytes;
 use usque_core::chain_exit::ChainProtocol;
 
 pub(crate) const WARP_MTU: u16 = 1280;
+
+/// The local QUIC probe measures the outer path. It cannot establish the
+/// return budget inside the remote WARP network after a regional handoff.
+/// Full 1160-byte IPv6 packets were lost there while 1120-byte packets
+/// arrived intact. Limit TCP segmentation without lowering the IPv6 MTU.
+const REGIONAL_IPV6_TCP_BUDGET: u16 = 1120;
+
+pub(crate) fn clamp_regional_ipv6(packet: Bytes) -> Bytes {
+    if packet.first().is_some_and(|byte| byte >> 4 == 6) {
+        clamp(packet, Some(REGIONAL_IPV6_TCP_BUDGET))
+    } else {
+        packet
+    }
+}
 
 /// Bound the complete inner IP packet, including peer-side WireGuard padding.
 /// The OpenVPN reserve covers the supported CBC/SHA512 maximum (opcode/peer ID,

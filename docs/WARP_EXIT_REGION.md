@@ -89,8 +89,10 @@ application bypass to fix a loop. A failed MASQUE attempt never switches to dire
 - In **Profiles**, edit [a scene](SCENARIOS.md) to save the Smart country
   or manual helper reference and applicable direct option. Observations and
   the Smart winner are ephemeral. Applying a scene keeps the global entry switches.
-- On a network change, forwarding pauses while Usque moves the current H3 session
-  and checks WARP again. Smart rechecks the region. Manual keeps the original
+- On a network change, forwarding pauses. If Wi-Fi disconnects before mobile
+  data is ready, Usque waits for a usable network without consuming helper
+  attempts. It then tries to move the current H3 session and checks WARP
+  again. Smart rechecks the region. Manual keeps the original
   helper observation. A failed migration or check, or loss of the session, starts
   a new round. Manual then measures the same helper again. **Disconnect** cancels
   recovery. After exhaustion choose **Connect** to retry.
@@ -156,5 +158,6 @@ Smart 同时启动所有可用来源。即使最后由其他来源胜出，也�
   若原来的 CONNECT-IP 设置依赖链式代理提供解析，关闭地区模式时会询问是否恢复该代理。
 - 在**配置**中编辑[场景](SCENARIOS.md)，可保存 Smart 的目标地区，或手动辅助节点引用和适用的直连选项。
   场景不保存实测地区或 Smart 自动选中的节点，应用场景保留全局入口开关。
-- 换网时暂停 WARP 转发，优先迁移原 H3 会话并复核 WARP 连通性。Smart 同时复核目标地区，手动模式保留建连时的观测值。
+- 换网时暂停 WARP 转发。如果 Wi-Fi 已断开而蜂窝网络尚未就绪，Usque 会等待网络恢复，期间不消耗辅助节点尝试次数。
+  网络就绪后优先迁移原 H3 会话并复核 WARP 连通性。Smart 同时复核目标地区，手动模式保留建连时的观测值。
   迁移或复核失败、原会话丢失时重新执行完整流程，手动模式重新测量同一辅助节点。主动断开会取消恢复。本轮耗尽后需手动重新连接。

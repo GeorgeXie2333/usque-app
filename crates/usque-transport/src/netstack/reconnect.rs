@@ -4,6 +4,48 @@ use crate::socket::PhysicalNetworkSnapshot;
 
 use usque_core::recovery::{NETWORK_SETTLE, RETRY_INTERVAL};
 
+/// A region round consumes a limited set of helpers. A known gap between
+/// physical networks must not spend those attempts. Keep draining the TUN
+/// without forwarding any application traffic while the path is unverified.
+pub(super) async fn wait_for_region_network(
+    protector: &dyn SocketProtector,
+    policy: IpPolicy,
+    packet_io: &mut PacketIo,
+    cancellation: &CancellationToken,
+    mut settle: bool,
+) -> bool {
+    let Some(mut network) = protector.subscribe_physical_network() else {
+        return !cancellation.is_cancelled();
+    };
+    let ready = async {
+        loop {
+            let usable = network.borrow_and_update().usable_for(policy);
+            // Platforms without an availability signal still perform the
+            // normal generation, address-family and socket protection checks.
+            if usable.is_none() || (usable == Some(true) && !settle) {
+                return;
+            }
+            tokio::select! {
+                biased;
+                changed = network.changed() => {
+                    if changed.is_err() { return; }
+                    settle = true;
+                }
+                _ = tokio::time::sleep(NETWORK_SETTLE), if usable == Some(true) => return,
+            }
+        }
+    };
+    tokio::pin!(ready);
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return false,
+            _ = &mut ready => return true,
+            batch = packet_io.receive_outgoing_batch() => if batch.is_none() { return false; },
+        }
+    }
+}
+
 pub(super) struct ReconnectSchedule {
     network: Option<watch::Receiver<PhysicalNetworkSnapshot>>,
     observed: Option<PhysicalNetworkSnapshot>,

@@ -1,6 +1,7 @@
 //! Production pump, scripted migration replies, and memory-only packet queues.
 use super::*;
 use crate::h3::regression_tests::scripted_tunnel_with_generation;
+use crate::socket::{PhysicalNetworkAvailability as Availability, PhysicalNetworkSnapshot};
 
 struct Physical(AtomicU64);
 impl SocketProtector for Physical {
@@ -160,17 +161,50 @@ async fn pump_publishes_only_confirmed_migrations_and_blocks_superseded_paths() 
 
 #[tokio::test(start_paused = true)]
 async fn region_change_waits_for_the_probe_and_never_releases_a_stale_path() {
-    region_path_change(false).await;
+    region_path_change(Handover::Online).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn regional_startup_cannot_admit_a_batch_queued_on_a_previous_generation() {
-    region_path_change(true).await;
+    region_path_change(Handover::BeforePump).await;
 }
 
-async fn region_path_change(before_pump: bool) {
+#[tokio::test(start_paused = true)]
+async fn regional_handover_keeps_the_carrier_until_cellular_is_ready() {
+    region_path_change(Handover::Gap).await;
+}
+
+enum Handover {
+    BeforePump,
+    Online,
+    Gap,
+}
+
+struct Mobile(watch::Sender<PhysicalNetworkSnapshot>);
+
+impl SocketProtector for Mobile {
+    fn protect(&self, _: crate::socket::SocketHandle) -> Result<(), String> {
+        panic!("scripted handover must not open system sockets")
+    }
+    fn network_generation(&self) -> Option<u64> {
+        Some(self.0.borrow().generation)
+    }
+    fn subscribe_physical_network(&self) -> Option<watch::Receiver<PhysicalNetworkSnapshot>> {
+        Some(self.0.subscribe())
+    }
+}
+
+async fn region_path_change(handover: Handover) {
+    let before_pump = matches!(handover, Handover::BeforePump);
+    let online = |generation| PhysicalNetworkSnapshot {
+        generation,
+        availability: Availability::Online {
+            ipv4: true,
+            ipv6: false,
+        },
+    };
     let (tunnel, mut actor) = scripted_tunnel_with_generation(Some(1));
-    let physical = Arc::new(Physical(AtomicU64::new(1)));
+    let physical = Arc::new(Mobile(watch::channel(online(1)).0));
     let network_path = ActiveNetworkPath::default();
     let cancel = CancellationToken::new();
     let path = runtime_path(Transport::Http3, AddressFamily::Ipv4);
@@ -193,7 +227,7 @@ async fn region_path_change(before_pump: bool) {
     );
     let app_data = tests::test_ipv4_packet(3);
     if before_pump {
-        physical.0.store(2, Ordering::SeqCst);
+        physical.0.send_replace(online(2));
         packets
             .send(OutboundPacket::Shared(app_data.clone()), app_data.len())
             .await
@@ -248,10 +282,35 @@ async fn region_path_change(before_pump: bool) {
         assert!(actor.take_outgoing().is_none());
     } else {
         assert!(network_path.generation(Some(1)).is_some());
-        physical.0.store(2, Ordering::SeqCst);
+        if matches!(handover, Handover::Gap) {
+            physical.0.send_replace(PhysicalNetworkSnapshot {
+                generation: 2,
+                availability: Availability::Offline,
+            });
+            assert!(
+                timeout(Duration::from_secs(5), actor.migration_request())
+                    .await
+                    .is_err()
+            );
+            assert!(matches!(
+                *health.borrow(),
+                RuntimeHealth::Reconnecting { .. }
+            ));
+            assert!(actor.take_outgoing().is_none());
+            physical.0.send_replace(online(3));
+        } else {
+            physical.0.send_replace(online(2));
+        }
     }
     let (generation, reply) = actor.migration_request().await;
-    assert_eq!(generation, 2);
+    assert_eq!(
+        generation,
+        if matches!(handover, Handover::Gap) {
+            3
+        } else {
+            2
+        }
+    );
     assert_eq!(network_path.generation(Some(1)), None);
     assert!(matches!(
         *health.borrow(),
@@ -265,7 +324,7 @@ async fn region_path_change(before_pump: bool) {
     }
     reply
         .send(H3MigrationResult::Promoted {
-            network_generation: 2,
+            network_generation: generation,
         })
         .unwrap();
     let (batch, _completion) = timeout(Duration::from_secs(1), async {
@@ -281,19 +340,19 @@ async fn region_path_change(before_pump: bool) {
     let check = batch.front().unwrap();
     assert_ne!(check, &app_data);
     assert_eq!(&check[16..20], &[1, 1, 1, 1]);
-    assert_eq!(network_path.generation(Some(2)), None);
+    assert_eq!(network_path.generation(Some(generation)), None);
     assert!(matches!(
         *health.borrow(),
         RuntimeHealth::Reconnecting { .. }
     ));
     // Another switch invalidates the outstanding result. Only a full
     // re-establishment can admit application packets on this network.
-    physical.0.store(3, Ordering::SeqCst);
+    physical.0.send_replace(online(generation + 1));
     let result = timeout(Duration::from_secs(1), task)
         .await
         .unwrap()
         .unwrap();
     assert!(matches!(result, ActiveOutcome::Reconnect(_)));
     assert!(actor.take_outgoing().is_none());
-    assert_eq!(network_path.generation(Some(3)), None);
+    assert_eq!(network_path.generation(Some(generation + 1)), None);
 }

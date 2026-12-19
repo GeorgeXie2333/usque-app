@@ -225,13 +225,18 @@ pub(crate) async fn verify(
                     let data = out.ok_or(RegionError::Unverified)?;
                     let port = trace_port(&data, v6, false).ok_or(RegionError::Unverified)?;
                     if *local.get_or_insert(port) != port { return Err(RegionError::Unverified); }
+                    // This private stack runs before the ordinary packet pump
+                    // starts. Its IPv6 HTTPS check needs the same TCP limit.
+                    let data = crate::chain_mss::clamp_regional_ipv6(data);
                     send.send_packet(&data).await.map_err(|_| RegionError::Unverified)?;
                 }
                 data = recv.receive_packet() => {
                     let data = data.map_err(|_| RegionError::Unverified)?;
-                    if local.is_some() && trace_port(&data, v6, true) == local
-                        && !pipe.tx.send_owned_checked(data).await {
-                        return Err(RegionError::Unverified);
+                    if local.is_some() && trace_port(&data, v6, true) == local {
+                        let data = crate::chain_mss::clamp_regional_ipv6(data);
+                        if !pipe.tx.send_owned_checked(data).await {
+                            return Err(RegionError::Unverified);
+                        }
                     }
                 }
             }

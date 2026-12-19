@@ -224,6 +224,95 @@ fn packets() -> (TrackedSender<OutboundPacket>, PacketIo) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn regional_wait_drains_traffic_until_a_compatible_network_settles() {
+    let network = Network(watch::channel(snapshot(1, Availability::Offline)).0);
+    let (sender, mut io) = packets();
+    let cancel = CancellationToken::new();
+    let wait =
+        reconnect::wait_for_region_network(&network, IpPolicy::Ipv4Only, &mut io, &cancel, false);
+    tokio::pin!(wait);
+    let data = tests::test_ipv4_packet(8);
+    sender
+        .send(OutboundPacket::Shared(data.clone()), data.len())
+        .await
+        .unwrap();
+    assert!(timeout(Duration::from_secs(5), &mut wait).await.is_err());
+    // The queue holds one packet. A second send proves it was drained.
+    sender
+        .send(OutboundPacket::Shared(data.clone()), data.len())
+        .await
+        .unwrap();
+    network.0.send_replace(snapshot(
+        2,
+        Availability::Online {
+            ipv4: false,
+            ipv6: true,
+        },
+    ));
+    assert!(timeout(Duration::from_secs(2), &mut wait).await.is_err());
+    network.0.send_replace(snapshot(
+        3,
+        Availability::Online {
+            ipv4: true,
+            ipv6: true,
+        },
+    ));
+    assert!(timeout(Duration::from_millis(50), &mut wait).await.is_err());
+    network.0.send_replace(snapshot(4, Availability::Offline));
+    assert!(timeout(Duration::from_secs(1), &mut wait).await.is_err());
+    network.0.send_replace(snapshot(
+        5,
+        Availability::Online {
+            ipv4: true,
+            ipv6: false,
+        },
+    ));
+    let started = Instant::now();
+    assert!(wait.await);
+    assert_eq!(started.elapsed(), usque_core::recovery::NETWORK_SETTLE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn regional_wait_stops_on_disconnect_and_does_not_require_an_observer() {
+    let network = Network(watch::channel(snapshot(1, Availability::Offline)).0);
+    let (_sender, mut io) = packets();
+    let cancel = CancellationToken::new();
+    let wait = reconnect::wait_for_region_network(&network, IpPolicy::Auto, &mut io, &cancel, true);
+    tokio::pin!(wait);
+    assert!(timeout(Duration::from_secs(1), &mut wait).await.is_err());
+    cancel.cancel();
+    assert!(!wait.await);
+
+    let (_sender, mut io) = packets();
+    let cancel = CancellationToken::new();
+    let now = Instant::now();
+    network.0.send_replace(snapshot(2, Availability::Unknown));
+    assert!(
+        reconnect::wait_for_region_network(&network, IpPolicy::Auto, &mut io, &cancel, true,).await
+    );
+    assert_eq!(now, Instant::now());
+}
+
+#[test]
+fn superseded_region_attempt_cannot_hide_security_or_cleanup_failures() {
+    use crate::exit_region::RegionError;
+    assert!(region_interrupted(
+        &TransportError::UnderlyingNetworkChanged
+    ));
+    assert!(region_interrupted(&RegionError::HelperUnavailable.into()));
+    for error in [
+        TransportError::EndpointPinMismatch,
+        TransportError::Http3ConnectRejected(403),
+        TransportError::SocketProtection("denied".into()),
+        RegionError::Cleanup.into(),
+        RegionError::MissingHelper.into(),
+        RegionError::WrongCountry.into(),
+    ] {
+        assert!(!region_interrupted(&error));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn offline_keeps_one_second_retries_for_two_hours_and_network_event_accelerates() {
     let network = Network(watch::channel(snapshot(1, Availability::Offline)).0);
     let mut schedule = reconnect::ReconnectSchedule::new(&network, IpPolicy::Auto);

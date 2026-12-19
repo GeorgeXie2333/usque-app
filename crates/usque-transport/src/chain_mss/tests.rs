@@ -83,6 +83,35 @@ fn mss(p: &[u8]) -> Option<u16> {
 }
 
 #[test]
+fn regional_ipv6_caps_both_syn_directions_without_touching_other_traffic() {
+    for flags in [2, 18, 0xc2] {
+        for extension in [false, true] {
+            for options in [&[2, 4, 4, 196][..], &[]] {
+                let original = syn(true, options, flags, extension, b"fast open");
+                let bounded = clamp_regional_ipv6(original);
+                assert_eq!(mss(&bounded), Some(if extension { 1052 } else { 1060 }));
+                assert!(checksum_valid(&bounded));
+                assert!(bounded.ends_with(b"fast open"));
+                assert_eq!(clamp_regional_ipv6(bounded.clone()), bounded);
+            }
+        }
+    }
+
+    let mut udp = syn(true, &[2, 4, 4, 196], 2, false, &[]).to_vec();
+    udp[6] = 17;
+    for original in [
+        syn(false, &[2, 4, 5, 180], 2, false, &[]),
+        syn(true, &[2, 4, 3, 132], 2, false, &[]),
+        syn(true, &[], 16, false, b"ack"),
+        Bytes::from(udp),
+    ] {
+        let output = clamp_regional_ipv6(original.clone());
+        assert_eq!(output, original);
+        assert_eq!(output.as_ptr(), original.as_ptr());
+    }
+}
+
+#[test]
 fn budgets_include_outer_headers_crypto_and_wireguard_peer_padding() {
     for v6 in [false, true] {
         let outer = if v6 { 48 } else { 28 };

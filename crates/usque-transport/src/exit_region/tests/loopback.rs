@@ -376,6 +376,14 @@ async fn serve_masque(
                     };
                     if let Some(send) = send_peer.take() {
                         assert_eq!(&wire[tcp + 2..tcp + 4], &addr.port().to_be_bytes());
+                        if addr.is_ipv6() {
+                            use smoltcp::wire::{Ipv6Packet, TcpPacket, TcpRepr};
+                            let ip = Ipv6Packet::new_checked(&wire[2..n]).unwrap();
+                            let segment = TcpPacket::new_checked(&wire[tcp..n]).unwrap();
+                            let syn = TcpRepr::parse(&segment, &ip.src_addr().into(),
+                                &ip.dst_addr().into(), &Default::default()).unwrap();
+                            assert!(syn.max_seg_size.is_some_and(|mss| mss <= 1060));
+                        }
                         let port = u16::from_be_bytes([wire[tcp], wire[tcp + 1]]);
                         send.send(SocketAddr::new(client.parse().unwrap(), port)).unwrap();
                     }

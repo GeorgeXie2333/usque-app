@@ -30,9 +30,19 @@ driver outlives the cancellation of the startup race. Manual mode measures
 the helper once per attempt before rebinding and requires a working WARP
 path afterward, with no country constraint.
 
-On later physical migration, the packet pump suspends application delivery
-and waits for both promotion and a fresh exit check on the current generation.
-Failure closes the unverified path and restarts the full regional setup.
+The outer QUIC probe measures the path to the WARP peer. A regional IPv6
+return path can lose full-size TCP segments even after that probe succeeds.
+The regional packet pump and its private HTTPS check cap TCP MSS on SYN and
+SYN-ACK to fit a 1120-byte IPv6 packet (1060 bytes of MSS with standard
+headers). This leaves the interface MTU, UDP, IPv4 and ordinary WARP unchanged.
+
+On a physical network change the packet pump suspends application delivery.
+If the platform reports a gap between networks, Usque waits for a usable
+network to settle before attempting migration or spending a helper attempt.
+Delivery resumes only after promotion and a fresh exit check on the current
+network. A failed migration or check triggers full regional setup. A new
+network can supersede a round after the previous helper has shut down.
+Authentication, socket protection and cleanup failures still stop the round.
 
 ## Ownership and resource bounds
 

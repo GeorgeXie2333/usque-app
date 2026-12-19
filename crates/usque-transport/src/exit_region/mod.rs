@@ -376,6 +376,11 @@ pub(crate) fn connect<'a>(
             if telemetry.startup_is_cancelled() {
                 return Err(TransportError::TunnelClosed);
             }
+            // The next physical path needs its own underlay and selection
+            // budget. A superseded attempt says nothing about this helper.
+            if generation != protector.network_generation() {
+                return Err(TransportError::UnderlyingNetworkChanged);
+            }
             if Instant::now() >= attempt.deadline {
                 last = RegionError::Timeout;
             }
