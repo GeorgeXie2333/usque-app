@@ -351,7 +351,7 @@ Verify compression, native-library hashes, extraction settings, ELF/ZIP alignmen
 and the build-only signer when comparing local packaging changes. Debug packaging
 retains its existing behavior.
 
-Kotlin compiler warnings and Android lint warnings are errors. ktlint is pinned through `org.jlleitschuh.gradle.ktlint` `14.2.0` and ktlint `1.8.0`.
+Kotlin compiler warnings and Android lint warnings are errors. ktlint is pinned through `org.jlleitschuh.gradle.ktlint` `15.0.1` and ktlint `1.8.0`.
 
 ### Python tooling
 
