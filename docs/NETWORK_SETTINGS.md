@@ -28,6 +28,20 @@ GEO 校验在内存中保留一份已解析规则，每次保存仍读取规则�
 未变时复用，规则变化、损坏或缺失时重新校验或拒绝保存。当前 DNS 防绕过检查、
 配置锁、临时文件同步及原子替换保持不变。
 
+## WARP exit region / WARP 出口地区
+
+[WARP exit region](WARP_EXIT_REGION.md) is a shared setting also owned by
+scenes. Changing the active requirement, helper or access method requires
+a reconnect. The engine derives one H3 CONNECT-IP connection from the saved
+profile and temporarily uses remote proxy DNS when edge resolution requires L4.
+The confirmation covers these overrides and turning off a long-lived chain.
+Switching the region off restores the saved preferences. Failure to apply a
+regional exit cannot trigger automatic rollback to another exit.
+
+[WARP 出口地区](WARP_EXIT_REGION.md)可按场景保存。更改生效中的地区、辅助节点或接入方式时需要重连。
+确认后临时使用单条 H3 CONNECT-IP，必要时切换代理 DNS，并停用长期链式代理。
+关闭地区模式会恢复已保存的偏好，核验失败不会自动回到其他出口。
+
 ## Parallel MASQUE connections
 
 Open **Advanced network settings → MASQUE multiplexed connections**, enter **1–8** (default
@@ -615,6 +629,31 @@ session ID so it cannot finish a later session. Android drains older settings
 writes before acknowledging the stop, resets native settings and diagnostic
 state, and releases the service binding after the local wipe.
 
+Desktop reset checks the host catalogue and outstanding cloud operations
+before stopping the session. It waits for platform recovery before replacing
+the configuration or deleting credentials. A storage failure can leave
+partial work after the configuration has been replaced. The Engine records
+the affected account IDs before replacement and keeps the host index until
+its tokens are removed. To finish interrupted cleanup, confirm Clear All Data
+again. Startup and read-only receipt queries do not resume deletion. Each
+Engine instance remembers up to 1,024 successful reset IDs. At capacity,
+restart the Engine before issuing another reset with a new ID.
+
+For a custom desktop configuration, the Engine keeps auxiliary files under
+`<config>.usque-data` and downloaded rules under `<config>.usque-cache`.
+When upgrading, keep the old directory accessible. The Engine imports only
+referenced chain profiles, matching provider records, selected subscriptions
+and applicable rule data. Check the imported subscription URLs before
+re-enabling automatic refresh. Unrelated files and original shared copies
+remain in place. Review any old copies before removing them manually.
+`--validate-only` checks migrations in memory and never writes a backup.
+
+On Linux and macOS, new encrypted profile records use an OS vault key for
+the canonical data directory. Keep the directory at its original path.
+Clearing one store retires its key and preserves the older per-user key
+needed for legacy records and proxy recovery. A locked vault or an
+authentication failure never triggers creation of a replacement key.
+
 The updater holds file ownership through download, verification, publication
 and cleanup. A late publication after reset is discarded before a later download
 can reuse the same path. Stream, HTTP and file cleanup run independently; cleanup
@@ -922,8 +961,12 @@ The internal Agent capability `protected_tunnel_replacement` supports changing
 an operation while its applied Kill Switch is enabled. `ReplaceTunnel` checks
 the authenticated owner, device lease and journal generation, then installs a
 persistent WFP guard before restoring the old operation and preparing the new
-one. The guard has its own provider and sublayer. Journal schema 7 retains the
-replacement record introduced in schema 5 outside ordinary cleanup steps.
+one. The guard has its own provider and sublayer. Ordinary journals use schema
+7 and retain the replacement record introduced in schema 5 outside ordinary
+cleanup steps. A [staged secondary adapter](windows-lifecycle.md#restricted-device-recovery)
+requires schema 8. A [Windows application session](DESKTOP_PER_APP.md)
+uses schema 9 on the primary adapter. Either blocks replacement until
+retirement. Lists and session consent are separate from network settings.
 Compatible schemas 2–6 migrate conservatively without inventing replacement or
 preset authorization; older Agents reject newer journal schemas.
 

@@ -83,6 +83,9 @@ pub enum Command {
     Close,
     /// Abort a connection. Callers must not replay already accepted bytes.
     Abort,
+    /// Send FIN but keep the socket owned by the reader. The owner must
+    /// eventually send Close or Abort, or close its one-shot listener.
+    ShutdownWrite,
 }
 
 impl Debug for Command {
@@ -102,6 +105,7 @@ impl Debug for Command {
             Self::Send { buf } => f.debug_struct("Send").field("buf_len", &buf.len()).finish(),
             Self::Close => f.write_str("Close"),
             Self::Abort => f.write_str("Abort"),
+            Self::ShutdownWrite => f.write_str("ShutdownWrite"),
         }
     }
 }

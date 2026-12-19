@@ -5,7 +5,11 @@ fn local_pair() -> (MacAgentClient, UnixStream) {
     let peer = darwin_fd::peer_identity(&socket).unwrap();
     let client = MacAgentClient {
         socket: Arc::new(socket),
-        connection: Arc::new(Mutex::new(Some(Connection { peer, sequence: 0 }))),
+        connection: Arc::new(Mutex::new(Some(Connection {
+            peer,
+            sequence: 0,
+            capacity_log: Default::default(),
+        }))),
     };
     (client, server)
 }
@@ -276,6 +280,71 @@ async fn cancelling_a_sent_dial_releases_the_late_lease_and_preserves_the_owner(
 
 #[tokio::test]
 async fn failed_endpoint_dial_preserves_owner_for_status_and_disconnect() {
+    refused_socket_preserves_owner(dial(), p::MacosFailure::EndpointUnreachable as i32).await;
+}
+
+#[tokio::test]
+async fn tunnel_rejections_preserve_the_vpn_owner() {
+    for purpose in [
+        p::MacosSocketPurpose::TunnelEdge,
+        p::MacosSocketPurpose::TunnelOrigin,
+    ] {
+        let socket = Operation::CreateSocket(p::MacosSocketRequest {
+            fence: Some(p::MacosFence::default()),
+            remote_endpoint: "192.0.2.2:7844".into(),
+            protocol: 17,
+            purpose: purpose as i32,
+        });
+        refused_socket_preserves_owner(socket, 17).await;
+    }
+}
+
+#[test]
+fn repeated_unmodified_status_does_not_revoke_tunnel_sockets() {
+    use usque_transport::SocketProtector;
+    let (client, _socket) = local_pair();
+    let fence = p::MacosFence {
+        network: 1,
+        ..Default::default()
+    };
+    let network = p::PhysicalNetworkInfo {
+        generation: 1,
+        interfaces: vec![p::PhysicalInterface {
+            address_family_mask: 1,
+            dns_servers: vec!["127.0.0.1:53".into()],
+            ..Default::default()
+        }],
+    };
+    let protector =
+        crate::macos_socket::MacSocketProtector::new(client, fence.clone(), &network, vec![], None)
+            .unwrap();
+    let observation = protector.subscribe_physical_network().unwrap();
+    let mut status = p::MacosPlatformStatus {
+        fence: Some(fence),
+        physical_network: Some(network),
+        ..Default::default()
+    };
+    assert!(protector.observe(&status));
+    assert!(!observation.has_changed().unwrap());
+    status.physical_network.as_mut().unwrap().generation = 2;
+    assert!(!protector.observe(&status));
+    assert!(observation.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn direct_capacity_rejection_preserves_owner_for_status_and_disconnect() {
+    let direct = Operation::CreateSocket(p::MacosSocketRequest {
+        fence: Some(p::MacosFence::default()),
+        remote_endpoint: "192.0.2.53:53".into(),
+        protocol: 17,
+        purpose: p::MacosSocketPurpose::Direct as i32,
+        ..Default::default()
+    });
+    // Freeze the appended socket-capacity failure number on the wire.
+    refused_socket_preserves_owner(direct, 16).await;
+}
+
+async fn refused_socket_preserves_owner(operation: Operation, failure: i32) {
     let (client, socket) = local_pair();
     let server = std::thread::spawn(move || {
         assert!(matches!(
@@ -283,7 +352,7 @@ async fn failed_endpoint_dial_preserves_owner_for_status_and_disconnect() {
                 &socket,
                 1,
                 p::MacosAgentResponse {
-                    failure: p::MacosFailure::EndpointUnreachable as i32,
+                    failure,
                     payload: None,
                 }
             ),
@@ -321,12 +390,12 @@ async fn failed_endpoint_dial_preserves_owner_for_status_and_disconnect() {
         socket
     });
 
-    let err = client.clone().request(dial()).await.unwrap_err();
+    let err = client.clone().request(operation).await.unwrap_err();
     assert_eq!(
         err.get_ref()
             .and_then(|e| e.downcast_ref::<AgentFailure>())
-            .map(|e| e.0),
-        Some(p::MacosFailure::EndpointUnreachable)
+            .map(|e| e.0 as i32),
+        Some(failure)
     );
     client.status().await.unwrap();
     client
@@ -392,9 +461,70 @@ async fn rejected_probe_lease_preserves_owner_for_status() {
 }
 
 #[tokio::test]
+async fn a_capacity_error_with_a_descriptor_is_a_protocol_failure() {
+    let (client, socket) = local_pair();
+    let server = std::thread::spawn(move || {
+        let (id, _) = receive_request(&socket, 1);
+        let fd: OwnedFd = fs::File::open("/dev/null").unwrap().into();
+        send_reply(
+            &socket,
+            id,
+            p::MacosAgentResponse {
+                failure: p::MacosFailure::SocketCapacity as i32,
+                payload: None,
+            },
+            Some(&fd),
+        );
+        socket
+    });
+    assert_eq!(
+        client.request(dial()).await.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(client.connection.lock().unwrap().is_none());
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn protocol_and_guard_failures_still_close_the_owner_connection() {
     for (operation, failure, payload) in [
+        (
+            Operation::ReleaseSocket(Default::default()),
+            p::MacosFailure::Unspecified,
+            Some(Payload::Status(Default::default())),
+        ),
+        (
+            Operation::Status(p::Empty {}),
+            p::MacosFailure::Unspecified,
+            Some(Payload::Status(Default::default())),
+        ),
         (dial(), p::MacosFailure::RecoveryIncomplete, None),
+        (dial(), p::MacosFailure::ProbeRejected, None),
+        (dial(), p::MacosFailure::TunnelRejected, None),
+        (dial(), p::MacosFailure::OwnershipConflict, None),
+        (dial(), p::MacosFailure::NetworkChanged, None),
+        (dial(), p::MacosFailure::Journal, None),
+        (
+            Operation::ReleaseSocket(Default::default()),
+            p::MacosFailure::RecoveryIncomplete,
+            None,
+        ),
+        (dial(), p::MacosFailure::PfIncompatible, None),
+        (
+            Operation::Status(p::Empty {}),
+            p::MacosFailure::SocketCapacity,
+            None,
+        ),
+        (
+            Operation::ReleaseSocket(Default::default()),
+            p::MacosFailure::SocketCapacity,
+            None,
+        ),
+        (
+            dial(),
+            p::MacosFailure::SocketCapacity,
+            Some(Payload::Empty(p::Empty {})),
+        ),
         (dial(), p::MacosFailure::StaleFence, None),
         (
             Operation::Status(p::Empty {}),
@@ -433,6 +563,10 @@ async fn protocol_and_guard_failures_still_close_the_owner_connection() {
             );
         }
         assert!(client.connection.lock().unwrap().is_none());
+        assert_eq!(
+            client.status().await.unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
         server.join().unwrap();
     }
 }

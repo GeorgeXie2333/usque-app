@@ -5,12 +5,14 @@ pub mod diagnostics_contract_generated;
 pub mod endpoint_subscriptions;
 pub mod endpoints;
 pub mod exit_probe;
+pub mod exit_region;
 pub mod failure;
 pub mod geo_rules;
 pub mod identity;
 pub mod l4;
 pub mod linux_release;
 pub mod network_settings;
+pub mod per_app;
 pub mod proton_vpn;
 pub mod reconfigure;
 pub mod recovery;
@@ -63,6 +65,11 @@ pub use identity::{
 pub use l4::{
     L4PerformanceSnapshot, L4QueueSnapshot, L4ReceiveInterval, L4ReceiveSnapshot, L4Snapshot,
     L4WaitSnapshot, NativeBuildInfo,
+};
+pub use per_app::{
+    MAX_PER_APP_ENTRIES, MAX_PER_APP_PATH_BYTES, MAX_PER_APP_SETTINGS_BYTES,
+    PER_APP_SCHEMA_VERSION, PerAppDraft, PerAppError, PerAppMode, PerAppPathStyle,
+    PerAppProxySettings, PerAppProxyStore, normalize_app_path,
 };
 pub use reconfigure::{ReconfigureClass, classify_reconfigure};
 pub use registration::{

@@ -2,6 +2,18 @@
 const Map<String, String> kThCatalog = <String, String>{
   'dns_doh_url': 'URL ของ DoH',
   'dns_invalid_doh_url': 'ป้อน URL HTTPS ของ DNS ที่ถูกต้อง',
+  'zt_mesh_inbound': 'อนุญาตการเชื่อมต่อ WARP-to-WARP ขาเข้า',
+  'zt_mesh_hint':
+      'เฉพาะช่วง IP เริ่มต้นของ Mesh เมื่อใช้การตั้งค่าจะเชื่อมต่อใหม่',
+  'zt_mesh_warning':
+      'อุปกรณ์อื่นในองค์กรอาจเข้าถึงบริการในอุปกรณ์นี้ผ่าน Cloudflare ด้วย TCP, UDP และ ping โปรดตรวจสอบไฟร์วอลล์และนโยบายองค์กรก่อน',
+  'zt_private_title': 'เครือข่ายส่วนตัว Zero Trust',
+  'zt_private_help':
+      'สำหรับบัญชีนี้ ให้กรอก CIDR ส่วนตัว หรือส่วนท้ายโดเมนและ IP ของ DNS ส่วนตัวหนึ่งรายการต่อบรรทัด ล้างเพื่อปิด จะไม่ลองใหม่ผ่าน DNS สาธารณะ',
+  'zt_private_requires':
+      'ต้องเปิด VPN, CONNECT-IP, Kill Switch และ DNS ในอุโมงค์ พร้อมปิดพร็อกซีแบบลูกโซ่',
+  'zt_mesh_status':
+      'IP อุปกรณ์ · ยังไม่ได้ตรวจสอบการเข้าถึงผ่าน Cloudflare Mesh',
   'warp_dns_type': 'DNS ของ WARP',
   'warp_dns_bootstrap_optional': 'ไม่บังคับ',
   'warp_dns_plain': 'DNS ปกติ',
@@ -669,4 +681,60 @@ const Map<String, String> kThCatalog = <String, String>{
       "กฎบล็อกโฆษณาไม่พร้อมใช้งาน การเชื่อมต่อและกฎกำหนดเองยังใช้งานได้",
   "routing_pending": "กฎที่ดาวน์โหลดจะมีผลหลังเชื่อมต่อใหม่",
   'routing_current': "การเชื่อมต่อปัจจุบัน",
+  'tunnelIntro':
+      "แชร์บริการภายในเครื่องหรือเครือข่ายส่วนตัวผ่าน Cloudflare เมื่อออกจาก Usque การแชร์จะหยุดลง",
+  'tunnelInstall': "ดาวน์โหลดตัวเชื่อมต่อที่ลงลายมือชื่อแล้ว",
+  'tunnelImport': "นำเข้าตัวเชื่อมต่อที่ลงลายมือชื่อแล้ว",
+  'tunnelPath': "เส้นทางแพ็กเกจในเครื่อง",
+  'tunnelMissing': "ตัวเชื่อมต่อไม่พร้อมใช้งาน",
+  'tunnelHost': "โฮสต์ใหม่",
+  'tunnelPrivate': "เครือข่ายส่วนตัว",
+  'tunnelPublic': "เว็บไซต์สาธารณะ",
+  'tunnelAccess': "เว็บไซต์ที่ใช้ Cloudflare Access",
+  'tunnelManaged': "สร้างทรัพยากร Cloudflare สำหรับโฮสต์นี้โดยเฉพาะ",
+  'tunnelExisting': "ใช้อุโมงค์ที่มีอยู่",
+  'tunnelRules': "หนึ่งกฎต่อบรรทัด · CIDR TCP/UDP พอร์ตหรือช่วงพอร์ต",
+  'tunnelOrigin': "IP และพอร์ตในเครื่อง",
+  'tunnelTeam': "ชื่อทีม",
+  'tunnelEmails': "อีเมลที่อนุญาต คั่นด้วยจุลภาค",
+  'tunnelEgress': "การเชื่อมต่อกับ Cloudflare",
+  'tunnelPhysical': "เครือข่ายจริง · พอร์ต 7844",
+  'tunnelWarp': "ผ่าน WARP เท่านั้น",
+  'tunnelReview': "ตรวจสอบการแชร์",
+  'tunnelConfirm':
+      "เข้าถึงได้เฉพาะปลายทางในเครื่องที่อนุมัติแล้ว ผู้มีสิทธิ์เข้าถึงสามารถใช้งานบริการเหล่านี้ได้",
+  'tunnelWarnPublic':
+      "ทุกคนบนอินเทอร์เน็ตเข้าถึงเว็บไซต์นี้ได้โดยไม่ต้องลงชื่อเข้าใช้",
+  'tunnelWarnPrivate':
+      "อุปกรณ์อื่นในองค์กรอาจเข้าถึงพอร์ตเหล่านี้ได้ โปรดตรวจสอบนโยบาย Gateway",
+  'tunnelWarnAccess':
+      "อนุญาตเฉพาะอีเมลที่อยู่ในรายการและมีข้อมูลรับรอง Cloudflare Access ที่ถูกต้อง",
+  'tunnelCreate': "สร้างทรัพยากรบนคลาวด์",
+  'tunnelRemove': "ลบทรัพยากรบนคลาวด์",
+  'tunnelStopAll': "หยุดแชร์ทั้งหมด",
+  'tunnelVerifiedAbsent':
+      'ฉันตรวจสอบใน Cloudflare แล้วว่าไม่มีทรัพยากรข้างต้น หากตรวจสอบอีกครั้งแล้วยังไม่พบ ให้ลบบันทึกนี้',
+  'tunnelRemoveWarn':
+      "ลบทรัพยากร Cloudflare ที่สร้างให้โฮสต์นี้หรือไม่ หากหยุดแชร์เพียงอย่างเดียว ทรัพยากรจะยังคงอยู่",
+  'tunnelFailed': "แชร์ไม่ได้ โปรดตรวจสอบการตั้งค่าและเครือข่าย",
+  'tunnelSecret': "เก็บไว้ในคลังข้อมูลรับรองของระบบ เว้นว่างไว้เพื่อใช้ซ้ำ",
+  'tunnelTemporary': "ใช้เพียงครั้งเดียวและไม่บันทึก",
+  'tunnelOnline': "ตัวเชื่อมต่อออนไลน์",
+  'tunnelUnverified': "ยังไม่ยืนยันการเข้าถึงจากภายนอก",
+  'tunnelLocal': "เชื่อมต่อบริการในเครื่องแล้ว",
+  'tunnelRunning': "รายการที่กำลังแชร์",
+  'tunnelStopped': "หยุดแล้ว",
+  'tunnelStart': "เริ่มแชร์",
+  'tunnelStop': "หยุดแชร์",
+  'tunnelPending': "กำลังรอ Cloudflare",
+  'tunnelRecovery': "ต้องตรวจสอบทรัพยากรบนคลาวด์",
+  'tunnelExit': "ให้ Usque ทำงานในถาดระบบต่อไปเพื่อแชร์ต่อ",
+  'tunnelAcknowledge': "ฉันเข้าใจว่าใครเข้าถึงบริการนี้ได้บ้าง",
+  'tunnelOffline': "บันทึกโดยไม่เริ่มแชร์",
+  'tunnelDelete': "ลบโฮสต์",
+  'tunnelDeleteWarn': "นำโฮสต์และโทเค็นที่บันทึกไว้ออกจากอุปกรณ์นี้หรือไม่",
+  'tunnelAddress': "ชื่อโฮสต์ที่ตรงกันทุกตัวอักษร",
+  'tunnelName': "ชื่อโฮสต์",
+  'tunnelChecked': "ตรวจสอบส่วนประกอบแล้ว",
+  'tunnelUnknown': "ไม่พร้อมใช้งานใน Usque เวอร์ชันนี้",
 };

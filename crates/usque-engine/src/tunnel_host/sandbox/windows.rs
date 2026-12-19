@@ -1,0 +1,210 @@
+//! No network capabilities, one process per job. Only three explicit handles
+//! cross the boundary. Assign the job *during* creation to avoid orphan windows.
+use super::{Image, Process};
+use std::{
+    fs::File,
+    io,
+    mem::size_of,
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    ptr::{null, null_mut},
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Security::{Authorization::*, Isolation::DeriveAppContainerSidFromAppContainerName, *},
+        Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
+        System::{JobObjects::*, Threading::*},
+    },
+    core::w,
+};
+
+fn check(ok: i32) -> io::Result<()> {
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+struct Sid(PSID);
+impl Drop for Sid {
+    fn drop(&mut self) {
+        // SAFETY: allocated exclusively by DeriveAppContainerSidFromAppContainerName.
+        unsafe {
+            FreeSid(self.0);
+        }
+    }
+}
+struct Attributes(LPPROC_THREAD_ATTRIBUTE_LIST);
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: initialized by InitializeProcThreadAttributeList and storage outlives this guard.
+        unsafe { DeleteProcThreadAttributeList(self.0) }
+    }
+}
+impl Attributes {
+    fn set<T>(&self, key: u32, value: &T) -> io::Result<()> {
+        // SAFETY: each value has the attribute-specific layout and stays alive through CreateProcessW.
+        unsafe {
+            check(UpdateProcThreadAttribute(
+                self.0,
+                0,
+                key as usize,
+                std::ptr::from_ref(value).cast(),
+                size_of::<T>(),
+                null_mut(),
+                null(),
+            ))
+        }
+    }
+}
+
+// Permit this exact container to load only the newly materialized signed image.
+fn grant_image(path: *const u16, sid: PSID) -> io::Result<()> {
+    let mut old = null_mut();
+    let mut descriptor = null_mut();
+    let mut acl = null_mut();
+    let entry = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+        grfAccessMode: GRANT_ACCESS,
+        Trustee: TRUSTEE_W {
+            TrusteeForm: TRUSTEE_IS_SID,
+            ptstrName: sid.cast(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: path and SID outlive the calls, new ACL and descriptor are LocalFree allocations.
+    unsafe {
+        let mut error = GetNamedSecurityInfoW(
+            path,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut old,
+            null_mut(),
+            &mut descriptor,
+        );
+        if error == 0 {
+            error = SetEntriesInAclW(1, &entry, old, &mut acl);
+        }
+        if error == 0 {
+            error = SetNamedSecurityInfoW(
+                path,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                acl,
+                null(),
+            );
+        }
+        if !descriptor.is_null() {
+            LocalFree(descriptor);
+        }
+        if !acl.is_null() {
+            LocalFree(acl.cast());
+        }
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+    }
+    Ok(())
+}
+pub fn spawn(image: &Image) -> io::Result<Process> {
+    let path: Vec<u16> = image.path.as_os_str().encode_wide().chain([0]).collect();
+    let (child_in, input) = io::pipe()?;
+    let (output, child_out) = io::pipe()?;
+    let err = File::options().write(true).open("NUL")?;
+    let handles = [
+        child_in.as_raw_handle(),
+        child_out.as_raw_handle(),
+        err.as_raw_handle(),
+    ];
+    let mut sid = null_mut();
+    // SAFETY: all startup structures and handle arrays have stable storage in
+    // this scope. Each successfully returned handle is owned exactly once.
+    unsafe {
+        if DeriveAppContainerSidFromAppContainerName(w!("Usque.TunnelHost.v1"), &mut sid) < 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let sid = Sid(sid);
+        grant_image(path.as_ptr(), sid.0)?;
+        let caps = SECURITY_CAPABILITIES {
+            AppContainerSid: sid.0,
+            ..Default::default()
+        };
+        let raw = CreateJobObjectW(null(), null());
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let jobs = [raw];
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        check(SetInformationJobObject(
+            raw,
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ))?;
+        let mut bytes = 0;
+        InitializeProcThreadAttributeList(null_mut(), 3, 0, &mut bytes);
+        if bytes == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+        let list = storage.as_mut_ptr().cast();
+        check(InitializeProcThreadAttributeList(list, 3, 0, &mut bytes))?;
+        let attrs = Attributes(list);
+        attrs.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps)?;
+        attrs.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        attrs.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+        let start = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW {
+                cb: size_of::<STARTUPINFOEXW>() as u32,
+                dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: handles[0],
+                hStdOutput: handles[1],
+                hStdError: handles[2],
+                ..Default::default()
+            },
+            lpAttributeList: list,
+        };
+        let mut info = PROCESS_INFORMATION::default();
+        let environment = [0u16; 2];
+        for h in handles {
+            check(SetHandleInformation(
+                h,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            ))?;
+        }
+        let mut command: Vec<_> = "usque-cloudflared".encode_utf16().chain([0]).collect();
+        check(CreateProcessW(
+            path.as_ptr(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            environment.as_ptr().cast(),
+            null(),
+            &start.StartupInfo,
+            &mut info,
+        ))?;
+        drop(OwnedHandle::from_raw_handle(info.hThread));
+        drop(OwnedHandle::from_raw_handle(info.hProcess));
+        let file = |h: OwnedHandle| tokio::fs::File::from_std(File::from(h));
+        Ok(Process {
+            _job: job,
+            input: Box::pin(file(input.into())),
+            output: Box::pin(file(output.into())),
+        })
+    }
+}

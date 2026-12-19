@@ -68,7 +68,7 @@ impl TcpDialer for ProxyPeer {
     }
 }
 struct DnsProtector {
-    physical: SocketAddr,
+    physical: Vec<SocketAddr>,
     encrypted_attempts: AtomicUsize,
 }
 #[async_trait]
@@ -82,7 +82,7 @@ impl SocketProtector for DnsProtector {
         remote: SocketAddr,
         _: DirectProtocol,
     ) -> Result<DirectEgressLease, String> {
-        if remote == self.physical {
+        if self.physical.contains(&remote) {
             return Ok(DirectEgressLease::default());
         }
         // The encrypted resolver is deliberately unavailable. Deny its socket
@@ -91,7 +91,7 @@ impl SocketProtector for DnsProtector {
         Err("fixture encrypted resolver unavailable".into())
     }
     fn physical_dns_servers(&self) -> Vec<SocketAddr> {
-        vec![self.physical]
+        self.physical.clone()
     }
     fn tun_direct_available(&self) -> bool {
         true
@@ -131,6 +131,135 @@ fn dns_packet(query: &[u8]) -> bytes::Bytes {
     )
 }
 
+async fn start_proxy(
+    source: ChainSource,
+    mut profile: Profile,
+    protector: Arc<DnsProtector>,
+    policy: Arc<GeoDirectPolicy>,
+    cancellation: &CancellationToken,
+) -> (watch::Sender<RuntimeHealth>, L4Runtime) {
+    let prepared = prepared(source);
+    let summary = prepared.summary.as_ref().unwrap();
+    profile.chain_exit = Some(usque_core::chain_exit::ChainExitSettings {
+        enabled: true,
+        source,
+        profile_id: Some(summary.id),
+        revision: Some(summary.revision),
+        ..Default::default()
+    });
+    profile.frontends = usque_core::FrontendSettings {
+        tunnel: true,
+        socks5: false,
+        http: false,
+    };
+    let (tx, health) = watch::channel(RuntimeHealth::Connected {
+        path: crate::netstack::RuntimePath {
+            transport: Transport::Http3,
+            endpoint_family: AddressFamily::Ipv4,
+            ipv4_available: true,
+            ipv6_available: true,
+        },
+        reconnect_count: 0,
+    });
+    let network = crate::InternalNetwork::for_streams(
+        Arc::new(ProxyPeer(source)),
+        health,
+        cancellation.clone(),
+    );
+    let runtime = L4Runtime::start_proxy(
+        &profile,
+        &prepared,
+        network,
+        crate::NetworkQualityTelemetry::default(),
+        &FinalNetworkParameters {
+            ipv4: Some("192.0.2.1".parse().unwrap()),
+            ipv6: None,
+            dns_servers: vec!["1.1.1.1".parse().unwrap()],
+            mtu: profile.mtu,
+        },
+        protector,
+        policy,
+        None,
+        cancellation,
+        Instant::now() + Duration::from_secs(5),
+        false,
+    )
+    .await
+    .unwrap();
+
+    (tx, runtime)
+}
+
+#[tokio::test]
+async fn http_chain_tun_recovers_geo_direct_dns_with_a_silent_primary() {
+    let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let backup = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let protector = Arc::new(DnsProtector {
+        physical: vec![silent.local_addr().unwrap(), backup.local_addr().unwrap()],
+        encrypted_attempts: AtomicUsize::new(0),
+    });
+    let profile = Profile {
+        data_plane: DataPlaneMode::ConnectIp,
+        dns_mode: usque_core::DnsMode::Tunnel,
+        direct_dns: DirectDnsSettings::default(),
+        geo_direct_countries: vec!["CN".into()],
+        allow_lan: true,
+        kill_switch: true,
+        ip_policy: usque_core::IpPolicy::Auto,
+        mtu: 1280,
+        ..Default::default()
+    };
+    assert_eq!(profile.direct_dns.mode, DirectDnsMode::PhysicalSystem);
+    let policy = crate::split_dns::tests::policy()
+        .with_custom_rules(&profile)
+        .unwrap();
+    let cancellation = CancellationToken::new();
+    let (_health, mut runtime) = start_proxy(
+        ChainSource::HttpProxy,
+        profile,
+        protector.clone(),
+        Arc::new(policy),
+        &cancellation,
+    )
+    .await;
+    runtime
+        .client
+        .proxy
+        .as_ref()
+        .unwrap()
+        .admitted
+        .store(true, Ordering::Release);
+    let mut io = runtime.bridge.as_mut().unwrap().attach().unwrap();
+    let request = crate::split_dns::test_host_query("direct.example.cn");
+    let peer = AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut buf = [0; 512];
+        let (size, source) = backup.recv_from(&mut buf).await.unwrap();
+        let mut response = buf[..size].to_vec();
+        response[2..4].copy_from_slice(&[0x81, 0x80]);
+        response[6..8].copy_from_slice(&[0, 1]);
+        response.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 203, 0, 113, 9]);
+        backup.send_to(&response, source).await.unwrap();
+    }));
+    io.send_owned_packet(dns_packet(&request)).await.unwrap();
+    let response = timeout(Duration::from_secs(4), io.receive_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    let meta = crate::direct_gateway::NatPacket::parse(&response).unwrap();
+    let dns = &response[meta.transport_offset + 8..];
+    crate::split_dns::validate_resolver_response(&request, dns).unwrap();
+    assert_eq!(&dns[6..8], &[0, 1]);
+    assert!(dns.ends_with(&[203, 0, 113, 9]));
+    assert_eq!(protector.encrypted_attempts.load(Ordering::SeqCst), 0);
+    let mut first = [0; 512];
+    let (size, _) = silent.try_recv_from(&mut first).unwrap();
+    assert_eq!(&first[..size], request);
+    peer.await.unwrap();
+    drop(io);
+    runtime.shutdown().await;
+    cancellation.cancel();
+}
+
 #[tokio::test]
 async fn final_proxy_encrypted_direct_dns_fails_closed_without_plaintext_fallback() {
     for source in [ChainSource::HttpProxy, ChainSource::Socks5Proxy] {
@@ -139,7 +268,7 @@ async fn final_proxy_encrypted_direct_dns_fails_closed_without_plaintext_fallbac
             let plaintext = Arc::new(AtomicUsize::new(0));
             let observed = plaintext.clone();
             let protector = Arc::new(DnsProtector {
-                physical: physical.local_addr().unwrap(),
+                physical: vec![physical.local_addr().unwrap()],
                 encrypted_attempts: AtomicUsize::new(0),
             });
             let peer = AbortOnDropHandle::new(tokio::spawn(async move {
@@ -155,29 +284,12 @@ async fn final_proxy_encrypted_direct_dns_fails_closed_without_plaintext_fallbac
                 }
             }));
             let cancellation = CancellationToken::new();
-            let (_health, health) = watch::channel(RuntimeHealth::Connected {
-                path: crate::netstack::RuntimePath {
-                    transport: Transport::Http3,
-                    endpoint_family: AddressFamily::Ipv4,
-                    ipv4_available: true,
-                    ipv6_available: true,
-                },
-                reconnect_count: 0,
-            });
-            let network = crate::InternalNetwork::for_streams(
-                Arc::new(ProxyPeer(source)),
-                health,
-                cancellation.clone(),
-            );
             let mut profile = Profile {
                 data_plane: DataPlaneMode::ConnectIp,
                 mtu: 1280,
                 bypass_domains: vec!["example.test".into()],
                 ..Default::default()
             };
-            profile.frontends.tunnel = true;
-            profile.frontends.socks5 = false;
-            profile.frontends.http = false;
             profile.direct_dns = DirectDnsSettings {
                 mode,
                 server_name: "resolver.example".into(),
@@ -194,21 +306,8 @@ async fn final_proxy_encrypted_direct_dns_fails_closed_without_plaintext_fallbac
                     .with_custom_rules(&profile)
                     .unwrap(),
             );
-            let mut runtime = L4Runtime::start_proxy(
-                &profile,
-                &prepared(source),
-                network,
-                crate::NetworkQualityTelemetry::default(),
-                ("192.0.2.1".parse().unwrap(), "2001:db8::1".parse().unwrap()),
-                protector.clone(),
-                policy,
-                None,
-                &cancellation,
-                Instant::now() + Duration::from_secs(5),
-                false,
-            )
-            .await
-            .unwrap();
+            let (_health, mut runtime) =
+                start_proxy(source, profile, protector.clone(), policy, &cancellation).await;
             assert!(runtime.services.traffic_policy.blocks_udp(443));
             runtime.update_traffic_policy(false);
             assert!(runtime.services.traffic_policy.blocks_udp(443));

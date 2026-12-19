@@ -248,7 +248,7 @@ class UsqueTileService : TileService() {
 
     private fun cachedPresentation(): QuickSettingsTileState.Presentation =
         TileControlPolicy.recoveryPresentation {
-            AndroidPolicyStore.recovery(this).contains(UsqueVpnService.RECOVERY_PROFILE)
+            AndroidPolicyStore.recovery(this).checkedRecoveryProfile(UsqueVpnService.RECOVERY_PROFILE) != null
         }
 
     private fun requestAuthoritativeRefresh() {

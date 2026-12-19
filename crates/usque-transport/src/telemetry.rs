@@ -125,6 +125,9 @@ pub struct ConnectionTimelineSnapshot {
 
 #[derive(Clone)]
 pub struct ConnectionTelemetry {
+    // Short-lived regional carriers and their owning supervisor must observe
+    // cancellation and join their workers before releasing platform leases.
+    pub(crate) join_on_shutdown: bool,
     inner: Arc<Mutex<TelemetryState>>,
     sequence: Arc<AtomicU64>,
     startup_cancellation: CancellationToken,
@@ -273,6 +276,7 @@ impl ConnectionTelemetry {
             })),
             sequence: Arc::new(AtomicU64::new(0)),
             startup_cancellation: CancellationToken::new(),
+            join_on_shutdown: false,
             continuous_connection: Arc::new(AtomicBool::new(false)),
             recovery_wake: Arc::new(tokio::sync::Notify::new()),
             candidate_slots: Arc::new(tokio::sync::Semaphore::new(
@@ -323,6 +327,12 @@ impl ConnectionTelemetry {
 
     pub(crate) async fn recovery_requested(&self) {
         self.recovery_wake.notified().await;
+    }
+
+    pub(crate) fn with_startup_cancellation(mut self, token: CancellationToken) -> Self {
+        self.startup_cancellation = token;
+        self.join_on_shutdown = true;
+        self
     }
 
     pub(crate) fn cancel_startup(&self) {

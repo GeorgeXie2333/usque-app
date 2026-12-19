@@ -71,6 +71,7 @@
 
 - **Performance** — a Rust MASQUE engine over HTTP/3 with automatic HTTP/2 fallback, batched UDP I/O and segmentation offload (Linux/Android GSO, Windows send offload), larger UDP send and receive buffers on Windows and Android, and selectable congestion control including BBRv2 and experimental BBRv3.
 - **VPN and local proxies** — system VPN (TUN), SOCKS5 and HTTP proxy share one WARP connection and can run together.
+- **[WARP exit region](docs/WARP_EXIT_REGION.md)** — Choose a country or region in **Proxy** or in a scene. Usque disconnects the temporary helper and verifies the WARP exit before forwarding traffic through it.
 - **Chain proxy** — leave WARP through OpenVPN, WireGuard, Proton VPN, VPN Gate, HTTP or SOCKS5.
 - **Routing and ad blocking** — DIRECT / REJECT / PROXY rules for domains and CIDRs, Ads rules and country-based direct routing.
 - **Encrypted DNS** — DoH or DoT for the WARP exit and for direct-rule queries.
@@ -220,6 +221,7 @@ VPN/TUN (on Windows, Linux, Android, and macOS once its background service is in
 - **Desktop (Windows, Linux, macOS):** Windows provides a tray with a status badge and TUN/system-proxy switches, background notifications (for reconnects lasting over 5 seconds, connection errors, and recovery after an announced interruption), single-instance activation, start on boot, close-to-tray, remembered window geometry, and shortcuts (**Ctrl+1–4** for pages, **Ctrl+S** to apply changes, **F5** to refresh VPN Gate or diagnostics; see [tray and keyboard controls](docs/INSTALLATION.md#tray-and-keyboard-controls)). Linux supports GNOME/KDE/Cinnamon/DDE integration and a systemd background service; macOS preserves window geometry and uses the native menu bar.
 - **Android:** Quick Settings tile, launcher shortcuts, boot recovery and TV navigation.
 - **Android per-app proxy** applies to the whole app, across accounts. Choose **All apps use the VPN**, **Proxy only selected apps** (newly installed apps must be selected) or **Bypass selected apps** (the selected apps connect directly without Usque's DNS, Ads or routing rules; all other apps, including new ones, use the VPN). Each mode keeps its own app list. With Android **Block connections without VPN**, apps outside the VPN are blocked instead of bypassing the tunnel.
+- [Windows per-app proxy](docs/DESKTOP_PER_APP.md) lets you allow specific desktop programs to connect directly for the current VPN session. Unlisted programs stay in the tunnel. Direct access can expose your regular public IP even with Kill Switch on. A dual-stack CONNECT-IP tunnel, tunnel DNS, Kill Switch and active Windows route policies for both IP versions are required. Saving a list leaves routing unchanged.
 - **Everywhere:** twenty-one languages, with light and dark themes.
 
 ## Privacy and security
@@ -247,6 +249,10 @@ VPN/TUN (on Windows, Linux, Android, and macOS once its background service is in
 an organization identity for the MASQUE Internet tunnel and does not provide full
 Cloudflare One™ Client compatibility. iOS, store distribution and a public CLI
 are outside this release's scope.
+
+In Advanced network settings, Zero Trust accounts can opt into private CIDRs and per-domain DNS for outbound access. Incoming WARP-to-WARP connections are off by default. Enable them separately on each receiving device for the selected Zero Trust account.
+
+On desktop, Settings → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) lets you prepare a private network or website for sharing. Starting requires a signed connector for this version. No connector is bundled. Sharing is off by default and stops when you quit.
 
 ### macOS
 

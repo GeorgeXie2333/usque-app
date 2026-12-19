@@ -228,6 +228,15 @@ updates, verifies the artifact digest and GitHub attestation before unpacking,
 and fails closed on any mismatch. The x64 engine tests and ARM64 `not_run`
 status remain distinct. The release workflow does not silently rebuild on a miss.
 
+When downloading the reviewed artifact through GitHub CLI times out, a local
+build may supply the original GitHub Actions artifact ZIP with
+`--artifact-archive <path>` on the release adapter's `restore` command.
+Use the outer ZIP containing `engine.zip`. The adapter checks its pinned
+digest before use. The historical verifier checks the copied bytes again,
+queries the producer and artifact metadata online and runs GitHub attestation
+verification as usual. An extracted directory or repackaged engine cannot
+replace the archive. Use a new destination and the current candidate commit.
+
 For local engine iteration, keep the owned directory for the same recipe and
 use `-Phase Build` to retain Ninja's incremental outputs and skip dependency
 preparation. A changed source-build recipe still requires a fresh directory.

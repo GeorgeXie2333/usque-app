@@ -2,7 +2,136 @@
 
 Usque can experimentally register a new account with a Cloudflare Zero Trust organization on Windows, Linux, macOS and Android. This feature is intentionally narrower than the Cloudflare One™ Client: it uses the organization account to create a persistent device identity, then carries Internet traffic through Usque's existing MASQUE tunnel.
 
-It does not implement organization policy synchronization, device posture, managed DNS, Split Tunnels, private-network routing, WARP-to-WARP, service-token enrollment, or automatic client-session reauthentication. The Android per-app proxy picker is a local filter on this device, not a Cloudflare One Split Tunnel. Gateway policy can still affect traffic on Cloudflare's side.
+Local private routes and DNS suffixes are opt-in for each Zero Trust account.
+Usque does not synchronize organization policy, managed DNS or Split Tunnels.
+Device posture, service-token enrollment and automatic client-session
+reauthentication remain unsupported. Gateway policies can still apply.
+
+## Reach a private network
+
+First have an administrator connect the remote network and its DNS server
+to Cloudflare and allow access for this identity. See Cloudflare's
+[private DNS guide](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/private-net/cloudflared/private-dns/).
+Usque does not create or publish routes in the organization.
+
+1. Select the Zero Trust account. Use VPN with CONNECT-IP, Kill Switch,
+   tunnel DNS, remote proxy DNS and no chain exit.
+2. Open **Settings → Advanced network settings → Zero Trust private network**.
+   Enter a private network in CIDR notation on its own line. For private DNS,
+   put a domain suffix and a numeric private resolver IP on one line, separated
+   by a space. For example, to reach hosts in a remote subnet and resolve
+   `printer.home.arpa`, enter both lines below.
+
+   ```text
+   10.20.0.0/16
+   home.arpa 10.20.0.53
+   ```
+
+3. Choose **Apply changes**. Private rule changes require a new session.
+   Check **Profiles → Accounts** for the connected account's assigned
+   addresses and applied local rules. These reflect the account and session
+   on this device. Cloudflare's route inventory and access decisions are
+   not available from this view. Clear the field and apply to disable.
+
+The field defaults to empty and accepts up to 64 entries and 4096 UTF-8
+bytes. Use network addresses in RFC 1918, shared IPv4 space or IPv6 ULA.
+Duplicate networks or suffixes are invalid. Rules stay with the account
+on this device, outside shared settings, scenes and upstream config exports.
+Use the same names and addresses only with organizations you trust.
+
+For traffic entering Usque, matching private CIDRs and resolver addresses
+take precedence over LAN and direct routing. Blocks still apply. Include
+the remote subnet even when using a suffix rule so cached IPs are covered.
+Avoid overlapping local and remote networks. A more specific system route,
+an excluded application or an application's own DNS can bypass Usque.
+System multicast DNS names such as `.local` may never enter the DNS listener.
+
+The most specific suffix wins and includes its apex and subdomains.
+An optional leading `*.` has the same meaning. Usque sends matching queries
+through the tunnel to port 53 on that resolver. A timeout fails the lookup
+without retrying on public or physical DNS. Other names retain their normal
+DNS policy, including DoH or DoT. This local configuration does not provision
+Gateway resolver policies.
+
+### WARP-to-WARP and Cloudflare Mesh
+
+**Incoming WARP-to-WARP connections are off by default.** Keep this off if
+the device only initiates connections. Replies to outbound connections still
+work. To allow either device to initiate, enable the switch on both devices.
+
+1. Ask the administrator to enable [Mesh connectivity](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-mesh/get-started/)
+   and unique device IPs for the organization. Check the assigned addresses
+   under **Profiles → Accounts**. This feature supports Cloudflare's
+   [default device IP ranges](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/configure/device-ips/),
+   IPv4 `100.96.0.0/12` and IPv6 `2606:4700:cf1:1000::/64`. Custom ranges
+   and private LAN routes do not grant inbound access.
+2. Select the receiving Zero Trust account. Use the VPN settings listed
+   above. Open **Advanced network settings → Zero Trust private network**,
+   turn on **Allow incoming WARP-to-WARP connections**, review the exposure
+   warning, confirm and apply. The switch is independent of the CIDR and DNS
+   text field. It sends traffic to the default Mesh ranges through the tunnel.
+3. Wait for reconnection and check the active account. Access the service
+   using its device IP. Traffic passes through Cloudflare. Organization
+   policies and host firewalls still control access. Usque does not open
+   firewall ports. The service must listen on the receiving address.
+4. To revoke access, turn off the switch and apply. This replaces the
+   connection. If a change is pending or fails, disconnect to stop the old
+   session before assuming that incoming access has ended.
+
+Enabling the switch can expose any service listening on the device IP or
+all interfaces to permitted peers. Review the services, Gateway policies
+and host firewall first. The client checks the source range and exact local
+destination. Device identity and organization enforcement depend on
+Cloudflare. New inbound traffic accepts ordinary unfragmented TCP connection
+requests, UDP datagrams and ICMP echo requests. It rejects malformed traffic,
+other destinations and blocked sources. Existing reply mappings retain their
+owner. No unsolicited traffic is sent to the internal proxy stack.
+
+#### Verify access in an isolated test organization
+
+Use two dedicated VPN test devices with distinct assigned addresses and a
+known test service. With both switches off, check that neither can initiate
+a new session to the other. Enable reception on one device and test the
+permitted direction, then enable both and repeat in each direction over IPv4
+and IPv6. Repeat with a blocked source and after disabling on one device.
+
+* Verify the account page shows the expected assigned IP and the local
+  CIDR applied to the active session. Open the test service by Mesh IP,
+  then by a name served by the configured private resolver. A successful
+  service response is the reachability check.
+* With the resolver unavailable, query a fresh private name. Expect failure.
+  Check independently that no query reached the physical or shared DNS
+  servers. Verify ordinary names still use the selected encrypted resolver.
+* Repeat after reconnect and an account switch. Verify that the other
+  account does not inherit any private rules. Check the host routes, DNS
+  configuration and Kill Switch after stopping the session.
+
+Live Mesh access, DNS leak observation and native recovery for these rules
+are `not_run`. The in-memory packet and DNS tests cover local behavior only.
+
+### 零信任私网
+
+先请管理员在 Cloudflare 配置远端网段、DNS 服务器和访问策略。选择 Zero Trust
+账号，使用 VPN、CONNECT-IP、Kill Switch、隧道 DNS 和远程代理 DNS，关闭链式代理。
+进入**设置 → 高级网络设置 → Zero Trust 私网**，按上面的示例每行输入一条
+私网 CIDR 或“域名后缀 空格 DNS 地址”。点击**应用修改**并重新连接。
+可在账号页查看分配给设备的地址和当前会话已应用的本地规则。清空文本框并应用即可移除这些路由和 DNS 规则。
+
+规则仅属于该账号。更具体的后缀优先，私有查询失败时不会改用公共或物理网络 DNS。
+请同时填写远端网段，避免它与本地网络重叠。自行解析域名的应用、绕过 VPN 的应用
+和系统多播 DNS 不一定经过这些规则。设备 IP 不能证明设备之间可达。流量经过
+Cloudflare，尚未实测 Mesh 互通。
+
+**允许 WARP-to-WARP 入站连接**默认关闭，按账号保存。仅主动访问其他设备时可保持关闭。
+要双向访问，请先让管理员启用 Mesh 并为两台设备分配唯一地址，然后在两台设备的
+**Zero Trust 私网**中分别开启此开关，确认风险并点击**应用修改**。无需填写私网规则。
+重连后在账号页核对生效状态，并用对方设备 IP 连接。
+
+目前支持默认设备地址段 100.96.0.0/12 和 2606:4700:cf1:1000::/64，允许向本机分配的
+地址发起非分片 TCP、UDP 和 ping 请求。开关可能让获准的其他设备访问监听在本机
+设备 IP 或所有接口上的服务。请先检查组织策略、防火墙和监听服务。Usque 不会自动
+放行系统防火墙端口。自定义私网规则不会授权其他网段连入。关闭后请应用并等待重连，
+若应用失败或仍在等待，请断开旧会话。
 
 ## Enrollment flow
 
@@ -91,7 +220,7 @@ reconnection, and cleanup) prior to release.
 
 The feature remains labeled **Experimental** because its scope is intentionally
 narrower than the Cloudflare One™ Client (no policy sync, device posture,
-managed DNS, Split Tunnels, or WARP-to-WARP) and depends on upstream
+managed DNS, managed Split Tunnels, or managed device discovery) and depends on upstream
 `zt-masque.cloudflareclient.com` enrollment policies. When re-testing against a
 dedicated organization, confirm:
 

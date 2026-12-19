@@ -79,7 +79,9 @@ internal data class AndroidVpnProfile(
             require(bypassCidrs.size <= VpnRoutePlanner.MAX_GENERATED_ROUTES) {
                 "Too many bypass CIDRs"
             }
-            val allowLan = source.getBoolean("allow_lan")
+            // Keep private routes in the packet engine. Its LAN policy
+            // still handles destinations outside the configured ranges.
+            val allowLan = source.getBoolean("allow_lan") && source.optString("private_network").isBlank()
             val geoDirectCountries =
                 source
                     .optJSONArray("geo_direct_countries")
@@ -172,7 +174,7 @@ internal data class AndroidVpnProfile(
                 ipPolicy = ipPolicy,
                 mtu = mtu,
                 dnsMode = dnsMode,
-                dataPlane = dataPlane,
+                dataPlane = ChainProfileFields.runtimeDataPlane(source),
                 vpnGateEnabled = ChainProfileFields.enabled(source),
                 customChain = ChainProfileFields.custom(source),
                 proxyChainEnabled = ChainProfileFields.proxy(source),

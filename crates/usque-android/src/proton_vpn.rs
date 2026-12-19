@@ -352,7 +352,7 @@ impl usque_transport::proton_vpn::AccountWarpProvider for AccountNetworkProvider
                         java_vm: env.get_java_vm()?,
                         service: env.new_global_ref(&self.service)?,
                         policy: AndroidSocketRoutePolicy::Proxy,
-                        network_generation: AtomicU64::new(0),
+                        network_generation: NetworkGeneration::new(0),
                         physical_watch: OnceLock::new(),
                     }))
                 })

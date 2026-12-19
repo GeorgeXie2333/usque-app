@@ -51,6 +51,11 @@ pub struct Account {
     /// Active Zero Trust endpoint subscription selected for this account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zero_trust_subscription_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "super::PrivateNetwork::is_empty")]
+    pub private_network: super::PrivateNetwork,
+    /// Allow peer-initiated Mesh traffic only on this Zero Trust account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mesh_inbound: bool,
 }
 
 impl Account {
@@ -61,6 +66,8 @@ impl Account {
             managed_endpoint_ips: None,
             zero_trust_endpoint_override: None,
             zero_trust_subscription_id: None,
+            private_network: Default::default(),
+            mesh_inbound: false,
         }
     }
 

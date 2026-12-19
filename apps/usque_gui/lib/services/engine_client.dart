@@ -186,6 +186,9 @@ abstract interface class OnboardingPermissionsClient {
 
 class LinuxServiceState {
   const LinuxServiceState({
+    this.ostree = false,
+    this.runtimeMissing = false,
+    this.socketMissing = false,
     this.installed = false,
     this.compatible = false,
     this.canInstall = false,
@@ -194,12 +197,18 @@ class LinuxServiceState {
 
   factory LinuxServiceState.fromMap(Map<Object?, Object?> map) =>
       LinuxServiceState(
+        ostree: map['ostree'] == true,
+        runtimeMissing: map['runtime_missing'] == true,
+        socketMissing: map['socket_missing'] == true,
         installed: map['installed'] == true,
         compatible: map['compatible'] == true,
-        canInstall: map['can_install'] == true,
+        canInstall: map['ostree'] != true && map['can_install'] == true,
         canRepair: map['can_repair'] == true,
       );
 
+  final bool ostree;
+  final bool runtimeMissing;
+  final bool socketMissing;
   final bool installed;
   final bool compatible;
   final bool canInstall;
@@ -280,6 +289,7 @@ class EngineSnapshotEvent {
     this.diagnosticsChanged = false,
     this.networkSettings,
     this.endpointSubscriptionProbeProgress,
+    this.activeTunnelHosts,
   });
 
   final EngineSnapshot? snapshot;
@@ -290,6 +300,7 @@ class EngineSnapshotEvent {
   final bool diagnosticsChanged;
   final NetworkSettingsState? networkSettings;
   final Map<String, Object?>? endpointSubscriptionProbeProgress;
+  final int? activeTunnelHosts;
 }
 
 /// Non-secret desktop startup data; identities still need full validation.
@@ -443,6 +454,34 @@ abstract interface class EngineClient {
   void dispose();
 }
 
+/// The Windows dialog returns a candidate path only. The Agent opens and
+/// verifies the selected executable independently on every activation.
+Future<String?> chooseWindowsApplicationPath() async {
+  const channel = MethodChannel('io.github.georgexie2333.usque/engine');
+  return channel.invokeMethod<String>('chooseApplicationPath');
+}
+
+abstract interface class DesktopPerAppSessionClient {
+  Future<DesktopPerAppStatus> readDesktopPerAppStatus();
+
+  Future<DesktopPerAppStatus> changeDesktopPerAppSession({
+    required String token,
+    required String operationId,
+    required DesktopPerAppReview? review,
+  });
+}
+
+/// Versioned, device-local selections. Android's package APIs remain separate.
+abstract interface class DesktopPerAppClient {
+  Future<DesktopPerAppDraft> readDesktopPerAppDraft();
+
+  Future<DesktopPerAppDraft> saveDesktopPerAppDraft(
+    PerAppProxySettings settings, {
+    required String expectedRevision,
+    required String operationId,
+  });
+}
+
 abstract interface class AdsRulesClient {
   Future<List<GeoRulesUpdateResult>> updateAdsRules();
 }
@@ -477,6 +516,14 @@ abstract interface class ProtonVpnClient {
 abstract interface class ProtonHumanVerificationClient {
   Future<Uint8List?> completeProtonHumanVerification(Uint8List handoff);
   Future<void> cancelProtonHumanVerification();
+}
+
+abstract interface class TunnelHostClient {
+  Future<Map<String, Object?>> tunnelHostCommand(
+    Map<String, Object?> command, {
+    String token = '',
+    String apiToken = '',
+  });
 }
 
 abstract interface class EndpointSubscriptionClient {
@@ -1525,6 +1572,8 @@ Map<String, ProfileIdentityStatus> _identityStatusesFromMap(
         orElse: () => IdentityProvider.consumer,
       ),
       organization: value['organization'] as String? ?? '',
+      assignedIpv4: value['assigned_ipv4'] as String? ?? '',
+      assignedIpv6: value['assigned_ipv6'] as String? ?? '',
       registeredEndpointIpv4:
           value['registered_endpoint_ipv4'] as String? ?? '',
       registeredEndpointIpv6:

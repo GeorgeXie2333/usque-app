@@ -1,4 +1,4 @@
-//! In-memory IP/TCP tests: no TUN device, routes, UDP socket or network mutations.
+//! In-memory IP/TCP and loopback DNS tests: no TUN device or network mutations.
 use super::tun::TunBridge;
 use super::tun_wire::{ip_packet, valid_transport};
 use super::{BufferBudget, L4Metrics, Limits};
@@ -130,8 +130,246 @@ fn answer(query: &[u8]) -> Vec<u8> {
     let mut bytes = query.to_vec();
     bytes[2..4].copy_from_slice(&[0x81, 0x80]);
     bytes[6..8].copy_from_slice(&[0, 1]);
+    if query.ends_with(&[0, 28, 0, 1]) {
+        bytes.extend_from_slice(&[0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+        let ip: std::net::Ipv6Addr = "2001:db8:5::42".parse().unwrap();
+        bytes.extend_from_slice(&ip.octets());
+        return bytes;
+    }
     bytes.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 203, 0, 113, 7]);
     bytes
+}
+
+fn aaaa_query(name: &str) -> Vec<u8> {
+    let mut query = crate::split_dns::test_host_query(name);
+    let offset = query.len() - 4;
+    query[offset..offset + 2].copy_from_slice(&28_u16.to_be_bytes());
+    query
+}
+
+const IPV4_ONLY: super::TunnelFamilies = super::TunnelFamilies {
+    ipv4: true,
+    ipv6: false,
+};
+
+// An app-selected resolver uses the stream dialer even for a DIRECT name.
+// Its success cannot prove that the physical resolver is healthy (#211).
+#[tokio::test]
+async fn direct_dns_reserves_time_for_backup_and_keeps_app_dns_on_the_proxy() {
+    struct PhysicalDns {
+        servers: [SocketAddr; 2],
+        refuse_first: bool,
+        attempts: Mutex<Vec<SocketAddr>>,
+    }
+    #[async_trait]
+    impl crate::SocketProtector for PhysicalDns {
+        fn protect(&self, _: crate::SocketHandle) -> Result<(), String> {
+            panic!("expected an owned DNS socket")
+        }
+        fn physical_dns_servers(&self) -> Vec<SocketAddr> {
+            self.servers.to_vec()
+        }
+        async fn prepare_udp(
+            &self,
+            remote: SocketAddr,
+            purpose: crate::socket::PhysicalSocketPurpose,
+            _: u64,
+        ) -> Result<(std::net::UdpSocket, crate::DirectEgressLease), String> {
+            assert_eq!(purpose, crate::socket::PhysicalSocketPurpose::Direct);
+            assert!(self.servers.contains(&remote));
+            self.attempts.lock().unwrap().push(remote);
+            if self.refuse_first && remote == self.servers[0] {
+                return Err("socket refused".into());
+            }
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.set_nonblocking(true).unwrap();
+            Ok((socket, Default::default()))
+        }
+    }
+    for refuse_first in [true, false] {
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let backup = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let servers = [silent.local_addr().unwrap(), backup.local_addr().unwrap()];
+        let protector = Arc::new(PhysicalDns {
+            servers,
+            refuse_first,
+            attempts: Mutex::default(),
+        });
+        let policy = Arc::new(crate::geo_direct::routing_test_policy(&[(
+            "example.test",
+            usque_core::RoutingAction::Direct,
+        )]));
+        let (mut bridge, dialer, _) =
+            bridge_with_options(1280, false, policy, protector.clone(), IPV4_ONLY).await;
+        let mut io = bridge.attach().unwrap();
+        let reply = tokio::spawn(async move {
+            let mut packet = [0; 512];
+            let (n, source) = backup.recv_from(&mut packet).await.unwrap();
+            backup.send_to(&answer(&packet[..n]), source).await.unwrap();
+        });
+        let source = "172.16.0.2:49152".parse().unwrap();
+        for server in ["198.18.0.1:53", "198.51.100.53:53"] {
+            let start = Instant::now();
+            io.send_owned_packet(udp(source, server.parse().unwrap(), &query()))
+                .await
+                .unwrap();
+            let response = timeout(Duration::from_secs(5), io.receive_packet())
+                .await
+                .unwrap()
+                .unwrap();
+            let meta = NatPacket::parse(&response).unwrap();
+            let dns = &response[meta.transport_offset + 8..];
+            assert_eq!(dns[3] & 15, 0);
+            assert_eq!(dns[7], 1);
+            assert!(start.elapsed() < Duration::from_secs(if refuse_first { 1 } else { 4 }));
+        }
+        assert_eq!(*protector.attempts.lock().unwrap(), servers);
+        assert_eq!(*dialer.targets.lock().unwrap(), ["198.51.100.53:53"]);
+        reply.await.unwrap();
+        bridge.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn stalled_physical_dns_only_fails_the_direct_question() {
+    let policy = Arc::new(crate::geo_direct::routing_test_policy(&[(
+        "example.test",
+        usque_core::RoutingAction::Direct,
+    )]));
+    let (mut bridge, dialer, _) = bridge_with_options(
+        1280,
+        false,
+        policy,
+        Arc::new(crate::split_dns::tests::StalledDns::default()),
+        IPV4_ONLY,
+    )
+    .await;
+    let mut io = bridge.attach().unwrap();
+    for (name, code) in [("example.test", 2), ("proxy.test", 0)] {
+        let request = crate::split_dns::test_host_query(name);
+        io.send_owned_packet(udp(
+            "172.16.0.2:49152".parse().unwrap(),
+            "198.18.0.1:53".parse().unwrap(),
+            &request,
+        ))
+        .await
+        .unwrap();
+        let response = timeout(Duration::from_millis(4500), io.receive_packet())
+            .await
+            .unwrap()
+            .unwrap();
+        let meta = NatPacket::parse(&response).unwrap();
+        let dns = &response[meta.transport_offset + 8..];
+        assert_eq!(dns[3] & 15, code);
+        assert_eq!(dns[7], u8::from(code == 0));
+        if code == 2 {
+            assert!(dialer.targets.lock().unwrap().is_empty());
+        }
+    }
+    assert_eq!(*dialer.targets.lock().unwrap(), ["1.1.1.1:53"]);
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn ipv4_proxy_preserves_aaaa_only_for_reachable_direct_addresses() {
+    use usque_core::RoutingAction::{Direct, Proxy};
+    for (cidr, physical_mask, expected) in [
+        ("2001:db8:5::/48", 3, 1),
+        ("2001:db8:5::/48", 1, 0),
+        ("2001:db8:6::/48", 3, 0),
+    ] {
+        let policy = Arc::new(crate::geo_direct::routing_test_policy(&[
+            (cidr, Direct),
+            ("proxy.test", Proxy),
+        ]));
+        let protector = Arc::new(crate::geo_direct::LanProbeProtector {
+            family_mask: Some(physical_mask),
+            ..Default::default()
+        });
+        let (mut bridge, dialer, _) =
+            bridge_with_options(1280, true, policy, protector, IPV4_ONLY).await;
+        let mut io = bridge.attach().unwrap();
+        let source = "172.16.0.2:41234".parse().unwrap();
+        for server in ["198.18.0.1:53", "198.51.100.53:53"] {
+            for (name, count) in [("example.test", expected), ("proxy.test", 0)] {
+                let request = aaaa_query(name);
+                io.send_owned_packet(udp(source, server.parse().unwrap(), &request))
+                    .await
+                    .unwrap();
+                let reply = timeout(Duration::from_secs(1), io.receive_packet())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let meta = NatPacket::parse(&reply).unwrap();
+                let data = &reply[meta.transport_offset + 8..];
+                crate::split_dns::validate_response_bytes(&request, data).unwrap();
+                assert_eq!(data[3] & 15, 0);
+                assert_eq!(
+                    u16::from_be_bytes([data[6], data[7]]),
+                    count,
+                    "{name} at {server}"
+                );
+            }
+        }
+        assert_eq!(
+            *dialer.targets.lock().unwrap(),
+            ["1.1.1.1:53", "198.51.100.53:53"]
+        );
+        bridge.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn reused_udp_source_cannot_admit_an_unavailable_ipv6_dns_target() {
+    // Refuse socket creation itself so the fixture also works without host IPv6.
+    struct DenyUdp(Mutex<Vec<SocketAddr>>);
+    #[async_trait]
+    impl crate::SocketProtector for DenyUdp {
+        fn protect(&self, _: crate::SocketHandle) -> Result<(), String> {
+            panic!("unexpected physical socket");
+        }
+
+        async fn prepare_udp(
+            &self,
+            remote: SocketAddr,
+            _: crate::socket::PhysicalSocketPurpose,
+            _: u64,
+        ) -> Result<(std::net::UdpSocket, crate::socket::DirectEgressLease), String> {
+            self.0.lock().unwrap().push(remote);
+            Err("fixture denies direct UDP".into())
+        }
+    }
+    let policy = Arc::new(crate::geo_direct::routing_test_policy(&[(
+        "2001:db8:5::/48",
+        usque_core::RoutingAction::Direct,
+    )]));
+    let protector = Arc::new(DenyUdp(Mutex::new(Vec::new())));
+    let (mut bridge, dialer, _) =
+        bridge_with_options(1280, true, policy, protector.clone(), IPV4_ONLY).await;
+    let mut io = bridge.attach().unwrap();
+    let source = "[fe80::1234]:46466".parse().unwrap();
+    // The failed DIRECT attempt leaves a worker for this source. Both DNS
+    // requests must still be rejected before opening a proxy stream.
+    for (remote, data) in [
+        ("[2001:db8:1::1]:53", query()),
+        ("[2001:db8:5::42]:8888", b"test".to_vec()),
+        ("[2001:db8:1::1]:53", query()),
+    ] {
+        io.send_owned_packet(udp(source, remote.parse().unwrap(), &data))
+            .await
+            .unwrap();
+        let reply = timeout(Duration::from_secs(1), io.receive_packet())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply[6], 58, "expected ICMPv6 for {remote}");
+    }
+    assert_eq!(
+        *protector.0.lock().unwrap(),
+        ["[2001:db8:5::42]:8888".parse::<SocketAddr>().unwrap()]
+    );
+    assert!(dialer.targets.lock().unwrap().is_empty());
+    bridge.shutdown().await;
 }
 
 async fn bridge() -> (TunBridge, Arc<MemoryDialer>, Arc<L4Metrics>) {
@@ -162,6 +400,23 @@ async fn bridge_with_protector(
     enable_udp: bool,
     policy: Arc<crate::geo_direct::GeoDirectPolicy>,
     protector: Arc<dyn crate::socket::SocketProtector>,
+) -> (TunBridge, Arc<MemoryDialer>, Arc<L4Metrics>) {
+    bridge_with_options(
+        mtu,
+        enable_udp,
+        policy,
+        protector,
+        super::tun::TunnelFamilies::DUAL_STACK,
+    )
+    .await
+}
+
+async fn bridge_with_options(
+    mtu: u16,
+    enable_udp: bool,
+    policy: Arc<crate::geo_direct::GeoDirectPolicy>,
+    protector: Arc<dyn crate::socket::SocketProtector>,
+    tunnel_families: super::tun::TunnelFamilies,
 ) -> (TunBridge, Arc<MemoryDialer>, Arc<L4Metrics>) {
     let profile = super::test_options::TestOptions::TunMtu(mtu).profile(Profile {
         data_plane: if enable_udp {
@@ -219,6 +474,7 @@ async fn bridge_with_protector(
         budget,
         metrics.clone(),
         crate::NetworkQualityTelemetry::default(),
+        tunnel_families,
     )
     .await
     .unwrap();
@@ -894,4 +1150,86 @@ async fn sustained_owned_download_progresses_with_16_and_32_background_connectio
         drop(bridge);
         assert_eq!(metrics.snapshot().buffer_bytes, 0);
     }
+}
+
+#[tokio::test]
+async fn ipv4_only_tunnel_rejects_ipv6_traffic_and_returns_nodata_for_tunnel_aaaa() {
+    let policy = Arc::new(crate::geo_direct::routing_test_policy(&[(
+        "blocked.test",
+        usque_core::RoutingAction::Reject,
+    )]));
+    let (mut bridge, dialer, _) =
+        bridge_with_options(1280, true, policy, Arc::new(NoopSocketProtector), IPV4_ONLY).await;
+    let mut io = bridge.attach().unwrap();
+
+    // Even when the OS assigns a link-local IPv6 address (fe80::...) to an
+    // IPv4-only TUN, IPv6 SYN packets must be rejected immediately with TCP RST
+    // before smoltcp acknowledges the handshake or dials the upstream proxy.
+    let v6_source: SocketAddr = "[fe80::d4b3:2f5c:8f30:3fca]:46614".parse().unwrap();
+    let v6_target: SocketAddr = "[2606:4700:4700::1111]:443".parse().unwrap();
+    let mut tcp = vec![0; 20];
+    tcp[..2].copy_from_slice(&v6_source.port().to_be_bytes());
+    tcp[2..4].copy_from_slice(&v6_target.port().to_be_bytes());
+    tcp[12] = 0x50;
+    tcp[13] = 2;
+    io.send_owned_packet(ip_packet(v6_source.ip(), v6_target.ip(), 6, tcp))
+        .await
+        .unwrap();
+    let reply = timeout(Duration::from_secs(1), io.receive_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    let meta = NatPacket::parse(&reply).unwrap();
+    assert_eq!(meta.protocol, 6);
+    assert_ne!(reply[meta.transport_offset + 13] & 4, 0);
+    assert!(valid_transport(&reply, &meta));
+
+    // Tunnel IPv6 UDP (e.g. QUIC) is rejected with ICMPv6 Destination Unreachable.
+    io.send_owned_packet(udp(v6_source, v6_target, b"quic"))
+        .await
+        .unwrap();
+    let reply = timeout(Duration::from_secs(1), io.receive_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply[6], 58);
+
+    // Tunnel AAAA queries return NODATA (RCODE=0, ANCOUNT=0) without dialing upstream.
+    let aaaa = aaaa_query("example.test");
+    let v4_source: SocketAddr = "172.16.0.2:41234".parse().unwrap();
+    for dns_server in ["198.18.0.1:53", "8.8.8.8:53"] {
+        io.send_owned_packet(udp(v4_source, dns_server.parse().unwrap(), &aaaa))
+            .await
+            .unwrap();
+        let reply = timeout(Duration::from_secs(1), io.receive_packet())
+            .await
+            .unwrap()
+            .unwrap();
+        let meta = NatPacket::parse(&reply).unwrap();
+        assert_eq!(meta.protocol, 17);
+        let payload = &reply[meta.transport_offset + 8..];
+        assert_eq!(payload[..2], aaaa[..2]);
+        assert_eq!(payload[3] & 0x0f, 0);
+        assert_eq!(u16::from_be_bytes([payload[6], payload[7]]), 0);
+    }
+
+    // Blocked domain AAAA still returns REFUSED (RCODE=5).
+    let blocked_aaaa = aaaa_query("blocked.test");
+    io.send_owned_packet(udp(
+        v4_source,
+        "198.18.0.1:53".parse().unwrap(),
+        &blocked_aaaa,
+    ))
+    .await
+    .unwrap();
+    let reply = timeout(Duration::from_secs(1), io.receive_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    let meta = NatPacket::parse(&reply).unwrap();
+    let payload = &reply[meta.transport_offset + 8..];
+    assert_eq!(payload[3] & 0x0f, 5);
+
+    assert!(dialer.targets.lock().unwrap().is_empty());
+    bridge.shutdown().await;
 }

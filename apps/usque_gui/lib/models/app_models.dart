@@ -1,15 +1,18 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import 'chain_exit_models.dart';
 import 'diagnostics_models.dart';
+import 'exit_region.dart';
 import 'l4_performance.dart';
 import 'routing_settings.dart';
 import 'transport_performance.dart';
 import 'vpngate_models.dart';
 
 export 'chain_exit_models.dart';
+export 'exit_region.dart';
 export 'l4_performance.dart';
 export 'proton_vpn_models.dart';
 export 'routing_settings.dart';
@@ -557,8 +560,17 @@ class PerAppProxySettings {
 
   static const int maxPackages = 1024;
   static const int maxPackageLength = 256;
+  static const int maxDesktopEntries = 512;
+  static const int maxDesktopPathBytes = 4096;
+  static const int maxDesktopListBytes = 256 * 1024;
   static final RegExp packageNamePattern = RegExp(
     r'^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$',
+  );
+  static final RegExp _windowsDrivePattern = RegExp(r'^[A-Za-z]:[\\/]');
+  static final RegExp _windowsInvalidChars = RegExp(r'[<>:"|?*]');
+  static final RegExp _windowsDevice = RegExp(
+    r'^(?:CON|AUX|NUL|PRN|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$',
+    caseSensitive: false,
   );
 
   final PerAppMode mode;
@@ -596,6 +608,68 @@ class PerAppProxySettings {
     );
   }
 
+  /// Only a syntax check for a saved selection. The OS must establish identity
+  /// independently before a path can ever receive a network permission.
+  static bool isValidDesktopPath(String raw, {TargetPlatform? platform}) {
+    if (raw.isEmpty || raw.trim() != raw || raw.length > maxDesktopPathBytes) {
+      return false;
+    }
+    final bytes = utf8.encode(raw);
+    if (bytes.length > maxDesktopPathBytes ||
+        utf8.decode(bytes) != raw ||
+        raw.codeUnits.any(
+          (unit) => unit < 0x20 || (unit >= 0x7f && unit <= 0x9f),
+        )) {
+      return false;
+    }
+    bool validSegment(String part) =>
+        part.isNotEmpty && part != '.' && part != '..';
+    switch (platform ?? defaultTargetPlatform) {
+      case TargetPlatform.windows:
+        var path = raw.replaceAll('/', r'\');
+        if (path.startsWith(r'\\?\')) path = path.substring(4);
+        if (!_windowsDrivePattern.hasMatch(path) ||
+            !path.toLowerCase().endsWith('.exe')) {
+          return false;
+        }
+        final parts = path.substring(3).split(r'\');
+        return parts.last.length > 4 &&
+            parts.every(
+              (part) =>
+                  validSegment(part) &&
+                  !part.endsWith('.') &&
+                  !part.endsWith(' ') &&
+                  !_windowsDevice.hasMatch(part.split('.').first.trimRight()) &&
+                  !part.contains(_windowsInvalidChars),
+            );
+      case TargetPlatform.linux:
+      case TargetPlatform.macOS:
+        return raw.startsWith('/') &&
+            raw.substring(1).split('/').every(validSegment);
+      default:
+        return false;
+    }
+  }
+
+  static String desktopPathKey(String path) {
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      path = path.replaceAll('/', r'\');
+      if (path.startsWith(r'\\?\')) path = path.substring(4);
+      path = path[0].toUpperCase() + path.substring(1);
+    }
+    return path;
+  }
+
+  bool sameDesktopSelection(PerAppProxySettings other) {
+    bool samePaths(List<String> left, List<String> right) => setEquals(
+      left.map(desktopPathKey).toSet(),
+      right.map(desktopPathKey).toSet(),
+    );
+    return mode == other.mode &&
+        samePaths(packageNames, other.packageNames) &&
+        samePaths(bypassPackageNames, other.bypassPackageNames);
+  }
+
   static List<String> sanitizePackages(
     Iterable<String> names, {
     String? selfPackage,
@@ -615,7 +689,39 @@ class PerAppProxySettings {
     return List<String>.unmodifiable(sanitized);
   }
 
-  String? validationError({String? selfPackage}) {
+  String? validationError({String? selfPackage, bool desktopPaths = false}) {
+    if (desktopPaths) {
+      var bytes = 0;
+      for (final names in [packageNames, bypassPackageNames]) {
+        if (names.length > maxDesktopEntries) return 'PER_APP_LIMIT';
+        for (final path in names) {
+          if (!isValidDesktopPath(path)) return 'PER_APP_INVALID_PATH';
+          bytes += utf8.encode(path).length;
+          if (bytes > maxDesktopListBytes) return 'PER_APP_LIMIT';
+        }
+      }
+      if (enabled && activePackages.isEmpty) return 'PER_APP_EMPTY';
+      // Storage caps the entire compact v2 document. Each receipt UUID has
+      // the same encoded length, even before the first versioned save.
+      const token = '00000000-0000-0000-0000-000000000000';
+      final encoded = jsonEncode({
+        'schema_version': 2,
+        'settings': {
+          'mode': mode.name,
+          'included_apps': packageNames.map(desktopPathKey).toSet().toList(),
+          'excluded_apps': bypassPackageNames
+              .map(desktopPathKey)
+              .toSet()
+              .toList(),
+        },
+        'revision': token,
+        'expected_revision': token,
+        'operation_id': token,
+      });
+      return utf8.encode(encoded).length > maxDesktopListBytes
+          ? 'PER_APP_LIMIT'
+          : null;
+    }
     for (final names in [packageNames, bypassPackageNames]) {
       if (names.length > maxPackages) {
         return 'INVALID_ARGUMENT';
@@ -674,6 +780,172 @@ class PerAppProxySettings {
     Object.hashAll(packageNames),
     Object.hashAll(bypassPackageNames),
   );
+}
+
+/// Durable desktop intent only. A save receipt never establishes active routing.
+class DesktopPerAppDraft {
+  const DesktopPerAppDraft({
+    required this.settings,
+    required this.revision,
+    this.operationId,
+  });
+
+  final PerAppProxySettings settings;
+  final String revision;
+  final String? operationId;
+
+  static final operationIdPattern = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  );
+
+  bool confirms(
+    PerAppProxySettings requested,
+    String expected,
+    String operation,
+  ) =>
+      revision.trim().isNotEmpty &&
+      revision != expected &&
+      operationId == operation &&
+      requested.sameDesktopSelection(settings);
+}
+
+enum DesktopPerAppPhase {
+  unavailable,
+  noTunnel,
+  incompatible,
+  ready,
+  active,
+  interrupted,
+}
+
+/// A single connection's admission receipt. Saving a list never creates one.
+class DesktopPerAppStatus {
+  const DesktopPerAppStatus({
+    required this.phase,
+    required this.directLimit,
+    this.token = '',
+    this.operationId = '',
+    this.appliedRevision = '',
+    this.directCount = 0,
+  });
+
+  final DesktopPerAppPhase phase;
+  final String token;
+  final String operationId;
+  final String appliedRevision;
+  final int directCount;
+  final int directLimit;
+
+  bool get active => phase == DesktopPerAppPhase.active;
+  bool get locksEditing => active || phase == DesktopPerAppPhase.interrupted;
+  // No revision remains once the Engine has joined the worker and lost
+  // its retirement receipt. Only a full VPN disconnect can recover it.
+  bool get needsDisconnect =>
+      phase == DesktopPerAppPhase.interrupted && appliedRevision.isEmpty;
+  bool get canStop => locksEditing && !needsDisconnect;
+  bool get ready => phase == DesktopPerAppPhase.ready;
+
+  bool get valid {
+    final id = DesktopPerAppDraft.operationIdPattern;
+    if (operationId.isNotEmpty && !id.hasMatch(operationId)) return false;
+    if (directLimit < 0 ||
+        directLimit > PerAppProxySettings.maxDesktopEntries ||
+        directCount < 0 ||
+        directCount > directLimit ||
+        appliedRevision.length > 165) {
+      return false;
+    }
+    if (phase == DesktopPerAppPhase.noTunnel ||
+        phase == DesktopPerAppPhase.unavailable) {
+      return token.isEmpty &&
+          operationId.isEmpty &&
+          appliedRevision.isEmpty &&
+          directCount == 0;
+    }
+    if (!id.hasMatch(token) || directLimit == 0) return false;
+    if (active) {
+      return directCount > 0 &&
+          appliedRevision.trim().isNotEmpty &&
+          operationId.isNotEmpty;
+    }
+    return directCount == 0 &&
+        (phase == DesktopPerAppPhase.interrupted || appliedRevision.isEmpty);
+  }
+
+  bool confirms({
+    required String previousToken,
+    required String operation,
+    required String revision,
+    required int count,
+  }) =>
+      valid &&
+      token != previousToken &&
+      operationId == operation &&
+      appliedRevision == revision &&
+      directCount == count &&
+      (revision.isEmpty
+          ? ready || phase == DesktopPerAppPhase.incompatible
+          : active);
+}
+
+/// Both lists are visible in the confirmation. Include mode uses a finite,
+/// reviewed scope. The protected set wins any overlap.
+class DesktopPerAppReview {
+  DesktopPerAppReview(DesktopPerAppDraft draft)
+    : revision = draft.revision,
+      protected = List.unmodifiable(
+        draft.settings.mode == PerAppMode.include
+            ? draft.settings.packageNames
+            : const <String>[],
+      ),
+      direct = List.unmodifiable(_direct(draft.settings));
+
+  final String revision;
+  final List<String> protected;
+  final List<String> direct;
+
+  // The Windows Agent currently admits only ASCII paths without short-name
+  // aliases. Unicode folding can merge an unsupported path with an ASCII app.
+  // Keep such paths visible for correction, including in the Direct editor.
+  static final _nonAscii = RegExp(r'[^\x00-\x7f]');
+  static String comparisonKey(String path) =>
+      _nonAscii.hasMatch(path) ? path : path.toLowerCase();
+
+  bool get hasUnsupportedPaths {
+    final seen = <String>{};
+    for (final path in protected.followedBy(direct)) {
+      if (_nonAscii.hasMatch(path) ||
+          path.contains('~') ||
+          !seen.add(path.toLowerCase())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Iterable<String> _direct(PerAppProxySettings settings) {
+    if (settings.mode == PerAppMode.off) return const <String>[];
+    if (settings.mode == PerAppMode.exclude) return settings.bypassPackageNames;
+    final keys = settings.packageNames.map(comparisonKey).toSet();
+    return settings.bypassPackageNames.where(
+      (s) => !keys.contains(comparisonKey(s)),
+    );
+  }
+
+  List<String> get scope => protected.isEmpty
+      ? const <String>[]
+      : List.unmodifiable([...protected, ...direct]);
+
+  bool fits(int limit) =>
+      direct.isNotEmpty &&
+      direct.length <= limit &&
+      protected.length <= limit &&
+      !hasUnsupportedPaths &&
+      [
+            ...direct,
+            ...protected,
+          ].fold<int>(0, (n, s) => n + utf8.encode(s).length) <=
+          48 * 1024;
 }
 
 class InstalledAppInfo {
@@ -746,6 +1018,8 @@ class ProfileIdentityStatus {
     this.cleanupPending = false,
     this.provider = IdentityProvider.consumer,
     this.organization = '',
+    this.assignedIpv4 = '',
+    this.assignedIpv6 = '',
     this.registeredEndpointIpv4 = '',
     this.registeredEndpointIpv6 = '',
   });
@@ -756,6 +1030,8 @@ class ProfileIdentityStatus {
   final bool cleanupPending;
   final IdentityProvider provider;
   final String organization;
+  final String assignedIpv4;
+  final String assignedIpv6;
   final String registeredEndpointIpv4;
   final String registeredEndpointIpv6;
 }
@@ -971,6 +1247,8 @@ class UsqueProfile {
     this.transport = TransportPolicy.automatic,
     this.dataPlane = DataPlaneMode.connectIp,
     this.congestionControl = CongestionControlAlgorithm.cubic,
+    this.privateNetwork = '',
+    this.meshInbound = false,
     this.masqueConnections = defaultMasqueConnections,
     this.tlsFingerprint = TlsFingerprint.chrome155,
     this.ipPolicy = IpPolicy.automatic,
@@ -999,6 +1277,7 @@ class UsqueProfile {
     this.warpDns = const WarpDnsSettings(),
     this.vpnGate = const VpnGateSettings(),
     this.chainExit,
+    this.exitRegion,
   });
 
   static const defaultEndpointIpv4 = '162.159.198.2';
@@ -1016,6 +1295,8 @@ class UsqueProfile {
   final TransportPolicy transport;
   final DataPlaneMode dataPlane;
   final CongestionControlAlgorithm congestionControl;
+  final String privateNetwork;
+  final bool meshInbound;
   final int masqueConnections;
   final TlsFingerprint tlsFingerprint;
   final IpPolicy ipPolicy;
@@ -1044,6 +1325,8 @@ class UsqueProfile {
   final WarpDnsSettings warpDns;
   final VpnGateSettings vpnGate;
   final ChainExitSettings? chainExit;
+  final ExitRegionSettings? exitRegion;
+  bool get regionEnabled => exitRegion?.enabled == true;
   bool get chainEnabled => chainExit?.enabled ?? vpnGate.enabled;
   ChainSource get chainSource =>
       chainExit?.source ??
@@ -1079,6 +1362,7 @@ class UsqueProfile {
     return copyWith(
       congestionControl: CongestionControlAlgorithm.cubic,
       masqueConnections: defaultMasqueConnections,
+      meshInbound: false,
       tlsFingerprint: TlsFingerprint.chrome155,
       transport: TransportPolicy.automatic,
       dataPlane: DataPlaneMode.connectIp,
@@ -1109,6 +1393,8 @@ class UsqueProfile {
     TransportPolicy? transport,
     DataPlaneMode? dataPlane,
     CongestionControlAlgorithm? congestionControl,
+    String? privateNetwork,
+    bool? meshInbound,
     int? masqueConnections,
     TlsFingerprint? tlsFingerprint,
     IpPolicy? ipPolicy,
@@ -1140,6 +1426,8 @@ class UsqueProfile {
     VpnGateSettings? vpnGate,
     ChainExitSettings? chainExit,
     bool clearChainExit = false,
+    ExitRegionSettings? exitRegion,
+    bool clearExitRegion = false,
   }) {
     final nextFrontends = frontends ?? this.frontends;
     final nextMode = frontends != null
@@ -1152,6 +1440,8 @@ class UsqueProfile {
       transport: transport ?? this.transport,
       dataPlane: dataPlane ?? this.dataPlane,
       congestionControl: congestionControl ?? this.congestionControl,
+      privateNetwork: privateNetwork ?? this.privateNetwork,
+      meshInbound: meshInbound ?? this.meshInbound,
       masqueConnections: masqueConnections ?? this.masqueConnections,
       tlsFingerprint: tlsFingerprint ?? this.tlsFingerprint,
       ipPolicy: ipPolicy ?? this.ipPolicy,
@@ -1184,6 +1474,7 @@ class UsqueProfile {
       warpDns: warpDns ?? this.warpDns,
       vpnGate: vpnGate ?? this.vpnGate,
       chainExit: clearChainExit ? null : chainExit ?? this.chainExit,
+      exitRegion: clearExitRegion ? null : exitRegion ?? this.exitRegion,
     );
   }
 
@@ -1196,7 +1487,10 @@ class UsqueProfile {
       'data_plane': dataPlane.wireName,
       'vpn_gate': vpnGate.toMap(),
       if (chainExit != null) 'chain_exit': chainExit!.toMap(),
+      if (exitRegion != null) 'exit_region': exitRegion!.toMap(),
       'congestion_control': congestionControl.name,
+      if (privateNetwork.isNotEmpty) 'private_network': privateNetwork,
+      if (meshInbound) 'mesh_inbound': true,
       'masque_connections': masqueConnections,
       'tls_fingerprint': tlsFingerprint.wireName,
       'ip_policy': ipPolicy.name,
@@ -1276,6 +1570,9 @@ class UsqueProfile {
       id: id,
       name: name,
       mode: modeFromFrontends(migratedFrontends),
+      exitRegion: map['exit_region'] is Map
+          ? ExitRegionSettings.fromMap(map['exit_region'] as Map)
+          : null,
       chainExit: map['chain_exit'] is Map
           ? ChainExitSettings.fromMap(map['chain_exit'] as Map)
           : null,
@@ -1297,6 +1594,8 @@ class UsqueProfile {
           ? TlsFingerprint.fromWire(map['tls_fingerprint']) ??
                 (throw const FormatException('Invalid tls_fingerprint'))
           : TlsFingerprint.chrome155,
+      privateNetwork: map['private_network'] as String? ?? '',
+      meshInbound: map['mesh_inbound'] == true,
       masqueConnections: map.containsKey('masque_connections')
           ? _boundedInt(map, 'masque_connections', 1, maxMasqueConnections)
           : defaultMasqueConnections,
@@ -2277,6 +2576,9 @@ class EngineCapabilities {
     this.automaticEndpoints = false,
     this.endpointPresets = false,
     this.continuousConnection = false,
+    this.zeroTrustPrivateNetwork = false,
+    this.exitRegion = false,
+    this.meshInbound = false,
     this.zeroTrustEndpointEditing = false,
     this.chainOpenvpnMultiEndpoint = false,
     this.vpnGatePoolFavorites = false,
@@ -2304,6 +2606,10 @@ class EngineCapabilities {
     this.endpointSubscriptionProbe = false,
     this.endpointSubscriptionConnectedTunProbe = false,
     this.warpConfigImport = false,
+    this.perAppProxy = false,
+    this.desktopPerAppDrafts = false,
+    this.desktopPerAppEnforcement = false,
+    this.desktopPerAppSessions = false,
   });
 
   factory EngineCapabilities.fromMap(
@@ -2339,6 +2645,9 @@ class EngineCapabilities {
       64 << 20,
     ),
     continuousConnection: map['continuous_connection'] == true,
+    zeroTrustPrivateNetwork: map['zero_trust_private_network'] == true,
+    exitRegion: map['exit_region'] == true,
+    meshInbound: map['mesh_inbound'] == true,
     zeroTrustEndpointEditing: map['zero_trust_endpoint_editing'] == true,
     chainOpenvpnMultiEndpoint: map['chain_openvpn_multi_endpoint'] == true,
     vpnGatePoolFavorites: map['vpn_gate_pool_favorites'] == true,
@@ -2378,6 +2687,10 @@ class EngineCapabilities {
     endpointSubscriptionConnectedTunProbe:
         map['endpoint_subscription_connected_tun_probe'] == true,
     warpConfigImport: map['warp_config_import'] == true,
+    perAppProxy: map['per_app_proxy'] == true,
+    desktopPerAppDrafts: map['desktop_per_app_drafts'] == true,
+    desktopPerAppEnforcement: map['desktop_per_app_enforcement'] == true,
+    desktopPerAppSessions: map['desktop_per_app_sessions'] == true,
   );
 
   final bool vpn;
@@ -2389,6 +2702,9 @@ class EngineCapabilities {
   final bool endpointPresets;
   final bool continuousConnection;
   final bool connectionScenarios;
+  final bool zeroTrustPrivateNetwork;
+  final bool exitRegion;
+  final bool meshInbound;
   final bool zeroTrustEndpointEditing;
   final bool networkQuality;
   final bool vpnGateTcp;
@@ -2445,6 +2761,15 @@ class EngineCapabilities {
   /// Consumer and Zero Trust accounts.
   final bool warpConfigImport;
 
+  /// Legacy capability 65 is informational only. Never authorize with it.
+  final bool perAppProxy;
+  final bool desktopPerAppDrafts;
+  final bool desktopPerAppEnforcement;
+  final bool desktopPerAppSessions;
+
+  bool get supportsDesktopPerApp =>
+      desktopPerAppDrafts && desktopPerAppEnforcement;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -2469,6 +2794,9 @@ class EngineCapabilities {
           automaticEndpoints == other.automaticEndpoints &&
           endpointPresets == other.endpointPresets &&
           continuousConnection == other.continuousConnection &&
+          zeroTrustPrivateNetwork == other.zeroTrustPrivateNetwork &&
+          exitRegion == other.exitRegion &&
+          meshInbound == other.meshInbound &&
           zeroTrustEndpointEditing == other.zeroTrustEndpointEditing &&
           chainOpenvpnMultiEndpoint == other.chainOpenvpnMultiEndpoint &&
           vpnGatePoolFavorites == other.vpnGatePoolFavorites &&
@@ -2500,7 +2828,11 @@ class EngineCapabilities {
           endpointSubscriptionProbe == other.endpointSubscriptionProbe &&
           endpointSubscriptionConnectedTunProbe ==
               other.endpointSubscriptionConnectedTunProbe &&
-          warpConfigImport == other.warpConfigImport;
+          warpConfigImport == other.warpConfigImport &&
+          perAppProxy == other.perAppProxy &&
+          desktopPerAppDrafts == other.desktopPerAppDrafts &&
+          desktopPerAppEnforcement == other.desktopPerAppEnforcement &&
+          desktopPerAppSessions == other.desktopPerAppSessions;
 
   @override
   int get hashCode => Object.hash(
@@ -2527,6 +2859,9 @@ class EngineCapabilities {
       automaticEndpoints,
       endpointPresets,
       continuousConnection,
+      zeroTrustPrivateNetwork,
+      exitRegion,
+      meshInbound,
       zeroTrustEndpointEditing,
     ),
     chainOpenvpnMultiEndpoint,
@@ -2554,6 +2889,10 @@ class EngineCapabilities {
       endpointSubscriptionProbe,
       endpointSubscriptionConnectedTunProbe,
       warpConfigImport,
+      perAppProxy,
+      desktopPerAppDrafts,
+      desktopPerAppEnforcement,
+      desktopPerAppSessions,
     ),
   );
 }
@@ -2693,6 +3032,7 @@ class L4Snapshot {
 
 class EngineSnapshot {
   const EngineSnapshot({
+    this.pendingCleanup = false,
     this.adsRuleRevision = '',
     this.endpointSource,
     this.vpnGate = const VpnGateStatus(),
@@ -2726,6 +3066,7 @@ class EngineSnapshot {
   final String adsRuleRevision;
   final String? endpointSource;
   final ConnectionPhase phase;
+  final bool pendingCleanup;
   final VpnGateStatus vpnGate;
   final ChainExitStatus chainExit;
   final CongestionControlAlgorithm? sessionCongestionControl;
@@ -2798,6 +3139,7 @@ class EngineSnapshot {
       adsRuleRevision: map['ads_rule_revision'] as String? ?? '',
       endpointSource: map['endpoint_source'] as String?,
       phase: parsePhase(map['phase'] as String?),
+      pendingCleanup: map['pending_cleanup'] == true,
       dataPlane: DataPlaneMode.fromWire(map['data_plane']),
       l4: map['l4'] is Map ? L4Snapshot.fromMap(map['l4'] as Map) : null,
       chainExit: ChainExitStatus.fromMap(
@@ -2886,6 +3228,7 @@ class EngineSnapshot {
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is EngineSnapshot &&
+            pendingCleanup == other.pendingCleanup &&
             adsRuleRevision == other.adsRuleRevision &&
             endpointSource == other.endpointSource &&
             sessionCongestionControl == other.sessionCongestionControl &&
@@ -2919,6 +3262,7 @@ class EngineSnapshot {
   @override
   int get hashCode => Object.hashAll(<Object?>[
     adsRuleRevision,
+    pendingCleanup,
     endpointSource,
     sessionCongestionControl,
     dataPlane,

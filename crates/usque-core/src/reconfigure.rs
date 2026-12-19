@@ -42,7 +42,27 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
         return ReconfigureClass::Reject;
     }
 
+    // A different country, source or access path needs a fresh authenticated B.
+    // A long-lived chain must never be hot-installed on the temporary route.
+    if previous.active_region() != next.active_region() {
+        return ReconfigureClass::ColdReconnect;
+    }
+    // A direct helper is bound to its exact physical permissions and checks
+    // local control/relay ports against the listeners on every recovery.
+    if next.active_region().is_some_and(|r| r.direct)
+        && ((!previous.frontends.tunnel && next.frontends.tunnel)
+            || previous.proxy.socks5_listeners != next.proxy.socks5_listeners
+            || previous.proxy.http_listeners != next.proxy.http_listeners
+            || previous.frontends.socks5 != next.frontends.socks5
+            || previous.frontends.http != next.frontends.http)
+    {
+        return ReconfigureClass::ColdReconnect;
+    }
     let mut runtime_next = next.clone();
+    // A remembered, disabled selection has no effect on the live carrier.
+    if previous.active_region().is_none() {
+        runtime_next.exit_region.clone_from(&previous.exit_region);
+    }
     runtime_next.congestion_control = previous.congestion_control;
     runtime_next.disable_quic = previous.disable_quic;
     runtime_next.routing.ads_enabled = previous.routing.ads_enabled;
@@ -69,6 +89,15 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
         } else {
             ReconfigureClass::PersistOnly
         };
+    }
+    // Admission is scoped to an authenticated mux and its address assignment.
+    // Never carry its authorization across a TUN detach or chain replacement.
+    if previous.mesh_inbound != next.mesh_inbound
+        || previous.mesh_inbound
+            && (previous.frontends.tunnel != next.frontends.tunnel
+                || previous.chain_enabled() != next.chain_enabled())
+    {
+        return ReconfigureClass::ColdReconnect;
     }
     if previous.vpn_gate != next.vpn_gate || previous.chain_exit != next.chain_exit {
         if !previous.chain_enabled() && next.chain_enabled() && previous.mtu != 1280 {
@@ -107,6 +136,7 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
         || rules_changed && previous.frontends.tunnel != next.frontends.tunnel
         || previous.geo_direct_countries != next.geo_direct_countries
         || previous.direct_dns != next.direct_dns
+        || previous.private_network != next.private_network
         || previous.warp_dns != next.warp_dns
         // Final proxy DNS is shared by TUN and local frontends for the session.
         || previous.chain_enabled() && previous.chain_exit.as_ref().is_some_and(|chain| chain.source.is_proxy())

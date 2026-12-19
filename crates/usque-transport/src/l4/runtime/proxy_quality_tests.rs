@@ -226,7 +226,12 @@ impl Underlay {
             &prepared,
             self.network.clone(),
             self.quality.clone(),
-            ("192.0.2.1".parse().unwrap(), "2001:db8::1".parse().unwrap()),
+            &FinalNetworkParameters {
+                ipv4: Some("192.0.2.1".parse().unwrap()),
+                ipv6: None,
+                dns_servers: vec!["1.1.1.1".parse().unwrap()],
+                mtu: profile.mtu,
+            },
             Arc::new(crate::NoopSocketProtector),
             Arc::new(GeoDirectPolicy::disabled()),
             None,

@@ -20,6 +20,9 @@ internal class NetworkSettingsApplicationTracker {
     private var nextToken = 0L
     private var active: Application? = null
 
+    val latestToken: Long
+        get() = nextToken
+
     val phase: Phase
         get() = active?.phase ?: Phase.IDLE
 

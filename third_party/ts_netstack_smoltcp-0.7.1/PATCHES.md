@@ -17,6 +17,14 @@ ownership still reclaims responses abandoned after allocation or delivery.
 Both blocked-command pumping and cancellation reaping respect the upstream
 completion flag; a creation with no owner is reclaimed even if that flag is set.
 
+After egress, both polling paths drain pending TCP closes even when a timer
+expires without producing a packet. Only closed sockets no longer owned by a
+one-shot listener release their budget. The pending vector reuses its storage,
+and the advisory buffer metrics include the remaining close count. This does
+not shorten TIME_WAIT or report synthetic I/O progress. The local adapter
+uses `ShutdownWrite` for FIN and queues final cleanup when its reader drops.
+This prevents reuse of the socket slot while it can still receive data.
+
 The private MASQUE stack can opt into `SetTcpPacketBudget`, a revisioned control
 command that sets separate IPv4/IPv6 TCP IP packet bounds. It validates both
 families before mutation, ignores old revisions and updates existing connected

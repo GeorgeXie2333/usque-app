@@ -1,5 +1,53 @@
-//! Private path identity for measurements, separate from connection health.
+//! Physical network changes and private path identity for measurements.
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
+
+use crate::socket::SocketProtector;
+
+/// Keep the receiver or deadline across packet polls. Rebuilding a timer on
+/// every packet could indefinitely postpone detection on a busy connection.
+pub(super) enum GenerationMonitor {
+    Events(watch::Receiver<()>),
+    Poll(Interval),
+}
+
+impl GenerationMonitor {
+    pub(super) fn new(protector: &dyn SocketProtector) -> Self {
+        match protector.subscribe_network_generation() {
+            Some(mut rx) => {
+                // Reconcile a change between the tunnel's initial generation
+                // capture and subscribing, even if no further changes arrive.
+                rx.mark_changed();
+                Self::Events(rx)
+            }
+            None => Self::polling(),
+        }
+    }
+
+    fn polling() -> Self {
+        let period = Duration::from_millis(100);
+        let mut tick = interval_at(Instant::now() + period, period);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        Self::Poll(tick)
+    }
+
+    pub(super) async fn changed(&mut self) {
+        match self {
+            Self::Events(rx) => {
+                if rx.changed().await.is_err() {
+                    // Check once immediately on closure, then use the same
+                    // cadence as a platform without generation notifications.
+                    *self = Self::polling();
+                }
+            }
+            Self::Poll(tick) => {
+                tick.tick().await;
+            }
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct ActiveNetworkPath(Arc<Mutex<State>>);

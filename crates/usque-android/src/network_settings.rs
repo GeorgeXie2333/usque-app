@@ -1,10 +1,10 @@
 //! Settings control is independent of the JNI runtime-start mutex.
 use std::sync::{Mutex, OnceLock};
 
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use usque_core::{
-    ConnectionPhase, ReconfigureClass,
+    ConnectionPhase, Profile, ReconfigureClass,
     network_settings::{
         ApplyStatus, NetworkSettingsPatch, NetworkSettingsState, merge_patch, plan_application,
     },
@@ -12,9 +12,15 @@ use usque_core::{
 };
 use uuid::Uuid;
 
-use crate::{AndroidProfile, android_profile_to_core, android_profile_value};
+use crate::{AndroidProfile, android_profile_fields, android_profile_to_core};
 
 static STATE: OnceLock<Mutex<NetworkSettingsState>> = OnceLock::new();
+
+// Debugger-only aggregate. Count the UTF-8 result here to avoid encoding it
+// a second time on Android. No settings content or labels are retained.
+#[cfg(debug_assertions)]
+static FULL_SETTINGS_RESPONSE_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(test)]
 pub(crate) static TEST_STATE: Mutex<()> = Mutex::new(());
@@ -79,7 +85,7 @@ pub(crate) fn record_scenario_commit(
 }
 
 pub(crate) fn encode_scenario_state(state: &NetworkSettingsState) -> Result<Value, String> {
-    serde_json::from_str(&encode(state, None)?).map_err(|_| "SCENARIO_UNCONFIRMED".into())
+    serde_json::to_value(settings_response(state, None)).map_err(|_| "SCENARIO_UNCONFIRMED".into())
 }
 
 pub(crate) fn record_scenario_uncertain(
@@ -133,7 +139,7 @@ pub(crate) fn record_subscription_mutation(
     state.apply_status = status;
     state.error_code = None;
     state.advance();
-    let encoded = serde_json::from_str(&encode(&state, None)?)
+    let encoded = serde_json::to_value(settings_response(&state, None))
         .map_err(|_| "SUBSCRIPTION_STORAGE_UNAVAILABLE")?;
     Ok((status, target, encoded))
 }
@@ -144,6 +150,41 @@ enum RuntimeFailureOutcome {
     #[default]
     Unconfirmed,
     Rejected,
+}
+
+/// Only the service's passive observer can opt into a compact acknowledgement.
+/// All writers advance the same version under STATE, including catalogue and
+/// scenario mutations. Reset replaces the epoch, even if the sequence repeats.
+#[derive(Deserialize)]
+struct ObservationVersion {
+    source_epoch: Uuid,
+    sequence: u64,
+}
+
+impl ObservationVersion {
+    fn confirms(&self, state: &NetworkSettingsState) -> bool {
+        self.source_epoch == state.source_epoch
+            && self.sequence == state.sequence
+            && self.sequence < i64::MAX as u64
+            && matches!(
+                state.apply_status,
+                ApplyStatus::Applied | ApplyStatus::Deferred
+            )
+            && state.error_code.is_none()
+            && match state.operation_id {
+                Some(id) => {
+                    state.persisted == Some(true) && state.persisted_operation_ids.contains(&id)
+                }
+                None => state.persisted.is_none(),
+            }
+    }
+}
+
+#[derive(Serialize)]
+struct UnchangedObservation {
+    unchanged: bool,
+    source_epoch: Uuid,
+    sequence: u64,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +207,8 @@ enum Command {
         applying: bool,
         #[serde(default)]
         unconfirmed: bool,
+        #[serde(default)]
+        previous_observation: Option<ObservationVersion>,
     },
     Failed {
         operation_id: Uuid,
@@ -211,6 +254,7 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
         .lock()
         .map_err(|_| "network settings state is unavailable")?;
     let mut target = None;
+    let mut previous_application = None;
     match command {
         Command::Save {
             operation_id,
@@ -241,6 +285,14 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                     )
                     .map_err(StoreError::NetworkSettings)?;
                 }
+                if patch.changed_fields.iter().any(|f| f == "exit_region")
+                    && let Some(selection) =
+                        patch.values.active_region().and_then(|r| r.node.as_ref())
+                {
+                    usque_core::vpngate::CatalogueStore::new(dir)
+                        .pin(selection)
+                        .map_err(|error| StoreError::NetworkSettings(error.to_string()))?;
+                }
                 // As on desktop: merge only the explicit fields first, then
                 // resolve the merged binding. An unrelated edit must not fail
                 // or rewrite selection because the submitted copy carries a
@@ -258,6 +310,10 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                 );
                 if sub_changed && profile.endpoint.subscription_id.is_some() {
                     hydrated.map_err(StoreError::NetworkSettings)?;
+                }
+                if let Some(helper) = profile.manual_region_helper() {
+                    crate::chain_exit::prepare(dir, &helper)
+                        .map_err(StoreError::NetworkSettings)?;
                 }
                 if profile.chain_enabled() && profile.custom_chain().is_some() {
                     crate::chain_exit::prepare(
@@ -337,7 +393,7 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
             // A node request may have been admitted after the service's first
             // stop barrier. Join it under the same epoch lock before replacing
             // the owner, so its async preparation cannot publish into that owner.
-            if !crate::vpngate::cancel_refresh() {
+            if !crate::vpngate::reset_catalogue() {
                 return Err("VPN_GATE_CLEANUP_PENDING".into());
             }
             crate::endpoint_subscriptions::signal_cancel();
@@ -370,20 +426,33 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
             session_id,
             applying,
             unconfirmed,
+            previous_observation,
         } => {
             let mut profile = profile.map(android_profile_to_core).transpose()?;
             // The applied endpoint is what the runtime dials. A catalogue edit
             // made after the session started must not read as applied.
             if let Some(p) = &mut profile {
+                p.apply_region_transport();
                 p.subscription_endpoint = running_subscription_endpoint(p);
             }
             // Polling the unchanged session cannot turn a rejected application
             // into a success. A new save or changed session/profile retires it.
-            let retain_rejection = !unconfirmed
+            let same_session_profile = !unconfirmed
                 && !applying
                 && profile.is_some()
-                && profile == state.applied_profile
                 && state.session_id.as_deref() == Some(session_id.as_str())
+                && profile == state.applied_profile;
+            // Compare the actual running endpoint too. It is intentionally
+            // absent from the Android profile projection. The version covers
+            // stored/shared settings, operation identity and receipt history;
+            // Observe changes none of those. Check derived fields after advance.
+            if same_session_profile && previous_observation.is_some_and(|v| v.confirms(&state)) {
+                previous_application = Some((
+                    state.apply_status,
+                    std::mem::take(&mut state.deferred_fields),
+                ));
+            }
+            let retain_rejection = same_session_profile
                 && state.apply_status == ApplyStatus::Failed
                 && state.error_code.as_deref() == Some("NETWORK_SETTINGS_APPLY_FAILED");
             state.applied_profile = profile;
@@ -418,6 +487,7 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                 let confirmed_profile = confirmed_profile
                     .and_then(|profile| android_profile_to_core(profile).ok())
                     .map(|mut profile| {
+                        profile.apply_region_transport();
                         profile.subscription_endpoint = running_subscription_endpoint(&profile);
                         profile
                     });
@@ -437,6 +507,17 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
         }
     }
     state.advance();
+    if let Some((status, deferred)) = previous_application
+        && state.apply_status == status
+        && state.deferred_fields == deferred
+    {
+        return serde_json::to_string(&UnchangedObservation {
+            unchanged: true,
+            source_epoch: state.source_epoch,
+            sequence: state.sequence,
+        })
+        .map_err(|_| "network settings encoding failed".into());
+    }
     encode(&state, target.as_ref())
 }
 
@@ -464,41 +545,249 @@ fn save_failure(error: StoreError) -> String {
     "NETWORK_SETTINGS_SAVE_FAILED".into()
 }
 
-fn profile_value(profile: &usque_core::Profile) -> Value {
-    android_profile_value(profile, None, false)
+#[derive(Serialize)]
+struct ProfileView<'a> {
+    #[serde(flatten)]
+    fields: Value,
+    routing: &'a usque_core::RoutingSettings,
+}
+
+fn profile_view(profile: &Profile) -> ProfileView<'_> {
+    ProfileView {
+        fields: android_profile_fields(profile, None, false),
+        routing: &profile.routing,
+    }
+}
+
+#[derive(Serialize)]
+struct SettingsResponse<'a> {
+    // Keep these two first for the service's bounded version read. Unknown
+    // layouts fall back to full observations.
+    source_epoch: Uuid,
+    sequence: u64,
+    operation_id: Option<Uuid>,
+    session_id: Option<&'a str>,
+    stored_profile: Option<ProfileView<'a>>,
+    shared_network_profile: Option<ProfileView<'a>>,
+    applied_profile: Option<ProfileView<'a>>,
+    apply_status: ApplyStatus,
+    deferred_fields: &'a [String],
+    error_code: Option<&'a str>,
+    persisted: Option<bool>,
+    persisted_operation_ids: &'a [Uuid],
+    // This private target stays inside the VPN host, never in the GUI result.
+    target: Option<ProfileView<'a>>,
+}
+
+fn settings_response<'a>(
+    state: &'a NetworkSettingsState,
+    target: Option<&'a Profile>,
+) -> SettingsResponse<'a> {
+    // Exhaustive so future core fields require an explicit projection here.
+    let NetworkSettingsState {
+        source_epoch,
+        sequence,
+        operation_id,
+        session_id,
+        stored_profile,
+        shared_network_profile,
+        applied_profile,
+        apply_status,
+        deferred_fields,
+        error_code,
+        persisted,
+        persisted_operation_ids,
+    } = state;
+    SettingsResponse {
+        source_epoch: *source_epoch,
+        sequence: *sequence,
+        operation_id: *operation_id,
+        session_id: session_id.as_deref(),
+        stored_profile: stored_profile.as_ref().map(profile_view),
+        shared_network_profile: shared_network_profile.as_ref().map(profile_view),
+        applied_profile: applied_profile.as_ref().map(profile_view),
+        apply_status: *apply_status,
+        deferred_fields,
+        error_code: error_code.as_deref(),
+        persisted: *persisted,
+        persisted_operation_ids,
+        target: target.map(profile_view),
+    }
 }
 
 fn encode(
     state: &NetworkSettingsState,
     target: Option<&usque_core::Profile>,
 ) -> Result<String, String> {
-    let mut result = serde_json::to_value(state).map_err(|_| "network settings encoding failed")?;
-    result["shared_network_profile"] = state
-        .shared_network_profile
-        .as_ref()
-        .map(profile_value)
-        .unwrap_or(Value::Null);
-    result["stored_profile"] = state
-        .stored_profile
-        .as_ref()
-        .map(profile_value)
-        .unwrap_or(Value::Null);
-    result["applied_profile"] = state
-        .applied_profile
-        .as_ref()
-        .map(profile_value)
-        .unwrap_or(Value::Null);
-    // This private target stays inside the VPN host, never in the GUI result.
-    result["target"] = target.map(profile_value).unwrap_or(Value::Null);
-    Ok(json!(result).to_string())
+    let response = serde_json::to_string(&settings_response(state, target))
+        .map_err(|_| "network settings encoding failed")?;
+    #[cfg(debug_assertions)]
+    FULL_SETTINGS_RESPONSE_BYTES
+        .fetch_add(response.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn profile_value(profile: &Profile) -> Value {
+        crate::android_profile_value(profile, None, false)
+    }
+
+    fn version(value: &Value) -> Value {
+        json!({"source_epoch":value["source_epoch"], "sequence":value["sequence"]})
+    }
+
+    #[test]
+    fn streamed_settings_match_the_legacy_projection_and_keep_credentials_private() {
+        let mut profile = Profile::default();
+        profile.proxy.auth_username = Some("test-user".into());
+        profile.proxy.auth_password = Some(zeroize::Zeroizing::new(b"secret-fixture".to_vec()));
+        let mut target = profile.clone();
+        target.name = "private runtime plan".into();
+        target.dns_servers.clear();
+        target.proxy.socks5_listeners.clear();
+        let operation = Uuid::new_v4();
+        let mixed = NetworkSettingsState {
+            operation_id: Some(operation),
+            session_id: Some("42".into()),
+            sequence: 99,
+            stored_profile: Some(profile.clone()),
+            applied_profile: Some(Profile::default()),
+            apply_status: ApplyStatus::Failed,
+            deferred_fields: vec!["mtu".into()],
+            error_code: Some("NETWORK_SETTINGS_APPLY_FAILED".into()),
+            persisted: Some(true),
+            persisted_operation_ids: vec![Uuid::new_v4(), operation],
+            ..Default::default()
+        };
+        for state in [
+            NetworkSettingsState::default(),
+            NetworkSettingsState {
+                shared_network_profile: Some(profile),
+                ..Default::default()
+            },
+            mixed,
+        ] {
+            for plan in [None, Some(&target)] {
+                let mut legacy = serde_json::to_value(&state).unwrap();
+                for (field, value) in [
+                    ("stored_profile", state.stored_profile.as_ref()),
+                    (
+                        "shared_network_profile",
+                        state.shared_network_profile.as_ref(),
+                    ),
+                    ("applied_profile", state.applied_profile.as_ref()),
+                    ("target", plan),
+                ] {
+                    legacy[field] = value.map(profile_value).unwrap_or(Value::Null);
+                }
+                let wire = encode(&state, plan).unwrap();
+                assert!(wire.starts_with(&format!(
+                    r#"{{"source_epoch":"{}","sequence":{},"#,
+                    state.source_epoch, state.sequence
+                )));
+                assert!(!wire.contains("secret-fixture"));
+                assert!(!wire.contains("auth_password"));
+                assert_eq!(wire.contains("private runtime plan"), plan.is_some());
+                assert_eq!(serde_json::from_str::<Value>(&wire).unwrap(), legacy);
+                if plan.is_none() {
+                    assert_eq!(encode_scenario_state(&state).unwrap(), legacy);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_observations_require_an_exact_version_and_a_confirmed_operation() {
+        let operation = Uuid::new_v4();
+        let mut state = NetworkSettingsState {
+            sequence: 3,
+            operation_id: Some(operation),
+            apply_status: ApplyStatus::Applied,
+            ..Default::default()
+        };
+        let version = ObservationVersion {
+            source_epoch: state.source_epoch,
+            sequence: 3,
+        };
+        assert!(!version.confirms(&state));
+        state.persisted = Some(true);
+        assert!(!version.confirms(&state));
+        state.record_persisted_operation(operation);
+        assert!(version.confirms(&state));
+        state.apply_status = ApplyStatus::Deferred;
+        assert!(version.confirms(&state));
+        state.error_code = Some("NETWORK_SETTINGS_APPLY_FAILED".into());
+        assert!(!version.confirms(&state));
+        state.error_code = None;
+        state.sequence += 1;
+        assert!(!version.confirms(&state));
+        state.sequence -= 1;
+        state.source_epoch = Uuid::new_v4();
+        assert!(!version.confirms(&state));
+    }
 
     // The JNI adapter owns one process-wide state even when fixtures use
     // separate stores. Keep each command sequence under one test reservation.
+
+    #[test]
+    fn passive_observations_advance_but_never_hide_writes_session_changes_or_uncertainty() {
+        let _test = TEST_STATE.lock().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profiles-v2.json");
+        let config = usque_core::AppConfig::default();
+        ConfigStore::new(&path).save(&config).unwrap();
+        let profile = config.active_profile().unwrap();
+        let request = |request: Value| -> Value {
+            serde_json::from_str(&command(path.to_str().unwrap(), &request.to_string()).unwrap())
+                .unwrap()
+        };
+        request(json!({"command":"reset"}));
+        let mut observe = json!({
+            "command":"observe", "profile":profile_value(&profile), "session_id":"7", "applying":false
+        });
+        let first = request(observe.clone());
+        observe["previous_observation"] = version(&first);
+        let ack = request(observe.clone());
+        assert_eq!(
+            ack,
+            json!({
+                "unchanged": true, "source_epoch":first["source_epoch"],
+                "sequence":first["sequence"].as_u64().unwrap() + 1,
+            })
+        );
+        let operation = Uuid::new_v4();
+        request(json!({
+            "command":"save", "operation_id":operation, "account_id":profile.id,
+            "values":profile_value(&profile), "changed_fields":["mtu"],
+            "phase":"connected", "available":true, "session_id":"7"
+        }));
+        observe["previous_observation"] = version(&ack);
+        let after_save = request(observe.clone());
+        assert_eq!(after_save["operation_id"], json!(operation));
+        assert_eq!(after_save["persisted_operation_ids"], json!([operation]));
+        observe["previous_observation"] = version(&after_save);
+        let stable = request(observe.clone());
+        assert_eq!(stable["unchanged"], true);
+        observe["previous_observation"] = version(&stable);
+        observe["session_id"] = json!("8");
+        let changed = request(observe.clone());
+        assert_eq!(changed["session_id"], "8");
+        observe["previous_observation"] = version(&changed);
+        observe["unconfirmed"] = json!(true);
+        let uncertain = request(observe);
+        assert_eq!(uncertain["apply_status"], "unknown");
+        assert_eq!(
+            uncertain["error_code"],
+            "NETWORK_SETTINGS_RECOVERY_UNCONFIRMED"
+        );
+        let get = request(json!({"command":"get"}));
+        assert_eq!(get["sequence"], uncertain["sequence"].as_u64().unwrap() + 1);
+        assert_eq!(get["persisted_operation_ids"], json!([operation]));
+    }
 
     #[test]
     fn largest_rule_set_fits_profile_requests_and_settings_results() {
@@ -539,6 +828,19 @@ mod tests {
             "command":"observe", "profile":profile_value(&desired),
             "session_id":"limit", "applying":false
         }));
+        let state = STATE.get().unwrap().lock().unwrap();
+        let four_profiles = encode(&state, Some(&desired)).unwrap();
+        assert!(four_profiles.len() <= 8 * 1024 * 1024);
+        let decoded: Value = serde_json::from_str(&four_profiles).unwrap();
+        let routing = serde_json::to_value(&desired.routing).unwrap();
+        for field in [
+            "stored_profile",
+            "shared_network_profile",
+            "applied_profile",
+            "target",
+        ] {
+            assert_eq!(decoded[field]["routing"], routing);
+        }
         for result in [saved, observed] {
             // Up to four profile copies; NetworkSettingsFields accepts 8 Mi chars.
             assert!(result.len() <= 8 * 1024 * 1024, "{}", result.len());
@@ -733,6 +1035,19 @@ mod tests {
                 .unwrap()
         };
         request(json!({"command":"reset"}));
+        let first = request(json!({
+            "command":"observe", "profile":profile_value(&profile),
+            "session_id":"7", "applying":false
+        }));
+        test_running_endpoint::set(None);
+        let changed = request(json!({
+            "command":"observe", "profile":profile_value(&profile),
+            "session_id":"7", "applying":false, "previous_observation":version(&first)
+        }));
+        // Even an endpoint transition invisible to the Android field projection
+        // must produce a full observation so the UI can refresh its catalogue.
+        assert_eq!(changed["applied_profile"], first["applied_profile"]);
+        test_running_endpoint::set(Some(running.clone()));
         request(json!({
             "command":"observe", "profile":profile_value(&profile),
             "session_id":"7", "applying":false

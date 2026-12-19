@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Fail-closed signed-artifact manifest contract for Usque releases."""
+"""Fail-closed signed-artifact manifest contract for Usque releases.
+
+Tunnel Host validation is opt-in and offline. The protected release workflow
+still stages and publishes the existing 16 installers and packages only.
+The manual cross-build has no signing credentials or upload step. Before
+official distribution, the protected native jobs must sign and verify Windows
+and macOS images, followed by approved Ed25519 header signing and a revised
+staging, SBOM, attestation and publication allowlist for all six bundles.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +15,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -90,7 +99,11 @@ def load_json(path: Path) -> dict[str, Any]:
 
 
 def expected_artifact_names(
-    tag: str, *, include_linux: bool = False, include_macos: bool = False
+    tag: str,
+    *,
+    include_linux: bool = False,
+    include_macos: bool = False,
+    include_tunnel_hosts: bool = False,
 ) -> dict[str, tuple[str, str]]:
     if not TAG_PATTERN.fullmatch(tag):
         raise ContractError(f"unsupported release tag: {tag}")
@@ -107,7 +120,45 @@ def expected_artifact_names(
     if include_macos:
         for architecture in ("arm64", "x86_64"):
             expected[f"usque-{tag}-macos-{architecture}.dmg"] = ("macos", architecture)
+    if include_tunnel_hosts:
+        if not include_linux or not include_macos:
+            raise ContractError("Tunnel Host requires a complete desktop candidate")
+        for target in ("linux", "windows", "macos"):
+            for arch in ("x86_64", "aarch64"):
+                variant = f"{target}-{arch}"
+                expected[f"usque-tunnel-host-{tag}-{variant}.utb"] = ("tunnel-host", variant)
     return expected
+
+
+def verify_tunnel_package(path: Path) -> None:
+    """Use the same offline canonical-header and signature check as the UTB assembler."""
+    if path.is_symlink() or not path.is_file() or not 70 <= path.stat().st_size <= 96 << 20:
+        raise ContractError(f"invalid Tunnel Host package: {path.name}")
+    verifier = Path(__file__).resolve().parents[1] / "companions/cloudflared/bundle.py"
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed verifier, no shell or candidate execution
+            [sys.executable, "-E", "-s", "-B", str(verifier), "verify", str(path)],
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ContractError("could not verify the Tunnel Host package") from error
+    if result.returncode:
+        raise ContractError(f"Tunnel Host package verification failed: {path.name}")
+
+
+def verify_tunnel_set(directory: Path, expected: dict[str, tuple[str, str]]) -> None:
+    names = {name for name, (platform, _) in expected.items() if platform == "tunnel-host"}
+    actual = {
+        p.name
+        for p in directory.iterdir()
+        if p.suffix.lower() == ".utb" or p.name.lower().startswith("usque-tunnel-host-")
+    }
+    if actual != names:
+        raise ContractError("Tunnel Host packages differ from the exact candidate set")
+    for name in sorted(names):
+        verify_tunnel_package(directory / name)
 
 
 def macos_signer_sha256() -> str:
@@ -344,10 +395,14 @@ def create_manifest(
     *,
     include_linux: bool = False,
     include_macos: bool = False,
+    include_tunnel_hosts: bool = False,
 ) -> dict[str, Any]:
     directory = directory.resolve(strict=True)
     expected = expected_artifact_names(
-        tag, include_linux=include_linux, include_macos=include_macos
+        tag,
+        include_linux=include_linux,
+        include_macos=include_macos,
+        include_tunnel_hosts=include_tunnel_hosts,
     )
     commit = normalize_commit(commit)
     windows_signer = normalize_sha256(windows_signer, "Windows signer")
@@ -357,7 +412,8 @@ def create_manifest(
         path.name
         for path in directory.iterdir()
         if path.is_file()
-        and path.suffix.lower() in {".exe", ".msi", ".apk", ".appimage", ".deb", ".rpm", ".dmg"}
+        and path.suffix.lower()
+        in {".exe", ".msi", ".apk", ".appimage", ".deb", ".rpm", ".dmg", ".utb"}
     }
     missing = sorted(set(expected) - actual_primary)
     unexpected = sorted(actual_primary - set(expected))
@@ -366,6 +422,7 @@ def create_manifest(
             f"release artifact set mismatch; missing={missing}, unexpected={unexpected}"
         )
 
+    verify_tunnel_set(directory, expected)
     artifacts = []
     for name in sorted(expected):
         path = directory / name
@@ -397,6 +454,8 @@ def create_manifest(
             signers["linux_ed25519_public_key"] = verify_linux_release(directory, tag)
         except (OSError, ValueError) as error:
             raise ContractError(str(error)) from error
+    if include_tunnel_hosts:
+        signers["tunnel_host_ed25519_public_key"] = signers["linux_ed25519_public_key"]
     return {
         # Append Linux entries while preserving old Windows/Android updaters,
         # which already ignore unknown fields but require schema version 1.
@@ -418,9 +477,18 @@ def artifact_index(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
         raise ContractError("manifest signers must be an object")
     include_linux = "linux_ed25519_public_key" in signers
     include_macos = "macos_certificate_sha256" in signers
+    include_tunnel_hosts = "tunnel_host_ed25519_public_key" in signers
     expected = expected_artifact_names(
-        str(manifest.get("tag", "")), include_linux=include_linux, include_macos=include_macos
+        str(manifest.get("tag", "")),
+        include_linux=include_linux,
+        include_macos=include_macos,
+        include_tunnel_hosts=include_tunnel_hosts,
     )
+    if (
+        include_tunnel_hosts
+        and signers["tunnel_host_ed25519_public_key"] != signers["linux_ed25519_public_key"]
+    ):
+        raise ContractError("Tunnel Host signing key differs from the release trust anchor")
     if include_macos and signers["macos_certificate_sha256"] != macos_signer_sha256():
         raise ContractError("macOS signer differs from the pinned release certificate")
     normalize_sha256(signers.get("windows_certificate_sha256"), "Windows manifest signer")
@@ -459,12 +527,31 @@ def artifact_index(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def verify_artifacts(
-    directory: Path, manifest: dict[str, Any], *, require_macos: bool = False
+    directory: Path,
+    manifest: dict[str, Any],
+    *,
+    require_macos: bool = False,
+    require_tunnel_hosts: bool = False,
+    candidate_tag: str | None = None,
+    candidate_commit: str | None = None,
 ) -> None:
     directory = directory.resolve(strict=True)
     index = artifact_index(manifest)
     if require_macos and "macos_certificate_sha256" not in manifest["signers"]:
         raise ContractError("the release candidate requires both project-signed macOS images")
+    # The release workflow must explicitly opt into the six additional assets.
+    # Never silently accept a larger set than its staging and publication gates.
+    if require_tunnel_hosts != ("tunnel_host_ed25519_public_key" in manifest["signers"]):
+        raise ContractError("Tunnel Host candidate policy mismatch")
+    if require_tunnel_hosts and (not candidate_tag or not candidate_commit):
+        raise ContractError("an exact candidate tag and commit are required for Tunnel Host")
+    if candidate_tag is not None and candidate_tag != manifest.get("tag"):
+        raise ContractError("candidate tag differs from the manifest")
+    if candidate_commit is not None and normalize_commit(candidate_commit) != manifest["commit"]:
+        raise ContractError("candidate commit differs from the manifest")
+    verify_tunnel_set(
+        directory, {name: (item["platform"], item["variant"]) for name, item in index.items()}
+    )
     mac_images = {name for name, item in index.items() if item["platform"] == "macos"}
     if mac_images != {p.name for p in directory.iterdir() if p.suffix.lower() == ".dmg"}:
         raise ContractError("macOS disk images differ from the manifest")
@@ -498,11 +585,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     create.add_argument("--output", type=Path, required=True)
     create.add_argument("--include-linux", action="store_true")
     create.add_argument("--include-macos", action="store_true")
+    create.add_argument(
+        "--include-tunnel-hosts",
+        action="store_true",
+        help="Require all six signed UTBs in addition to --include-linux and --include-macos.",
+    )
 
     verify = subparsers.add_parser("verify-artifacts")
     verify.add_argument("--directory", type=Path, required=True)
     verify.add_argument("--manifest", type=Path, required=True)
     verify.add_argument("--require-macos", action="store_true")
+    verify.add_argument(
+        "--require-tunnel-hosts",
+        action="store_true",
+        help="Check UTB signatures and hashes against --candidate-tag and --candidate-commit. "
+        "Native signatures need separate platform verification.",
+    )
+    verify.add_argument("--candidate-tag")
+    verify.add_argument("--candidate-commit")
 
     version = subparsers.add_parser("verify-version")
     version.add_argument("--root", type=Path, required=True)
@@ -543,11 +643,17 @@ def main(argv: list[str] | None = None) -> int:
                 args.android_signer_sha256,
                 include_linux=args.include_linux,
                 include_macos=args.include_macos,
+                include_tunnel_hosts=args.include_tunnel_hosts,
             )
             write_json(args.output, manifest)
         elif args.command == "verify-artifacts":
             verify_artifacts(
-                args.directory, load_json(args.manifest), require_macos=args.require_macos
+                args.directory,
+                load_json(args.manifest),
+                require_macos=args.require_macos,
+                require_tunnel_hosts=args.require_tunnel_hosts,
+                candidate_tag=args.candidate_tag,
+                candidate_commit=args.candidate_commit,
             )
         elif args.command == "verify-version":
             verify_release_version(args.root, args.tag, args.android_version_code)

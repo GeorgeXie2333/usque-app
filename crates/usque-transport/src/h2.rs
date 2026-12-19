@@ -103,6 +103,8 @@ impl H2FlowControlConfig {
 /// import. Public pin and assigned addresses are safe to retain for the session.
 #[derive(Clone)]
 pub struct MasqueTlsIdentity {
+    // Bound to this dial only, never part of the serialized enrollment.
+    pub(crate) region: Option<std::sync::Arc<crate::exit_region::RegionRoute>>,
     pub(crate) tls_fingerprint: usque_core::TlsFingerprint,
     #[cfg(test)]
     pub(crate) fingerprint_probe: Option<crate::chrome_fingerprint_tests::Probe>,
@@ -156,6 +158,7 @@ impl MasqueTlsIdentity {
         let endpoint_pin = EndpointPin::from_spki_der(endpoint_pin_spki_der)
             .map_err(|_| TransportError::InvalidEndpointPin)?;
         Ok(Self {
+            region: None,
             tls_fingerprint: usque_core::TlsFingerprint::default(),
             #[cfg(test)]
             fingerprint_probe: None,
@@ -1514,6 +1517,8 @@ pub(crate) fn validate_ip_packet(packet: &[u8]) -> Result<(), TransportError> {
 
 #[derive(Debug, Error)]
 pub enum TransportError {
+    #[error("WARP exit region: {0}")]
+    ExitRegion(#[from] crate::exit_region::RegionError),
     #[error("VPN Gate connection failed ({0:?})")]
     VpnGate(usque_core::vpngate::GateFailure),
     #[error("L4 data plane unavailable ({})", .0.code.as_str())]
@@ -1679,6 +1684,7 @@ impl TransportError {
         }
 
         let (code, stage) = match self {
+            Self::ExitRegion(_) => (Code::ConfigurationInvalid, Stage::TunnelStartup),
             Self::VpnGate(reason) => {
                 use usque_core::vpngate::GateFailure;
                 if let GateFailure::Proton(failure) = reason {
@@ -1790,6 +1796,9 @@ impl TransportError {
         };
 
         let mut failure = TransportFailure::new(code, stage);
+        if let Self::ExitRegion(reason) = self {
+            failure = failure.with_sanitized_detail(reason.to_string());
+        }
         failure.transport = transport;
         failure.address_family = family;
         if matches!(self, Self::Ipv6MinimumMtuUnavailable(_)) {

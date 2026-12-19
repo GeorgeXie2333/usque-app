@@ -71,6 +71,7 @@
 
 - **성능** — Rust로 구현한 MASQUE 엔진이 HTTP/3을 사용하고 HTTP/2로 자동 폴백합니다. Android와 Linux의 UDP 일괄 송수신 및 UDP 세그멘테이션 오프로드(Linux/Android GSO, Windows 송신 오프로드), Windows와 Android의 더 큰 UDP 송수신 버퍼를 제공하며, 혼잡 제어로 BBRv2와 실험적 BBRv3도 선택할 수 있습니다.
 - **VPN과 로컬 프록시** — 시스템 VPN(가상 네트워크 어댑터), SOCKS5, HTTP 프록시가 하나의 WARP 연결을 공유하며 동시에 사용할 수 있습니다.
+- **[WARP 출구 지역](docs/WARP_EXIT_REGION.md)** — **프록시** 또는 시나리오에서 국가나 지역을 선택하세요. 임시 서버 연결을 끊고 출구 지역을 확인한 후 WARP로 트래픽을 전송합니다.
 - **체인 프록시** — WARP 뒤에 OpenVPN, WireGuard, Proton VPN, VPN Gate, HTTP 또는 SOCKS5 출구를 연결합니다.
 - **라우팅과 광고 차단** — 도메인과 CIDR에 대한 DIRECT/REJECT/PROXY 규칙, Ads, 국가별 직접 연결 라우팅.
 - **암호화 DNS** — WARP 출구와 직접 연결 규칙의 질의에 DoH 또는 DoT를 사용할 수 있습니다.
@@ -220,6 +221,7 @@ VPN/TUN(Windows, Linux, Android 및 백그라운드 서비스가 설치된 macOS
 - **데스크톱(Windows, Linux, macOS):** Windows는 트레이(상태 배지, 가상 네트워크 어댑터와 시스템 프록시 스위치), 백그라운드 알림(5초 이상 이어지는 재연결, 연결 오류, 중단 후 복구), 단일 인스턴스 활성화, 시작 시 실행, 창을 닫을 때 트레이로 최소화, 창 위치 기억 및 단축키(**Ctrl+1~4** 페이지 전환, **Ctrl+S** 변경 적용, **F5** VPN Gate 또는 진단 새로 고침, [트레이 및 키보드 조작](docs/INSTALLATION.md#tray-and-keyboard-controls))를 지원합니다. Linux는 GNOME/KDE/Cinnamon/DDE 통합과 systemd 백그라운드 서비스를 지원하며, macOS는 창 크기와 위치를 유지하고 네이티브 메뉴 막대와 통합됩니다.
 - **Android:** 빠른 설정 타일, 런처 바로가기, 재부팅 후 복구, TV 리모컨 탐색.
 - **Android 앱별 프록시**는 모든 계정에 걸쳐 앱 전체에 적용됩니다. **모든 앱이 VPN을 사용합니다**, **선택한 앱만 프록시**(새로 설치한 앱은 직접 선택해야 함), **선택한 앱 제외**(선택한 앱은 Usque의 DNS, 광고 차단, 라우팅 규칙을 거치지 않고 직접 연결되며, 새 앱을 포함한 다른 모든 앱은 VPN을 사용) 중에서 고를 수 있습니다. 각 모드는 자체 앱 목록을 유지합니다. Android의 **VPN 없는 연결 차단**도 켜져 있으면, VPN을 사용하지 않는 앱은 터널을 우회하는 대신 연결이 차단됩니다.
+- [Windows 앱별 프록시](docs/DESKTOP_PER_APP.md)를 사용하면 현재 VPN 연결에서 지정한 데스크톱 앱의 직접 연결을 허용할 수 있습니다. 목록에 없는 앱은 계속 터널을 사용합니다. Kill Switch를 켜도 직접 연결한 사이트에는 원래 공인 IP 주소가 노출될 수 있습니다. 듀얼 스택 CONNECT-IP 터널, 터널 DNS, Kill Switch가 필요하며 Windows에서 IPv4와 IPv6 라우팅 정책이 모두 활성화되어 있어야 합니다. 목록을 저장하는 것만으로는 경로가 바뀌지 않습니다.
 - **모든 플랫폼:** 21개 언어와 밝은 테마 및 어두운 테마를 지원합니다.
 
 ## 개인정보 보호와 보안
@@ -245,6 +247,10 @@ VPN/TUN(Windows, Linux, Android 및 백그라운드 서비스가 설치된 macOS
 
 [Zero Trust 등록](docs/ZERO_TRUST_EXPERIMENTAL.md)은 실험적 기능입니다. 조직의 ID로 MASQUE 인터넷 터널을 구성하지만, Cloudflare One™ Client의 모든 기능과 호환되지는 않습니다.
 iOS, 앱 스토어 배포, 공개 CLI는 이번 릴리스 범위에 포함되지 않습니다.
+
+Zero Trust 계정은 고급 네트워크 설정에서 사설 CIDR과 도메인별 DNS를 켜고 원격 리소스에 접속할 수 있습니다. WARP-to-WARP 수신 연결은 기본적으로 꺼져 있습니다. 연결을 받을 기기마다 해당 계정에서 켜세요.
+
+데스크톱의 설정 → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md)에서 사설망 또는 웹사이트 공유를 구성할 수 있습니다. 공유는 기본적으로 꺼져 있고 앱 종료 시 중지됩니다. 시작하려면 현재 버전에 맞는 서명된 커넥터가 별도로 필요합니다.
 
 ### macOS
 

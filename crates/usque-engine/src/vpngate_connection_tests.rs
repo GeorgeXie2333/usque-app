@@ -521,3 +521,92 @@ async fn live_saved_vpngate_handshake_without_tun() {
     assert_eq!(status.stage, GateStage::Connected);
     assert!(exit.is_some(), "no final-channel exit IP response");
 }
+
+#[tokio::test]
+async fn state_audit_clear_removes_favorites_and_rule_caches() {
+    use tokio_util::sync::CancellationToken;
+    use usque_core::vpngate::{
+        CatalogueHttp, DirectoryError, NodeAction, NodeRequest, WarpCatalogueSource,
+    };
+    struct Offline;
+    #[async_trait::async_trait]
+    impl CatalogueHttp for Offline {
+        async fn get(&self, _: &str, _: &CancellationToken) -> Result<Vec<u8>, DirectoryError> {
+            panic!("fixture must stay offline")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl WarpCatalogueSource for Offline {
+        async fn open(
+            &self,
+            _: &CancellationToken,
+        ) -> Result<Arc<dyn CatalogueHttp>, DirectoryError> {
+            panic!("fixture must stay offline")
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(crate::tests::MemoryVault::default());
+    let store = ConfigStore::new(dir.path().join("config.json"));
+    let svc = ControlService::open_with_vault(store.clone(), vault.clone()).unwrap();
+    let node = gate_catalogue(&svc).remove(0);
+    let request = NodeRequest {
+        operation_id: Uuid::new_v4().to_string(),
+        action: NodeAction::Favorite,
+        server_id: node.server_id,
+        config_sha256: node.config_sha256,
+        ..Default::default()
+    };
+    let query = ListQuery {
+        favorites_only: true,
+        ..Default::default()
+    };
+    svc.gate_directory.begin_node(&request);
+    svc.gate_directory
+        .node_operation(
+            &request,
+            Arc::new(Offline),
+            &Offline,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        CatalogueStore::new(&svc.cache_dir)
+            .list(&query)
+            .unwrap()
+            .favorite_count,
+        1
+    );
+    let country = usque_geo::CountryCode::parse("CN").unwrap();
+    let geoip = usque_geo::geoip_cache_path(&svc.cache_dir, &country);
+    let geosite = usque_geo::geosite_cache_path(&svc.cache_dir, &country);
+    std::fs::create_dir_all(geoip.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(geosite.parent().unwrap()).unwrap();
+    std::fs::write(
+        &geoip,
+        include_bytes!("../../usque-geo/tests/fixtures/geoip-cn.dat"),
+    )
+    .unwrap();
+    std::fs::write(
+        &geosite,
+        include_bytes!("../../usque-geo/tests/fixtures/geosite-cn.txt"),
+    )
+    .unwrap();
+    svc.clear_all_data(true).await.unwrap();
+    drop(svc);
+    let reopened = ControlService::open_with_vault(store, vault).unwrap();
+    let remaining = CatalogueStore::new(&reopened.cache_dir)
+        .list(&query)
+        .unwrap()
+        .favorite_count;
+    eprintln!(
+        "after clear and reopen: favorites={remaining}, GeoIP={}, GeoSite={}",
+        geoip.exists(),
+        geosite.exists()
+    );
+    assert_eq!(
+        (remaining, geoip.exists(), geosite.exists()),
+        (0, false, false)
+    );
+}

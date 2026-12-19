@@ -1,9 +1,10 @@
 //! Session-owned advertising rules. Readers retain one complete verified revision.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
+use tokio::sync::watch;
 use usque_geo::AdsRules;
 
 #[derive(Default)]
@@ -18,6 +19,7 @@ pub(crate) struct LiveAds {
     cache_dir: Option<PathBuf>,
     stamp: Mutex<Option<Option<(SystemTime, u64)>>>,
     watching: AtomicBool,
+    enabled_changed: watch::Sender<()>,
 }
 
 impl LiveAds {
@@ -48,10 +50,9 @@ impl LiveAds {
                 return;
             }
             let weak = Arc::downgrade(self);
+            let mut changes = self.enabled_changed.subscribe();
             runtime.spawn(async move {
-                loop {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    let Some(ads) = weak.upgrade() else { break };
+                while let Some(ads) = Self::next_refresh(&weak, &mut changes).await {
                     if tokio::task::spawn_blocking(move || ads.refresh())
                         .await
                         .is_err()
@@ -63,22 +64,50 @@ impl LiveAds {
         }
     }
 
+    async fn next_refresh(
+        weak: &Weak<Self>,
+        changes: &mut watch::Receiver<()>,
+    ) -> Option<Arc<Self>> {
+        loop {
+            // Keep the session weak across both waits. Dropping its last owner
+            // closes the channel even when no cache timer is armed.
+            let enabled = weak.upgrade()?.enabled();
+            tokio::select! {
+                biased;
+                change = changes.changed() => change.ok()?,
+                _ = tokio::time::sleep(Duration::from_secs(1)), if enabled => return weak.upgrade(),
+            }
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        self.state.read().unwrap_or_else(|e| e.into_inner()).enabled
+    }
+
     pub(crate) fn supported(&self) -> bool {
         self.cache_dir.is_some()
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn while_disabled<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let state = self.state.read().ok()?;
+        (!state.enabled).then(action)
+    }
+
     pub(crate) fn set_enabled(&self, enabled: bool) {
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .enabled = enabled;
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if state.enabled != enabled {
+            state.enabled = enabled;
+            self.enabled_changed.send_replace(());
+        }
+        drop(state);
         if enabled {
             self.refresh();
         }
     }
 
     pub(crate) fn refresh(&self) {
-        if !self.state.read().unwrap_or_else(|e| e.into_inner()).enabled {
+        if !self.enabled() {
             return;
         }
         let Some(cache_dir) = &self.cache_dir else {
@@ -219,6 +248,55 @@ mod tests {
             assert!(ads.rules().unwrap().contains("repaired.test"));
             assert!(fresh.rules().unwrap().contains("repaired.test"));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabled_watcher_parks_until_enabled_and_releases_the_session() {
+        use tokio::time::{Instant, timeout};
+
+        let dir = tempfile::tempdir().unwrap();
+        let ads = LiveAds::snapshot(dir.path(), false);
+        let path = usque_geo::global_geosite_cache_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, catalog("ads.test")).unwrap();
+        let weak = Arc::downgrade(&ads);
+        let mut changes = ads.enabled_changed.subscribe();
+        let mut next = Box::pin(LiveAds::next_refresh(&weak, &mut changes));
+        let hour = Duration::from_secs(3600);
+        assert!(timeout(hour, &mut next).await.is_err());
+
+        ads.set_enabled(true);
+        assert!(ads.rules().unwrap().contains("ads.test"));
+        assert!(
+            timeout(Duration::from_millis(500), &mut next)
+                .await
+                .is_err()
+        );
+        ads.set_enabled(false);
+        assert!(timeout(hour, &mut next).await.is_err());
+
+        ads.set_enabled(true);
+        let start = Instant::now();
+        assert!(
+            timeout(Duration::from_millis(500), &mut next)
+                .await
+                .is_err()
+        );
+        ads.set_enabled(true); // Reapplying the same setting must not defer the check.
+        assert!(
+            timeout(Duration::from_secs(1), next)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
+
+        ads.set_enabled(false);
+        let mut next = Box::pin(LiveAds::next_refresh(&weak, &mut changes));
+        assert!(timeout(hour, &mut next).await.is_err());
+        drop(ads);
+        assert!(weak.upgrade().is_none());
+        assert!(timeout(Duration::ZERO, next).await.unwrap().is_none());
     }
 
     #[test]

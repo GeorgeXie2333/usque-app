@@ -306,10 +306,8 @@ fn persistence_failure_stops_further_mutations() {
     assert!(backend.quiesce_and_revoke_egress(fence).is_err());
     assert_eq!(backend.runner.loads, 0);
 }
-#[test]
-fn ordinary_warp_stages_and_finalizes_without_a_chain() {
-    let (_dir, mut backend, _) = fixture();
-    let final_wire = usque_ipc::agent_v1::TunnelPlan {
+fn final_plan() -> usque_ipc::agent_v1::TunnelPlan {
+    usque_ipc::agent_v1::TunnelPlan {
         profile_id: Uuid::new_v4().to_string(),
         endpoint: "192.0.2.2:443".into(),
         control_api_candidates: vec!["192.0.2.3:443".into()],
@@ -318,7 +316,104 @@ fn ordinary_warp_stages_and_finalizes_without_a_chain() {
         mtu: 1280,
         split_dns: true,
         ..Default::default()
-    };
+    }
+}
+
+#[test]
+fn only_planned_helper_sockets_are_admitted_before_activation() {
+    use usque_ipc::agent_v1::{RegionHelperPolicy, RegionHelperTarget};
+    let (_dir, mut backend, fence) = fixture();
+    let mut plan = final_plan();
+    plan.region_helper = Some(RegionHelperPolicy {
+        targets: vec![RegionHelperTarget {
+            address: "8.8.8.8".into(),
+            port: 1194,
+        }],
+        protocol: 17,
+        ..Default::default()
+    });
+    backend.set_plan(plan.try_into().unwrap()).unwrap();
+    backend.apply_and_verify(fence, Step::Protection).unwrap();
+    let remote = "8.8.8.8:1194".parse().unwrap();
+    backend
+        .check_socket_admission(fence, remote, 17, MacosSocketPurpose::RegionHelper)
+        .unwrap();
+    for (protocol, purpose) in [
+        (6, MacosSocketPurpose::RegionHelper),
+        (17, MacosSocketPurpose::Direct),
+        (17, MacosSocketPurpose::RegionDns),
+    ] {
+        assert!(
+            backend
+                .check_socket_admission(fence, remote, protocol, purpose)
+                .is_err()
+        );
+    }
+    assert!(backend.leases.is_empty());
+}
+
+#[test]
+fn socket_capacity_is_checked_after_authorization_and_before_allocation() {
+    let (_dir, mut backend, fence) = fixture();
+    backend.set_plan(final_plan().try_into().unwrap()).unwrap();
+    backend.apply_and_verify(fence, Step::Protection).unwrap();
+    backend.set_active();
+    let remote = "192.0.2.1:53".parse().unwrap();
+    for id in 1..=128u16 {
+        backend.leases.insert(
+            u64::from(id),
+            PhysicalSocket::unopened_fixture(firewall::Permit {
+                local: SocketAddr::from(([192, 0, 2, 2], 12000 + id)),
+                remote,
+                protocol: 17,
+                interface: "en0".into(),
+            }),
+        );
+    }
+    backend.next_lease = 128;
+    backend.update_permits().unwrap();
+    let before = fs::read(&backend.runner.path).unwrap();
+    let loads = backend.runner.loads;
+    // Invalid requests and a failed protection audit must never be masked by capacity.
+    assert_eq!(
+        backend
+            .check_socket_admission(fence, remote, 17, MacosSocketPurpose::Control)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    for _ in 0..32 {
+        let error = backend
+            .create_socket(fence, remote, 17, MacosSocketPurpose::Direct)
+            .unwrap_err();
+        assert!(error.get_ref().unwrap().is::<SocketCapacity>());
+    }
+    assert_eq!(backend.runner.loads, loads);
+    assert_eq!(backend.leases.len(), 128);
+    assert_eq!(backend.next_lease, 128);
+    assert_eq!(fs::read(&backend.runner.path).unwrap(), before);
+    let permit = backend.leases[&1].permit.clone();
+    backend.release_socket(fence, 1).unwrap();
+    backend
+        .check_socket_admission(fence, remote, 17, MacosSocketPurpose::Direct)
+        .unwrap();
+    assert_eq!(backend.leases.len(), 127);
+    backend
+        .leases
+        .insert(129, PhysicalSocket::unopened_fixture(permit));
+    backend.update_permits().unwrap();
+    backend.runner.fail_read_once = true;
+    let error = backend
+        .check_socket_admission(fence, remote, 17, MacosSocketPurpose::Direct)
+        .unwrap_err();
+    assert_ne!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!backend.active);
+}
+
+#[test]
+fn ordinary_warp_stages_and_finalizes_without_a_chain() {
+    let (_dir, mut backend, _) = fixture();
+    let final_wire = final_plan();
     let mut prepare = final_wire.clone();
     prepare.defer_network_configuration = true;
     assert!(ValidatedTunnelPlan::try_from(prepare.clone()).is_err());
@@ -419,6 +514,7 @@ fn lan_capture_is_independent_of_allow_lan_and_keeps_both_families_in_shared_rul
         defer_network_configuration: false,
         automatic_endpoint_policy: None,
         preset_endpoint_policy: None,
+        region_helper: None,
         hostname_endpoint_policy: None,
     };
     let interface = InterfaceReceipt {

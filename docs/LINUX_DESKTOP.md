@@ -61,6 +61,31 @@ service and a normal user desktop application. Installing or starting the
 service does not connect a VPN. Launch **Usque**, finish the terms/account
 steps, and connect explicitly from Home.
 
+### Fedora Atomic desktops
+
+On an rpm-ostree system such as Silverblue or Kinoite, use a verified RPM
+containing the offline deployment support described here. The v0.4.0 RPM
+predates this change. From the download directory, run
+`sudo rpm-ostree install ./usque-vX.Y.Z-linux-amd64.rpm` with the exact
+filename for your architecture. Review `rpm-ostree status` and reboot into
+the new deployment. The package supplies the default service enablement
+link. systemd creates the runtime and state directories at service startup.
+Check `systemctl status usque-agent.service` after boot. A deployment
+being composed cannot start or stop the service on the running system.
+
+Use rpm-ostree to replace the layered RPM, then reboot. The in-app RPM
+installer cannot use dnf on an OSTree deployment. Before changing or
+removing the deployment, disconnect, let recovery finish and quit Usque.
+If cleanup fails, keep the current deployment and its journal until
+recovery succeeds. For removal use `sudo rpm-ostree uninstall usque` and
+reboot. Offline package hooks have no access to the live recovery journal.
+Keep the same installation format and do not downgrade.
+
+An AppImage can still provide local proxies without a service. Installing
+its service requires writing to `/usr` and is unavailable on OSTree.
+
+### AppImage on a writable system
+
 For AppImage, make the verified file executable and launch it. The application
 can perform account and local-proxy work without copying a service into the
 system. Use **Background service → Install service** in setup or
@@ -194,6 +219,22 @@ mode again.
 
 ## Recovery, updates and removal
 
+When TUN fails before the endpoint handshake, check **Settings → Background
+service**. A missing runtime directory, missing socket, refused connection
+and failed Agent handshake have separate messages. Check
+`systemctl status usque-agent.service` and `journalctl -b -u usque-agent.service`.
+A missing socket alone does not establish that the package is absent.
+Use the installation steps above if the service is missing. If the installed
+version is incompatible, update the matching package and restart Usque.
+TUN failures do not automatically switch the connection to a proxy.
+
+The local diagnostic bundle keeps the original startup stage and errno.
+In `platform-health.json`, `service_at_export` reports the deployment marker,
+installation format, record compatibility and the presence of the Agent,
+runtime directory and socket at export time. Unknown checks are not proof of
+absence. These observations cannot establish whether a service was running
+at the time of the failure.
+
 If service startup fails, open **Background service** and use **Repair
 service**. Authorization or package-manager lock failures can be retried. A
 missing or incompatible deb/rpm installation requires reinstalling the same
@@ -246,6 +287,14 @@ payloads and preview/debug content. AppImage tooling and its runtime are
 [version and hash pinned](../tool/linux_build_dependencies.json); FUSE is not
 needed for packaging. This follows AppImage's
 [oldest-system build guidance](https://docs.appimage.org/reference/best-practices.html).
+
+AppImage uses the host's C++ runtime, graphics drivers, Fontconfig, FreeType
+and Expat. Install these from your distribution if they are missing. GTK 3
+remains bundled for desktops without it. Wayland client, cursor, EGL bridge
+and epoxy libraries have individual fallbacks outside the normal library
+search path, so a missing desktop dependency does not replace the host's
+Wayland client. Do not override the entire library path with a distribution-
+specific directory.
 
 AppImage includes GTK's own schema database, static resources and fallback
 icons, while retaining the desktop's MIME and theme search paths. Copied

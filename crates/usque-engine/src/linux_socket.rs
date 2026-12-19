@@ -139,16 +139,21 @@ impl LinuxSocketProtector {
                 let observed = match observed {
                     Ok(value) => Some(value),
                     Err(error) if crate::linux_agent::physical_network_error(&error) => {
-                        protector.updates.send_if_modified(|snapshot| {
-                            if snapshot.availability == PhysicalNetworkAvailability::Unknown {
-                                return false;
-                            }
+                        // Unknown is also the normal Linux scheduling hint.
+                        // Publish the loss even when the value is unchanged:
+                        // Tunnel authorizations cannot survive an unverified
+                        // network observation. Reconnect ignores duplicates.
+                        protector.updates.send_modify(|snapshot| {
                             snapshot.availability = PhysicalNetworkAvailability::Unknown;
-                            true
                         });
                         continue;
                     }
-                    Err(_) => protector.resume_after_disconnect(&cancel).await,
+                    Err(_) => {
+                        protector.updates.send_modify(|snapshot| {
+                            snapshot.availability = PhysicalNetworkAvailability::Unknown;
+                        });
+                        protector.resume_after_disconnect(&cancel).await
+                    }
                 };
                 match observed {
                     Some(value) => {
@@ -206,6 +211,7 @@ impl LinuxSocketProtector {
                     protocol: u32::from(protocol.iana_number()),
                     expected_generation: generation,
                     purpose: purpose as i32,
+                    tunnel_local_endpoint: String::new(),
                 },
                 descriptor,
             )
@@ -227,6 +233,32 @@ fn observation(network: &agent_v1::PhysicalNetworkInfo) -> PhysicalNetworkSnapsh
 }
 #[async_trait]
 impl SocketProtector for LinuxSocketProtector {
+    async fn protect_tunnel_generation(
+        &self,
+        socket: SocketHandle,
+        remote: SocketAddr,
+        protocol: DirectProtocol,
+        generation: u64,
+        purpose: usque_transport::PhysicalSocketPurpose,
+    ) -> Result<DirectEgressLease, String> {
+        let purpose = match purpose {
+            usque_transport::PhysicalSocketPurpose::TunnelEdge => {
+                agent_v1::DirectEgressPurpose::TunnelEdge
+            }
+            usque_transport::PhysicalSocketPurpose::TunnelOrigin => {
+                agent_v1::DirectEgressPurpose::TunnelOrigin
+            }
+            _ => return Err("invalid Tunnel egress purpose".into()),
+        };
+        let physical = self.updates.subscribe();
+        let lease = self
+            .grant(socket, remote, protocol, generation, purpose)
+            .await?;
+        Ok(DirectEgressLease::hold_observed_for_generation(
+            lease, generation, physical,
+        ))
+    }
+
     fn protect(&self, _socket: SocketHandle) -> Result<(), String> {
         Err("Linux TUN sockets require an exact destination authorization".into())
     }
@@ -312,6 +344,23 @@ impl SocketProtector for LinuxSocketProtector {
         )
         .await
     }
+    async fn protect_region_generation(
+        &self,
+        socket: SocketHandle,
+        remote: SocketAddr,
+        protocol: DirectProtocol,
+        generation: u64,
+        dns: bool,
+    ) -> Result<DirectEgressLease, String> {
+        let purpose = if dns {
+            agent_v1::DirectEgressPurpose::RegionDns
+        } else {
+            agent_v1::DirectEgressPurpose::RegionHelper
+        };
+        self.grant(socket, remote, protocol, generation, purpose)
+            .await
+    }
+
     async fn protect_masque_endpoint_generation(
         &self,
         socket: SocketHandle,

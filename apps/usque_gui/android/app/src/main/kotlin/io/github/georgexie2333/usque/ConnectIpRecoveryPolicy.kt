@@ -57,7 +57,7 @@ internal object ConnectIpRecoveryPolicy {
     /** Source-independent eligibility; the service separately validates the full profile and TUN. */
     fun canRecoverProfile(profile: JSONObject?): Boolean =
         profile != null &&
-            when (profile.optString("data_plane", "connect_ip")) {
+            when (ChainProfileFields.runtimeDataPlane(profile)) {
                 "connect_ip" -> true
                 "l4_proxy" -> ChainProfileFields.enabled(profile)
                 else -> false

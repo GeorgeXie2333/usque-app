@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::application_traffic::ApplicationTrafficPolicy;
 mod fragments;
+mod mesh;
 pub(crate) use fragments::FragmentTable;
 #[cfg(test)]
 pub(crate) mod fragment_tests;
@@ -147,6 +148,7 @@ impl FragmentBinding {
 
 #[derive(Debug)]
 pub(crate) struct PacketMuxTable {
+    mesh: Option<mesh::MeshIngress>,
     traffic_policy: Arc<ApplicationTrafficPolicy>,
     forward: HashMap<FlowKey, FlowMapping>,
     reverse: HashMap<WireKey, ReverseMapping>,
@@ -179,6 +181,7 @@ impl OutgoingPacketInspection {
 impl Default for PacketMuxTable {
     fn default() -> Self {
         Self {
+            mesh: None,
             traffic_policy: Arc::default(),
             forward: HashMap::new(),
             reverse: HashMap::new(),
@@ -212,17 +215,40 @@ impl PacketMuxTable {
     /// direct gateway so a flow that fell back to MASQUE cannot switch paths
     /// on a later retransmission. The returned parse result can then be reused
     /// when routing the unchanged packet through MASQUE.
+    #[cfg(test)]
     pub(crate) fn inspect_outgoing(
         &mut self,
         origin: PacketOrigin,
         packet: &[u8],
     ) -> OutgoingPacketInspection {
+        self.inspect_for_admission(origin, packet, true)
+            .expect("an idle sender can replace TCP mappings")
+    }
+
+    /// A new SYN can retire a reverse mapping referenced by an unsent packet.
+    /// With work ahead of this packet, leave the old flow intact and retry in
+    /// order. Fragment IDs can also be recycled, so defer them at this boundary.
+    pub(crate) fn inspect_for_admission(
+        &mut self,
+        origin: PacketOrigin,
+        packet: &[u8],
+        idle: bool,
+    ) -> Option<OutgoingPacketInspection> {
         let parsed = ParsedPacket::parse(packet, Direction::Outgoing);
         let owned = match parsed.as_ref() {
-            Some(ParsedPacket::Flow { tuple, .. }) => {
-                self.retire_previous_tcp(origin, *tuple, packet);
+            Some(ParsedPacket::Flow { tuple, fragment }) => {
+                if !idle && fragment.is_some() {
+                    return None;
+                }
+                if let Some(key) = self.replaced_tcp(origin, *tuple, packet) {
+                    if !idle {
+                        return None;
+                    }
+                    self.retire_tcp(&key);
+                }
                 self.forward.contains_key(&flow_key(origin, *tuple))
             }
+            Some(ParsedPacket::Fragment(_)) if !idle => return None,
             Some(ParsedPacket::Fragment(fragment)) => self
                 .outgoing_fragments
                 .get(&OriginFragmentKey {
@@ -232,32 +258,35 @@ impl PacketMuxTable {
                 .is_some(),
             None => false,
         };
-        OutgoingPacketInspection {
+        Some(OutgoingPacketInspection {
             origin,
             parsed,
             owned,
-        }
+        })
     }
 
-    fn retire_previous_tcp(&mut self, origin: PacketOrigin, tuple: PacketTuple, packet: &[u8]) {
-        let Some(segment) = tuple
+    fn replaced_tcp(
+        &self,
+        origin: PacketOrigin,
+        tuple: PacketTuple,
+        packet: &[u8],
+    ) -> Option<FlowKey> {
+        let segment = tuple
             .tcp_segment(packet)
-            .filter(|segment| segment.initial_syn())
-        else {
-            return;
-        };
+            .filter(|segment| segment.initial_syn())?;
         let key = flow_key(origin, tuple);
-        if self
-            .forward
+        self.forward
             .get(&key)
             .is_some_and(|flow| flow.tcp.replaces(segment))
-        {
-            let previous = self.forward.remove(&key).expect("observed TCP mapping");
-            self.reverse.remove(&previous.wire);
-            // Only replacement admission scans this bounded queue. Removing
-            // its old entry prevents tuple churn from growing scan tombstones.
-            self.flow_scan.retain(|candidate| candidate != &key);
-        }
+            .then_some(key)
+    }
+
+    fn retire_tcp(&mut self, key: &FlowKey) {
+        let previous = self.forward.remove(key).expect("observed TCP mapping");
+        self.reverse.remove(&previous.wire);
+        // Only replacement admission scans this bounded queue. Removing
+        // its old entry prevents tuple churn from growing scan tombstones.
+        self.flow_scan.retain(|candidate| candidate != key);
     }
 
     pub(crate) fn route_outgoing(&mut self, origin: PacketOrigin, packet: &mut [u8]) -> bool {
@@ -280,7 +309,12 @@ impl PacketMuxTable {
         parsed: Option<ParsedPacket>,
     ) -> bool {
         let Some(parsed) = parsed else {
-            return is_outgoing_icmp_error(packet);
+            return is_outgoing_icmp_error(packet)
+                || origin == PacketOrigin::Tunnel
+                    && self
+                        .mesh
+                        .as_ref()
+                        .is_some_and(|mesh| mesh.echo(packet, Direction::Outgoing));
         };
         let (tuple, fragment) = match parsed {
             ParsedPacket::Flow { tuple, fragment } => (tuple, fragment),
@@ -305,7 +339,9 @@ impl PacketMuxTable {
             }
             return false;
         }
-        self.retire_previous_tcp(origin, tuple, packet);
+        if let Some(key) = self.replaced_tcp(origin, tuple, packet) {
+            self.retire_tcp(&key);
+        }
         let flow = flow_key(origin, tuple);
         if !self.forward.contains_key(&flow) && self.forward.len() >= self.flow_limit {
             if let Some(fragment) = fragment {
@@ -407,6 +443,13 @@ impl PacketMuxTable {
         packet: &[u8],
     ) -> Option<(PacketOrigin, Option<IncomingRewrite>)> {
         let Some(parsed) = ParsedPacket::parse(packet, Direction::Incoming) else {
+            if self
+                .mesh
+                .as_ref()
+                .is_some_and(|mesh| mesh.echo(packet, Direction::Incoming))
+            {
+                return Some((PacketOrigin::Tunnel, None));
+            }
             return self.inspect_incoming_icmp_error(packet);
         };
         let (tuple, fragment) = match parsed {
@@ -431,8 +474,19 @@ impl PacketMuxTable {
         let Some(reverse) = self.reverse.get(&wire) else {
             if let Some(fragment) = &fragment {
                 self.incoming_fragments.invalidate(fragment);
+                return None;
             }
-            return None;
+            // A first packet cannot claim a wire identifier already translated
+            // for the TUN. Only the host reply may allocate a normal mapping.
+            let mesh = self.mesh.as_ref()?;
+            if self
+                .forward
+                .contains_key(&flow_key(PacketOrigin::Tunnel, tuple))
+                || !mesh.admits(packet, &self.traffic_policy)
+            {
+                return None;
+            }
+            return Some((PacketOrigin::Tunnel, None));
         };
         let flow = reverse.flow.clone();
         let application_quic = flow.protocol == 17 && flow.remote_id == 443;
@@ -1544,6 +1598,25 @@ mod tests {
                 .inspect_outgoing(PacketOrigin::Tunnel, &retransmission)
                 .is_owned()
         );
+    }
+
+    #[test]
+    fn mesh_client_accepts_replies_but_does_not_expose_local_services() {
+        // Model two assigned Mesh IPs. Only the local mux is under test.
+        let mut mux = PacketMuxTable::default();
+        let local = [100, 96, 1, 2];
+        let peer = [100, 96, 1, 3];
+        let mut request = udp_packet(50000, 8080, false);
+        request[12..16].copy_from_slice(&local);
+        request[16..20].copy_from_slice(&peer);
+        let mut reply = udp_packet(8080, 50000, true);
+        reply[12..16].copy_from_slice(&peer);
+        reply[16..20].copy_from_slice(&local);
+        assert_eq!(mux.route_incoming(&mut reply), None);
+        assert!(mux.route_outgoing(PacketOrigin::Tunnel, &mut request));
+        assert_eq!(mux.route_incoming(&mut reply), Some(PacketOrigin::Tunnel));
+        reply[15] = 4;
+        assert_eq!(mux.route_incoming(&mut reply), None);
     }
 
     #[test]

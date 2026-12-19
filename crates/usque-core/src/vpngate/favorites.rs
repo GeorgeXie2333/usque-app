@@ -145,7 +145,7 @@ impl NodePreparation<'_> {
         self.store
             .stage_configuration_at(summary, wire, &self.path, cancel)
     }
-    fn node(&self) -> Result<StoredNode, DirectoryError> {
+    pub(super) fn node(&self) -> Result<StoredNode, DirectoryError> {
         let bytes =
             bounded_read(&self.path, MAX_CONFIG_JSON_BYTES).map_err(|_| DirectoryError::CacheIo)?;
         let node: StoredNode =
@@ -507,10 +507,26 @@ impl CatalogueStore {
     /// Failure only defers garbage collection; it never rolls back saved settings.
     pub fn retain_selections(&self, retained: &[Selection]) -> Result<(), DirectoryError> {
         let _guard = STORE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        if !crate::storage::cache_directory_exists(&self.directory)
+            .map_err(|_| DirectoryError::CacheIo)?
+        {
+            return Ok(());
+        }
+        for category in ["selected", "prepared", "preparing", "objects"] {
+            crate::storage::cache_directory_exists(&self.directory.join(category))
+                .map_err(|_| DirectoryError::CacheIo)?;
+        }
         let favorites = self.favorites()?;
         if let Ok(entries) = std::fs::read_dir(self.directory.join("selected")) {
             for entry in entries {
                 let entry = entry.map_err(|_| DirectoryError::CacheIo)?;
+                if !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| super::owned_node_file("selected", name))
+                {
+                    continue;
+                }
                 let bytes = bounded_read(&entry.path(), MAX_CONFIG_JSON_BYTES)
                     .map_err(|_| DirectoryError::CacheIo)?;
                 let node: StoredNode =
@@ -527,12 +543,29 @@ impl CatalogueStore {
     pub fn recover_references(&self, retained: &[Selection]) -> Result<(), DirectoryError> {
         {
             let _guard = STORE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            if !crate::storage::cache_directory_exists(&self.directory)
+                .map_err(|_| DirectoryError::CacheIo)?
+            {
+                return Ok(());
+            }
             for category in ["prepared", "preparing"] {
+                if !crate::storage::cache_directory_exists(&self.directory.join(category))
+                    .map_err(|_| DirectoryError::CacheIo)?
+                {
+                    continue;
+                }
                 let Ok(entries) = std::fs::read_dir(self.directory.join(category)) else {
                     continue;
                 };
                 for entry in entries {
                     let entry = entry.map_err(|_| DirectoryError::CacheIo)?;
+                    if !entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| super::owned_node_file(category, name))
+                    {
+                        continue;
+                    }
                     let bytes = bounded_read(&entry.path(), MAX_CONFIG_JSON_BYTES)
                         .map_err(|_| DirectoryError::CacheIo)?;
                     let node: StoredNode = serde_json::from_slice(&bytes)

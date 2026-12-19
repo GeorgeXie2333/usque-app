@@ -24,7 +24,7 @@ fn incompatible() -> io::Error {
 }
 pub fn rules(network: &Network, tun: Option<&str>, permits: &[Permit]) -> io::Result<String> {
     network.validate()?;
-    if permits.len() > 128
+    if permits.len() > usque_ipc::MACOS_SOCKET_CAPACITY
         || tun.is_some_and(|n| {
             !super::resources::interface_name(n)
                 || !n

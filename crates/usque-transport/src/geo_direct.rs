@@ -88,6 +88,8 @@ impl GeoDirectClassifier for GeoClassifier {
 pub struct GeoDirectPolicy {
     classifier: Option<Arc<dyn GeoDirectClassifier>>,
     countries: Arc<[CountryCode]>,
+    pub(crate) private_network: Arc<usque_core::config::PrivateNetwork>,
+    pub(crate) mesh_inbound: bool,
     allow_lan: bool,
     networks: Arc<[usque_core::config::IpNet]>,
     domains: Arc<[String]>,
@@ -109,6 +111,8 @@ impl GeoDirectPolicy {
         Self {
             classifier: None,
             countries: Arc::default(),
+            private_network: Arc::default(),
+            mesh_inbound: false,
             allow_lan: false,
             networks: Arc::default(),
             domains: Arc::default(),
@@ -136,8 +140,8 @@ impl GeoDirectPolicy {
         if countries.is_empty() {
             return Ok(Self::disabled());
         }
-        let classifier = GeoClassifier::load(cache_dir, &countries)?;
-        Ok(Self::new(Arc::new(classifier), countries))
+        let classifier = GeoClassifier::load_for_session(cache_dir, &countries)?;
+        Ok(Self::new(classifier, countries))
     }
 
     /// Creates a policy from an injected Geo matcher.
@@ -155,6 +159,8 @@ impl GeoDirectPolicy {
         Self {
             classifier: Some(classifier),
             countries: countries.into_iter().collect(),
+            private_network: Arc::default(),
+            mesh_inbound: false,
             allow_lan: false,
             networks: Arc::default(),
             domains: Arc::default(),
@@ -170,6 +176,9 @@ impl GeoDirectPolicy {
         mut self,
         profile: &usque_core::Profile,
     ) -> Result<Self, usque_core::ConfigError> {
+        profile.validate_private_session()?;
+        self.private_network = Arc::new(profile.private_network.clone());
+        self.mesh_inbound = profile.mesh_inbound;
         self.allow_lan = profile.allow_lan;
         self.domains =
             usque_core::config::normalize_bypass_domains(&profile.bypass_domains)?.into();
@@ -202,6 +211,38 @@ impl GeoDirectPolicy {
     /// Unlike routing_revision, this always checks the owning runtime's head.
     pub fn routing_is_current(&self, revision: u64) -> bool {
         self.with_current_routing(revision, || ()).is_some()
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn matches_restricted_profile(&self, profile: &usque_core::Profile) -> bool {
+        // Only the ordered rules belong to the immutable router. An ads-only
+        // update changes LiveAds without replacing the routing snapshot.
+        // Without a live switch the original flags must also be disabled.
+        let Ok(usque_core::RoutingSettings {
+            rules,
+            ads_enabled: false,
+        }) = profile.routing.normalized()
+        else {
+            return false;
+        };
+        let snapshot = self.routing_snapshot();
+        !self.mesh_inbound
+            && !self.has_direct_routes()
+            && rules == snapshot.settings.rules
+            && rules
+                .iter()
+                .all(|rule| rule.kind == usque_core::RoutingMatch::Cidr)
+            && (self.supports_live_ads() || (!self.ads_enabled && !snapshot.settings.ads_enabled))
+            && self.ads.while_disabled(|| ()).is_some()
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn with_restricted_routing<T>(
+        &self,
+        revision: u64,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        self.with_current_routing(revision, || self.ads.while_disabled(action))?
     }
 
     pub(crate) fn with_current_routing<T>(
@@ -288,14 +329,33 @@ impl GeoDirectPolicy {
             || self.routing_snapshot().has_direct_rules()
     }
     pub(crate) fn has_ip_rules(&self) -> bool {
-        self.allow_lan || self.routing_snapshot().has_ip_rules()
+        self.mesh_inbound
+            || !self.private_network.is_empty()
+            || self.allow_lan
+            || self.routing_snapshot().has_ip_rules()
     }
     pub(crate) fn custom_host(&self, host: &str) -> Option<GeoRoute> {
         let host = usque_core::config::canonical_bypass_domain(host)?;
-        self.routing_snapshot().domain_action(&host).map(Into::into)
+        let rule = self.routing_snapshot().domain_action(&host).map(Into::into);
+        if rule != Some(GeoRoute::Reject) && self.private_network.resolver(&host).is_some() {
+            return Some(if self.ads.rules().is_some_and(|ads| ads.contains(&host)) {
+                GeoRoute::Reject
+            } else {
+                GeoRoute::Tunnel
+            });
+        }
+        rule
+    }
+    pub(crate) fn requires_tunnel(&self, ip: IpAddr) -> bool {
+        self.private_network.contains(ip)
+            || self.mesh_inbound && usque_core::config::is_mesh_device_ip(ip.to_canonical())
     }
     pub(crate) fn custom_ip(&self, ip: IpAddr) -> Option<GeoRoute> {
-        self.routing_snapshot().ip_action(ip).map(Into::into)
+        let rule = self.routing_snapshot().ip_action(ip).map(Into::into);
+        if rule != Some(GeoRoute::Reject) && self.requires_tunnel(ip) {
+            return Some(GeoRoute::Tunnel);
+        }
+        rule
     }
     pub(crate) fn rejects_ip(&self, ip: IpAddr) -> bool {
         self.custom_ip(ip) == Some(GeoRoute::Reject)
@@ -307,6 +367,13 @@ impl GeoDirectPolicy {
         let policy = self;
         if policy.rejects_ip(ip) {
             return GeoRoute::Reject;
+        }
+        if self.requires_tunnel(ip) {
+            return if policy.route_host(host) == GeoRoute::Reject {
+                GeoRoute::Reject
+            } else {
+                GeoRoute::Tunnel
+            };
         }
         if let Some(route) = policy.custom_host(host) {
             return route;
@@ -329,7 +396,9 @@ impl GeoDirectPolicy {
 
     /// Returns whether LAN bypass, application routing or Ads was configured.
     pub fn is_enabled(&self) -> bool {
-        self.allow_lan
+        self.mesh_inbound
+            || !self.private_network.is_empty()
+            || self.allow_lan
             || (self.classifier.is_some() && !self.countries.is_empty())
             || !self.networks.is_empty()
             || !self.domains.is_empty()

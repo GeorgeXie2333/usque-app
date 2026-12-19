@@ -51,6 +51,7 @@ class _UsqueBootstrapState extends State<UsqueBootstrap>
     with WidgetsBindingObserver {
   late final AppController controller;
   late final PlatformShellBridge shellBridge;
+  bool _waitingForFirstShow = defaultTargetPlatform == TargetPlatform.windows;
 
   @override
   void initState() {
@@ -138,6 +139,10 @@ class _UsqueBootstrapState extends State<UsqueBootstrap>
           uiVisible: controller.uiVisible,
         ),
         builder: (context, view) {
+          // A Windows tray launch needs the controller and platform bridge,
+          // but no tabs yet. Once opened, retain navigation and unsaved edits
+          // across subsequent hides.
+          if (view.uiVisible) _waitingForFirstShow = false;
           final themeMode = switch (view.theme) {
             ThemePreference.system => ThemeMode.system,
             ThemePreference.light => ThemeMode.light,
@@ -206,7 +211,9 @@ class _UsqueBootstrapState extends State<UsqueBootstrap>
                     complete: view.onboardingComplete,
                     setup: (exit) =>
                         OnboardingScreen(controller: controller, exit: exit),
-                    shell: ShellScreen(controller: controller),
+                    shell: _waitingForFirstShow
+                        ? const SizedBox.shrink()
+                        : ShellScreen(controller: controller),
                   ),
           );
         },

@@ -44,6 +44,24 @@ class ControlCodec {
     return output;
   }
 
+  Uint8List _encodeChain(ChainExitSettings chain) {
+    final payload = ControlPayloadWriter()
+      ..boolean(1, chain.enabled)
+      ..string(2, chain.source.wire)
+      ..string(3, chain.profileId ?? '')
+      ..string(4, chain.revision ?? '');
+    if (chain.endpointOverride case final endpoint?) {
+      payload
+        ..string(5, endpoint.host)
+        ..unsigned(6, endpoint.port);
+    }
+    if (chain.protonServerId case final server?) {
+      // An explicitly empty value means Automatic, so retain wire presence.
+      payload.message(7, Uint8List.fromList(utf8.encode(server)));
+    }
+    return payload.takeBytes();
+  }
+
   Uint8List encodeProfile(UsqueProfile profile) {
     final endpoint = ControlPayloadWriter()
       ..string(1, profile.endpointIpv4)
@@ -133,6 +151,10 @@ class ControlCodec {
     }
     writer.enumeration(26, profile.tlsFingerprint.protoValue);
     writer.optionalUnsigned(27, profile.masqueConnections);
+    if (profile.meshInbound) writer.boolean(29, true);
+    if (profile.privateNetwork.isNotEmpty) {
+      writer.string(28, profile.privateNetwork);
+    }
     writer.message(17, directDns.takeBytes());
     if (profile.warpDns != const WarpDnsSettings()) {
       writer.message(24, warpDns.takeBytes());
@@ -144,21 +166,27 @@ class ControlCodec {
     writer.enumeration(19, profile.dataPlane.index + 1);
     writer.boolean(21, profile.disableQuic);
     if (profile.chainExit case final chain?) {
+      writer.message(22, _encodeChain(chain));
+    }
+    if (profile.exitRegion case final region?) {
       final payload = ControlPayloadWriter()
-        ..boolean(1, chain.enabled)
-        ..string(2, chain.source.wire)
-        ..string(3, chain.profileId ?? '')
-        ..string(4, chain.revision ?? '');
-      if (chain.endpointOverride case final endpoint?) {
-        payload
-          ..string(5, endpoint.host)
-          ..unsigned(6, endpoint.port);
+        ..boolean(1, region.enabled)
+        ..string(2, region.country)
+        ..boolean(5, region.direct);
+      if (region.node case final node?) {
+        payload.message(
+          3,
+          (ControlPayloadWriter()
+                ..boolean(1, true)
+                ..string(2, node.serverId)
+                ..string(3, node.configSha256))
+              .takeBytes(),
+        );
       }
-      if (chain.protonServerId case final server?) {
-        // An explicitly empty value means Automatic, so retain wire presence.
-        payload.message(7, Uint8List.fromList(utf8.encode(server)));
+      if (region.custom case final helper?) {
+        payload.message(4, _encodeChain(helper));
       }
-      writer.message(22, payload.takeBytes());
+      writer.message(30, payload.takeBytes());
     }
 
     if (profile.vpnGate != const VpnGateSettings()) {
@@ -174,7 +202,11 @@ class ControlCodec {
     return writer.takeBytes();
   }
 
-  ControlResponse decodeResponse(Uint8List frame, String expectedRequestId) {
+  ControlResponse decodeResponse(
+    Uint8List frame,
+    String expectedRequestId, {
+    bool requireEmptyAck = false,
+  }) {
     try {
       if (frame.length < 4) {
         throw const EngineException(
@@ -207,11 +239,29 @@ class ControlCodec {
       Map<String, Object?>? warpWireguard;
       Map<String, Object?>? scenario;
       Map<String, Object?>? endpointSubscription;
+      Map<String, Object?>? tunnelHost;
       ProtonVpnResult? protonVpn;
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
+      DesktopPerAppDraft? perAppDraft;
+      DesktopPerAppStatus? perAppStatus;
+      DesktopAppPage? installedApps;
+      var payloadCount = 0;
+      var emptyAck = false;
       while (!reader.isDone) {
         final field = reader.field();
+        // ControlResponse.oneof uses consecutive fields through tunnel_host.
+        // Only a reset needs to reject an unknown future payload as well.
+        if (field.number >= 10 && (requireEmptyAck || field.number <= 35)) {
+          payloadCount++;
+        }
+        if (requireEmptyAck && field.number == 1 && requestId != null) {
+          throw const FormatException('Duplicate reset response ID');
+        }
+        if (requireEmptyAck && field.number == 10) {
+          emptyAck = reader.message(field).isDone;
+          continue;
+        }
         switch (field.number) {
           case 1:
             requestId = reader.string(field);
@@ -253,6 +303,14 @@ class ControlCodec {
             scenario = _decodeChainJson(reader.message(field));
           case 30:
             endpointSubscription = _decodeChainJson(reader.message(field));
+          case 32:
+            installedApps = _decodeInstalledApps(reader.message(field));
+          case 33:
+            perAppDraft = _decodeDesktopPerAppDraft(reader.message(field));
+          case 34:
+            perAppStatus = _decodeDesktopPerAppStatus(reader.message(field));
+          case 35:
+            tunnelHost = _decodeChainJson(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -280,6 +338,14 @@ class ControlCodec {
           retryable: error.retryable,
         );
       }
+      if (requireEmptyAck && (!emptyAck || payloadCount != 1)) {
+        throw const FormatException(
+          'Missing or conflicting reset acknowledgement',
+        );
+      }
+      if (payloadCount > 1) {
+        throw const FormatException('Conflicting control response payloads');
+      }
       return ControlResponse(
         snapshot,
         update,
@@ -296,9 +362,13 @@ class ControlCodec {
         warpWireguard: warpWireguard,
         scenario: scenario,
         endpointSubscription: endpointSubscription,
+        tunnelHost: tunnelHost,
         protonVpn: protonVpn,
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
+        perAppDraft: perAppDraft,
+        perAppStatus: perAppStatus,
+        installedApps: installedApps,
       );
     } on FormatException catch (error) {
       throw _invalidIpcResponse(error);
@@ -334,6 +404,7 @@ class ControlCodec {
       var diagnosticsChanged = false;
       NetworkSettingsState? networkSettings;
       Map<String, Object?>? endpointSubscriptionProbeProgress;
+      int? activeTunnelHosts;
       while (!envelope.isDone) {
         final field = envelope.field();
         switch (field.number) {
@@ -401,6 +472,17 @@ class ControlCodec {
             endpointSubscriptionProbeProgress = _decodeChainJson(
               envelope.message(field),
             );
+          case 27:
+            final message = envelope.message(field);
+            activeTunnelHosts = 0;
+            while (!message.isDone) {
+              final item = message.field();
+              if (item.number == 1) {
+                activeTunnelHosts = message.varint(item);
+              } else {
+                message.skip(item);
+              }
+            }
           default:
             envelope.skip(field);
         }
@@ -414,6 +496,7 @@ class ControlCodec {
         networkQuality: networkQuality,
         capabilities: capabilities,
         endpointSubscriptionProbeProgress: endpointSubscriptionProbeProgress,
+        activeTunnelHosts: activeTunnelHosts,
       );
     } on FormatException catch (error) {
       throw _invalidIpcResponse(error);
@@ -450,9 +533,13 @@ class ControlResponse {
     this.warpWireguard,
     this.scenario,
     this.endpointSubscription,
+    this.tunnelHost,
     this.protonVpn,
     this.initialIdentityState,
     this.sensitiveClipboard,
+    this.perAppDraft,
+    this.perAppStatus,
+    this.installedApps,
   });
 
   final EngineSnapshot? snapshot;
@@ -470,9 +557,201 @@ class ControlResponse {
   final Map<String, Object?>? warpWireguard;
   final Map<String, Object?>? scenario;
   final Map<String, Object?>? endpointSubscription;
+  final Map<String, Object?>? tunnelHost;
   final ProtonVpnResult? protonVpn;
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;
+  final DesktopPerAppDraft? perAppDraft;
+  final DesktopPerAppStatus? perAppStatus;
+  final DesktopAppPage? installedApps;
+}
+
+DesktopPerAppStatus _decodeDesktopPerAppStatus(_ProtoReader reader) {
+  DesktopPerAppPhase? phase;
+  var token = '';
+  var revision = '';
+  var operation = '';
+  var count = 0;
+  var limit = 0;
+  final seen = <int>{};
+  while (!reader.isDone) {
+    final field = reader.field();
+    if (field.number >= 1 && field.number <= 6 && !seen.add(field.number)) {
+      throw const FormatException('Duplicate application session field');
+    }
+    switch (field.number) {
+      case 1:
+        phase = switch (reader.varint(field)) {
+          1 => DesktopPerAppPhase.unavailable,
+          2 => DesktopPerAppPhase.noTunnel,
+          3 => DesktopPerAppPhase.incompatible,
+          4 => DesktopPerAppPhase.ready,
+          5 => DesktopPerAppPhase.active,
+          6 => DesktopPerAppPhase.interrupted,
+          _ => throw const FormatException('Invalid application session phase'),
+        };
+      case 2:
+        token = reader.string(field);
+      case 3:
+        revision = reader.string(field);
+      case 4:
+        operation = reader.string(field);
+      case 5:
+        count = reader.varint(field);
+      case 6:
+        limit = reader.varint(field);
+      default:
+        reader.skip(field);
+    }
+  }
+  if (phase == null) {
+    throw const FormatException('Missing application session');
+  }
+  final result = DesktopPerAppStatus(
+    phase: phase,
+    token: token,
+    appliedRevision: revision,
+    operationId: operation,
+    directCount: count,
+    directLimit: limit,
+  );
+  if (!result.valid) {
+    throw const FormatException('Incomplete application session receipt');
+  }
+  return result;
+}
+
+DesktopPerAppDraft _decodeDesktopPerAppDraft(_ProtoReader reader) {
+  PerAppProxySettings? settings;
+  String? revision;
+  String? operationId;
+  while (!reader.isDone) {
+    final field = reader.field();
+    switch (field.number) {
+      case 1:
+        if (settings != null) {
+          throw const FormatException('Duplicate selection');
+        }
+        settings = _decodePerAppProxy(reader.message(field));
+      case 2:
+        if (revision != null) throw const FormatException('Duplicate revision');
+        revision = reader.string(field);
+      case 3:
+        if (operationId != null) {
+          throw const FormatException('Duplicate operation');
+        }
+        operationId = reader.string(field);
+      default:
+        reader.skip(field);
+    }
+  }
+  if (settings == null ||
+      revision == null ||
+      revision.trim().isEmpty ||
+      (operationId != null &&
+          operationId.isNotEmpty &&
+          !DesktopPerAppDraft.operationIdPattern.hasMatch(operationId))) {
+    throw const FormatException('Incomplete desktop per-app response');
+  }
+  return DesktopPerAppDraft(
+    settings: settings,
+    revision: revision,
+    operationId: operationId,
+  );
+}
+
+PerAppProxySettings _decodePerAppProxy(_ProtoReader reader) {
+  PerAppMode? mode;
+  final included = <String>[];
+  final excluded = <String>[];
+  while (!reader.isDone) {
+    final field = reader.field();
+    switch (field.number) {
+      case 1:
+        if (mode != null) throw const FormatException('Duplicate per-app mode');
+        mode = switch (reader.varint(field)) {
+          1 => PerAppMode.off,
+          2 => PerAppMode.include,
+          3 => PerAppMode.exclude,
+          _ => throw const FormatException('Invalid per-app mode'),
+        };
+      case 2:
+      case 3:
+        final paths = field.number == 2 ? included : excluded;
+        if (paths.length >= PerAppProxySettings.maxDesktopEntries) {
+          throw const FormatException('Too many desktop applications');
+        }
+        paths.add(reader.string(field));
+      default:
+        reader.skip(field);
+    }
+  }
+  if (mode == null) throw const FormatException('Missing per-app mode');
+  final settings = PerAppProxySettings(
+    mode: mode,
+    packageNames: List<String>.unmodifiable(included),
+    bypassPackageNames: List<String>.unmodifiable(excluded),
+  );
+  if (settings.validationError(desktopPaths: true) != null) {
+    throw const FormatException('Invalid desktop selection');
+  }
+  return settings;
+}
+
+typedef DesktopAppPage = ({List<InstalledAppInfo> apps, int nextOffset});
+
+DesktopAppPage _decodeInstalledApps(_ProtoReader reader) {
+  if (reader._bytes.length > 128 * 1024) {
+    throw const FormatException('Oversized desktop application page');
+  }
+  int? nextOffset;
+  final apps = <InstalledAppInfo>[];
+  while (!reader.isDone) {
+    final field = reader.field();
+    if (field.number == 1) {
+      final entry = reader.message(field);
+      String? id;
+      var label = '';
+      var isSystem = false;
+      while (!entry.isDone) {
+        final item = entry.field();
+        switch (item.number) {
+          case 1:
+            if (id != null) {
+              throw const FormatException('Duplicate application ID');
+            }
+            id = entry.string(item);
+          case 2:
+            label = entry.string(item);
+          case 3:
+            isSystem = entry.varint(item) != 0;
+          default:
+            entry.skip(item);
+        }
+      }
+      if (apps.length >= 64 ||
+          id == null ||
+          !PerAppProxySettings.isValidDesktopPath(id)) {
+        throw const FormatException('Invalid desktop application list');
+      }
+      apps.add(
+        InstalledAppInfo(
+          packageName: id,
+          label: label.isEmpty ? id : label,
+          isSystem: isSystem,
+          hasInternet: true,
+        ),
+      );
+    } else if (field.number == 2) {
+      if (nextOffset != null) {
+        throw const FormatException('Duplicate page offset');
+      }
+      nextOffset = reader.varint(field);
+    } else {
+      reader.skip(field);
+    }
+  }
+  return (apps: apps, nextOffset: nextOffset ?? 0);
 }
 
 class SensitiveClipboardValue {
@@ -609,6 +888,13 @@ class ControlPayloadWriter {
 
 Map<String, Object?> _decodeVpnGate(_ProtoReader reader, String kind) {
   const schemas = <String, Map<int, (String, String)>>{
+    'exit_region': {
+      1: ('enabled', 'b'),
+      2: ('country', 's'),
+      3: ('node', 'settings'),
+      4: ('custom', 'chain_settings'),
+      5: ('direct', 'b'),
+    },
     'chain_settings': {
       1: ('enabled', 'b'),
       2: ('source', 's'),
@@ -839,6 +1125,8 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
         var cleanupPending = false;
         var provider = IdentityProvider.consumer;
         var organization = '';
+        var assignedIpv4 = '';
+        var assignedIpv6 = '';
         var registeredEndpointIpv4 = '';
         var registeredEndpointIpv6 = '';
         while (!status.isDone) {
@@ -871,6 +1159,10 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
               registeredEndpointIpv4 = status.string(statusField);
             case 9:
               registeredEndpointIpv6 = status.string(statusField);
+            case 10:
+              assignedIpv4 = status.string(statusField);
+            case 11:
+              assignedIpv6 = status.string(statusField);
             default:
               status.skip(statusField);
           }
@@ -884,6 +1176,8 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
             cleanupPending: cleanupPending,
             provider: provider,
             organization: organization,
+            assignedIpv4: assignedIpv4,
+            assignedIpv6: assignedIpv6,
             registeredEndpointIpv4: registeredEndpointIpv4,
             registeredEndpointIpv6: registeredEndpointIpv6,
           );
@@ -916,6 +1210,7 @@ ProfileCatalog _decodeProfileCatalog(_ProtoReader reader) {
 UsqueProfile _decodeProfile(_ProtoReader reader) {
   var vpnGate = const VpnGateSettings();
   ChainExitSettings? chainExit;
+  ExitRegionSettings? exitRegion;
   final defaults = UsqueProfile.defaultProfile();
   var id = defaults.id;
   var name = defaults.name;
@@ -925,6 +1220,8 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
   var disableQuic = false;
   var congestionControl = defaults.congestionControl;
   var tlsFingerprint = defaults.tlsFingerprint;
+  var privateNetwork = '';
+  var meshInbound = false;
   var masqueConnections = UsqueProfile.defaultMasqueConnections;
   var ipPolicy = defaults.ipPolicy;
   var endpointIpv4 = defaults.endpointIpv4;
@@ -1070,6 +1367,14 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
         congestionControl = value == 0
             ? CongestionControlAlgorithm.cubic
             : _decodeCongestionControl(value);
+      case 28:
+        privateNetwork = reader.string(field);
+      case 29:
+        meshInbound = reader.varint(field) != 0;
+      case 30:
+        exitRegion = ExitRegionSettings.fromMap(
+          _decodeVpnGate(reader.message(field), 'exit_region'),
+        );
       case 27:
         masqueConnections = reader.varint(field);
         if (masqueConnections < 1 ||
@@ -1110,9 +1415,12 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
     dataPlane: dataPlane,
     vpnGate: vpnGate,
     chainExit: chainExit,
+    exitRegion: exitRegion,
     disableQuic: disableQuic,
     congestionControl: congestionControl,
     tlsFingerprint: tlsFingerprint,
+    privateNetwork: privateNetwork,
+    meshInbound: meshInbound,
     masqueConnections: masqueConnections,
     ipPolicy: ipPolicy,
     endpointIpv4: endpointIpv4,
@@ -1948,6 +2256,9 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var networkQuality = false;
   var encryptedDirectDns = false;
   var encryptedWarpDns = false;
+  var zeroTrustPrivateNetwork = false;
+  var exitRegion = false;
+  var meshInbound = false;
   var zeroTrustEndpointEditing = false;
   var quicMigration = false;
   var automaticPmtu = false;
@@ -1956,6 +2267,10 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var endpointSubscriptionProbe = false;
   var endpointSubscriptionConnectedTunProbe = false;
   var warpConfigImport = false;
+  var perAppProxy = false;
+  var desktopPerAppDrafts = false;
+  var desktopPerAppEnforcement = false;
+  var desktopPerAppSessions = false;
   while (!reader.isDone) {
     final field = reader.field();
     switch (field.number) {
@@ -2037,6 +2352,12 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         encryptedWarpDns = reader.varint(field) != 0;
       case 45:
         zeroTrustEndpointEditing = reader.varint(field) != 0;
+      case 69:
+        zeroTrustPrivateNetwork = reader.varint(field) != 0;
+      case 70:
+        meshInbound = reader.varint(field) != 0;
+      case 71:
+        exitRegion = reader.varint(field) != 0;
       case 40:
         chainSocks5Proxy = reader.varint(field) != 0;
       case 38:
@@ -2065,6 +2386,14 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         endpointSubscriptionConnectedTunProbe = reader.varint(field) != 0;
       case 64:
         warpConfigImport = reader.varint(field) != 0;
+      case 65:
+        perAppProxy = reader.varint(field) != 0;
+      case 66:
+        desktopPerAppDrafts = reader.varint(field) == 1;
+      case 67:
+        desktopPerAppEnforcement = reader.varint(field) == 1;
+      case 68:
+        desktopPerAppSessions = reader.varint(field) == 1;
       case 24:
         final values = field.wireType == 2 ? reader.message(field) : null;
         if (values != null && values.isDone) break;
@@ -2123,6 +2452,9 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     networkQuality: networkQuality,
     encryptedDirectDns: encryptedDirectDns,
     encryptedWarpDns: encryptedWarpDns,
+    zeroTrustPrivateNetwork: zeroTrustPrivateNetwork,
+    exitRegion: exitRegion,
+    meshInbound: meshInbound,
     zeroTrustEndpointEditing: zeroTrustEndpointEditing,
     quicMigration: quicMigration,
     automaticPmtu: automaticPmtu,
@@ -2132,6 +2464,10 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     endpointSubscriptionConnectedTunProbe:
         endpointSubscriptionConnectedTunProbe,
     warpConfigImport: warpConfigImport,
+    perAppProxy: perAppProxy,
+    desktopPerAppDrafts: desktopPerAppDrafts,
+    desktopPerAppEnforcement: desktopPerAppEnforcement,
+    desktopPerAppSessions: desktopPerAppSessions,
   );
 }
 

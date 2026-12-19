@@ -107,6 +107,88 @@ class LinuxPackageTests(unittest.TestCase):
             )
             self.assertFalse((payload / "lib/libc.so.6").exists())
 
+    def test_appimage_isolates_desktop_fallbacks_and_rejects_shadowed_host_libraries(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "bundle"
+            linux_package.write(payload / "usque", "\x7fELFinert")
+            optional = {
+                "libwayland-client.so.0",
+                "libwayland-cursor.so.0",
+                "libwayland-egl.so.1",
+                "libepoxy.so.0",
+            }
+            host = {
+                "libstdc++.so.6",
+                "libgcc_s.so.1",
+                "libfontconfig.so.1",
+                "libexpat.so.1",
+                "libfreetype.so.6",
+                "libEGL.so.1",
+                "libgbm.so.1",
+            }
+            cache = ""
+            for name in optional | {"libsecret-1.so.0", "libgtk-3.so.0"}:
+                (root / name).write_bytes(b"\x7fELFinert")
+                cache += f"\t{name} (libc6) => {root / name}\n"
+            with (
+                patch.object(linux_package, "run", return_value=cache),
+                patch.object(
+                    linux_package,
+                    "inspect_elf",
+                    return_value={"needed": [*host, *optional, "libgtk-3.so.0"]},
+                ),
+            ):
+                copied = linux_package.bundle_libraries(payload, "amd64")
+            self.assertEqual(
+                {p.name for p in (payload / "lib").iterdir()}, {"libsecret-1.so.0", "libgtk-3.so.0"}
+            )
+            for name in optional:
+                self.assertEqual(copied[payload / "fallback" / name / name], root / name)
+            for name in host | optional:
+                path = payload / "lib" / name
+                path.touch()
+                with self.assertRaisesRegex(ValueError, "shadows a host library"):
+                    linux_package.check_appimage_search_path(payload)
+                path.unlink()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux AppRun fixture")
+    def test_apprun_uses_only_individually_missing_desktop_libraries(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="usque appdir ") as directory:
+            appdir = Path(directory)
+            payload = appdir / "usr/lib/usque"
+            launcher = appdir / "AppRun"
+            source = (linux_package.ROOT / "packaging/linux/AppRun").read_text()
+            # Redirect the host search into the fixture, including multiarch directories.
+            for arch, location in (
+                ("x86_64", "usr/lib64"),
+                ("aarch64", "usr/lib/aarch64-linux-gnu"),
+            ):
+                host = appdir / arch
+                linux_package.write(
+                    launcher,
+                    source.replace("$(uname -m)", arch).replace(
+                        '"$dir/$soname"', f'"{host}$dir/$soname"'
+                    ),
+                    0o755,
+                )
+                linux_package.write(
+                    payload / "usque", '#!/bin/sh\nprintf "%s\\n" "$LD_LIBRARY_PATH"\n', 0o755
+                )
+                for name in linux_package.DESKTOP_FALLBACKS:
+                    linux_package.write(payload / "fallback" / name / name, "fallback")
+                    if name != "libwayland-cursor.so.0":
+                        linux_package.write(host / location / name, "host")
+                with patch.dict(os.environ, {"LD_LIBRARY_PATH": "/existing"}):
+                    self.assertEqual(
+                        linux_package.run([launcher]).strip().split(":"),
+                        [
+                            str(payload / "lib"),
+                            "/existing",
+                            str(payload / "fallback/libwayland-cursor.so.0"),
+                        ],
+                    )
+
     @unittest.skipUnless(shutil.which("glib-compile-schemas"), "GLib schema compiler required")
     def test_gtk_schemas_compile_in_isolation_and_only_selected_static_resources_are_copied(
         self,
@@ -295,6 +377,94 @@ class LinuxPackageTests(unittest.TestCase):
             self.assertIn("set -eu", script)
         self.assertNotIn("purge-user-data", linux_package.PREREMOVE)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux scriptlet fixture")
+    def test_rpm_offline_decision_requires_both_markers_and_no_running_systemd(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = linux_package.rpm_hook("echo live", "echo offline").replace(
+                "/run/", f"{root}/"
+            )
+            marker = root / "ostree-booted"
+            for booted, manager in ((False, False), (True, False), (True, True)):
+                if booted:
+                    marker.touch()
+                if manager:
+                    (root / "systemd/system").mkdir(parents=True)
+                for offline in ("", "1", "0"):
+                    with patch.dict(os.environ, {"SYSTEMD_OFFLINE": offline}):
+                        self.assertEqual(
+                            linux_package.run(["sh", "-c", script]).strip(),
+                            "offline" if booted and not manager and offline == "1" else "live",
+                        )
+        self.assertNotIn("ostree", linux_package.preinstall("deb", "1.2.3"))
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux scriptlet fixture")
+    def test_offline_rpm_exact_record_and_engine_and_deferred_enablement(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine = root / "usr/lib/usque/usque-engine"
+            linux_package.write(engine, "engine", 0o755)
+            digest = linux_package.record(root, "1.2.3", "amd64", "rpm")
+            record = root / "etc/usque/install.json"
+            original = record.read_bytes()
+            hooks = linux_package.rpm_scriptlets("1.2.3", "amd64", digest)
+
+            def offline(tag: str) -> None:
+                # Run only the offline body. Map its file tree and root UID to
+                # this unprivileged fixture, never invoke a live hook or helper.
+                body = hooks[tag].split("; then\n", 1)[1].split("\n  exit 0\n", 1)[0]
+                body = (
+                    body.replace('"/etc/', f'"{root}/etc/')
+                    .replace('"/usr/lib/usque/', f'"{root}/usr/lib/usque/')
+                    .replace('parent != "/"', f'parent != "{root}"')
+                    .replace("info.st_uid != 0", "info.st_uid != os.getuid()")
+                )
+                linux_package.run(["sh", "-ec", body])
+
+            offline("PREIN")
+            offline("POSTIN")
+            offline("POSTIN")
+            wants = root / "etc/systemd/system/multi-user.target.wants/usque-agent.service"
+            self.assertEqual(os.readlink(wants), "/usr/lib/systemd/system/usque-agent.service")
+            wants.unlink()
+            wants.symlink_to("foreign")
+            with self.assertRaises(subprocess.CalledProcessError):
+                offline("POSTIN")
+            self.assertEqual(os.readlink(wants), "foreign")
+            for field, value in (
+                ("format", "appimage"),
+                ("version", "1.2.4"),
+                ("architecture", "arm64"),
+                ("protocol_version", 4),
+                ("engine_sha256", "b" * 64),
+            ):
+                doc = json.loads(original)
+                doc[field] = value
+                record.write_text(json.dumps(doc, sort_keys=True) + "\n")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    offline("PREIN")
+            record.write_bytes(original)
+            engine.write_bytes(b"changed")
+            with self.assertRaises(subprocess.CalledProcessError):
+                offline("PREIN")
+            engine.write_bytes(b"engine")
+            engine.chmod(0o777)
+            with self.assertRaises(subprocess.CalledProcessError):
+                offline("PREIN")
+            engine.chmod(0o755)
+            record.unlink()
+            with self.assertRaises(subprocess.CalledProcessError):
+                offline("PREIN")
+            (root / "other").write_bytes(original)
+            record.symlink_to(root / "other")
+            with self.assertRaises(subprocess.CalledProcessError):
+                offline("PREIN")
+            for tag in ("PREUN", "POSTUN"):
+                self.assertIn(linux_package.RPM_OFFLINE + "; then\n\n  exit 0", hooks[tag])
+            self.assertIn("--prepare-remove --disable-service", hooks["PREUN"])
+            self.assertIn("systemctl enable --now", hooks["POSTIN"])
+            self.assertIn("usque-update --prepare-remove", hooks["PREIN"])
+
     @unittest.skipUnless(shutil.which("sh"), "POSIX shell required for inert hook fixtures")
     def test_final_remove_disables_service_but_upgrade_and_deconfigure_do_not(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -346,7 +516,9 @@ class LinuxPackageTests(unittest.TestCase):
                 "%{RELEASE}": "1",
                 "%{ARCH}": linux_package.ARCHITECTURES[architecture][1],
             }
-            for tag, script in linux_package.rpm_scriptlets("1.2.3", architecture).items():
+            for tag, script in linux_package.rpm_scriptlets(
+                "1.2.3", architecture, "a" * 64
+            ).items():
                 fields[f"%{{{tag}}}"] = script + "\n"
                 fields[f"[%{{{tag}PROG}}\\n]"] = "/bin/sh\n"
             for tag in (
@@ -366,14 +538,16 @@ class LinuxPackageTests(unittest.TestCase):
                 return fields[arguments[3]]
 
             with patch.object(linux_package, "run", side_effect=query):
-                linux_package.inspect_rpm_metadata(Path("inert.rpm"), "1.2.3", architecture)
+                linux_package.inspect_rpm_metadata(
+                    Path("inert.rpm"), "1.2.3", architecture, "a" * 64
+                )
                 for tag in fields:
                     with self.subTest(architecture=architecture, tag=tag):
                         original = fields[tag]
                         fields[tag] = original + "tampered"
                         with self.assertRaises(ValueError):
                             linux_package.inspect_rpm_metadata(
-                                Path("inert.rpm"), "1.2.3", architecture
+                                Path("inert.rpm"), "1.2.3", architecture, "a" * 64
                             )
                         fields[tag] = original
 

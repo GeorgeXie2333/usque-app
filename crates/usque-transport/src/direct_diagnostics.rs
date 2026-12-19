@@ -81,6 +81,7 @@ impl DirectGatewaySnapshot {
 
 #[derive(Debug, Default)]
 pub(crate) struct DirectGatewayDiagnostics {
+    pub(crate) active_udp_tasks: AtomicU64,
     fallback_total: AtomicU64,
     fallbacks: [AtomicU64; 6],
     flow_failures: AtomicU64,
@@ -90,14 +91,14 @@ pub(crate) struct DirectGatewayDiagnostics {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct LogLimit {
+pub(crate) struct LogLimit {
     last_logged: Option<Instant>,
     suppressed: u64,
 }
 
 impl LogLimit {
     /// Returns the number suppressed since the previous emitted event.
-    fn admit(&mut self, now: Instant) -> Option<u64> {
+    pub(crate) fn admit(&mut self, now: Instant) -> Option<u64> {
         if self
             .last_logged
             .is_some_and(|last| now.saturating_duration_since(last) < LOG_INTERVAL)

@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import unquote
@@ -73,21 +75,59 @@ def validate_pr_title(title: str) -> list[str]:
     return errors
 
 
+def _is_local_scratch(root: Path) -> bool:
+    """Prune /tmp/ only when the repository ignores it and tracks nothing there."""
+    if not (root / "tmp").is_dir() or not (root / ".git").exists():
+        return False
+    git = shutil.which("git")
+    if git is None:
+        return False
+    try:
+        ignore_rule = "/tmp/"  # noqa: S108 -- anchored Git ignore pattern
+        if ignore_rule not in (root / ".gitignore").read_text(encoding="utf-8").splitlines():
+            return False
+        files = subprocess.run(  # noqa: S603 -- resolved Git, fixed read-only query
+            [git, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "tmp/"],
+            cwd=root,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return False
+    return files.returncode == 0 and not files.stdout
+
+
 def _markdown_files(root: Path) -> list[Path]:
-    return sorted(
-        path
-        for path in root.rglob("*.md")
-        if not any(part in MARKDOWN_EXCLUDES for part in path.relative_to(root).parts)
-        and path.relative_to(root).parts[:5] not in GENERATED_FLUTTER_DIRECTORIES
-    )
+    # Skip generated trees before descending into SDKs or plugin junctions.
+    scratch = _is_local_scratch(root)
+    documents = []
+    for directory, children, files in os.walk(root):
+        current = Path(directory)
+        children[:] = [
+            child
+            for child in children
+            if child not in MARKDOWN_EXCLUDES
+            and not (scratch and current == root and child == "tmp")
+            and (current / child).relative_to(root).parts not in GENERATED_FLUTTER_DIRECTORIES
+        ]
+        documents.extend(current / name for name in files if Path(name).match("*.md"))
+    return sorted(documents)
 
 
-def _repository_files(root: Path) -> set[str]:
-    return {
-        path.relative_to(root).as_posix()
-        for path in root.rglob("*")
-        if path.is_file() and ".git" not in path.relative_to(root).parts
-    }
+def _has_file(root: Path, target: str, names: dict[Path, set[str]]) -> bool:
+    """Check exact casing without indexing unrelated build outputs in memory."""
+    current = root
+    try:
+        for part in Path(target).parts:
+            if current not in names:
+                names[current] = set(os.listdir(current))
+            if part == ".git" or part not in names[current]:
+                return False
+            current /= part
+        return current.is_file()
+    except OSError:
+        return False
 
 
 def _relative_target(source: Path, raw_target: str, root: Path) -> str | None:
@@ -108,7 +148,7 @@ def validate_markdown(root: Path) -> list[str]:
     """Validate UTF-8, placeholders, and repository-local Markdown links."""
 
     errors: list[str] = []
-    repository_files = _repository_files(root)
+    names: dict[Path, set[str]] = {}
     for path in _markdown_files(root):
         relative = path.relative_to(root).as_posix()
         try:
@@ -129,7 +169,7 @@ def validate_markdown(root: Path) -> list[str]:
                 continue
             if repository_target.startswith("OUTSIDE:"):
                 errors.append(f"{relative}: link leaves repository: {target}")
-            elif repository_target not in repository_files:
+            elif not _has_file(root, repository_target, names):
                 errors.append(f"{relative}: missing or case-mismatched link target: {target}")
     return errors
 

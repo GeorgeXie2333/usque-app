@@ -128,7 +128,9 @@ impl ControlService {
         let snapshot = match self.connect_locked(profile_id).await {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                if previous.vpn_gate != applied.vpn_gate {
+                if previous.vpn_gate != applied.vpn_gate
+                    || previous.mesh_inbound && !applied.mesh_inbound
+                {
                     return Err(error);
                 }
                 self.upsert_client_profile_locked(previous.clone(), routing_present)

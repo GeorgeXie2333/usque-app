@@ -25,6 +25,7 @@ pub struct MacSocketProtector {
 }
 struct Lease {
     agent: MacAgentClient,
+    purpose: p::MacosSocketPurpose,
     fence: p::MacosFence,
     id: u64,
     runtime: tokio::runtime::Handle,
@@ -32,12 +33,16 @@ struct Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let (agent, fence, id) = (self.agent.clone(), self.fence.clone(), self.id);
+        let purpose = self.purpose;
         self.runtime.spawn(async move {
             let _ = agent
-                .empty(Operation::ReleaseSocket(p::MacosReleaseSocket {
-                    fence: Some(fence),
-                    lease_id: id,
-                }))
+                .release_socket(
+                    p::MacosReleaseSocket {
+                        fence: Some(fence),
+                        lease_id: id,
+                    },
+                    purpose,
+                )
                 .await;
         });
     }
@@ -109,7 +114,15 @@ impl MacSocketProtector {
                     availability: PhysicalNetworkAvailability::Offline,
                 });
         let unchanged = current && value.generation == self.fence.network;
-        self.physical.send_replace(value);
+        // Status heartbeats are not network transitions. A spurious watch
+        // publication would permanently revoke every live Tunnel permit.
+        self.physical.send_if_modified(|previous| {
+            if *previous == value {
+                return false;
+            }
+            *previous = value;
+            true
+        });
         unchanged
     }
     async fn open(
@@ -120,6 +133,10 @@ impl MacSocketProtector {
         generation: u64,
     ) -> Result<(std::os::fd::OwnedFd, DirectEgressLease, SocketAddr), String> {
         let purpose = match purpose {
+            PhysicalSocketPurpose::TunnelEdge => p::MacosSocketPurpose::TunnelEdge,
+            PhysicalSocketPurpose::TunnelOrigin => p::MacosSocketPurpose::TunnelOrigin,
+            PhysicalSocketPurpose::RegionHelper => p::MacosSocketPurpose::RegionHelper,
+            PhysicalSocketPurpose::RegionDns => p::MacosSocketPurpose::RegionDns,
             PhysicalSocketPurpose::Masque => p::MacosSocketPurpose::Masque,
             PhysicalSocketPurpose::BootstrapDns => p::MacosSocketPurpose::BootstrapDns,
             PhysicalSocketPurpose::Direct | PhysicalSocketPurpose::DirectDns => {
@@ -127,6 +144,20 @@ impl MacSocketProtector {
             }
             PhysicalSocketPurpose::Control => p::MacosSocketPurpose::Control,
         };
+        if matches!(
+            purpose,
+            p::MacosSocketPurpose::TunnelEdge | p::MacosSocketPurpose::TunnelOrigin
+        ) {
+            let physical = self.physical.subscribe();
+            let (socket, lease, local) = self
+                .open_with_purpose(remote, protocol, purpose, generation)
+                .await?;
+            return Ok((
+                socket,
+                DirectEgressLease::hold_observed_for_generation(lease, generation, physical),
+                local,
+            ));
+        }
         self.open_with_purpose(remote, protocol, purpose, generation)
             .await
     }
@@ -139,6 +170,7 @@ impl MacSocketProtector {
     ) -> Result<(std::os::fd::OwnedFd, DirectEgressLease, SocketAddr), String> {
         // The Agent serializes permit updates. Keep waiting candidates in the
         // caller's future so a lost race cannot enqueue more privileged work.
+        let queued = std::time::Instant::now();
         let admission = self.dial_queue.clone().lock_owned().await;
         if generation != self.fence.network || self.physical.borrow().generation != generation {
             return Err(STALE_GENERATION_REASON.into());
@@ -150,16 +182,20 @@ impl MacSocketProtector {
         let (info, fd, lease) = tokio::spawn(async move {
             let _admission = admission;
             let (info, fd) = agent
-                .descriptor(Operation::CreateSocket(p::MacosSocketRequest {
-                    fence: Some(fence.clone()),
-                    remote_endpoint: remote.to_string(),
-                    protocol: protocol.into(),
-                    purpose: purpose as i32,
-                }))
+                .descriptor_since(
+                    Operation::CreateSocket(p::MacosSocketRequest {
+                        fence: Some(fence.clone()),
+                        remote_endpoint: remote.to_string(),
+                        protocol: protocol.into(),
+                        purpose: purpose as i32,
+                    }),
+                    queued,
+                )
                 .await
                 .map_err(socket_setup_error)?;
             let lease = Lease {
                 agent,
+                purpose,
                 fence,
                 id: info.lease_id,
                 runtime: tokio::runtime::Handle::current(),
@@ -551,6 +587,7 @@ mod tests {
             retry
         );
         for error in [
+            io::Error::other(AgentFailure(p::MacosFailure::SocketCapacity)),
             io::Error::other(AgentFailure(p::MacosFailure::RecoveryIncomplete)),
             io::Error::other(AgentFailure(p::MacosFailure::OwnershipConflict)),
             io::Error::new(io::ErrorKind::PermissionDenied, retry),

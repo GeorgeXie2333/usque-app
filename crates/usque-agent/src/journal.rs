@@ -14,7 +14,11 @@ use uuid::Uuid;
 
 use crate::plan::{PlanError, ValidatedTunnelPlan};
 
+// Ordinary sessions remain compatible with schema 7. A newer record must
+// never be loaded by an Agent that cannot clean up its extra state.
 pub const JOURNAL_SCHEMA_VERSION: u32 = 7;
+pub const RESTRICTED_JOURNAL_SCHEMA_VERSION: u32 = 8;
+pub const APPLICATION_JOURNAL_SCHEMA_VERSION: u32 = 9;
 pub const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 pub const MAX_JOURNAL_STEPS: usize = 16;
 pub(crate) const WFP_PROVIDER_KEY: Uuid = Uuid::from_u128(0x6d70fda5_3fa2_4c36_a86c_88650b58f013);
@@ -28,6 +32,10 @@ pub(crate) const REPLACEMENT_MAX_FILTERS: usize = 512;
 
 pub(crate) mod replacement;
 pub use replacement::{ReplacementGuardPlan, ReplacementPhase, TunnelReplacement};
+mod restricted;
+pub use restricted::{RestrictedDevice, RestrictedDeviceState};
+mod application;
+pub use application::{ApplicationIngress, IngressState};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -246,6 +254,18 @@ pub struct RecoveryJournal {
     pub device: Option<ManagedDevice>,
     #[serde(default)]
     pub device_binding: Option<DeviceBinding>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "restricted::deserialize_present"
+    )]
+    pub restricted_device: Option<RestrictedDevice>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "application::deserialize_present"
+    )]
+    pub application_ingress: Option<ApplicationIngress>,
     #[serde(default)]
     pub replacement: Option<TunnelReplacement>,
     pub phase: RecoveryPhase,
@@ -267,7 +287,21 @@ impl Default for RecoveryJournal {
 
 impl RecoveryJournal {
     pub fn is_fully_clean(&self) -> bool {
-        self.phase == RecoveryPhase::Clean && self.device.is_none() && !self.replacement_pending()
+        self.phase == RecoveryPhase::Clean
+            && self.device.is_none()
+            && !self.owns_ingress()
+            && !self.replacement_pending()
+    }
+
+    /// Clear the restricted receipt only after confirming resource absence.
+    /// Loading or saving never silently changes a mismatched schema.
+    pub fn set_restricted_device(&mut self, device: Option<RestrictedDevice>) {
+        self.restricted_device = device;
+        self.schema_version = if device.is_some() {
+            RESTRICTED_JOURNAL_SCHEMA_VERSION
+        } else {
+            JOURNAL_SCHEMA_VERSION
+        };
     }
 
     pub fn replacement_pending(&self) -> bool {
@@ -288,7 +322,10 @@ impl RecoveryJournal {
     }
 
     /// Called only after every connection mutation has been restored.
-    pub fn disconnected(&self) -> Self {
+    pub fn disconnected(&self) -> Result<Self, JournalError> {
+        if self.owns_ingress() {
+            return Err(JournalError::InvalidDevice);
+        }
         let mut clean = Self::clean(self.generation);
         clean.device = self.device.clone();
         clean.replacement = self.replacement.clone();
@@ -297,7 +334,7 @@ impl RecoveryJournal {
         {
             device.state = DeviceState::Idle;
         }
-        clean
+        Ok(clean)
     }
 
     pub fn clean(generation: u64) -> Self {
@@ -306,6 +343,8 @@ impl RecoveryJournal {
             replacement: None,
             device: None,
             device_binding: None,
+            restricted_device: None,
+            application_ingress: None,
             generation,
             phase: RecoveryPhase::Clean,
             operation_kind: None,
@@ -319,11 +358,23 @@ impl RecoveryJournal {
     }
 
     pub fn validate(&self) -> Result<(), JournalError> {
-        if self.schema_version != JOURNAL_SCHEMA_VERSION {
+        if !matches!(
+            self.schema_version,
+            JOURNAL_SCHEMA_VERSION
+                | RESTRICTED_JOURNAL_SCHEMA_VERSION
+                | APPLICATION_JOURNAL_SCHEMA_VERSION
+        ) {
             return Err(JournalError::Schema {
                 found: self.schema_version,
-                supported: JOURNAL_SCHEMA_VERSION,
+                supported: APPLICATION_JOURNAL_SCHEMA_VERSION,
             });
+        }
+        if (self.schema_version == RESTRICTED_JOURNAL_SCHEMA_VERSION)
+            != self.restricted_device.is_some()
+            || (self.schema_version == APPLICATION_JOURNAL_SCHEMA_VERSION)
+                != self.application_ingress.is_some()
+        {
+            return Err(JournalError::InvalidDevice);
         }
         if self.steps.len() > MAX_JOURNAL_STEPS {
             return Err(JournalError::TooManySteps(self.steps.len()));
@@ -385,6 +436,12 @@ impl RecoveryJournal {
             }
         }
 
+        if let Some(restricted) = &self.restricted_device {
+            restricted.validate(self)?;
+        }
+        if let Some(ingress) = &self.application_ingress {
+            ingress.validate(self)?;
+        }
         if self.phase == RecoveryPhase::Clean {
             if self.operation_kind.is_some()
                 || self.operation_id.is_some()
@@ -789,6 +846,11 @@ impl JournalStore {
             return Err(JournalError::TooLarge(bytes.len() as u64));
         }
         let mut journal: RecoveryJournal = serde_json::from_slice(&bytes)?;
+        if journal.schema_version < RESTRICTED_JOURNAL_SCHEMA_VERSION
+            && journal.restricted_device.is_some()
+        {
+            return Err(JournalError::InvalidDevice);
+        }
         if journal.schema_version < 7
             && (journal
                 .plan
@@ -866,11 +928,35 @@ impl JournalStore {
     }
 
     pub fn save(&self, journal: &mut RecoveryJournal) -> Result<(), JournalError> {
+        let previous_generation = journal.generation;
         journal.generation = journal
             .generation
             .checked_add(1)
             .ok_or(JournalError::GenerationOverflow)?;
+        let result = self.write_journal(journal);
+        if result.is_err() {
+            journal.generation = previous_generation;
+        }
+        result
+    }
+
+    fn write_journal(&self, journal: &RecoveryJournal) -> Result<(), JournalError> {
         journal.validate()?;
+        #[cfg(test)]
+        if let Some(replacement) = &journal.replacement {
+            let marker = self.path.with_extension("review-injection");
+            let inject = std::fs::read_to_string(&marker).unwrap_or_default();
+            if (journal.phase == RecoveryPhase::Recovering
+                && replacement.phase == ReplacementPhase::SourceCleanup
+                && inject == "restore")
+                || (journal.phase == RecoveryPhase::Prepared
+                    && replacement.phase == ReplacementPhase::PreparingTarget
+                    && inject == "prepared")
+            {
+                std::fs::remove_file(marker).unwrap();
+                return Err(io::Error::other("review-only failure").into());
+            }
+        }
         #[cfg(test)]
         if journal.phase == RecoveryPhase::Active
             && self
@@ -925,6 +1011,10 @@ impl JournalStore {
             serde_json::to_writer_pretty(&mut writer, journal)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
+        }
+        let len = temporary.as_file().metadata()?.len();
+        if len > MAX_JOURNAL_BYTES {
+            return Err(JournalError::TooLarge(len));
         }
         temporary.as_file().sync_all()?;
         replace_file(temporary.path(), &self.path)?;
@@ -1103,6 +1193,7 @@ mod tests {
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            region_helper: None,
             hostname_endpoint_policy: None,
             profile_id: Uuid::new_v4(),
             endpoint: SocketAddrV4::new(Ipv4Addr::new(162, 159, 198, 2), 443).into(),
@@ -1140,6 +1231,8 @@ mod tests {
             replacement: None,
             device: None,
             device_binding: None,
+            restricted_device: None,
+            application_ingress: None,
             generation: 0,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1193,14 +1286,9 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn schema_five_replacement_plans_cannot_claim_new_preset_policy() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = JournalStore::new(directory.path().join("recovery.json"));
+    pub(super) fn completed_replacement() -> TunnelReplacement {
         let source_operation_id = Uuid::new_v4();
-        let mut legacy = RecoveryJournal::clean(42);
-        legacy.schema_version = 5;
-        legacy.replacement = Some(TunnelReplacement {
+        TunnelReplacement {
             original_source_operation_id: source_operation_id,
             original_source_plan: plan(),
             source_operation_id,
@@ -1225,7 +1313,16 @@ mod tests {
             },
             phase: ReplacementPhase::Complete,
             abort_generation: None,
-        });
+        }
+    }
+
+    #[test]
+    fn schema_five_replacement_plans_cannot_claim_new_preset_policy() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(directory.path().join("recovery.json"));
+        let mut legacy = RecoveryJournal::clean(42);
+        legacy.schema_version = 5;
+        legacy.replacement = Some(completed_replacement());
         fs::write(store.path(), serde_json::to_vec(&legacy).unwrap()).unwrap();
         let migrated = store.load_or_clean().unwrap();
         assert_eq!(migrated.schema_version, JOURNAL_SCHEMA_VERSION);
@@ -1274,6 +1371,8 @@ mod tests {
             replacement: None,
             device: None,
             device_binding: None,
+            restricted_device: None,
+            application_ingress: None,
             generation: 1,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1328,6 +1427,8 @@ mod tests {
             replacement: None,
             device: None,
             device_binding: None,
+            restricted_device: None,
+            application_ingress: None,
             generation: 0,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1409,6 +1510,8 @@ mod tests {
             replacement: None,
             device: None,
             device_binding: None,
+            restricted_device: None,
+            application_ingress: None,
             generation: 1,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1488,6 +1591,8 @@ mod tests {
             replacement: None,
             device: None,
             device_binding: None,
+            restricted_device: None,
+            application_ingress: None,
             generation: 1,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),
@@ -1538,6 +1643,8 @@ mod tests {
             replacement: None,
             device: None,
             device_binding: None,
+            restricted_device: None,
+            application_ingress: None,
             generation: 1,
             phase: RecoveryPhase::Preparing,
             operation_kind: Some(OperationKind::Tunnel),

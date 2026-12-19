@@ -276,9 +276,10 @@ impl NativeBackend {
         remote: SocketAddr,
         protocol: u32,
         mark: u32,
+        on_link: bool,
     ) -> io::Result<(u32, u64)> {
-        let result =
-            self.grant_reserved_egress(resources, peer, descriptor, remote, protocol, mark);
+        let result = self
+            .grant_reserved_egress(resources, peer, descriptor, remote, protocol, mark, on_link);
         let granted = matches!(&result, Ok((_, lease_id))
             if self.leases.iter().any(|lease| lease.lease_id == *lease_id && lease.mark == mark));
         // A failed or reused-lease request leaves its reservation unused. Read
@@ -316,6 +317,7 @@ impl NativeBackend {
         remote: SocketAddr,
         protocol: u32,
         mark: u32,
+        on_link: bool,
     ) -> io::Result<(u32, u64)> {
         if remote.port() == 0
             || remote.ip().is_unspecified()
@@ -358,6 +360,9 @@ impl NativeBackend {
             .iter()
             .find(|lease| lease.socket_cookie == cookie)
         {
+            if on_link {
+                return Err(denied("Tunnel origins require a new socket"));
+            }
             if existing.remote == remote
                 && existing.protocol == protocol
                 && existing.mark == current_mark
@@ -407,9 +412,19 @@ impl NativeBackend {
         if !bound_device(descriptor)?.is_empty() {
             return Err(denied("fresh socket has an external device binding"));
         }
-        // DNS keeps its explicit physical owner/scope constraint. Ordinary
-        // destinations use the kernel FIB, not the main-default candidate list.
-        let owner = if remote.port() == 53 {
+        // A user-approved origin, including a DNS server, is constrained to
+        // its directly attached interface. Ordinary DNS keeps its owner check.
+        let lan = if on_link {
+            Some(usque_platform::tunnel::lan_path(
+                &usque_platform::tunnel::links()?,
+                remote,
+            )?)
+        } else {
+            None
+        };
+        let owner = if let Some(link) = lan {
+            Some(link.index)
+        } else if remote.port() == 53 {
             Some(egress_interface(resources, remote)?.index)
         } else {
             None
@@ -437,6 +452,9 @@ impl NativeBackend {
         self.binding_indices.insert(mark, physical_index);
         let activation = (|| {
             set_device(descriptor, Some(physical_index))?;
+            if let Some(link) = lan {
+                usque_platform::tunnel::pin_lan(&descriptor, link, true)?;
+            }
             let constrained = network::RouteQuery {
                 interface: Some(physical_index),
                 ..query
@@ -725,7 +743,38 @@ impl NativeBackend {
         if !matches!(protocol, 6 | 17) {
             return Err(denied("invalid Linux egress protocol"));
         }
+        if matches!(purpose, 9 | 10)
+            && (!matches!(
+                phase,
+                super::journal::Phase::Prepared | super::journal::Phase::Active
+            ) || resources.network_generation == 0)
+        {
+            return Err(denied("region helper requires a live protected operation"));
+        }
         let allowed = match purpose {
+            9 => {
+                plan.permits_region_helper(remote, protocol)
+                    && (!ValidatedTunnelPlan::region_helper_lan(remote.ip())
+                        || usque_platform::tunnel::links()
+                            .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                            .is_ok_and(|link| link.address != remote.ip()))
+            }
+            10 => plan.permits_region_dns(
+                remote,
+                protocol,
+                egress_interface(resources, remote)
+                    .is_ok_and(|link| link.dns_servers.contains(&remote.ip())),
+            ),
+            7 => {
+                phase == super::journal::Phase::Active
+                    && usque_platform::tunnel_edges().contains(&remote)
+            }
+            8 => {
+                phase == super::journal::Phase::Active
+                    && usque_platform::tunnel::links()
+                        .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                        .is_ok_and(|link| link.address != remote.ip())
+            }
             0 => {
                 phase == super::journal::Phase::Active
                     || protocol == 6 && plan.control_api_candidates.contains(&remote)
@@ -1755,6 +1804,7 @@ mod tests {
                 tcp: true,
                 udp: true,
             }),
+            region_helper: None,
             hostname_endpoint_policy: None,
         };
         let backend = NativeBackend::default();
@@ -1852,6 +1902,7 @@ mod tests {
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            region_helper: None,
             hostname_endpoint_policy: Some(crate::plan::HostnameEndpointPolicy {
                 hostname: "edge.example.com".into(),
                 port: 443,
@@ -1872,6 +1923,79 @@ mod tests {
             dns_servers: vec!["9.9.9.9".parse().unwrap()],
         }];
         resources
+    }
+
+    #[test]
+    fn region_helper_grants_are_distinct_from_startup_and_application_egress() {
+        use super::super::journal::Phase;
+        let mut plan = hostname_plan();
+        let resources = active_resources(7);
+        let backend = NativeBackend::default();
+        let allowed = |plan: &ValidatedTunnelPlan, phase, addr: &str, purpose| {
+            backend
+                .validate_egress_purpose(
+                    plan,
+                    &resources,
+                    phase,
+                    addr.parse().unwrap(),
+                    17,
+                    purpose,
+                )
+                .is_ok()
+        };
+        assert!(!allowed(&plan, Phase::Prepared, "8.8.8.8:1194", 9));
+        plan.region_helper = Some(usque_ipc::agent_v1::RegionHelperPolicy {
+            targets: vec![usque_ipc::agent_v1::RegionHelperTarget {
+                address: String::new(),
+                port: 1194,
+            }],
+            protocol: 17,
+            ..Default::default()
+        });
+        assert!(allowed(&plan, Phase::Prepared, "8.8.8.8:1194", 9));
+        assert!(!allowed(&plan, Phase::Prepared, "8.8.8.8:1194", 0));
+        assert!(!allowed(&plan, Phase::Recovering, "8.8.8.8:1194", 9));
+        assert!(!allowed(&plan, Phase::Active, "8.8.8.8:1195", 9));
+        assert!(!allowed(&plan, Phase::Prepared, "8.8.8.8:53", 10));
+        assert!(allowed(&plan, Phase::Prepared, "9.9.9.9:53", 10));
+    }
+
+    #[test]
+    fn tunnel_edges_are_exact_active_session_grants() {
+        let plan = hostname_plan();
+        let resources = active_resources(7);
+        let backend = NativeBackend::default();
+        use super::super::journal::Phase;
+        let edge = usque_platform::tunnel_edges()[0];
+        for protocol in [6, 17] {
+            assert!(
+                backend
+                    .validate_egress_purpose(&plan, &resources, Phase::Active, edge, protocol, 7)
+                    .is_ok()
+            );
+            assert!(
+                backend
+                    .validate_egress_purpose(&plan, &resources, Phase::Prepared, edge, protocol, 7)
+                    .is_err()
+            );
+            assert!(
+                backend
+                    .validate_egress_purpose(
+                        &plan,
+                        &resources,
+                        Phase::Active,
+                        SocketAddr::new(edge.ip(), 443),
+                        protocol,
+                        7
+                    )
+                    .is_err()
+            );
+        }
+        assert!(
+            backend
+                .validate_egress_purpose(&plan, &resources, Phase::Active, edge, 1, 7)
+                .is_err()
+        );
     }
 
     #[test]

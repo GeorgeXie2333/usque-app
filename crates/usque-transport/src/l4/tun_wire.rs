@@ -115,7 +115,7 @@ pub(crate) fn reply_allowed(meta: &NatPacket) -> bool {
     safe(meta.source) && safe(meta.destination)
 }
 
-pub(super) fn ip_packet(
+pub(crate) fn ip_packet(
     source: IpAddr,
     destination: IpAddr,
     protocol: u8,
@@ -178,10 +178,15 @@ fn finish(mut value: u32) -> u16 {
     }
     !(value as u16)
 }
-fn checksum(bytes: &[u8]) -> u16 {
+pub(crate) fn checksum(bytes: &[u8]) -> u16 {
     finish(sum(bytes))
 }
-fn pseudo_checksum(source: IpAddr, destination: IpAddr, protocol: u8, body: &[u8]) -> u16 {
+pub(crate) fn pseudo_checksum(
+    source: IpAddr,
+    destination: IpAddr,
+    protocol: u8,
+    body: &[u8],
+) -> u16 {
     let addresses = match (source, destination) {
         (IpAddr::V4(a), IpAddr::V4(b)) => sum(&a.octets()) + sum(&b.octets()),
         (IpAddr::V6(a), IpAddr::V6(b)) => sum(&a.octets()) + sum(&b.octets()),

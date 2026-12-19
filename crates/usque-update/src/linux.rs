@@ -59,10 +59,21 @@ struct Arguments {
     appimage: Option<PathBuf>,
 }
 
+fn requires_mutable_deployment(args: &Arguments) -> bool {
+    args.install_service
+        || ((args.install || args.run_install)
+            && args.package.as_deref().and_then(Path::extension) == Some("rpm".as_ref()))
+}
+
 pub fn run() -> Result<(), Error> {
     let args = Arguments::parse();
     if args.disable_service && !args.prepare_remove {
         return Err(Error::Arguments);
+    }
+    // An OSTree deployment owns /usr. Keep verification, proxy-only AppImage
+    // replacement and maintenance of an already deployed unit available.
+    if requires_mutable_deployment(&args) && Path::new("/run/ostree-booted").try_exists()? {
+        return Err(Error::OstreeManaged);
     }
     // Verification is read-only. Every privileged mutation first serializes
     // against other helpers and resolves an interrupted file transaction.
@@ -657,6 +668,8 @@ fn finish_appimage_replacement(
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("USQUE_LINUX_OSTREE_MANAGED: deploy the verified RPM with rpm-ostree and reboot")]
+    OstreeManaged,
     #[error("Linux maintenance arguments are invalid")]
     Arguments,
     #[error("Linux maintenance authorization was cancelled or denied; retry when ready")]
@@ -691,6 +704,23 @@ impl Error {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn ostree_blocks_both_rpm_install_entry_points_and_appimage_service_writes() {
+        for (operation, package, blocked) in [
+            ("--install-service", "none", true),
+            ("--install", "usque.rpm", true),
+            ("--run-install", "usque.rpm", true),
+            ("--verify-only", "usque.rpm", false),
+            ("--install", "usque.AppImage", false),
+            ("--repair-service", "none", false),
+            ("--prepare-remove", "none", false),
+        ] {
+            let args =
+                Arguments::try_parse_from(["update", operation, "--package", package]).unwrap();
+            assert_eq!(requires_mutable_deployment(&args), blocked);
+        }
+    }
 
     #[test]
     fn staging_rejects_symlinks_and_tampering_without_touching_destination() {

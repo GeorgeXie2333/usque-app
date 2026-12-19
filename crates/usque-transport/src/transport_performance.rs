@@ -1,6 +1,22 @@
 //! Bounded, payload-free counters. Durations are monotonic microseconds.
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Tracks a running task even when cancellation drops its future.
+pub(crate) struct ActiveTask<'a>(&'a AtomicU64);
+
+impl<'a> ActiveTask<'a> {
+    pub(crate) fn start(count: &'a AtomicU64) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for ActiveTask<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub(crate) fn add(counter: &AtomicU64, value: u64) {
     let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
         Some(n.saturating_add(value))

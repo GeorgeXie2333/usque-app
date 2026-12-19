@@ -2,6 +2,18 @@
 const Map<String, String> kUkCatalog = <String, String>{
   'dns_doh_url': 'URL DoH',
   'dns_invalid_doh_url': 'Введіть коректну HTTPS-адресу DNS',
+  'zt_mesh_inbound': 'Дозволити вхідні з’єднання WARP-to-WARP',
+  'zt_mesh_hint':
+      'Лише стандартні діапазони IP Mesh. Після застосування з’єднання перезапуститься.',
+  'zt_mesh_warning':
+      'Інші пристрої організації зможуть звертатися до служб цього пристрою через Cloudflare за допомогою TCP, UDP і ping. Спочатку перевірте брандмауер і правила організації.',
+  'zt_private_title': 'Приватна мережа Zero Trust',
+  'zt_private_help':
+      'Для цього облікового запису вкажіть у кожному рядку приватну мережу CIDR або суфікс домену та IP приватного DNS. Очистьте для вимкнення. Без повторних запитів до публічного DNS.',
+  'zt_private_requires':
+      'Потрібні VPN, CONNECT-IP, Kill Switch і DNS тунелю без ланцюжка проксі.',
+  'zt_mesh_status':
+      'IP пристрою · Доступність через Cloudflare Mesh не перевірено',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Необов’язково',
   'warp_dns_plain': 'Звичайний DNS',
@@ -687,4 +699,63 @@ const Map<String, String> kUkCatalog = <String, String>{
   "routing_pending":
       "Завантажені правила застосуються після повторного підключення.",
   'routing_current': "Поточне підключення",
+  'tunnelIntro':
+      "Відкрийте доступ до локального сервісу або приватної мережі через Cloudflare. Після виходу з Usque доступ припиниться.",
+  'tunnelInstall': "Завантажити підписаний конектор",
+  'tunnelImport': "Імпортувати підписаний конектор",
+  'tunnelPath': "Шлях до локального пакета",
+  'tunnelMissing': "Конектор недоступний",
+  'tunnelHost': "Новий хост",
+  'tunnelPrivate': "Приватна мережа",
+  'tunnelPublic': "Публічний сайт",
+  'tunnelAccess': "Сайт із Cloudflare Access",
+  'tunnelManaged': "Створити виділені ресурси Cloudflare",
+  'tunnelExisting': "Використати наявний тунель",
+  'tunnelRules': "Одне правило на рядок · CIDR TCP/UDP порт або діапазон",
+  'tunnelOrigin': "Локальна IP-адреса й порт",
+  'tunnelTeam': "Назва команди",
+  'tunnelEmails': "Дозволені електронні адреси через кому",
+  'tunnelEgress': "Підключення до Cloudflare",
+  'tunnelPhysical': "Фізична мережа · порт 7844",
+  'tunnelWarp': "Лише через WARP",
+  'tunnelReview': "Перевірити параметри доступу",
+  'tunnelConfirm':
+      "Доступними будуть лише схвалені локальні адреси. Користувачі з доступом зможуть працювати з цими сервісами.",
+  'tunnelWarnPublic':
+      "Будь-хто в інтернеті зможе відкрити цей сайт без входу в обліковий запис.",
+  'tunnelWarnPrivate':
+      "Інші пристрої вашої організації можуть мати доступ до цих портів. Перевірте політики Gateway.",
+  'tunnelWarnAccess':
+      "Доступ дозволено лише для адрес зі списку з дійсними обліковими даними Cloudflare Access.",
+  'tunnelCreate': "Створити хмарні ресурси",
+  'tunnelRemove': "Видалити хмарні ресурси",
+  'tunnelStopAll': "Закрити весь доступ",
+  'tunnelVerifiedAbsent':
+      'Я перевірив у Cloudflare, що вказаного ресурсу немає. Видалити запис, якщо наступна перевірка це підтвердить.',
+  'tunnelRemoveWarn':
+      "Видалити ресурси Cloudflare, створені для цього хоста? Якщо просто закрити доступ, ресурси збережуться.",
+  'tunnelFailed':
+      "Не вдалося відкрити доступ. Перевірте налаштування й мережу.",
+  'tunnelSecret':
+      "Збережено в системному сховищі облікових даних. Залиште поле порожнім для повторного використання.",
+  'tunnelTemporary': "Використовується один раз і не зберігається.",
+  'tunnelOnline': "Конектор у мережі",
+  'tunnelUnverified': "Зовнішній доступ не перевірено",
+  'tunnelLocal': "Локальний сервіс доступний",
+  'tunnelRunning': "Відкритий доступ",
+  'tunnelStopped': "Зупинено",
+  'tunnelStart': "Відкрити доступ",
+  'tunnelStop': "Закрити доступ",
+  'tunnelPending': "Очікування Cloudflare",
+  'tunnelRecovery': "Перевірте хмарні ресурси",
+  'tunnelExit':
+      "Щоб доступ залишався відкритим, залиште Usque працювати в системному треї.",
+  'tunnelAcknowledge': "Я розумію, хто матиме доступ до цього сервісу.",
+  'tunnelOffline': "Зберегти без запуску",
+  'tunnelDelete': "Видалити хост",
+  'tunnelDeleteWarn': "Видалити хост і збережений токен із цього пристрою?",
+  'tunnelAddress': "Точне ім’я хоста",
+  'tunnelName': "Ім’я хоста",
+  'tunnelChecked': "Компонент перевірено",
+  'tunnelUnknown': "Недоступно в цій версії Usque",
 };

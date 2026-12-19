@@ -1,3 +1,5 @@
+mod region_helper;
+
 use std::{
     net::{IpAddr, SocketAddr},
     str::FromStr,
@@ -296,6 +298,8 @@ pub struct ValidatedTunnelPlan {
     pub preset_endpoint_policy: Option<PresetEndpointPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname_endpoint_policy: Option<HostnameEndpointPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_helper: Option<agent_v1::RegionHelperPolicy>,
 }
 
 impl TryFrom<agent_v1::TunnelPlan> for ValidatedTunnelPlan {
@@ -427,6 +431,7 @@ impl ValidatedTunnelPlan {
                 .preset_endpoint_policy
                 .map(preset_policy_from_proto)
                 .transpose()?,
+            region_helper: value.region_helper,
             hostname_endpoint_policy: value
                 .hostname_endpoint_policy
                 .map(hostname_policy_from_proto)
@@ -477,6 +482,7 @@ impl ValidatedTunnelPlan {
                 .preset_endpoint_policy
                 .as_ref()
                 .map(preset_policy_to_proto),
+            region_helper: self.region_helper.clone(),
             hostname_endpoint_policy: self
                 .hostname_endpoint_policy
                 .as_ref()
@@ -491,6 +497,11 @@ impl ValidatedTunnelPlan {
     }
 
     pub(crate) fn validate_network_fields(&self) -> Result<(), PlanError> {
+        if let Some(policy) = &self.region_helper
+            && (self.vpn_chain || !region_helper::valid(policy))
+        {
+            return Err(PlanError::RegionHelper);
+        }
         if !(MIN_MTU..=MAX_MTU).contains(&self.mtu) {
             return Err(PlanError::Mtu(u32::from(self.mtu)));
         }
@@ -702,6 +713,8 @@ fn validate_endpoint_candidates(
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PlanError {
+    #[error("invalid direct exit-region helper policy")]
+    RegionHelper,
     #[error("invalid built-in preset endpoint policy or candidate set")]
     PresetEndpointPolicy,
     #[error("invalid hostname endpoint policy or candidate set")]
@@ -762,12 +775,13 @@ pub enum PlanError {
 mod tests {
     use super::*;
 
-    fn valid_plan() -> agent_v1::TunnelPlan {
+    pub(super) fn valid_plan() -> agent_v1::TunnelPlan {
         agent_v1::TunnelPlan {
             vpn_chain: false,
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            region_helper: None,
             hostname_endpoint_policy: None,
             profile_id: Uuid::new_v4().to_string(),
             endpoint: "162.159.198.2:443".to_owned(),

@@ -162,6 +162,9 @@ message AgentCapabilities {
   bool dynamic_hostname_endpoint_leases = 23;
   // Volatile, generation-scoped single-session leases for probing public endpoints while connected.
   bool connected_endpoint_probe_leases = 24;
+  // A dedicated pipe owns a guarded, separate packet ring. Runtime
+  // prerequisites and the image selection still require verification.
+  bool windows_application_ingress = 25;
 }
 
 enum AutomaticEndpointPool {
@@ -229,6 +232,23 @@ message TunnelPlan {
   AutomaticEndpointPolicy automatic_endpoint_policy = 15;
   PresetEndpointPolicy preset_endpoint_policy = 16;
   HostnameEndpointPolicy hostname_endpoint_policy = 17;
+  RegionHelperPolicy region_helper = 18;
+}
+
+// Only the authenticated Engine may request these per-socket grants. No
+// credentials, provider identifiers, DNS names or live resolutions are sent.
+message RegionHelperPolicy {
+  repeated RegionHelperTarget targets = 1;
+  uint32 protocol = 2;
+  bool socks5 = 3;
+  repeated string encrypted_dns = 4;
+}
+
+message RegionHelperTarget {
+  // Empty for public names resolved by the Engine. Private hosts require a
+  // literal address and an on-link physical route. Loopback stays local.
+  string address = 1;
+  uint32 port = 2;
 }
 
 // Replaces only this operation's volatile DNS-derived authorization. It is
@@ -630,6 +650,11 @@ enum DirectEgressPurpose {
   DIRECT_EGRESS_PURPOSE_HOSTNAME_DNS = 4;
   DIRECT_EGRESS_PURPOSE_HOSTNAME_MASQUE = 5;
   DIRECT_EGRESS_PURPOSE_ENDPOINT_PROBE = 6;
+  // Exact active-session grants for the Engine's Cloudflare Tunnel broker.
+  DIRECT_EGRESS_PURPOSE_TUNNEL_EDGE = 7;
+  DIRECT_EGRESS_PURPOSE_TUNNEL_ORIGIN = 8;
+  DIRECT_EGRESS_PURPOSE_REGION_HELPER = 9;
+  DIRECT_EGRESS_PURPOSE_REGION_DNS = 10;
 }
 
 message ProbeTarget {
@@ -668,6 +693,9 @@ message AcquireDirectEgressRequest {
   // Zero preserves the legacy request shape; non-zero must match exactly.
   uint64 expected_generation = 4;
   DirectEgressPurpose purpose = 5;
+  // Windows Tunnel sockets are bound before requesting the WFP grant.
+  // All other request types must leave this empty.
+  string tunnel_local_endpoint = 6;
 }
 
 message DirectEgressLease {
@@ -678,6 +706,7 @@ message DirectEgressLease {
   uint64 network_generation = 5;
   // Opaque Linux socket permit identity, never a process file descriptor.
   uint64 linux_lease_id = 6;
+  string tunnel_local_endpoint = 7;
 }
 
 message ReleaseLinuxDirectEgressRequest {
@@ -736,6 +765,47 @@ message PacketSessionHandles {
 
 message Empty {}
 
+// The pipe must start with prepare. The Agent never caches the selection.
+// Publish only after the restricted consumer is ready. EOF always revokes.
+message PrepareApplicationIngressRequest {
+  string operation_id = 1;
+  uint64 expected_journal_generation = 2;
+  string device_lease_id = 3;
+  uint64 device_lease_generation = 4;
+  uint64 expected_network_generation = 5;
+  repeated string image_paths = 6;
+  // In include mode pin protected images too. Distinct spellings cannot
+  // exclude the same installed image through an alias.
+  repeated string protected_image_paths = 7;
+}
+
+message ApplicationIngressRequest {
+  oneof action {
+    PrepareApplicationIngressRequest prepare = 1;
+    string publish = 2;
+    string release = 3;
+  }
+}
+
+message ApplicationIngress {
+  string ingress_id = 1;
+  string operation_id = 2;
+  string session_id = 3;
+  uint64 network_generation = 4;
+  // Only present on prepare. These handles are never replayed.
+  PacketSessionHandles packet_session = 5;
+  bool published = 6;
+  // Immutable count of direct images and their disjoint host address pairs.
+  uint32 image_count = 7;
+}
+
+// Deliberately a separate request. An older Agent must never ignore an
+// unknown field and silently issue a generic permit for this traffic.
+message ApplicationEgressRequest {
+  string ingress_id = 1;
+  AcquireDirectEgressRequest target = 2;
+}
+
 // Exactly one SCM_RIGHTS descriptor accompanies this response. A numeric file
 // descriptor must never be serialized: it belongs to the receiving process.
 message LinuxTunSession {
@@ -779,6 +849,8 @@ message AgentRequest {
     SetHostnameEndpointCandidatesRequest set_hostname_endpoint_candidates = 37;
     AcquireEndpointProbeLeaseRequest acquire_endpoint_probe_lease = 38;
     ReleaseEndpointProbeLeaseRequest release_endpoint_probe_lease = 39;
+    ApplicationIngressRequest application_ingress = 40;
+    ApplicationEgressRequest application_egress = 41;
   }
 }
 
@@ -797,6 +869,7 @@ message AgentResponse {
     LinuxTunSession linux_tun_session = 18;
     MacosAgentResponse macos = 19;
     EndpointProbeLease endpoint_probe_lease = 20;
+    ApplicationIngress application_ingress = 21;
   }
 }
 
@@ -824,6 +897,10 @@ enum MacosSocketPurpose {
   MACOS_SOCKET_PURPOSE_DIRECT = 3;
   MACOS_SOCKET_PURPOSE_CONTROL = 4;
   MACOS_SOCKET_PURPOSE_ENDPOINT_PROBE = 5;
+  MACOS_SOCKET_PURPOSE_TUNNEL_EDGE = 6;
+  MACOS_SOCKET_PURPOSE_TUNNEL_ORIGIN = 7;
+  MACOS_SOCKET_PURPOSE_REGION_HELPER = 8;
+  MACOS_SOCKET_PURPOSE_REGION_DNS = 9;
 }
 message MacosEndpointCandidates {
   MacosFence fence = 1;
@@ -908,6 +985,11 @@ enum MacosFailure {
   // An endpoint probe lease or probe socket was refused (busy, expired, or an
   // invalid target). The owner stream, session and protection are unaffected.
   MACOS_FAILURE_PROBE_REJECTED = 15;
+  // CreateSocket was authorized but the lease table was full. No socket or
+  // permit was created. Existing leases and the owner stream remain valid.
+  MACOS_FAILURE_SOCKET_CAPACITY = 16;
+  // A Tunnel-only target was refused before any PF mutation or handoff.
+  MACOS_FAILURE_TUNNEL_REJECTED = 17;
 }
 message MacosPlatformStatus {
   uint32 protocol_version = 1;

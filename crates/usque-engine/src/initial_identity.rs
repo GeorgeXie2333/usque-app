@@ -370,25 +370,29 @@ impl ControlService {
             if let Err(error) = commit {
                 // A commit-uncertain result may already be readable and durable.
                 // Preserve its entitlement; clean up only an uncommitted device.
-                let committed_here = match self.store.load_or_default() {
-                    Ok(config) => {
-                        self.stable_initial_identity(&config, profile_id)
-                            .await
-                            .unwrap_or(false)
-                            && self
-                                .load_warp_identity(profile_id)
-                                .await
-                                .is_ok_and(|identity| {
-                                    identity.device_id() == provisioned.identity().device_id()
-                                        && identity.access_token()
-                                            == provisioned.identity().access_token()
-                                })
+                let retain = match self.store.load_or_default() {
+                    Ok(config)
+                        if write_attempted
+                            && config.identity_bindings.contains_key(&profile_id)
+                            && !config
+                                .pending_identity_replacements
+                                .contains_key(&profile_id) =>
+                    {
+                        // An unreadable vault is not evidence of a failed commit.
+                        // Only a positively identified different device allows compensation.
+                        match self.load_warp_identity(profile_id).await {
+                            Ok(identity) => {
+                                identity.device_id() == provisioned.identity().device_id()
+                                    && identity.access_token()
+                                        == provisioned.identity().access_token()
+                            }
+                            Err(_) => true,
+                        }
                     }
-                    // A failed read after secure writes cannot prove the device
-                    // is uncommitted. Do not revoke a possibly live entitlement.
+                    Ok(_) => false,
                     Err(_) => write_attempted,
                 };
-                if !committed_here {
+                if !retain {
                     self.cleanup_uncommitted_initial_identity(provisioned.identity())
                         .await?;
                 }
@@ -908,6 +912,119 @@ mod tests {
                 .unwrap()
                 .provider(),
             &provider
+        );
+    }
+
+    #[tokio::test]
+    async fn state_audit_fresh_onboarding_after_clear_uses_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().join("config.json"));
+        let vault = Arc::new(MemoryVault::default());
+        let svc = ControlService::open_with_vault(store.clone(), vault.clone()).unwrap();
+        let mut old = svc.config_snapshot().await.active_profile().unwrap();
+        old.frontends.tunnel = true;
+        old.kill_switch = false;
+        old.congestion_control = usque_core::CongestionControlAlgorithm::Reno;
+        old.canonicalize_mode();
+        svc.install_test_session(old.clone(), true, 0)
+            .await
+            .unwrap();
+        svc.clear_all_data(true).await.unwrap();
+        let id = svc.config_snapshot().await.active_profile_id.unwrap();
+        let ready = svc
+            .initial_identity_with(request(id), |_| async {
+                Ok(ProvisionedIdentity::consumer(test_identity(
+                    IdentityProvider::Consumer,
+                    None,
+                )))
+            })
+            .await
+            .unwrap();
+        assert_eq!(ready.phase, v1::InitialIdentityPhase::Completed as i32);
+        assert!(!ready.reused);
+        let same_process = svc.profile_for_startup(id).await.unwrap();
+        let saved = store.load().unwrap().active_profile().unwrap();
+        let new_process = ControlService::open_with_vault(store, vault)
+            .unwrap()
+            .profile_for_startup(id)
+            .await
+            .unwrap();
+        let values = |p: &Profile| (p.kill_switch, p.congestion_control);
+        eprintln!(
+            "after clear and fresh mock enrollment: disk={:?} same process={:?} reopened={:?}",
+            values(&saved),
+            values(&same_process),
+            values(&new_process)
+        );
+        assert_eq!(values(&new_process), values(&saved));
+        assert_eq!(values(&same_process), values(&saved));
+    }
+
+    #[derive(Default)]
+    struct RecheckVault {
+        inner: MemoryVault,
+        fault: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl SecretVault for RecheckVault {
+        async fn put(&self, id: Uuid, r: SecretRecord, v: &[u8]) -> Result<(), VaultError> {
+            self.inner.put(id, r, v).await?;
+            if r == SecretRecord::IdentityMetadata {
+                self.fault.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+        async fn get(
+            &self,
+            id: Uuid,
+            r: SecretRecord,
+        ) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
+            if self.fault.swap(false, Ordering::SeqCst) {
+                return Err(VaultError::Unavailable("temporary read failure".into()));
+            }
+            self.inner.get(id, r).await
+        }
+        async fn delete(&self, id: Uuid, r: SecretRecord) -> Result<(), VaultError> {
+            self.inner.delete(id, r).await
+        }
+    }
+
+    #[tokio::test]
+    async fn recheck_uncertain_enrollment_and_vault_read_error_must_not_unbind() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(RecheckVault::default());
+        let svc = ControlService::open_with_vault(
+            ConfigStore::new(dir.path().join("config.json")),
+            vault.clone(),
+        )
+        .unwrap();
+        let id = svc.config_snapshot().await.active_profile_id.unwrap();
+        let mut req = request(id);
+        req.provisioning.as_mut().unwrap().method =
+            v1::IdentityProvisioningMethod::RegisterWithLicense as i32;
+        let answer = svc
+            .initial_identity_with(req, |_| async {
+                svc.uncertain_after_writes.store(2, Ordering::SeqCst);
+                Ok(ProvisionedIdentity::consumer(test_identity(
+                    IdentityProvider::Consumer,
+                    Some("offline-test-license"),
+                )))
+            })
+            .await;
+        assert!(answer.unwrap_err().commit_uncertain());
+        assert!(!vault.fault.load(Ordering::SeqCst));
+        let disk = svc.store.load().unwrap();
+        assert!(disk.identity_bindings.contains_key(&id));
+        assert!(disk.pending_identity_replacements.is_empty());
+        assert_eq!(
+            svc.load_warp_identity(id).await.unwrap().license(),
+            Some("offline-test-license")
+        );
+        let n = svc.remote_license_unbinds.lock().await.len();
+        assert_eq!(
+            n, 0,
+            "readback was unavailable but the now-committed license was unbound"
         );
     }
 }

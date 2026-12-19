@@ -457,7 +457,7 @@ async fn lease_readback_reuses_acquisition_pipe_and_holds_permit_until_drop() {
                 remote,
                 DirectProtocol::Tcp,
                 7,
-                agent_v1::DirectEgressPurpose::Unspecified,
+                (agent_v1::DirectEgressPurpose::Unspecified, None),
             )
             .await
             .unwrap();
@@ -490,6 +490,67 @@ async fn lease_readback_reuses_acquisition_pipe_and_holds_permit_until_drop() {
             assert_eq!(result.unwrap_err(), STALE_GENERATION_REASON);
         }
         timeout(TEST_WAIT, &mut ended).await.unwrap().unwrap();
+        timeout(TEST_WAIT, server).await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn revoked_readback_refreshes_once_and_only_reports_a_confirmed_network_change() {
+    for generation in [7, 8] {
+        let (client, mut first, name) = fixture();
+        let operation = Uuid::new_v4();
+        let server = tokio::spawn(async move {
+            first.connect().await.unwrap();
+            let mut second = ServerOptions::new().create(&name).unwrap();
+            let check = read_request(&mut first).await;
+            assert!(matches!(
+                check.payload,
+                Some(agent_request::Payload::GetPhysicalNetworkInfo(_))
+            ));
+            // Model a revoked lease during the final snapshot readback.
+            drop(first);
+            second.connect().await.unwrap();
+            let refresh = read_request(&mut second).await;
+            assert!(matches!(
+                refresh.payload,
+                Some(agent_request::Payload::GetPhysicalNetworkInfo(ref request))
+                    if request.operation_id == operation.to_string()
+            ));
+            write_response(
+                &mut second,
+                refresh.request_id,
+                agent_response::Payload::PhysicalNetworkInfo(physical_info(generation)),
+            )
+            .await;
+            assert_eof(&mut second).await;
+        });
+        let pipe = client.open_pipe().await.unwrap();
+        let protector = protector(client, operation);
+        let error = protector
+            .finish_direct_egress(
+                pipe,
+                DirectEgressReadback {
+                    lease: &AgentDirectEgressLease {
+                        interface_luid: 17,
+                        interface_index: 23,
+                        network_generation: 7,
+                        ..Default::default()
+                    },
+                    remote: "198.51.100.8:443".parse().unwrap(),
+                    expected_generation: 10,
+                    agent_generation: 7,
+                    purpose: agent_v1::DirectEgressPurpose::Unspecified,
+                },
+            )
+            .await
+            .unwrap_err();
+        if generation == 8 {
+            assert_eq!(error, STALE_GENERATION_REASON);
+            assert_eq!(protector.network_generation(), Some(11));
+        } else {
+            assert!(error.contains("AGENT_UNREACHABLE"), "{error}");
+            assert_eq!(protector.network_generation(), Some(10));
+        }
         timeout(TEST_WAIT, server).await.unwrap().unwrap();
     }
 }
@@ -536,7 +597,7 @@ async fn cancelling_lease_readback_closes_the_acquired_lease_pipe() {
             remote,
             DirectProtocol::Tcp,
             7,
-            agent_v1::DirectEgressPurpose::Unspecified,
+            (agent_v1::DirectEgressPurpose::Unspecified, None),
         )
         .await
         .unwrap();
@@ -555,6 +616,63 @@ async fn cancelling_lease_readback_closes_the_acquired_lease_pipe() {
         ready = observed => ready.unwrap(),
     }
     drop(readback);
+    timeout(TEST_WAIT, server).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn ipv6_lease_rejection_preserves_the_verified_ipv4_network() {
+    let (client, mut pipe, _) = fixture();
+    let operation = Uuid::new_v4();
+    let target: SocketAddr = "[2001:db8::7]:443".parse().unwrap();
+    let server = tokio::spawn(async move {
+        pipe.connect().await.unwrap();
+        let acquire = read_request(&mut pipe).await;
+        assert!(matches!(
+            acquire.payload,
+            Some(agent_request::Payload::AcquireDirectEgress(ref request))
+                if request.expected_generation == 7
+                    && request.operation_id == operation.to_string()
+                    && request.remote_endpoint == target.to_string()
+                    && request.protocol == 17
+        ));
+        pipe.write_all(
+            &encode_frame(&AgentResponse {
+                request_id: acquire.request_id,
+                payload: None,
+                error: Some(agent_v1::AgentError {
+                    code: "AGENT_DIRECT_FAMILY_UNAVAILABLE".into(),
+                    message: "private-network-fixture".into(),
+                    retryable: true,
+                    ..Default::default()
+                }),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eof(&mut pipe).await;
+    });
+
+    let protector = protector(client, operation);
+    protector.observe_physical_snapshot(&physical_info(7));
+    let observations = protector.subscribe_physical_network().unwrap();
+    let dns = protector.physical_dns_servers();
+    let Err(error) = protector
+        .prepare_udp(target, usque_transport::PhysicalSocketPurpose::Direct, 10)
+        .await
+    else {
+        panic!("a missing family cannot authorize a socket");
+    };
+    assert!(error.contains("AGENT_DIRECT_FAMILY_UNAVAILABLE"));
+    assert!(!error.contains("private-network-fixture"));
+    assert!(!observations.has_changed().unwrap());
+    assert_eq!(protector.physical_dns_servers(), dns);
+    protector.verify_generation(10, 7).unwrap();
+    assert_eq!(
+        protector.endpoint_family_available("192.0.2.7:443".parse().unwrap()),
+        Some(true)
+    );
+    assert_eq!(protector.endpoint_family_available(target), Some(false));
     timeout(TEST_WAIT, server).await.unwrap().unwrap();
 }
 

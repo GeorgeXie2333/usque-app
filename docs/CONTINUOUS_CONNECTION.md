@@ -28,7 +28,13 @@ Recovery waits on a monotonic timer and network observations. Missing physical
 interfaces keep the same intent active. Windows proxy observation reads source
 addresses and default routes; VPN mode uses existing Agent observations and
 exact endpoint authorizations. Android retains its TUN and updates underlying
-network bindings. Linux checks its Agent's physical snapshot every second;
+network bindings. Android still reconciles the full network list and capabilities
+once per second to catch missed callbacks. Selection skips restricted networks
+and, on Android 9 and later, standby paths until Android makes them available
+to apps. Internet validation affects ranking only. The monitor examines links
+in selection order until it finds a usable path, using the same link properties
+for routes and DNS.
+Linux checks its Agent's physical snapshot every second;
 transient missing snapshots and routes preserve the session. Windows automatic
 candidate authorization waits for the Agent to release a retiring lease before
 retrying the same exact endpoint and generation.
@@ -63,6 +69,15 @@ Candidate IDs, protocol readiness, retry scheduling and network changes retain
 the existing bounded connection timeline. Repeated recovery reasons share a row
 with a repetition count. No addresses or credentials are added
 to these counters.
+
+## Regional WARP recovery
+
+[WARP exit region](WARP_EXIT_REGION.md) owns a bounded connection round. A
+successful session can attempt migration on a new physical network, with a
+fresh region check before forwarding resumes. A failed migration or a lost
+session starts a complete round using the original selection. The ordinary
+one-second retry loop and H2 fallback do not extend a regional round. Exhaustion
+produces a terminal error. An explicit connection request can start again.
 
 ## Control protocol
 

@@ -1,0 +1,280 @@
+//! A region applies to WARP, independently of the saved long-lived chain.
+//! Only references belong here. No credentials, observations, or resolved peers.
+use crate::{
+    ConfigError, DataPlaneMode, Profile, ProxyDnsMode, TransportPolicy,
+    chain_exit::{ChainExitSettings, ChainSource},
+    vpngate::{Selection, VpnGateSettings},
+};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_NODES: usize = 5;
+pub const ROUND_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExitRegionSettings {
+    pub enabled: bool,
+    pub country: String,
+    /// Both references absent means automatic selection from the public pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<ChainExitSettings>,
+    #[serde(default)]
+    pub direct: bool,
+}
+
+impl ExitRegionSettings {
+    pub fn automatic(&self) -> bool {
+        self.node.is_none() && self.custom.is_none()
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !usque_geo::CountryCode::parse(&self.country)
+            .is_ok_and(|code| code.as_str() == self.country)
+            || self.direct && self.custom.is_none()
+            || self.node.is_some() && self.custom.is_some()
+        {
+            return Err(ConfigError::InvalidExitRegion);
+        }
+        if let Some(node) = &self.node {
+            VpnGateSettings {
+                enabled: true,
+                selection: Some(node.clone()),
+            }
+            .validate()
+            .map_err(|_| ConfigError::InvalidExitRegion)?;
+        }
+        if let Some(custom) = &self.custom {
+            if !custom.enabled
+                || !matches!(
+                    custom.source,
+                    ChainSource::OpenvpnCustom
+                        | ChainSource::WireguardCustom
+                        | ChainSource::Socks5Proxy
+                )
+                || custom.profile_id.is_none_or(|id| id.is_nil())
+                || custom.revision.is_none_or(|id| id.is_nil())
+            {
+                return Err(ConfigError::InvalidExitRegion);
+            }
+            custom
+                .validate()
+                .map_err(|_| ConfigError::InvalidExitRegion)?;
+        }
+        Ok(())
+    }
+}
+
+impl Profile {
+    pub fn active_region(&self) -> Option<&ExitRegionSettings> {
+        self.exit_region.as_deref().filter(|r| r.enabled)
+    }
+
+    /// Called only on the ephemeral runtime copy. Never persist this projection.
+    pub fn apply_region_transport(&mut self) {
+        if self.active_region().is_some() {
+            self.transport = TransportPolicy::Http3;
+            self.data_plane = DataPlaneMode::ConnectIp;
+            self.masque_connections = 1;
+            if self.proxy.dns_mode == ProxyDnsMode::EdgeResolved {
+                self.proxy.dns_mode = ProxyDnsMode::Remote;
+            }
+        }
+    }
+
+    /// Feed a manual reference through the existing credential and pinned
+    /// configuration loaders. This profile must never be applied to the device.
+    pub fn manual_region_helper(&self) -> Option<Self> {
+        let region = self.active_region().filter(|r| !r.automatic())?;
+        let mut helper = self.clone();
+        helper.apply_region_transport();
+        helper.exit_region = None;
+        helper.chain_exit = region.custom.clone();
+        helper.vpn_gate = VpnGateSettings {
+            enabled: region.node.is_some(),
+            selection: region.node.clone(),
+        };
+        Some(helper)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ReconfigureClass, SharedNetworkSettings, scenarios::ScenarioSettings};
+    use uuid::Uuid;
+
+    fn automatic() -> ExitRegionSettings {
+        ExitRegionSettings {
+            enabled: true,
+            country: "JP".into(),
+            node: None,
+            custom: None,
+            direct: false,
+        }
+    }
+
+    #[test]
+    fn regional_admission_is_explicit_and_never_a_live_gate_swap() {
+        let original = Profile {
+            transport: TransportPolicy::Http2,
+            masque_connections: 4,
+            ..Default::default()
+        };
+        let mut profile = original.clone();
+        profile.exit_region = Some(Box::new(automatic()));
+        profile.validate().unwrap();
+        assert_eq!(
+            crate::classify_reconfigure(&original, &profile),
+            ReconfigureClass::ColdReconnect
+        );
+        let saved = SharedNetworkSettings::from_profile(&profile);
+        let json = serde_json::to_string(&saved).unwrap();
+        let restored: SharedNetworkSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, saved);
+        profile.apply_region_transport();
+        assert_eq!(profile.transport, TransportPolicy::Http3);
+        assert_eq!(profile.masque_connections, 1);
+        assert_eq!(saved.transport, TransportPolicy::Http2);
+        assert_eq!(saved.masque_connections, 4);
+        assert!(!profile.chain_enabled());
+        profile.vpn_gate.enabled = true;
+        assert!(matches!(
+            profile.validate(),
+            Err(ConfigError::InvalidExitRegion)
+        ));
+    }
+
+    #[test]
+    fn effective_h3_settings_preserve_account_and_restore_l4_edge_dns() {
+        let mut persisted = SharedNetworkSettings {
+            data_plane: DataPlaneMode::L4Proxy,
+            transport: TransportPolicy::Auto,
+            masque_connections: 4,
+            exit_region: Some(Box::new(automatic())),
+            ..Default::default()
+        };
+        persisted.proxy.dns_mode = ProxyDnsMode::EdgeResolved;
+        let mut account = crate::config::Account::new(Uuid::new_v4(), "Managed");
+        account.managed_endpoint_ips = Some(crate::config::ManagedEndpointIps {
+            ipv4: "162.159.197.7".parse().unwrap(),
+            ipv6: "2606:4700:102::7".parse().unwrap(),
+        });
+        account.mesh_inbound = true;
+        let original = persisted.hydrate(&account);
+        let mut effective = original.clone();
+        effective.apply_region_transport();
+        assert_eq!(effective.endpoint, original.endpoint);
+        assert_eq!(effective.endpoint.ipv4.to_string(), "162.159.197.7");
+        assert_eq!(effective.id, account.id);
+        assert!(effective.mesh_inbound);
+        assert_eq!(effective.private_network, original.private_network);
+        assert_eq!(effective.data_plane, DataPlaneMode::ConnectIp);
+        assert_eq!(effective.transport, TransportPolicy::Http3);
+        assert_eq!(effective.proxy.dns_mode, ProxyDnsMode::Remote);
+        assert_eq!(effective.masque_connections, 1);
+        assert_eq!(persisted.hydrate(&account), original);
+
+        persisted.exit_region.as_mut().unwrap().enabled = false;
+        let mut restored = persisted.hydrate(&account);
+        restored.apply_region_transport();
+        assert_eq!(restored.proxy.dns_mode, ProxyDnsMode::EdgeResolved);
+        assert_eq!(restored.data_plane, DataPlaneMode::L4Proxy);
+        assert_eq!(restored.masque_connections, 4);
+        assert_eq!(restored.transport, TransportPolicy::Auto);
+    }
+
+    #[test]
+    fn live_region_overlay_restores_saved_values_when_only_the_region_field_changes() {
+        let mut plain = Profile {
+            transport: TransportPolicy::Auto,
+            masque_connections: 4,
+            data_plane: DataPlaneMode::L4Proxy,
+            ..Default::default()
+        };
+        plain.proxy.dns_mode = ProxyDnsMode::EdgeResolved;
+        plain.validate().unwrap();
+        let mut saved = plain.clone();
+        saved.exit_region = Some(Box::new(automatic()));
+        let plan = |applied: &Profile, stored: &Profile| {
+            crate::network_settings::plan_application(
+                Some(applied),
+                stored,
+                &["exit_region".into()],
+                crate::ConnectionPhase::Connected,
+                true,
+            )
+            .unwrap()
+        };
+        let enable = plan(&plain, &saved);
+        assert_eq!(enable.class, ReconfigureClass::ColdReconnect);
+        let active = enable.target.unwrap();
+        assert_eq!(active.transport, TransportPolicy::Http3);
+        assert_eq!(active.masque_connections, 1);
+        assert_eq!(active.proxy.dns_mode, ProxyDnsMode::Remote);
+        assert_eq!(active.data_plane, DataPlaneMode::ConnectIp);
+        assert_eq!(active.frontends, plain.frontends);
+        assert_eq!(active.routing, plain.routing);
+        assert_eq!(active.direct_dns, plain.direct_dns);
+        assert_eq!(active.warp_dns, plain.warp_dns);
+        saved.exit_region.as_mut().unwrap().enabled = false;
+        let disable = plan(&active, &saved);
+        assert_eq!(disable.class, ReconfigureClass::ColdReconnect);
+        assert_eq!(disable.target.unwrap(), saved);
+    }
+
+    #[test]
+    fn legacy_scenes_clear_region_and_preserve_global_routing() {
+        let legacy = ScenarioSettings::default();
+        let mut global = SharedNetworkSettings {
+            exit_region: Some(Box::new(automatic())),
+            allow_lan: false,
+            ..Default::default()
+        };
+        let regional = ScenarioSettings::from_network(&global);
+        assert!(!regional.equivalent(&legacy));
+        legacy.apply_to(&mut global).unwrap();
+        assert!(global.exit_region.is_none());
+        regional.apply_to(&mut global).unwrap();
+        assert_eq!(global.exit_region, Some(Box::new(automatic())));
+        assert!(!global.allow_lan);
+        assert!(
+            !serde_json::to_value(legacy)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("exit_region")
+        );
+    }
+
+    #[test]
+    fn direct_is_only_available_for_a_pinned_custom_udp_capable_helper() {
+        let mut r = automatic();
+        r.direct = true;
+        assert!(r.validate().is_err());
+        r.custom = Some(ChainExitSettings {
+            enabled: true,
+            source: ChainSource::Socks5Proxy,
+            profile_id: Some(Uuid::new_v4()),
+            revision: Some(Uuid::new_v4()),
+            ..Default::default()
+        });
+        r.validate().unwrap();
+        let profile = Profile {
+            exit_region: Some(Box::new(r.clone())),
+            ..Default::default()
+        };
+        let helper = profile.manual_region_helper().unwrap();
+        assert!(helper.active_region().is_none() && helper.chain_enabled());
+        assert_eq!(helper.chain_exit, r.custom);
+        r.custom.as_mut().unwrap().source = ChainSource::HttpProxy;
+        assert!(r.validate().is_err());
+        r.custom = None;
+        r.direct = false;
+        for country in ["", "jp", "JPN", "J0"] {
+            r.country = country.into();
+            assert!(r.validate().is_err());
+        }
+    }
+}

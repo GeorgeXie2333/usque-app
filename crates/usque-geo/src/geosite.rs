@@ -92,7 +92,7 @@ impl GeoSiteSet {
         Self::validate_decoded(&list)
     }
 
-    fn validate_decoded(list: &GeoSiteList) -> Result<(), GeoError> {
+    pub(crate) fn validate_decoded(list: &GeoSiteList) -> Result<(), GeoError> {
         if list.entry.iter().any(|entry| {
             !entry.country_code.trim().is_empty()
                 && entry.domain.iter().any(|domain| {
@@ -104,6 +104,19 @@ impl GeoSiteSet {
         } else {
             Err(GeoError::InvalidGeoSite)
         }
+    }
+
+    /// Use the matcher's own acceptance rules, stopping at the first usable
+    /// domain instead of building a complete set for a presence indicator.
+    pub(crate) fn has_country(list: &GeoSiteList, country: &CountryCode) -> bool {
+        let mut probe = Self::empty(country.clone());
+        list.entry.iter().any(|entry| {
+            entry_matches_country(&entry.country_code, country)
+                && entry.domain.iter().any(|domain| {
+                    probe.push_protobuf_domain(domain.r#type, &domain.value);
+                    probe.has_rules()
+                })
+        })
     }
 
     fn finish(self, country: &CountryCode) -> Result<Self, GeoError> {
@@ -192,12 +205,14 @@ impl GeoSiteSet {
 }
 
 fn entry_matches_country(entry: &str, country: &CountryCode) -> bool {
-    let entry = entry.trim().to_ascii_lowercase();
-    let country = country.as_lower();
-    entry == country
-        || entry == format!("geolocation-{country}")
-        || entry == format!("category-{country}")
-        || entry == format!("tld-{country}")
+    let entry = entry.trim();
+    entry.eq_ignore_ascii_case(country.as_str())
+        || entry.split_once('-').is_some_and(|(prefix, code)| {
+            code.eq_ignore_ascii_case(country.as_str())
+                && ["geolocation", "category", "tld"]
+                    .iter()
+                    .any(|name| prefix.eq_ignore_ascii_case(name))
+        })
 }
 
 fn normalize_host(host: &str) -> Option<String> {

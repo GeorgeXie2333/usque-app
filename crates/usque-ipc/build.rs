@@ -15,19 +15,69 @@ fn main() {
 
     let mut config = prost_build::Config::new();
     config.type_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]");
+    config.type_attribute(".usque.agent.v1.RegionHelperPolicy", "#[derive(Eq)]");
     // Clipboard credentials travel only in the authenticated protobuf reply.
     // Logging/diagnostic JSON and Debug must never expose their bytes.
     config.field_attribute(".usque.v1.SensitiveClipboardValue.utf8", "#[serde(skip)]");
     for field in [
+        ".usque.v1.TunnelHostRequest.command_json",
+        ".usque.v1.TunnelHostRequest.tunnel_token",
+        ".usque.v1.TunnelHostRequest.api_token",
+        ".usque.v1.TunnelHostResponse.metadata_json",
         ".usque.v1.ProtonVpnRequest.sensitive_input",
         ".usque.v1.ProtonVpnResponse.sensitive_handoff",
+        // Application identities and receipts belong only on the local wire.
+        ".usque.v1.PerAppProxySettings.included_apps",
+        ".usque.v1.PerAppProxySettings.excluded_apps",
+        ".usque.v1.InstalledAppEntry.id",
+        ".usque.v1.InstalledAppEntry.label",
+        ".usque.v1.InstalledAppsResponse.apps",
+        ".usque.v1.SavePerAppDraftRequest.expected_revision",
+        ".usque.v1.SavePerAppDraftRequest.operation_id",
+        ".usque.v1.PerAppDraft.revision",
+        ".usque.v1.PerAppDraft.operation_id",
+        ".usque.v1.SetPerAppRuntimeRequest.expected_token",
+        ".usque.v1.SetPerAppRuntimeRequest.expected_revision",
+        ".usque.v1.SetPerAppRuntimeRequest.operation_id",
+        ".usque.v1.SetPerAppRuntimeRequest.reviewed_apps",
+        ".usque.v1.PerAppRuntimeStatus.token",
+        ".usque.v1.PerAppRuntimeStatus.applied_revision",
+        ".usque.v1.PerAppRuntimeStatus.operation_id",
+        ".usque.agent.v1.PrepareApplicationIngressRequest.operation_id",
+        ".usque.agent.v1.PrepareApplicationIngressRequest.device_lease_id",
+        ".usque.agent.v1.PrepareApplicationIngressRequest.image_paths",
+        ".usque.agent.v1.PrepareApplicationIngressRequest.protected_image_paths",
+        ".usque.agent.v1.ApplicationIngressRequest.action",
+        ".usque.agent.v1.ApplicationIngress.ingress_id",
+        ".usque.agent.v1.ApplicationIngress.operation_id",
+        ".usque.agent.v1.ApplicationIngress.session_id",
+        ".usque.agent.v1.ApplicationIngress.packet_session",
+        ".usque.agent.v1.ApplicationEgressRequest.ingress_id",
+        ".usque.agent.v1.ApplicationEgressRequest.target",
+        ".usque.agent.v1.AcquireDirectEgressRequest.tunnel_local_endpoint",
+        ".usque.agent.v1.DirectEgressLease.tunnel_local_endpoint",
     ] {
         config.field_attribute(field, "#[serde(skip)]");
     }
     config.skip_debug([
+        ".usque.v1.TunnelHostRequest",
+        ".usque.v1.TunnelHostResponse",
         ".usque.v1.SensitiveClipboardValue",
         ".usque.v1.ProtonVpnRequest",
         ".usque.v1.ProtonVpnResponse",
+        ".usque.v1.PerAppProxySettings",
+        ".usque.v1.InstalledAppEntry",
+        ".usque.v1.InstalledAppsResponse",
+        ".usque.v1.SavePerAppDraftRequest",
+        ".usque.v1.PerAppDraft",
+        ".usque.v1.SetPerAppRuntimeRequest",
+        ".usque.v1.PerAppRuntimeStatus",
+        ".usque.agent.v1.PrepareApplicationIngressRequest",
+        ".usque.agent.v1.ApplicationIngressRequest",
+        ".usque.agent.v1.ApplicationIngress",
+        ".usque.agent.v1.ApplicationEgressRequest",
+        ".usque.agent.v1.AcquireDirectEgressRequest",
+        ".usque.agent.v1.DirectEgressLease",
     ]);
     for message in ["RecoveryObservation", "RecoveryResourceObservation"] {
         config.type_attribute(format!(".usque.agent.v1.{message}"), "#[serde(default)]");

@@ -9,7 +9,7 @@ use crate::outbound_packet::OutboundPacket;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use ts_netstack_smoltcp::Netstack;
 use ts_netstack_smoltcp::netcore::{
@@ -170,6 +170,9 @@ pub struct ProxyPerformanceSnapshot {
     pub preferred_tcp_sockets: usize,
     pub fallback_tcp_sockets: usize,
     pub rejected_tcp_sockets: usize,
+    pub pending_tcp_closes: usize,
+    pub http_frontend_permits: u64,
+    pub http_connect_relays: u64,
     pub http_pool_hits: u64,
     pub http_pool_misses: u64,
     pub http_stale_retries: u64,
@@ -501,6 +504,9 @@ impl PacketStack {
             preferred_tcp_sockets: snapshot.preferred_sockets,
             fallback_tcp_sockets: snapshot.fallback_sockets,
             rejected_tcp_sockets: snapshot.rejected_sockets,
+            pending_tcp_closes: snapshot.pending_closes,
+            http_frontend_permits: 0,
+            http_connect_relays: 0,
             http_pool_hits: 0,
             http_pool_misses: 0,
             http_stale_retries: 0,
@@ -743,6 +749,10 @@ impl ManagedTunnelSender {
 }
 
 impl ManagedTunnelMonitor {
+    pub(crate) fn join_on_shutdown(&self) -> bool {
+        self.telemetry.join_on_shutdown
+    }
+
     pub fn continuous_connection(&self) -> bool {
         self.telemetry.continuous_connection()
     }
@@ -1053,6 +1063,8 @@ impl ManagedTunnelRuntime {
     ) -> Result<Self, TransportError> {
         crate::encrypted_dns::validate_direct_dns_support(&profile.direct_dns)?;
         let identity = Arc::new(identity);
+        let mut telemetry = telemetry;
+        telemetry.join_on_shutdown |= profile.active_region().is_some();
         telemetry.reset_attempt();
         let initial = if telemetry.continuous_connection() {
             None
@@ -1270,6 +1282,9 @@ impl ManagedTunnelRuntime {
     pub fn cancel_immediately(&mut self) {
         self.outgoing.take();
         self.cancellation.cancel();
+        if self.telemetry.join_on_shutdown {
+            return;
+        }
         for task in &self.tasks {
             task.abort();
         }
@@ -1315,7 +1330,7 @@ async fn connect_initial_with_refresh(
     .await
     {
         Ok((tunnel, family)) => Ok((tunnel, family, identity, false)),
-        Err(TransportError::EndpointPinMismatch) => {
+        Err(TransportError::EndpointPinMismatch) if profile.active_region().is_none() => {
             let Some(pin_refresher) = pin_refresher else {
                 return Err(TransportError::EndpointPinMismatch);
             };
@@ -1444,6 +1459,9 @@ async fn connect_with_policy(
     protector: Arc<dyn SocketProtector>,
     telemetry: &ConnectionTelemetry,
 ) -> Result<(MasqueTunnel, AddressFamily), TransportError> {
+    if profile.active_region().is_some() {
+        return crate::exit_region::connect(profile, identity, protector, telemetry).await;
+    }
     let count = profile.masque_connections;
     if !(1..=usque_core::MAX_MASQUE_CONNECTIONS).contains(&count) {
         return Err(TransportError::Netstack(
@@ -1498,7 +1516,7 @@ async fn connect_with_policy(
     ))
 }
 
-async fn connect_single_with_policy(
+pub(crate) async fn connect_single_with_policy(
     profile: &Profile,
     identity: &MasqueTlsIdentity,
     protector: Arc<dyn SocketProtector>,
@@ -2583,6 +2601,43 @@ struct SupervisorContext {
 
 type InitialConnection = (MasqueTunnel, AddressFamily, Arc<MasqueTlsIdentity>, bool);
 
+fn region_failure_message(error: &TransportError, failure: &TransportFailure) -> String {
+    match error {
+        TransportError::ExitRegion(reason) => reason.to_string(),
+        _ => failure.code.to_string(),
+    }
+}
+
+// A round owns its own monotonic budget and handles generation changes.
+// The generic reconnect scheduler must not drop it or start a sixth node.
+async fn regional_dial(
+    profile: &Profile,
+    identity: &MasqueTlsIdentity,
+    protector: &Arc<dyn SocketProtector>,
+    io: &mut PacketIo,
+    cancel: &CancellationToken,
+    telemetry: &ConnectionTelemetry,
+) -> Option<Result<(MasqueTunnel, AddressFamily), TransportError>> {
+    let scoped = telemetry
+        .clone()
+        .with_startup_cancellation(cancel.child_token());
+    let dial = crate::exit_region::connect(profile, identity, protector.clone(), &scoped);
+    tokio::pin!(dial);
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            result = &mut dial => return Some(result),
+            batch = io.receive_outgoing_batch() => if batch.is_none() { break; }
+        }
+    }
+    scoped.cancel_startup();
+    if let Ok((tunnel, _)) = dial.await {
+        crate::endpoint_race::RaceConnection::shutdown(tunnel).await;
+    }
+    None
+}
+
 async fn run_initial_transport_supervisor(
     initial: Option<InitialConnection>,
     mut packet_io: PacketIo,
@@ -2613,29 +2668,49 @@ async fn run_initial_transport_supervisor(
             .health_tx
             .send_replace(RuntimeHealth::Connecting { requested, attempt });
         context.telemetry.reset_attempt();
-        let dial = connect_initial_with_refresh(
-            &context.profile,
-            context.identity.clone(),
-            context.protector.clone(),
-            context.pin_refresher.as_ref(),
-            &context.telemetry,
-        );
-        tokio::pin!(dial);
-        let result = schedule
-            .connect(
-                async {
-                    loop {
-                        tokio::select! {
-                            biased;
-                            _ = context.cancellation.cancelled() => return None,
-                            result = &mut dial => return Some(result),
-                            packets = packet_io.receive_outgoing_batch() => { packets?; },
-                        }
-                    }
-                },
+        let result = if context.profile.active_region().is_some() {
+            let identity = Arc::new(
+                context
+                    .identity
+                    .as_ref()
+                    .clone()
+                    .with_fingerprint(context.profile.tls_fingerprint),
+            );
+            regional_dial(
+                &context.profile,
+                &identity,
+                &context.protector,
+                &mut packet_io,
                 &context.cancellation,
+                &context.telemetry,
             )
-            .await;
+            .await
+            .map(|result| result.map(|(t, f)| (t, f, identity, false)))
+        } else {
+            let dial = connect_initial_with_refresh(
+                &context.profile,
+                context.identity.clone(),
+                context.protector.clone(),
+                context.pin_refresher.as_ref(),
+                &context.telemetry,
+            );
+            tokio::pin!(dial);
+            schedule
+                .connect(
+                    async {
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = context.cancellation.cancelled() => return None,
+                                result = &mut dial => return Some(result),
+                                packets = packet_io.receive_outgoing_batch() => { packets?; },
+                            }
+                        }
+                    },
+                    &context.cancellation,
+                )
+                .await
+        };
         match result {
             Some(Ok(value)) => connected = Some(value),
             Some(Err(error)) => {
@@ -2645,10 +2720,11 @@ async fn run_initial_transport_supervisor(
                     transport_failure = failure.code.as_str(),
                     "MASQUE initial dial failed"
                 );
-                if RecoveryDecision::for_intent(context.profile.transport, &failure)
-                    != RecoveryDecision::Retry
+                if context.profile.active_region().is_some()
+                    || RecoveryDecision::for_intent(context.profile.transport, &failure)
+                        != RecoveryDecision::Retry
                 {
-                    let message = failure.code.to_string();
+                    let message = region_failure_message(&error, &failure);
                     context.health_tx.send_replace(RuntimeHealth::Failed {
                         last_path: requested,
                         reconnect_count: 0,
@@ -2713,10 +2789,14 @@ async fn run_transport_supervisor(
         active_tunnel.activate_network_quality();
         let active_transport = active_tunnel.transport();
         let active_path = runtime_path(active_transport, active_family);
-        let _ = health_tx.send(RuntimeHealth::Connected {
-            path: active_path,
-            reconnect_count,
-        });
+        // A regional carrier publishes only inside the pump, after checking
+        // that the admitted generation is still the one being opened.
+        if profile.active_region().is_none() {
+            let _ = health_tx.send(RuntimeHealth::Connected {
+                path: active_path,
+                reconnect_count,
+            });
+        }
         let outcome = pump_active_tunnel(
             active_tunnel,
             active_path,
@@ -2746,6 +2826,9 @@ async fn run_transport_supervisor(
                     tracing::debug!(transport = ?active_transport, stage = ?failure.stage,
                         failure_code = failure.code.as_str(), "MASQUE active carrier lost");
                     match RecoveryDecision::for_intent(profile.transport, &failure) {
+                        RecoveryDecision::RefreshPin if profile.active_region().is_some() => {
+                            ActiveOutcome::Terminal(failure)
+                        }
                         RecoveryDecision::Stop => ActiveOutcome::Terminal(failure),
                         RecoveryDecision::RefreshPin => ActiveOutcome::PinMismatch,
                         RecoveryDecision::Retry => ActiveOutcome::Reconnect(failure),
@@ -2826,7 +2909,7 @@ async fn run_transport_supervisor(
                     reason,
                     failure: failure.clone(),
                 });
-                if pin_refresh_attempted {
+                if pin_refresh_attempted || profile.active_region().is_some() {
                     let message = failure.code.to_string();
                     let _ = health_tx.send(RuntimeHealth::Failed {
                         last_path: active_path,
@@ -2958,20 +3041,45 @@ async fn run_transport_supervisor(
                     });
 
                     let reconnect_profile = profile.clone();
-                    match reconnect_schedule
-                        .connect(
-                            connect_while_dropping_packets(
-                                &reconnect_profile,
-                                Arc::clone(&identity),
-                                Arc::clone(&protector),
-                                &mut packet_io,
-                                &cancellation,
-                                &telemetry,
-                            ),
+                    let result = if profile.active_region().is_some() {
+                        regional_dial(
+                            &profile,
+                            &identity,
+                            &protector,
+                            &mut packet_io,
                             &cancellation,
+                            &telemetry,
                         )
                         .await
-                    {
+                    } else {
+                        reconnect_schedule
+                            .connect(
+                                connect_while_dropping_packets(
+                                    &reconnect_profile,
+                                    Arc::clone(&identity),
+                                    Arc::clone(&protector),
+                                    &mut packet_io,
+                                    &cancellation,
+                                    &telemetry,
+                                ),
+                                &cancellation,
+                            )
+                            .await
+                    };
+                    match result {
+                        Some(Err(error)) if profile.active_region().is_some() => {
+                            let failure = error.failure(None, None);
+                            let message = region_failure_message(&error, &failure);
+                            health_tx.send_replace(RuntimeHealth::Failed {
+                                last_path: active_path,
+                                reconnect_count,
+                                message: message.clone(),
+                                failure: failure.clone(),
+                            });
+                            telemetry.phase(ConnectionEventType::Failed, Some(failure));
+                            report_failure(&cancellation, &failure_tx, message);
+                            return;
+                        }
                         Some(Ok((tunnel, family))) => {
                             active_tunnel = tunnel;
                             active_family = family;
@@ -3132,6 +3240,10 @@ async fn pump_active_tunnel(
     if let Some(publisher) = budget_publisher {
         publisher.publish(budget_updates.as_ref().and_then(|rx| *rx.borrow()));
     }
+    let driver_stop = match &tunnel {
+        MasqueTunnel::Http3(h3) if telemetry.join_on_shutdown => Some(h3.driver_cancellation()),
+        _ => None,
+    };
     let migration_handle = tunnel.migration_handle();
     let mut active_generation = migration_handle
         .as_ref()
@@ -3167,12 +3279,21 @@ async fn pump_active_tunnel(
             .on_path(active_transport, active_path.endpoint_family),
         );
     }
-    network_path.activate(active_generation);
-    let _ = health_tx.send(RuntimeHealth::Connected {
-        path: current_path,
-        reconnect_count,
-    });
-    let driver_wait = driver.wait();
+    let regional = profile.active_region().is_some();
+    let stale_region = |generation| regional && protector.network_generation() != generation;
+    if !stale_region(active_generation) {
+        network_path.activate(active_generation);
+        let _ = health_tx.send(RuntimeHealth::Connected {
+            path: current_path,
+            reconnect_count,
+        });
+    }
+    let driver_done = std::sync::atomic::AtomicBool::new(false);
+    let driver_wait = async {
+        let result = driver.wait().await;
+        driver_done.store(true, Ordering::Release);
+        result
+    };
     tokio::pin!(driver_wait);
     let mut probe =
         if profile.transport == TransportPolicy::Auto && active_transport == Transport::Http2 {
@@ -3195,19 +3316,19 @@ async fn pump_active_tunnel(
     let mut pending_incoming: Option<IncomingDeliveryFuture> = None;
     let mut feedback = feedback::IcmpFeedback::default();
     let mut pending_migration: Option<PendingNetworkMigration> = None;
-    // Keep one persistent interval: rebuilding a sleep future in this busy
-    // select loop would postpone network detection whenever packets arrive.
-    let mut network_tick = interval_at(
-        Instant::now() + Duration::from_millis(100),
-        Duration::from_millis(100),
-    );
-    network_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut network_changes = network_path::GenerationMonitor::new(protector.as_ref());
 
     let outcome = loop {
         if cancellation.is_cancelled() {
             break ActiveOutcome::Shutdown;
         }
-        feedback.start_delivery(packet_io);
+        // A queue can already be readable before a notification arrives
+        // (polling backends) or before the pump subscribes. Fence data work
+        // synchronously in that case. Ordinary sessions keep their fast path.
+        let stale = stale_region(observed_generation);
+        if !stale {
+            feedback.start_delivery(packet_io);
+        }
         tokio::select! {
             changed = crate::tcp_packet_budget::wait_for_h3(&mut budget_updates), if budget_updates.is_some() => {
                 match changed {
@@ -3217,13 +3338,28 @@ async fn pump_active_tunnel(
                 }
             }
             _ = cancellation.cancelled() => break ActiveOutcome::Shutdown,
-            _ = network_tick.tick(), if observed_generation.is_some() => {
+            _ = async {
+                if !stale { network_changes.changed().await; }
+            }, if observed_generation.is_some() || stale => {
                 let current = protector.network_generation();
                 if current == observed_generation {
                     continue;
                 }
                 observed_generation = current;
                 record_migration_network_change(telemetry, active_path);
+                if profile.active_region().is_some() {
+                    network_path.deactivate();
+                    // Cancel any old application batch before requesting the
+                    // new path. The H3 actor discards closed producers.
+                    pending_send.clear();
+                    pending_incoming = None;
+                    feedback = feedback::IcmpFeedback::default();
+                    let failure = network_change_failure(active_path);
+                    health_tx.send_replace(RuntimeHealth::Reconnecting {
+                        last_path: current_path, attempt: 1, reconnect_count,
+                        reason: failure.code.to_string(), failure,
+                    });
+                }
                 if profile.endpoint.preset_region.is_some()
                     || profile
                         .subscription_endpoint
@@ -3245,6 +3381,41 @@ async fn pump_active_tunnel(
                     target_generation,
                 ) {
                     break ActiveOutcome::Reconnect(network_change_failure(active_path));
+                }
+                if let Some(region) = profile.active_region() {
+                    // Keep exclusive access to the carrier until the new
+                    // generation passes a fresh in-tunnel region check.
+                    let work = async {
+                        if !matches!(handle.migrate(target_generation).await,
+                            H3MigrationResult::Promoted { network_generation } if network_generation == target_generation)
+                            || protector.network_generation() != Some(target_generation) {
+                            return false;
+                        }
+                        let (crate::tunnel::MasqueSendHalf::Http3(tx), crate::tunnel::MasqueReceiveHalf::Http3(rx))
+                            = (&mut send, &mut receive) else { return false; };
+                        Box::pin(crate::exit_region::probe::verify(tx, rx, &identity, current_path,
+                            &region.country, cancellation)).await.is_ok()
+                            && protector.network_generation() == Some(target_generation)
+                    };
+                    tokio::pin!(work);
+                    let verified = loop {
+                        tokio::select! {
+                            biased;
+                            _ = cancellation.cancelled() => break false,
+                            _ = network_changes.changed() => {
+                                if protector.network_generation() != Some(target_generation) { break false; }
+                            }
+                            result = &mut work => break result,
+                            batch = packet_io.receive_outgoing_batch() => if batch.is_none() { break false; },
+                        }
+                    };
+                    if !verified || stale_region(Some(target_generation)) {
+                        break ActiveOutcome::Reconnect(network_change_failure(active_path));
+                    }
+                    active_generation = Some(target_generation);
+                    network_path.activate(active_generation);
+                    health_tx.send_replace(RuntimeHealth::Connected { path: current_path, reconnect_count });
+                    continue;
                 }
                 // Replacing this one future closes the older reply receiver.
                 // The actor cancels/releases the superseded candidate before
@@ -3297,7 +3468,7 @@ async fn pump_active_tunnel(
                 );
                 break ActiveOutcome::Reconnect(network_change_failure(active_path));
             }
-            result = wait_for_batch_send(&mut pending_send), if !pending_send.is_empty() => {
+            result = wait_for_batch_send(&mut pending_send), if !stale && !pending_send.is_empty() => {
                 match result {
                     Ok(Ok(PacketBatchResult { accepted_bytes, oversized })) => {
                         if accepted_bytes != 0 {
@@ -3362,7 +3533,7 @@ async fn pump_active_tunnel(
                     }
                 }
             }
-            delivered = wait_for_incoming_delivery(&mut pending_incoming), if pending_incoming.is_some() => {
+            delivered = wait_for_incoming_delivery(&mut pending_incoming), if !stale && pending_incoming.is_some() => {
                 pending_incoming.take();
                 if !delivered {
                     break ActiveOutcome::Shutdown;
@@ -3374,7 +3545,8 @@ async fn pump_active_tunnel(
                     break ActiveOutcome::Shutdown;
                 }
             }
-            batch = packet_io.receive_outgoing_batch(), if pending_send.len() < pipeline => {
+            batch = packet_io.receive_outgoing_batch(), if !stale && pending_send.len() < pipeline => {
+                if stale_region(observed_generation) { continue; }
                 let Some(mut batch) = batch else {
                     break ActiveOutcome::Shutdown;
                 };
@@ -3396,7 +3568,8 @@ async fn pump_active_tunnel(
                 }
                 pending_send.push(start_timed_batch_send(send.start_owned_batch(allowed)));
             }
-            result = receive.receive_batch(), if pending_incoming.is_none() => {
+            result = receive.receive_batch(), if !stale && pending_incoming.is_none() => {
+                if stale_region(observed_generation) { continue; }
                 match result {
                     Ok(mut batch) => {
                         let mut allowed = PacketBatch::new();
@@ -3554,6 +3727,12 @@ async fn pump_active_tunnel(
     };
     network_path.deactivate();
     send.close();
+    if let Some(stop) = driver_stop
+        && !driver_done.load(Ordering::Acquire)
+    {
+        stop.cancel();
+        let _ = driver_wait.await;
+    }
     outcome
 }
 
@@ -3725,7 +3904,10 @@ async fn connect_while_dropping_packets(
     }
 }
 
-async fn wait_for_network_change(protector: &Arc<dyn SocketProtector>, baseline: Option<u64>) {
+pub(crate) async fn wait_for_network_change(
+    protector: &Arc<dyn SocketProtector>,
+    baseline: Option<u64>,
+) {
     let Some(baseline) = baseline else {
         std::future::pending::<()>().await;
         return;

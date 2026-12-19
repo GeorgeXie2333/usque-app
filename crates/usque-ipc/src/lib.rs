@@ -10,6 +10,9 @@ pub mod agent_v1 {
     include!(concat!(env!("OUT_DIR"), "/usque.agent.v1.rs"));
 }
 
+/// Exact physical socket leases per Darwin session, shared by PF and the Agent.
+pub const MACOS_SOCKET_CAPACITY: usize = 128;
+
 pub mod linux_failure;
 
 #[cfg(target_os = "macos")]
@@ -17,6 +20,26 @@ pub mod darwin_fd;
 
 #[cfg(test)]
 mod macos_contract_tests {
+    #[test]
+    fn socket_capacity_is_an_appended_failure_without_a_descriptor() {
+        use super::agent_v1::{MacosAgentResponse, MacosFailure};
+        use prost::Message;
+        for (code, failure) in [
+            (9, MacosFailure::RecoveryIncomplete),
+            (14, MacosFailure::EndpointUnreachable),
+            (15, MacosFailure::ProbeRejected),
+            (16, MacosFailure::SocketCapacity),
+            (17, MacosFailure::TunnelRejected),
+        ] {
+            let frame = [0x08, code];
+            let response = MacosAgentResponse::decode(frame.as_slice()).unwrap();
+            assert_eq!(response.failure(), failure);
+            assert!(response.payload.is_none());
+            assert_eq!(response.encode_to_vec(), frame);
+        }
+        assert!(MacosFailure::try_from(i32::MAX).is_err());
+    }
+
     #[test]
     fn appended_macos_operation_is_recognized_without_reusing_old_tags() {
         let bytes = bytes::Bytes::from_static(&[0, 0, 0, 10, 10, 1, b'x', 16, 3, 162, 2, 2, 82, 0]);
@@ -52,6 +75,38 @@ impl std::fmt::Debug for v1::ProtonVpnResponse {
         formatter.write_str("ProtonVpnResponse { [REDACTED] }")
     }
 }
+
+// Redact at the message boundary so nested Control request/response debug
+// output cannot reintroduce paths, the installed application list or receipts.
+macro_rules! redact_local_message {
+    ($namespace:ident; $($message:ident),+ $(,)?) => {
+        $(impl std::fmt::Debug for $namespace::$message {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(concat!(stringify!($message), " { [REDACTED] }"))
+            }
+        })+
+    };
+}
+
+redact_local_message!(agent_v1;
+    PrepareApplicationIngressRequest,
+    ApplicationIngressRequest,
+    ApplicationIngress,
+    ApplicationEgressRequest,
+    AcquireDirectEgressRequest,
+    DirectEgressLease,
+);
+redact_local_message!(v1;
+    TunnelHostRequest,
+    TunnelHostResponse,
+    SetPerAppRuntimeRequest,
+    PerAppRuntimeStatus,
+    PerAppProxySettings,
+    InstalledAppEntry,
+    InstalledAppsResponse,
+    SavePerAppDraftRequest,
+    PerAppDraft,
+);
 
 pub const MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
 
@@ -953,6 +1008,7 @@ mod tests {
                     protocol: 17,
                     expected_generation: 0,
                     purpose: 0,
+                    tunnel_local_endpoint: String::new(),
                 },
             )),
         };
@@ -1337,6 +1393,59 @@ mod tests {
     }
 
     #[test]
+    fn desktop_per_app_draft_wire_snapshot() {
+        use crate::v1::{self, control_request::Payload, control_response};
+
+        let capabilities = v1::Capabilities {
+            desktop_per_app_drafts: true,
+            desktop_per_app_enforcement: true,
+            ..Default::default()
+        };
+        assert_eq!(capabilities.encode_to_vec(), [0x90, 4, 1, 0x98, 4, 1]);
+        assert!(
+            !v1::Capabilities::decode([0x88, 4, 1].as_slice())
+                .unwrap()
+                .desktop_per_app_enforcement
+        );
+        let read = ControlRequest {
+            payload: Some(Payload::GetPerAppDraft(v1::GetPerAppDraftRequest {})),
+            ..Default::default()
+        };
+        assert_eq!(read.encode_to_vec(), [0xd2, 3, 0]);
+
+        // Short synthetic tokens keep these byte fixtures independent of UUID parsing.
+        let settings = Some(v1::PerAppProxySettings {
+            mode: v1::PerAppMode::Off as i32,
+            ..Default::default()
+        });
+        let save = ControlRequest {
+            payload: Some(Payload::SavePerAppDraft(v1::SavePerAppDraftRequest {
+                settings: settings.clone(),
+                expected_revision: "a".into(),
+                operation_id: "b".into(),
+            })),
+            ..Default::default()
+        };
+        let bytes = [0xda, 3, 10, 10, 2, 8, 1, 18, 1, b'a', 26, 1, b'b'];
+        assert_eq!(save.encode_to_vec(), bytes);
+        assert_eq!(ControlRequest::decode(bytes.as_slice()).unwrap(), save);
+        let response = v1::ControlResponse {
+            payload: Some(control_response::Payload::PerAppDraft(v1::PerAppDraft {
+                settings,
+                revision: "c".into(),
+                operation_id: "b".into(),
+            })),
+            ..Default::default()
+        };
+        let bytes = [0x8a, 2, 10, 10, 2, 8, 1, 18, 1, b'c', 26, 1, b'b'];
+        assert_eq!(response.encode_to_vec(), bytes);
+        assert_eq!(
+            v1::ControlResponse::decode(bytes.as_slice()).unwrap(),
+            response
+        );
+    }
+
+    #[test]
     fn v1_control_request_wire_snapshot_is_stable() {
         let decoded: ControlRequest =
             decode_frame(Bytes::from_static(GET_STATUS_V1_FRAME)).expect("decode snapshot");
@@ -1594,6 +1703,96 @@ mod tests {
                 .unwrap()
                 .warp_config_import
         );
+    }
+
+    #[test]
+    fn exit_region_is_append_only_and_absent_on_legacy_profiles() {
+        let legacy = crate::v1::Profile::decode(&[0xe8, 1, 1][..]).unwrap();
+        assert!(legacy.exit_region.is_none());
+        let profile = crate::v1::Profile {
+            exit_region: Some(crate::v1::ExitRegionSettings {
+                enabled: true,
+                country: "JP".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            profile.encode_to_vec(),
+            [0xf2, 1, 6, 8, 1, 18, 2, b'J', b'P']
+        );
+        let caps = crate::v1::Capabilities {
+            exit_region: true,
+            ..Default::default()
+        };
+        assert_eq!(caps.encode_to_vec(), [0xb8, 4, 1]);
+    }
+
+    #[test]
+    fn direct_region_grants_are_separate_append_only_agent_purposes() {
+        let legacy = agent_v1::TunnelPlan::decode(&[0x8a, 1, 0][..]).unwrap();
+        assert!(legacy.region_helper.is_none());
+        let plan = agent_v1::TunnelPlan {
+            region_helper: Some(Default::default()),
+            ..Default::default()
+        };
+        assert_eq!(plan.encode_to_vec(), [0x92, 1, 0]);
+        for (purpose, tag) in [
+            (agent_v1::DirectEgressPurpose::RegionHelper, 9),
+            (agent_v1::DirectEgressPurpose::RegionDns, 10),
+        ] {
+            let grant = agent_v1::AcquireDirectEgressRequest {
+                purpose: purpose as i32,
+                ..Default::default()
+            };
+            assert_eq!(grant.encode_to_vec(), [0x28, tag]);
+        }
+        for (purpose, tag) in [
+            (agent_v1::MacosSocketPurpose::RegionHelper, 8),
+            (agent_v1::MacosSocketPurpose::RegionDns, 9),
+        ] {
+            let grant = agent_v1::MacosSocketRequest {
+                purpose: purpose as i32,
+                ..Default::default()
+            };
+            assert_eq!(grant.encode_to_vec(), [0x20, tag]);
+        }
+    }
+
+    #[test]
+    fn mesh_inbound_is_an_independent_opt_in() {
+        let legacy = crate::v1::Profile::decode(&[0xe2, 1, 1, b'x'][..]).unwrap();
+        assert!(!legacy.mesh_inbound);
+        let profile = crate::v1::Profile {
+            mesh_inbound: true,
+            ..Default::default()
+        };
+        assert_eq!(profile.encode_to_vec(), [0xe8, 1, 1]);
+        let caps = crate::v1::Capabilities {
+            mesh_inbound: true,
+            ..Default::default()
+        };
+        assert_eq!(caps.encode_to_vec(), [0xb0, 4, 1]);
+    }
+
+    #[test]
+    fn private_network_wire_fields_are_append_only() {
+        let profile = crate::v1::Profile {
+            private_network: "x".into(),
+            ..Default::default()
+        };
+        assert_eq!(profile.encode_to_vec(), [0xe2, 1, 1, b'x']);
+        let caps = crate::v1::Capabilities {
+            zero_trust_private_network: true,
+            ..Default::default()
+        };
+        assert_eq!(caps.encode_to_vec(), [0xa8, 4, 1]);
+        let status = crate::v1::ProfileIdentityStatus {
+            assigned_ipv4: "a".into(),
+            assigned_ipv6: "b".into(),
+            ..Default::default()
+        };
+        assert_eq!(status.encode_to_vec(), [0x52, 1, b'a', 0x5a, 1, b'b']);
     }
 
     #[test]

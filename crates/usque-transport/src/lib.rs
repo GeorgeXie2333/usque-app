@@ -22,8 +22,10 @@ mod encrypted_dns;
 mod endpoint_preset;
 mod endpoint_race;
 mod endpoint_subscription;
+mod exit_region;
 mod feature_flags;
 mod final_dns;
+pub use exit_region::RegionError;
 mod geo_direct;
 mod h2;
 mod h3;
@@ -102,6 +104,11 @@ pub use diagnostic_probe::{
     probe_subscription_endpoint,
 };
 pub use direct_diagnostics::DirectGatewaySnapshot;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use direct_gateway::restricted::{
+    IngressBinding, IngressError, RestrictedDevice, run_restricted_ingress,
+    run_restricted_ingress_with_ready,
+};
 pub use encrypted_dns::{DirectDnsError, DirectDnsQueryContext, DirectDnsResolver};
 pub use endpoint_race::excludes_dns_server as excludes_automatic_endpoint_dns_server;
 pub use endpoint_subscription::{
@@ -120,7 +127,7 @@ pub use h3::{
     H3Driver, H3MigrationHandle, H3MigrationResult, H3ReceiveHalf, H3SendHalf, H3Tunnel, connect_h3,
 };
 pub use http_proxy::HttpProxyRuntime;
-pub use internal_network::{InternalNetwork, SubscriptionFetchError};
+pub use internal_network::{InternalNetwork, SubscriptionFetchError, TunnelEdgeUdp};
 #[cfg(feature = "wireguard")]
 pub mod proton_vpn;
 pub use l4::performance::{TunWriteObserver, TunWriteSample};

@@ -500,7 +500,7 @@ impl Drop for SocksAssociation {
     }
 }
 
-fn decode(mut packet: Bytes) -> Result<(TcpTarget, Bytes), DialError> {
+pub(crate) fn decode(mut packet: Bytes) -> Result<(TcpTarget, Bytes), DialError> {
     if packet.len() > SOCKS_RELAY_LIMIT || packet.get(..3) != Some(&[0, 0, 0]) {
         return Err(DialError::Protocol);
     }

@@ -71,6 +71,7 @@
 
 - **性能** — Rust 编写的 MASQUE 引擎，基于 HTTP/3 并自动回退到 HTTP/2；支持 Android/Linux 批量收发与 UDP 分段卸载（Linux/Android GSO、Windows 发送卸载），Windows 与 Android 申请更大的 UDP 收发缓冲，拥塞控制可选 BBRv2 和实验性 BBRv3。
 - **VPN 与本地代理** — 系统 VPN（虚拟网卡）、SOCKS5 和 HTTP 代理共用一条 WARP 连接，可以同时使用。
+- **[WARP 出口地区](docs/WARP_EXIT_REGION.md)** — 在**代理**页或场景中选择目标地区。断开辅助节点并核验出口后，才会通过 WARP 转发流量。
 - **链式代理** — 在 WARP 之后经 OpenVPN、WireGuard、Proton VPN、VPN Gate、HTTP 或 SOCKS5 出口访问网络。
 - **分流与广告拦截** — 针对域名和 CIDR 的 DIRECT／REJECT／PROXY 规则、Ads 广告拦截和按国家直连。
 - **加密 DNS** — WARP 出口和直连规则的域名查询都可以使用 DoH 或 DoT。
@@ -220,6 +221,7 @@ Windows、Linux、Android（以及安装后台服务后的 macOS）默认开启 
 - **桌面端（Windows、Linux、macOS）：** Windows 托盘提供状态角标以及虚拟网卡与系统代理开关；窗口在后台时，如果重连超过 5 秒、连接出错或中断后恢复，都会弹出系统通知；同时支持单实例、开机启动、关闭窗口最小化到托盘、记住窗口位置及快捷键（**Ctrl+1～4** 切换页面，**Ctrl+S** 应用修改，**F5** 刷新 VPN Gate 或诊断，详见[托盘与快捷键操作](docs/INSTALLATION.md#tray-and-keyboard-controls)）。Linux 支持 GNOME/KDE/Cinnamon/DDE 桌面集成与 systemd 后台服务；macOS 会保留窗口位置与尺寸并集成系统菜单栏。
 - **Android：** 快捷设置磁贴、启动器快捷方式、开机恢复和电视遥控器导航。
 - **Android 分应用代理** 对所有账号生效。可选择 **所有应用都使用 VPN**、**仅代理选中的应用**（新安装的应用需要手动勾选）或 **绕过选中的应用**（选中的应用直接联网，不经过 Usque 的 DNS、广告拦截和分流规则；其他应用包括新安装的应用都使用 VPN）。两种模式各自保存应用列表。如果同时启用了系统的“屏蔽未使用 VPN 的所有连接”，不使用 VPN 的应用将无法联网。
+- [Windows 分应用代理](docs/DESKTOP_PER_APP.md)可在本次 VPN 连接中允许指定的桌面程序直连。未列出的程序仍走隧道。即使开启 Kill Switch，直连也会向目标网站暴露原本的公网 IP。需要双栈 CONNECT-IP 隧道、隧道 DNS 和 Kill Switch，且 Windows 已为 IPv4 和 IPv6 启用路由策略。仅保存名单不会改变流量走向。
 - **全平台：** 提供 21 种语言，以及浅色、深色主题。
 
 ## 隐私与安全
@@ -246,6 +248,10 @@ Windows、Linux、Android（以及安装后台服务后的 macOS）默认开启 
 [Zero Trust 注册](docs/ZERO_TRUST_EXPERIMENTAL.md)仍属实验性功能：可以用组织身份建立 MASQUE 公网隧道，
 但不提供完整的 Cloudflare One™ Client 功能。
 当前也不提供 iOS 版本、应用商店分发或公开命令行工具。
+
+Zero Trust 账号可在高级网络设置中启用私网 CIDR 和按域名分流的 DNS，用于主动访问远端资源。WARP-to-WARP 入站默认关闭，可在每台接收设备上为当前账号单独开启。
+
+桌面端可在设置 → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) 中配置私网或网站共享。共享默认关闭，退出即停止。启动需要与当前版本匹配的签名组件，应用不内置该组件。
 
 ### macOS
 

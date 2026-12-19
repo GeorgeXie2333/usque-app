@@ -60,19 +60,25 @@ class _LinuxServiceSectionState extends State<LinuxServiceSection> {
   Widget build(BuildContext context) {
     final strings = widget.controller.strings;
     final state = _state;
+    final needsDeployment = state != null && state.ostree && !state.compatible;
     final actionable =
         state != null &&
+        !needsDeployment &&
         (state.canInstall || state.compatible && state.canRepair);
     return ContentSection(
       icon: LucideIcons.shieldCheck,
       title: strings.get('linux_service_title'),
-      subtitle: strings.get(
-        state?.compatible == true
-            ? 'linux_service_installed'
-            : state?.canInstall == true
-            ? 'linux_service_install_hint'
-            : 'linux_service_reinstall',
-      ),
+      subtitle: strings.get(switch (state) {
+        LinuxServiceState(ostree: true, compatible: false) =>
+          'linux_ostree_hint',
+        LinuxServiceState(compatible: true, runtimeMissing: true) =>
+          'linux_service_runtime_missing',
+        LinuxServiceState(compatible: true, socketMissing: true) =>
+          'linux_service_socket_missing',
+        LinuxServiceState(compatible: true) => 'linux_service_installed',
+        LinuxServiceState(canInstall: true) => 'linux_service_install_hint',
+        _ => 'linux_service_reinstall',
+      }),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

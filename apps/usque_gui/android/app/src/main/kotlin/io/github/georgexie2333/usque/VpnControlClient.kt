@@ -253,17 +253,26 @@ internal class VpnControlClient(
         id,
         data.getByteArray("proton_metadata") ?: ByteArray(0),
         data.getByteArray("proton_handoff") ?: ByteArray(0),
+        clearing = data.getString("proton_error") == "CLEAR_ALL_IN_PROGRESS",
     )
 
     internal fun deliverProtonReply(
         id: Int,
         metadata: ByteArray,
         handoff: ByteArray = ByteArray(0),
+        clearing: Boolean = false,
     ) {
         scheduler.cancel("proton-$id")
         try {
             val request = pendingProton.remove(id) ?: return
             request.input.fill(0)
+            if (clearing) {
+                if (startsProtonJob(request.command)) {
+                    rejectProvisionalJob(request.result, "proton", request.jobVersion)
+                }
+                request.result.error("CLEAR_ALL_IN_PROGRESS", "Data cleanup is in progress.", null)
+                return
+            }
             val value =
                 runCatching {
                     require(handoff.size <= 64 * 1024)
@@ -364,6 +373,13 @@ internal class VpnControlClient(
     ) {
         scheduler.cancel("vpn-gate-$id")
         val request = pendingVpnGate.remove(id) ?: return
+        if (error == "CLEAR_ALL_IN_PROGRESS") {
+            if (startsVpnGateJob(request.json)) {
+                rejectProvisionalJob(request.result, request.jobDomain, request.jobVersion)
+            }
+            request.result.error(error, "Data cleanup is in progress.", null)
+            return
+        }
         if (request.json?.let { org.json.JSONObject(it).optString("command") } == "chain_profile") {
             val value = json?.let { runCatching { ChainProfileFields.response(it) }.getOrNull() }
             if (value == null) {
@@ -743,6 +759,11 @@ internal class VpnControlClient(
     private var pendingTimeline: Pair<Int, (Map<String, Any?>?) -> Unit>? = null
     private var pendingLogs: Pair<Int, (AndroidLogStore.Snapshot?) -> Unit>? = null
     private val pendingClearAll = mutableMapOf<Int, MethodChannel.Result>()
+
+    // Scoped to serviceEpoch. Several explicit retries can time out before
+    // the original service finally acknowledges the first request.
+    private val timedOutClears = mutableSetOf<Int>()
+    private var retireAfterClearReply = false
     private var pendingClearAllBind: MethodChannel.Result? = null
     private var nextSnapshotId = 1
     private var liveEndpoint: ControlEndpoint? = null
@@ -839,6 +860,8 @@ internal class VpnControlClient(
         )
 
     private fun retireServiceEndpoint() {
+        timedOutClears.clear()
+        retireAfterClearReply = false
         serviceEpoch++
         serviceBinderIdentity = null
         jobs.clear()
@@ -1070,6 +1093,8 @@ internal class VpnControlClient(
         (result as? ServiceResult)?.original ?: result
 
     private fun retireControlOwners() {
+        timedOutClears.clear()
+        retireAfterClearReply = false
         serviceEpoch++
         val retired = controlOwners.toMap()
         controlOwners.clear()
@@ -1116,6 +1141,22 @@ internal class VpnControlClient(
         if (!startsVpnGateJob(command)) return
         val domain = vpnGateJobDomain(command) ?: return
         jobs.putIfAbsent(domain, ServiceJob(domain, null, serviceEpoch))
+        scheduleJobRefresh()
+    }
+
+    // Only an explicit rejection can retire the speculative polling owner.
+    // A timeout may have started work, and a newer or identified job still owns its bind.
+    private fun rejectProvisionalJob(
+        result: MethodChannel.Result,
+        domain: String?,
+        version: Long,
+    ) {
+        if (domain == null || !currentJobReply(result, domain, version)) return
+        val job = jobs[domain] ?: return
+        if (job.id != null || job.epoch != serviceEpoch) return
+        jobs.remove(domain)
+        if (domain == "warp") warpGenerationPending = false
+        if (domain == "catalogue") vpnGateRefreshPending = false
         scheduleJobRefresh()
     }
 
@@ -1790,6 +1831,7 @@ internal class VpnControlClient(
             return false
         }
         val requestId = allocateRequestId()
+        val sentEpoch = serviceEpoch
         pendingClearAll[requestId] = result
         markSent(result)
         val extras = mapOf("confirmed" to true)
@@ -1804,7 +1846,15 @@ internal class VpnControlClient(
             return false
         }
         postDelayed(clearAllTimeoutMillis, clearAllTimeoutToken(requestId)) {
-            pendingClearAll.remove(requestId)?.error(
+            val timedOut = pendingClearAll.remove(requestId) ?: return@postDelayed
+            if (sentEpoch == serviceEpoch) {
+                if (retireAfterClearReply) {
+                    resetAfterClear()
+                } else {
+                    timedOutClears.add(requestId)
+                }
+            }
+            timedOut.error(
                 "ENGINE_IPC_TIMEOUT",
                 "The Android network process did not disconnect in time.",
                 null,
@@ -1988,11 +2038,24 @@ internal class VpnControlClient(
     ) {
         if (destroyed) return
 
+        if (timedOutClears.remove(requestId)) {
+            // A new request owns its own callback. Keep its receiver alive
+            // until it completes or times out, even after a late success.
+            if (errorCode == null) {
+                if (pendingClearAll.isEmpty()) {
+                    resetAfterClear()
+                } else {
+                    retireAfterClearReply = true
+                }
+            }
+            return
+        }
         val clearResult = pendingClearAll.remove(requestId)
         if (clearResult != null) {
             scheduler.cancel(clearAllTimeoutToken(requestId))
             (clearResult as? ServiceResult)?.releaseService()
             if (errorCode != null) {
+                if (retireAfterClearReply) resetAfterClear()
                 clearResult.error(
                     errorCode,
                     errorMessage ?: "The Android VPN process rejected the operation.",

@@ -84,6 +84,8 @@ pub struct SharedNetworkSettings {
     pub vpn_gate: crate::vpngate::VpnGateSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_exit: Option<crate::chain_exit::ChainExitSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_region: Option<Box<crate::exit_region::ExitRegionSettings>>,
 }
 
 impl Default for SharedNetworkSettings {
@@ -127,16 +129,27 @@ impl SharedNetworkSettings {
             direct_dns: profile.direct_dns.clone(),
             vpn_gate: profile.vpn_gate.clone(),
             chain_exit: profile.chain_exit.clone(),
+            exit_region: profile.exit_region.clone(),
+        }
+    }
+
+    /// Resolve the same address pair used during hydration, without copying
+    /// shared routes, credentials, or other profile data.
+    pub fn endpoint_ips(&self, account: &Account) -> super::ManagedEndpointIps {
+        match &account.managed_endpoint_ips {
+            Some(managed) => account
+                .zero_trust_endpoint_override
+                .as_ref()
+                .unwrap_or(managed)
+                .clone(),
+            None => super::ManagedEndpointIps::from_endpoint(&self.endpoint),
         }
     }
 
     pub fn hydrate(&self, account: &Account) -> Profile {
         let mut endpoint = self.endpoint.clone();
-        if let Some(managed) = &account.managed_endpoint_ips {
-            let managed = account
-                .zero_trust_endpoint_override
-                .as_ref()
-                .unwrap_or(managed);
+        if account.managed_endpoint_ips.is_some() {
+            let managed = self.endpoint_ips(account);
             endpoint.ipv4 = managed.ipv4;
             endpoint.ipv6 = managed.ipv6;
             endpoint.selection = super::EndpointSelection::Custom;
@@ -162,6 +175,8 @@ impl SharedNetworkSettings {
             dns_mode: self.dns_mode,
             dns_servers: self.dns_servers.clone(),
             warp_dns: self.warp_dns.clone(),
+            private_network: account.private_network.clone(),
+            mesh_inbound: account.mesh_inbound,
             allow_lan: self.allow_lan,
             disable_quic: self.disable_quic,
             split_exclusions: self.split_exclusions.clone(),
@@ -174,6 +189,7 @@ impl SharedNetworkSettings {
             direct_dns: self.direct_dns.clone(),
             vpn_gate: self.vpn_gate.clone(),
             chain_exit: self.chain_exit.clone(),
+            exit_region: self.exit_region.clone(),
         };
         profile.canonicalize_mode();
         profile.proxy.normalize_auth();
@@ -183,20 +199,22 @@ impl SharedNetworkSettings {
         profile
     }
 
+    pub(crate) fn subscription_id_for_tier(
+        &self,
+        account: &Account,
+        tier: Option<EndpointPresetTier>,
+    ) -> Option<Uuid> {
+        match tier {
+            Some(EndpointPresetTier::ZeroTrust) => account.zero_trust_subscription_id,
+            Some(consumer) => self.consumer_tier_subscriptions.for_tier(consumer),
+            None if account.managed_endpoint_ips.is_some() => account.zero_trust_subscription_id,
+            None => None,
+        }
+    }
+
     pub fn hydrate_for_tier(&self, account: &Account, tier: Option<EndpointPresetTier>) -> Profile {
         let mut profile = self.hydrate(account);
-        let sub_id = match tier {
-            Some(EndpointPresetTier::ZeroTrust) => account.zero_trust_subscription_id,
-            Some(EndpointPresetTier::Free) => self.consumer_tier_subscriptions.free,
-            Some(EndpointPresetTier::Plus) => self.consumer_tier_subscriptions.plus,
-            None => {
-                if account.managed_endpoint_ips.is_some() {
-                    account.zero_trust_subscription_id
-                } else {
-                    None
-                }
-            }
-        };
+        let sub_id = self.subscription_id_for_tier(account, tier);
         profile.endpoint.subscription_id = sub_id;
         if sub_id.is_some() {
             profile.endpoint.selection = super::EndpointSelection::Custom;

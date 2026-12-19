@@ -144,6 +144,18 @@ impl ControlService {
             values: profile_from_proto(values)?,
             changed_fields: request.changed_fields,
         };
+        if patch
+            .changed_fields
+            .iter()
+            .any(|field| field == "exit_region")
+            && let Some(node) = patch.values.active_region().and_then(|r| r.node.clone())
+        {
+            self.pin_gate_settings(&usque_core::vpngate::VpnGateSettings {
+                enabled: true,
+                selection: Some(node),
+            })
+            .await?;
+        }
         if patch.values.custom_chain().is_none()
             && patch.changed_fields.iter().any(|field| field == "vpn_gate")
         {
@@ -444,9 +456,7 @@ impl ControlService {
                                 operation_id,
                                 journal_generation,
                             } => {
-                                let recovery_target = if target.vpn_gate == previous.vpn_gate
-                                    && target.chain_exit == previous.chain_exit
-                                {
+                                let recovery_target = if can_restore_previous(&previous, &target) {
                                     &previous
                                 } else {
                                     &target
@@ -708,8 +718,7 @@ impl ControlService {
                 *self.session_profile.lock().await = Some(target.clone());
                 if let Err(error) = self.connect_locked(target.id).await {
                     if self.settings_intent.load(Ordering::SeqCst) == intent
-                        && (previous.vpn_gate == target.vpn_gate
-                            && previous.chain_exit == target.chain_exit)
+                        && can_restore_previous(previous, target)
                     {
                         *self.session_profile.lock().await = Some(previous.clone());
                         let _ = self.connect_locked(previous.id).await;
@@ -768,6 +777,15 @@ impl ControlService {
     }
 }
 
+// Recovery must not reopen a listener after the user revoked admission.
+fn can_restore_previous(previous: &Profile, target: &Profile) -> bool {
+    target.active_region().is_none()
+        && previous.active_region().is_none()
+        && previous.vpn_gate == target.vpn_gate
+        && previous.chain_exit == target.chain_exit
+        && (!previous.mesh_inbound || target.mesh_inbound)
+}
+
 fn to_proto(state: &NetworkSettingsState) -> v1::NetworkSettingsState {
     v1::NetworkSettingsState {
         source_epoch: state.source_epoch.to_string(),
@@ -803,6 +821,38 @@ fn to_proto(state: &NetworkSettingsState) -> v1::NetworkSettingsState {
 mod tests {
     use super::*;
     use usque_core::{CongestionControlAlgorithm, storage::ConfigStore};
+
+    #[test]
+    fn recovery_never_reenables_mesh_after_an_opt_out() {
+        let off = Profile::default();
+        let on = Profile {
+            mesh_inbound: true,
+            ..off.clone()
+        };
+        assert!(!can_restore_previous(&on, &off));
+        assert!(can_restore_previous(&off, &on));
+        assert!(can_restore_previous(&off, &off));
+    }
+
+    #[test]
+    fn failed_regional_switch_cannot_restore_an_old_or_unverified_exit() {
+        let plain = Profile::default();
+        let region = |country: &str| Profile {
+            exit_region: Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+                enabled: true,
+                country: country.into(),
+                node: None,
+                custom: None,
+                direct: false,
+            })),
+            ..plain.clone()
+        };
+        let japan = region("JP");
+        assert!(!can_restore_previous(&plain, &japan));
+        assert!(!can_restore_previous(&japan, &region("KR")));
+        assert!(!can_restore_previous(&japan, &plain));
+        assert!(!can_restore_previous(&japan, &japan));
+    }
 
     fn service() -> (tempfile::TempDir, ControlService) {
         let directory = tempfile::tempdir().unwrap();

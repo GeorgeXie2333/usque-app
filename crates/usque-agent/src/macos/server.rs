@@ -765,6 +765,18 @@ fn probe_failure(probe: bool, error: io::Error) -> p::MacosFailure {
     }
 }
 fn map_error(error: io::Error) -> p::MacosFailure {
+    if error
+        .get_ref()
+        .is_some_and(|e| e.is::<super::backend::TunnelRejected>())
+    {
+        return p::MacosFailure::TunnelRejected;
+    }
+    if error
+        .get_ref()
+        .is_some_and(|e| e.is::<super::backend::SocketCapacity>())
+    {
+        return p::MacosFailure::SocketCapacity;
+    }
     if let Some(dial) = error
         .get_ref()
         .and_then(|e| e.downcast_ref::<super::socket::EndpointConnectFailure>())
@@ -1014,6 +1026,31 @@ pub fn serve(stopping: Arc<AtomicBool>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_explicit_preallocation_refusal_is_socket_capacity() {
+        let full = || {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                super::super::backend::SocketCapacity,
+            )
+        };
+        assert_eq!(
+            probe_failure(false, full()),
+            p::MacosFailure::SocketCapacity
+        );
+        assert_eq!(probe_failure(true, full()), p::MacosFailure::ProbeRejected);
+        for kind in [
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::Other,
+        ] {
+            assert_eq!(
+                probe_failure(false, kind.into()),
+                p::MacosFailure::RecoveryIncomplete
+            );
+        }
+    }
+
     #[test]
     fn only_endpoint_connect_errors_are_retryable_after_socket_setup() {
         use super::super::socket::endpoint_connect_error;

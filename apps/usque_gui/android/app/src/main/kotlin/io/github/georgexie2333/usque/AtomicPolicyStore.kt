@@ -20,13 +20,13 @@ internal class AtomicPolicyStore(
         val values: Map<String, Any?>,
     )
 
-    private fun <T> locked(action: () -> T): T {
+    private fun <T> locked(action: (RandomAccessFile) -> T): T {
         val path = file.canonicalPath
         return synchronized(locks.computeIfAbsent(path) { Any() }) {
             val parent = requireNotNull(file.parentFile)
             check(parent.isDirectory || parent.mkdirs()) { "Policy directory unavailable" }
             RandomAccessFile(File(parent, "${file.name}.lock"), "rw").use { lockFile ->
-                lockFile.channel.lock().use { action() }
+                lockFile.channel.lock().use { action(lockFile) }
             }
         }
     }
@@ -100,6 +100,90 @@ internal class AtomicPolicyStore(
         }
     }
 
+    // A separate tombstone also covers failure to open the policy lock.
+    // Only a confirmed user start can remove it, after the new JSON is durable.
+    private val stopped = File(file.parentFile, "${file.name}.stopped")
+
+    private fun markStopped() {
+        FileOutputStream(stopped).use { output ->
+            output.write(1)
+            output.fd.sync()
+        }
+    }
+
+    fun checkedRecoveryProfile(key: String): String? =
+        locked { lock ->
+            if (lock.length() == 0L && Files.notExists(stopped.toPath())) {
+                readLocked().values[key] as String?
+            } else {
+                null
+            }
+        }
+
+    fun recoveryProfile(key: String): String? = runCatching { checkedRecoveryProfile(key) }.getOrNull()
+
+    // The saved recovery target may still be A while the service starts B.
+    // The same cross-process lock orders native admission and account deletion.
+    fun <T> whileProfileIdle(
+        key: String,
+        profileId: String,
+        action: () -> T,
+    ): T? =
+        locked {
+            val values = readLocked().values
+            val active = (values[key] as String?)?.let { json -> JSONObject(json).getString("id") }
+            val owners = values[OWNERS] as Set<*>?
+            val id = canonicalId(profileId)
+            if (active?.let(::canonicalId) == id || owners?.contains(id) == true) null else action()
+        }
+
+    fun revokeRecovery(
+        key: String,
+        holdOwners: Boolean = false,
+    ): Boolean {
+        try {
+            markStopped()
+        } catch (_: IOException) {
+            // The independent lock marker and atomic erase are still attempted.
+        }
+        return try {
+            locked { lock ->
+                try {
+                    lock.setLength(1)
+                    lock.fd.sync()
+                } catch (_: IOException) {
+                    // Still erase even on a full filesystem.
+                }
+                val current = readLocked()
+                val next = (current.values - key).toMutableMap()
+                if (holdOwners) {
+                    val previous = (current.values[key] as? String)?.let { JSONObject(it).optString("id") }
+                    if (!previous.isNullOrBlank()) {
+                        next[OWNERS] = ownerIds(current.values) + canonicalId(previous)
+                    }
+                } else {
+                    next.remove(OWNERS)
+                }
+                writeLocked(State(Math.addExact(current.revision, 1), next))
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun finishStop(): Boolean =
+        runCatching {
+            locked { lock ->
+                if (lock.length() == 0L && Files.notExists(stopped.toPath())) return@locked
+                val current = readLocked()
+                if (current.values.containsKey(OWNERS)) {
+                    writeLocked(State(Math.addExact(current.revision, 1), current.values - OWNERS))
+                }
+            }
+            true
+        }.getOrDefault(false)
+
     fun snapshot(): Map<String, Any?> = locked { readLocked().values.toMap() }
 
     fun revision(): Long = locked { readLocked().revision }
@@ -171,14 +255,56 @@ internal class AtomicPolicyStore(
 
         fun clear(): Editor = apply { clear = true }
 
+        private fun applyLocked(admission: Boolean = false) {
+            // An explicit full reset does not need the previous JSON contents.
+            // All partial edits still require a valid prior state.
+            val current =
+                if (clear && !admission) {
+                    runCatching { readLocked() }.getOrElse { State(0, emptyMap()) }
+                } else {
+                    readLocked()
+                }
+            val next = if (clear) mutableMapOf() else current.values.toMutableMap()
+            patch.forEach { (key, value) -> if (value == null) next.remove(key) else next[key] = value }
+            if (admission && OWNERS in patch) {
+                // Consecutive starts may overtake an asynchronous stop. Only a
+                // confirmed stop or stable handoff may shrink this set.
+                next[OWNERS] = ownerIds(current.values) + ownerIds(next)
+            }
+            val revision = if (clear && current.revision == Long.MAX_VALUE) 1L else Math.addExact(current.revision, 1)
+            writeLocked(State(revision, next))
+        }
+
+        fun protectProfiles(vararg profiles: String?): Editor =
+            putStringSet(
+                OWNERS,
+                profiles.filterNotNull().map { canonicalId(JSONObject(it).getString("id")) }.toSet(),
+            )
+
+        fun commitForConnection(
+            explicit: Boolean = true,
+            admit: () -> Boolean = { true },
+        ): Boolean =
+            try {
+                locked { lock ->
+                    val disabled = lock.length() != 0L || !Files.notExists(stopped.toPath())
+                    if ((!explicit && disabled) || !admit()) return@locked false
+                    if (disabled) markStopped()
+                    applyLocked(admission = true)
+                    if (disabled) {
+                        lock.setLength(0)
+                        lock.fd.sync()
+                        Files.delete(stopped.toPath())
+                    }
+                    true
+                }
+            } catch (_: Exception) {
+                false
+            }
+
         fun commit(): Boolean =
             try {
-                locked {
-                    val current = readLocked()
-                    val next = if (clear) mutableMapOf() else current.values.toMutableMap()
-                    patch.forEach { (key, value) -> if (value == null) next.remove(key) else next[key] = value }
-                    writeLocked(State(Math.addExact(current.revision, 1), next))
-                }
+                locked { applyLocked() }
                 true
             } catch (_: IOException) {
                 false
@@ -186,6 +312,14 @@ internal class AtomicPolicyStore(
     }
 
     companion object {
+        private const val OWNERS = "connection_owner_ids"
+
+        private fun ownerIds(values: Map<String, Any?>): Set<String> =
+            (values[OWNERS] as Set<*>?)?.map { it as String }?.toSet().orEmpty()
+
+        // Keep the compact spelling used by earlier recovery files.
+        private fun canonicalId(value: String): String = compactAccountUuid(value) ?: value.trim().lowercase()
+
         private val locks = ConcurrentHashMap<String, Any>()
     }
 }

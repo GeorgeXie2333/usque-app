@@ -240,7 +240,7 @@ fn run_probe(
         } else {
             AndroidSocketRoutePolicy::Proxy
         },
-        network_generation: AtomicU64::new(generation),
+        network_generation: NetworkGeneration::new(generation),
     }));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

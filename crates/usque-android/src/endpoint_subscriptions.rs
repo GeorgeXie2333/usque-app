@@ -13,10 +13,10 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use usque_core::endpoint_subscriptions::{
-    EndpointSubscription, EndpointSubscriptionCatalogFile, EndpointSubscriptionCommand,
-    EndpointSubscriptionStore, MAX_ENDPOINT_SUBSCRIPTIONS, MAX_SUBSCRIPTION_BODY_BYTES,
-    MAX_SUBSCRIPTION_PROBE_TARGETS, ParsedSubscription, SubscriptionEndpoint, SubscriptionError,
-    catalog_revision, fetch_subscription_direct, parse_subscription_body, sha256_hex,
+    ActiveProbeInfo, EndpointSubscription, EndpointSubscriptionCommand, EndpointSubscriptionStore,
+    MAX_ENDPOINT_SUBSCRIPTIONS, MAX_SUBSCRIPTION_BODY_BYTES, MAX_SUBSCRIPTION_PROBE_TARGETS,
+    ParsedSubscription, SubscriptionEndpoint, SubscriptionError, SubscriptionList,
+    SubscriptionSelection, fetch_subscription_direct, parse_subscription_body,
     validate_subscription_name, validate_subscription_url,
 };
 use usque_core::network_settings::{ApplyStatus, NetworkSettingsPatch, merge_patch};
@@ -41,12 +41,6 @@ struct ActiveProbeSession {
     probe_id: Uuid,
     subscription_id: Uuid,
     cancel: CancellationToken,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ActiveProbeInfo {
-    probe_id: Uuid,
-    subscription_id: Uuid,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -322,89 +316,85 @@ impl Default for AndroidFetchContext {
     }
 }
 
-struct ListRevisionState<'a> {
-    active_account_id: Option<Uuid>,
-    active_tier: Option<EndpointPresetTier>,
-    active_subscription_id: Option<Uuid>,
-    active_endpoint_id: Option<&'a str>,
-    refreshing_ids: &'a [Uuid],
-    active_probe: Option<&'a ActiveProbeInfo>,
+#[derive(Serialize)]
+struct AndroidSubscriptionList {
+    #[serde(skip)]
+    catalog_bytes: usize,
+    #[serde(flatten)]
+    list: SubscriptionList,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subscription: Option<EndpointSubscription>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apply_status: Option<ApplyStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network_settings: Option<Value>,
 }
 
-fn list_revision(
-    catalog: &EndpointSubscriptionCatalogFile,
-    state_view: ListRevisionState<'_>,
-) -> String {
-    let base = catalog_revision(catalog);
-    let state = serde_json::to_vec(&(
-        base,
-        state_view.active_account_id,
-        state_view.active_tier,
-        state_view.active_subscription_id,
-        state_view.active_endpoint_id,
-        state_view.refreshing_ids,
-        state_view.active_probe,
-    ))
-    .unwrap_or_default();
-    sha256_hex(&state)
+impl AndroidSubscriptionList {
+    fn encode(&self) -> Result<String, String> {
+        // Full lists have the same entry bytes as the catalog just hashed.
+        // Leave room for the revision and runtime fields, and cap the hint at
+        // LargeIpcPayload.MAX_PAYLOAD_BYTES. A hit needs no catalog buffer.
+        // Writes with a second subscription or settings have a different size.
+        const MAX_RESERVE: usize = 24 * 1024 * 1024;
+        const METADATA_ALLOWANCE: usize = 4096;
+        let invalid = || SubscriptionError::InvalidRequest.code().to_owned();
+        if self.list.subscriptions.is_none()
+            || self.subscription.is_some()
+            || self.network_settings.is_some()
+            || !(32 * 1024..=MAX_RESERVE - METADATA_ALLOWANCE).contains(&self.catalog_bytes)
+        {
+            return serde_json::to_string(self).map_err(|_| invalid());
+        }
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(self.catalog_bytes + METADATA_ALLOWANCE)
+            .map_err(|_| SubscriptionError::Limit.code().to_owned())?;
+        serde_json::to_writer(&mut bytes, self).map_err(|_| invalid())?;
+        String::from_utf8(bytes).map_err(|_| invalid())
+    }
 }
 
-fn build_list_json(
+fn build_list(
     dir: &Path,
     config: &AppConfig,
     known_revision: Option<String>,
-) -> Result<Value, String> {
-    let active_id = config.active_profile_id;
-    let active_tier = active_id.and_then(|id| config.account_tier(id));
-    let active_profile = config.active_profile();
-    let active_subscription_id = active_profile
-        .as_ref()
-        .and_then(|profile| profile.endpoint.subscription_id);
-
+) -> Result<AndroidSubscriptionList, String> {
+    let selection = SubscriptionSelection::from_config(config);
     let catalog = EndpointSubscriptionStore::in_directory(dir)
         .load_or_default()
         .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
-    let active_endpoint_id = active_subscription_id.and_then(|sub_id| {
-        catalog
-            .subscriptions
-            .iter()
-            .find(|s| s.id == sub_id)
-            .and_then(|s| s.active_endpoint().map(|(ep, _)| ep.id.clone()))
-    });
-    let mut refreshing_ids: Vec<Uuid> = refresh_cancels()
+    let refreshing_ids = refresh_cancels()
         .lock()
         .map(|registry| registry.entries.keys().copied().collect())
         .unwrap_or_default();
-    refreshing_ids.sort();
     let active_probe = active_probe_slot().lock().ok().and_then(|slot| {
         slot.as_ref().map(|p| ActiveProbeInfo {
             probe_id: p.probe_id,
             subscription_id: p.subscription_id,
         })
     });
-    let revision = list_revision(
-        &catalog,
-        ListRevisionState {
-            active_account_id: active_id,
-            active_tier,
-            active_subscription_id,
-            active_endpoint_id: active_endpoint_id.as_deref(),
-            refreshing_ids: &refreshing_ids,
-            active_probe: active_probe.as_ref(),
-        },
-    );
-    let unchanged = known_revision.as_deref() == Some(revision.as_str());
-    Ok(json!({
-        "revision": revision,
-        "unchanged": unchanged,
-        "subscriptions": (!unchanged).then_some(&catalog.subscriptions),
-        "active_account_id": active_id,
-        "active_account_tier": active_tier,
-        "active_subscription_id": active_subscription_id,
-        "active_endpoint_id": active_endpoint_id,
-        "refreshing_subscription_ids": refreshing_ids,
-        "active_probe": active_probe,
-    }))
+    let response = catalog
+        .into_list(
+            selection,
+            refreshing_ids,
+            active_probe,
+            known_revision.as_deref(),
+        )
+        .map_err(|err| err.code().to_owned())?;
+    Ok(AndroidSubscriptionList {
+        catalog_bytes: response.catalog_bytes,
+        list: response.list,
+        subscription: None,
+        apply_status: None,
+        probe_id: None,
+        target: None,
+        network_settings: None,
+    })
 }
 
 /// Downloads in flight. Clear All Data cancels them and waits here before
@@ -707,7 +697,7 @@ pub(crate) fn command(
             let config = config_store
                 .load_or_default()
                 .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
-            build_list_json(dir, &config, known_revision)?
+            build_list(dir, &config, known_revision)?
         }
         EndpointSubscriptionCommand::RefreshDue => {
             let warp = download_route()?;
@@ -779,9 +769,8 @@ pub(crate) fn command(
             let config = config_store
                 .load_or_default()
                 .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
-            let mut list = build_list_json(dir, &config, None)?;
-            list["subscription"] = serde_json::to_value(sub)
-                .map_err(|_| SubscriptionError::InvalidBody.code().to_owned())?;
+            let mut list = build_list(dir, &config, None)?;
+            list.subscription = Some(sub);
             list
         }
         EndpointSubscriptionCommand::Update {
@@ -849,9 +838,8 @@ pub(crate) fn command(
                     .map_err(|err| err.to_string())
             })?;
             let mutation = record_subscription_unbind(&config, &envelope, id, cleared_active)?;
-            let mut list = build_list_json(dir, &config, None)?;
-            list["subscription"] = serde_json::to_value(updated)
-                .map_err(|_| SubscriptionError::InvalidBody.code().to_owned())?;
+            let mut list = build_list(dir, &config, None)?;
+            list.subscription = Some(updated);
             attach_mutation(&mut list, mutation);
             list
         }
@@ -889,7 +877,7 @@ pub(crate) fn command(
                     .map_err(|err| err.to_string())
             })?;
             let mutation = record_subscription_unbind(&config, &envelope, id, cleared_active)?;
-            let mut list = build_list_json(dir, &config, None)?;
+            let mut list = build_list(dir, &config, None)?;
             attach_mutation(&mut list, mutation);
             list
         }
@@ -909,9 +897,8 @@ pub(crate) fn command(
             let config = config_store
                 .load_or_default()
                 .map_err(|_| SubscriptionError::StorageUnavailable.to_string())?;
-            let mut list = build_list_json(dir, &config, None)?;
-            list["subscription"] = serde_json::to_value(updated)
-                .map_err(|_| SubscriptionError::InvalidBody.to_string())?;
+            let mut list = build_list(dir, &config, None)?;
+            list.subscription = Some(updated);
             list
         }
         EndpointSubscriptionCommand::CancelRefresh { id } => {
@@ -922,7 +909,7 @@ pub(crate) fn command(
             let config = config_store
                 .load_or_default()
                 .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
-            build_list_json(dir, &config, None)?
+            build_list(dir, &config, None)?
         }
         EndpointSubscriptionCommand::SelectEndpoint {
             subscription_id,
@@ -1103,8 +1090,8 @@ pub(crate) fn command(
                     envelope.available,
                     &envelope.session_id,
                 )?;
-            let mut list = build_list_json(dir, &config, None)?;
-            list["apply_status"] = serde_json::to_value(status).unwrap_or_default();
+            let mut list = build_list(dir, &config, None)?;
+            list.apply_status = Some(status);
             attach_mutation(&mut list, Some((target, settings_json)));
             list
         }
@@ -1141,8 +1128,8 @@ pub(crate) fn command(
                     envelope.available,
                     &envelope.session_id,
                 )?;
-            let mut list = build_list_json(dir, &config, None)?;
-            list["apply_status"] = serde_json::to_value(status).unwrap_or_default();
+            let mut list = build_list(dir, &config, None)?;
+            list.apply_status = Some(status);
             attach_mutation(&mut list, Some((target, settings_json)));
             list
         }
@@ -1175,7 +1162,7 @@ pub(crate) fn command(
             let config = config_store
                 .load_or_default()
                 .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
-            build_list_json(dir, &config, None)?
+            build_list(dir, &config, None)?
         }
         EndpointSubscriptionCommand::StartProbe {
             subscription_id,
@@ -1402,8 +1389,8 @@ pub(crate) fn command(
                 return Err("SUBSCRIPTION_PROBE_UNAVAILABLE".to_owned());
             }
 
-            let mut list = build_list_json(dir, &config, None)?;
-            list["probe_id"] = json!(probe_id);
+            let mut list = build_list(dir, &config, None)?;
+            list.probe_id = Some(probe_id);
             list
         }
         EndpointSubscriptionCommand::CancelProbe { probe_id } => {
@@ -1419,20 +1406,23 @@ pub(crate) fn command(
             let config = config_store
                 .load_or_default()
                 .map_err(|_| SubscriptionError::StorageUnavailable.code().to_owned())?;
-            build_list_json(dir, &config, None)?
+            build_list(dir, &config, None)?
         }
     };
 
-    serde_json::to_string(&result).map_err(|_| SubscriptionError::InvalidRequest.code().to_owned())
+    result.encode()
 }
 
-fn attach_mutation(list: &mut Value, mutation: Option<(Option<Profile>, Value)>) {
+fn attach_mutation(list: &mut AndroidSubscriptionList, mutation: Option<(Option<Profile>, Value)>) {
     if let Some((target, settings_json)) = mutation {
-        list["target"] = target
-            .as_ref()
-            .map(|p| crate::android_profile_value(p, None, false))
-            .unwrap_or(Value::Null);
-        list["network_settings"] = settings_json;
+        // Some(null) explicitly clears the target. A read omits both fields.
+        list.target = Some(
+            target
+                .as_ref()
+                .map(|p| crate::android_profile_value(p, None, false))
+                .unwrap_or(Value::Null),
+        );
+        list.network_settings = Some(settings_json);
     }
 }
 
@@ -1840,6 +1830,101 @@ mod tests {
             })
             .unwrap();
         inserted
+    }
+
+    #[test]
+    fn large_list_reuses_the_measured_catalog_size_only_on_a_full_response() {
+        let _globals = hold_download_globals();
+        let dir = tempfile::tempdir().unwrap();
+        seed_sub(dir.path(), EndpointPresetTier::Free);
+        let note = "中".repeat(100);
+        let body: String = (0..200)
+            .map(|index| format!("e{index}.example.org@{note}\n"))
+            .collect();
+        let parsed = parse_subscription_body(body.as_bytes()).unwrap();
+        EndpointSubscriptionStore::in_directory(dir.path())
+            .update::<(), StoreError>(|catalog| {
+                catalog.subscriptions[0].reconcile_endpoints(parsed, 1);
+                Ok(())
+            })
+            .unwrap();
+        let config = AppConfig::default();
+        let full = build_list(dir.path(), &config, None).unwrap();
+        assert!(full.catalog_bytes > 32 * 1024);
+        let encoded = full.encode().unwrap();
+        assert_eq!(encoded, serde_json::to_string(&full).unwrap());
+        assert!(encoded.capacity() <= full.catalog_bytes + 4096);
+        let revision = serde_json::from_str::<Value>(&encoded).unwrap()["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let hit = build_list(dir.path(), &config, Some(revision)).unwrap();
+        assert!(hit.list.subscriptions.is_none());
+        assert!(hit.encode().unwrap().capacity() < 32 * 1024);
+    }
+
+    #[test]
+    fn list_hit_omits_mutation_fields_and_tier_change_invalidates_the_revision() {
+        let _globals = hold_download_globals();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles-v2.json");
+        let store = ConfigStore::new(&path);
+        let free = seed_sub(dir.path(), EndpointPresetTier::Free);
+        let plus = seed_sub(dir.path(), EndpointPresetTier::Plus);
+        let mut config = AppConfig::default();
+        let id = config.active_profile_id.unwrap();
+        config
+            .identity_bindings
+            .insert(id, IdentityProvider::Consumer);
+        config.set_consumer_entitlement(id, Some(ConsumerEntitlement::Free));
+        config.network.consumer_tier_subscriptions.free = Some(free.id);
+        config.network.consumer_tier_subscriptions.plus = Some(plus.id);
+        store.save(&config).unwrap();
+        let read = |known_revision: Option<&str>| -> Value {
+            let request = json!({"request": {"action": "list", "known_revision": known_revision}});
+            let encoded = command(
+                path.to_str().unwrap(),
+                &request.to_string(),
+                AndroidFetchContext::default(),
+            )
+            .unwrap();
+            serde_json::from_str(&encoded).unwrap()
+        };
+        let first = read(None);
+        assert_eq!(first["subscriptions"], json!([free, plus]));
+        assert_eq!(first["active_subscription_id"], free.id.to_string());
+        assert_eq!(
+            first["active_endpoint_id"],
+            json!(free.selected_endpoint_id)
+        );
+        let revision = first["revision"].as_str().unwrap();
+        let hit = read(Some(revision));
+        assert_eq!(hit["unchanged"], true);
+        assert_eq!(hit.get("subscriptions"), Some(&Value::Null));
+        assert!(hit.get("active_probe").is_some());
+        for key in [
+            "catalog_revision",
+            "catalog_bytes",
+            "target",
+            "network_settings",
+            "subscription",
+            "apply_status",
+            "probe_id",
+        ] {
+            assert!(hit.get(key).is_none());
+        }
+        config.set_consumer_entitlement(id, Some(ConsumerEntitlement::WarpPlus));
+        store.save(&config).unwrap();
+        let changed = read(Some(revision));
+        assert_eq!(changed["unchanged"], false);
+        assert_eq!(changed["active_subscription_id"], plus.id.to_string());
+        assert_eq!(changed["subscriptions"], first["subscriptions"]);
+
+        let mut mutation = build_list(dir.path(), &config, None).unwrap();
+        attach_mutation(&mut mutation, Some((None, json!({"sequence": 42}))));
+        let mutation = serde_json::to_value(mutation).unwrap();
+        assert_eq!(mutation.get("target"), Some(&Value::Null));
+        assert_eq!(mutation["network_settings"]["sequence"], 42);
     }
 
     #[test]

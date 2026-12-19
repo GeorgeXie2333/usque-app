@@ -140,7 +140,9 @@ def snapshot_and_check(root: Path, snapshot: Path) -> dict:
     return {"legacy_recipe_sha256": old_hash, "candidate_recipe_sha256": current_hash}
 
 
-def run_worker(snapshot: Path, architecture: str, destination: Path) -> dict:
+def run_worker(
+    snapshot: Path, architecture: str, destination: Path, artifact_archive: Path | None = None
+) -> dict:
     result = subprocess.run(  # noqa: S603 -- this checked-in adapter and fixed arguments
         [
             sys.executable,
@@ -152,6 +154,7 @@ def run_worker(snapshot: Path, architecture: str, destination: Path) -> dict:
             architecture,
             "--destination",
             str(destination),
+            *(["--artifact-archive", str(artifact_archive)] if artifact_archive else []),
         ],
         capture_output=True,
         text=True,
@@ -196,7 +199,37 @@ def pinned_run(value: dict, trusted: bool) -> dict:
     return value
 
 
-def worker(snapshot: Path, architecture: str, destination: Path) -> dict:
+def archive_reader(gh, architecture: str, archive: Path):
+    """Supply only the pinned outer ZIP. Metadata and attestations stay online."""
+    artifact_id, digest = ARTIFACTS[architecture]
+    download = (
+        "api",
+        "--hostname",
+        "github.com",
+        f"repos/{package.REPOSITORY}/actions/artifacts/{artifact_id}/zip",
+    )
+    if not archive.is_file() or not 0 < archive.stat().st_size <= package.MAX_ARCHIVE_BYTES:
+        raise ValueError("Missing or oversized engine artifact archive")
+    if package.file_digest(archive) != digest:
+        raise ValueError("Local engine artifact does not match the approved archive")
+
+    def read(*args, output=None):
+        if output is None:
+            return gh(*args)
+        if args != download:
+            raise ValueError("Unexpected engine artifact download")
+        # The producer verifier hashes the copied bytes again before opening
+        # the ZIP and checks the inner package independently via GitHub.
+        with archive.open("rb") as source:
+            shutil.copyfileobj(source, output, 1024 * 1024)
+        return ""
+
+    return read
+
+
+def worker(
+    snapshot: Path, architecture: str, destination: Path, artifact_archive: Path | None = None
+) -> dict:
     # Use the exact historical, SHA-pinned verifier and its own original recipe.
     for name in ("flutter_windows_engine", "flutter_windows_engine_package"):
         sys.modules.pop(name, None)
@@ -217,6 +250,8 @@ def worker(snapshot: Path, architecture: str, destination: Path) -> dict:
             raise ValueError("Unexpected engine provenance lookup")
 
     legacy.api = pinned_api
+    if artifact_archive is not None:
+        legacy.gh = archive_reader(legacy.gh, architecture, artifact_archive)
     result = legacy.restore(architecture, destination)
     if (
         not result.get("restored")
@@ -230,13 +265,19 @@ def worker(snapshot: Path, architecture: str, destination: Path) -> dict:
     return result
 
 
-def restore(root: Path, architecture: str, destination: Path, commit: str) -> dict:
+def restore(
+    root: Path,
+    architecture: str,
+    destination: Path,
+    commit: str,
+    artifact_archive: Path | None = None,
+) -> dict:
     source_commit(root, commit)
     with tempfile.TemporaryDirectory(prefix="usque-legacy-engine-") as temporary:
         snapshot = Path(temporary) / "producer"
         snapshot.mkdir()
         compatibility = snapshot_and_check(root, snapshot)
-        result = run_worker(snapshot, architecture, destination)
+        result = run_worker(snapshot, architecture, destination, artifact_archive)
     result.update(compatibility)
     result.update(
         candidate_commit=commit, architecture=architecture, compatibility="reviewed-v0.3.4"
@@ -310,6 +351,12 @@ def main() -> int:
     for name in ("restore", "verify-staged", "verify-receipt", "worker"):
         command = commands.add_parser(name)
         command.add_argument("--architecture", choices=sorted(ARTIFACTS), required=True)
+        if name in ("restore", "worker"):
+            command.add_argument(
+                "--artifact-archive",
+                type=Path,
+                help="Original GitHub artifact ZIP. Online provenance checks are still required.",
+            )
         if name == "worker":
             command.add_argument("--snapshot", type=Path, required=True)
             command.add_argument("--destination", type=Path, required=True)
@@ -325,9 +372,13 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "worker":
-            result = worker(args.snapshot, args.architecture, args.destination)
+            result = worker(
+                args.snapshot, args.architecture, args.destination, args.artifact_archive
+            )
         elif args.command == "restore":
-            result = restore(engine.ROOT, args.architecture, args.destination, args.commit)
+            result = restore(
+                engine.ROOT, args.architecture, args.destination, args.commit, args.artifact_archive
+            )
         elif args.command == "verify-staged":
             result = verify_staged(
                 engine.ROOT, args.architecture, args.build_root, args.dll, args.commit

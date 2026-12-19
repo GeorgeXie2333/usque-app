@@ -367,6 +367,7 @@ impl WindowsVpnRuntime {
         cancellation: &CancellationToken,
         device: &WindowsDeviceOwner,
     ) -> Result<(), WindowsVpnError> {
+        self.applications.stop().await?;
         self.protection_committed |= self.target_committed;
         self.target_committed = false;
         // A requested live handoff owns its source protection even before an
@@ -477,6 +478,7 @@ impl WindowsVpnRuntime {
         }
         self.target_committed = target_is_committed(&prepared, self.operation_id);
         self.protection_committed |= self.target_committed;
+        self.applications = application::Slot::negotiated(&capabilities);
         self.connected_tun_probe_supported = capabilities.connected_endpoint_probe_leases;
         if cancellation.is_cancelled() {
             return Err(TransportError::TunnelClosed.into());

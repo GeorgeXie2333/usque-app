@@ -18,6 +18,11 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
 bytes.workspace = true
 clap.workspace = true
 ipnet.workspace = true
@@ -27,7 +32,7 @@ ring.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -40,7 +45,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_JobObjects", "Win32_Security_Isolation"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc.workspace = true
@@ -52,7 +57,6 @@ tokio = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-base64.workspace = true
 p256.workspace = true
 
 [lints]

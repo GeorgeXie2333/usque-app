@@ -28,6 +28,7 @@ Continuous connection behavior and control compatibility: [English technical ref
 | [Linux desktop](LINUX_DESKTOP.md) | Linux packages, keyring, service installation, recovery and validation limits / Linux 安装包、钥匙串、后台服务、恢复与验证范围 |
 | [Network Doctor](network-doctor.md) | Run checks, read results, and export a local report / 运行检查、理解结果与导出诊断 |
 | [Routing and Ads](ROUTING.md) | Configure DIRECT, REJECT, PROXY, exceptions and Ads / 配置分流动作、例外与广告拦截 |
+| [Desktop per-app routing](DESKTOP_PER_APP.md) | Windows session setup, supported programs, direct access and recovery / Windows 分应用代理、直连范围与恢复 |
 | [Direct DNS](encrypted-direct-dns.md) | Choose System, DoH or DoT and fill in resolver settings / 选择直连 DNS 模式与填写服务器配置 |
 | [WARP® exit DNS](WARP_DNS.md) | Configure Plain DNS, DoH or DoT inside the WARP tunnel / 配置 WARP 隧道内普通 DNS、DoH、DoT |
 | [MASQUE TLS fingerprint](TLS_FINGERPRINT.md) | Choose Chrome 155 (default) or unsafe for H2/H3 and apply the change / 选择并应用 H2、H3 的 Chrome 155（默认）或 unsafe 指纹 |
@@ -35,9 +36,11 @@ Continuous connection behavior and control compatibility: [English technical ref
 | [Chain proxy](CHAIN_PROXY.md) | OpenVPN, WireGuard, WARP via WireGuard, Proton VPN, VPN Gate, HTTP, SOCKS5: configure, select and apply / 导入、选用与应用 |
 | [Native Proton VPN](PROTON_VPN.md) | Guest/account setup, manual verification, renewal, and platform/protocol limits / 游客与账号准备、人工验证、续期及平台与协议边界 |
 | Proton VPN over MASQUE: [English](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) / [简体中文](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE-zh-CN) | Download a WireGuard configuration, import, apply, verify the exit and troubleshoot / 下载 WireGuard 配置、导入、应用、验证出口与排障 |
+| [WARP exit region](WARP_EXIT_REGION.md) | Choose and verify the WARP exit after a temporary helper disconnects / 通过临时节点建立连接，换路后核验 WARP 出口地区 |
 | [VPN Gate directory](VPN_GATE.md) | Manage the volunteer directory and favorites / 管理志愿服务器目录与收藏 |
 | [Experimental L4](L4_PROXY.md) | Enable TCP proxy mode and understand its traffic limits / 启用 TCP 代理模式及了解限制 |
-| [Experimental Zero Trust](ZERO_TRUST_EXPERIMENTAL.md) | Enrollment, unsupported features, and validation requirements / 实验性注册、限制与验证要求 |
+| [Experimental Zero Trust](ZERO_TRUST_EXPERIMENTAL.md) | Enrollment, local private routes, split DNS and optional Mesh reception / 实验性注册、私网路由、DNS 分流与可选的 Mesh 入站连接 |
+| [Cloudflare Tunnel hosting](CLOUDFLARE_TUNNEL.md) | Desktop host setup, exposure review, connector verification and recovery / 桌面共享、访问范围确认、组件校验与恢复 |
 | [Security policy](../SECURITY.md) | Private vulnerability reporting and supported versions / 私密漏洞报告与支持范围 |
 
 ## Develop and maintain / 开发与维护
@@ -98,6 +101,7 @@ Publication and optional protected-runner validation are explained in
 | Document | Read it for / 用途 |
 | --- | --- |
 | [Reliability invariants](reliability-invariants.md) | Append-only invariant identifiers and safety properties / 不可复用的标识与安全属性 |
+| [Memory management](MEMORY_IMPLEMENTATION.md) | Resource lifetimes, cache limits and regression checks / 资源回收、缓存上限与回归检查 |
 | [Network-quality metrics](network-quality-metrics.md) | Availability, counters, queue bounds, RTT, and PMTU / 指标语义与资源边界 |
 | [Network-quality IPC](network-quality-ipc.md) | Wire fields, compatibility, event coalescing, and UI samples / 协议字段、兼容性与采样 |
 | [Diagnostics and observability](diagnostics-observability.md) | Evidence sources, session recovery, retained timelines, logging and export limits / 证据来源、会话恢复、保留时间线、日志与导出限制 |
@@ -140,6 +144,8 @@ Common terms in these references:
 | [Implementation baseline](implementation-baseline.md) | PR-00 source, toolchain, and unavailable-lab baseline / PR-00 基线 |
 | [v0.3.0 readiness review](RELEASE_V0.3.0_READINESS.md) | Historical preparation review with its original source, checks and unavailable evidence / 保留当时源码、检查与缺失证据的历史发布准备审查 |
 | [MASQUE performance candidates](MASQUE_PERFORMANCE_VALIDATION.md) | Staged source candidates, checks, and unmeasured device results / 分阶段候选、检查与待测设备结果 |
+| [Memory investigation, 2026-12-16](MEMORY_INVESTIGATION_2026-12-16.md) | Connection lifetimes, Android observations, Flutter heap and implementation plan / 连接回收、Android 观察、Flutter 堆与分阶段实施方案 |
+| [Memory optimization study](MEMORY_OPTIMIZATION.md) | Windows allocation experiments, Android settings, GEO reuse, TCP buffers and validation plan / 内存占用实测、优化顺序与验证方案 |
 | [Network-quality acceptance](network-quality-acceptance.md) | PR-01–PR-12 implementation and test matrix, with later correction notice / 阶段验收及后续更正 |
 | [PMTU review and fixes](pmtu-path-fixes.md) | Candidate-specific defects, corrections, and regression results / 特定候选版本的修复记录 |
 | [Package size optimization](PACKAGE_SIZE_OPTIMIZATION.md) | Six-batch changes, exact package/payload measurements and validation limits / 分批优化、包体与载荷实测及验证限制 |

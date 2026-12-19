@@ -21,6 +21,8 @@ use usque_core::vpngate::{
 
 #[cfg(feature = "wireguard")]
 pub(crate) mod proton_https;
+mod tunnel;
+pub use tunnel::TunnelEdgeUdp;
 
 trait HttpsIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> HttpsIo for T {}
@@ -28,6 +30,7 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> HttpsIo for
 enum HttpsPurpose {
     General,
     Subscription,
+    TunnelComponent,
     #[cfg(feature = "wireguard")]
     WarpRegistration,
 }
@@ -41,10 +44,11 @@ pub struct InternalNetwork {
     #[cfg(feature = "wireguard")]
     probe_path: Option<crate::netstack::ActiveNetworkPath>,
     dialer: Arc<dyn TcpDialer>,
-    resolver: Option<Resolver>,
+    resolver: Option<Arc<Resolver>>,
     health: watch::Receiver<RuntimeHealth>,
     cancellation: CancellationToken,
     packet_channel: Option<(Channel, Ipv4Addr, Ipv6Addr)>,
+    pub(crate) direct_helper: Option<Arc<crate::exit_region::direct::Access>>,
 }
 
 /// Address races retain the same health, cancellation and private-network gate
@@ -270,7 +274,7 @@ impl InternalNetwork {
                 ipv4,
                 ipv6,
             }),
-            resolver: Some(
+            resolver: Some(Arc::new(
                 Resolver::new(
                     stack.channel.clone(),
                     ipv4,
@@ -281,10 +285,11 @@ impl InternalNetwork {
                 )
                 .with_final_exit(profile.chain_enabled(), stack.cancellation.clone())
                 .with_warp_dns(stack.warp_dns.clone()),
-            ),
+            )),
             health: stack.subscribe_health(),
             cancellation: stack.cancellation.clone(),
             packet_channel: Some((stack.channel.clone(), ipv4, ipv6)),
+            direct_helper: None,
         }
     }
     pub(crate) fn for_streams(
@@ -305,6 +310,7 @@ impl InternalNetwork {
             health,
             cancellation,
             packet_channel: None,
+            direct_helper: None,
         }
     }
     pub(crate) fn health(&self) -> watch::Receiver<RuntimeHealth> {
@@ -315,7 +321,7 @@ impl InternalNetwork {
         self.cancellation.cancelled().await;
     }
     pub(crate) fn supports_udp(&self) -> bool {
-        self.packet_channel.is_some()
+        self.packet_channel.is_some() || self.direct_helper.is_some()
     }
     #[cfg(feature = "wireguard")]
     pub(crate) fn probe_generation(&self) -> Option<(u64, Option<u64>)> {
@@ -371,7 +377,7 @@ impl InternalNetwork {
         self
     }
     pub(crate) fn with_resolver(mut self, resolver: Resolver) -> Self {
-        self.resolver = Some(resolver);
+        self.resolver = Some(Arc::new(resolver));
         self
     }
 
@@ -394,6 +400,9 @@ impl InternalNetwork {
         ipv6: Option<bool>,
         cancel: &CancellationToken,
     ) -> Result<Vec<SocketAddr>, DialError> {
+        if let Some(access) = &self.direct_helper {
+            return access.resolve(endpoint, ipv6, cancel).await;
+        }
         if let Some(address) = endpoint.address() {
             return Ok(vec![address]);
         }
@@ -422,6 +431,18 @@ impl InternalNetwork {
     ) -> Result<(TcpStream, SocketAddr), DialError> {
         let mut health = self.health.clone();
         let generation = self.control_generation().ok_or(DialError::Closed)?;
+        if let Some(access) = &self.direct_helper {
+            let addresses = access.resolve(endpoint, None, cancel).await?;
+            for address in addresses {
+                if let Ok(stream) = self
+                    .connect(TcpTarget::address(address), cancel, deadline, class)
+                    .await
+                {
+                    return Ok((stream, address));
+                }
+            }
+            return Err(DialError::Closed);
+        }
         let literal = endpoint.address();
         let resolution = match literal {
             Some(address) => CandidateResolution::from_addresses(vec![address.ip()]),
@@ -482,6 +503,12 @@ impl InternalNetwork {
         cancel: &CancellationToken,
         protocol: bool,
     ) -> Result<InternalUdp, DialError> {
+        if let Some(access) = &self.direct_helper {
+            return access
+                .udp(remote, cancel)
+                .await
+                .map(|udp| InternalUdp::Direct(Box::new(udp)));
+        }
         let (channel, ipv4, ipv6) = self.packet_channel.as_ref().ok_or(DialError::Closed)?;
         if !matches!(self.health_snapshot(), RuntimeHealth::Connected { .. }) {
             return Err(DialError::Closed);
@@ -817,7 +844,15 @@ impl InternalNetwork {
             limit,
             ipv6,
         } = options;
-        if limit == 0 || limit > MAX_DIRECTORY_BYTES {
+        let (max_bytes, timeout) = if purpose == HttpsPurpose::TunnelComponent {
+            (
+                tunnel::MAX_COMPONENT_BYTES,
+                std::time::Duration::from_secs(180),
+            )
+        } else {
+            (MAX_DIRECTORY_BYTES, RESPONSE_TIMEOUT)
+        };
+        if limit == 0 || limit > max_bytes {
             return Err(InternalHttpError::SizeLimit);
         }
         let uri: http::Uri = url.parse().map_err(|_| InternalHttpError::Protocol)?;
@@ -835,7 +870,7 @@ impl InternalNetwork {
             return Err(InternalHttpError::Protocol);
         }
         let connect_budget = match purpose {
-            HttpsPurpose::General => CONNECT_TIMEOUT,
+            HttpsPurpose::General | HttpsPurpose::TunnelComponent => CONNECT_TIMEOUT,
             HttpsPurpose::Subscription => std::time::Duration::from_secs(5),
             #[cfg(feature = "wireguard")]
             HttpsPurpose::WarpRegistration => std::time::Duration::from_secs(10),
@@ -850,7 +885,10 @@ impl InternalNetwork {
                         cancel,
                         connect_deadline,
                         ipv6,
-                        purpose == HttpsPurpose::Subscription,
+                        matches!(
+                            purpose,
+                            HttpsPurpose::Subscription | HttpsPurpose::TunnelComponent
+                        ),
                     )
                     .await?;
                 tracing::debug!(
@@ -869,6 +907,10 @@ impl InternalNetwork {
                 let config = rustls::ClientConfig::builder()
                     .with_root_certificates(roots)
                     .with_no_client_auth();
+                // A loopback test may trust its own short-lived CA within
+                // just this task. Production always uses the WebPKI root set.
+                #[cfg(test)]
+                let config = FIXTURE_HTTPS_TLS.try_with(Clone::clone).unwrap_or(config);
                 let server_host = host
                     .strip_prefix('[')
                     .and_then(|s| s.strip_suffix(']'))
@@ -909,7 +951,12 @@ impl InternalNetwork {
                 .header(http::header::ACCEPT_ENCODING, "identity")
                 .header(
                     http::header::CONNECTION,
-                    if matches!(purpose, HttpsPurpose::General | HttpsPurpose::Subscription) {
+                    if matches!(
+                        purpose,
+                        HttpsPurpose::General
+                            | HttpsPurpose::Subscription
+                            | HttpsPurpose::TunnelComponent
+                    ) {
                         "close"
                     } else {
                         "Keep-Alive"
@@ -988,7 +1035,7 @@ impl InternalNetwork {
             biased;
             _ = cancel.cancelled() => Err(InternalHttpError::Cancelled),
             _ = self.cancellation.cancelled() => Err(InternalHttpError::Cancelled),
-            result = tokio::time::timeout(RESPONSE_TIMEOUT, request) => result.map_err(|_| InternalHttpError::Timeout)?,
+            result = tokio::time::timeout(timeout, request) => result.map_err(|_| InternalHttpError::Timeout)?,
         }
     }
 
@@ -1071,7 +1118,70 @@ impl InternalNetwork {
     }
 }
 
-pub(crate) struct InternalUdp {
+pub(crate) enum InternalUdp {
+    Stack(Box<StackUdp>),
+    Direct(Box<crate::exit_region::direct::Udp>),
+}
+
+impl InternalUdp {
+    fn local_addr(&self) -> SocketAddr {
+        match self {
+            Self::Stack(udp) => udp.socket.local_addr(),
+            Self::Direct(udp) => udp.local,
+        }
+    }
+
+    fn new(
+        socket: UdpSocket,
+        remote: SocketAddr,
+        parent: &CancellationToken,
+        fragments: Option<RawSocket>,
+    ) -> Self {
+        Self::Stack(Box::new(StackUdp::new(socket, remote, parent, fragments)))
+    }
+
+    pub(crate) async fn shutdown(&mut self) {
+        if let Self::Stack(udp) = self {
+            udp.shutdown().await;
+        }
+    }
+
+    #[cfg(any(test, feature = "wireguard"))]
+    pub(crate) async fn send(&self, packet: &[u8]) -> Result<(), DialError> {
+        if packet.len() > crate::chain_udp::MAX_PAYLOAD {
+            return Err(DialError::Protocol);
+        }
+        self.send_owned(Bytes::copy_from_slice(packet)).await
+    }
+    pub(crate) async fn send_owned(&self, packet: Bytes) -> Result<(), DialError> {
+        match self {
+            Self::Stack(udp) => udp.send_owned(packet).await,
+            Self::Direct(udp) => udp.send(&packet).await,
+        }
+    }
+    pub(crate) async fn send_batch(
+        &self,
+        packets: &mut std::collections::VecDeque<Bytes>,
+    ) -> Result<(), DialError> {
+        match self {
+            Self::Stack(udp) => udp.send_batch(packets).await,
+            Self::Direct(udp) => {
+                while let Some(data) = packets.pop_front() {
+                    udp.send(&data).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+    pub(crate) async fn recv(&self) -> Result<Bytes, DialError> {
+        match self {
+            Self::Stack(udp) => udp.recv().await,
+            Self::Direct(udp) => udp.receive().await,
+        }
+    }
+}
+
+pub(crate) struct StackUdp {
     socket: Arc<UdpSocket>,
     remote: SocketAddr,
     cancellation: CancellationToken,
@@ -1079,7 +1189,7 @@ pub(crate) struct InternalUdp {
     received: tokio::sync::Mutex<mpsc::Receiver<Result<Bytes, DialError>>>,
     readers: Vec<AbortOnDropHandle<()>>,
 }
-impl InternalUdp {
+impl StackUdp {
     fn new(
         socket: UdpSocket,
         remote: SocketAddr,
@@ -1145,13 +1255,13 @@ impl InternalUdp {
             readers,
         }
     }
-    #[cfg(any(test, feature = "wireguard"))]
-    pub(crate) async fn send(&self, packet: &[u8]) -> Result<(), DialError> {
-        if packet.len() > crate::chain_udp::MAX_PAYLOAD {
-            return Err(DialError::Protocol);
+    pub(crate) async fn shutdown(&mut self) {
+        self.cancellation.cancel();
+        for reader in self.readers.drain(..) {
+            let _ = reader.await;
         }
-        self.send_owned(Bytes::copy_from_slice(packet)).await
     }
+
     /// Submit only packets which are ready now. Private IPv6 fragments use
     /// their raw socket in sequence, never crossing a normal UDP submission.
     pub(crate) async fn send_batch(
@@ -1224,7 +1334,7 @@ impl InternalUdp {
         }
     }
 }
-impl Drop for InternalUdp {
+impl Drop for StackUdp {
     fn drop(&mut self) {
         self.cancellation.cancel();
         self.readers.clear();
@@ -1306,7 +1416,7 @@ mod catalogue_tests {
                 Ipv6Addr::UNSPECIFIED,
             ));
             let receiver = network.bind_protocol_udp(a, &cancel).await.unwrap();
-            let destination = receiver.socket.local_addr();
+            let destination = receiver.local_addr();
             let sender = UdpSocket::bind(left_channel, a).await.unwrap();
             for sequence in 0..count {
                 let mut payload = vec![0x5a; size];
@@ -1681,4 +1791,9 @@ mod catalogue_tests {
             Err(SubscriptionFetchError::Timeout)
         );
     }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static FIXTURE_HTTPS_TLS: rustls::ClientConfig;
 }

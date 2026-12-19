@@ -12,6 +12,8 @@ import '../widgets/animated_index_stack.dart';
 import '../widgets/controller_selector.dart';
 import '../widgets/desktop_shortcuts.dart';
 import '../widgets/section_navigator.dart';
+import '../widgets/tv_input_scope.dart';
+import '../widgets/tv_shell_navigation.dart';
 import '../widgets/usque_logo.dart';
 import 'diagnostics_screen.dart';
 import 'home_screen.dart';
@@ -622,6 +624,76 @@ class _ShellScreenState extends State<ShellScreen> {
             final useRail = constraints.maxWidth >= ShellScreen.railBreakpoint;
             final extended =
                 constraints.maxWidth >= ShellScreen.extendedBreakpoint;
+            final tv = TvInputScope.enabled(context);
+            Widget destinationIcon(int index) {
+              final icon = Icon(_icons[sections[index]]);
+              return tv ? TvRailIcon(icon) : icon;
+            }
+
+            Widget rail(ValueChanged<int> onSelected) => NavigationRail(
+              extended: extended,
+              scrollable: true,
+              minWidth: _railMinWidth,
+              minExtendedWidth: _railMinExtendedWidth,
+              selectedIndex: selected,
+              onDestinationSelected: onSelected,
+              labelType: extended
+                  ? NavigationRailLabelType.none
+                  : NavigationRailLabelType.all,
+              leading: _RailLeading(extended: extended),
+              destinations: List<NavigationRailDestination>.generate(
+                labels.length,
+                (index) => NavigationRailDestination(
+                  icon: Tooltip(
+                    message: fullLabels[index],
+                    excludeFromSemantics: true,
+                    child: destinationIcon(index),
+                  ),
+                  selectedIcon: Tooltip(
+                    message: fullLabels[index],
+                    excludeFromSemantics: true,
+                    child: destinationIcon(index),
+                  ),
+                  label: Tooltip(
+                    key: _destinationKeys[sections[index]],
+                    message: fullLabels[index],
+                    excludeFromSemantics: true,
+                    child: Text(labels[index]),
+                  ),
+                  padding: _destinationPadding,
+                ),
+              ),
+            );
+
+            if (tv) {
+              return Scaffold(
+                body: SafeArea(
+                  bottom: false,
+                  child: TvShellNavigation(
+                    selected: selected,
+                    count: sections.length,
+                    destination: (index) => Focus.of(
+                      _destinationKeys[sections[index]]!.currentContext!,
+                      createDependency: false,
+                    ),
+                    railBuilder: rail,
+                    onSelect: (index) => _selectSection(sections[index]),
+                    atRoot: () =>
+                        !_changingSection &&
+                        !_subpageOpen.contains(section) &&
+                        !(_sectionNavigators[section]
+                                ?.currentState
+                                ?.popupOpen ??
+                            false),
+                    child: AnimatedIndexStack(
+                      index: selected,
+                      duration: Duration.zero,
+                      children: pages,
+                    ),
+                  ),
+                ),
+              );
+            }
             final scaffold = Scaffold(
               body: SafeArea(
                 bottom: false,
@@ -632,41 +704,8 @@ class _ShellScreenState extends State<ShellScreen> {
                         canRequestFocus: false,
                         onKeyEvent: (_, event) =>
                             _handleNavigationKey(event, vertical: true),
-                        child: NavigationRail(
-                          extended: extended,
-                          scrollable: true,
-                          minWidth: _railMinWidth,
-                          minExtendedWidth: _railMinExtendedWidth,
-                          selectedIndex: selected,
-                          onDestinationSelected: (index) =>
-                              unawaited(_selectSection(sections[index])),
-                          labelType: extended
-                              ? NavigationRailLabelType.none
-                              : NavigationRailLabelType.all,
-                          leading: _RailLeading(extended: extended),
-                          destinations:
-                              List<NavigationRailDestination>.generate(
-                                labels.length,
-                                (index) => NavigationRailDestination(
-                                  icon: Tooltip(
-                                    message: fullLabels[index],
-                                    excludeFromSemantics: true,
-                                    child: Icon(_icons[sections[index]]),
-                                  ),
-                                  selectedIcon: Tooltip(
-                                    message: fullLabels[index],
-                                    excludeFromSemantics: true,
-                                    child: Icon(_icons[sections[index]]),
-                                  ),
-                                  label: Tooltip(
-                                    key: _destinationKeys[sections[index]],
-                                    message: fullLabels[index],
-                                    excludeFromSemantics: true,
-                                    child: Text(labels[index]),
-                                  ),
-                                  padding: _destinationPadding,
-                                ),
-                              ),
+                        child: rail(
+                          (index) => unawaited(_selectSection(sections[index])),
                         ),
                       ),
                       VerticalDivider(

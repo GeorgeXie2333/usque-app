@@ -17,6 +17,7 @@ import '../widgets/common.dart';
 import '../widgets/desktop_shortcuts.dart';
 import '../widgets/endpoint_subscription_dialog.dart';
 import '../widgets/endpoint_subscriptions_view.dart';
+import '../widgets/exit_region.dart';
 import '../widgets/profiles_status.dart';
 import '../widgets/proton_vpn_panel.dart' show loadCachedProtonServers;
 import '../widgets/usque_dialog.dart';
@@ -276,7 +277,9 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
     return [
       _SceneFact(
         icon: profile.chainEnabled ? LucideIcons.route : LucideIcons.globe,
-        label: profile.chainEnabled
+        label: profile.regionEnabled
+            ? regionLabel(strings, profile.exitRegion)
+            : profile.chainEnabled
             ? scenarioValueLabel(
                 strings,
                 scene.settings.values,
@@ -394,7 +397,9 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                 : theme.colorScheme.onSurfaceVariant,
           ),
           child: ExcludeSemantics(
-            child: profile.chainEnabled
+            child: profile.regionEnabled
+                ? const Icon(LucideIcons.mapPin, size: 24)
+                : profile.chainEnabled
                 ? ChainSourceIcon(source: profile.chainSource)
                 : const Icon(LucideIcons.cloud, size: 24),
           ),
@@ -1324,7 +1329,20 @@ Future<bool> _previewAndUseScenario(
   bool canPresent() => app.section == section && (route?.isCurrent ?? true);
   final preview = await load();
   if (preview == null || !context.mounted || !canPresent()) return false;
+  final enablingRegion =
+      scenarioMap(preview.targetSettings['exit_region'])['enabled'] == true;
+  final appliedRegion = scenarioMap(preview.appliedSettings?['exit_region']);
+  final previousRegion = appliedRegion['enabled'] == true
+      ? ExitRegionSettings.fromMap(appliedRegion)
+      : app.activeProfile.exitRegion;
+  final leavingRegion = !enablingRegion && previousRegion?.enabled == true;
+  if (enablingRegion && app.engineCapabilities?.exitRegion != true) {
+    app.scenarios.previewUnavailable();
+    return false;
+  }
   if (direct &&
+      !enablingRegion &&
+      !leavingRegion &&
       preview.applyKind == 'select' &&
       !preview.accountChanged &&
       !preview.killSwitchOutputRemoved &&
@@ -1429,6 +1447,34 @@ Future<bool> _previewAndUseScenario(
               tone: impact.tone,
               message: strings.get(impact.key),
             ),
+            if (enablingRegion || leavingRegion) ...[
+              const SizedBox(height: 12),
+              WarningBanner(
+                title: strings.get('region_title'),
+                message: leavingRegion
+                    ? '${regionLabel(strings, previousRegion)} → ${strings.get('off')}'
+                    : [
+                        if (app.activeProfile.chainEnabled)
+                          replaceChainHint(strings),
+                        regionRuntimeHint(
+                          strings,
+                          app.activeProfile.copyWith(
+                            transport:
+                                switch (preview.targetSettings['transport']) {
+                                  'http2' => TransportPolicy.http2,
+                                  'http3' => TransportPolicy.http3,
+                                  _ => TransportPolicy.automatic,
+                                },
+                          ),
+                        ),
+                        if (scenarioMap(
+                              preview.targetSettings['exit_region'],
+                            )['direct'] ==
+                            true)
+                          strings.get('region_direct_warning'),
+                      ].join('\n'),
+              ),
+            ],
             if (preview.killSwitchOutputRemoved) ...[
               const SizedBox(height: 12),
               WarningBanner(
@@ -1568,6 +1614,7 @@ String scenarioFieldLabel(AppStrings strings, String field) =>
       'proxy.dns_servers' => 'dns',
       'proxy.system_proxy' => 'home_system_proxy',
       'vpn_gate' || 'chain_exit' => 'scenario_exit',
+      'exit_region' => 'region_title',
       _ => 'scenario_connection',
     });
 
@@ -1583,47 +1630,130 @@ const _managedScenarioFields = {
   'ip_policy',
   'vpn_gate',
   'chain_exit',
+  'exit_region',
 };
 
 final _protonNameCaches = Expando<_ScenarioProtonNames>();
 
 class _ScenarioProtonNames {
-  final requests = <String, Future<Map<String, String>>>{};
+  final _profiles = <String, _ProfileServerNames>{};
+
   Future<Map<String, String>> get(
     AppController app,
     String profileId,
     String revision,
+    Set<String> ids,
   ) {
-    final key = '$profileId:$revision:${app.chainLibraryRevision}';
-    final existing = requests[key];
-    if (existing != null) return existing;
-    while (requests.length >= 32) {
-      requests.remove(requests.keys.first);
+    final library = app.chainLibraryRevision;
+    final existing = _profiles.remove(profileId);
+    final entry =
+        existing != null &&
+            existing.revision == revision &&
+            existing.library == library
+        ? existing
+        : _ProfileServerNames(revision, library);
+    _profiles[profileId] = entry;
+    if (_profiles.length > 32) _profiles.remove(_profiles.keys.first);
+    return entry.lookup(
+      app,
+      profileId,
+      ids,
+      () =>
+          app.uiVisible &&
+          app.chainLibraryRevision == library &&
+          identical(_profiles[profileId], entry),
+    );
+  }
+}
+
+/// Share one paginated read per profile revision. Collect new misses for the
+/// next pass without changing the filter halfway through the current pass.
+class _ProfileServerNames {
+  _ProfileServerNames(this.revision, this.library);
+
+  static const _limit = 64;
+  final String revision;
+  final int library;
+  final _recent = <String, String>{};
+  final _waiting = <String>{};
+  Future<Set<String>>? _reading;
+
+  Future<Map<String, String>> lookup(
+    AppController app,
+    String profileId,
+    Set<String> ids,
+    bool Function() isCurrent,
+  ) async {
+    final names = <String, String>{};
+    final missing = ids.toSet();
+    void collect(Iterable<String> checked) {
+      for (final id in checked) {
+        if (!ids.contains(id)) continue;
+        missing.remove(id);
+        final key = 'proton:$profileId:$id';
+        final name = _recent.remove(id);
+        if (name == null) {
+          names.remove(key);
+        } else {
+          _recent[id] = name;
+          names[key] = name;
+        }
+      }
     }
-    final result = () async {
+
+    collect(ids.where(_recent.containsKey));
+    while (missing.isNotEmpty) {
+      if (!isCurrent()) return {};
+      for (final id in missing) {
+        if (_waiting.length >= _limit) break;
+        _waiting.add(id);
+      }
+      final checked = await (_reading ??= _read(app, profileId, isCurrent));
+      if (!isCurrent()) return {};
+      collect(checked);
+    }
+    return names;
+  }
+
+  Future<Set<String>> _read(
+    AppController app,
+    String profileId,
+    bool Function() isCurrent,
+  ) async {
+    // Revalidate retained names in the same snapshot as the new ones.
+    final ids = {..._recent.keys, ..._waiting};
+    _waiting.clear();
+    while (ids.length > _limit) {
+      ids.remove(ids.first);
+    }
+    try {
       final nodes = await loadCachedProtonServers(
         app,
         profileId,
-        isCurrent: () => app.uiVisible,
+        isCurrent: isCurrent,
+        selectedIds: ids,
       );
-      return <String, String>{
-        for (final node in nodes)
-          if (node['id'] is String && node['name'] is String)
-            'proton:$profileId:${node['id']}': node['name'] as String,
-      };
-    }();
-    requests[key] = result;
-    unawaited(
-      result.then<void>(
-        (value) {
-          if (value.isEmpty) requests.remove(key);
-        },
-        onError: (Object _) {
-          requests.remove(key);
-        },
-      ),
-    );
-    return result;
+      if (!isCurrent()) {
+        _waiting.clear();
+      } else {
+        final found = <String, String>{
+          for (final node in nodes)
+            if (node['id'] is String && node['name'] is String)
+              node['id'] as String: node['name'] as String,
+        };
+        _recent.clear();
+        for (final id in ids) {
+          if (found[id] case final name?) _recent[id] = name;
+        }
+      }
+      return ids;
+    } on Object {
+      _waiting.clear();
+      rethrow;
+    } finally {
+      _waiting.removeAll(ids);
+      _reading = null;
+    }
   }
 }
 
@@ -1644,6 +1774,7 @@ Future<Map<String, String>> scenarioExitNames(
   }
   final cache = _protonNameCaches[app] ??= _ScenarioProtonNames();
   final profiles = <String, String>{};
+  final serverIds = <String, Set<String>>{};
   for (final value in settings) {
     final exit = scenarioMap(value['chain_exit']);
     if (exit['source'] == 'proton_vpn' &&
@@ -1651,12 +1782,21 @@ Future<Map<String, String>> scenarioExitNames(
         exit['revision'] is String &&
         exit['proton_server_id'] is String &&
         (exit['proton_server_id'] as String).isNotEmpty) {
-      profiles[exit['profile_id'] as String] = exit['revision'] as String;
+      final id = exit['profile_id'] as String;
+      profiles[id] = exit['revision'] as String;
+      (serverIds[id] ??= <String>{}).add(exit['proton_server_id'] as String);
     }
   }
   for (final profile in profiles.entries) {
     try {
-      names.addAll(await cache.get(app, profile.key, profile.value));
+      names.addAll(
+        await cache.get(
+          app,
+          profile.key,
+          profile.value,
+          serverIds[profile.key]!,
+        ),
+      );
     } on Object {
       /* Keep a visible unavailable label; never show a raw server ID. */
     }
@@ -1720,6 +1860,16 @@ String scenarioValueLabel(
     )[field.split('.').last];
   } else {
     value = settings[field];
+  }
+  if (field == 'exit_region') {
+    if (value is! Map || value['enabled'] != true) return strings.get('off');
+    final region = ExitRegionSettings.fromMap(value);
+    final name = exitNames[region.custom?.profileId];
+    return [
+      regionLabel(strings, region),
+      ?name,
+      if (region.direct) strings.get('region_direct'),
+    ].join(' · ');
   }
   if (field == 'endpoint.subscription_id') {
     if (value == null) return strings.get('off');

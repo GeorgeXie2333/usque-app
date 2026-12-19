@@ -25,6 +25,9 @@ use crate::split_dns::{
 };
 use crate::stack_tcp::OnceListener;
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod restricted;
+
 const GATEWAY_IPV4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 const GATEWAY_IPV6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
 const FIRST_DYNAMIC_PORT: u16 = 49_152;
@@ -61,6 +64,9 @@ struct ReverseKey {
 struct Mapping {
     id: u64,
     gateway: SocketAddr,
+    // The ordinary gateway uses the original client. A restricted stack
+    // assigns each reservation a private, non-repeating return endpoint.
+    stack_client: SocketAddr,
     network_generation: Option<u64>,
     cancel: CancellationToken,
     last_seen: Instant,
@@ -107,9 +113,11 @@ struct NatTable {
     reverse: HashMap<ReverseKey, FlowKey>,
     ports: HashMap<PortKey, u64>,
     udp_flows: usize,
+    expired_udp: u64,
     next_port: u16,
     next_id: u64,
     last_sweep: Instant,
+    last_udp_tick: Instant,
 }
 
 impl Default for NatTable {
@@ -119,9 +127,11 @@ impl Default for NatTable {
             reverse: HashMap::new(),
             ports: HashMap::new(),
             udp_flows: 0,
+            expired_udp: 0,
             next_port: FIRST_DYNAMIC_PORT,
             next_id: 1,
             last_sweep: Instant::now(),
+            last_udp_tick: Instant::now(),
         }
     }
 }
@@ -148,8 +158,21 @@ impl NatTable {
         network_generation: Option<u64>,
         parent: &CancellationToken,
     ) -> Option<Mapping> {
+        let client = flow.client;
+        self.reserve_as(flow, client, network_generation, parent)
+    }
+
+    fn reserve_as(
+        &mut self,
+        flow: FlowKey,
+        stack_client: SocketAddr,
+        network_generation: Option<u64>,
+        parent: &CancellationToken,
+    ) -> Option<Mapping> {
         self.sweep_if_needed();
-        if self.forward.len() >= MAX_DIRECT_FLOWS
+        if stack_client.is_ipv4() != flow.client.is_ipv4()
+            || stack_client.port() == 0
+            || self.forward.len() >= MAX_DIRECT_FLOWS
             || flow.protocol == 17 && self.udp_flows >= MAX_DIRECT_UDP_FLOWS
         {
             return None;
@@ -163,6 +186,7 @@ impl NatTable {
         let mapping = Mapping {
             id,
             gateway,
+            stack_client,
             network_generation,
             cancel: parent.child_token(),
             last_seen: Instant::now(),
@@ -179,7 +203,7 @@ impl NatTable {
             ReverseKey {
                 protocol: flow.protocol,
                 gateway,
-                client: flow.client,
+                client: stack_client,
             },
             flow.clone(),
         );
@@ -198,8 +222,20 @@ impl NatTable {
             client: SocketAddr::new(packet.destination, packet.destination_port),
         };
         let flow = self.reverse.get(&key)?.clone();
-        self.forward.get_mut(&flow)?.last_seen = Instant::now();
+        let mapping = self.forward.get_mut(&flow)?;
+        if mapping.stack_client != key.client || mapping.gateway != key.gateway {
+            return None;
+        }
+        mapping.last_seen = Instant::now();
         Some(flow)
+    }
+
+    fn mark_admitted(&mut self, flow: &FlowKey, id: u64, now: Instant) {
+        if let Some(mapping) = self.forward.get_mut(flow)
+            && mapping.id == id
+        {
+            mapping.last_seen = now;
+        }
     }
 
     fn remove_if(&mut self, flow: &FlowKey, id: u64) {
@@ -220,7 +256,7 @@ impl NatTable {
         self.reverse.remove(&ReverseKey {
             protocol: flow.protocol,
             gateway: mapping.gateway,
-            client: flow.client,
+            client: mapping.stack_client,
         });
         self.ports.remove(&PortKey {
             protocol: flow.protocol,
@@ -251,20 +287,43 @@ impl NatTable {
         None
     }
 
+    // A quiet UDP mapping has no new packets to trigger the ordinary sweep.
+    // Leave its TCP neighbours and the packet-driven clock untouched.
+    fn retire_idle_udp(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.last_udp_tick) < SWEEP_INTERVAL {
+            return;
+        }
+        self.last_udp_tick = now;
+        if self.udp_flows == 0 {
+            return;
+        }
+        self.remove_expired(now, true);
+    }
+
     fn sweep_if_needed(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.last_sweep) < SWEEP_INTERVAL {
             return;
         }
         self.last_sweep = now;
+        self.remove_expired(now, false);
+    }
+
+    fn remove_expired(&mut self, now: Instant, udp_only: bool) {
         let stale = self
             .forward
             .iter()
-            .filter(|(_, mapping)| now.duration_since(mapping.last_seen) >= FLOW_IDLE_TIMEOUT)
-            .map(|(flow, _)| flow.clone())
+            .filter(|(flow, mapping)| {
+                (!udp_only || flow.protocol == 17)
+                    && now.saturating_duration_since(mapping.last_seen) >= FLOW_IDLE_TIMEOUT
+            })
+            .map(|(flow, mapping)| (flow.clone(), mapping.id))
             .collect::<Vec<_>>();
-        for flow in stale {
-            self.remove(&flow);
+        for (flow, id) in stale {
+            if flow.protocol == 17 {
+                self.expired_udp = self.expired_udp.saturating_add(1);
+            }
+            self.remove_if(&flow, id);
         }
     }
 
@@ -276,6 +335,22 @@ impl NatTable {
         self.reverse.clear();
         self.ports.clear();
         self.udp_flows = 0;
+    }
+}
+
+/// Only the ordinary router can return an unsuccessful DIRECT attempt to
+/// MASQUE. A dedicated ingress must never reuse this fallback contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GatewayDisposition {
+    Tunnel,
+    DirectFailed,
+    Accepted,
+    Rejected,
+}
+
+impl GatewayDisposition {
+    pub(crate) fn legacy_tunnel(self) -> bool {
+        matches!(self, Self::Tunnel | Self::DirectFailed)
     }
 }
 
@@ -298,11 +373,47 @@ pub(crate) struct DirectGatewayRouter {
     dns_hints: Arc<DnsRouteCache>,
     rejection_tx: mpsc::Sender<Bytes>,
     rejector: crate::routing_reject::RoutingRejector,
-    #[cfg(test)]
     tcp_metrics: ts_netstack_smoltcp::netcore::TcpBufferMetrics,
+    last_memory_sample: Option<Instant>,
 }
 
 impl DirectGatewayRouter {
+    pub(crate) fn tick_idle_udp(&mut self) {
+        if self.channel.is_none() || self.cancellation.is_cancelled() {
+            return;
+        }
+        let now = Instant::now();
+        let (udp_flows, expired_udp) = {
+            let Ok(mut flows) = self.flows.lock() else {
+                return;
+            };
+            flows.retire_idle_udp(now);
+            (flows.udp_flows, flows.expired_udp)
+        };
+        if tracing::enabled!(tracing::Level::DEBUG)
+            && self
+                .last_memory_sample
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(10))
+        {
+            self.last_memory_sample = Some(now);
+            let tcp = self.tcp_metrics.snapshot();
+            tracing::debug!(
+                udp_flows,
+                expired_udp,
+                active_udp_tasks = self
+                    .diagnostics
+                    .active_udp_tasks
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                preferred_tcp_sockets = tcp.preferred_sockets,
+                fallback_tcp_sockets = tcp.fallback_sockets,
+                pending_tcp_closes = tcp.pending_closes,
+                total_tcp_buffer_bytes = tcp.total_bytes,
+                rejected_tcp_sockets = tcp.rejected_sockets,
+                "DIRECT memory counters"
+            );
+        }
+    }
+
     #[cfg(test)]
     pub(crate) async fn start(
         profile: &Profile,
@@ -349,7 +460,8 @@ impl DirectGatewayRouter {
         // A pushed resolver may be inside a LAN bypass. Publish our synthetic
         // DNS address to the OS and forward its queries inside the final stack.
         let gate_dns = profile.frontends.tunnel
-            && (profile.uses_encrypted_warp_dns()
+            && (!profile.private_network.is_empty()
+                || profile.uses_encrypted_warp_dns()
                 || (profile.chain_enabled()
                     && (profile.dns_mode == usque_core::DnsMode::Tunnel
                         || profile.custom_chain().is_some())));
@@ -389,14 +501,14 @@ impl DirectGatewayRouter {
                     dns_hints: Arc::new(DnsRouteCache::default()),
                     rejection_tx,
                     rejector: Default::default(),
-                    #[cfg(test)]
                     tcp_metrics: Default::default(),
+                    last_memory_sample: None,
                 },
                 incoming_rx,
             ));
         }
 
-        let (config, _tcp_metrics) = direct_netstack_config(profile);
+        let (config, tcp_metrics) = direct_netstack_config(profile);
         let (stack, pipe) = bounded_piped(config);
         let channel = stack.command_channel();
         let stack_task = stack.spawn_tokio();
@@ -494,15 +606,19 @@ impl DirectGatewayRouter {
                 dns_hints,
                 rejection_tx,
                 rejector: Default::default(),
-                #[cfg(test)]
-                tcp_metrics: _tcp_metrics,
+                tcp_metrics,
+                last_memory_sample: None,
             },
             incoming_rx,
         ))
     }
 
-    /// Returns true when the packet was consumed by the direct gateway.
+    #[cfg(test)]
     pub(crate) async fn route_outgoing(&mut self, packet: &mut BytesMut) -> bool {
+        !self.route_packet(packet).await.legacy_tunnel()
+    }
+
+    pub(crate) async fn route_packet(&mut self, packet: &mut BytesMut) -> GatewayDisposition {
         let parsed = NatPacket::parse(packet);
         let network_generation = self.protector.network_generation();
         let routing = self.policy.freeze_routing();
@@ -527,7 +643,7 @@ impl DirectGatewayRouter {
             if let Some(reply) = self.rejector.reply(packet) {
                 try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
             }
-            return true;
+            return GatewayDisposition::Rejected;
         }
         let worker_failed = self
             .stack_task
@@ -538,12 +654,12 @@ impl DirectGatewayRouter {
                 .as_ref()
                 .is_some_and(JoinHandle::is_finished);
         let Some(parsed) = parsed else {
-            return false;
+            return GatewayDisposition::Tunnel;
         };
         if !matches!(parsed.protocol, 6 | 17)
             || parsed.source.is_ipv4() != parsed.destination.is_ipv4()
         {
-            return false;
+            return GatewayDisposition::Tunnel;
         }
         let split_dns_client = self.split_dns.is_some() && is_split_dns_client_packet(&parsed);
         let route = if existing.is_some() {
@@ -559,7 +675,7 @@ impl DirectGatewayRouter {
             if let Some(reply) = self.rejector.reply(packet) {
                 try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
             }
-            return true;
+            return GatewayDisposition::Rejected;
         }
         if !split_dns_client
             && route == GeoRoute::Direct
@@ -574,7 +690,7 @@ impl DirectGatewayRouter {
             if let Some(reply) = self.rejector.reply(packet) {
                 try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
             }
-            return true;
+            return GatewayDisposition::Rejected;
         }
         // Unsupported destinations cannot acquire a physical-egress lease.
         // Keep the existing tunnel fallback without repeatedly authenticating
@@ -596,7 +712,7 @@ impl DirectGatewayRouter {
                 if let Some(reply) = self.rejector.reply(packet) {
                     try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
                 }
-                return true;
+                return GatewayDisposition::Rejected;
             }
             // Never let an Engine-internal DNS query fall through into MASQUE
             // if its local listener or packet pump has failed.
@@ -604,31 +720,39 @@ impl DirectGatewayRouter {
                 self.diagnostics
                     .record_fallback(DirectFallbackReason::WorkerFailed);
             }
-            return split_dns_client;
+            return if split_dns_client {
+                GatewayDisposition::Rejected
+            } else if route == GeoRoute::Direct {
+                GatewayDisposition::DirectFailed
+            } else {
+                GatewayDisposition::Tunnel
+            };
         }
         let Some(channel) = self.channel.as_ref() else {
             if !split_dns_client && route == GeoRoute::Direct {
                 self.diagnostics
                     .record_fallback(DirectFallbackReason::Unavailable);
+                return GatewayDisposition::DirectFailed;
             }
-            return false;
+            return GatewayDisposition::Tunnel;
         };
         let Some(stack_incoming) = self.stack_incoming.as_ref() else {
             if !split_dns_client && route == GeoRoute::Direct {
                 self.diagnostics
                     .record_fallback(DirectFallbackReason::Unavailable);
+                return GatewayDisposition::DirectFailed;
             }
-            return false;
+            return GatewayDisposition::Tunnel;
         };
         if split_dns_client {
             stack_incoming.send_async(packet).await;
             self.counters.record_sent(packet.len());
-            return true;
+            return GatewayDisposition::Accepted;
         }
         // A prepared DNS listener does not authorize physical packet egress.
         // Keep the original TUN protection boundary after a hot attachment.
         if route != GeoRoute::Direct {
-            return false;
+            return GatewayDisposition::Tunnel;
         }
         if !self.protector.tun_direct_available() {
             return self.fallback(DirectFallbackReason::Unavailable);
@@ -693,7 +817,7 @@ impl DirectGatewayRouter {
                 if let Some(reply) = self.rejector.reply(packet) {
                     try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
                 }
-                return true;
+                return GatewayDisposition::Rejected;
             }
             return self.fallback(DirectFallbackReason::SetupFailed);
         }
@@ -705,7 +829,7 @@ impl DirectGatewayRouter {
                 if let Some(reply) = self.rejector.reply(packet) {
                     try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
                 }
-                return true;
+                return GatewayDisposition::Rejected;
             }
             return self.fallback(DirectFallbackReason::RewriteFailed);
         }
@@ -713,16 +837,24 @@ impl DirectGatewayRouter {
             self.spawn_flow(flow.clone(), mapping.clone(), socket);
         }
         stack_incoming.send_async(packet).await;
+        // A slow authorization or a full pipe can span a maintenance tick.
+        // Avoid taking a second lock for normal packets on established flows.
+        if flow.protocol == 17
+            && (reservation.is_some() || mapping.last_seen.elapsed() >= SWEEP_INTERVAL)
+            && let Ok(mut flows) = self.flows.lock()
+        {
+            flows.mark_admitted(&flow, mapping.id, Instant::now());
+        }
         if let Some(reservation) = reservation.as_mut() {
             reservation.commit();
         }
         self.counters.record_sent(packet.len());
-        true
+        GatewayDisposition::Accepted
     }
 
-    fn fallback(&self, reason: DirectFallbackReason) -> bool {
+    fn fallback(&self, reason: DirectFallbackReason) -> GatewayDisposition {
         self.diagnostics.record_fallback(reason);
-        false
+        GatewayDisposition::DirectFailed
     }
 
     async fn setup_udp(
@@ -759,7 +891,12 @@ impl DirectGatewayRouter {
                     local,
                     physical,
                     _lease,
-                } => run_udp_flow(local, physical, _lease, &flow, &mapping.cancel).await,
+                } => {
+                    let _active = crate::transport_performance::ActiveTask::start(
+                        &diagnostics.active_udp_tasks,
+                    );
+                    run_udp_flow(local, physical, _lease, &flow, &mapping.cancel).await
+                }
             };
             if let Ok(mut flows) = flows.lock() {
                 flows.remove_if(&flow, mapping.id);
@@ -857,7 +994,17 @@ async fn run_tcp_flow(
 async fn run_udp_flow(
     local: StackUdpSocket,
     physical: tokio::net::UdpSocket,
-    _lease: DirectEgressLease,
+    lease: DirectEgressLease,
+    flow: &FlowKey,
+    cancellation: &CancellationToken,
+) -> Result<(), String> {
+    let leased = (physical, lease);
+    relay_udp_flow(local, &leased.0, flow, cancellation).await
+}
+
+async fn relay_udp_flow(
+    local: StackUdpSocket,
+    physical: &tokio::net::UdpSocket,
     flow: &FlowKey,
     cancellation: &CancellationToken,
 ) -> Result<(), String> {
@@ -1142,6 +1289,7 @@ fn write_u16(packet: &mut [u8], offset: usize, value: u16) {
 
 #[cfg(test)]
 mod tests {
+    mod guarded_ingress;
     #[tokio::test]
     async fn simultaneous_udp_reads_keep_both_directions_and_release_the_lease() {
         use tokio_util::task::AbortOnDropHandle;
@@ -1159,6 +1307,7 @@ mod tests {
         let mapping = Mapping {
             id: 1,
             gateway: SocketAddr::new(GATEWAY_IPV4.into(), 51002),
+            stack_client: flow.client,
             network_generation: Some(7),
             cancel: CancellationToken::new(),
             last_seen: Instant::now(),
@@ -2826,6 +2975,66 @@ mod tests {
         let second = table.reserve(flow, Some(2), &cancellation).unwrap();
         assert_ne!(second.id, first.id);
         assert_eq!(second.network_generation, Some(2));
+    }
+
+    #[test]
+    fn udp_first_admission_after_a_slow_setup_starts_a_fresh_idle_window() {
+        let mut table = NatTable::default();
+        let flow = FlowKey {
+            protocol: 17,
+            client: SocketAddr::from((CLIENT_IPV4, 33333)),
+            remote: SocketAddr::from((Ipv4Addr::LOCALHOST, 44444)),
+        };
+        let mapping = table
+            .reserve(flow.clone(), Some(1), &CancellationToken::new())
+            .unwrap();
+        let admitted = mapping.last_seen + FLOW_IDLE_TIMEOUT;
+        table.mark_admitted(&flow, mapping.id, admitted);
+        table.retire_idle_udp(admitted);
+        assert!(!mapping.cancel.is_cancelled());
+        let expiry = admitted + FLOW_IDLE_TIMEOUT;
+        table.mark_admitted(&flow, mapping.id + 1, expiry);
+        table.retire_idle_udp(expiry);
+        assert!(mapping.cancel.is_cancelled());
+        assert_eq!(table.expired_udp, 1);
+    }
+
+    #[test]
+    fn udp_deadline_does_not_expire_tcp_or_reused_key() {
+        let c = CancellationToken::new();
+        let mut t = NatTable::default();
+        let k = |proto| FlowKey {
+            protocol: proto,
+            client: SocketAddr::from((CLIENT_IPV4, 33333)),
+            remote: SocketAddr::from((Ipv4Addr::LOCALHOST, 44444)),
+        };
+        let tcp = k(6);
+        let udp = k(17);
+        let tcp_entry = t.reserve(tcp.clone(), Some(1), &c).unwrap();
+        let old = t.reserve(udp.clone(), Some(1), &c).unwrap();
+        let ordinary_time = t.last_sweep;
+        let since = t.forward[&udp].last_seen;
+        t.retire_idle_udp(since + Duration::from_secs(299));
+        assert_eq!(t.udp_flows, 1);
+        t.retire_idle_udp(since + Duration::from_secs(300));
+        assert_eq!(t.udp_flows, 1);
+        t.retire_idle_udp(since + Duration::from_secs(329));
+        assert_eq!(t.udp_flows, 0);
+        assert_eq!(t.expired_udp, 1);
+        assert!(old.cancel.is_cancelled());
+        assert_eq!(t.last_sweep, ordinary_time);
+        assert!(!tcp_entry.cancel.is_cancelled());
+        let fresh = t.reserve(udp.clone(), Some(2), &c).unwrap();
+        assert_ne!(fresh.id, old.id);
+        t.remove_if(&udp, old.id);
+        assert_eq!(t.udp_flows, 1);
+        assert_eq!(t.forward.len(), 2);
+        assert_eq!(t.reverse.len(), 2);
+        assert_eq!(t.ports.len(), 2);
+        assert!(!fresh.cancel.is_cancelled());
+        t.cancel_all();
+        assert_eq!(t.udp_flows, 0);
+        assert!(tcp_entry.cancel.is_cancelled() && fresh.cancel.is_cancelled());
     }
 
     #[test]

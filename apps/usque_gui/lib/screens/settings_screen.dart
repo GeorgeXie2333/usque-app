@@ -17,6 +17,7 @@ import 'diagnostics_screen.dart';
 import 'geo_direct_settings_screen.dart';
 import 'network_quality_screen.dart';
 import 'per_app_proxy_screen.dart';
+import 'tunnel_hosts_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({required this.controller, super.key});
@@ -150,6 +151,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ContentGroup(
                   title: strings.get('proxy_routing_group'),
                   children: [
+                    if (desktop && controller.supportsTunnelHosting)
+                      LinkRow(
+                        icon: LucideIcons.cloud,
+                        title: 'Cloudflare Tunnel',
+                        subtitle: controller.activeTunnelHosts == 0
+                            ? strings.get('tunnelIntro')
+                            : '${strings.get('tunnelRunning')} · ${controller.activeTunnelHosts}',
+                        onTap: () => _open(
+                          context,
+                          TunnelHostsScreen(controller: controller),
+                        ),
+                      ),
                     LinkRow(
                       icon: LucideIcons.route,
                       title: strings.get('geo_direct'),
@@ -159,27 +172,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         GeoDirectSettingsScreen(controller: controller),
                       ),
                     ),
-                    if (android)
+                    if (android || controller.supportsDesktopPerApp)
                       LinkRow(
                         icon: LucideIcons.layers3,
                         title: strings.get('per_app_proxy'),
-                        subtitle: switch (controller.perAppProxy.mode) {
-                          PerAppMode.off => strings.get('per_app_proxy_off'),
-                          PerAppMode.include =>
-                            strings
-                                .get('per_app_proxy_on')
-                                .replaceAll(
-                                  '{count}',
-                                  '${controller.perAppProxy.packageNames.length}',
+                        subtitle: !android
+                            ? strings.get('desktop_per_app_selection')
+                            : switch (controller.perAppProxy.mode) {
+                                PerAppMode.off => strings.get(
+                                  'per_app_proxy_off',
                                 ),
-                          PerAppMode.exclude =>
-                            strings
-                                .get('per_app_bypass_on')
-                                .replaceAll(
-                                  '{count}',
-                                  '${controller.perAppProxy.bypassPackageNames.length}',
-                                ),
-                        },
+                                PerAppMode.include =>
+                                  strings
+                                      .get('per_app_proxy_on')
+                                      .replaceAll(
+                                        '{count}',
+                                        '${controller.perAppProxy.packageNames.length}',
+                                      ),
+                                PerAppMode.exclude =>
+                                  strings
+                                      .get('per_app_bypass_on')
+                                      .replaceAll(
+                                        '{count}',
+                                        '${controller.perAppProxy.bypassPackageNames.length}',
+                                      ),
+                              },
                         onTap: () => _open(
                           context,
                           PerAppProxyScreen(controller: controller),

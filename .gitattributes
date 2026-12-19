@@ -1,9 +1,10 @@
 # Keep repository text deterministic across Windows, Android and CI hosts.
 * text=auto eol=lf
 
-# Windows command scripts require CRLF for reliable cmd.exe execution.
-*.bat text eol=crlf
-*.cmd text eol=crlf
+# Windows command scripts require CRLF for reliable cmd.exe execution. Store
+# their CRLF bytes verbatim instead of converting line endings at checkout.
+*.bat -text whitespace=cr-at-eol
+*.cmd -text whitespace=cr-at-eol
 
 # Binary application and documentation assets.
 *.dll binary

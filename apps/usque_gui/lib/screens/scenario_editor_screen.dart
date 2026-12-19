@@ -10,6 +10,7 @@ import '../models/scenarios.dart';
 import '../state/app_controller.dart';
 import '../state/scenario_gate_leases.dart';
 import '../widgets/common.dart';
+import '../widgets/exit_region.dart';
 import '../widgets/profiles_status.dart'
     show profilesSelectedAccountLabel, scenarioErrorKey;
 import '../widgets/save_changes_bar.dart';
@@ -17,6 +18,7 @@ import '../widgets/scenario_endpoint_editor.dart';
 import '../widgets/tv_text_input.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import 'chain_proxy_screen.dart';
+import 'exit_region_screen.dart';
 import 'profiles_hub_screen.dart'
     show
         previewAndUseScenario,
@@ -56,6 +58,7 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
   bool _dirty = false, _saving = false;
   Map<String, String> _exitNames = {};
   ScenarioGateLease? _leasedGate;
+  ScenarioGateLease? _regionLease;
 
   UsqueProfile get _accountBase {
     final account = app.profiles.where((p) => p.id == _binding).firstOrNull;
@@ -100,6 +103,7 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
     final gate = _leasedGate;
     _leasedGate = null;
     unawaited(_releaseGate(gate));
+    unawaited(_releaseGate(_regionLease));
     super.dispose();
   }
 
@@ -107,7 +111,9 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
   /// the library already uses it. It is only a suggestion to type over.
   String _suggestName() {
     final strings = app.strings;
-    final exit = _draft.chainEnabled
+    final exit = _draft.regionEnabled
+        ? regionLabel(strings, _draft.exitRegion)
+        : _draft.chainEnabled
         ? strings.chainSourceLabel(_draft.chainSource)
         : 'WARP';
     final base =
@@ -164,7 +170,38 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
     });
   }
 
-  void _toggleChain(bool enabled) {
+  Future<void> _chooseRegion() async {
+    final choice = await Navigator.of(context).push<RegionChoice>(
+      MaterialPageRoute(
+        builder: (_) => ExitRegionScreen(
+          controller: app,
+          scene: _draft,
+          lease: _regionLease,
+        ),
+      ),
+    );
+    if (choice == null) return;
+    if (!mounted) {
+      await _releaseGate(choice.lease);
+      return;
+    }
+    final previous = _regionLease;
+    _regionLease = choice.lease;
+    if (!identical(previous, _regionLease)) unawaited(_releaseGate(previous));
+    _edit(choice.profile);
+  }
+
+  Future<void> _toggleChain(bool enabled) async {
+    final switchExit = enabled && _draft.regionEnabled;
+    if (switchExit &&
+        (!await confirmExitChange(
+              context,
+              app.strings,
+              app.strings.get('region_disable'),
+            ) ||
+            !mounted)) {
+      return;
+    }
     final chain =
         _draft.chainExit ??
         ChainExitSettings(
@@ -174,6 +211,7 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
         );
     _edit(
       _draft.copyWith(
+        exitRegion: switchExit ? _draft.exitRegion?.withEnabled(false) : null,
         chainExit: chain.copyWith(enabled: enabled),
         vpnGate: _draft.vpnGate.copyWith(
           enabled: enabled && chain.source == ChainSource.vpnGate,
@@ -253,6 +291,27 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
       _leasedGate = lease;
       if (!identical(previous, lease)) unawaited(_releaseGate(previous));
     }
+    if (_draft.exitRegion?.node case final node? when _draft.regionEnabled) {
+      final lease = await ScenarioGateLeases.of(app).ensure(
+        node,
+        existing: _regionLease,
+        isCurrent: () => mounted && _saving && _draft.exitRegion?.node == node,
+      );
+      if (!mounted) {
+        unawaited(_releaseGate(lease));
+        return;
+      }
+      if (lease == null) {
+        setState(() {
+          _saving = false;
+          _error = app.strings.get('gate_prepare_error');
+        });
+        return;
+      }
+      final previous = _regionLease;
+      _regionLease = lease;
+      if (!identical(previous, lease)) unawaited(_releaseGate(previous));
+    }
     final result = await app.scenarios.save(
       previous: _savedScene,
       name: _name.text.trim(),
@@ -262,7 +321,10 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
     if (result != null) {
       final gate = _leasedGate;
       _leasedGate = null;
+      final region = _regionLease;
+      _regionLease = null;
       await _releaseGate(gate);
+      await _releaseGate(region);
     }
     if (!mounted) return;
     setState(() {
@@ -362,6 +424,12 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
                     ),
                     const SizedBox(height: 20),
                     // The switch shares the link rows' icon and text columns.
+                    if (app.engineCapabilities?.exitRegion == true)
+                      ExitRegionEntry(
+                        profile: _draft,
+                        strings: s,
+                        onTap: _saving ? null : _chooseRegion,
+                      ),
                     RowTileTheme(
                       child: Padding(
                         padding: RowInsets.tile,

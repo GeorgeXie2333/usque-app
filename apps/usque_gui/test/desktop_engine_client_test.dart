@@ -656,6 +656,60 @@ void main() {
       );
     });
 
+    test('readFrame accepts every header/body split and zero length', () async {
+      for (final length in [0, 1, 255, 1024]) {
+        final bytes = Uint8List(length + 4);
+        ByteData.sublistView(bytes).setUint32(0, length);
+        for (var i = 4; i < bytes.length; i++) {
+          bytes[i] = i % 251;
+        }
+        for (var split = 0; split <= bytes.length; split++) {
+          final response = await readFrame(
+            Stream<List<int>>.fromIterable([
+              Uint8List.sublistView(bytes, 0, split),
+              const [],
+              Uint8List.sublistView(bytes, split),
+            ]),
+          );
+          expect(response, orderedEquals(bytes));
+        }
+      }
+    });
+
+    test('readFrame stops listening after the first complete frame', () async {
+      var cancelled = false;
+      final stream = StreamController<List<int>>(
+        onCancel: () => cancelled = true,
+      );
+      final response = readFrame(stream.stream);
+      final bytes = [0, 0, 0, 3, 255, 42, 127];
+      for (final byte in bytes) {
+        stream.add([byte]);
+      }
+      expect(await response, orderedEquals(bytes));
+      expect(cancelled, isTrue);
+      await stream.close();
+    });
+
+    test('readFrame rejects trailing bytes in the completing chunk', () async {
+      await expectLater(
+        readFrame(
+          Stream<List<int>>.fromIterable([
+            [0, 0, 0],
+            [2, 23],
+            [44, 0],
+          ]),
+        ),
+        throwsA(
+          isA<EngineException>().having(
+            (e) => e.code,
+            'code',
+            'ENGINE_IPC_INVALID_RESPONSE',
+          ),
+        ),
+      );
+    });
+
     test('readFrame rejects oversized declared length', () async {
       final header = Uint8List(4);
       ByteData.sublistView(header).setUint32(0, kMaximumFrameBytes + 1);
@@ -1048,6 +1102,105 @@ void main() {
       );
       client.dispose();
     });
+
+    test('tunnel host is a single payload alongside future extensions', () {
+      const codec = ControlCodec();
+      Uint8List response(List<int> fields) {
+        final writer = ControlPayloadWriter()..string(1, 'r1');
+        for (final field in fields) {
+          writer.message(field, Uint8List(0));
+        }
+        return codec.frame(writer.takeBytes());
+      }
+
+      for (final fields in const [
+        [32, 35],
+        [35, 32],
+        [35, 35],
+        [10, 35],
+        [11, 11],
+      ]) {
+        expect(
+          () => codec.decodeResponse(response(fields), 'r1'),
+          throwsA(isA<EngineException>()),
+        );
+      }
+      expect(
+        codec.decodeResponse(response([35, 99]), 'r1').tunnelHost,
+        isEmpty,
+      );
+      expect(
+        () => codec.decodeResponse(
+          response([10, 99]),
+          'r1',
+          requireEmptyAck: true,
+        ),
+        throwsA(isA<EngineException>()),
+      );
+    });
+
+    test('reset acknowledgements must have exactly one empty response', () {
+      const codec = ControlCodec();
+      for (final suffix in const [
+        [90, 2, 8, 1],
+        [82, 0, 82, 0],
+        [82, 2, 8, 1],
+        [82, 0, 90, 2, 8, 1],
+        [10, 2, 114, 49, 82, 0],
+      ]) {
+        final frame = codec.frame(
+          Uint8List.fromList([10, 2, 114, 49, ...suffix]),
+        );
+        expect(
+          () => codec.decodeResponse(frame, 'r1', requireEmptyAck: true),
+          throwsA(isA<EngineException>()),
+        );
+      }
+    });
+
+    test(
+      'audit3 query cannot accept an ID-only frame as reset success',
+      () async {
+        var calls = 0;
+        final transport = DesktopEngineTransport.forTest(
+          exchange: (frame) async {
+            if (++calls == 1) throw TimeoutException('no reply');
+            return Uint8List.fromList([0, 0, 0, 4, 10, 2, 114, 49]);
+          },
+          requestIdFactory: () => 'r1',
+        );
+        final client = DesktopEngineClient.forTest(transport: transport);
+        addTearDown(client.dispose);
+        await expectLater(
+          client.clearAllData(confirmed: true),
+          throwsA(isA<EngineException>()),
+        );
+      },
+    );
+    test(
+      'clear timeout sends only an unconfirmed query for the same operation',
+      () async {
+        final frames = <Uint8List>[];
+        final transport = DesktopEngineTransport.forTest(
+          exchange: (frame) async {
+            frames.add(Uint8List.fromList(frame));
+            if (frames.length == 1) throw TimeoutException('reply lost');
+            return Uint8List.fromList([0, 0, 0, 6, 10, 2, 114, 49, 82, 0]);
+          },
+          requestIdFactory: () => 'r1',
+        );
+        final client = DesktopEngineClient.forTest(transport: transport);
+        addTearDown(client.dispose);
+        await client.clearAllData(confirmed: true);
+        expect(frames, hasLength(2));
+        // ControlRequest #22. The first request has confirmed=true, the
+        // second omits confirmation entirely and sets only query_only.
+        final id = frames.first.sublist(15);
+        expect(id, hasLength(36));
+        expect(frames.first.sublist(8, 15), [178, 1, 40, 8, 1, 18, 36]);
+        expect(frames.last.sublist(8), [178, 1, 40, 18, 36, ...id, 24, 1]);
+      },
+    );
 
     test(
       'hanging exchange maps to ENGINE_REQUEST_TIMEOUT without retry',

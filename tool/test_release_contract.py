@@ -134,6 +134,83 @@ class ReleaseContractTests(unittest.TestCase):
         with self.assertRaises(release_contract.ContractError):
             release_contract.create_manifest(self.root, self.tag, self.commit, "b" * 64, "c" * 64)
 
+    def test_default_candidate_rejects_unlisted_connectors_and_sidecars(self) -> None:
+        args = self.root, self.tag, self.commit, "b" * 64, "c" * 64
+        manifest = release_contract.create_manifest(*args)
+        for extra in ("x.UTB", "usque-tunnel-host-unsigned.manifest.json"):
+            path = self.root / extra
+            path.write_bytes(b"unlisted")
+            with self.assertRaises(release_contract.ContractError):
+                release_contract.create_manifest(*args)
+            with self.assertRaises(release_contract.ContractError):
+                release_contract.verify_artifacts(self.root, manifest)
+            path.unlink()
+
+    def test_tunnel_host_requires_all_six_signed_packages_and_exact_candidate(self) -> None:
+        options = dict(include_linux=True, include_macos=True, include_tunnel_hosts=True)
+        with self.assertRaises(release_contract.ContractError):
+            release_contract.expected_artifact_names(self.tag, include_tunnel_hosts=True)
+        names = release_contract.expected_artifact_names(self.tag, **options)
+        self.assertEqual(len(names), 22)
+        for name in names:
+            (self.root / name).write_bytes(name.encode())
+        package = self.root / f"usque-tunnel-host-{self.tag}-windows-x86_64.utb"
+        self.assertTrue(package.exists())
+        package.write_bytes(bytes(256))
+        with self.assertRaises(release_contract.ContractError):
+            release_contract.verify_tunnel_package(package)
+
+        def verify(manifest: dict, **changes: str) -> None:
+            candidate = {"candidate_tag": self.tag, "candidate_commit": self.commit, **changes}
+            release_contract.verify_artifacts(
+                self.root, manifest, require_tunnel_hosts=True, **candidate
+            )
+
+        with (
+            patch.object(release_contract, "verify_linux_release", return_value="d" * 64),
+            patch.object(release_contract, "verify_tunnel_package") as check,
+        ):
+            args = self.root, self.tag, self.commit, "b" * 64, "c" * 64
+            manifest = release_contract.create_manifest(*args, **options)
+            self.assertEqual(check.call_count, 6)
+            verify(manifest)
+            self.assertEqual(check.call_count, 12)
+            with self.assertRaises(release_contract.ContractError):
+                release_contract.verify_artifacts(self.root, manifest)
+            with self.assertRaises(release_contract.ContractError):
+                release_contract.verify_artifacts(self.root, manifest, require_tunnel_hosts=True)
+            for changes in ({"candidate_tag": "v0.0.1"}, {"candidate_commit": "e" * 40}):
+                with self.assertRaises(release_contract.ContractError):
+                    verify(manifest, **changes)
+            with patch.dict(manifest["signers"], tunnel_host_ed25519_public_key="f" * 64):
+                with self.assertRaises(release_contract.ContractError):
+                    verify(manifest)
+            with patch.dict(release_contract.artifact_index(manifest)[package.name], variant="x64"):
+                with self.assertRaises(release_contract.ContractError):
+                    verify(manifest)
+            package.write_bytes(b"x" * 256)
+            with self.assertRaises(release_contract.ContractError):
+                verify(manifest)
+            package.unlink()
+            with self.assertRaises(release_contract.ContractError):
+                verify(manifest)
+            with self.assertRaises(release_contract.ContractError):
+                release_contract.create_manifest(*args, **options)
+
+    def test_tunnel_host_workflow_remains_manual_read_only_and_unsigned(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        workflow = (root / ".github/workflows/tunnel-host.yml").read_text(encoding="utf-8")
+        self.assertIn("on:\n  workflow_dispatch:\n", workflow)
+        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn("os: [linux, darwin, windows]", workflow)
+        self.assertIn("arch: [amd64, arm64]", workflow)
+        for forbidden in ("secrets.", "upload-artifact", ": write", "environment:", "pkeyutl"):
+            self.assertNotIn(forbidden, workflow)
+        build = (root / "companions/cloudflared/build.py").read_text(encoding="utf-8")
+        version = re.search(r'^TOOLCHAIN = "go([0-9.]+)"', build, re.MULTILINE)
+        self.assertIsNotNone(version)
+        self.assertIn(f"go-version: '{version[1]}'", workflow)
+
     def test_artifact_tampering_is_rejected(self) -> None:
         manifest = release_contract.create_manifest(
             self.root, self.tag, self.commit, "b" * 64, "c" * 64

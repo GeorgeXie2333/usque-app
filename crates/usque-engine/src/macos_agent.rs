@@ -11,7 +11,7 @@ use std::{
     },
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use usque_ipc::{
     agent_v1::{
@@ -41,6 +41,7 @@ pub(super) struct AgentFailure(pub p::MacosFailure);
 struct Connection {
     peer: darwin_fd::PeerIdentity,
     sequence: u64,
+    capacity_log: crate::macos_rpc::CapacityLog,
 }
 #[derive(Clone)]
 pub struct MacAgentClient {
@@ -134,21 +135,46 @@ impl MacAgentClient {
             }
             Ok(Self {
                 socket: Arc::new(socket),
-                connection: Arc::new(Mutex::new(Some(Connection { peer, sequence: 0 }))),
+                connection: Arc::new(Mutex::new(Some(Connection {
+                    peer,
+                    sequence: 0,
+                    capacity_log: Default::default(),
+                }))),
             })
         })
         .await
         .map_err(io::Error::other)?
     }
     pub async fn request(&self, operation: Operation) -> io::Result<(Payload, Option<OwnedFd>)> {
+        self.request_since(operation, Instant::now(), None).await
+    }
+    async fn request_since(
+        &self,
+        operation: Operation,
+        queued: Instant,
+        released: Option<p::MacosSocketPurpose>,
+    ) -> io::Result<(Payload, Option<OwnedFd>)> {
         let connection = self.connection.clone();
         let socket = self.socket.clone();
         tokio::task::spawn_blocking(move || {
             let mut guard = connection.lock().map_err(|_| invalid())?;
+            let connection = guard.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+            let rpc = crate::macos_rpc::Rpc::begin(&operation, queued, released);
             let result = (|| {
-                let connection = guard.as_mut().ok_or_else(invalid)?;
                 connection.sequence = connection.sequence.checked_add(1).ok_or_else(invalid)?;
                 let dialing = matches!(operation, Operation::CreateSocket(_));
+                let tunnel = matches!(&operation, Operation::CreateSocket(socket)
+                    if matches!(p::MacosSocketPurpose::try_from(socket.purpose),
+                        Ok(p::MacosSocketPurpose::TunnelEdge | p::MacosSocketPurpose::TunnelOrigin)));
+                let status_request = matches!(operation, Operation::Status(_));
+                let lease_request = matches!(operation, Operation::AcquireProbeLease(_));
+                let probe = match &operation {
+                    Operation::AcquireProbeLease(_) | Operation::ReleaseProbeLease(_) => true,
+                    Operation::CreateSocket(socket) => {
+                        socket.purpose == p::MacosSocketPurpose::EndpointProbe as i32
+                    }
+                    _ => false,
+                };
                 let descriptor_fence = match &operation {
                     Operation::CreateSocket(request) => {
                         Some(request.fence.clone().ok_or_else(invalid)?)
@@ -184,12 +210,20 @@ impl MacAgentClient {
                     }
                     let failure =
                         p::MacosFailure::try_from(response.failure).map_err(|_| invalid())?;
-                    if dialing && failure == p::MacosFailure::EndpointUnreachable
-                        || failure == p::MacosFailure::ProbeRejected
+                    if dialing && failure == p::MacosFailure::SocketCapacity {
+                        rpc.capacity(&mut connection.capacity_log);
+                    }
+                    if dialing
+                        && matches!(
+                            failure,
+                            p::MacosFailure::EndpointUnreachable | p::MacosFailure::SocketCapacity
+                        )
+                        || probe && failure == p::MacosFailure::ProbeRejected
+                        || tunnel && failure == p::MacosFailure::TunnelRejected
                     {
-                        // The Agent confirmed that this attempt's permit was revoked,
-                        // or refused only an endpoint probe. The owner still needs
-                        // this stream for the session, the next endpoint or Disconnect.
+                        // The Agent revoked the failed dial's permit, refused a
+                        // socket before publication, or rejected only a probe.
+                        // Preserve the owner for Status and Disconnect.
                         return Ok(Err(AgentFailure(failure)));
                     }
                     return Err(io::Error::other(AgentFailure(failure)));
@@ -204,17 +238,27 @@ impl MacAgentClient {
                         if info.fence.as_ref() == Some(fence)
                             && info.interface_index != 0
                             && (info.lease_id != 0) == dialing => {}
-                    (
-                        None,
-                        Payload::Status(_) | Payload::Empty(_) | Payload::ProbeLease(_),
-                        false,
-                    ) => {}
+                    (None, Payload::Status(status), false)
+                        if status_request
+                            && status.protocol_version == PROTOCOL_VERSION
+                            && status.agent_version == env!("CARGO_PKG_VERSION")
+                            && status.architecture == std::env::consts::ARCH => {}
+                    (None, Payload::ProbeLease(lease), false)
+                        if lease_request && lease.lease_id != 0 => {}
+                    (None, Payload::Empty(_), false) if !status_request && !lease_request => {}
                     _ => return Err(invalid()),
                 }
                 Ok(Ok((payload, frame.descriptor)))
             })();
-            if result.is_err() && guard.take().is_some() {
+            if let Err(error) = &result
+                && let Some(closed) = guard.take()
+            {
                 let _ = socket.shutdown(Shutdown::Both);
+                let failure = error
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<AgentFailure>())
+                    .map(|f| f.0);
+                rpc.closed(error, failure, closed.sequence);
             }
             result?.map_err(io::Error::other)
         })
@@ -224,13 +268,7 @@ impl MacAgentClient {
     pub async fn status(&self) -> io::Result<p::MacosPlatformStatus> {
         let (payload, _) = self.request(Operation::Status(p::Empty {})).await?;
         match payload {
-            Payload::Status(status)
-                if status.protocol_version == PROTOCOL_VERSION
-                    && status.agent_version == env!("CARGO_PKG_VERSION")
-                    && status.architecture == std::env::consts::ARCH =>
-            {
-                Ok(status)
-            }
+            Payload::Status(status) => Ok(status),
             _ => Err(invalid()),
         }
     }
@@ -250,8 +288,32 @@ impl MacAgentClient {
         &self,
         operation: Operation,
     ) -> io::Result<(p::MacosDescriptor, OwnedFd)> {
-        match self.request(operation).await? {
+        self.descriptor_since(operation, Instant::now()).await
+    }
+    pub(super) async fn descriptor_since(
+        &self,
+        operation: Operation,
+        queued: Instant,
+    ) -> io::Result<(p::MacosDescriptor, OwnedFd)> {
+        match self.request_since(operation, queued, None).await? {
             (Payload::Descriptor(info), Some(fd)) => Ok((info, fd)),
+            _ => Err(invalid()),
+        }
+    }
+    pub(super) async fn release_socket(
+        &self,
+        request: p::MacosReleaseSocket,
+        purpose: p::MacosSocketPurpose,
+    ) -> io::Result<()> {
+        match self
+            .request_since(
+                Operation::ReleaseSocket(request),
+                Instant::now(),
+                Some(purpose),
+            )
+            .await?
+        {
+            (Payload::Empty(_), None) => Ok(()),
             _ => Err(invalid()),
         }
     }

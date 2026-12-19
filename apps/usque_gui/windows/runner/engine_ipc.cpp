@@ -157,6 +157,62 @@ bool IsControlPipeName(const std::string& pipe_name) {
          pipe_name.compare(0, kPipePrefix.size(), kPipePrefix) == 0;
 }
 
+// Another client can claim an instance after WaitNamedPipeW succeeds.
+// Acquire the control handle under the same overall deadline.
+// Once a handle has been acquired, the caller sends the frame at most once.
+std::string WaitForControlPipe(const std::wstring& pipe_name_wide,
+                               uint32_t timeout_ms, HANDLE* client) {
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(timeout_ms);
+  DWORD last_error = ERROR_FILE_NOT_FOUND;
+  while (true) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+      return "Usque Engine Named Pipe did not become ready before timeout "
+             "(last Win32 error " +
+             std::to_string(last_error) + ")";
+    }
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+    const auto wait_slice = std::min(remaining, kPipeWaitSlice);
+    const DWORD wait_ms = static_cast<DWORD>(
+        std::max<int64_t>(1, static_cast<int64_t>(wait_slice.count())));
+    if (::WaitNamedPipeW(pipe_name_wide.c_str(), wait_ms)) {
+      if (client == nullptr) return {};
+      *client = ::CreateFileW(pipe_name_wide.c_str(),
+                              GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (*client != INVALID_HANDLE_VALUE) return {};
+      last_error = ::GetLastError();
+      if (last_error != ERROR_PIPE_BUSY) {
+        return "CreateFileW failed with Win32 error " +
+               std::to_string(last_error);
+      }
+      // Another client claimed the instance. Wait for the next one.
+      std::this_thread::yield();
+      continue;
+    }
+
+    last_error = ::GetLastError();
+    if (!IsRecoverablePipeError(last_error)) {
+      return "WaitNamedPipeW failed with Win32 error " +
+             std::to_string(last_error);
+    }
+    // WaitNamedPipeW does not consume its timeout when no pipe instance exists.
+    // Keep this bounded sleep to avoid a CPU spin during Engine cold start.
+    if (last_error != ERROR_SEM_TIMEOUT) {
+      const auto after_wait = std::chrono::steady_clock::now();
+      if (after_wait < deadline) {
+        const auto remaining_sleep =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
+                                                                  after_wait);
+        std::this_thread::sleep_for(
+            std::min(kMissingPipeRetryDelay, remaining_sleep));
+      }
+    }
+  }
+}
+
 }  // namespace
 
 EngineEventCancellation::EngineEventCancellation()
@@ -193,43 +249,7 @@ std::string WaitForEnginePipe(const std::string& pipe_name,
     return "Named Pipe name is not valid UTF-8";
   }
 
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(timeout_ms);
-  DWORD last_error = ERROR_FILE_NOT_FOUND;
-  while (true) {
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= deadline) {
-      return "Usque Engine Named Pipe did not become ready before timeout "
-             "(last Win32 error " +
-             std::to_string(last_error) + ")";
-    }
-    const auto remaining =
-        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-    const auto wait_slice = std::min(remaining, kPipeWaitSlice);
-    const DWORD wait_ms = static_cast<DWORD>(
-        std::max<int64_t>(1, static_cast<int64_t>(wait_slice.count())));
-    if (::WaitNamedPipeW(pipe_name_wide.c_str(), wait_ms)) {
-      return {};
-    }
-
-    last_error = ::GetLastError();
-    if (!IsRecoverablePipeError(last_error)) {
-      return "WaitNamedPipeW failed with Win32 error " +
-             std::to_string(last_error);
-    }
-    // WaitNamedPipeW does not consume its timeout when no pipe instance exists.
-    // Keep this bounded sleep to avoid a CPU spin during Engine cold start.
-    if (last_error != ERROR_SEM_TIMEOUT) {
-      const auto after_wait = std::chrono::steady_clock::now();
-      if (after_wait < deadline) {
-        const auto remaining_sleep =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
-                                                                  after_wait);
-        std::this_thread::sleep_for(
-            std::min(kMissingPipeRetryDelay, remaining_sleep));
-      }
-    }
-  }
+  return WaitForControlPipe(pipe_name_wide, timeout_ms, nullptr);
 }
 
 EngineIpcResult ExchangeEngineFrame(const std::string& pipe_name,
@@ -250,17 +270,10 @@ EngineIpcResult ExchangeEngineFrame(const std::string& pipe_name,
     result.error = "Named Pipe name is not valid UTF-8";
     return result;
   }
-  result.error = WaitForEnginePipe(pipe_name, 750);
-  if (!result.error.empty()) {
-    return result;
-  }
-  OwnedHandle pipe(::CreateFileW(pipe_name_wide.c_str(),
-                                 GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-  if (pipe.get() == INVALID_HANDLE_VALUE) {
-    result.error = WindowsError("CreateFileW");
-    return result;
-  }
+  HANDLE client = INVALID_HANDLE_VALUE;
+  result.error = WaitForControlPipe(pipe_name_wide, 750, &client);
+  if (!result.error.empty()) return result;
+  OwnedHandle pipe(client);
   DWORD mode = PIPE_READMODE_BYTE;
   if (!::SetNamedPipeHandleState(pipe.get(), &mode, nullptr, nullptr)) {
     result.error = WindowsError("SetNamedPipeHandleState");

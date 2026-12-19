@@ -71,6 +71,7 @@
 
 - **Performans** — otomatik HTTP/2 geri dönüşlü HTTP/3 üzerinde çalışan bir Rust MASQUE motoru, Android ve Linux'ta toplu UDP G/Ç ve UDP bölümleme boşaltması (Linux/Android GSO, Windows gönderme boşaltması), Windows ve Android'de daha büyük UDP gönderme ve alma arabellekleri ve BBRv2 ile deneysel BBRv3 dahil seçilebilir tıkanıklık kontrolü.
 - **VPN ve yerel proxy'ler** — sistem VPN'i (TUN), SOCKS5 ve HTTP proxy tek bir WARP bağlantısını paylaşır ve birlikte çalışabilir.
+- **[WARP çıkış bölgesi](docs/WARP_EXIT_REGION.md)** — **Proxy** bölümünden veya bir senaryodan ülke ya da bölge seçin. Usque geçici sunucu bağlantısını keser ve WARP üzerinden trafik göndermeden önce çıkış bölgesini doğrular.
 - **Zincir proxy** — WARP çıkışını OpenVPN, WireGuard, Proton VPN, VPN Gate, HTTP veya SOCKS5 üzerinden yapın.
 - **Yönlendirme ve reklam engelleme** — alan adları ve CIDR'ler için DIRECT / REJECT / PROXY kuralları, reklam (Ads) kuralları ve ülke tabanlı doğrudan yönlendirme.
 - **Şifreli DNS** — WARP çıkışı ve doğrudan kural sorguları için DoH veya DoT.
@@ -220,6 +221,7 @@ VPN/TUN (Windows, Linux, Android ve arka plan servisi kurulduktan sonra macOS'ta
 - **Masaüstü (Windows, Linux, macOS):** Windows; durum rozetli sistem tepsisi ve sanal ağ bağdaştırıcısı/sistem proxy'si anahtarları, arka plan bildirimleri (5 saniyeden uzun yeniden bağlanma, bağlantı hatası ve bildirilen bir kesinti sonrası kurtarma), tek örnek etkinleştirme, başlangıçta çalıştırma, tepsiye kapatma, pencere konumunu hatırlama ve kısayollar (**Ctrl+1–4** sayfalar, **Ctrl+S** değişiklikleri uygula, **F5** VPN Gate veya tanılamayı yenile; bkz. [tepsi ve klavye kontrolleri](docs/INSTALLATION.md#tray-and-keyboard-controls)) sunar. Linux, GNOME/KDE/Cinnamon/DDE entegrasyonunu ve systemd arka plan servisini destekler; macOS pencere boyutunu ve konumunu korur ve yerel menü çubuğuyla çalışır.
 - **Android:** Hızlı Ayarlar kutucuğu, başlatıcı kısayolları, önyükleme kurtarma ve TV gezinmesi.
 - **Android uygulama başına proxy** hesaplar genelinde tüm uygulamaya uygulanır. **Tüm uygulamalar VPN kullanır**, **Yalnızca seçilen uygulamaları proxy'le** (yeni kurulan uygulamalar seçilmelidir) veya **Seçilen uygulamaları hariç tut** (seçilen uygulamalar Usque'nin DNS, reklam (Ads) veya yönlendirme kuralları olmadan doğrudan bağlanır; yeni kurulanlar dahil diğer tüm uygulamalar VPN'i kullanır) seçeneklerinden birini seçin. Her mod kendi uygulama listesini korur. Android **VPN'si olmayan bağlantıları engelle** açıkken VPN dışındaki uygulamalar tüneli atlamak yerine engellenir.
+- [Windows uygulama başına proxy](docs/DESKTOP_PER_APP.md) ile yalnızca geçerli VPN oturumunda belirli masaüstü programlarına doğrudan bağlantı izni verebilirsiniz. Listede olmayan programlar tüneli kullanmaya devam eder. Kill Switch açıkken bile doğrudan bağlandığınız siteler normal genel IP adresinizi görebilir. Çift yığınlı CONNECT-IP tüneli, tünel üzerinden DNS ve Kill Switch gerekir. Windows’ta IPv4 ve IPv6 yönlendirme ilkeleri etkin olmalıdır. Listeyi kaydetmek tek başına yönlendirmeyi değiştirmez.
 - **Her yerde:** açık ve koyu temalarla yirmi bir dil.
 
 ## Gizlilik ve güvenlik
@@ -244,6 +246,10 @@ VPN/TUN (Windows, Linux, Android ve arka plan servisi kurulduktan sonra macOS'ta
 ### Deneysel ve desteklenmeyenler
 
 [Zero Trust kaydı](docs/ZERO_TRUST_EXPERIMENTAL.md) deneyseldir. MASQUE İnternet tüneli için bir kuruluş kimliği kullanır ve tam Cloudflare One™ İstemci uyumluluğu sağlamaz. iOS, mağaza dağıtımı ve genel bir CLI bu sürümün kapsamı dışındadır.
+
+Zero Trust hesapları, gelişmiş ağ ayarlarında giden bağlantılar için özel CIDR ve alan adına göre DNS kullanabilir. Gelen WARP-to-WARP bağlantıları varsayılan olarak kapalıdır. Her alıcı cihazda seçili hesap için ayrıca açılabilir.
+
+Masaüstünde Ayarlar → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) bölümünden özel ağ veya web sitesi paylaşımını yapılandırabilirsiniz. Paylaşım varsayılan olarak kapalıdır ve uygulamadan çıkınca durur. Başlatmak için bu sürüme uygun imzalı bağlayıcıyı ayrıca edinmeniz gerekir.
 
 ### macOS
 

@@ -2,6 +2,18 @@
 const Map<String, String> kNlCatalog = <String, String>{
   'dns_doh_url': 'DoH-URL',
   'dns_invalid_doh_url': 'Voer een geldige HTTPS-DNS-URL in',
+  'zt_mesh_inbound': 'Inkomende WARP-to-WARP-verbindingen toestaan',
+  'zt_mesh_hint':
+      'Alleen de standaard IP-bereiken van Mesh. Na toepassen wordt opnieuw verbonden.',
+  'zt_mesh_warning':
+      'Andere apparaten in je organisatie kunnen via Cloudflare met TCP, UDP en ping de diensten op dit apparaat bereiken. Controleer eerst de firewall en het organisatiebeleid.',
+  'zt_private_title': 'Privénetwerk van Zero Trust',
+  'zt_private_help':
+      'Voer voor dit account per regel een privé-CIDR of domeinachtervoegsel met privé-DNS-IP in. Wis om uit te schakelen. Geen terugval op openbare DNS.',
+  'zt_private_requires':
+      'Vereist VPN, CONNECT-IP, Kill Switch en tunnel-DNS zonder proxyketen.',
+  'zt_mesh_status':
+      'Apparaat-IP · Bereikbaarheid via Cloudflare Mesh niet gecontroleerd',
   'warp_dns_type': 'WARP-DNS',
   'warp_dns_bootstrap_optional': 'Optioneel',
   'warp_dns_plain': 'Gewone DNS',
@@ -690,4 +702,63 @@ const Map<String, String> kNlCatalog = <String, String>{
       "Regels voor advertentieblokkering zijn niet beschikbaar. Verbindingen en eigen regels blijven beschikbaar.",
   "routing_pending": "Gedownloade regels gelden na opnieuw verbinden.",
   'routing_current': "Huidige verbinding",
+  'tunnelIntro':
+      "Deel een lokale dienst of een privénetwerk via Cloudflare. Het delen stopt wanneer je Usque afsluit.",
+  'tunnelInstall': "Ondertekende connector downloaden",
+  'tunnelImport': "Ondertekende connector importeren",
+  'tunnelPath': "Pad naar lokaal pakket",
+  'tunnelMissing': "Connector niet beschikbaar",
+  'tunnelHost': "Nieuwe host",
+  'tunnelPrivate': "Privénetwerk",
+  'tunnelPublic': "Openbare website",
+  'tunnelAccess': "Website met Cloudflare Access",
+  'tunnelManaged': "Eigen Cloudflare-resources maken",
+  'tunnelExisting': "Bestaande tunnel gebruiken",
+  'tunnelRules': "Eén regel per regel · CIDR TCP/UDP poort of bereik",
+  'tunnelOrigin': "Lokaal IP-adres en poort",
+  'tunnelTeam': "Teamnaam",
+  'tunnelEmails': "Toegestane e-mailadressen, gescheiden door komma’s",
+  'tunnelEgress': "Verbinding met Cloudflare",
+  'tunnelPhysical': "Fysiek netwerk · poort 7844",
+  'tunnelWarp': "Alleen via WARP",
+  'tunnelReview': "Delen controleren",
+  'tunnelConfirm':
+      "Alleen goedgekeurde lokale bestemmingen zijn bereikbaar. Mensen met toegang kunnen deze diensten gebruiken.",
+  'tunnelWarnPublic':
+      "Iedereen op internet kan deze website bezoeken zonder in te loggen.",
+  'tunnelWarnPrivate':
+      "Andere apparaten in je organisatie kunnen deze poorten mogelijk bereiken. Controleer je Gateway-beleid.",
+  'tunnelWarnAccess':
+      "Alleen de vermelde e-mailadressen met geldige aanmeldgegevens voor Cloudflare Access zijn toegestaan.",
+  'tunnelCreate': "Cloudresources maken",
+  'tunnelRemove': "Cloudresources verwijderen",
+  'tunnelStopAll': "Al het delen stoppen",
+  'tunnelVerifiedAbsent':
+      'Ik heb in Cloudflare gecontroleerd dat de bovenstaande bron ontbreekt. Wis de vermelding als de volgende controle dit bevestigt.',
+  'tunnelRemoveWarn':
+      "De Cloudflare-resources voor deze host verwijderen? Als je alleen stopt met delen, blijven ze behouden.",
+  'tunnelFailed':
+      "Delen niet beschikbaar. Controleer de instellingen en het netwerk.",
+  'tunnelSecret':
+      "Opgeslagen in de kluis voor aanmeldgegevens van het systeem. Laat leeg om opnieuw te gebruiken.",
+  'tunnelTemporary': "Wordt eenmalig gebruikt en nooit opgeslagen.",
+  'tunnelOnline': "Connector online",
+  'tunnelUnverified': "Externe toegang niet geverifieerd",
+  'tunnelLocal': "Lokale dienst bereikbaar",
+  'tunnelRunning': "Actieve gedeelde bronnen",
+  'tunnelStopped': "Gestopt",
+  'tunnelStart': "Delen starten",
+  'tunnelStop': "Delen stoppen",
+  'tunnelPending': "Wachten op Cloudflare",
+  'tunnelRecovery': "Controleer de cloudresources",
+  'tunnelExit': "Laat Usque in het systeemvak actief om te blijven delen.",
+  'tunnelAcknowledge': "Ik weet wie toegang heeft tot deze dienst.",
+  'tunnelOffline': "Opslaan zonder te starten",
+  'tunnelDelete': "Host verwijderen",
+  'tunnelDeleteWarn':
+      "De host en het opgeslagen token van dit apparaat verwijderen?",
+  'tunnelAddress': "Exacte hostnaam",
+  'tunnelName': "Hostnaam",
+  'tunnelChecked': "Geverifieerd onderdeel",
+  'tunnelUnknown': "Niet beschikbaar in deze versie van Usque",
 };

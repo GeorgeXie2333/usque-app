@@ -72,6 +72,14 @@ impl ControlService {
             retirement.take();
         }
     }
+    pub(super) async fn profile_starting(&self, profile_id: Uuid) -> bool {
+        self.continuous_connection
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|intent| intent.profile_id == profile_id && !intent.task.is_finished())
+    }
+
     pub(super) async fn continuous_requested(&self, profile_id: Uuid) -> bool {
         self.continuous_connection
             .lock()
@@ -127,6 +135,7 @@ impl ControlService {
                 .await
                 .runtime_profile(profile_id)
                 .ok_or(ControlServiceError::ProfileNotFound(profile_id))?;
+            requested.apply_region_transport();
             self.hydrate_profile_subscription_endpoint(&mut requested)
                 .await?;
             let mut owner = self.continuous_connection.lock().await;
@@ -350,6 +359,7 @@ pub(super) fn retry_network_error(error: &ControlServiceError) -> bool {
     if let ControlServiceError::LinuxPlatform {
         detail: Some(detail),
         retryable,
+        ..
     } = error
     {
         return *retryable && crate::linux_agent::unavailable_physical_network(detail);

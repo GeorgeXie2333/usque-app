@@ -19,6 +19,7 @@ use ts_netstack_smoltcp::netsock::TcpListener as StackTcpListener;
 
 use crate::encrypted_dns::{DirectDnsError, DirectDnsQueryContext, DirectDnsResolver};
 use crate::geo_direct::{GeoDirectPolicy, GeoRoute};
+use crate::l4::TunnelFamilies;
 use crate::network_quality::{DirectDnsMode, DirectDnsReasonCode, NetworkQualityTelemetry};
 use crate::port_allocator::{next_tcp_port, next_udp_port};
 use crate::queue_metrics::{QueueEntry, QueueKind, QueueMetrics};
@@ -75,10 +76,8 @@ enum QueryRoute {
     Tunnel,
 }
 
-struct QueryContext {
-    route: QueryRoute,
-    deadline: tokio::time::Instant,
-}
+mod physical;
+pub(crate) use physical::{direct_udp, physical_wire_query};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Question {
@@ -166,6 +165,9 @@ impl DnsRouteCache {
         prune_hints_if_needed(&mut table, now, false);
         if policy.rejects_ip(ip) {
             return GeoRoute::Reject;
+        }
+        if policy.requires_tunnel(ip) {
+            return GeoRoute::Tunnel;
         }
         let hint = table.hints.get(&ip);
         if hint.is_some_and(|hint| hint.explicit_proxy_until.is_some_and(|until| until > now)) {
@@ -340,6 +342,7 @@ pub(crate) struct SplitDnsResolver {
     final_exit: bool,
     final_tcp: Option<Arc<crate::dns_stream::StreamDns>>,
     final_doh: Option<Arc<crate::encrypted_dns::FinalDohResolver>>,
+    tunnel_families: TunnelFamilies,
     policy: Arc<GeoDirectPolicy>,
     protector: Arc<dyn SocketProtector>,
     hints: Arc<DnsRouteCache>,
@@ -365,6 +368,7 @@ impl SplitDnsResolver {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             tunnel_servers: servers.iter().map(|ip| SocketAddr::new(*ip, 53)).collect(),
             policy,
             protector,
@@ -384,29 +388,96 @@ impl SplitDnsResolver {
         self
     }
 
-    pub(crate) fn hints(&self) -> Arc<DnsRouteCache> {
-        self.hints.clone()
+    pub(crate) fn with_tunnel_families(mut self, families: TunnelFamilies) -> Self {
+        self.tunnel_families = families;
+        self.tunnel_servers
+            .retain(|server| families.contains(server.ip()));
+        self
     }
 
-    pub(crate) fn routing_refusal(&self, query: &[u8]) -> Option<Vec<u8>> {
-        routing_dns_refused(query, &self.policy.freeze_routing())
+    // A default tunnel DNS lookup can still yield a DIRECT address. Only
+    // short-circuit when the answer cannot change the routing decision.
+    fn skip_tunnel_lookup(&self, query: &ParsedQuery, policy: &GeoDirectPolicy) -> bool {
+        query.questions.iter().all(|question| {
+            question.query_class == 1
+                && ((!self.tunnel_families.ipv6 && question.query_type == 28)
+                    || (!self.tunnel_families.ipv4 && question.query_type == 1))
+        }) && (!policy.has_direct_routes()
+            || query
+                .questions
+                .iter()
+                .all(|question| policy.custom_host(&question.name) == Some(GeoRoute::Tunnel)))
+    }
+
+    fn tunnel_answers_unusable(
+        &self,
+        query: &ParsedQuery,
+        addresses: &[(IpAddr, u32)],
+        policy: &GeoDirectPolicy,
+    ) -> bool {
+        !addresses.is_empty()
+            && addresses.iter().all(|(ip, _)| {
+                !self.tunnel_families.contains(*ip)
+                    && (policy.route_ip(*ip) != GeoRoute::Direct
+                        || !crate::geo_direct::direct_family_available(
+                            self.protector.as_ref(),
+                            SocketAddr::new(*ip, 0),
+                        )
+                        || query.questions.iter().any(|question| {
+                            policy.custom_host(&question.name) == Some(GeoRoute::Tunnel)
+                        }))
+            })
+    }
+
+    pub(crate) fn hints(&self) -> Arc<DnsRouteCache> {
+        self.hints.clone()
     }
 
     pub(crate) fn routing_revision(&self) -> u64 {
         self.policy.routing_revision()
     }
 
-    pub(crate) fn filter_routing_response_for_revision(
-        &self,
-        query: &[u8],
-        response: Vec<u8>,
-        revision: u64,
-    ) -> Vec<u8> {
+    /// App-selected UDP DNS is translated to TCP at the same server. It
+    /// must respect routing filters without publishing app-controlled hints.
+    pub(crate) async fn handle_app_dns(&self, server: SocketAddr, query_bytes: &[u8]) -> Vec<u8> {
         let policy = self.policy.freeze_routing();
-        if policy.routing_revision() != revision {
-            return error_response(query, RCODE_SERVFAIL);
+        let generation = self.protector.network_generation();
+        let Ok(query) = parse_query(query_bytes) else {
+            return error_response(query_bytes, RCODE_FORMERR);
+        };
+        if query
+            .questions
+            .iter()
+            .any(|q| policy.route_host(&q.name) == GeoRoute::Reject)
+        {
+            return error_response(query_bytes, RCODE_REFUSED);
         }
-        filter_routing_dns_response(query, response, &policy)
+        let tunnel = classify_query(&query, &policy) == Ok(QueryRoute::Tunnel);
+        if tunnel && self.skip_tunnel_lookup(&query, &policy) {
+            return error_response(query_bytes, 0);
+        }
+        let Some(dns) = &self.stream_dns else {
+            return l4_dns_error(query_bytes);
+        };
+        let deadline = tokio::time::Instant::now() + DNS_TIMEOUT;
+        let Ok(response) = dns.query(server, query_bytes, deadline).await else {
+            return l4_dns_error(query_bytes);
+        };
+        if !policy.routing_is_current(policy.routing_revision())
+            || self.protector.network_generation() != generation
+        {
+            return l4_dns_error(query_bytes);
+        }
+        match response_hints_filtered(&response, &query, Some(&policy)) {
+            Ok(addresses)
+                if tunnel && self.tunnel_answers_unusable(&query, &addresses, &policy) =>
+            {
+                error_response(query_bytes, 0)
+            }
+            Ok(_) => response,
+            Err(error) if error == "routing_rejected" => error_response(query_bytes, RCODE_REFUSED),
+            Err(_) => l4_dns_error(query_bytes),
+        }
     }
 
     pub(crate) async fn handle_l4(&self, query: &[u8], udp: bool) -> Vec<u8> {
@@ -439,6 +510,9 @@ impl SplitDnsResolver {
             Ok(route) => route,
             Err(()) => return error_response(query_bytes, RCODE_SERVFAIL),
         };
+        if route == QueryRoute::Tunnel && self.skip_tunnel_lookup(&query, &policy) {
+            return error_response(query_bytes, 0);
+        }
         let system_metrics = route == QueryRoute::Direct && self.direct_queue.is_some();
         let mut direct_queue_entry: Option<QueueEntry> = (route == QueryRoute::Direct)
             .then(|| {
@@ -457,30 +531,26 @@ impl SplitDnsResolver {
 
         let started = Instant::now();
         let deadline = tokio::time::Instant::now() + DNS_TIMEOUT;
-        let timed = tokio::time::timeout_at(deadline, async {
-            match route {
-                QueryRoute::Direct => {
-                    self.query_direct(
-                        query_bytes,
-                        &query,
-                        transport,
-                        DirectDnsQueryContext {
-                            network_generation: network_generation.unwrap_or_default(),
-                            deadline,
-                        },
-                    )
-                    .await
-                }
-                QueryRoute::Tunnel => {
-                    self.query_tunnel(query_bytes, &query, transport, deadline)
-                        .await
-                }
+        let response = match route {
+            QueryRoute::Direct => {
+                self.query_direct(
+                    query_bytes,
+                    transport,
+                    DirectDnsQueryContext {
+                        network_generation: network_generation.unwrap_or_default(),
+                        deadline,
+                    },
+                    &policy,
+                )
+                .await
             }
-        })
-        .await;
-        let (response, timed_out) = match timed {
-            Ok(response) => (response, false),
-            Err(_) => (Err("complete DNS query timed out".to_owned()), true),
+            QueryRoute::Tunnel => tokio::time::timeout_at(
+                deadline,
+                self.query_tunnel(query_bytes, &query, transport, deadline),
+            )
+            .await
+            .map_err(|_| DirectDnsError::Timeout)
+            .and_then(|result| result.map_err(|_| DirectDnsError::QueryFailed)),
         };
         match response {
             Ok(mut response) => {
@@ -528,6 +598,11 @@ impl SplitDnsResolver {
                     // route, a local address or PROXY exception can be usable.
                     response = error_response(query_bytes, 0);
                 }
+                if route == QueryRoute::Tunnel
+                    && self.tunnel_answers_unusable(&query, &addresses, &policy)
+                {
+                    response = error_response(query_bytes, 0);
+                }
                 if !self
                     .hints
                     .observe_policy(&response, &query, route, network_generation, &policy)
@@ -541,23 +616,21 @@ impl SplitDnsResolver {
                 complete_queue_entry(&mut direct_queue_entry);
                 response
             }
-            Err(_error) => {
+            Err(error) => {
+                let timed_out = error == DirectDnsError::Timeout;
                 if system_metrics {
-                    self.quality.record_direct_dns_failure(
-                        if timed_out {
-                            DirectDnsReasonCode::Timeout
-                        } else {
-                            DirectDnsReasonCode::QueryFailed
-                        },
-                        timed_out,
-                    );
+                    self.quality
+                        .record_direct_dns_failure(error.quality_reason(), timed_out);
                 }
                 complete_queue_entry(&mut direct_queue_entry);
-                tracing::debug!(
-                    reason_code = if timed_out { "timeout" } else { "query_failed" },
-                    ?route,
-                    "Split DNS query failed"
-                );
+                // Physical failures already log their precise, rate-limited stage.
+                if route == QueryRoute::Tunnel || self.protector.direct_dns_resolver().is_some() {
+                    tracing::debug!(
+                        reason_code = if timed_out { "timeout" } else { "query_failed" },
+                        ?route,
+                        "Split DNS query failed"
+                    );
+                }
                 error_response(query_bytes, RCODE_SERVFAIL)
             }
         }
@@ -566,42 +639,38 @@ impl SplitDnsResolver {
     async fn query_direct(
         &self,
         query_bytes: &[u8],
-        query: &ParsedQuery,
         transport: QueryTransport,
         context: DirectDnsQueryContext,
-    ) -> Result<Vec<u8>, String> {
-        if let Some(resolver) = self.protector.direct_dns_resolver() {
-            let response = resolver
-                .query(Bytes::copy_from_slice(query_bytes), context)
-                .await
-                .map_err(|error| error.to_string())?;
-            validate_response(query, &response)?;
-            response_hints(&response, query)?;
-            // This is only the application's UDP size limit, never a retry
-            // through physical UDP/TCP DNS after an encrypted response.
-            return Ok(
-                if transport == QueryTransport::Udp && response.len() > MAX_UDP_MESSAGE {
-                    truncated_response(query_bytes)
-                } else {
-                    response.to_vec()
-                },
-            );
-        }
-        let servers = self.protector.physical_dns_servers();
-        if servers.is_empty() {
-            return Err("physical network supplied no DNS server".to_owned());
-        }
-        self.query_servers(
-            query_bytes,
-            query,
-            transport,
-            &servers,
-            QueryContext {
-                route: QueryRoute::Direct,
-                deadline: context.deadline,
+        policy: &GeoDirectPolicy,
+    ) -> Result<Vec<u8>, DirectDnsError> {
+        let response = if let Some(resolver) = self.protector.direct_dns_resolver() {
+            let response = tokio::time::timeout_at(
+                context.deadline,
+                resolver.query(Bytes::copy_from_slice(query_bytes), context),
+            )
+            .await
+            .map_err(|_| DirectDnsError::Timeout)??;
+            validate_response_bytes(query_bytes, &response)
+                .map_err(|_| DirectDnsError::InvalidResponse)?;
+            response.to_vec()
+        } else {
+            physical::query(
+                self.protector.as_ref(),
+                query_bytes,
+                transport,
+                context,
+                Some(policy),
+            )
+            .await?
+        };
+        // Application UDP size limits never trigger a plaintext retry of encrypted DNS.
+        Ok(
+            if transport == QueryTransport::Udp && response.len() > MAX_UDP_MESSAGE {
+                truncated_response(query_bytes)
+            } else {
+                response
             },
         )
-        .await
     }
 
     async fn query_tunnel(
@@ -611,6 +680,21 @@ impl SplitDnsResolver {
         transport: QueryTransport,
         deadline: tokio::time::Instant,
     ) -> Result<Vec<u8>, String> {
+        // Private requests must never fall through to public DoH, DoT or
+        // shared resolvers, even after a timeout or malformed response.
+        if let Some(server) = private_resolver(query, &self.policy)
+            .map_err(|()| "incompatible private DNS question".to_owned())?
+        {
+            return self
+                .query_tunnel_servers(
+                    query_bytes,
+                    query,
+                    transport,
+                    &[SocketAddr::new(server, 53)],
+                    deadline,
+                )
+                .await;
+        }
         if let Some(doh) = &self.final_doh {
             let response = doh
                 .query(query_bytes, deadline)
@@ -631,15 +715,12 @@ impl SplitDnsResolver {
                 deadline,
                 |server, deadline| async move {
                     let response = self
-                        .query_servers(
+                        .query_tunnel_servers(
                             query_bytes,
                             query,
                             QueryTransport::Tcp,
                             &[server],
-                            QueryContext {
-                                route: QueryRoute::Tunnel,
-                                deadline,
-                            },
+                            deadline,
                         )
                         .await?;
                     Ok(
@@ -659,15 +740,12 @@ impl SplitDnsResolver {
                     &self.tunnel_servers,
                     deadline,
                     |server, deadline| async move {
-                        self.query_servers(
+                        self.query_tunnel_servers(
                             query_bytes,
                             query,
                             QueryTransport::Tcp,
                             &[server],
-                            QueryContext {
-                                route: QueryRoute::Tunnel,
-                                deadline,
-                            },
+                            deadline,
                         )
                         .await
                     },
@@ -683,16 +761,7 @@ impl SplitDnsResolver {
                         crate::final_dns::Transport::Tcp => QueryTransport::Tcp,
                     };
                     let response = self
-                        .query_servers(
-                            query_bytes,
-                            query,
-                            method,
-                            &[server],
-                            QueryContext {
-                                route: QueryRoute::Tunnel,
-                                deadline,
-                            },
-                        )
+                        .query_tunnel_servers(query_bytes, query, method, &[server], deadline)
                         .await?;
                     Ok(if response.len() > MAX_UDP_MESSAGE {
                         truncated_response(query_bytes)
@@ -703,44 +772,30 @@ impl SplitDnsResolver {
             )
             .await
         } else {
-            self.query_servers(
+            self.query_tunnel_servers(
                 query_bytes,
                 query,
                 transport,
                 &self.tunnel_servers,
-                QueryContext {
-                    route: QueryRoute::Tunnel,
-                    deadline,
-                },
+                deadline,
             )
             .await
         }
     }
 
-    async fn query_servers(
+    async fn query_tunnel_servers(
         &self,
         query_bytes: &[u8],
         query: &ParsedQuery,
         transport: QueryTransport,
         servers: &[SocketAddr],
-        context: QueryContext,
+        deadline: tokio::time::Instant,
     ) -> Result<Vec<u8>, String> {
-        let QueryContext { route, deadline } = context;
         let mut failures = Vec::new();
         for server in servers {
-            let response = match (transport, route) {
-                (QueryTransport::Udp, QueryRoute::Direct) => {
-                    direct_udp(self.protector.as_ref(), *server, query_bytes).await
-                }
-                (QueryTransport::Tcp, QueryRoute::Direct) => {
-                    direct_tcp(self.protector.as_ref(), *server, query_bytes).await
-                }
-                (QueryTransport::Udp, QueryRoute::Tunnel) => {
-                    self.tunnel_udp(*server, query_bytes).await
-                }
-                (QueryTransport::Tcp, QueryRoute::Tunnel) => {
-                    self.tunnel_tcp(*server, query_bytes, deadline).await
-                }
+            let response = match transport {
+                QueryTransport::Udp => self.tunnel_udp(*server, query_bytes).await,
+                QueryTransport::Tcp => self.tunnel_tcp(*server, query_bytes, deadline).await,
             };
             let mut response = match response {
                 Ok(response) => response,
@@ -754,11 +809,7 @@ impl SplitDnsResolver {
                 continue;
             }
             if transport == QueryTransport::Udp && response_is_truncated(&response) {
-                let retry = if route == QueryRoute::Direct {
-                    direct_tcp(self.protector.as_ref(), *server, query_bytes).await
-                } else {
-                    self.tunnel_tcp(*server, query_bytes, deadline).await
-                };
+                let retry = self.tunnel_tcp(*server, query_bytes, deadline).await;
                 response = match retry {
                     Ok(response) => response,
                     Err(error) => {
@@ -976,6 +1027,7 @@ impl SplitDnsRuntime {
             }),
             final_exit: config.final_exit,
             final_doh: config.final_doh,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             tunnel_servers: config
                 .tunnel_dns_servers
                 .into_iter()
@@ -1213,60 +1265,6 @@ async fn run_tcp_server(
     }
 }
 
-pub(crate) async fn direct_udp(
-    protector: &dyn SocketProtector,
-    server: SocketAddr,
-    query: &[u8],
-) -> Result<Vec<u8>, String> {
-    let (socket, _lease) = protector
-        .prepare_udp(
-            server,
-            crate::socket::PhysicalSocketPurpose::Direct,
-            protector.network_generation().unwrap_or_default(),
-        )
-        .await?;
-    let socket = UdpSocket::from_std(socket).map_err(|error| error.to_string())?;
-    let sent = timeout(
-        DNS_TIMEOUT,
-        crate::socket::send_udp_to(&socket, query, server),
-    )
-    .await
-    .map_err(|_| "send timed out".to_owned())?
-    .map_err(|error| error.to_string())?;
-    if sent != query.len() {
-        return Err(format!("sent {sent} of {} bytes", query.len()));
-    }
-    let mut response = vec![0_u8; MAX_UDP_MESSAGE];
-    let (length, source) = timeout(DNS_TIMEOUT, socket.recv_from(&mut response))
-        .await
-        .map_err(|_| "receive timed out".to_owned())?
-        .map_err(|error| error.to_string())?;
-    if !crate::socket::connected_peer_matches(source, server) {
-        return Err(format!("response came from {source}"));
-    }
-    response.truncate(length);
-    Ok(response)
-}
-
-async fn direct_tcp(
-    protector: &dyn SocketProtector,
-    server: SocketAddr,
-    query: &[u8],
-) -> Result<Vec<u8>, String> {
-    let (socket, _lease) = protector
-        .prepare_tcp(
-            server,
-            crate::socket::PhysicalSocketPurpose::Direct,
-            protector.network_generation().unwrap_or_default(),
-        )
-        .await?;
-    let stream = timeout(DNS_TIMEOUT, socket.connect(server))
-        .await
-        .map_err(|_| "connect timed out".to_owned())?
-        .map_err(|error| error.to_string())?;
-    exchange_tcp(stream, query).await
-}
-
 async fn exchange_tcp<S>(mut stream: S, query: &[u8]) -> Result<Vec<u8>, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -1292,7 +1290,22 @@ where
     .map_err(|error| error.to_string())
 }
 
+fn private_resolver(query: &ParsedQuery, policy: &GeoDirectPolicy) -> Result<Option<IpAddr>, ()> {
+    let mut servers = query
+        .questions
+        .iter()
+        .map(|q| policy.private_network.resolver(&q.name));
+    let server = servers.next().ok_or(())?;
+    if server.is_some_and(|ip| policy.rejects_ip(ip)) || servers.any(|other| other != server) {
+        return Err(());
+    }
+    Ok(server)
+}
+
 fn classify_query(query: &ParsedQuery, policy: &GeoDirectPolicy) -> Result<QueryRoute, ()> {
+    if private_resolver(query, policy)?.is_some() {
+        return Ok(QueryRoute::Tunnel);
+    }
     let direct = query
         .questions
         .iter()
@@ -1390,36 +1403,6 @@ pub(crate) fn validate_dns_exchange(query: &[u8], response: &[u8]) -> Result<(),
     response_hints(response, &query).map(|_| ())
 }
 
-/// The standalone system variant uses exactly the established protected
-/// UDP-to-TCP truncation behavior. Encrypted variants cannot call this helper.
-pub(crate) async fn physical_wire_query(
-    protector: &dyn SocketProtector,
-    query: &[u8],
-    expected_generation: u64,
-) -> Result<Vec<u8>, String> {
-    validate_dns_query(query)?;
-    if protector.network_generation().unwrap_or_default() != expected_generation {
-        return Err("network_changed".to_owned());
-    }
-    for server in protector.physical_dns_servers() {
-        let response = match direct_udp(protector, server, query).await {
-            Ok(response) if response_is_truncated(&response) => {
-                direct_tcp(protector, server, query).await
-            }
-            response => response,
-        };
-        if protector.network_generation().unwrap_or_default() != expected_generation {
-            return Err("network_changed".to_owned());
-        }
-        if let Ok(response) = response
-            && validate_dns_exchange(query, &response).is_ok()
-        {
-            return Ok(response);
-        }
-    }
-    Err("query_failed".to_owned())
-}
-
 /// Resolve known direct traffic while checking observable CNAME answers before
 /// opening a data socket. Opaque platform resolvers retain their existing path.
 pub(crate) async fn resolve_direct_routed(
@@ -1439,9 +1422,23 @@ pub(crate) async fn resolve_direct_routed(
             host,
         );
     }
-    let generation = protector.network_generation().unwrap_or_default();
+    let addresses =
+        resolve_direct_addresses(protector, host, port, Some(policy), encrypted).await?;
+    direct_candidates(addresses, protector, policy, host)
+}
+
+/// Both questions share one cutoff. One family may succeed while the other
+/// times out, but a routing rejection or obsolete network cancels both.
+async fn resolve_direct_addresses(
+    protector: &dyn SocketProtector,
+    host: &str,
+    port: u16,
+    policy: Option<&GeoDirectPolicy>,
+    encrypted: Option<Arc<DirectDnsResolver>>,
+) -> Result<Vec<SocketAddr>, String> {
+    let generation = protector.network_generation();
     let context = DirectDnsQueryContext {
-        network_generation: generation,
+        network_generation: generation.unwrap_or_default(),
         deadline: tokio::time::Instant::now() + DNS_TIMEOUT,
     };
     let query = |kind| {
@@ -1449,32 +1446,32 @@ pub(crate) async fn resolve_direct_routed(
         async move {
             let wire = build_host_query(host, kind, next_udp_port())?;
             let parsed = parse_query(&wire)?;
-            let response = if let Some(resolver) = encrypted {
-                resolver
-                    .query(Bytes::from(wire), context)
-                    .await
-                    .map_err(|error| error.to_string())?
+            let result = if let Some(resolver) = encrypted {
+                resolver.query(Bytes::from(wire), context).await
             } else {
-                Bytes::from(physical_wire_query(protector, &wire, generation).await?)
+                physical::query(protector, &wire, QueryTransport::Udp, context, policy)
+                    .await
+                    .map(Bytes::from)
             };
-            response_hints_filtered(&response, &parsed, Some(policy))
+            match result {
+                Ok(response) => response_hints_filtered(&response, &parsed, policy),
+                Err(DirectDnsError::NetworkChanged) => {
+                    Err("physical network changed during DNS resolution".into())
+                }
+                Err(DirectDnsError::Cancelled) => Err("routing_rejected".into()),
+                Err(_) => Ok(Vec::new()),
+            }
         }
     };
-    let (v4, v6) = tokio::join!(query(1), query(28));
-    if protector.network_generation().unwrap_or_default() != generation {
-        return Err("network_changed".into());
+    let (v4, v6) = tokio::try_join!(query(1), query(28))?;
+    if protector.network_generation() != generation {
+        return Err("physical network changed during DNS resolution".into());
     }
-    let mut addresses = Vec::new();
-    for result in [v4, v6] {
-        match result {
-            Ok(values) => {
-                addresses.extend(values.into_iter().map(|(ip, _)| SocketAddr::new(ip, port)))
-            }
-            Err(error) if error == "routing_rejected" => return Err(error),
-            Err(_) => {}
-        }
-    }
-    direct_candidates(addresses, protector, policy, host)
+    Ok(v4
+        .into_iter()
+        .chain(v6)
+        .map(|(ip, _)| SocketAddr::new(ip, port))
+        .collect())
 }
 
 fn direct_candidates(
@@ -1848,70 +1845,13 @@ pub async fn resolve_physical_host(
     if port == 0 {
         return Err("physical DNS target port is zero".to_owned());
     }
-    let generation = protector.network_generation();
-    let servers = protector.physical_dns_servers();
-    if servers.is_empty() {
-        return Err("physical network supplied no DNS server".to_owned());
-    }
-    let mut addresses = Vec::new();
-    let mut failures = Vec::new();
-    for query_type in [1_u16, 28_u16] {
-        let query_bytes = build_host_query(host, query_type, next_udp_port())?;
-        let query = parse_query(&query_bytes)?;
-        let mut answered = false;
-        for server in &servers {
-            let response = match direct_udp(protector, *server, &query_bytes).await {
-                Ok(response) if response_is_truncated(&response) => {
-                    direct_tcp(protector, *server, &query_bytes).await
-                }
-                result => result,
-            };
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    failures.push(format!("{server}: {error}"));
-                    continue;
-                }
-            };
-            if protector.network_generation() != generation {
-                return Err("physical network changed during DNS resolution".to_owned());
-            }
-            if let Err(error) = validate_response(&query, &response) {
-                failures.push(format!("{server}: {error}"));
-                continue;
-            }
-            let rcode = read_u16(&response, 2)? & 0x000f;
-            if !matches!(rcode, 0 | 3) {
-                failures.push(format!("{server}: DNS RCODE {rcode}"));
-                continue;
-            }
-            addresses.extend(
-                response_hints(&response, &query)?
-                    .into_iter()
-                    .map(|(address, _)| SocketAddr::new(address, port)),
-            );
-            answered = true;
-            break;
-        }
-        if !answered && failures.is_empty() {
-            failures.push(format!(
-                "no physical DNS server answered QTYPE {query_type}"
-            ));
-        }
-    }
+    let mut addresses = resolve_direct_addresses(protector, host, port, None, None).await?;
     addresses.retain(|address| !address.ip().is_unspecified() && !address.ip().is_multicast());
     addresses.sort();
     addresses.dedup();
     addresses.truncate(16);
-    if protector.network_generation() != generation {
-        return Err("physical network changed during DNS resolution".to_owned());
-    }
     if addresses.is_empty() {
-        Err(if failures.is_empty() {
-            format!("physical DNS returned no address for {host}")
-        } else {
-            failures.join("; ")
-        })
+        Err("direct_resolution_failed".into())
     } else {
         Ok(addresses)
     }
@@ -2346,6 +2286,64 @@ pub(crate) fn test_cname_response(query: &[u8], targets: &[String]) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     #[tokio::test]
+    async fn private_dns_timeout_never_retries_the_shared_server() {
+        use ts_netstack_smoltcp::HasChannel;
+        use ts_netstack_smoltcp::netcore::{Config, NetstackControl};
+
+        let (stack, mut pipe) = crate::netstack::bounded_piped(Config::default());
+        let channel = stack.command_channel();
+        let _task = tokio_util::task::AbortOnDropHandle::new(stack.spawn_tokio());
+        let client = Ipv4Addr::new(100, 96, 0, 2);
+        channel.set_ips([client.into()]).await.unwrap();
+        let profile = usque_core::Profile {
+            private_network: "home.arpa 10.20.0.53".to_owned().try_into().unwrap(),
+            ..Default::default()
+        };
+        let resolver = SplitDnsResolver {
+            tunnel_channel: Some(channel),
+            stream_dns: None,
+            assigned_ipv4: client,
+            assigned_ipv6: Ipv6Addr::UNSPECIFIED,
+            tunnel_servers: vec!["192.0.2.53:53".parse().unwrap()],
+            final_exit: false,
+            final_doh: None,
+            final_tcp: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
+            policy: Arc::new(
+                GeoDirectPolicy::disabled()
+                    .with_custom_rules(&profile)
+                    .unwrap(),
+            ),
+            protector: Arc::new(crate::socket::NoopSocketProtector),
+            hints: Arc::new(DnsRouteCache::default()),
+            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            service_tasks: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            quality: NetworkQualityTelemetry::default(),
+            direct_queue: None,
+        };
+        let request = query(33, "printer.home.arpa");
+        let lookup = resolver.handle(&request, QueryTransport::Udp);
+        tokio::pin!(lookup);
+        let mut sent = 0;
+        loop {
+            tokio::select! {
+                biased;
+                packet = pipe.rx.recv_async() => {
+                    let packet = packet.unwrap();
+                    assert_eq!(&packet[16..20], &[10, 20, 0, 53]);
+                    assert!(packet.ends_with(&request));
+                    sent += 1;
+                }
+                response = &mut lookup => {
+                    assert_eq!(read_u16(&response, 2).unwrap() & 15, RCODE_SERVFAIL);
+                    assert_eq!(sent, 1);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn final_dns_uses_and_reuses_tcp_when_udp_has_no_answer() {
         use std::sync::atomic::AtomicUsize;
         use tokio_util::task::AbortOnDropHandle;
@@ -2412,6 +2410,7 @@ pub(crate) mod tests {
             tunnel_servers: vec![SocketAddr::new(server_ip.into(), 53)],
             final_exit: true,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             final_tcp: Some(Arc::new(crate::dns_stream::StreamDns::over_stack(
                 client_channel.clone(),
                 client_ip,
@@ -2524,6 +2523,7 @@ pub(crate) mod tests {
             final_exit: true,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(GeoDirectPolicy::disabled()),
             protector: Arc::new(crate::socket::NoopSocketProtector),
             hints: Arc::new(DnsRouteCache::default()),
@@ -2561,6 +2561,7 @@ pub(crate) mod tests {
             final_exit: true,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(GeoDirectPolicy::disabled()),
             protector: Arc::new(crate::socket::NoopSocketProtector),
             hints: Arc::new(DnsRouteCache::default()),
@@ -2597,7 +2598,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn policy() -> GeoDirectPolicy {
+    pub(crate) fn policy() -> GeoDirectPolicy {
         GeoDirectPolicy::with_classifier(Arc::new(Classifier), [CountryCode::parse("CN").unwrap()])
     }
 
@@ -2650,6 +2651,7 @@ pub(crate) mod tests {
                 final_exit: false,
                 final_tcp: None,
                 final_doh: None,
+                tunnel_families: TunnelFamilies::DUAL_STACK,
                 policy: Arc::new(policy()),
                 protector: Arc::new(LocalDnsProtector {
                     server: udp_addr,
@@ -2731,6 +2733,7 @@ pub(crate) mod tests {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(policy()),
             protector,
             hints: Arc::new(DnsRouteCache::default()),
@@ -3169,6 +3172,7 @@ pub(crate) mod tests {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(policy),
             protector: Arc::new(crate::socket::NoopSocketProtector),
             hints: Arc::new(DnsRouteCache::default()),
@@ -3299,6 +3303,49 @@ pub(crate) mod tests {
         let failure = error_response(&request, RCODE_SERVFAIL);
         assert!(pending.filter(server, &failure, &policy).is_some());
         assert!(pending.filter(other, &response, &policy).is_some());
+    }
+
+    #[test]
+    fn private_rules_select_one_resolver_before_any_public_or_direct_lookup() {
+        let mut profile = crate::geo_direct::routing_test_profile(&[
+            ("example.cn", usque_core::RoutingAction::Direct),
+            ("10.1.2.3", usque_core::RoutingAction::Direct),
+            ("10.1.2.4", usque_core::RoutingAction::Reject),
+        ]);
+        profile.allow_lan = true;
+        profile.private_network = "10.1.0.0/16\nexample.cn 10.1.0.53\nlab.example.cn 10.1.0.54"
+            .to_owned()
+            .try_into()
+            .unwrap();
+        let policy = GeoDirectPolicy::disabled()
+            .with_custom_rules(&profile)
+            .unwrap();
+        let request = parse_query(&query(1, "_ldap._tcp.lab.example.cn")).unwrap();
+        assert_eq!(
+            private_resolver(&request, &policy),
+            Ok(Some("10.1.0.54".parse().unwrap()))
+        );
+        assert_eq!(classify_query(&request, &policy), Ok(QueryRoute::Tunnel));
+        assert_eq!(policy.route_host("host.example.cn"), GeoRoute::Tunnel);
+        assert_eq!(
+            private_resolver(
+                &parse_query(&query(2, "other.example.com")).unwrap(),
+                &policy
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            classify_query(&parse_query(&mixed_query()).unwrap(), &policy),
+            Err(())
+        );
+        let cache = DnsRouteCache::default();
+        for (ip, route) in [
+            ("10.1.2.3", GeoRoute::Tunnel),
+            ("10.1.2.4", GeoRoute::Reject),
+            ("10.2.2.3", GeoRoute::Direct),
+        ] {
+            assert_eq!(cache.route_ip(ip.parse().unwrap(), Some(1), &policy), route);
+        }
     }
 
     #[test]
@@ -3521,6 +3568,170 @@ pub(crate) mod tests {
         assert!(table.hints.is_empty());
     }
 
+    #[derive(Default)]
+    pub(crate) struct StalledDns(Mutex<Vec<(SocketAddr, tokio::time::Instant)>>);
+
+    #[async_trait::async_trait]
+    impl SocketProtector for StalledDns {
+        fn protect(&self, _: SocketHandle) -> Result<(), String> {
+            panic!("unexpected unprotected socket")
+        }
+        fn physical_dns_servers(&self) -> Vec<SocketAddr> {
+            vec![
+                "192.0.2.1:53".parse().unwrap(),
+                "192.0.2.2:53".parse().unwrap(),
+            ]
+        }
+        async fn prepare_udp(
+            &self,
+            remote: SocketAddr,
+            _: crate::socket::PhysicalSocketPurpose,
+            _: u64,
+        ) -> Result<(std::net::UdpSocket, crate::DirectEgressLease), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((remote, tokio::time::Instant::now()));
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn physical_dns_socket_setup_and_both_families_share_the_host_deadline() {
+        for routed in [false, true] {
+            let protector = StalledDns::default();
+            let start = tokio::time::Instant::now();
+            let result = timeout(Duration::from_secs(5), async {
+                if routed {
+                    resolve_direct_routed(&protector, "direct.example.cn", 443, &policy()).await
+                } else {
+                    resolve_physical_host(&protector, "direct.example.cn", 443).await
+                }
+            })
+            .await
+            .expect("socket setup exceeded the DNS budget");
+            assert!(result.is_err());
+            assert!(start.elapsed().abs_diff(DNS_TIMEOUT) < Duration::from_millis(10));
+            let calls = protector.0.lock().unwrap();
+            assert_eq!(calls.len(), 4);
+            for (i, server) in protector.physical_dns_servers().iter().enumerate() {
+                let expected = start + Duration::from_secs(i as u64 * 2);
+                let times: Vec<_> = calls.iter().filter(|(s, _)| s == server).collect();
+                assert_eq!(times.len(), 2);
+                assert!(
+                    times.iter().all(
+                        |(_, at)| *at >= expected && *at < expected + Duration::from_millis(10)
+                    )
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_or_stale_physical_queries_cannot_start_another_socket() {
+        let protector = StalledDns::default();
+        let request = query(17, "direct.example.cn");
+        let mut context = DirectDnsQueryContext {
+            network_generation: 0,
+            deadline: tokio::time::Instant::now(),
+        };
+        assert_eq!(
+            physical_wire_query(&protector, &request, context).await,
+            Err(DirectDnsError::Timeout)
+        );
+        context.deadline += DNS_TIMEOUT;
+        let policy = policy();
+        let frozen = policy.freeze_routing();
+        let update = crate::geo_direct::routing_test_profile(&[(
+            "direct.example.cn",
+            usque_core::RoutingAction::Reject,
+        )]);
+        let pending = physical::query(
+            &protector,
+            &request,
+            QueryTransport::Udp,
+            context,
+            Some(&frozen),
+        );
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("first resolver should stall"),
+            _ = std::future::ready(()) => {}
+        }
+        policy
+            .publish_routing_update(policy.prepare_routing_update(&update).unwrap())
+            .unwrap();
+        assert_eq!(pending.await, Err(DirectDnsError::Cancelled));
+        assert_eq!(protector.0.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn negative_answers_are_final_and_a_stalled_tcp_retry_leaves_time_for_backup() {
+        struct Resolvers([SocketAddr; 2]);
+        #[async_trait::async_trait]
+        impl SocketProtector for Resolvers {
+            fn protect(&self, _: SocketHandle) -> Result<(), String> {
+                Ok(())
+            }
+            fn physical_dns_servers(&self) -> Vec<SocketAddr> {
+                self.0.to_vec()
+            }
+            async fn prepare_tcp(
+                &self,
+                server: SocketAddr,
+                _: crate::PhysicalSocketPurpose,
+                _: u64,
+            ) -> Result<(crate::PreparedTcpSocket, crate::DirectEgressLease), String> {
+                assert_eq!(server, self.0[0]);
+                std::future::pending().await
+            }
+        }
+        let first = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let backup = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let protector = Resolvers([first.local_addr().unwrap(), backup.local_addr().unwrap()]);
+        let responder = tokio::spawn(async move {
+            let mut packet = [0; 512];
+            for code in [0, 3] {
+                let (n, source) = first.recv_from(&mut packet).await.unwrap();
+                first
+                    .send_to(&error_response(&packet[..n], code), source)
+                    .await
+                    .unwrap();
+            }
+            let (n, source) = first.recv_from(&mut packet).await.unwrap();
+            first
+                .send_to(&truncated_response(&packet[..n]), source)
+                .await
+                .unwrap();
+            let (n, source) = backup.recv_from(&mut packet).await.unwrap();
+            assert_eq!(read_u16(&packet, 0).unwrap(), 7);
+            backup
+                .send_to(&a_response(&packet[..n], 30, [192, 0, 2, 7]), source)
+                .await
+                .unwrap();
+        });
+        for id in [0, 3, 7] {
+            let request = query(id, "direct.example.cn");
+            let response = physical_wire_query(
+                &protector,
+                &request,
+                DirectDnsQueryContext {
+                    network_generation: 0,
+                    deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                read_u16(&response, 2).unwrap() & 15,
+                if id == 3 { 3 } else { 0 }
+            );
+            assert_eq!(read_u16(&response, 6).unwrap(), u16::from(id == 7));
+        }
+        responder.await.unwrap();
+    }
+
     struct LocalDnsProtector {
         server: SocketAddr,
         generation: Arc<AtomicU64>,
@@ -3605,6 +3816,7 @@ pub(crate) mod tests {
                 final_exit: false,
                 final_tcp: None,
                 final_doh: None,
+                tunnel_families: TunnelFamilies::DUAL_STACK,
                 policy: policy.clone(),
                 protector: Arc::new(LocalDnsProtector {
                     server: server_address,
@@ -3689,6 +3901,7 @@ pub(crate) mod tests {
             final_exit: false,
             final_tcp: None,
             final_doh: None,
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             policy: Arc::new(policy().with_custom_rules(&profile).unwrap()),
             protector,
             hints: Arc::default(),

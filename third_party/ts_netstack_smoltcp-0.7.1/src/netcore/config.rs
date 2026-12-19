@@ -45,6 +45,7 @@ struct TcpBufferMetricsInner {
     preferred_sockets: AtomicUsize,
     fallback_sockets: AtomicUsize,
     rejected_sockets: AtomicUsize,
+    pending_closes: AtomicUsize,
 }
 
 /// Point-in-time bounded TCP buffer usage.
@@ -60,6 +61,8 @@ pub struct TcpBufferMetricsSnapshot {
     pub fallback_sockets: usize,
     /// Number of socket creations rejected since the stack started.
     pub rejected_sockets: usize,
+    /// Number of handles still pending after the last close pass.
+    pub pending_closes: usize,
 }
 
 impl TcpBufferMetrics {
@@ -72,7 +75,12 @@ impl TcpBufferMetrics {
             preferred_sockets: self.inner.preferred_sockets.load(Ordering::Relaxed),
             fallback_sockets: self.inner.fallback_sockets.load(Ordering::Relaxed),
             rejected_sockets: self.inner.rejected_sockets.load(Ordering::Relaxed),
+            pending_closes: self.inner.pending_closes.load(Ordering::Relaxed),
         }
+    }
+
+    pub(crate) fn update_pending_closes(&self, count: usize) {
+        self.inner.pending_closes.store(count, Ordering::Relaxed);
     }
 
     pub(crate) fn update(

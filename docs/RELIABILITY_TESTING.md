@@ -174,13 +174,28 @@ wait for the same cleanup.
 
 Wintun removal first observes the exact journaled interface and PnP identity.
 Both must be absent before cleanup succeeds. Closing a handle gets a two-second
-observation grace; an exact-device removal request then has a ten-second total
-observation window per pass. Successful requests are retained per adapter GUID
+observation grace within a ten-second total observation window per pass.
+An existing device can receive an exact-device removal request. If PnP has
+already removed the device and only the verified interface remains, the Agent
+can [request Windows network setup](windows-lifecycle.md#wintun-retirement-after-a-long-session).
+Successful device removal requests are retained per adapter GUID
 in the running Agent, so later automatic passes observe rather than repeatedly
 issuing DIF_REMOVE. These are observation bounds, not a claim that Windows
 native calls can be forcibly cancelled. Inspection errors remain unknown,
 never absence. A request error followed by verified absence is idempotent
 success. A fresh Agent may safely retry the exact journaled device.
+
+For the #221 regression use a dedicated Windows snapshot VM with an independent
+control channel. Include a bare adapter, a short session and a dual-stack
+session with traffic and Kill Switch both enabled and disabled. For the long
+cases, observe `NetSetupSvc` stopping naturally before full exit. A timed wait
+alone does not establish this precondition. Also recover an old device-only
+receipt for which PnP has gone and the interface remains. Before creating
+another adapter, use an independent process to verify absence of the exact
+SWD instance and the GUID, alias and LUID in the interface table. Verify a
+clean journal and compare the platform baseline. Check the negative path
+with simulated SCM denial or a start that never removes the row. Either
+must retain pending cleanup if the interface remains.
 
 Connect and Retry share a live Agent recovery preflight on connections that
 need the Agent. This includes the first connection after an Engine restart;

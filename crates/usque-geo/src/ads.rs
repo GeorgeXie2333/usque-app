@@ -28,6 +28,13 @@ impl AdsRules {
             return Err(GeoError::InvalidGeoSite);
         }
         let list = GeoSiteList::decode(bytes).map_err(|_| GeoError::InvalidGeoSite)?;
+        Self::from_decoded(bytes, list)
+    }
+
+    pub(crate) fn from_decoded(bytes: &[u8], list: GeoSiteList) -> Result<Self, GeoError> {
+        if bytes.len() > MAX_GEOSITE_BYTES {
+            return Err(GeoError::InvalidGeoSite);
+        }
         let entries = list
             .entry
             .into_iter()
@@ -124,8 +131,11 @@ impl AdsRules {
     }
 
     pub fn load(cache_dir: &Path) -> Result<Self, GeoError> {
-        Self::load_primary(cache_dir)
-            .or_else(|_| Self::load_file(&cache_dir.join("geo/geosite/ads-last-good.dat")))
+        Self::load_primary(cache_dir).or_else(|_| Self::load_fallback(cache_dir))
+    }
+
+    pub(crate) fn load_fallback(cache_dir: &Path) -> Result<Self, GeoError> {
+        Self::load_file(&cache_dir.join("geo/geosite/ads-last-good.dat"))
     }
 
     /// Load a replacement without falling back to an older on-disk revision.

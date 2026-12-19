@@ -649,6 +649,22 @@ impl ControlService {
         Ok(())
     }
 
+    pub(crate) fn bind_region_identity(
+        &self,
+        mut identity: MasqueTlsIdentity,
+        profile: &usque_core::Profile,
+    ) -> Result<MasqueTlsIdentity, ControlServiceError> {
+        let manual = profile
+            .manual_region_helper()
+            .map(|helper| self.prepare_gate_selection(&helper))
+            .transpose()?
+            .flatten();
+        identity
+            .bind_exit_region(profile, &self.cache_dir, manual)
+            .map_err(|e| ControlServiceError::Transport(e.into()))?;
+        Ok(identity)
+    }
+
     pub(crate) fn prepare_gate_selection(
         &self,
         profile: &usque_core::Profile,

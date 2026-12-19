@@ -7,6 +7,7 @@ use smoltcp::{phy::Medium, time::Instant};
 extern crate std;
 
 mod roles;
+mod tcp_shutdown;
 
 #[test]
 fn concurrent_response_handoff_never_reclaims_the_received_socket() {

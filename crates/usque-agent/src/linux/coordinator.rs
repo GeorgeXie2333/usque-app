@@ -66,6 +66,7 @@ pub struct Coordinator<B> {
     store: JournalStore,
     journal: Journal,
     persistence_uncertain: bool,
+    retry_recovery_marker: Option<Journal>,
 }
 
 impl<B: Backend> Coordinator<B> {
@@ -76,6 +77,7 @@ impl<B: Backend> Coordinator<B> {
             store,
             journal,
             persistence_uncertain: false,
+            retry_recovery_marker: None,
         })
     }
 
@@ -403,10 +405,7 @@ impl<B: Backend> Coordinator<B> {
                 self.journal.resources.as_ref().expect("active resources"),
                 self.journal.plan.as_ref().expect("active plan"),
             ) {
-                let mut next = self.journal.clone();
-                next.phase = Phase::RecoveryRequired;
-                let _ = self.persist(next);
-                return Err(linux_failure::wrap(FailureStage::Recovery, error));
+                return Err(self.recovery_failure(error));
             }
             let mut next = self.journal.clone();
             next.records[index].state = StepState::Restored;
@@ -471,11 +470,13 @@ impl<B: Backend> Coordinator<B> {
                 if record.state == StepState::Restored {
                     continue;
                 }
-                self.backend.restore(
+                if let Err(error) = self.backend.restore(
                     record.step,
                     self.journal.resources.as_ref().expect("target resources"),
                     self.journal.plan.as_ref().expect("target plan"),
-                )?;
+                ) {
+                    return Err(self.recovery_failure(error));
+                }
                 let mut next = self.journal.clone();
                 next.records[index].state = StepState::Restored;
                 self.persist(next)?;
@@ -560,10 +561,7 @@ impl<B: Backend> Coordinator<B> {
                 self.journal.resources.as_ref().expect("source resources"),
                 self.journal.plan.as_ref().expect("source plan"),
             ) {
-                let mut next = self.journal.clone();
-                next.phase = Phase::RecoveryRequired;
-                let _ = self.persist(next);
-                return Err(linux_failure::wrap(FailureStage::Recovery, error));
+                return Err(self.recovery_failure(error));
             }
             let mut next = self.journal.clone();
             next.records[index].state = StepState::Restored;
@@ -629,6 +627,29 @@ impl<B: Backend> Coordinator<B> {
 
     pub fn arm_automatic_recovery(&mut self) -> io::Result<bool> {
         use super::journal::AutomaticPhase;
+        if let Some(mut marker) = self.retry_recovery_marker.clone() {
+            // Only repair the write that recorded a failed restore. Never
+            // overwrite a successor or retry an uncertain platform action.
+            let disk = self.store.load()?;
+            if disk != self.journal {
+                marker.generation = marker
+                    .generation
+                    .checked_add(1)
+                    .ok_or_else(|| denied("Linux journal generation exhausted"))?;
+                if disk != marker {
+                    return Err(denied(
+                        "Linux recovery journal changed; explicit recovery required",
+                    ));
+                }
+                // The prior rename succeeded. Base any further retry on this
+                // exact observed generation, even if directory sync fails again.
+                self.journal = disk;
+                self.retry_recovery_marker = Some(marker.clone());
+            }
+            self.persist(marker)?;
+            self.retry_recovery_marker = None;
+            self.persistence_uncertain = false;
+        }
         if self.persistence_uncertain || self.journal.phase != Phase::RecoveryRequired {
             return Ok(false);
         }
@@ -673,7 +694,7 @@ impl<B: Backend> Coordinator<B> {
             Err(error) => {
                 // Journal uncertainty is reconciled only by recovery, never by
                 // saving possibly stale bookkeeping over the durable evidence.
-                if !self.persistence_uncertain {
+                if !self.persistence_uncertain && self.journal.phase != Phase::RecoveryRequired {
                     let mut next = self.journal.clone();
                     next.phase = Phase::RecoveryRequired;
                     next.automatic_recovery.phase = if matches!(
@@ -746,11 +767,42 @@ impl<B: Backend> Coordinator<B> {
         self.recover()
     }
 
+    fn recovery_failure(&mut self, error: io::Error) -> io::Error {
+        let mut next = self.journal.clone();
+        next.phase = Phase::RecoveryRequired;
+        use super::journal::AutomaticPhase;
+        // Classify before the first attempt to persist. The exact marker,
+        // including its retry budget and any ownership denial, survives I/O failure.
+        if next.automatic_recovery.phase == AutomaticPhase::Running {
+            next.automatic_recovery.phase = if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::InvalidData
+                    | io::ErrorKind::Unsupported
+            ) {
+                AutomaticPhase::Blocked
+            } else if next.automatic_recovery.attempts >= super::journal::RECOVERY_ATTEMPT_LIMIT {
+                AutomaticPhase::Exhausted
+            } else {
+                AutomaticPhase::Waiting
+            };
+        }
+        let failure = linux_failure::wrap(FailureStage::Recovery, error);
+        match self.persist(next.clone()) {
+            Ok(()) => failure,
+            Err(journal) => {
+                self.retry_recovery_marker = Some(next);
+                linux_failure::with_cleanup(failure, journal)
+            }
+        }
+    }
+
     /// Only service startup/shutdown or the separately authorized maintenance
     /// process may use unguarded recovery. Never expose this directly over IPC.
     pub fn recover(&mut self) -> io::Result<()> {
         if self.persistence_uncertain {
             self.journal = self.store.load()?;
+            self.retry_recovery_marker = None;
             self.persistence_uncertain = false;
         }
         if self.journal.phase == Phase::Clean {
@@ -773,20 +825,20 @@ impl<B: Backend> Coordinator<B> {
                 self.journal.plan.as_ref().expect("validated plan"),
             );
             if let Err(error) = result {
-                let mut next = self.journal.clone();
-                next.phase = Phase::RecoveryRequired;
-                let _ = self.persist(next);
                 // Never continue to remove the guard after a failed dependent
                 // cleanup, including Intended records from an interrupted call.
-                return Err(linux_failure::wrap(FailureStage::Recovery, error));
+                return Err(self.recovery_failure(error));
             }
             let mut next = self.journal.clone();
             next.records[index].state = StepState::Restored;
             self.persist(next)?;
         }
-        if let Some(replacement) = &self.journal.replacement {
-            self.backend
-                .restore(Step::Protection, &replacement.resources, &replacement.plan)?;
+        if let Some(replacement) = &self.journal.replacement
+            && let Err(error) =
+                self.backend
+                    .restore(Step::Protection, &replacement.resources, &replacement.plan)
+        {
+            return Err(self.recovery_failure(error));
         }
         self.persist(Journal {
             generation: self.journal.generation,
@@ -1037,6 +1089,7 @@ mod tests {
 
     struct Fake {
         fail_snapshot: bool,
+        fail_bridge: Option<String>,
         calls: Arc<Mutex<Vec<(Step, bool)>>>,
         fail_apply: Option<Step>,
         fail_restore: Option<Step>,
@@ -1113,7 +1166,17 @@ mod tests {
             _: &ValidatedTunnelPlan,
         ) -> io::Result<()> {
             self.calls.lock().unwrap().push((step, false));
-            if self.fail_restore == Some(step) {
+            if self.fail_restore == Some(step)
+                || (step == Step::Protection
+                    && self.fail_bridge.as_ref() == Some(&resources.nft_table))
+            {
+                if self.path.with_extension("review-injection").is_file() {
+                    fs::set_permissions(
+                        self.path.parent().unwrap(),
+                        fs::Permissions::from_mode(0o755),
+                    )
+                    .unwrap();
+                }
                 return Err(io::Error::new(
                     self.restore_error,
                     "injected restore failure",
@@ -1176,6 +1239,7 @@ mod tests {
             defer_network_configuration: false,
             automatic_endpoint_policy: None,
             preset_endpoint_policy: None,
+            region_helper: None,
             hostname_endpoint_policy: None,
         }
     }
@@ -1189,6 +1253,7 @@ mod tests {
         let path = directory.path().join("journal.json");
         let backend = Fake {
             fail_snapshot: false,
+            fail_bridge: None,
             calls: Arc::default(),
             fail_apply,
             fail_restore,
@@ -1200,6 +1265,24 @@ mod tests {
         };
         let coordinator = Coordinator::open(JournalStore::for_test(path), backend).unwrap();
         (directory, coordinator)
+    }
+
+    #[test]
+    fn failed_restore_and_marker_sync_can_only_resume_from_the_same_journal() {
+        let (dir, mut c) = setup(None, None);
+        c.prepare(owner(), Uuid::new_v4(), 0, plan()).unwrap();
+        let mut restoring = c.journal.clone();
+        restoring.phase = Phase::Recovering;
+        c.persist(restoring).unwrap();
+        let before = c.journal.clone();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let _error = c.recovery_failure(io::Error::other("restore failed"));
+        assert!(c.persistence_uncertain && c.retry_recovery_marker.is_some());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(c.store.load().unwrap(), before);
+        assert!(c.arm_automatic_recovery().unwrap());
+        assert_eq!(c.store.load().unwrap().phase, Phase::RecoveryRequired);
+        assert!(!c.persistence_uncertain);
     }
 
     #[test]
@@ -1613,6 +1696,47 @@ mod tests {
     }
 
     #[test]
+    fn bridge_cleanup_failure_persists_a_retryable_recovery() {
+        let (_directory, mut coordinator) = setup(None, None);
+        let source = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        coordinator.prepare(owner(), source, 0, plan()).unwrap();
+        coordinator.commit(&owner(), source).unwrap();
+        coordinator.backend.fail_restore = Some(Step::Dns);
+        assert!(
+            coordinator
+                .replace(
+                    &owner(),
+                    source,
+                    target,
+                    coordinator.state().generation,
+                    plan()
+                )
+                .is_err()
+        );
+        coordinator.backend.fail_restore = None;
+        let bridge = coordinator
+            .state()
+            .replacement
+            .as_ref()
+            .unwrap()
+            .resources
+            .nft_table
+            .clone();
+        coordinator.backend.fail_bridge = Some(bridge.clone());
+        assert!(coordinator.recover().is_err());
+        assert_eq!(
+            coordinator.store.load().unwrap().phase,
+            Phase::RecoveryRequired
+        );
+        assert!(coordinator.backend.guards.contains_key(&bridge));
+        coordinator.backend.fail_bridge = None;
+        coordinator.recover().unwrap();
+        assert_eq!(coordinator.state().phase, Phase::Clean);
+        assert!(coordinator.backend.guards.is_empty());
+    }
+
+    #[test]
     fn replacement_source_cleanup_failure_is_owned_and_explicitly_abortable() {
         let (_directory, mut coordinator) = setup(None, None);
         let source = Uuid::new_v4();
@@ -1740,6 +1864,27 @@ mod tests {
         );
     }
     #[test]
+    fn audit3_blocked_ownership_error_survives_marker_failure() {
+        use super::super::journal::AutomaticPhase;
+        let (directory, mut c) = setup(Some(Step::Dns), Some(Step::Addresses));
+        let id = Uuid::new_v4();
+        assert!(c.prepare(owner(), id, 0, plan()).is_err());
+        c.backend.restore_error = io::ErrorKind::PermissionDenied;
+        assert!(c.arm_automatic_recovery().unwrap());
+        fs::write(c.backend.path.with_extension("review-injection"), "fail").unwrap();
+        assert!(c.automatic_recover(id, c.state().generation).is_err());
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(c.persistence_uncertain && c.retry_recovery_marker.is_some());
+        let armed = c.arm_automatic_recovery().unwrap();
+        eprintln!(
+            "after denied restore plus IO failure: armed={armed}, phase={:?}",
+            c.state().automatic_recovery.phase
+        );
+        assert_eq!(c.state().automatic_recovery.phase, AutomaticPhase::Blocked);
+        assert!(!armed);
+    }
+
+    #[test]
     fn automatic_recovery_blocks_ownership_errors_without_spending_more_attempts() {
         use super::super::journal::AutomaticPhase;
         let (_directory, mut coordinator) = setup(Some(Step::Dns), Some(Step::Addresses));
@@ -1758,5 +1903,45 @@ mod tests {
         );
         assert_eq!(coordinator.state().automatic_recovery.attempts, 1);
         assert!(!coordinator.arm_automatic_recovery().unwrap());
+    }
+
+    #[test]
+    fn recheck_bridge_failure_can_arm_and_finish_automatically() {
+        let (_directory, mut coordinator) = setup(None, None);
+        let source = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        coordinator.prepare(owner(), source, 0, plan()).unwrap();
+        coordinator.commit(&owner(), source).unwrap();
+        coordinator.backend.fail_restore = Some(Step::Dns);
+        assert!(
+            coordinator
+                .replace(
+                    &owner(),
+                    source,
+                    target,
+                    coordinator.state().generation,
+                    plan()
+                )
+                .is_err()
+        );
+        coordinator.backend.fail_restore = None;
+        let bridge = coordinator
+            .state()
+            .replacement
+            .as_ref()
+            .unwrap()
+            .resources
+            .nft_table
+            .clone();
+        coordinator.backend.fail_bridge = Some(bridge.clone());
+        assert!(coordinator.recover().is_err());
+        assert!(coordinator.arm_automatic_recovery().unwrap());
+        coordinator.backend.fail_bridge = None;
+        let op = coordinator.state().operation_id.unwrap();
+        coordinator
+            .automatic_recover(op, coordinator.state().generation)
+            .unwrap();
+        assert_eq!(coordinator.state().phase, Phase::Clean);
+        assert!(coordinator.backend.guards.is_empty());
     }
 }

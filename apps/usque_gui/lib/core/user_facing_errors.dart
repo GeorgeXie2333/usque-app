@@ -71,7 +71,7 @@ String userFacingConnectionFailure(
     strings,
     code: code,
     details: snapshot.warning,
-    protonContext: snapshot.failure?.sanitizedDetail,
+    sanitizedDetail: snapshot.failure?.sanitizedDetail,
   );
 }
 
@@ -79,11 +79,45 @@ String userFacingFailure(
   AppStrings strings, {
   String? code,
   String? details,
-  String? protonContext,
+  String? sanitizedDetail,
 }) {
+  final regionKey = switch (sanitizedDetail) {
+    'exit_region_no_verified_nodes' => 'region_no_nodes',
+    'exit_region_missing_helper' ||
+    'exit_region_helper_unavailable' => 'region_failed',
+    'exit_region_wrong_country' ||
+    'exit_region_unverified' => 'region_unverified',
+    'exit_region_timeout' => 'operation_timeout',
+    'exit_region_cleanup' => 'disconnect_cleanup_failed',
+    _ => null,
+  };
+  if (regionKey != null) return strings.get(regionKey);
+  final serviceCode = code == 'LINUX_PLATFORM_FAILED' ? sanitizedDetail : code;
+  final serviceKey = switch (serviceCode) {
+    'LINUX_OSTREE_MANAGED' => 'linux_ostree_hint',
+    'LINUX_SERVICE_INCOMPATIBLE' => 'linux_service_reinstall',
+    'LINUX_SERVICE_RUNTIME_MISSING' => 'linux_service_runtime_missing',
+    'LINUX_SERVICE_SOCKET_MISSING' => 'linux_service_socket_missing',
+    'LINUX_SERVICE_NOT_LISTENING' => 'linux_service_not_listening',
+    'LINUX_SERVICE_HANDSHAKE' => 'linux_service_handshake',
+    'LINUX_SERVICE_UNREACHABLE' => 'diag_fail_AGENT_UNREACHABLE',
+    _ => null,
+  };
+  if (serviceCode == 'LINUX_SERVICE_NOT_INSTALLED') {
+    return "${strings.get('diag_fail_AGENT_UNREACHABLE')}\n"
+        "${strings.get('linux_service_title')} → ${strings.get('linux_service_install')}";
+  }
+  if (serviceKey != null) {
+    final hint = strings.get(serviceKey);
+    if (serviceCode == 'LINUX_OSTREE_MANAGED' ||
+        serviceCode == 'LINUX_SERVICE_INCOMPATIBLE') {
+      return hint;
+    }
+    return '$hint\nsystemctl status usque-agent.service';
+  }
   final proton = protonConnectionFailure(strings, code);
   if (proton != null) {
-    final context = protonContext;
+    final context = sanitizedDetail;
     if (context != null &&
         RegExp(
           r'^proton api [0-9]{1,10} http [1-5][0-9]{2}$',

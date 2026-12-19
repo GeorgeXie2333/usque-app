@@ -3,6 +3,7 @@ package io.github.georgexie2333.usque
 import android.content.ServiceConnection
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1941,6 +1942,483 @@ class AndroidEngineMethodHandlerTest {
         assertTrue(engineBridge.importCalls.isEmpty())
     }
 
+    @Test
+    fun recheckFailedDeleteDoesNotRetireCreation() {
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        identityStore.failOnPut = SecureIdentityStore.Record.IDENTITY_METADATA
+        identityStore.recheckRejectDelete = true
+        val result = createImport("x".toByteArray())
+        assertEquals("PROFILE_STORE_FAILED", result.errorCode)
+        assertTrue(identityStore.get("p-new", SecureIdentityStore.Record.WARP_SECRET) != null)
+        assertEquals(0, commandsNamed("complete_identity_creations").size)
+    }
+
+    @Test
+    fun recheckVisibleProfileMustKeepCredentialsAfterBridgeFailure() {
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        engineBridge.recheckCommittedException = true
+        val result = createImport("x".toByteArray())
+        assertEquals("PROFILE_STORE_FAILED", result.errorCode)
+        assertTrue(engineBridge.profileCatalogJson.contains("p-new"))
+        assertTrue(
+            "visible account lost its new credential",
+            identityStore.get("p-new", SecureIdentityStore.Record.WARP_SECRET) != null,
+        )
+    }
+
+    @Test
+    fun lostCreationReplyAndUnavailableCatalogKeepCredentialsAndJournal() {
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        engineBridge.loseCommitAndCatalog = true
+        assertEquals("PROFILE_STORE_FAILED", createImport("x".toByteArray()).errorCode)
+        assertEquals("imported-secret", storedSecret("p-new"))
+        assertTrue(commandsNamed("complete_identity_creations").isEmpty())
+        assertEquals(0, engineBridge.unbindCount)
+    }
+
+    @Test
+    fun visibleReplacementAfterLostReplyNeverRestoresThePreviousSecret() {
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1","identity_provider":"consumer"}]}"""
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "old-secret".toByteArray())
+        engineBridge.recheckCommittedException = true
+        assertEquals("PROFILE_STORE_FAILED", provisionImport("x".toByteArray()).errorCode)
+        assertEquals("imported-secret", storedSecret("p1"))
+        assertTrue(commandsNamed("complete_identity_replacements").isEmpty())
+        assertEquals(0, engineBridge.unbindCount)
+    }
+
+    private fun licensedChange(action: String): RecordingResult {
+        val result = RecordingResult()
+        handler.handle(
+            MethodCall(
+                action,
+                mapOf(
+                    "profile_id" to "p1",
+                    "profile" to mapOf("id" to "p-new", "name" to "Work"),
+                    "method" to "registerWithLicense",
+                    "license_key" to "test-key",
+                    "terms_accepted" to true,
+                ),
+            ),
+            result,
+        )
+        return result
+    }
+
+    private fun existingLicensedDevice() {
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "old-device".toByteArray())
+        identityStore.put("p1", SecureIdentityStore.Record.LICENSE, "old-license".toByteArray())
+        identityStore.put(
+            "p1",
+            SecureIdentityStore.Record.IDENTITY_METADATA,
+            """{"version":1,"provider":"consumer","entitlement":"warp_plus"}""".toByteArray(),
+        )
+    }
+
+    @Test
+    fun failedLicensedWritesReleaseOnlyTheNewDeviceAndReportStorageFailure() {
+        for (action in listOf("createProfileWithIdentity", "provisionIdentity", "updateLicenseKey")) {
+            val writes =
+                listOf(
+                    SecureIdentityStore.Record.WARP_SECRET,
+                    SecureIdentityStore.Record.IDENTITY_METADATA,
+                    SecureIdentityStore.Record.LICENSE,
+                    SecureIdentityStore.Record.PENDING_LICENSE_REGISTRATION,
+                )
+            for (record in writes) {
+                setUp()
+                val creating = action == "createProfileWithIdentity"
+                if (!creating) existingLicensedDevice()
+                identityStore.failOnPut = record
+                val failure = licensedChange(action)
+                assertEquals("$action / $record", "PROFILE_STORE_FAILED", failure.errorCode)
+                assertEquals(1, engineBridge.licensedRegistrationCount)
+                assertEquals(1, engineBridge.unbindCount)
+                assertTrue(engineBridge.lastUnbound!!.contentEquals(byteArrayOf(4, 5, 6)))
+                if (creating) {
+                    assertNull(storedSecret("p-new"))
+                    assertEquals(1, commandsNamed("complete_identity_creations").size)
+                } else {
+                    assertEquals("old-device", storedSecret("p1"))
+                    assertEquals(1, commandsNamed("complete_identity_replacements").size)
+                    assertNull(identityStore.get("p1", SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY))
+                }
+                assertTrue(engineBridge.commands.none { it.contains("test-key") })
+            }
+        }
+    }
+
+    @Test
+    fun abortedLicensedCreationCanRetryWhenNoLiveSecretWasWritten() {
+        identityStore.failOnPut = SecureIdentityStore.Record.WARP_SECRET
+        engineBridge.unbindResult = false
+        assertEquals("INITIAL_IDENTITY_CLEANUP_REQUIRED", licensedChange("createProfileWithIdentity").errorCode)
+        assertNull(storedSecret("p-new"))
+        val key = SecureIdentityStore.Record.PENDING_LICENSE_REGISTRATION
+        assertTrue(identityStore.get("p-new", key)!!.contentEquals(byteArrayOf(4, 5, 6)))
+        assertTrue(commandsNamed("complete_identity_creations").isEmpty())
+
+        // A duplicate create cannot overwrite the only remaining cleanup record.
+        assertEquals("PROFILE_STORE_FAILED", licensedChange("createProfileWithIdentity").errorCode)
+        assertEquals(1, engineBridge.licensedRegistrationCount)
+        engineBridge.unbindResult = true
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1"}],"pending_identity_creations":["p-new"]}"""
+        handler.handle(MethodCall("listGeoRules", null), RecordingResult())
+        assertEquals(2, engineBridge.unbindCount)
+        assertNull(identityStore.get("p-new", key))
+        assertEquals(1, commandsNamed("complete_identity_creations").size)
+    }
+
+    @Test
+    fun failedRegistrationStagingAndOfflineCleanupUseTheDeferredCredential() {
+        existingLicensedDevice()
+        identityStore.failOnPut = SecureIdentityStore.Record.PENDING_LICENSE_REGISTRATION
+        engineBridge.unbindResult = false
+        assertEquals("INITIAL_IDENTITY_CLEANUP_REQUIRED", licensedChange("updateLicenseKey").errorCode)
+        val key = SecureIdentityStore.Record.PENDING_CLEANUP_SECRET
+        assertTrue(identityStore.get("p1", key)!!.contentEquals(byteArrayOf(4, 5, 6)))
+        assertTrue(commandsNamed("complete_identity_replacements").isEmpty())
+
+        engineBridge.profileCatalogJson =
+            """{"profiles":[{"id":"p1"}],"pending_identity_replacements":["p1"],"armed_identity_replacements":["p1"]}"""
+        identityStore.failOnPut = null
+        engineBridge.unbindResult = true
+        handler.handle(MethodCall("listGeoRules", null), RecordingResult())
+        assertNull(identityStore.get("p1", key))
+        assertEquals("old-device", storedSecret("p1"))
+        assertTrue(engineBridge.lastUnbound!!.contentEquals(byteArrayOf(4, 5, 6)))
+        assertEquals(1, commandsNamed("complete_identity_replacements").size)
+    }
+
+    @Test
+    fun failedProvisioningReleasesItsReceiptBeforeAnotherRegistration() {
+        identityStore.failOnPut = SecureIdentityStore.Record.LICENSE
+        repeat(2) {
+            assertEquals("PROFILE_STORE_FAILED", licensedChange("provisionIdentity").errorCode)
+            assertNull(identityStore.get("p1", SecureIdentityStore.Record.RELEASE_ACK))
+        }
+        assertEquals(2, engineBridge.unbindCount)
+        assertEquals(2, commandsNamed("complete_identity_replacements").size)
+    }
+
+    @Test
+    fun failedLicenseSwapWithOfflineCleanupRetainsRollbackAndOnlyReleasesCandidateOnRecovery() {
+        existingLicensedDevice()
+        identityStore.failOnPut = SecureIdentityStore.Record.LICENSE
+        engineBridge.unbindResult = false
+        assertEquals("INITIAL_IDENTITY_CLEANUP_REQUIRED", licensedChange("updateLicenseKey").errorCode)
+        assertEquals("old-device", storedSecret("p1"))
+        assertTrue(commandsNamed("complete_identity_replacements").isEmpty())
+        val key = SecureIdentityStore.Record.PENDING_LICENSE_REGISTRATION
+        assertTrue(identityStore.get("p1", key)!!.contentEquals(byteArrayOf(4, 5, 6)))
+        engineBridge.profileCatalogJson =
+            """{"profiles":[{"id":"p1"}],"pending_identity_replacements":["p1"],"armed_identity_replacements":["p1"]}"""
+        identityStore.failOnPut = null
+        engineBridge.unbindResult = true
+        handler.handle(MethodCall("listGeoRules", null), RecordingResult())
+        assertNull(identityStore.get("p1", key))
+        assertEquals("old-device", storedSecret("p1"))
+        assertEquals(2, engineBridge.unbindCount)
+        assertTrue(engineBridge.lastUnbound!!.contentEquals(byteArrayOf(4, 5, 6)))
+        assertEquals(1, commandsNamed("complete_identity_replacements").size)
+    }
+
+    @Test
+    fun lostLicensedCreationReplyDoesNotRevokeVisibleOrUncertainDevice() {
+        for (visible in listOf(true, false)) {
+            setUp()
+            engineBridge.recheckCommittedException = visible
+            engineBridge.loseCommitAndCatalog = !visible
+            assertEquals("PROFILE_STORE_FAILED", licensedChange("createProfileWithIdentity").errorCode)
+            assertEquals(0, engineBridge.unbindCount)
+            assertTrue(commandsNamed("complete_identity_creations").isEmpty())
+            assertTrue(identityStore.get("p-new", SecureIdentityStore.Record.WARP_SECRET) != null)
+            assertEquals(
+                !visible,
+                identityStore.get("p-new", SecureIdentityStore.Record.PENDING_LICENSE_REGISTRATION) != null,
+            )
+        }
+    }
+
+    @Test
+    fun licenseSwapNeverUnbindsAnImportedDeviceWithoutLocalLicense() {
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "imported".toByteArray())
+        assertNull(licensedChange("updateLicenseKey").errorCode)
+        assertEquals(0, engineBridge.unbindCount)
+        assertEquals(1, commandsNamed("commit_identity_replacement").size)
+    }
+
+    @Test
+    fun rejectedLicenseAndNetworkErrorsDoNotRevokeTheExistingDevice() {
+        existingLicensedDevice()
+        engineBridge.consumerLicenseFailure = IOException("USQUE_CONSUMER_INVALID_LICENSE_KEY")
+        assertEquals("INVALID_LICENSE_KEY", licensedChange("updateLicenseKey").errorCode)
+        engineBridge.consumerLicenseFailure = IOException("USQUE_CONSUMER_NETWORK")
+        assertEquals("REGISTRATION_FAILED", licensedChange("updateLicenseKey").errorCode)
+        assertEquals("old-device", storedSecret("p1"))
+        assertEquals(0, engineBridge.unbindCount)
+    }
+
+    @Test
+    fun offlineCatalogDefersOnlyUnreleasedDevicesAndRetriesOnRefresh() {
+        existingLicensedDevice()
+        engineBridge.profileCatalogJson =
+            """{"profiles":[{"id":"other"}],"pending_identity_deletions":["p1","local-only"]}"""
+        engineBridge.unbindFailure = IOException("native release failed")
+        assertEquals("other", catalogIdentityStatuses().single()["profile_id"])
+        assertEquals("old-device", storedSecret("p1"))
+        val first = commandsNamed("complete_identity_deletions").single().getJSONArray("profile_ids")
+        assertEquals(1, first.length())
+        assertEquals("local-only", first.getString(0))
+
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"other"}],"pending_identity_deletions":["p1"]}"""
+        engineBridge.unbindFailure = null
+        assertEquals("other", catalogIdentityStatuses().single()["profile_id"])
+        assertNull(storedSecret("p1"))
+        assertEquals(2, engineBridge.unbindCount)
+        assertEquals(2, commandsNamed("complete_identity_deletions").size)
+    }
+
+    @Test
+    fun offlineCatalogPublishesOnlyTheRestoredDeviceWhileRetainingTheArmedJournal() {
+        existingLicensedDevice()
+        identityStore.failOnPut = SecureIdentityStore.Record.LICENSE
+        engineBridge.unbindFailure = IOException("native release failed")
+        val failed = licensedChange("updateLicenseKey")
+        assertEquals("INITIAL_IDENTITY_CLEANUP_REQUIRED", failed.errorCode)
+        assertFalse(failed.errorMessage.orEmpty().contains("native release failed"))
+        identityStore.failOnPut = null
+        engineBridge.profileCatalogJson =
+            """{"profiles":[{"id":"p1"}],"pending_identity_replacements":["p1"],"armed_identity_replacements":["p1"]}"""
+        val status = catalogIdentityStatuses().single()
+        assertEquals("old-device", storedSecret("p1"))
+        assertEquals("ready", status["state"])
+        assertEquals(true, status["cleanup_pending"])
+        assertTrue(commandsNamed("complete_identity_replacements").isEmpty())
+        assertTrue(identityStore.get("p1", SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY) != null)
+
+        engineBridge.unbindFailure = null
+        assertNull(readCatalog().errorCode)
+        assertEquals(1, commandsNamed("complete_identity_replacements").size)
+        assertNull(identityStore.get("p1", SecureIdentityStore.Record.PENDING_LICENSE_REGISTRATION))
+        assertTrue(engineBridge.lastUnbound!!.contentEquals(byteArrayOf(4, 5, 6)))
+    }
+
+    @Test
+    fun offlineCatalogDoesNotHideUnconfirmedLocalRollbackOrDeletion() {
+        engineBridge.profileCatalogJson =
+            """{"profiles":[{"id":"p1"}],"pending_identity_replacements":["p1"],"armed_identity_replacements":["p1"]}"""
+        engineBridge.unbindFailure = IOException("native release failed")
+        assertEquals("PROFILE_STORE_FAILED", readCatalog().errorCode)
+        assertTrue(commandsNamed("complete_identity_replacements").isEmpty())
+
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1"}],"pending_identity_creations":["p2"]}"""
+        identityStore.recheckRejectDelete = true
+        assertEquals("PROFILE_STORE_FAILED", readCatalog().errorCode)
+        assertTrue(commandsNamed("complete_identity_creations").isEmpty())
+        assertEquals(0, engineBridge.unbindCount)
+    }
+
+    @Test
+    fun offlineCreationRecoveryDoesNotBlockCatalogButBlocksDeleteAndClear() {
+        existingLicensedDevice()
+        val key = SecureIdentityStore.Record.PENDING_LICENSE_REGISTRATION
+        identityStore.put("aborted", key, "candidate".toByteArray())
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1"}],"pending_identity_creations":["aborted"]}"""
+        engineBridge.unbindFailure = IOException("native release failed")
+        assertEquals("p1", catalogIdentityStatuses().single()["profile_id"])
+        assertTrue(commandsNamed("complete_identity_creations").isEmpty())
+        assertTrue(identityStore.get("aborted", key) != null)
+
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"other"}],"pending_identity_deletions":["p1"]}"""
+        val deletion = RecordingResult()
+        handler.handle(MethodCall("deleteProfile", mapOf("profile_id" to "p1")), deletion)
+        assertEquals("PROFILE_STORE_FAILED", deletion.errorCode)
+        assertEquals("old-device", storedSecret("p1"))
+        assertTrue(commandsNamed("complete_identity_deletions").isEmpty())
+
+        val clear = RecordingResult()
+        handler.handle(MethodCall("clearAllData", mapOf("confirmed" to true)), clear)
+        controlClient.deliverSnapshotReply(
+            endpoint.messages.last().second,
+            null,
+            null,
+            mapOf("phase" to "disconnected"),
+        )
+        assertEquals("INITIAL_IDENTITY_CLEANUP_REQUIRED", clear.errorCode)
+        assertEquals(0, identityStore.clearAllCount)
+        assertEquals("old-device", storedSecret("p1"))
+        assertTrue(engineBridge.commands.none { it.contains("clear_all_data") })
+    }
+
+    @Test
+    fun licensedDeletionRetainsTheDeviceUntilRemoteReleaseSucceeds() {
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"other"}],"pending_identity_deletions":["p1"]}"""
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "device".toByteArray())
+        identityStore.put("p1", SecureIdentityStore.Record.LICENSE, "license".toByteArray())
+        engineBridge.unbindResult = false
+        val failed = RecordingResult()
+        handler.handle(MethodCall("listGeoRules", null), failed)
+        assertEquals("PROFILE_STORE_FAILED", failed.errorCode)
+        assertEquals(1, engineBridge.unbindCount)
+        assertEquals("device", storedSecret("p1"))
+        assertTrue(commandsNamed("complete_identity_deletions").isEmpty())
+
+        engineBridge.unbindResult = true
+        handler.handle(MethodCall("listGeoRules", null), RecordingResult())
+        assertEquals(2, engineBridge.unbindCount)
+        assertEquals(1, commandsNamed("complete_identity_deletions").size)
+        assertNull(storedSecret("p1"))
+    }
+
+    @Test
+    fun pendingReleaseRetriesOnlyLocalDeletionAfterRemoteSuccess() {
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"other"}],"pending_identity_deletions":["p1"]}"""
+        identityStore.put("p1", SecureIdentityStore.Record.PENDING_CLEANUP_SECRET, "old-device".toByteArray())
+        identityStore.failCleanupDelete = true
+        val failed = RecordingResult()
+        handler.handle(MethodCall("listGeoRules", null), failed)
+        assertEquals("PROFILE_STORE_FAILED", failed.errorCode)
+        assertEquals(1, engineBridge.unbindCount)
+        assertTrue(commandsNamed("complete_identity_deletions").isEmpty())
+
+        identityStore.failCleanupDelete = false
+        engineBridge.unbindResult = false
+        handler.handle(MethodCall("listGeoRules", null), RecordingResult())
+        assertEquals(1, engineBridge.unbindCount)
+        assertEquals(1, commandsNamed("complete_identity_deletions").size)
+        assertNull(identityStore.get("p1", SecureIdentityStore.Record.PENDING_CLEANUP_SECRET))
+        assertNull(identityStore.get("p1", SecureIdentityStore.Record.RELEASE_ACK))
+    }
+
+    @Test
+    fun releaseAcknowledgementDoesNotCoverAnotherDevice() {
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"other"}],"pending_identity_deletions":["p1"]}"""
+        identityStore.put("p1", SecureIdentityStore.Record.PENDING_CLEANUP_SECRET, "previous".toByteArray())
+        identityStore.failCleanupDelete = true
+        handler.handle(MethodCall("listGeoRules", null), RecordingResult())
+        assertEquals(1, engineBridge.unbindCount)
+
+        identityStore.failCleanupDelete = false
+        identityStore.put("p1", SecureIdentityStore.Record.PENDING_CLEANUP_SECRET, "different".toByteArray())
+        handler.handle(MethodCall("listGeoRules", null), RecordingResult())
+        assertEquals(2, engineBridge.unbindCount)
+        assertEquals(1, commandsNamed("complete_identity_deletions").size)
+    }
+
+    @Test
+    fun deletionOfAnImportedDeviceDoesNotUnbindIt() {
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"other"}],"pending_identity_deletions":["p1"]}"""
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "imported".toByteArray())
+        handler.handle(MethodCall("listGeoRules", null), RecordingResult())
+        assertEquals(0, engineBridge.unbindCount)
+        assertEquals(1, commandsNamed("complete_identity_deletions").size)
+        assertNull(storedSecret("p1"))
+    }
+
+    @Test
+    fun audit3UnboundIdentityMustNeverBeRestored() {
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1","identity_provider":"consumer"}]}"""
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "old-secret".toByteArray())
+        identityStore.put("p1", SecureIdentityStore.Record.LICENSE, "old-license".toByteArray())
+        identityStore.put(
+            "p1",
+            SecureIdentityStore.Record.IDENTITY_METADATA,
+            """{"version":1,"provider":"consumer","entitlement":"warp_plus"}""".toByteArray(),
+        )
+        identityStore.failCleanupDelete = true
+        val result = RecordingResult()
+        handler.handle(MethodCall("updateLicenseKey", mapOf("profile_id" to "p1", "license_key" to "test-key")), result)
+        assertEquals(1, engineBridge.licensedRegistrationCount)
+        assertEquals(1, engineBridge.unbindCount)
+        assertTrue(
+            "error=" + result.errorCode + ", old restored=" + (storedSecret("p1") == "old-secret"),
+            identityStore
+                .get(
+                    "p1",
+                    SecureIdentityStore.Record.WARP_SECRET,
+                )?.contentEquals(byteArrayOf(4, 5, 6)) == true,
+        )
+    }
+
+    @Test
+    fun audit3PendingUnbindMustSurviveLocalAccountDeletion() {
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"other"}],"pending_identity_deletions":["p1"]}"""
+        identityStore.put("p1", SecureIdentityStore.Record.PENDING_CLEANUP_SECRET, "old-pending".toByteArray())
+        val result = RecordingResult()
+        handler.handle(MethodCall("listGeoRules", null), result)
+        val retained = identityStore.get("p1", SecureIdentityStore.Record.PENDING_CLEANUP_SECRET) != null
+        val ack = commandsNamed("complete_identity_deletions").size
+        assertTrue(
+            "ack=$ack retained=$retained unbind=" + engineBridge.unbindCount,
+            retained || engineBridge.unbindCount > 0,
+        )
+    }
+
+    @Test
+    fun audit3InitialLicenseAfterLostReplyAndReadError() {
+        val profileId = "00000000-0000-4000-8000-000000000002"
+        engineBridge.profileCatalogJson = """{"active_profile_id":"$profileId","profiles":[{"id":"$profileId"}]}"""
+        engineBridge.failCommitReply = true
+        engineBridge.afterLostCommit = { identityStore.failCandidateRead = true }
+        val arguments =
+            mapOf(
+                "operation_id" to "00000000-0000-4000-8000-000000000001",
+                "profile_id" to profileId,
+                "method" to "registerWithLicense",
+                "license_key" to "test-key",
+                "terms_accepted" to true,
+            )
+        val result = RecordingResult()
+        handler.handle(MethodCall("initializeIdentity", arguments), result)
+        assertFalse(engineBridge.failCommitReply)
+        assertFalse(identityStore.failCandidateRead)
+        val kept = identityStore.get(profileId, SecureIdentityStore.Record.WARP_SECRET) != null
+        assertEquals("secret retained=$kept", 0, engineBridge.unbindCount)
+        assertTrue(kept)
+    }
+
+    @Test
+    fun audit3ReplacementLatePutErrorDoesNotReleaseRollbackRecord() {
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1","identity_provider":"consumer"}]}"""
+        identityStore.put("p1", SecureIdentityStore.Record.WARP_SECRET, "old-secret".toByteArray())
+        identityStore.simulateLateError = true
+        val result = provisionImport("x".toByteArray())
+        assertEquals("PROFILE_STORE_FAILED", result.errorCode)
+        val backup = identityStore.get("p1", SecureIdentityStore.Record.PENDING_REPLACEMENT_IDENTITY) != null
+        val ack = commandsNamed("complete_identity_replacements").size
+        assertTrue("backup=$backup, ack=$ack", storedSecret("p1") == "old-secret" || (backup && ack == 0))
+    }
+
+    @Test
+    fun audit3MissingRecordMustNotCommitProfile() {
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        identityStore.simulateLostWrite = true
+        val result = createImport("x".toByteArray())
+        assertNull(identityStore.get("p-new", SecureIdentityStore.Record.WARP_SECRET))
+        assertEquals("resultError=" + result.errorCode, 0, commandsNamed("commit_profile_with_identity").size)
+    }
+
+    @Test
+    fun audit3CanonicalCreationJournalMustCleanOriginalKey() {
+        val upper = "ABCDEFAB-ABCD-4000-8000-ABCDEFABCDEF"
+        val lower = upper.lowercase()
+        engineBridge.importEnvelope = importedEnvelope(ipv4 = "198.51.100.7", ipv6 = "2001:db8::7")
+        identityStore.failOnPut = SecureIdentityStore.Record.IDENTITY_METADATA
+        identityStore.recheckRejectDelete = true
+        val result = createImport("x".toByteArray(), mapOf("profile" to mapOf("id" to upper, "name" to "test")))
+        assertEquals("PROFILE_STORE_FAILED", result.errorCode)
+        identityStore.recheckRejectDelete = false
+        identityStore.failOnPut = null
+        engineBridge.profileCatalogJson = """{"profiles":[{"id":"p1"}],"pending_identity_creations":["$lower"]}"""
+        handler.handle(MethodCall("listGeoRules", null), RecordingResult())
+        val retired = commandsNamed("complete_identity_creations").size
+        val orphan = identityStore.get(upper, SecureIdentityStore.Record.WARP_SECRET) != null
+        assertFalse("retired=$retired, orphan=$orphan", retired > 0 && orphan)
+    }
+
     private fun createImport(
         file: ByteArray,
         extra: Map<String, Any?> = emptyMap(),
@@ -2709,8 +3187,7 @@ class AndroidEngineMethodHandlerTest {
         assertEquals("Free", statuses.single()["account_type"])
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun catalogIdentityStatuses(): List<Map<String, Any?>> {
+    private fun readCatalog(): RecordingResult {
         val catalogResult = RecordingResult()
         handler.handle(
             MethodCall(
@@ -2722,7 +3199,12 @@ class AndroidEngineMethodHandlerTest {
             ),
             catalogResult,
         )
-        val catalog = catalogResult.successValue as Map<String, Any?>
+        return catalogResult
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun catalogIdentityStatuses(): List<Map<String, Any?>> {
+        val catalog = readCatalog().successValue as Map<String, Any?>
         return catalog["identity_statuses"] as List<Map<String, Any?>>
     }
 
@@ -3233,13 +3715,18 @@ class AndroidEngineMethodHandlerTest {
 
     private class FakeEngineBridge : AndroidEngineMethodHandler.EngineBridge {
         var unbindResult = true
+        var unbindFailure: IOException? = null
         var licensedRegistrationCount = 0
+        var afterLostCommit: (() -> Unit)? = null
+        var recheckCommittedException = false
+        var loseCommitAndCatalog = false
         var failCommitReply = false
         var malformedProfileCommitReply = false
         var failProfileListing = false
         var failInitialStateReads = false
         var consumerRegistrationCount = 0
         var unbindCount = 0
+        var lastUnbound: ByteArray? = null
         var afterLicensedRegistration: (() -> Unit)? = null
         private var initialOperation: JSONObject? = null
         var ready = true
@@ -3289,6 +3776,21 @@ class AndroidEngineMethodHandlerTest {
             }
             if (request.optString("command") == "list_profiles" && failProfileListing) {
                 error("catalog unavailable")
+            }
+            if (request.optString("command") == "commit_identity_replacement" && recheckCommittedException) {
+                val profiles = JSONArray().put(request.getJSONObject("profile"))
+                profileCatalogJson = JSONObject().put("profiles", profiles).toString()
+                throw IOException("reply lost after replacement")
+            }
+            if (request.optString("command") == "commit_profile_with_identity" && loseCommitAndCatalog) {
+                failProfileListing = true
+                throw IOException("commit outcome unavailable")
+            }
+            if (request.optString("command") == "commit_profile_with_identity" && recheckCommittedException) {
+                val visible = JSONObject(profileCatalogJson)
+                visible.getJSONArray("profiles").put(request.getJSONObject("profile"))
+                profileCatalogJson = visible.toString()
+                throw IOException("commit uncertain after replace")
             }
             if (request.optString("command") == "commit_profile_with_identity" && malformedProfileCommitReply) {
                 return "not a catalog"
@@ -3341,7 +3843,7 @@ class AndroidEngineMethodHandlerTest {
                         profileCatalogJson = catalog.toString()
                         if (failCommitReply) {
                             failCommitReply = false
-                            failInitialStateReads = true
+                            if (afterLostCommit != null) afterLostCommit?.invoke() else failInitialStateReads = true
                             error("commit reply unavailable")
                         }
                     }
@@ -3393,6 +3895,8 @@ class AndroidEngineMethodHandlerTest {
 
         override fun unbindConsumerWarp(warpSecret: ByteArray): Boolean {
             unbindCount += 1
+            lastUnbound = warpSecret.clone()
+            unbindFailure?.let { throw it }
             return unbindResult
         }
 
@@ -3463,6 +3967,11 @@ class AndroidEngineMethodHandlerTest {
     private class RecordingIdentityStore : AndroidEngineMethodHandler.IdentityStore {
         var putCount = 0
         var clearAllCount = 0
+        var failCandidateRead = false
+        var simulateLostWrite = false
+        var simulateLateError = false
+        var failCleanupDelete = false
+        var recheckRejectDelete = false
         var deleteIdentityCount = 0
         var failOnPut: SecureIdentityStore.Record? = null
         private val records = mutableMapOf<Pair<String, SecureIdentityStore.Record>, ByteArray>()
@@ -3474,23 +3983,38 @@ class AndroidEngineMethodHandlerTest {
         ) {
             putCount += 1
             if (record == failOnPut) throw IllegalStateException("injected secure-storage failure")
+            if (record == SecureIdentityStore.Record.WARP_SECRET && simulateLostWrite) return
             records[profileId to record] = value.clone()
+            if (record == SecureIdentityStore.Record.WARP_SECRET && simulateLateError) {
+                simulateLateError = false
+                throw IOException("error after record became visible")
+            }
         }
 
         override fun get(
             profileId: String,
             record: SecureIdentityStore.Record,
-        ): ByteArray? = records[profileId to record]?.clone()
+        ): ByteArray? {
+            if (record == SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE && failCandidateRead) {
+                failCandidateRead = false
+                throw IOException("one missing credential read after commit")
+            }
+            return records[profileId to record]?.clone()
+        }
 
         override fun delete(
             profileId: String,
             record: SecureIdentityStore.Record,
         ) {
+            if (failCleanupDelete && record == SecureIdentityStore.Record.PENDING_CLEANUP_SECRET) {
+                throw IOException("cleanup record deletion not confirmed")
+            }
             records.remove(profileId to record)
         }
 
         override fun deleteIdentity(profileId: String) {
             deleteIdentityCount += 1
+            if (recheckRejectDelete) throw IOException("deletion failed")
             records.keys.removeAll { it.first == profileId }
         }
 

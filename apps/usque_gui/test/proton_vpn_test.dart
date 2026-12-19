@@ -8,8 +8,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:usque/core/proton_strings.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/screens/chain_proxy_screen.dart';
+import 'package:usque/screens/profiles_hub_screen.dart' show scenarioExitNames;
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/services/engine_client.dart';
+import 'package:usque/state/app_controller.dart';
 import 'package:usque/widgets/common.dart';
 import 'package:usque/widgets/country_flag.dart';
 import 'package:usque/widgets/proton_vpn_panel.dart';
@@ -370,6 +372,9 @@ class CatalogueEngine extends ProtonEngine {
     automaticEndpoints: true,
   );
   bool stalePage = false;
+  int? duplicateAt;
+  Completer<void>? holdNextServerPage;
+  int get serverPages => requests.where((r) => r['action'] == 'servers').length;
   CatalogueEngine() {
     profiles = [
       {
@@ -388,6 +393,9 @@ class CatalogueEngine extends ProtonEngine {
   }) async {
     if (command['action'] == 'servers') {
       requests.add(Map.of(command));
+      final gate = holdNextServerPage;
+      holdNextServerPage = null;
+      if (gate != null) await gate.future;
       final offset = command['offset']! as int;
       return ProtonVpnResult(
         metadata: {
@@ -399,7 +407,7 @@ class CatalogueEngine extends ProtonEngine {
           'servers': [
             for (var i = offset; i < 301 && i < offset + 128; i++)
               {
-                'id': 'logical-$i',
+                'id': 'logical-${i == duplicateAt ? 0 : i}',
                 'name': 'Server $i',
                 'country': 'IS',
                 'city': 'City $i',
@@ -430,6 +438,25 @@ class CatalogueEngine extends ProtonEngine {
     return super.protonVpn(command, sensitiveInput: sensitiveInput);
   }
 }
+
+Future<Map<String, String>> _scenarioNames(
+  AppController app,
+  String revision,
+  List<int> ids,
+) => scenarioExitNames(
+  app,
+  settings: [
+    for (final id in ids)
+      {
+        'chain_exit': {
+          'source': 'proton_vpn',
+          'profile_id': 'proton-profile',
+          'revision': revision,
+          'proton_server_id': 'logical-$id',
+        },
+      },
+  ],
+);
 
 class RemovalEngine extends CatalogueEngine {
   bool? selectionWasCleared;
@@ -1690,6 +1717,118 @@ void main() {
       platform: TargetPlatform.android,
     );
   }
+
+  _protonWidgetTest('catalogue rejects duplicates even outside selected IDs', (
+    tester,
+  ) async {
+    final engine = CatalogueEngine();
+    final app = await hostChain(tester, engine, width: 390);
+    for (final duplicate in [1, 128, 300]) {
+      engine.duplicateAt = duplicate;
+      await expectLater(
+        loadCachedProtonServers(
+          app,
+          'proton-profile',
+          selectedIds: {'logical-42'},
+        ),
+        throwsFormatException,
+      );
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  _protonWidgetTest(
+    'scenario names retain only referenced IDs and the current revision',
+    (tester) async {
+      final engine = CatalogueEngine();
+      final app = await hostChain(tester, engine, width: 390);
+      final before = engine.serverPages;
+      final first = await _scenarioNames(app, 'a', [1, 300]);
+      expect(first['proton:proton-profile:logical-1'], 'Server 1');
+      expect(first['proton:proton-profile:logical-300'], 'Server 300');
+      expect(first.containsKey('proton:proton-profile:logical-42'), isFalse);
+      final subset = await _scenarioNames(app, 'a', [1]);
+      expect(subset.containsKey('proton:proton-profile:logical-300'), isFalse);
+      expect(engine.serverPages - before, 3);
+      await _scenarioNames(app, 'a', [42]);
+      await _scenarioNames(app, 'a', [1]);
+      expect(engine.serverPages - before, 6);
+      await _scenarioNames(app, 'b', [1]);
+      await _scenarioNames(app, 'a', [1]);
+      expect(engine.serverPages - before, 12);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  _protonWidgetTest(
+    'concurrent scene name misses share one follow-up and retire older revisions',
+    (tester) async {
+      final engine = CatalogueEngine();
+      final app = await hostChain(tester, engine, width: 390);
+      final before = engine.serverPages;
+      final gate = Completer<void>();
+      engine.holdNextServerPage = gate;
+      final first = _scenarioNames(app, 'a', [1]);
+      await tester.pump();
+      final second = _scenarioNames(app, 'a', [200]);
+      final third = _scenarioNames(app, 'a', [300]);
+      await tester.pump();
+      expect(engine.serverPages - before, 1);
+      gate.complete();
+      expect((await first)['proton:proton-profile:logical-1'], 'Server 1');
+      expect((await second)['proton:proton-profile:logical-200'], 'Server 200');
+      expect((await third)['proton:proton-profile:logical-300'], 'Server 300');
+      expect(engine.serverPages - before, 6);
+      final late = Completer<void>();
+      engine.holdNextServerPage = late;
+      final stale = _scenarioNames(app, 'a', [4]);
+      await tester.pump();
+      await _scenarioNames(app, 'b', [5]);
+      late.complete();
+      expect(
+        (await stale).containsKey('proton:proton-profile:logical-4'),
+        isFalse,
+      );
+      final fresh = await _scenarioNames(app, 'b', [5]);
+      expect(fresh['proton:proton-profile:logical-5'], 'Server 5');
+      expect(engine.serverPages - before, 10);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  _protonWidgetTest(
+    'an inconsistent page never commits partial scene names or blocks retry',
+    (tester) async {
+      final engine = CatalogueEngine()..stalePage = true;
+      final app = await hostChain(tester, engine, width: 390);
+      final before = engine.serverPages;
+      final failed = await _scenarioNames(app, 'a', [1]);
+      expect(failed.containsKey('proton:proton-profile:logical-1'), isFalse);
+      engine.stalePage = false;
+      final fresh = await _scenarioNames(app, 'a', [1]);
+      expect(fresh['proton:proton-profile:logical-1'], 'Server 1');
+      expect(engine.serverPages - before, 5);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  _protonWidgetTest(
+    'scene names evict the least recently used ID after 64 names',
+    (tester) async {
+      final engine = CatalogueEngine();
+      final app = await hostChain(tester, engine, width: 390);
+      final before = engine.serverPages;
+      await _scenarioNames(app, 'a', List.generate(32, (i) => i));
+      await _scenarioNames(app, 'a', List.generate(32, (i) => i + 32));
+      await _scenarioNames(app, 'a', [0]);
+      await _scenarioNames(app, 'a', [64]);
+      await _scenarioNames(app, 'a', [0]);
+      expect(engine.serverPages - before, 9);
+      await _scenarioNames(app, 'a', [1]);
+      expect(engine.serverPages - before, 12);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   for (final stale in [false, true]) {
     _protonWidgetTest(

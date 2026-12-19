@@ -32,6 +32,8 @@ pub struct ScenarioSettings {
     pub ip_policy: IpPolicy,
     pub vpn_gate: VpnGateSettings,
     pub chain_exit: Option<ChainExitSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_region: Option<Box<crate::exit_region::ExitRegionSettings>>,
 }
 
 impl Default for ScenarioSettings {
@@ -48,6 +50,7 @@ impl ScenarioSettings {
             ip_policy: network.ip_policy,
             vpn_gate: network.vpn_gate.clone(),
             chain_exit: network.chain_exit.clone(),
+            exit_region: network.exit_region.clone(),
         }
     }
 
@@ -61,6 +64,7 @@ impl ScenarioSettings {
         network.ip_policy = self.ip_policy;
         network.vpn_gate = self.vpn_gate.clone();
         network.chain_exit = self.chain_exit.clone();
+        network.exit_region = self.exit_region.clone();
         if let Some(chain) = &network.chain_exit {
             network.vpn_gate.enabled =
                 chain.enabled && chain.source == crate::chain_exit::ChainSource::VpnGate;
@@ -104,6 +108,14 @@ impl ScenarioSettings {
             (Ok(left), Ok(right)) => left == right,
             _ => false,
         }
+    }
+
+    fn matches_runtime(&self, applied: &Profile) -> bool {
+        let mut effective = self.clone();
+        if effective.exit_region.as_ref().is_some_and(|r| r.enabled) {
+            effective.transport = TransportPolicy::Http3;
+        }
+        effective.equivalent(&Self::from_profile(applied))
     }
 
     fn matches_profile(&self, config: &AppConfig, profile: &Profile) -> bool {
@@ -703,6 +715,7 @@ pub fn candidate_profile(
 /// a fresh session and therefore uses the complete stored target.
 pub fn runtime_target(stored: &Profile, applied: &Profile) -> Profile {
     let mut target = stored.clone();
+    target.apply_region_transport();
     if stored.id == applied.id {
         // A catalogue rename does not reconfigure the network transport.
         target.name.clone_from(&applied.name);
@@ -761,6 +774,7 @@ pub fn managed_changed_fields(
         "ip_policy",
         "vpn_gate",
         "chain_exit",
+        "exit_region",
     ];
     let mut changed = config
         .active_profile()
@@ -783,7 +797,9 @@ fn applied_scenario_id(config: &AppConfig, applied: &Profile) -> Option<Uuid> {
     let matches = |selected: &ScenarioSelection, account_id: Uuid| {
         applied.id == account_id
             && selected.bound_account_id.is_none_or(|id| id == applied.id)
-            && selected.settings.matches_profile(config, applied)
+            && target_for(config, &selected.settings, applied.id, false).is_ok_and(|target| {
+                ScenarioSettings::from_profile(&target).matches_runtime(applied)
+            })
             && config
                 .scenarios
                 .iter()
@@ -840,7 +856,7 @@ pub fn catalogue(config: &AppConfig, context: &ScenarioContext) -> Value {
     });
     let applied_matches = context.applied_profile.as_ref().map(|applied| {
         Some(applied.id) == config.active_profile_id
-            && current.equivalent(&ScenarioSettings::from_profile(applied))
+            && current.matches_runtime(applied)
             && crate::endpoint_subscriptions::same_subscription_target(
                 applied.subscription_endpoint.as_ref(),
                 context.current_subscription_endpoint.as_ref(),
@@ -1236,7 +1252,8 @@ fn commit_target(
     Ok(profile)
 }
 
-fn retained_settings(config: &AppConfig) -> Vec<&ScenarioSettings> {
+/// Scene dependencies retained by the library, current selection and available undo.
+pub fn retained_settings(config: &AppConfig) -> Vec<&ScenarioSettings> {
     let mut values: Vec<_> = config.scenarios.iter().map(|s| &s.settings).collect();
     if let Some(selection) = &config.scenario_selection {
         values.push(&selection.settings);
@@ -1258,6 +1275,16 @@ fn retained_settings(config: &AppConfig) -> Vec<&ScenarioSettings> {
     values
 }
 
+fn retained_regions(
+    config: &AppConfig,
+) -> impl Iterator<Item = &crate::exit_region::ExitRegionSettings> {
+    config.network.exit_region.as_deref().into_iter().chain(
+        retained_settings(config)
+            .into_iter()
+            .filter_map(|s| s.exit_region.as_deref()),
+    )
+}
+
 pub fn retained_chain_profiles(config: &AppConfig) -> Vec<Uuid> {
     let mut ids: Vec<_> = config
         .network
@@ -1271,6 +1298,7 @@ pub fn retained_chain_profiles(config: &AppConfig) -> Vec<Uuid> {
             .into_iter()
             .filter_map(|s| s.chain_exit.as_ref().and_then(|c| c.profile_id)),
     );
+    ids.extend(retained_regions(config).filter_map(|r| r.custom.as_ref()?.profile_id));
     ids.sort();
     ids.dedup();
     ids
@@ -1289,6 +1317,7 @@ pub fn retained_vpn_gate_selections(config: &AppConfig) -> Vec<Selection> {
             .into_iter()
             .filter_map(|s| s.vpn_gate.selection.clone()),
     );
+    selections.extend(retained_regions(config).filter_map(|r| r.node.clone()));
     selections
         .sort_by(|a, b| (&a.server_id, &a.config_sha256).cmp(&(&b.server_id, &b.config_sha256)));
     selections.dedup();

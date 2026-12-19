@@ -94,6 +94,17 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
         // Pin saved scenario references before the config commit. Any leftover
         // pin after a failed save is reclaimed by normal reference recovery.
         if let ScenarioCommand::Save { settings, .. } = &request
+            && let Some(selection) = settings
+                .exit_region
+                .as_ref()
+                .filter(|r| r.enabled)
+                .and_then(|r| r.node.as_ref())
+        {
+            usque_core::vpngate::CatalogueStore::new(parent)
+                .pin(selection)
+                .map_err(|_| "SCENARIO_DEPENDENCY_UNAVAILABLE")?;
+        }
+        if let ScenarioCommand::Save { settings, .. } = &request
             && let Some(selection) = &settings.vpn_gate.selection
         {
             usque_core::vpngate::CatalogueStore::new(parent)
@@ -350,6 +361,8 @@ fn validate_dependencies(
     if !profile.geo_direct_countries.is_empty() || profile.routing.ads_enabled {
         revisions.push(file_revision(&usque_geo::global_geosite_cache_path(parent)));
     }
+    let helper = profile.manual_region_helper();
+    let profile = helper.as_ref().unwrap_or(profile);
     if profile.chain_enabled() {
         // This prepares local, encrypted records only; no session is started.
         crate::chain_exit::prepare(parent, profile)

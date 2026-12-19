@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from check_repository_policy import (
     validate_action_pins,
@@ -25,6 +27,46 @@ class PullRequestTitleTests(unittest.TestCase):
 
 
 class RepositoryPolicyTests(unittest.TestCase):
+    def test_root_scratch_is_skipped_only_when_git_confirms_it_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".gitignore").write_text("/tmp/\n", encoding="utf-8")  # noqa: S108 -- Git rule
+            for source in ("tmp/old-build/README.md", "docs/tmp/README.md"):
+                path = root / source
+                path.parent.mkdir(parents=True)
+                path.write_text("[invalid](missing.txt)", encoding="utf-8")
+            self.assertEqual(len(validate_markdown(root)), 2)
+            (root / ".git").mkdir()
+            with (
+                patch("check_repository_policy.shutil.which", return_value="git"),
+                patch("check_repository_policy.subprocess.run") as run,
+            ):
+                run.return_value = subprocess.CompletedProcess([], 0, stdout=b"")
+                errors = validate_markdown(root)
+                self.assertEqual(len(errors), 1)
+                self.assertTrue(errors[0].startswith("docs/tmp/README.md:"))
+                for code, output in ((1, b""), (0, b"tmp/old-build/README.md\x00")):
+                    run.return_value = subprocess.CompletedProcess([], code, stdout=output)
+                    self.assertEqual(len(validate_markdown(root)), 2)
+                run.side_effect = OSError()
+                self.assertEqual(len(validate_markdown(root)), 2)
+
+    def test_link_targets_still_include_generated_files_but_not_git_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("target/file.txt", ".git/file.txt"):
+                path = root / name
+                path.parent.mkdir()
+                path.touch()
+            (root / "README.md").write_text(
+                "[generated](target/file.txt) [private](.git/file.txt) [directory](target/)",
+                encoding="utf-8",
+            )
+            errors = validate_markdown(root)
+            self.assertEqual(len(errors), 2)
+            self.assertIn(".git/file.txt", errors[0])
+            self.assertTrue(errors[1].endswith("target/"))
+
     def test_ignores_generated_desktop_flutter_plugin_documents(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

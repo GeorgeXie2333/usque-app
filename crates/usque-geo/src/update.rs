@@ -249,7 +249,7 @@ impl<F: HttpFetch> GeoDownloader<F> {
         let body = fetch_first_ok(&self.fetch, urls, max_bytes)
             .await
             .map_err(|error| map_geoip_404(country, error))?;
-        Ok(body.to_vec())
+        Ok(body.into())
     }
 
     async fn fetch_verified_geosite(&self) -> Result<Vec<u8>, GeoError> {
@@ -280,7 +280,7 @@ impl<F: HttpFetch> GeoDownloader<F> {
             MAX_GEOSITE_BYTES,
         )
         .await?;
-        Ok(body.to_vec())
+        Ok(body.into())
     }
 }
 

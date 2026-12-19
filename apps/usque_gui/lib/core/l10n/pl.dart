@@ -2,6 +2,18 @@
 const Map<String, String> kPlCatalog = <String, String>{
   'dns_doh_url': 'Adres URL DoH',
   'dns_invalid_doh_url': 'Wpisz prawidłowy adres URL HTTPS DNS',
+  'zt_mesh_inbound': 'Zezwalaj na przychodzące połączenia WARP-to-WARP',
+  'zt_mesh_hint':
+      'Tylko domyślne zakresy IP Mesh. Zastosowanie zmian wznowi połączenie.',
+  'zt_mesh_warning':
+      'Inne urządzenia organizacji mogą uzyskać dostęp do usług na tym urządzeniu przez Cloudflare przy użyciu TCP, UDP i ping. Sprawdź najpierw zaporę i reguły organizacji.',
+  'zt_private_title': 'Sieć prywatna Zero Trust',
+  'zt_private_help':
+      'Dla tego konta wpisz w każdym wierszu prywatny CIDR lub sufiks domeny i IP prywatnego DNS. Wyczyść, aby wyłączyć. Bez ponawiania zapytań przez publiczny DNS.',
+  'zt_private_requires':
+      'Wymaga VPN, CONNECT-IP, Kill Switch i DNS tunelu bez łańcucha proxy.',
+  'zt_mesh_status':
+      'IP urządzenia · Dostępność przez Cloudflare Mesh niesprawdzona',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Opcjonalnie',
   'warp_dns_plain': 'Zwykły DNS',
@@ -691,4 +703,62 @@ const Map<String, String> kPlCatalog = <String, String>{
       "Reguły blokowania reklam są niedostępne. Połączenia i własne reguły nadal działają.",
   "routing_pending": "Pobrane reguły obowiązują po ponownym połączeniu.",
   'routing_current': "Bieżące połączenie",
+  'tunnelIntro':
+      "Udostępnij usługę lokalną lub sieć prywatną przez Cloudflare. Zamknięcie Usque zakończy udostępnianie.",
+  'tunnelInstall': "Pobierz podpisany łącznik",
+  'tunnelImport': "Importuj podpisany łącznik",
+  'tunnelPath': "Ścieżka do pakietu lokalnego",
+  'tunnelMissing': "Łącznik niedostępny",
+  'tunnelHost': "Nowy host",
+  'tunnelPrivate': "Sieć prywatna",
+  'tunnelPublic': "Publiczna witryna",
+  'tunnelAccess': "Witryna z Cloudflare Access",
+  'tunnelManaged': "Utwórz dedykowane zasoby Cloudflare",
+  'tunnelExisting': "Użyj istniejącego tunelu",
+  'tunnelRules': "Jedna reguła w wierszu · CIDR TCP/UDP port lub zakres",
+  'tunnelOrigin': "Lokalny adres IP i port",
+  'tunnelTeam': "Nazwa zespołu",
+  'tunnelEmails': "Dozwolone adresy e-mail rozdzielone przecinkami",
+  'tunnelEgress': "Połączenie z Cloudflare",
+  'tunnelPhysical': "Sieć fizyczna · port 7844",
+  'tunnelWarp': "Tylko przez WARP",
+  'tunnelReview': "Sprawdź ustawienia udostępniania",
+  'tunnelConfirm':
+      "Dostępne będą tylko zatwierdzone lokalne adresy docelowe. Osoby z dostępem będą mogły korzystać z tych usług.",
+  'tunnelWarnPublic':
+      "Każdy użytkownik Internetu może otworzyć tę witrynę bez logowania.",
+  'tunnelWarnPrivate':
+      "Inne urządzenia w organizacji mogą mieć dostęp do tych portów. Sprawdź zasady Gateway.",
+  'tunnelWarnAccess':
+      "Dostęp jest dozwolony tylko dla adresów e-mail z listy z ważnymi danymi logowania Cloudflare Access.",
+  'tunnelCreate': "Utwórz zasoby w chmurze",
+  'tunnelRemove': "Usuń zasoby w chmurze",
+  'tunnelStopAll': "Zatrzymaj całe udostępnianie",
+  'tunnelVerifiedAbsent':
+      'Potwierdzam brak powyższego zasobu w Cloudflare. Usuń wpis, jeśli następne sprawdzenie też go nie znajdzie.',
+  'tunnelRemoveWarn':
+      "Usunąć zasoby Cloudflare utworzone dla tego hosta? Samo zatrzymanie udostępniania ich nie usuwa.",
+  'tunnelFailed': "Udostępnianie niedostępne. Sprawdź ustawienia i sieć.",
+  'tunnelSecret':
+      "Zapisano w systemowym magazynie poświadczeń. Pozostaw puste, aby użyć ponownie.",
+  'tunnelTemporary': "Używane jednorazowo, bez zapisywania.",
+  'tunnelOnline': "Łącznik online",
+  'tunnelUnverified': "Nie zweryfikowano dostępu z zewnątrz",
+  'tunnelLocal': "Usługa lokalna dostępna",
+  'tunnelRunning': "Aktywne udostępnienia",
+  'tunnelStopped': "Zatrzymano",
+  'tunnelStart': "Rozpocznij udostępnianie",
+  'tunnelStop': "Zatrzymaj udostępnianie",
+  'tunnelPending': "Oczekiwanie na Cloudflare",
+  'tunnelRecovery': "Sprawdź zasoby w chmurze",
+  'tunnelExit':
+      "Pozostaw Usque uruchomione w zasobniku systemowym, aby nadal udostępniać.",
+  'tunnelAcknowledge': "Rozumiem, kto może uzyskać dostęp do tej usługi.",
+  'tunnelOffline': "Zapisz bez uruchamiania",
+  'tunnelDelete': "Usuń hosta",
+  'tunnelDeleteWarn': "Usunąć hosta i zapisany token z tego urządzenia?",
+  'tunnelAddress': "Dokładna nazwa hosta",
+  'tunnelName': "Nazwa hosta",
+  'tunnelChecked': "Zweryfikowany składnik",
+  'tunnelUnknown': "Niedostępne w tej wersji Usque",
 };

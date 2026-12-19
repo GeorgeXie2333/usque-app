@@ -14,6 +14,8 @@ use zeroize::Zeroizing;
 use crate::identity::IdentityProvider;
 
 mod account;
+mod private_network;
+pub use private_network::{PrivateNetwork, is_mesh_device_ip};
 #[cfg(test)]
 mod bypass_tests;
 mod congestion;
@@ -234,6 +236,14 @@ impl AppConfig {
     /// updating the shared port, SNI, and remaining network settings.
     pub fn upsert_runtime_profile(&mut self, incoming: Profile) -> Result<Profile, ConfigError> {
         let mut incoming = incoming;
+        // A legacy whole-profile replacement must not silently drop a strict
+        // region. Current clients disable it explicitly or use a field mask.
+        if self.account(incoming.id).is_some()
+            && self.network.exit_region.is_some()
+            && incoming.exit_region.is_none()
+        {
+            return Err(ConfigError::InvalidExitRegion);
+        }
         if self.account(incoming.id).is_some()
             && incoming.chain_exit.is_none()
             && self.network.chain_exit.as_ref().is_some_and(|s| {
@@ -260,6 +270,8 @@ impl AppConfig {
                     managed_endpoint_ips: None,
                     zero_trust_endpoint_override: None,
                     zero_trust_subscription_id: None,
+                    private_network: Default::default(),
+                    mesh_inbound: false,
                 });
             }
             Some(index) => {
@@ -335,6 +347,8 @@ impl AppConfig {
             managed_endpoint_ips,
             zero_trust_endpoint_override: None,
             zero_trust_subscription_id: None,
+            private_network: Default::default(),
+            mesh_inbound: false,
         });
         let profile = self
             .runtime_profile(id)
@@ -411,6 +425,11 @@ impl AppConfig {
             let name = account.name.trim();
             if name.is_empty() || name.chars().count() > 64 {
                 return Err(ConfigError::InvalidProfileName);
+            }
+            if (account.mesh_inbound || !account.private_network.is_empty())
+                && !self.is_zero_trust_account(account.id)
+            {
+                return Err(ConfigError::InvalidPrivateNetwork);
             }
             if let Some(sub_id) = account.zero_trust_subscription_id
                 && (sub_id.is_nil()
@@ -637,6 +656,11 @@ pub struct Profile {
     /// numeric DNS servers and existing DNS-mode behavior.
     #[serde(default)]
     pub warp_dns: WarpDnsSettings,
+    #[serde(default, skip_serializing_if = "PrivateNetwork::is_empty")]
+    pub private_network: PrivateNetwork,
+    /// Allow peer-initiated Mesh traffic only on this Zero Trust account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mesh_inbound: bool,
     pub allow_lan: bool,
     /// Block application UDP/443 on tunnel paths, after GEO direct routing.
     #[serde(default)]
@@ -661,6 +685,8 @@ pub struct Profile {
     pub vpn_gate: crate::vpngate::VpnGateSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_exit: Option<crate::chain_exit::ChainExitSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_region: Option<Box<crate::exit_region::ExitRegionSettings>>,
 }
 
 impl Default for Profile {
@@ -682,6 +708,8 @@ impl Default for Profile {
             dns_mode: DnsMode::Tunnel,
             dns_servers: default_dns_servers(),
             warp_dns: WarpDnsSettings::default(),
+            private_network: Default::default(),
+            mesh_inbound: false,
             allow_lan: true,
             disable_quic: false,
             split_exclusions: Vec::new(),
@@ -694,6 +722,7 @@ impl Default for Profile {
             direct_dns: DirectDnsSettings::default(),
             vpn_gate: crate::vpngate::VpnGateSettings::default(),
             chain_exit: None,
+            exit_region: None,
         };
         profile.canonicalize_mode();
         profile
@@ -723,16 +752,16 @@ impl Profile {
     }
     /// `mode` is the persisted projection of `frontends`.
     pub fn canonicalize_mode(&mut self) {
-        self.mode = if self.frontends.tunnel {
-            OperatingMode::Vpn
-        } else if self.frontends.http && !self.frontends.socks5 {
-            OperatingMode::HttpProxy
-        } else {
-            OperatingMode::Socks5
-        };
+        self.mode = self.frontends.operating_mode();
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(region) = &self.exit_region {
+            region.validate()?;
+            if region.enabled && (self.chain_enabled() || self.vpn_gate.enabled) {
+                return Err(ConfigError::InvalidExitRegion);
+            }
+        }
         let trimmed_name = self.name.trim();
         if trimmed_name.is_empty() || trimmed_name.chars().count() > 64 {
             return Err(ConfigError::InvalidProfileName);
@@ -851,6 +880,7 @@ impl Profile {
         self.proxy.validate()?;
         if self.proxy.dns_mode == ProxyDnsMode::EdgeResolved
             && self.data_plane != DataPlaneMode::L4Proxy
+            && self.active_region().is_none()
             && !self
                 .custom_chain()
                 .is_some_and(|c| c.enabled && c.source.is_proxy())
@@ -900,6 +930,7 @@ impl Profile {
         self.direct_dns = DirectDnsSettings::default();
         self.vpn_gate = crate::vpngate::VpnGateSettings::default();
         self.chain_exit = None;
+        self.exit_region = None;
     }
 
     pub fn has_domain_direct_rules(&self) -> bool {
@@ -916,7 +947,6 @@ impl Profile {
         self.routing = self.routing.normalized()?;
         self.geo_direct_countries = normalize_geo_direct_countries(&self.geo_direct_countries)?;
         self.bypass_domains = normalize_bypass_domains(&self.bypass_domains)?;
-        self.routing.normalized()?;
         let mut seen = HashSet::new();
         self.split_exclusions = self
             .split_exclusions
@@ -948,6 +978,16 @@ pub struct FrontendSettings {
 }
 
 impl FrontendSettings {
+    pub const fn operating_mode(self) -> OperatingMode {
+        if self.tunnel {
+            OperatingMode::Vpn
+        } else if self.http && !self.socks5 {
+            OperatingMode::HttpProxy
+        } else {
+            OperatingMode::Socks5
+        }
+    }
+
     pub const fn windows_default() -> Self {
         Self {
             tunnel: true,
@@ -1694,6 +1734,8 @@ fn valid_dns_name(value: &str) -> bool {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
+    #[error("invalid Zero Trust private network or incompatible session settings")]
+    InvalidPrivateNetwork,
     #[error("connection scenarios are invalid")]
     InvalidScenarios,
     #[error("endpoint presets require custom endpoint selection")]
@@ -1726,6 +1768,8 @@ pub enum ConfigError {
     ChainExitCapabilityRequired,
     #[error("VPN Gate requires a valid pinned server selection")]
     InvalidVpnGateSelection,
+    #[error("invalid WARP exit region or conflicting chain")]
+    InvalidExitRegion,
     #[error("edge-resolved proxy DNS requires the L4 data plane")]
     EdgeDnsRequiresL4,
     #[error("profile name must contain 1 to 64 visible characters")]

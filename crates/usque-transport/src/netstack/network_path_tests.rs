@@ -12,6 +12,66 @@ impl SocketProtector for Physical {
     }
 }
 
+struct Signalled {
+    generation: AtomicU64,
+    changes: watch::Sender<()>,
+}
+
+impl SocketProtector for Signalled {
+    fn protect(&self, _: crate::socket::SocketHandle) -> Result<(), String> {
+        panic!("generation monitoring must not open sockets")
+    }
+    fn network_generation(&self) -> Option<u64> {
+        Some(self.generation.load(Ordering::Acquire))
+    }
+    fn subscribe_network_generation(&self) -> Option<watch::Receiver<()>> {
+        Some(self.changes.subscribe())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn generation_notifications_reconcile_then_park_and_recover_on_channel_loss() {
+    let source = Signalled {
+        generation: AtomicU64::new(2),
+        changes: watch::channel(()).0,
+    };
+    // A generation change just before subscription cannot be lost.
+    source.changes.send_replace(());
+    let mut monitor = network_path::GenerationMonitor::new(&source);
+    let start = Instant::now();
+    monitor.changed().await;
+    assert_eq!(Instant::now(), start);
+    assert_eq!(source.network_generation(), Some(2));
+    assert!(
+        timeout(Duration::from_secs(60), monitor.changed())
+            .await
+            .is_err()
+    );
+
+    // Cancelling a select branch or coalescing two updates still exposes the latest path.
+    let now = Instant::now();
+    for generation in [3, 4] {
+        source.generation.store(generation, Ordering::Release);
+        source.changes.send_replace(());
+    }
+    monitor.changed().await;
+    assert_eq!(Instant::now(), now);
+    assert_eq!(source.network_generation(), Some(4));
+    drop(source);
+    monitor.changed().await;
+    assert_eq!(Instant::now(), now);
+    // Frequent packet polls must neither spin nor keep restarting the fallback timer.
+    for _ in 0..3 {
+        assert!(
+            timeout(Duration::from_millis(25), monitor.changed())
+                .await
+                .is_err()
+        );
+    }
+    monitor.changed().await;
+    assert_eq!(now.elapsed(), Duration::from_millis(100));
+}
+
 #[tokio::test(start_paused = true)]
 async fn pump_publishes_only_confirmed_migrations_and_blocks_superseded_paths() {
     let (tunnel, mut actor) = scripted_tunnel_with_generation(Some(1));
@@ -95,5 +155,145 @@ async fn pump_publishes_only_confirmed_migrations_and_blocks_superseded_paths() 
     assert_eq!(health.borrow().reconnect_count(), 0);
     cancel.cancel();
     assert!(matches!(task.await.unwrap(), ActiveOutcome::Shutdown));
+    assert_eq!(network_path.generation(Some(3)), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn region_change_waits_for_the_probe_and_never_releases_a_stale_path() {
+    region_path_change(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn regional_startup_cannot_admit_a_batch_queued_on_a_previous_generation() {
+    region_path_change(true).await;
+}
+
+async fn region_path_change(before_pump: bool) {
+    let (tunnel, mut actor) = scripted_tunnel_with_generation(Some(1));
+    let physical = Arc::new(Physical(AtomicU64::new(1)));
+    let network_path = ActiveNetworkPath::default();
+    let cancel = CancellationToken::new();
+    let path = runtime_path(Transport::Http3, AddressFamily::Ipv4);
+    let (health_tx, health) = watch::channel(RuntimeHealth::Connected {
+        path,
+        reconnect_count: 0,
+    });
+    let (control_tx, _control) = watch::channel(PeerNetworkState::default());
+    let (packets, outgoing) = tests::test_packet_channel(QueueKind::H3DatagramSend, 1);
+    let (incoming, _received) = tests::test_batch_channel(QueueKind::H3WireSend, 1);
+    let key = usque_core::MasqueKeyPair::generate();
+    let identity = Arc::new(
+        MasqueTlsIdentity::new(
+            key.private_sec1_der().unwrap(),
+            &key.public_spki_der().unwrap(),
+            "172.16.0.2".parse().unwrap(),
+            "2001:db8::2".parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    let app_data = tests::test_ipv4_packet(3);
+    if before_pump {
+        physical.0.store(2, Ordering::SeqCst);
+        packets
+            .send(OutboundPacket::Shared(app_data.clone()), app_data.len())
+            .await
+            .unwrap();
+    }
+    let task = tokio::spawn({
+        let physical = physical.clone();
+        let network_path = network_path.clone();
+        let cancel = cancel.clone();
+        let profile = Profile {
+            transport: TransportPolicy::Http3,
+            exit_region: Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+                enabled: true,
+                country: "JP".into(),
+                node: None,
+                custom: None,
+                direct: false,
+            })),
+            ..Default::default()
+        };
+        let telemetry =
+            ConnectionTelemetry::default().with_startup_cancellation(cancel.child_token());
+        async move {
+            pump_active_tunnel(
+                MasqueTunnel::Http3(Box::new(tunnel)),
+                path,
+                0,
+                &mut PacketIo::Channel {
+                    outgoing,
+                    incoming,
+                    buffered_outgoing: None,
+                },
+                &profile,
+                identity,
+                physical,
+                &cancel,
+                Arc::new(TrafficCounters::default()),
+                &control_tx,
+                &health_tx,
+                &telemetry,
+                0,
+                Some(1),
+                None,
+                &network_path,
+            )
+            .await
+        }
+    });
+    tokio::task::yield_now().await;
+    if before_pump {
+        assert!(network_path.generation(Some(1)).is_none());
+        assert!(actor.take_outgoing().is_none());
+    } else {
+        assert!(network_path.generation(Some(1)).is_some());
+        physical.0.store(2, Ordering::SeqCst);
+    }
+    let (generation, reply) = actor.migration_request().await;
+    assert_eq!(generation, 2);
+    assert_eq!(network_path.generation(Some(1)), None);
+    assert!(matches!(
+        *health.borrow(),
+        RuntimeHealth::Reconnecting { .. }
+    ));
+    if !before_pump {
+        packets
+            .send(OutboundPacket::Shared(app_data.clone()), app_data.len())
+            .await
+            .unwrap();
+    }
+    reply
+        .send(H3MigrationResult::Promoted {
+            network_generation: 2,
+        })
+        .unwrap();
+    let (batch, _completion) = timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some(batch) = actor.take_outgoing() {
+                return batch;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("one fresh in-tunnel check");
+    let check = batch.front().unwrap();
+    assert_ne!(check, &app_data);
+    assert_eq!(&check[16..20], &[1, 1, 1, 1]);
+    assert_eq!(network_path.generation(Some(2)), None);
+    assert!(matches!(
+        *health.borrow(),
+        RuntimeHealth::Reconnecting { .. }
+    ));
+    // Another switch invalidates the outstanding result. Only a full
+    // re-establishment can admit application packets on this network.
+    physical.0.store(3, Ordering::SeqCst);
+    let result = timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(result, ActiveOutcome::Reconnect(_)));
+    assert!(actor.take_outgoing().is_none());
     assert_eq!(network_path.generation(Some(3)), None);
 }

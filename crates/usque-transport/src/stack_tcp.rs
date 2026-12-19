@@ -336,7 +336,7 @@ impl AsyncWrite for StackTcpStream {
             let handle = self.handle;
             self.shutdown = Some(Box::pin(async move {
                 channel
-                    .request(Some(handle), tcp::stream::Command::Close)
+                    .request(Some(handle), tcp::stream::Command::ShutdownWrite)
                     .await
             }));
         }
@@ -367,7 +367,13 @@ impl Drop for StackTcpStream {
             cleanup(&self.channel, None, move || {
                 tcp::listen::Command::Close { handle }.into()
             });
-        } else if !self.write_closed {
+        } else if self.write_closed {
+            // FIN was queued. Give up the reader's handle without discarding
+            // the pending transmit tail.
+            cleanup(&self.channel, Some(self.handle), || {
+                tcp::stream::Command::Close.into()
+            });
+        } else {
             cleanup(&self.channel, Some(self.handle), || {
                 tcp::stream::Command::Abort.into()
             });
@@ -383,6 +389,91 @@ mod tests {
         Config, Netstack, NetstackControl, Request, TcpBufferMetrics, TcpBufferPolicy,
         TcpBufferTier, flume, stack_control, try_request_nonblocking,
     };
+
+    #[tokio::test]
+    async fn active_close_returns_capacity_without_unrelated_packets() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::time::{sleep, timeout};
+        let (config, metrics) =
+            crate::netstack::proxy_netstack_config(&usque_core::Profile::default());
+        let (client, mut client_pipe) = crate::netstack::bounded_piped(config);
+        let (server, mut server_pipe) = crate::netstack::bounded_piped(Config::default());
+        let client_control = client.command_channel();
+        let server_control = server.command_channel();
+        let _client_task = tokio_util::task::AbortOnDropHandle::new(client.spawn_tokio());
+        let _server_task = tokio_util::task::AbortOnDropHandle::new(server.spawn_tokio());
+        client_control
+            .set_ips(["10.0.0.1".parse().unwrap()])
+            .await
+            .unwrap();
+        server_control
+            .set_ips(["10.0.0.2".parse().unwrap()])
+            .await
+            .unwrap();
+        let _pump = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                   Some(p) = client_pipe.rx.recv_async() => server_pipe.tx.send_owned_async(p).await,
+                   Some(p) = server_pipe.rx.recv_async() => client_pipe.tx.send_owned_async(p).await,
+                   else => break,
+                }
+            }
+        }));
+
+        // Keep the command channel and server-side listener alive through the FIN exchange.
+        let wait = Duration::from_secs(5);
+        let local: SocketAddr = "10.0.0.1:49120".parse().unwrap();
+        let remote: SocketAddr = "10.0.0.2:41120".parse().unwrap();
+        let listener = OnceListener::bind(server_control.clone(), remote)
+            .await
+            .unwrap();
+        let endpoints = timeout(wait, async {
+            let (outbound, inbound) = tokio::join!(
+                StackTcpStream::connect(client_control.clone(), local, remote),
+                listener.accept(local)
+            );
+            let (mut from, mut to) = (outbound.unwrap(), inbound.unwrap());
+            from.write_all(b"request").await.unwrap();
+            from.shutdown().await.unwrap();
+            let mut request = Vec::new();
+            to.read_to_end(&mut request).await.unwrap();
+            assert_eq!(request, b"request");
+            // The local write half has finished, but the reverse path still works.
+            to.write_all(b"response").await.unwrap();
+            to.shutdown().await.unwrap();
+            let mut response = Vec::new();
+            from.read_to_end(&mut response).await.unwrap();
+            assert_eq!(response, b"response");
+            (from, to)
+        })
+        .await
+        .unwrap();
+        // Let both FINs be acknowledged. Closing the listener too early
+        // can reset the peer, bypassing the TIME_WAIT timer under test.
+        sleep(Duration::from_millis(150)).await;
+        assert!(metrics.snapshot().total_bytes > 0);
+        assert_eq!(
+            metrics.snapshot().pending_closes,
+            0,
+            "reader still owns the socket"
+        );
+        drop(endpoints);
+        sleep(Duration::from_secs(1)).await;
+        assert!(
+            metrics.snapshot().total_bytes > 0,
+            "the socket must enter TIME_WAIT"
+        );
+        assert_eq!(metrics.snapshot().pending_closes, 1);
+        // Only read the counters. A command or an extra packet can mask the bug.
+        timeout(Duration::from_secs(16), async {
+            while metrics.snapshot().total_bytes != 0 || metrics.snapshot().pending_closes != 0 {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("TIME_WAIT expired without releasing TCP buffers");
+    }
 
     #[tokio::test]
     async fn connected_tcp_loser_releases_buffers_after_a_full_command_queue() {

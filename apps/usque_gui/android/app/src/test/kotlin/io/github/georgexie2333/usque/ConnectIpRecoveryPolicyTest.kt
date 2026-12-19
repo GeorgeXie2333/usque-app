@@ -6,6 +6,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectIpRecoveryPolicyTest {
+    @Test
+    fun regionUsesConnectIpAndCannotResumeAnotherExit() {
+        val profile = JSONObject().put("data_plane", "l4_proxy")
+        val region = JSONObject().put("enabled", true).put("country", "JP")
+        val ordinary = ChainProfileFields.selection(profile)
+        profile.put("exit_region", region)
+        val auto = ChainProfileFields.selection(profile)
+        assertTrue(ConnectIpRecoveryPolicy.canRecoverProfile(profile))
+        assertFalse(ordinary == auto)
+        region.put("country", "KR")
+        assertFalse(auto == ChainProfileFields.selection(profile))
+        region.put("custom", JSONObject().put("profile_id", "node").put("revision", "1"))
+        val throughWarp = ChainProfileFields.selection(profile)
+        region.put("direct", true)
+        assertFalse(throughWarp == ChainProfileFields.selection(profile))
+        region.put("enabled", false)
+        assertFalse(ConnectIpRecoveryPolicy.canRecoverProfile(profile))
+        assertTrue(ordinary == ChainProfileFields.selection(profile))
+    }
+
     private fun failure(
         code: String,
         retryable: Boolean = true,

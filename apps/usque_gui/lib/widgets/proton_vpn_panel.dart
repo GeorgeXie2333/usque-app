@@ -1043,8 +1043,10 @@ Future<List<Map<Object?, Object?>>> loadCachedProtonServers(
   AppController controller,
   String id, {
   bool Function()? isCurrent,
+  Set<String>? selectedIds,
 }) async {
   final nodes = <Map<Object?, Object?>>[];
+  final seen = <Object?>{};
   var offset = 0, total = 0;
   String? revision;
   do {
@@ -1076,11 +1078,18 @@ Future<List<Map<Object?, Object?>>> loadCachedProtonServers(
       }
       total = nextTotal;
       revision = nextRevision;
-      nodes.addAll(page);
       offset += page.length;
-      if (offset > total ||
-          nodes.map((node) => node['id']).toSet().length != nodes.length) {
+      if (offset > total) {
         throw const FormatException('Invalid server catalogue');
+      }
+      for (final node in page) {
+        final serverId = node['id'];
+        if (!seen.add(serverId)) {
+          throw const FormatException('Invalid server catalogue');
+        }
+        if (selectedIds == null || selectedIds.contains(serverId)) {
+          nodes.add(node);
+        }
       }
     } finally {
       response.clearHandoff();

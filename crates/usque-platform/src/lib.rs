@@ -3,7 +3,12 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub mod app_ingress;
 pub mod packet_ring;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod tunnel;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use tunnel::tunnel_edges;
 
 // Pure framing code; also compiled on Linux so the shared Unix TUN pump
 // exercises Darwin frames in Linux tests.
@@ -56,6 +61,8 @@ pub enum SecretRecord {
     IdentityMetadata,
     ProxyPassword,
     ChainEncryptionKey,
+    // Independent host UUIDs. Profile deletion must never remove these.
+    TunnelToken,
 }
 
 impl SecretRecord {
@@ -86,6 +93,7 @@ impl SecretRecord {
             Self::IdentityMetadata => "identity-metadata",
             Self::ProxyPassword => "proxy-password",
             Self::ChainEncryptionKey => "chain-encryption-key",
+            Self::TunnelToken => "tunnel-token",
         }
     }
 }

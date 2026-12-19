@@ -2,6 +2,18 @@
 const Map<String, String> kArCatalog = <String, String>{
   'dns_doh_url': 'عنوان DoH',
   'dns_invalid_doh_url': 'أدخل عنوان HTTPS صالحًا لـ DNS',
+  'zt_mesh_inbound': 'السماح باتصالات WARP-to-WARP الواردة',
+  'zt_mesh_hint':
+      'نطاقات IP الافتراضية في Mesh فقط. ستتم إعادة الاتصال عند التطبيق.',
+  'zt_mesh_warning':
+      'قد تصل أجهزة مؤسستك الأخرى إلى خدمات هذا الجهاز عبر Cloudflare باستخدام TCP وUDP وping. تحقّق أولًا من جدار الحماية وسياسات المؤسسة.',
+  'zt_private_title': 'شبكة Zero Trust الخاصة',
+  'zt_private_help':
+      'لهذا الحساب، أدخل في كل سطر نطاق CIDR خاصًا أو لاحقة نطاق وعنوان IP لخادم DNS خاص. امسح الحقل للتعطيل. لن تُعاد المحاولة عبر DNS عام.',
+  'zt_private_requires':
+      'يلزم تفعيل VPN وCONNECT-IP وKill Switch وDNS النفق دون سلسلة وكلاء.',
+  'zt_mesh_status':
+      'عنوان IP للجهاز · لم يتم التحقق من إمكانية الوصول عبر Cloudflare Mesh',
   'warp_dns_type': 'DNS ‏WARP',
   'warp_dns_bootstrap_optional': 'اختياري',
   'warp_dns_plain': 'DNS عادي',
@@ -663,4 +675,62 @@ const Map<String, String> kArCatalog = <String, String>{
       "قواعد حظر الإعلانات غير متاحة. تظل الاتصالات والقواعد المخصصة متاحة.",
   "routing_pending": "تُطبق القواعد المنزلة بعد إعادة الاتصال.",
   'routing_current': "الاتصال الحالي",
+  'tunnelIntro':
+      "شارك خدمة محلية أو شبكة خاصة عبر Cloudflare. تتوقف المشاركة عند الخروج من Usque.",
+  'tunnelInstall': "تنزيل موصّل موقّع",
+  'tunnelImport': "استيراد موصّل موقّع",
+  'tunnelPath': "مسار الحزمة المحلية",
+  'tunnelMissing': "الموصّل غير متاح",
+  'tunnelHost': "مضيف جديد",
+  'tunnelPrivate': "شبكة خاصة",
+  'tunnelPublic': "موقع ويب عام",
+  'tunnelAccess': "موقع ويب محمي باستخدام Cloudflare Access",
+  'tunnelManaged': "إنشاء موارد Cloudflare مخصصة",
+  'tunnelExisting': "استخدام نفق موجود",
+  'tunnelRules': "قاعدة واحدة في كل سطر · CIDR TCP/UDP منفذ أو نطاق منافذ",
+  'tunnelOrigin': "عنوان IP المحلي والمنفذ",
+  'tunnelTeam': "اسم الفريق",
+  'tunnelEmails':
+      "عناوين البريد الإلكتروني المسموح بها، مفصولة بفواصل إنجليزية",
+  'tunnelEgress': "الاتصال بـ Cloudflare",
+  'tunnelPhysical': "الشبكة الفعلية · المنفذ 7844",
+  'tunnelWarp': "عبر WARP فقط",
+  'tunnelReview': "مراجعة المشاركة",
+  'tunnelConfirm':
+      "لن تتاح إلا الوجهات المحلية المعتمدة. يمكن للأشخاص المخوّلين استخدام هذه الخدمات.",
+  'tunnelWarnPublic':
+      "يمكن لأي شخص على الإنترنت الوصول إلى هذا الموقع دون تسجيل الدخول.",
+  'tunnelWarnPrivate':
+      "قد تتمكن أجهزة أخرى في مؤسستك من الوصول إلى هذه المنافذ. راجع سياسات Gateway.",
+  'tunnelWarnAccess':
+      "يقتصر الوصول على عناوين البريد الإلكتروني المدرجة التي لديها بيانات اعتماد صالحة في Cloudflare Access.",
+  'tunnelCreate': "إنشاء الموارد السحابية",
+  'tunnelRemove': "حذف الموارد السحابية",
+  'tunnelStopAll': "إيقاف كل المشاركات",
+  'tunnelVerifiedAbsent':
+      'تحققت من غياب المورد أعلاه في Cloudflare. امسح سجله إذا لم يظهر في الفحص التالي.',
+  'tunnelRemoveWarn':
+      "هل تريد حذف موارد Cloudflare التي أُنشئت لهذا المضيف؟ إيقاف المشاركة وحده يُبقي هذه الموارد.",
+  'tunnelFailed': "المشاركة غير متاحة. راجع الإعدادات والشبكة.",
+  'tunnelSecret':
+      "يُحفظ في مخزن بيانات اعتماد النظام. اترك الحقل فارغًا لإعادة استخدامه.",
+  'tunnelTemporary': "يُستخدم مرة واحدة ولا يُحفظ.",
+  'tunnelOnline': "الموصّل متصل",
+  'tunnelUnverified': "لم يُتحقق من الوصول الخارجي",
+  'tunnelLocal': "تم الاتصال بالخدمة المحلية",
+  'tunnelRunning': "المشاركات النشطة",
+  'tunnelStopped': "متوقف",
+  'tunnelStart': "بدء المشاركة",
+  'tunnelStop': "إيقاف المشاركة",
+  'tunnelPending': "في انتظار Cloudflare",
+  'tunnelRecovery': "تحتاج الموارد السحابية إلى مراجعة",
+  'tunnelExit': "أبقِ Usque قيد التشغيل في علبة النظام لمواصلة المشاركة.",
+  'tunnelAcknowledge': "أفهم من يمكنه الوصول إلى هذه الخدمة.",
+  'tunnelOffline': "حفظ دون بدء",
+  'tunnelDelete': "حذف المضيف",
+  'tunnelDeleteWarn': "هل تريد إزالة المضيف ورمزه المحفوظ من هذا الجهاز؟",
+  'tunnelAddress': "اسم المضيف الدقيق",
+  'tunnelName': "اسم المضيف",
+  'tunnelChecked': "مكوّن تم التحقق منه",
+  'tunnelUnknown': "غير متاح في هذا الإصدار من Usque",
 };

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 use uuid::Uuid;
@@ -19,11 +20,13 @@ use crate::storage::{ConfigStore, StoreError};
 use crate::{AppConfig, EndpointPresetTier};
 
 pub mod fetch;
+mod list;
 pub mod parser;
 #[cfg(test)]
 mod tests;
 
 pub use fetch::{SubscriptionFetchError, fetch_subscription_direct};
+pub use list::{ActiveProbeInfo, SubscriptionCatalogList, SubscriptionList, SubscriptionSelection};
 pub use parser::{
     ParsedSubscription, canonical_public_domain, is_usable_public_endpoint_ip,
     parse_subscription_body, redacted_url_summary, resolve_subscription_redirect_url,
@@ -718,9 +721,8 @@ impl EndpointSubscriptionStore {
             }
         }
         let is_bound = |config: &AppConfig| {
-            config
-                .active_profile()
-                .is_some_and(|p| p.endpoint.subscription_id == Some(subscription_id))
+            SubscriptionSelection::from_config(config).active_subscription_id
+                == Some(subscription_id)
         };
         let cleared_active = is_bound(&before) && !is_bound(&config);
         if changed {
@@ -742,14 +744,56 @@ impl EndpointSubscriptionStore {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    digest_hex(&Sha256::digest(bytes))
 }
 
-pub fn catalog_revision(catalog: &EndpointSubscriptionCatalogFile) -> String {
-    let bytes = serde_json::to_vec(catalog).unwrap_or_default();
-    sha256_hex(&bytes)
+fn digest_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        result.push(HEX[(byte >> 4) as usize] as char);
+        result.push(HEX[(byte & 15) as usize] as char);
+    }
+    result
+}
+
+#[derive(Default)]
+struct CatalogDigest {
+    hash: Sha256,
+    bytes: usize,
+}
+
+impl Write for CatalogDigest {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.hash.update(bytes);
+        self.bytes += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn catalog_digest(
+    catalog: &EndpointSubscriptionCatalogFile,
+) -> Result<(String, usize), SubscriptionError> {
+    let mut digest = CatalogDigest::default();
+    let capacity = if catalog.subscriptions.is_empty() {
+        64
+    } else {
+        8192
+    };
+    {
+        let mut output = BufWriter::with_capacity(capacity, &mut digest);
+        serde_json::to_writer(&mut output, catalog).map_err(|_| SubscriptionError::InvalidBody)?;
+        output.flush().map_err(|_| SubscriptionError::InvalidBody)?;
+    }
+    Ok((digest_hex(&digest.hash.finalize()), digest.bytes))
+}
+
+pub fn catalog_revision(
+    catalog: &EndpointSubscriptionCatalogFile,
+) -> Result<String, SubscriptionError> {
+    catalog_digest(catalog).map(|(revision, _)| revision)
 }

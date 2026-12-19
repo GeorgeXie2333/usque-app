@@ -48,7 +48,7 @@ pub(super) fn log_tun_failure(stage: &'static str, error: &io::Error) {
     let transport_failure = cause
         .and_then(|e| e.downcast_ref::<usque_transport::TransportError>())
         .map(|e| e.failure(None, None).code.as_str());
-    tracing::warn!(stage, kind = ?error.kind(), os_error = error.raw_os_error(), agent_failure, transport_failure, "macOS TUN operation failed");
+    tracing::warn!(stage, io_error_kind = ?error.kind(), os_error = error.raw_os_error(), agent_failure, transport_failure, "macOS TUN operation failed");
 }
 pub(crate) struct MacAgentRuntime {
     tunnel: DataPlaneRuntime,
@@ -69,6 +69,7 @@ pub(crate) struct MacAgentRuntime {
 
 #[derive(Default)]
 pub(super) struct Startup {
+    pub rebuilding: bool,
     pub gate: usque_transport::VpnGateStart,
     pub telemetry: usque_transport::ConnectionTelemetry,
 }
@@ -123,6 +124,7 @@ impl MacAgentRuntime {
         proxy_context: Context,
     ) -> io::Result<Self> {
         let Startup {
+            rebuilding,
             mut gate,
             telemetry,
         } = startup;
@@ -209,6 +211,7 @@ impl MacAgentRuntime {
             .await?;
         tracing::info!(
             resumed = resume,
+            tun_start = crate::macos_rpc::start_kind(resume, rebuilding),
             "macOS TUN Agent prepared the physical egress"
         );
         let protector = MacSocketProtector::new(
@@ -532,6 +535,7 @@ impl MacAgentRuntime {
             refresher,
             policy,
             Startup {
+                rebuilding: true,
                 gate,
                 ..Default::default()
             },

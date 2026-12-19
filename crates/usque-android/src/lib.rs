@@ -155,6 +155,9 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "automatic_endpoints": engine_ready(),
             "endpoint_presets": engine_ready(),
             "zero_trust_endpoint_editing": engine_ready(),
+            "zero_trust_private_network": engine_ready(),
+            "mesh_inbound": engine_ready(),
+            "exit_region": engine_ready(),
             "endpoint_subscriptions": engine_ready(),
             "endpoint_subscription_domain_endpoints": engine_ready(),
             "endpoint_subscription_probe": engine_ready(),
@@ -306,7 +309,7 @@ fn native_start<'local>(environment: &mut Env<'local>, request: NativeVpnStart<'
             java_vm,
             service,
             policy: AndroidSocketRoutePolicy::Vpn,
-            network_generation: AtomicU64::new(network_generation),
+            network_generation: NetworkGeneration::new(network_generation),
             physical_watch: OnceLock::new(),
         }),
     )
@@ -410,7 +413,7 @@ fn native_start_proxy<'local>(
             java_vm,
             service,
             policy,
-            network_generation: AtomicU64::new(network_generation),
+            network_generation: NetworkGeneration::new(network_generation),
             physical_watch: OnceLock::new(),
         }),
     )
@@ -1179,7 +1182,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeVpn
                         .new_global_ref(vpn_service)
                         .map_err(|_| "VPN_GATE_UNAVAILABLE")?,
                     policy: AndroidSocketRoutePolicy::Proxy,
-                    network_generation: AtomicU64::new(generation),
+                    network_generation: NetworkGeneration::new(generation),
                     physical_watch: OnceLock::new(),
                 });
                 Some(vpngate::FetchContext {
@@ -1348,7 +1351,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeEnd
                         java_vm,
                         service: service_ref,
                         policy,
-                        network_generation: AtomicU64::new(generation),
+                        network_generation: NetworkGeneration::new(generation),
                         physical_watch: OnceLock::new(),
                     };
                     (
@@ -1552,6 +1555,12 @@ struct AndroidProfile {
     dns_v6: String,
     dns_mode: String,
     kill_switch: bool,
+    #[serde(default)]
+    private_network: usque_core::config::PrivateNetwork,
+    #[serde(default)]
+    mesh_inbound: bool,
+    #[serde(default)]
+    exit_region: Option<Box<usque_core::exit_region::ExitRegionSettings>>,
     allow_lan: bool,
     auto_connect: bool,
     #[serde(default)]
@@ -1775,6 +1784,9 @@ fn android_profile_to_core(source: AndroidProfile) -> Result<Profile, String> {
             parse_value(&source.dns_v4, "DNS IPv4")?,
             parse_value(&source.dns_v6, "DNS IPv6")?,
         ],
+        private_network: source.private_network,
+        mesh_inbound: source.mesh_inbound,
+        exit_region: source.exit_region,
         allow_lan: source.allow_lan,
         disable_quic: source.disable_quic,
         split_exclusions: source
@@ -2061,6 +2073,23 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
         })
         .transpose()?;
     let clear_all_data = matches!(&command, AndroidConfigCommand::ClearAllData);
+    // The UI process can download rules independently of the service. Use
+    // a separate stable lease so downloads never block ordinary settings.
+    let _downloads = if clear_all_data
+        || matches!(
+            &command,
+            AndroidConfigCommand::DownloadGeoRules { .. }
+                | AndroidConfigCommand::UpdateAdsRules
+                | AndroidConfigCommand::UpdateAllGeoRules
+        ) {
+        Some(
+            ConfigStore::new(config_path.with_file_name("geo-cache.json"))
+                .lock_exclusive()
+                .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
     let store = ConfigStore::new(config_path);
     if matches!(
         command,
@@ -2617,10 +2646,27 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                 &active,
             )?;
         }
+        if let Some(helper) = config
+            .active_profile()
+            .and_then(|p| p.manual_region_helper())
+        {
+            let parent = store.path().parent().ok_or("Invalid storage path")?;
+            if let Some(s) = &helper.vpn_gate.selection {
+                usque_core::vpngate::CatalogueStore::new(parent)
+                    .pin(s)
+                    .map_err(|e| e.to_string())?;
+            }
+            chain_exit::prepare(parent, &helper)?;
+        }
         if config.network.vpn_gate != previous_gate {
             vpngate::pin_settings(store.path(), &config.network.vpn_gate, &previous_gate)?;
         }
-        store.save(&config).map_err(|error| error.to_string())?;
+        store.save(&config).map_err(|error| match error {
+            usque_core::storage::StoreError::CommitUncertain(_) => {
+                "PROFILE_COMMIT_UNCERTAIN".to_owned()
+            }
+            other => other.to_string(),
+        })?;
         if config.network.vpn_gate.selection != previous_gate.selection {
             let mut retained = usque_core::scenarios::retained_vpn_gate_selections(&config);
             if let Some(server) = engine_snapshot()
@@ -2642,7 +2688,9 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
             usque_core::chain_exit::store::clear_library(dir)
                 .map_err(|_| "Chain profile cleanup failed")?;
             endpoint_subscriptions::cancel_all_and_clear(dir)?;
-            let _ = std::fs::remove_file(store.backup_path());
+            store
+                .clear_downloads_and_backup()
+                .map_err(|_| "Cache cleanup failed")?;
         }
     }
     serde_json::to_string(&android_profile_catalog(&config)).map_err(|error| error.to_string())
@@ -2657,24 +2705,9 @@ fn apply_geo_command(
         .ok_or_else(|| "Android profile-store path is invalid".to_owned())?;
     match command {
         AndroidConfigCommand::ListGeoRules => {
-            let (entries, last_successful_update_unix_milliseconds) =
-                usque_core::list_geo_rules(cache_dir).map_err(|error| error.to_string())?;
-            let (has_global_geosite, global_geosite_updated_unix_milliseconds) =
-                usque_core::global_geosite_status(cache_dir);
-            serde_json::to_string(&serde_json::json!({
-                "entries": entries.iter().map(|entry| serde_json::json!({
-                    "country_code": entry.country_code,
-                    "has_geoip": entry.has_geoip,
-                    "has_geosite": entry.has_geosite,
-                    "last_updated_unix_milliseconds": entry.last_updated_unix_milliseconds,
-                })).collect::<Vec<_>>(),
-                "last_successful_update_unix_milliseconds": last_successful_update_unix_milliseconds,
-                "has_global_geosite": has_global_geosite,
-                "global_geosite_updated_unix_milliseconds": global_geosite_updated_unix_milliseconds,
-                "has_ads": usque_geo::AdsRules::load(cache_dir).is_ok(),
-                "ads_revision": usque_geo::AdsRules::load(cache_dir).map(|ads| ads.revision().to_owned()).unwrap_or_default(),
-            }))
-            .map_err(|error| error.to_string())
+            let status = usque_core::geo_rules::geo_rules_status(cache_dir)
+                .map_err(|error| error.to_string())?;
+            serde_json::to_string(&status).map_err(|error| error.to_string())
         }
         AndroidConfigCommand::DownloadGeoRules { country_code } => {
             geo_update_json(cache_dir, Some(country_code), false)
@@ -2788,6 +2821,18 @@ fn android_profile_value(
     binding: Option<&IdentityProvider>,
     managed_endpoint_ips_present: bool,
 ) -> serde_json::Value {
+    let mut value = android_profile_fields(profile, binding, managed_endpoint_ips_present);
+    value["routing"] = serde_json::json!(profile.routing);
+    value
+}
+
+// The settings serializer writes routing directly from the borrowed Profile.
+// Keep the Android field names, defaults and credential projection shared.
+fn android_profile_fields(
+    profile: &Profile,
+    binding: Option<&IdentityProvider>,
+    managed_endpoint_ips_present: bool,
+) -> serde_json::Value {
     let dns_ipv4 = profile
         .dns_servers
         .iter()
@@ -2862,6 +2907,9 @@ fn android_profile_value(
             DnsMode::System => "system",
         },
         "kill_switch": profile.kill_switch,
+        "private_network": profile.private_network,
+        "mesh_inbound": profile.mesh_inbound,
+        "exit_region": profile.exit_region,
         "allow_lan": profile.allow_lan,
         "auto_connect": profile.auto_connect,
         "bypass_cidrs": profile
@@ -2871,7 +2919,6 @@ fn android_profile_value(
             .collect::<Vec<_>>(),
         "geo_direct_countries": profile.geo_direct_countries,
         "bypass_domains": profile.bypass_domains,
-        "routing": profile.routing,
         "warp_dns": {
             "mode": match profile.warp_dns.mode {
                 WarpDnsMode::Plain => "plain",
@@ -2974,11 +3021,39 @@ fn listener_for_family(listeners: &[SocketAddr], ipv4: bool) -> SocketAddr {
         })
 }
 
+/// The generation used by exact socket binding is authoritative even when a
+/// separate JNI recovery snapshot is stale or unavailable.
+struct NetworkGeneration {
+    current: AtomicU64,
+    changes: tokio::sync::watch::Sender<()>,
+}
+
+impl NetworkGeneration {
+    fn new(initial: u64) -> Self {
+        Self {
+            current: AtomicU64::new(initial),
+            changes: tokio::sync::watch::channel(()).0,
+        }
+    }
+
+    fn get(&self) -> u64 {
+        self.current.load(Ordering::Acquire)
+    }
+
+    fn publish(&self, observed: u64) -> u64 {
+        let previous = self.current.fetch_max(observed, Ordering::AcqRel);
+        if observed > previous {
+            self.changes.send_replace(());
+        }
+        previous.max(observed)
+    }
+}
+
 struct AndroidSocketProtector {
     java_vm: JavaVM,
     service: Global<JObject<'static>>,
     policy: AndroidSocketRoutePolicy,
-    network_generation: AtomicU64,
+    network_generation: NetworkGeneration,
     physical_watch: OnceLock<tokio::sync::watch::Sender<PhysicalNetworkSnapshot>>,
 }
 
@@ -3018,8 +3093,7 @@ impl AndroidSocketProtector {
                 Ok(fields)
             })
             .ok();
-        let next =
-            decode_recovery_snapshot(fields, self.network_generation.load(Ordering::Acquire));
+        let next = decode_recovery_snapshot(fields, self.network_generation.get());
         publish_recovery_snapshot(&self.network_generation, sender, next);
     }
 
@@ -3039,7 +3113,7 @@ impl AndroidSocketProtector {
             .map_err(|_| "Android network generation is unavailable".to_owned())?;
         let generation = u64::try_from(generation)
             .map_err(|_| "Android network generation is invalid".to_owned())?;
-        let generation = publish_network_generation(&self.network_generation, generation);
+        let generation = self.network_generation.publish(generation);
         self.refresh_recovery_network();
         Ok(generation)
     }
@@ -3088,16 +3162,12 @@ impl AndroidSocketProtector {
     }
 }
 
-fn publish_network_generation(cached: &AtomicU64, observed: u64) -> u64 {
-    cached.fetch_max(observed, Ordering::AcqRel).max(observed)
-}
-
 fn publish_recovery_snapshot(
-    generation: &AtomicU64,
+    generation: &NetworkGeneration,
     sender: &tokio::sync::watch::Sender<PhysicalNetworkSnapshot>,
     next: PhysicalNetworkSnapshot,
 ) {
-    let generation = publish_network_generation(generation, next.generation);
+    let generation = generation.publish(next.generation);
     sender.send_if_modified(|current| {
         if next.generation < generation || next.generation < current.generation || *current == next
         {
@@ -3163,7 +3233,8 @@ mod recovery_snapshot_tests {
 
     #[test]
     fn stale_or_duplicate_callbacks_cannot_resurrect_a_network() {
-        let generation = AtomicU64::new(5);
+        let generation = NetworkGeneration::new(5);
+        let mut changes = generation.changes.subscribe();
         let (sender, mut receiver) =
             tokio::sync::watch::channel(decode_recovery_snapshot(Some([5, 1, 0]), 5));
         publish_recovery_snapshot(
@@ -3172,19 +3243,23 @@ mod recovery_snapshot_tests {
             decode_recovery_snapshot(Some([4, 1, 3]), 5),
         );
         assert!(!receiver.has_changed().unwrap());
+        assert!(!changes.has_changed().unwrap());
         publish_recovery_snapshot(
             &generation,
             &sender,
             decode_recovery_snapshot(Some([6, 1, 1]), 5),
         );
         assert_eq!(receiver.borrow_and_update().generation, 6);
-        assert_eq!(generation.load(Ordering::Acquire), 6);
+        assert_eq!(generation.get(), 6);
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
         publish_recovery_snapshot(
             &generation,
             &sender,
             decode_recovery_snapshot(Some([6, 1, 1]), 6),
         );
         assert!(!receiver.has_changed().unwrap());
+        assert!(!changes.has_changed().unwrap());
     }
 }
 
@@ -3199,8 +3274,11 @@ impl SocketProtector for AndroidSocketProtector {
         self.refresh_recovery_network();
         Some(sender.subscribe())
     }
+    fn subscribe_network_generation(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        Some(self.network_generation.changes.subscribe())
+    }
     fn protect(&self, socket: SocketHandle) -> Result<(), String> {
-        let expected_generation = self.network_generation.load(Ordering::Acquire);
+        let expected_generation = self.network_generation.get();
         self.bind_socket_for_generation(socket, expected_generation)
     }
 
@@ -3211,11 +3289,11 @@ impl SocketProtector for AndroidSocketProtector {
         _protocol: DirectProtocol,
         expected_generation: u64,
     ) -> Result<DirectEgressLease, String> {
-        if self.network_generation.load(Ordering::Acquire) != expected_generation {
+        if self.network_generation.get() != expected_generation {
             return Err(STALE_GENERATION_REASON.to_owned());
         }
         self.bind_socket_for_generation(socket, expected_generation)?;
-        if self.network_generation.load(Ordering::Acquire) != expected_generation {
+        if self.network_generation.get() != expected_generation {
             return Err(STALE_GENERATION_REASON.to_owned());
         }
         Ok(DirectEgressLease::for_generation(expected_generation))
@@ -3310,7 +3388,7 @@ impl SocketProtector for AndroidSocketProtector {
     }
 
     fn network_generation(&self) -> Option<u64> {
-        Some(self.network_generation.load(Ordering::Acquire))
+        Some(self.network_generation.get())
     }
 
     fn physical_dns_servers(&self) -> Vec<SocketAddr> {
@@ -4656,20 +4734,16 @@ mod tests {
     }
     #[test]
     fn authoritative_generation_catches_preinstall_notification_and_never_rolls_back() {
-        let captured_before_install = std::sync::atomic::AtomicU64::new(7);
-        assert_eq!(
-            super::publish_network_generation(&captured_before_install, 8),
-            8
-        );
+        let captured_before_install = NetworkGeneration::new(7);
+        let mut changes = captured_before_install.changes.subscribe();
+        assert_eq!(captured_before_install.publish(8), 8);
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
         // A callback queued before reconciliation cannot overwrite newer data.
-        assert_eq!(
-            super::publish_network_generation(&captured_before_install, 7),
-            8
-        );
-        assert_eq!(
-            super::publish_network_generation(&captured_before_install, 9),
-            9
-        );
+        assert_eq!(captured_before_install.publish(7), 8);
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(captured_before_install.publish(9), 9);
+        assert!(changes.has_changed().unwrap());
     }
 
     use super::*;
@@ -6360,11 +6434,20 @@ mod tests {
                 .is_empty()
         );
 
+        let cache = config_path.parent().unwrap();
+        for file in ["geo/geoip/CN.dat", "vpngate/pool-cache.json"] {
+            let path = cache.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"test").unwrap();
+        }
+        std::fs::write(cache.join("unrelated"), b"keep").unwrap();
         let cleared = apply_profile_command(
             config_path.to_str().unwrap(),
             &serde_json::json!({"command": "clear_all_data"}).to_string(),
         )
         .unwrap();
+        assert!(cache.join("unrelated").exists());
+        assert!(!cache.join("geo").exists() && !cache.join("vpngate").exists());
         let cleared: serde_json::Value = serde_json::from_str(&cleared).unwrap();
         assert_eq!(cleared["profiles"].as_array().unwrap().len(), 1);
         assert_eq!(

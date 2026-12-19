@@ -106,7 +106,7 @@ pub(super) fn socket_protector() -> Arc<dyn SocketProtector> {
     network
 }
 
-fn observe() -> (u64, PhysicalNetworkAvailability) {
+pub(crate) fn observe() -> (u64, PhysicalNetworkAvailability) {
     fn source(local: SocketAddr, remote: SocketAddr) -> Option<IpAddr> {
         let socket = UdpSocket::bind(local).ok()?;
         socket.connect(remote).ok()?;

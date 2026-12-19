@@ -139,9 +139,16 @@ impl Maintenance {
         tokio::task::spawn_blocking(move || {
             remove_file_if_present(&update_state_path)?;
             remove_file_if_present(&config_backup_path)?;
-            if flag_cache_directory.is_dir() {
-                fs::remove_dir_all(&flag_cache_directory)?;
+            if let Some(parent) = flag_cache_directory.parent()
+                && usque_core::storage::cache_directory_exists(parent)?
+            {
+                usque_core::storage::clear_cache_files(&flag_cache_directory, |name| {
+                    name.strip_suffix(".svg").is_some_and(|code| {
+                        code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase())
+                    })
+                })?;
             }
+            usque_core::storage::cache_directory_exists(&log_directory)?;
             logging::clear_logs(&log_directory, Duration::from_secs(5))
         })
         .await
@@ -198,6 +205,10 @@ fn write_diagnostic_bundle(
             "cleanup_status": failure.cleanup_status,
         })
     }).unwrap_or(serde_json::Value::Null);
+    #[cfg(target_os = "linux")]
+    {
+        platform["service_at_export"] = serde_json::json!(crate::linux_service::observe());
+    }
     #[cfg(target_os = "linux")]
     project_linux_platform(
         &mut platform,
@@ -358,46 +369,50 @@ fn write_diagnostic_bundle(
 }
 
 fn configuration_summary(config: &AppConfig) -> serde_json::Value {
+    // Diagnostics permit only counts, flags and public settings. Borrow the
+    // shared fields once so account count cannot multiply the routing table.
+    let network = &config.network;
     let profiles = config
-        .runtime_profiles()
-        .into_iter()
+        .profiles
+        .iter()
         .enumerate()
-        .map(|(index, profile)| {
+        .map(|(index, account)| {
+            let ips = network.endpoint_ips(account);
             serde_json::json!({
                 "profile": index + 1,
-                "active": config.active_profile_id == Some(profile.id),
-                "mode": profile.mode,
-                "transport": profile.transport,
-                "ip_policy": profile.ip_policy,
-                "mtu": profile.mtu,
-                "dns_mode": profile.dns_mode,
-                "dns_server_count": profile.dns_servers.len(),
-                "allow_lan": profile.allow_lan,
-                "split_exclusion_count": profile.split_exclusions.len(),
-                "kill_switch": profile.kill_switch,
-                "auto_connect": profile.auto_connect,
+                "active": config.active_profile_id == Some(account.id),
+                "mode": network.frontends.operating_mode(),
+                "transport": network.transport,
+                "ip_policy": network.ip_policy,
+                "mtu": network.mtu,
+                "dns_mode": network.dns_mode,
+                "dns_server_count": network.dns_servers.len(),
+                "allow_lan": network.allow_lan,
+                "split_exclusion_count": network.split_exclusions.len(),
+                "kill_switch": network.kill_switch,
+                "auto_connect": network.auto_connect,
                 "endpoint": {
-                    "uses_default_ipv4": profile.endpoint.ipv4
+                    "uses_default_ipv4": ips.ipv4
                         == usque_core::config::DEFAULT_ENDPOINT_V4,
-                    "uses_default_ipv6": profile.endpoint.ipv6
+                    "uses_default_ipv6": ips.ipv6
                         == usque_core::config::DEFAULT_ENDPOINT_V6,
-                    "port": profile.endpoint.port,
-                    "uses_default_sni": profile.endpoint.sni
+                    "port": network.endpoint.port,
+                    "uses_default_sni": network.endpoint.sni
                         == usque_core::config::DEFAULT_SNI,
                 },
                 "proxy": {
-                    "socks5_listener_count": profile.proxy.socks5_listeners.len(),
-                    "http_listener_count": profile.proxy.http_listeners.len(),
-                    "system_proxy": profile.proxy.system_proxy,
-                    "dns_mode": profile.proxy.dns_mode,
-                    "dns_server_count": profile.proxy.dns_servers.len(),
-                    "udp_idle_timeout_seconds": profile.proxy.udp_idle_timeout_seconds,
-                    "listener_auth": profile.proxy.listener_auth_username().is_some(),
+                    "socks5_listener_count": network.proxy.socks5_listeners.len(),
+                    "http_listener_count": network.proxy.http_listeners.len(),
+                    "system_proxy": network.proxy.system_proxy,
+                    "dns_mode": network.proxy.dns_mode,
+                    "dns_server_count": network.proxy.dns_servers.len(),
+                    "udp_idle_timeout_seconds": network.proxy.udp_idle_timeout_seconds,
+                    "listener_auth": network.proxy.listener_auth_username().is_some(),
                 }
             })
         })
         .collect::<Vec<_>>();
-    serde_json::json!({
+    let mut summary = serde_json::json!({
         "schema_version": config.schema_version,
         "profile_count": profiles.len(),
         "preferences": {
@@ -406,8 +421,9 @@ fn configuration_summary(config: &AppConfig) -> serde_json::Value {
             "update_check_enabled": config.preferences.update_check_enabled,
             "log_level": config.preferences.log_level,
         },
-        "profiles": profiles,
-    })
+    });
+    summary["profiles"] = serde_json::Value::Array(profiles);
+    summary
 }
 
 fn socket_receive_summary(socket: &usque_transport::SocketReceiveQuality) -> serde_json::Value {
@@ -1162,6 +1178,8 @@ mod tests {
             }
             assert!(zip.contains("detail_availability"));
             assert!(zip.contains("startup_attempt"));
+            assert!(zip.contains("service_at_export"));
+            assert!(!zip.contains("/run/usque/"));
             assert!(zip.contains("platform-health.json"));
         }
     }
@@ -1528,6 +1546,68 @@ mod tests {
         assert!(text.contains(&section), "missing direct gateway JSON");
         for private in ["192.0.2.1", "token=private", "\"remote\":"] {
             assert!(!text.contains(private));
+        }
+    }
+
+    #[test]
+    fn configuration_summary_tracks_hydrated_frontends_and_managed_overrides() {
+        use usque_core::config::{DEFAULT_ENDPOINT_V4, DEFAULT_ENDPOINT_V6};
+        use usque_core::{FrontendSettings, ManagedEndpointIps};
+
+        let mut config = AppConfig::default();
+        config.profiles[0].name = "private-name".into();
+        config.network.endpoint.sni = "private-sni.example".into();
+        config.network.proxy.auth_password = Some(b"private-password".to_vec().into());
+        let mut account = config.profiles[0].clone();
+        account.id = uuid::Uuid::new_v4();
+        account.managed_endpoint_ips = Some(ManagedEndpointIps {
+            ipv4: "192.0.2.10".parse().unwrap(),
+            ipv6: DEFAULT_ENDPOINT_V6,
+        });
+        config.profiles.push(account.clone());
+        account.id = uuid::Uuid::new_v4();
+        account.zero_trust_endpoint_override = Some(ManagedEndpointIps {
+            ipv4: DEFAULT_ENDPOINT_V4,
+            ipv6: "2001:db8::123".parse().unwrap(),
+        });
+        config.active_profile_id = Some(account.id);
+        config.profiles.push(account);
+
+        for bits in 0..8 {
+            config.network.frontends = FrontendSettings {
+                tunnel: bits & 1 != 0,
+                http: bits & 2 != 0,
+                socks5: bits & 4 != 0,
+            };
+            for username in [None, Some(""), Some("private-auth")] {
+                config.network.proxy.auth_username = username.map(str::to_owned);
+                let summary = configuration_summary(&config);
+                assert_eq!(summary["profile_count"], config.profiles.len());
+                let encoded = summary.to_string();
+                for private in ["private-", "192.0.2.10", "2001:db8::123"] {
+                    assert!(!encoded.contains(private));
+                }
+                for (i, profile) in config.runtime_profiles().iter().enumerate() {
+                    let row = &summary["profiles"][i];
+                    assert_eq!(row["profile"], i + 1);
+                    assert_eq!(row["active"], config.active_profile_id == Some(profile.id));
+                    assert!(!encoded.contains(&profile.id.to_string()));
+                    assert_eq!(row["mode"], serde_json::json!(profile.mode));
+                    assert_eq!(
+                        row["endpoint"]["uses_default_ipv4"],
+                        profile.endpoint.ipv4 == DEFAULT_ENDPOINT_V4
+                    );
+                    assert_eq!(
+                        row["endpoint"]["uses_default_ipv6"],
+                        profile.endpoint.ipv6 == DEFAULT_ENDPOINT_V6
+                    );
+                    assert_eq!(row["endpoint"]["uses_default_sni"], false);
+                    assert_eq!(
+                        row["proxy"]["listener_auth"],
+                        profile.proxy.listener_auth_username().is_some()
+                    );
+                }
+            }
         }
     }
 

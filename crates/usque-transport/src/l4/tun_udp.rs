@@ -1,5 +1,6 @@
 //! Per-application UDP workers. The packet pump never awaits a relay handshake.
 use super::performance::MeasuredSender;
+use super::tun::TunnelFamilies;
 use super::tun_reject::UdpRejector;
 use crate::direct_gateway::NatPacket;
 use crate::geo_direct::{GeoRoute, bind_direct_udp};
@@ -24,6 +25,7 @@ pub(super) struct UdpFlows {
     idle: Duration,
     hints: Arc<DnsRouteCache>,
     rejector: UdpRejector,
+    tunnel_families: TunnelFamilies,
 }
 impl UdpFlows {
     pub(super) fn has_source(&self, meta: &NatPacket) -> bool {
@@ -31,12 +33,18 @@ impl UdpFlows {
             .get(&SocketAddr::new(meta.source, meta.source_port))
             .is_some_and(|sender| !sender.is_closed())
     }
-    pub(super) fn new(idle: u32, hints: Arc<DnsRouteCache>, rejector: UdpRejector) -> Self {
+    pub(super) fn new(
+        idle: u32,
+        hints: Arc<DnsRouteCache>,
+        rejector: UdpRejector,
+        tunnel_families: TunnelFamilies,
+    ) -> Self {
         Self {
             senders: HashMap::new(),
             idle: Duration::from_secs(u64::from(idle.max(1))),
             hints,
             rejector,
+            tunnel_families,
         }
     }
     #[expect(
@@ -71,13 +79,23 @@ impl UdpFlows {
             let idle = self.idle;
             let hints = self.hints.clone();
             let rejector = self.rejector.clone();
+            let tunnel_families = self.tunnel_families;
             let budget = budget.clone();
             tracker.spawn(async move {
                 let _permit = permit;
                 let _lease = lease;
                 let guard = cancel.clone().drop_guard();
                 let work = worker(
-                    receiver, services, hints, replies, rejector, budget, &cancel, idle, mtu,
+                    receiver,
+                    services,
+                    hints,
+                    replies,
+                    rejector,
+                    tunnel_families,
+                    budget,
+                    &cancel,
+                    idle,
+                    mtu,
                 );
                 tokio::select! { _ = cancel.cancelled() => {}, _ = work => {} }
                 drop(guard);
@@ -105,6 +123,7 @@ async fn worker(
     hints: Arc<DnsRouteCache>,
     replies: MeasuredSender,
     rejector: UdpRejector,
+    tunnel_families: TunnelFamilies,
     budget: Arc<super::BufferBudget>,
     cancel: &CancellationToken,
     idle: Duration,
@@ -148,6 +167,9 @@ async fn worker(
                     .unwrap_or_else(|| hints.route_ip(remote.ip(), generation, &routing));
                 if route == GeoRoute::Reject { rejector.reject(&packet, &meta); continue; }
                 if route == GeoRoute::Direct && !crate::geo_direct::direct_family_available(services.protector.as_ref(), remote) {
+                    rejector.reject(&packet, &meta); continue;
+                }
+                if route == GeoRoute::Tunnel && !tunnel_families.contains(remote.ip()) {
                     rejector.reject(&packet, &meta); continue;
                 }
                 if route != GeoRoute::Direct && services.traffic_policy.blocks_udp(remote.port()) {
@@ -195,7 +217,9 @@ async fn worker(
                         rejector.reject(&packet, &meta); continue;
                     }
                 }
-                if services.traffic_policy.blocks_udp(remote.port()) {
+                if !tunnel_families.contains(remote.ip())
+                    || services.traffic_policy.blocks_udp(remote.port())
+                {
                     rejector.reject(&packet, &meta); continue;
                 }
                 let Some(quote) = budget.copy_admission(super::tun_wire::udp_quote(&packet, &meta)) else {

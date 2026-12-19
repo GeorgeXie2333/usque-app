@@ -1,12 +1,14 @@
 """Fail-closed checks for the reviewed v0.3.4 engine producer bridge."""
 
 import copy
+import hashlib
+import io
 import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import flutter_windows_engine as engine
 import flutter_windows_engine_package as package
@@ -14,6 +16,34 @@ import flutter_windows_release_engine as release
 
 
 class ReleaseEngineTests(unittest.TestCase):
+    def test_archive_only_supplies_the_reviewed_download_and_preserves_online_checks(self):
+        content = b"synthetic artifact"
+        identity = {"x64": (123, hashlib.sha256(content).hexdigest())}
+        gh = Mock(return_value="verified")
+        with tempfile.TemporaryDirectory() as temp, patch.dict(release.ARTIFACTS, identity):
+            path = Path(temp) / "artifact.zip"
+            with self.assertRaises(ValueError):
+                release.archive_reader(gh, "x64", path)
+            path.write_bytes(b"different content")
+            with self.assertRaises(ValueError):
+                release.archive_reader(gh, "x64", path)
+            path.write_bytes(content)
+            read = release.archive_reader(gh, "x64", path)
+            output = io.BytesIO()
+            request = ("api", "--hostname", "github.com")
+            endpoint = f"repos/{package.REPOSITORY}/actions/artifacts/123/zip"
+            read(*request, endpoint, output=output)
+            self.assertEqual(output.getvalue(), content)
+            with self.assertRaises(ValueError):
+                read(*request, endpoint.replace("123", "456"), output=output)
+            gh.assert_not_called()
+            read(*request, "metadata")
+            gh.assert_called_once_with(*request, "metadata")
+            gh.side_effect = ValueError("attestation rejected")
+            with self.assertRaisesRegex(ValueError, "attestation rejected"):
+                read("attestation", "verify", "engine.zip")
+            gh.assert_called_with("attestation", "verify", "engine.zip")
+
     def test_only_the_reviewed_artifact_and_completed_producer_are_accepted(self):
         for architecture, (artifact_id, digest) in release.ARTIFACTS.items():
             with self.subTest(architecture=architecture):

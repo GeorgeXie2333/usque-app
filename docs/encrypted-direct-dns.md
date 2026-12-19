@@ -144,6 +144,24 @@ limit still applies, independently of encrypted upstream transport.
 
 ### Bounds, cancellation and generations
 
+System mode gives a physical DNS question up to four seconds, including
+socket setup. The built-in VPN resolver and direct proxy lookups try the
+current network's servers in order. Each attempt gets the time remaining
+divided by the number of servers left, including that server. A truncated
+UDP answer retries over TCP within the same share. The proxy's A and AAAA
+questions share one deadline. Valid negative answers stop that question.
+If all servers fail, the built-in resolver returns SERVFAIL for the affected
+question. This does not change proxy routing fallback or the destination of
+an application's own DNS query.
+
+Physical DNS debug events identify the failed stage (socket preparation,
+send, receive, TCP connect or exchange, or response validation), attempt
+number and elapsed milliseconds. Repeated failures are rate-limited by
+stage. A socket setup timeout can occur before any DNS packet is sent.
+These events include neither the question nor the server address.
+
+Encrypted DNS uses separate limits.
+
 - At most four encrypted DNS sockets/connections, including connecting,
   retiring and Happy Eyeballs losers. Permits live with actual I/O until its
   socket and platform lease have been dropped.
@@ -169,8 +187,9 @@ limit still applies, independently of encrypted upstream transport.
   target lease. Windows proxy and disconnected desktop probes use ordinary
   host networking with a logical generation-zero lease, not Agent/WFP
   protection. Bootstrap never performs a hostname lookup.
-- A bounded 100 ms generation observer cancels the old pool; every query also
-  checks generation synchronously at its boundaries. New-generation requests
+- Every query checks generation synchronously at its boundaries. The first
+  admitted query starts the 100 ms observer that cancels stale work and
+  continues to check the pool between queries. New-generation requests
   cannot reuse old connections. Profile shutdown rejects new work and cancels
   old work. Queued application replies recheck generation before injection.
 

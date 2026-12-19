@@ -21,6 +21,16 @@ use std::{
 };
 use usque_ipc::agent_v1::MacosSocketPurpose;
 
+/// Constructed only before FD allocation and the first permit mutation.
+/// WouldBlock from any other stage is not evidence of a clean refusal.
+#[derive(Debug, thiserror::Error)]
+#[error("physical socket lease limit reached")]
+pub(super) struct SocketCapacity;
+
+#[derive(Debug, thiserror::Error)]
+#[error("Tunnel destination rejected before permit installation")]
+pub(super) struct TunnelRejected;
+
 #[derive(Debug, Clone)]
 pub struct MacosActiveProbeLease {
     pub lease_id: u64,
@@ -192,6 +202,23 @@ impl<R: Runner> NativeBackend<R> {
         firewall::verify_active(&mut self.runner, &pf.anchor, &pf.intended_rules)
     }
 
+    fn check_socket_admission(
+        &mut self,
+        fence: Fence,
+        remote: SocketAddr,
+        protocol: u8,
+        purpose: MacosSocketPurpose,
+    ) -> io::Result<()> {
+        self.unchanged_network(fence)?;
+        self.authorize_destination(remote, protocol, purpose)?;
+        if self.leases.len() == usque_ipc::MACOS_SOCKET_CAPACITY {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, SocketCapacity));
+        }
+        if self.leases.len() > usque_ipc::MACOS_SOCKET_CAPACITY {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
     pub fn create_socket(
         &mut self,
         fence: Fence,
@@ -199,19 +226,20 @@ impl<R: Runner> NativeBackend<R> {
         protocol: u8,
         purpose: MacosSocketPurpose,
     ) -> io::Result<(u64, OwnedFd, firewall::Permit)> {
-        self.unchanged_network(fence)?;
-        if self.leases.len() >= 128 {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "physical socket lease limit reached",
-            ));
-        }
-        self.authorize_destination(remote, protocol, purpose)?;
+        self.check_socket_admission(fence, remote, protocol, purpose)?;
         let socket = PhysicalSocket::create(
             self.network.as_ref().ok_or_else(unavailable)?,
             remote,
             protocol,
         )?;
+        if purpose == MacosSocketPurpose::TunnelOrigin
+            || purpose == MacosSocketPurpose::RegionHelper
+                && ValidatedTunnelPlan::region_helper_lan(remote.ip())
+        {
+            socket
+                .constrain_lan(remote)
+                .map_err(|_| io::Error::other(TunnelRejected))?;
+        }
         let permit = socket.permit.clone();
         let id = self.next_lease.checked_add(1).ok_or_else(unavailable)?;
         self.next_lease = id;
@@ -434,6 +462,22 @@ impl<R: Runner> NativeBackend<R> {
             return Err(unavailable());
         }
         let allowed = match purpose {
+            MacosSocketPurpose::TunnelEdge => {
+                self.active
+                    && usque_platform::tunnel_edges().contains(&remote)
+                    && network.path(remote).is_ok()
+            }
+            MacosSocketPurpose::TunnelOrigin => {
+                self.active
+                    && usque_platform::tunnel::links()
+                        .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                        .is_ok_and(|link| {
+                            link.address != remote.ip()
+                                && network
+                                    .path(remote)
+                                    .is_ok_and(|path| path.index == link.index)
+                        })
+            }
             MacosSocketPurpose::Masque => {
                 // Under a hostname policy the plan anchors are only observation
                 // hints, as on Windows and Linux. Only the current resolution's
@@ -460,6 +504,21 @@ impl<R: Runner> NativeBackend<R> {
                     })
             }
             MacosSocketPurpose::BootstrapDns => network.dns.contains(&remote),
+            MacosSocketPurpose::RegionHelper => {
+                plan.permits_region_helper(remote, u32::from(protocol))
+                    && (!ValidatedTunnelPlan::region_helper_lan(remote.ip())
+                        || usque_platform::tunnel::links()
+                            .and_then(|links| usque_platform::tunnel::lan_path(&links, remote))
+                            .is_ok_and(|link| {
+                                link.address != remote.ip()
+                                    && network
+                                        .path(remote)
+                                        .is_ok_and(|path| path.index == link.index)
+                            }))
+            }
+            MacosSocketPurpose::RegionDns => {
+                plan.permits_region_dns(remote, u32::from(protocol), network.dns.contains(&remote))
+            }
             MacosSocketPurpose::Direct => self.active,
             MacosSocketPurpose::Control => {
                 protocol == 6 && plan.control_api_candidates.contains(&remote)
@@ -477,6 +536,12 @@ impl<R: Runner> NativeBackend<R> {
             _ => false,
         };
         if !allowed {
+            if matches!(
+                purpose,
+                MacosSocketPurpose::TunnelEdge | MacosSocketPurpose::TunnelOrigin
+            ) {
+                return Err(io::Error::other(TunnelRejected));
+            }
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "physical destination is outside the session policy",
