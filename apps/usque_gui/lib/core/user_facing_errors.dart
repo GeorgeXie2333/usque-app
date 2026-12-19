@@ -83,6 +83,7 @@ String userFacingFailure(
 }) {
   final regionKey = switch (sanitizedDetail) {
     'exit_region_no_verified_nodes' => 'region_no_nodes',
+    'exit_region_directory_unavailable' => 'gate_fetch_error',
     'exit_region_missing_helper' ||
     'exit_region_helper_unavailable' => 'region_failed',
     'exit_region_wrong_country' ||

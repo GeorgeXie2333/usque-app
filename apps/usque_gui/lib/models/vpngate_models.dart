@@ -130,13 +130,19 @@ class VpnGateServer {
 }
 
 class VpnGateCountry {
-  const VpnGateCountry({this.code, this.name, required this.count});
+  const VpnGateCountry({
+    this.code,
+    this.name,
+    required this.count,
+    this.verifiedCount = 0,
+  });
   final String? code, name;
-  final int count;
+  final int count, verifiedCount;
   factory VpnGateCountry.fromMap(Map<Object?, Object?> map) => VpnGateCountry(
     code: _text(map['country_code']),
     name: _text(map['country_name']),
     count: (map['server_count'] as num?)?.toInt() ?? 0,
+    verifiedCount: (map['verified_count'] as num?)?.toInt() ?? 0,
   );
 }
 

@@ -3,16 +3,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../core/app_strings.dart';
 import '../core/chain_strings.dart';
 import '../core/country_strings.dart';
 import '../core/iso_countries.dart';
+import '../core/proton_strings.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
 import '../state/scenario_gate_leases.dart';
 import '../widgets/common.dart';
 import '../widgets/country_flag.dart';
 import '../widgets/exit_region.dart';
+import '../widgets/proton_vpn_panel.dart' show loadCachedProtonServers;
 import '../widgets/save_changes_bar.dart';
 import '../widgets/tv_text_input.dart';
 import '../widgets/unsaved_changes_guard.dart';
@@ -52,6 +53,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
   ScenarioGateLease? _owned;
   String? _error;
   String? _name;
+  String? _protonServer;
   bool _local = false;
   ScenarioGateLease? get _lease => _owned ?? widget.lease;
   bool get _scene => widget.scene != null;
@@ -81,6 +83,22 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
           _name = selected?.name;
           _local = selected?.host.toLowerCase() == 'localhost';
         });
+        final server = custom.protonServerId;
+        if (custom.source == ChainSource.protonVpn &&
+            selected != null &&
+            server != null &&
+            server.isNotEmpty) {
+          final nodes = await loadCachedProtonServers(
+            app,
+            selected.id,
+            selectedIds: {server},
+            isCurrent: () => mounted && _custom == custom,
+          );
+          if (mounted && _custom == custom) {
+            final match = nodes.where((n) => n['id'] == server).firstOrNull;
+            setState(() => _protonServer = match?['name'] as String?);
+          }
+        }
       } else if (gate != null && _name == null) {
         final list = await app.listVpnGate(countryCode: _country, limit: 100);
         if (!mounted || _gate != gate) return;
@@ -107,7 +125,11 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
       country: _country ?? '',
       node: _manual ? _gate : null,
       custom: _manual ? _custom : null,
-      direct: _manual && _custom != null && _direct,
+      direct:
+          _manual &&
+          _custom != null &&
+          _custom!.source != ChainSource.protonVpn &&
+          _direct,
     );
   }
 
@@ -131,8 +153,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
   Future<void> _chooseCountry() async {
     final country = await Navigator.of(context).push<String>(
       MaterialPageRoute(
-        builder: (_) =>
-            _CountryPicker(strings: app.strings, selected: _country),
+        builder: (_) => _CountryPicker(controller: app, selected: _country),
       ),
     );
     if (!mounted || country == null) return;
@@ -185,6 +206,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
       _custom = custom;
       _gate = gate;
       _name = null;
+      _protonServer = null;
       _local = false;
       if (gate != null && server?.matches(gate) == true) {
         _country ??= server?.countryCode;
@@ -311,7 +333,15 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
         ? _gate == null
               ? s.get('gate_not_selected')
               : _name ?? 'VPN Gate'
-        : [_name, s.chainSourceLabel(source)].nonNulls.join(' · ');
+        : [
+            _name,
+            s.chainSourceLabel(source),
+            if (source == ChainSource.protonVpn &&
+                _custom?.protonServerId != null)
+              _custom!.protonServerId!.isEmpty
+                  ? s.proton('automatic_server')
+                  : _protonServer ?? s.get('not_available'),
+          ].nonNulls.join(' · ');
     return UnsavedChangesGuard(
       strings: s,
       dirty: _dirty,
@@ -420,7 +450,9 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
                       padding: RowInsets.row,
                       child: HintText(s.get('region_socks')),
                     ),
-                  if (_manual && source != null)
+                  if (_manual &&
+                      source != null &&
+                      source != ChainSource.protonVpn)
                     RowTileTheme(
                       child: Padding(
                         padding: RowInsets.tile,
@@ -448,8 +480,8 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
 }
 
 class _CountryPicker extends StatefulWidget {
-  const _CountryPicker({required this.strings, required this.selected});
-  final AppStrings strings;
+  const _CountryPicker({required this.controller, required this.selected});
+  final AppController controller;
   final String? selected;
   @override
   State<_CountryPicker> createState() => _CountryPickerState();
@@ -457,17 +489,118 @@ class _CountryPicker extends StatefulWidget {
 
 class _CountryPickerState extends State<_CountryPicker> {
   final _search = TextEditingController();
+  Map<String, int> _verified = const {};
+  bool _loading = true;
+  bool _failed = false;
+  Timer? _poll;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  void _show(VpnGateDirectory directory) {
+    // The native summary covers every page. Never infer eligibility from
+    // raw server counts, the current page, or a saved favorite.
+    _verified = {
+      for (final c in directory.countries)
+        if (c.verifiedCount > 0 && c.verifiedCount <= c.count && c.code != null)
+          c.code!: c.verifiedCount,
+    };
+  }
+
+  Future<void> _load({bool refresh = false}) async {
+    final app = widget.controller;
+    if (refresh) {
+      setState(() {
+        _loading = true;
+        _failed = false;
+      });
+    }
+    try {
+      final directory = await app.listVpnGate(limit: 1);
+      if (!mounted) return;
+      final fetched = directory.fetchedAt;
+      final stale =
+          fetched == null ||
+          DateTime.now().difference(fetched) > const Duration(hours: 1);
+      setState(() {
+        _show(directory);
+        _loading = directory.refreshing || refresh || stale;
+      });
+      if (!_loading) return;
+      if (directory.refreshing) {
+        await _progress(0);
+        return;
+      }
+    } on Object {
+      // An unreadable cache must not prevent a fresh directory download.
+      if (!mounted) return;
+    }
+    try {
+      await app.refreshVpnGate();
+      if (!mounted) return;
+      // Refresh runs on the engine. Poll only its small progress response
+      // and reload the full country counts once when the job completes.
+      await _progress(0);
+    } on Object {
+      _fail();
+    }
+  }
+
+  Future<void> _progress(int attempt) async {
+    if (!mounted) return;
+    try {
+      final app = widget.controller;
+      final status = await app.listVpnGate(statusOnly: true, limit: 1);
+      if (!mounted) return;
+      if (status.refreshing) {
+        if (attempt >= 120) {
+          _fail();
+          return;
+        }
+        _poll = Timer(const Duration(milliseconds: 500), () {
+          unawaited(_progress(attempt + 1));
+        });
+        return;
+      }
+      final directory = await app.listVpnGate(limit: 1);
+      if (!mounted) return;
+      setState(() {
+        _show(directory);
+        _loading = false;
+        _failed =
+            directory.refreshStage == 'failed' ||
+            status.refreshStage == 'failed';
+      });
+    } on Object {
+      _fail();
+    }
+  }
+
+  void _fail() {
+    if (mounted) {
+      setState(() {
+        _failed = true;
+        _loading = false;
+      });
+    }
+  }
+
   @override
   void dispose() {
+    _poll?.cancel();
     _search.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final s = widget.strings;
+    final s = widget.controller.strings;
     final query = _search.text.trim().toLowerCase();
     final countries = kIsoCountries
+        .where((c) => _verified.containsKey(c.code))
         .where(
           (c) =>
               query.isEmpty ||
@@ -498,15 +631,25 @@ class _CountryPickerState extends State<_CountryPicker> {
               decoration: InputDecoration(
                 labelText: s.get('geo_search'),
                 prefixIcon: const Icon(LucideIcons.search),
+                suffixIcon: IconButton(
+                  key: const ValueKey('region-refresh'),
+                  tooltip: s.get('gate_refresh'),
+                  icon: const Icon(LucideIcons.refreshCw),
+                  onPressed: _loading ? null : () => _load(refresh: true),
+                ),
               ),
             ),
           ),
         ),
-        if (countries.isEmpty)
+        if (_loading)
+          const SliverToBoxAdapter(child: LinearProgressIndicator()),
+        if (_failed || !_loading && countries.isEmpty)
           SliverToBoxAdapter(
             child: Padding(
               padding: RowInsets.row,
-              child: HintText(s.get('not_available')),
+              child: HintText(
+                s.get(_failed ? 'gate_fetch_error' : 'gate_empty'),
+              ),
             ),
           ),
         SliverList.builder(
@@ -525,7 +668,9 @@ class _CountryPickerState extends State<_CountryPicker> {
               selected: selected,
               leading: CountryFlag(countryCode: code),
               title: Text(s.countryName(code)),
-              subtitle: Text(code),
+              subtitle: Text(
+                "$code · ${s.get('gate_vpn_verified')} (${_verified[code]})",
+              ),
               trailing: Icon(
                 selected ? LucideIcons.circleDot : LucideIcons.circle,
                 size: 18,

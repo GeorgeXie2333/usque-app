@@ -622,6 +622,7 @@ pub(crate) async fn prepare(
     profile: &mut PreparedProfile,
     warp: crate::InternalNetwork,
     cancel: &CancellationToken,
+    helper_country: Option<&str>,
 ) -> Result<(Arc<TunnelCredentials>, Lease), GateFailure> {
     // The final traffic gate is still closed here (and may close again during
     // authorization recovery). Keep this lease's API and DNS on the existing
@@ -630,7 +631,15 @@ pub(crate) async fn prepare(
     let selector = warp.proton_selector.clone();
     let probe = Arc::new(WarpProbe::new(warp.clone()));
     let http = Arc::new(WarpHttp::new(warp));
-    let result = prepare_with_http(profile, http.clone(), &selector, probe, cancel).await;
+    let result = prepare_with_http(
+        profile,
+        http.clone(),
+        &selector,
+        probe,
+        cancel,
+        helper_country,
+    )
+    .await;
     if result.is_err() {
         http.shutdown().await;
     }
@@ -643,6 +652,7 @@ async fn prepare_with_http(
     selector: &Selector,
     probe: Arc<dyn Probe>,
     cancel: &CancellationToken,
+    helper_country: Option<&str>,
 ) -> Result<(Arc<TunnelCredentials>, Lease), Failure> {
     let stage_started = tokio::time::Instant::now();
     let generation = http.generation();
@@ -679,8 +689,14 @@ async fn prepare_with_http(
         .proton_selection
         .selected(record.id, preference.as_deref());
     let selected = preference.clone().or(pinned);
-    // Affinity is volatile runtime state, never a saved manual preference.
-    record.server_id = preference.clone();
+    // A region helper has its own preference and affinity. Persist account
+    // renewal, but leave the user's long-lived Proton server untouched.
+    let saved_preference = if helper_country.is_some() {
+        record.selected_server().map(str::to_owned)
+    } else {
+        preference.clone()
+    };
+    record.server_id = saved_preference.clone();
     record.promote();
     // Automatic selection requires every known city. Legacy or size-trimmed
     // snapshots must fetch a full directory before selecting representatives.
@@ -715,6 +731,15 @@ async fn prepare_with_http(
             .find(|node| node.metadata.id == id)
             .ok_or_else(|| Failure::new("selected_server_unavailable"))?
     } else {
+        // Only Proton's Automatic choice is filtered. An explicit logical
+        // server is always honored and WARP still has to prove the exit.
+        let mut directory = directory;
+        if let Some(country) = helper_country {
+            directory.retain(|node| node.metadata.country == country);
+            if directory.is_empty() {
+                return Err(Failure::new("selected_server_unavailable"));
+            }
+        }
         selector
             .select(
                 &directory,
@@ -767,7 +792,7 @@ async fn prepare_with_http(
     } else {
         validate_cached(&record, &keys)?;
     }
-    record.server_id = preference;
+    record.server_id = saved_preference;
     record.promote();
     access.save(&record, cancel).await?;
     let credentials = Arc::new(TunnelCredentials {

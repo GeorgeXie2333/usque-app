@@ -27,6 +27,10 @@ For [WARP exit region](WARP_EXIT_REGION.md), VPN Gate carries only the setup of
 a separate HTTP/3 session. Usque tears down the volunteer tunnel and its
 underlying MASQUE session before checking that WARP's exit matches the selected
 region. Automatic selection reads the public pool without favorite ordering.
+The region picker counts supported servers with a passing test for the current
+configuration in the past 24 hours. The most recent upstream list affects
+priority only. A server can remain in the public pool and pass its tunnel test
+even when it is missing from that list.
 The long-lived chain behavior described below applies when **Chain proxy** is on.
 
 ## Set up an exit
@@ -202,9 +206,9 @@ certificate-validated HTTPS request. A pass does not mean OpenVPN will connect
 from your device. The newest decisive result wins, so a newer confirmed failure
 outranks an older success. Untested and inconclusive nodes are shown as unknown,
 not offline. The client no longer reads the mirror's historical `tcp_probe`.
-A test result is display-only: one that is malformed, from another source, for
-another configuration or transport is dropped for that node without rejecting
-the directory. The page marks test results older than twenty-four hours (two
+Manual selection does not require a passing test. Results from another
+source, configuration or transport, and malformed results, are discarded
+without rejecting the entire directory. The page marks test results older than twenty-four hours (two
 twelve-hour test rounds) and source data older than three or twenty-four hours. It shows when your device fetched the list and when the mirror fetched it
 from VPN Gate, which can lag behind even with hourly refreshes.
 

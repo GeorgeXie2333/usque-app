@@ -10,6 +10,28 @@ import org.junit.Test
 
 class VpnGateFieldsTest {
     @Test
+    fun regionCountsSurviveTheDirectoryBridgeWithoutExtraMetadata() {
+        val country =
+            JSONObject()
+                .put("country_code", "US")
+                .put("server_count", 179)
+                .put("verified_count", 26)
+                .put("private_key", "hidden")
+        val wire =
+            VpnGateFields.directory(
+                JSONObject()
+                    .put("servers", JSONArray())
+                    .put("countries", JSONArray().put(country))
+                    .toString(),
+            )
+        val summary = (wire["countries"] as List<*>).single() as Map<*, *>
+        assertEquals("US", summary["country_code"])
+        assertEquals(179, summary["server_count"])
+        assertEquals(26, summary["verified_count"])
+        assertFalse(wire.toString().contains("hidden"))
+    }
+
+    @Test
     fun waitingForFinalNetworkPublishesOnlyProgressAndNeverReadiness() {
         val gate =
             JSONObject()

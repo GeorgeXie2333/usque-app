@@ -181,12 +181,12 @@ async fn real_driver_restarts_the_schedule_and_preserves_custom_wireguard_timeou
         let cancel = CancellationToken::new();
         let (status, observed) = watch::channel(GateStatus::default());
         let started = Instant::now();
-        let prepared = profile(source);
+        let mut prepared = profile(source);
         let connect = GateDriver::start(
-            &prepared,
+            &mut prepared,
             warp.clone(),
             crate::NetworkQualityTelemetry::default(),
-            Some(status),
+            GatePurpose::Chain(Some(status)),
             &cancel,
             started + Duration::from_secs(180),
         );

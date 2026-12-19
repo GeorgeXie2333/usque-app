@@ -6,12 +6,16 @@ import 'package:usque/core/user_facing_errors.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/models/scenarios.dart';
 import 'package:usque/screens/exit_region_screen.dart';
+import 'package:usque/screens/profiles_hub_screen.dart'
+    show scenarioExitNames, scenarioValueLabel;
 import 'package:usque/services/control_codec.dart';
+import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
 import 'package:usque/widgets/chain_source_picker.dart';
 import 'package:usque/widgets/tv_input_scope.dart';
 
 import 'chain_proxy_test.dart' show ChainEngine;
+import 'proton_vpn_test.dart' show CatalogueEngine;
 import 'ui_workflow_test.dart' show WorkflowEngine, pumpWorkflow, workflowHost;
 
 const _capabilities = EngineCapabilities(
@@ -25,6 +29,7 @@ const _capabilities = EngineCapabilities(
   chainSocks5Proxy: true,
   chainHttpProxy: true,
   chainProtonVpn: true,
+  protonServerSwitching: true,
   chainWarpWireguard: true,
 );
 
@@ -48,7 +53,55 @@ const _gate = ExitRegionSettings(
   ),
 );
 
-class _Engine extends WorkflowEngine {
+const _proton = ExitRegionSettings(
+  country: 'IS',
+  custom: ChainExitSettings(
+    enabled: true,
+    source: ChainSource.protonVpn,
+    profileId: 'proton-profile',
+    revision: 'r1',
+    protonServerId: 'logical-300',
+  ),
+);
+
+class _Engine extends WorkflowEngine implements VpnGateClient {
+  List<VpnGateCountry> countries = const [
+    VpnGateCountry(code: 'JP', count: 10, verifiedCount: 3),
+  ];
+  int refreshes = 0;
+  int polls = 0;
+  bool cold = false;
+  bool failRefresh = false;
+  @override
+  Future<VpnGateDirectory> listVpnGate({
+    String? countryCode,
+    bool unknownCountry = false,
+    int offset = 0,
+    int limit = 50,
+    bool favoritesOnly = false,
+    bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
+  }) async {
+    if (statusOnly && polls++ == 0 && cold) {
+      return const VpnGateDirectory(refreshStage: 'downloading');
+    }
+    if (cold && refreshes == 0) return const VpnGateDirectory();
+    return VpnGateDirectory(
+      countries: countries,
+      fetchedAt: DateTime.now(),
+      refreshStage: failRefresh ? 'failed' : 'complete',
+    );
+  }
+
+  @override
+  Future<void> refreshVpnGate({bool cancel = false}) async {
+    refreshes++;
+  }
+
+  @override
+  Future<void> vpnGateNode(VpnGateNodeRequest request) async =>
+      throw UnimplementedError();
+
   @override
   Future<EngineCapabilities?> getCapabilities() async => _capabilities;
 }
@@ -72,6 +125,11 @@ void main() {
         _auto,
         _gate,
         _custom,
+        _proton,
+        ExitRegionSettings(
+          country: 'IS',
+          custom: _proton.custom!.copyWith(protonServerId: ''),
+        ),
         _auto.withEnabled(false),
         null,
       ]) {
@@ -115,6 +173,11 @@ void main() {
         {..._auto.toMap(), 'direct': 'true'},
         {..._auto.toMap(), 'enabled': 1},
         {..._auto.toMap(), 'direct': true},
+        {..._proton.toMap(), 'direct': true},
+        {
+          ..._custom.toMap(),
+          'custom': _custom.custom!.copyWith(protonServerId: 'invalid').toMap(),
+        },
         {..._auto.toMap(), 'node': <String, Object?>{}},
         {..._gate.toMap(), 'custom': _custom.custom!.toMap()},
         {
@@ -143,6 +206,14 @@ void main() {
           sanitizedDetail: 'exit_region_no_verified_nodes',
         ),
         strings.get('region_no_nodes'),
+      );
+      expect(
+        userFacingFailure(
+          strings,
+          code: 'CONFIGURATION_INVALID',
+          sanitizedDetail: 'exit_region_directory_unavailable',
+        ),
+        strings.get('gate_fetch_error'),
       );
     },
   );
@@ -393,6 +464,185 @@ void main() {
       expect(region.custom?.revision, 'udp');
       expect(choice!.profile.chainEnabled, isFalse);
       expect(choice!.profile.chainExit, scene.chainExit);
+    },
+  );
+
+  test(
+    'verified counts reach desktop and Android without trusting legacy totals',
+    () {
+      final android = VpnGateDirectory.fromMap({
+        'countries': [
+          {'country_code': 'US', 'server_count': 179, 'verified_count': 26},
+          {'country_code': 'DE', 'server_count': 18},
+        ],
+      });
+      const codec = ControlCodec();
+      final country = ControlPayloadWriter()
+        ..string(1, 'US')
+        ..unsigned(3, 179)
+        ..unsigned(4, 26);
+      final old = ControlPayloadWriter()
+        ..string(1, 'DE')
+        ..unsigned(3, 18);
+      final directory = ControlPayloadWriter()
+        ..message(2, country.takeBytes())
+        ..message(2, old.takeBytes());
+      final response = ControlPayloadWriter()
+        ..string(1, 'test')
+        ..message(23, directory.takeBytes());
+      final desktop = codec
+          .decodeResponse(codec.frame(response.takeBytes()), 'test')
+          .vpnGateDirectory!;
+      for (final page in [android, desktop]) {
+        expect(page.countries.map((c) => c.count), [179, 18]);
+        expect(page.countries.map((c) => c.verifiedCount), [26, 0]);
+      }
+    },
+  );
+
+  testWidgets(
+    'the region picker uses full-pool verification counts and refreshes an empty cache',
+    (tester) async {
+      final engine = _Engine()
+        ..cold = true
+        ..countries = const [
+          VpnGateCountry(code: 'US', count: 179, verifiedCount: 26),
+          VpnGateCountry(code: 'VN', count: 89, verifiedCount: 15),
+          VpnGateCountry(code: 'JP', count: 200),
+          VpnGateCountry(count: 20, verifiedCount: 2),
+        ];
+      final app = await pumpWorkflow(tester, engine);
+      app.engineCapabilities = _capabilities;
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: ExitRegionScreen(
+            controller: app,
+            scene: app.activeProfile.copyWith(exitRegion: _auto),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, 'region-country');
+      expect(engine.refreshes, 1);
+      expect(engine.polls, 2);
+      expect(_key('region-country-US'), findsOneWidget);
+      expect(_key('region-country-VN'), findsOneWidget);
+      expect(find.text('US · Verified (26)'), findsOneWidget);
+      expect(find.text('VN · Verified (15)'), findsOneWidget);
+      expect(_key('region-country-JP'), findsNothing);
+      expect(_key('region-country-DE'), findsNothing);
+      expect(find.byType(ListTile), findsNWidgets(2));
+      await tester.enterText(_key('region-search'), 'Japan');
+      await tester.pumpAndSettle();
+      expect(_key('region-country-JP'), findsNothing);
+      await tester.enterText(_key('region-search'), '');
+      engine.failRefresh = true;
+      await _tap(tester, 'region-refresh');
+      expect(find.text(app.strings.get('gate_fetch_error')), findsOneWidget);
+      expect(_key('region-country-US'), findsOneWidget);
+      engine.failRefresh = false;
+      engine.countries = const [
+        VpnGateCountry(code: 'JP', count: 2, verifiedCount: 1),
+      ];
+      await _tap(tester, 'region-refresh');
+      expect(_key('region-country-US'), findsNothing);
+      expect(_key('region-country-JP'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a Proton helper stages a logical server without changing the long-lived chain',
+    (tester) async {
+      final engine = CatalogueEngine()
+        ..serverSwitching = true
+        ..library = const [
+          ChainProfileSummary(
+            id: 'proton-profile',
+            revision: 'r1',
+            editRevision: 'r1',
+            name: 'Account',
+            protocol: 'wireguard',
+            source: ChainSource.protonVpn,
+            host: '192.0.2.1',
+            port: 443,
+          ),
+        ];
+      final app = AppController(engine)
+        ..engineCapabilities = _capabilities
+        ..localePreference = LocalePreference.english;
+      addTearDown(app.dispose);
+      final scene = app.activeProfile.copyWith(
+        exitRegion: const ExitRegionSettings(country: 'IS'),
+      );
+      RegionChoice? result;
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  result = await Navigator.push<RegionChoice>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          ExitRegionScreen(controller: app, scene: scene),
+                    ),
+                  );
+                },
+                child: const Text('edit'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('edit'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'region-manual');
+      await _tap(tester, 'region-node');
+      await _tap(tester, 'chain-source-proton_vpn');
+      final row = find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            (w.key! as ValueKey<String>).value.startsWith(
+              'proton-account-server-',
+            ),
+      );
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Server 300');
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(RadioListTile<String>, 'Server 300'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(app.strings.get('scenario_choose_exit')).last);
+      await tester.pumpAndSettle();
+      expect(_key('region-direct'), findsNothing);
+      expect(find.textContaining('Server 300'), findsOneWidget);
+      await _tap(tester, 'region-apply');
+      expect(result!.profile.exitRegion, _proton);
+      final settings = <String, Object?>{
+        'exit_region': result!.profile.exitRegion!.toMap(),
+      };
+      final names = await scenarioExitNames(app, settings: [settings]);
+      final label = scenarioValueLabel(
+        app.strings,
+        settings,
+        'exit_region',
+        exitNames: names,
+      );
+      expect(label, contains('Server 300'));
+      expect(label, isNot(contains('logical-300')));
+      expect(result!.profile.chainExit, scene.chainExit);
+      expect(
+        engine.requests.where((r) => r['action'] == 'choose_server'),
+        isEmpty,
+      );
+      expect(engine.saves, 0);
     },
   );
 

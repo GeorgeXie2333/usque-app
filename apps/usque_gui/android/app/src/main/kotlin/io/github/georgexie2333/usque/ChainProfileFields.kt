@@ -39,6 +39,7 @@ internal object ChainProfileFields {
                 .put(custom?.optString("source"))
                 .put(custom?.optString("profile_id"))
                 .put(custom?.optString("revision"))
+                .put(custom?.opt("proton_server_id"))
                 .toString()
         }
         val chain = profile.optJSONObject("chain_exit")

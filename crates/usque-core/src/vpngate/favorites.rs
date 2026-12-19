@@ -669,6 +669,7 @@ impl CatalogueStore {
         }
         list.servers
             .retain(|s| query.include_unsupported || s.unsupported_reason.is_none());
+        let now_ms = crate::UtcTimestamp::now().timestamp_millis();
         let mut countries = BTreeMap::<Option<String>, CountrySummary>::new();
         for server in &list.servers {
             let country = countries
@@ -677,8 +678,16 @@ impl CatalogueStore {
                     country_code: server.country_code.clone(),
                     country_name: server.country_name.clone(),
                     server_count: 0,
+                    verified_count: 0,
                 });
             country.server_count += 1;
+            // A favorite may carry its own saved (even retired) verdict.
+            if !query.favorites_only
+                && let Some(code) = server.country_code.as_deref()
+                && server.verified_for_region(code, now_ms)
+            {
+                country.verified_count += 1;
+            }
         }
         list.countries = countries.into_values().collect();
         list.servers.retain(|s| {

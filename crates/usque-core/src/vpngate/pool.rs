@@ -375,8 +375,10 @@ impl ServerSummary {
         self.country_code.as_deref() == Some(country)
             && self.unsupported_reason.is_none()
             && self.pool.as_ref().is_some_and(|m| {
+                // The upstream CSV is a partial snapshot. Membership in the
+                // public pool and the verdict for this configuration are
+                // authoritative, even when a later CSV omits the server.
                 m.in_pool
-                    && m.present_in_latest_source
                     && m.vpn_status == VpnProbeStatus::Verified
                     && m.vpn_checked_at
                         .as_deref()
@@ -400,7 +402,15 @@ pub(super) fn select_region_nodes(
             servers.push(summary);
         }
     }
-    servers.sort_by(|a, b| ListSort::Latency.compare(a, b));
+    // Prefer currently advertised nodes, then fill remaining slots from
+    // the same verified pool. Never use favorite or legacy-only entries.
+    let advertised =
+        |s: &ServerSummary| s.pool.as_ref().is_some_and(|m| m.present_in_latest_source);
+    servers.sort_by(|a, b| {
+        advertised(b)
+            .cmp(&advertised(a))
+            .then_with(|| ListSort::Latency.compare(a, b))
+    });
     let mut seen = HashSet::new();
     servers.retain(|s| seen.insert(s.ip.to_canonical()));
     servers.truncate(crate::exit_region::MAX_NODES);

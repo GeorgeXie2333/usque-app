@@ -52,7 +52,9 @@ impl ExitRegionSettings {
                     ChainSource::OpenvpnCustom
                         | ChainSource::WireguardCustom
                         | ChainSource::Socks5Proxy
+                        | ChainSource::ProtonVpn
                 )
+                || self.direct && custom.source == ChainSource::ProtonVpn
                 || custom.profile_id.is_none_or(|id| id.is_nil())
                 || custom.revision.is_none_or(|id| id.is_nil())
             {
@@ -246,6 +248,34 @@ mod tests {
                 .unwrap()
                 .contains_key("exit_region")
         );
+    }
+
+    #[test]
+    fn proton_helper_preserves_the_server_reference_but_cannot_bypass_masque() {
+        let mut region = automatic();
+        region.custom = Some(ChainExitSettings {
+            enabled: true,
+            source: ChainSource::ProtonVpn,
+            profile_id: Some(Uuid::new_v4()),
+            revision: Some(Uuid::new_v4()),
+            proton_server_id: Some("logical-us".into()),
+            ..Default::default()
+        });
+        let profile = Profile {
+            exit_region: Some(Box::new(region.clone())),
+            ..Default::default()
+        };
+        profile.validate().unwrap();
+        let selected = profile.manual_region_helper().unwrap();
+        assert_eq!(selected.chain_exit, region.custom);
+        assert!(!profile.chain_enabled());
+        assert!(selected.chain_enabled());
+        assert!(selected.active_region().is_none());
+        region.direct = true;
+        assert!(region.validate().is_err());
+        region.direct = false;
+        region.custom.as_mut().unwrap().proton_server_id = Some("bad\nname".into());
+        assert!(region.validate().is_err());
     }
 
     #[test]

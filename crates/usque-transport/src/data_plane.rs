@@ -762,20 +762,7 @@ impl DataPlaneRuntime {
         if !matches {
             return Err(TransportError::VpnGate(GateFailure::Configuration));
         }
-        let proton_source = prepared.summary.as_ref().is_some_and(|summary| {
-            summary.source == usque_core::chain_exit::ChainSource::ProtonVpn
-        });
-        if proton_source
-            && (!cfg!(feature = "wireguard")
-                || !matches!(
-                    prepared.custom.as_deref(),
-                    Some(usque_core::chain_exit::ValidatedProfile::WireGuard(_))
-                ))
-            || proton_source != prepared.proton.is_some()
-            || !proton_source && prepared.proton_persistence.is_some()
-        {
-            return Err(TransportError::VpnGate(GateFailure::Configuration));
-        }
+        crate::vpngate::GateDriver::validate_provider(&prepared)?;
         if let Some(status) = &status {
             let health = self.underlay_monitor().health();
             status.send_modify(|s| {
@@ -824,100 +811,16 @@ impl DataPlaneRuntime {
         }
         let connection_deadline =
             deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(180));
-        #[cfg(feature = "wireguard")]
         let mut prepared = prepared;
-        #[cfg(feature = "wireguard")]
-        let mut proton_attempt = 0;
-        #[cfg(feature = "wireguard")]
-        let saved_proton = prepared.clone();
-        #[cfg_attr(not(feature = "wireguard"), allow(clippy::never_loop))]
-        let (mut driver, tunnel, mut network) = loop {
-            #[cfg(feature = "wireguard")]
-            let lease = if proton_source {
-                if let Some(status) = &status {
-                    let health = self.underlay_monitor().health();
-                    status.send_modify(|s| {
-                        crate::vpngate::node_progress(s, &health, GateStage::Negotiating)
-                    });
-                }
-                prepared = saved_proton.clone();
-                let refresh_cancel = cancellation.child_token();
-                let refresh = crate::proton_vpn::renew::prepare(
-                    &mut prepared,
-                    self.warp_internal_network(),
-                    &refresh_cancel,
-                );
-                tokio::pin!(refresh);
-                let (_, lease) = tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => {
-                        refresh_cancel.cancel(); let _ = refresh.await;
-                        return Err(TransportError::TunnelClosed);
-                    }
-                    _ = tokio::time::sleep_until(connection_deadline) => {
-                        refresh_cancel.cancel(); let _ = refresh.await;
-                        return Err(TransportError::VpnGate(GateFailure::Proton(usque_core::proton_vpn::ConnectionFailure::new(usque_core::proton_vpn::FailureKind::Transport))));
-                    }
-                    result = &mut refresh => result.map_err(TransportError::VpnGate)?,
-                };
-                Some(lease)
-            } else {
-                None
-            };
-            #[cfg(feature = "wireguard")]
-            let result = if let Some(lease) = lease {
-                crate::vpngate::GateDriver::start_proton(
-                    &prepared,
-                    self.warp_internal_network(),
-                    self.underlay_monitor().network_quality_telemetry(),
-                    status.clone(),
-                    &cancellation,
-                    connection_deadline,
-                    lease,
-                )
-                .await
-            } else {
-                crate::vpngate::GateDriver::start(
-                    &prepared,
-                    self.warp_internal_network(),
-                    self.underlay_monitor().network_quality_telemetry(),
-                    status.clone(),
-                    &cancellation,
-                    connection_deadline,
-                )
-                .await
-            };
-            #[cfg(not(feature = "wireguard"))]
-            let result = crate::vpngate::GateDriver::start(
-                &prepared,
-                self.warp_internal_network(),
-                self.underlay_monitor().network_quality_telemetry(),
-                status.clone(),
-                &cancellation,
-                connection_deadline,
-            )
-            .await;
-            #[cfg(feature = "wireguard")]
-            if proton_source
-                && proton_attempt == 0
-                && matches!(
-                    result,
-                    Err(TransportError::VpnGate(GateFailure::Proton(
-                        usque_core::proton_vpn::ConnectionFailure {
-                            kind: usque_core::proton_vpn::FailureKind::Reconnect,
-                            ..
-                        }
-                    )))
-                )
-            {
-                // start_proton awaits both native and credential workers before
-                // returning. The retry uses the new atomic encrypted tunnel key
-                // and the same absolute deadline, never an overlapping session.
-                proton_attempt += 1;
-                continue;
-            }
-            break result?;
-        };
+        let (mut driver, tunnel, mut network) = crate::vpngate::GateDriver::start(
+            &mut prepared,
+            self.warp_internal_network(),
+            self.underlay_monitor().network_quality_telemetry(),
+            crate::vpngate::GatePurpose::Chain(status.clone()),
+            &cancellation,
+            connection_deadline,
+        )
+        .await?;
         network.mtu = final_mtu(profile, network.mtu);
         filter_final_dns(
             &mut network,

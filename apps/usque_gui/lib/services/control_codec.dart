@@ -963,6 +963,7 @@ Map<String, Object?> _decodeVpnGate(_ProtoReader reader, String kind) {
       1: ('country_code', 's'),
       2: ('country_name', 's'),
       3: ('server_count', 'u'),
+      4: ('verified_count', 'u'),
     },
     'network': {
       1: ('ipv4', 's'),

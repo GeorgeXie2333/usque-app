@@ -261,6 +261,9 @@ pub struct CountrySummary {
     pub country_code: Option<String>,
     pub country_name: Option<String>,
     pub server_count: usize,
+    /// Eligible public helpers across all pages, before the dial budget.
+    #[serde(default)]
+    pub verified_count: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -395,6 +398,7 @@ impl Catalogue {
                     country_code: server.country_code.clone(),
                     country_name: server.country_name.clone(),
                     server_count: 0,
+                    verified_count: 0,
                 });
             country.server_count += 1;
         }

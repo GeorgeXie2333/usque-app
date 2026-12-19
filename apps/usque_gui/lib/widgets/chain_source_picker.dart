@@ -37,7 +37,7 @@ class ChainSourcePicker extends StatelessWidget {
               ChainSource.socks5Proxy,
             ],
           ),
-          ('service', [ChainSource.vpnGate]),
+          ('service', [ChainSource.protonVpn, ChainSource.vpnGate]),
         ]
       : groups;
 

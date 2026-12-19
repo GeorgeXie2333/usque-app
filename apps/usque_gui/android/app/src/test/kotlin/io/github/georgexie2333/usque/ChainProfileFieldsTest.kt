@@ -9,6 +9,24 @@ import org.junit.Test
 
 class ChainProfileFieldsTest {
     @Test
+    fun regionHelperReceiptsDistinguishInheritedAutomaticAndPinnedProtonServers() {
+        val helper =
+            JSONObject()
+                .put("enabled", true)
+                .put("source", "proton_vpn")
+                .put("profile_id", "account")
+                .put("revision", "revision")
+        val region = JSONObject().put("enabled", true).put("country", "US").put("custom", helper)
+        val profile = JSONObject().put("exit_region", region)
+        val keys =
+            listOf(null, "", "server-1", "server-2", "null").map {
+                helper.put("proton_server_id", it)
+                ChainProfileFields.selection(profile)
+            }
+        assertEquals(5, keys.toSet().size)
+    }
+
+    @Test
     fun protonServerChangesAreDifferentSelectionsIncludingAutomaticAndInheritance() {
         val chain =
             JSONObject()

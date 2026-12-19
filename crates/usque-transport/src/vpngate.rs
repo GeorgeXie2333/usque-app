@@ -239,13 +239,135 @@ pub(crate) struct GateDriver {
     proton_renewal: Option<JoinHandle<()>>,
 }
 
+/// Temporary helpers never publish a long-lived chain status. Their
+/// managed automatic server choice is scoped to the requested country.
+pub(crate) enum GatePurpose<'a> {
+    Chain(Option<watch::Sender<GateStatus>>),
+    Region(&'a str),
+}
+
 impl GateDriver {
+    pub(crate) fn validate_provider(prepared: &PreparedProfile) -> Result<(), TransportError> {
+        let proton_source = prepared.summary.as_ref().is_some_and(|summary| {
+            summary.source == usque_core::chain_exit::ChainSource::ProtonVpn
+        });
+        if proton_source
+            && (!cfg!(feature = "wireguard")
+                || !matches!(
+                    prepared.custom.as_deref(),
+                    Some(usque_core::chain_exit::ValidatedProfile::WireGuard(_))
+                ))
+            || proton_source != prepared.proton.is_some()
+            || proton_source != prepared.proton_persistence.is_some()
+        {
+            return Err(TransportError::VpnGate(GateFailure::Configuration));
+        }
+        Ok(())
+    }
+
+    /// A managed Proton tunnel always needs the account lease and local
+    /// agent. Never send a managed profile through the plain WireGuard path.
+    pub(crate) async fn start(
+        profile: &mut PreparedProfile,
+        warp: InternalNetwork,
+        telemetry: crate::NetworkQualityTelemetry,
+        purpose: GatePurpose<'_>,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<(Self, ManagedTunnelRuntime, FinalNetworkParameters), TransportError> {
+        let (status, helper_country) = match purpose {
+            GatePurpose::Chain(status) => (status, None),
+            GatePurpose::Region(country) => (None, Some(country)),
+        };
+        if let Err(error) = Self::validate_provider(profile) {
+            if let Some(status) = status {
+                publish_failure(
+                    &status,
+                    GateFailure::Configuration,
+                    None,
+                    &warp.health_snapshot(),
+                );
+            }
+            return Err(error);
+        }
+        #[cfg(not(feature = "wireguard"))]
+        let _ = helper_country;
+        #[cfg(feature = "wireguard")]
+        if profile.proton.is_some() {
+            use usque_core::proton_vpn::{ConnectionFailure, FailureKind};
+
+            let saved = profile.clone();
+            let mut retried = false;
+            loop {
+                if let Some(status) = &status {
+                    let health = warp.health_snapshot();
+                    status.send_modify(|s| node_progress(s, &health, GateStage::Negotiating));
+                }
+                let refresh_cancel = cancel.child_token();
+                let lease = {
+                    let refresh = crate::proton_vpn::renew::prepare(
+                        profile,
+                        warp.clone(),
+                        &refresh_cancel,
+                        helper_country,
+                    );
+                    tokio::pin!(refresh);
+                    let (_, lease) = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {
+                            refresh_cancel.cancel();
+                            let _ = refresh.await;
+                            return Err(TransportError::TunnelClosed);
+                        }
+                        _ = tokio::time::sleep_until(deadline) => {
+                            refresh_cancel.cancel();
+                            let _ = refresh.await;
+                            return Err(TransportError::VpnGate(GateFailure::Proton(
+                                ConnectionFailure::new(FailureKind::Transport)
+                            )));
+                        }
+                        result = &mut refresh => result.map_err(TransportError::VpnGate)?,
+                    };
+                    lease
+                };
+                let result = Self::start_proton(
+                    profile,
+                    warp.clone(),
+                    telemetry.clone(),
+                    status.clone(),
+                    cancel,
+                    deadline,
+                    lease,
+                )
+                .await;
+                // The region round owns its two full attempts. A long-lived
+                // chain may retry once after a managed tunnel key rotation.
+                if helper_country.is_some()
+                    || retried
+                    || !matches!(
+                        result,
+                        Err(TransportError::VpnGate(GateFailure::Proton(
+                            ConnectionFailure {
+                                kind: FailureKind::Reconnect,
+                                ..
+                            }
+                        )))
+                    )
+                {
+                    return result;
+                }
+                retried = true;
+                *profile = saved.clone();
+            }
+        }
+        Self::start_unmanaged(profile, warp, telemetry, status, cancel, deadline).await
+    }
     #[cfg(feature = "wireguard")]
     #[expect(
         clippy::too_many_arguments,
         reason = "managed startup owns the same absolute deadline and its account lease"
     )]
-    pub(crate) async fn start_proton(
+    async fn start_proton(
         profile: &PreparedProfile,
         warp: InternalNetwork,
         telemetry: crate::NetworkQualityTelemetry,
@@ -286,7 +408,7 @@ impl GateDriver {
             error => error,
         })
     }
-    pub(crate) async fn start(
+    async fn start_unmanaged(
         profile: &PreparedProfile,
         warp: InternalNetwork,
         transport_telemetry: crate::NetworkQualityTelemetry,

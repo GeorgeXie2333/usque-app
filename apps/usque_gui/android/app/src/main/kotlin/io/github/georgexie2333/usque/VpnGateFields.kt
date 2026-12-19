@@ -214,7 +214,10 @@ internal object VpnGateFields {
             put(
                 "countries",
                 List(countries.length()) {
-                    fields(countries.getJSONObject(it), setOf("country_code", "country_name", "server_count"))
+                    fields(
+                        countries.getJSONObject(it),
+                        setOf("country_code", "country_name", "server_count", "verified_count"),
+                    )
                 },
             )
             put("status", status(source.optJSONObject("status")))

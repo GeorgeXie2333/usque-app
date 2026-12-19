@@ -833,7 +833,8 @@ class _CustomChainEditorState extends State<_CustomChainEditor> {
       setState(() => _error = _app.strings.proton('profile_in_use'));
       return false;
     }
-    if (ids.contains(_app.snapshot.chainExit.currentProfile?.id)) {
+    if (ids.contains(_app.snapshot.chainExit.currentProfile?.id) ||
+        ids.contains(_app.activeProfile.exitRegion?.custom?.profileId)) {
       setState(() => _error = _app.strings.proton('profile_in_use'));
       return false;
     }

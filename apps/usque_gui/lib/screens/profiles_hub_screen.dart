@@ -1776,15 +1776,19 @@ Future<Map<String, String>> scenarioExitNames(
   final profiles = <String, String>{};
   final serverIds = <String, Set<String>>{};
   for (final value in settings) {
-    final exit = scenarioMap(value['chain_exit']);
-    if (exit['source'] == 'proton_vpn' &&
-        exit['profile_id'] is String &&
-        exit['revision'] is String &&
-        exit['proton_server_id'] is String &&
-        (exit['proton_server_id'] as String).isNotEmpty) {
-      final id = exit['profile_id'] as String;
-      profiles[id] = exit['revision'] as String;
-      (serverIds[id] ??= <String>{}).add(exit['proton_server_id'] as String);
+    for (final exit in [
+      scenarioMap(value['chain_exit']),
+      scenarioMap(scenarioMap(value['exit_region'])['custom']),
+    ]) {
+      if (exit['source'] == 'proton_vpn' &&
+          exit['profile_id'] is String &&
+          exit['revision'] is String &&
+          exit['proton_server_id'] is String &&
+          (exit['proton_server_id'] as String).isNotEmpty) {
+        final id = exit['profile_id'] as String;
+        profiles[id] = exit['revision'] as String;
+        (serverIds[id] ??= <String>{}).add(exit['proton_server_id'] as String);
+      }
     }
   }
   for (final profile in profiles.entries) {
@@ -1868,6 +1872,11 @@ String scenarioValueLabel(
     return [
       regionLabel(strings, region),
       ?name,
+      if (region.custom?.protonServerId case final String id)
+        id.isEmpty
+            ? strings.proton('automatic_server')
+            : exitNames['proton:${region.custom!.profileId}:$id'] ??
+                  strings.get('not_available'),
       if (region.direct) strings.get('region_direct'),
     ].join(' · ');
   }

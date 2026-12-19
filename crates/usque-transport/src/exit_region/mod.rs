@@ -32,6 +32,8 @@ use usque_core::{AddressFamily, DataPlaneMode, Profile, Transport, TransportPoli
 pub enum RegionError {
     #[error("exit_region_missing_helper")]
     MissingHelper,
+    #[error("exit_region_directory_unavailable")]
+    DirectoryUnavailable,
     #[error("exit_region_no_verified_nodes")]
     NoNodes,
     #[error("exit_region_helper_unavailable")]
@@ -82,17 +84,25 @@ impl MasqueTlsIdentity {
             {
                 Some(Box::new(p))
             }
-            (Some((_, p)), None, Some(custom))
+            (Some((_, mut p)), None, Some(custom))
                 if p.summary.as_ref().is_some_and(|s| {
                     Some(s.id) == custom.profile_id
                         && Some(s.revision) == custom.revision
                         && s.source == custom.source
-                }) && p.custom.is_some() =>
+                }) && p.proton_server_id == custom.proton_server_id
+                    && p.custom.is_some() =>
             {
+                // Keep retries pinned within this regional session, independently
+                // of a previous or future long-lived Proton chain.
+                p.proton_selection = Default::default();
                 Some(Box::new(p))
             }
             _ => return Err(RegionError::MissingHelper),
         };
+        if let Some(p) = manual.as_deref() {
+            crate::vpngate::GateDriver::validate_provider(p)
+                .map_err(|_| RegionError::MissingHelper)?;
+        }
         if let Some(p) = &manual
             && settings.custom.is_some()
         {
@@ -161,11 +171,11 @@ impl Selection<'_> {
                 downloader
                     .refresh(primary.clone(), &mirror, cancel)
                     .await
-                    .map_err(|_| RegionError::NoNodes)?;
+                    .map_err(|_| RegionError::DirectoryUnavailable)?;
                 nodes = self
                     .store
                     .region_candidates(&self.settings.country)
-                    .map_err(|_| RegionError::NoNodes)?;
+                    .map_err(|_| RegionError::DirectoryUnavailable)?;
             }
             if nodes.is_empty() {
                 return Err(RegionError::NoNodes);
@@ -307,9 +317,17 @@ pub(crate) fn connect<'a>(
                 Ok(connection) if !interrupted => return Ok(connection),
                 Ok((tunnel, _)) => tunnel.shutdown().await,
                 Err(TransportError::ExitRegion(
-                    e @ (RegionError::NoNodes | RegionError::MissingHelper | RegionError::Cleanup),
+                    e @ (RegionError::NoNodes
+                    | RegionError::DirectoryUnavailable
+                    | RegionError::MissingHelper
+                    | RegionError::Cleanup),
                 )) => return Err(e.into()),
                 Err(TransportError::ExitRegion(e)) => last = e,
+                Err(TransportError::VpnGate(GateFailure::Proton(failure)))
+                    if !failure.retryable() =>
+                {
+                    return Err(TransportError::VpnGate(GateFailure::Proton(failure)));
+                }
                 Err(TransportError::VpnGate(GateFailure::Cleanup)) => {
                     return Err(RegionError::Cleanup.into());
                 }
@@ -393,7 +411,7 @@ impl Attempt<'_> {
         private: &Profile,
         network: InternalNetwork,
     ) -> DialResult {
-        let prepared = Box::pin(selection.prepare(&network, &self.cancel)).await?;
+        let mut prepared = Box::pin(selection.prepare(&network, &self.cancel)).await?;
         if self.cancel.is_cancelled() {
             return Err(TransportError::TunnelClosed);
         }
@@ -415,10 +433,10 @@ impl Attempt<'_> {
             return self.dial_target(Helper::Socks(proxy)).await;
         }
         let (mut driver, tunnel, params) = Box::pin(crate::vpngate::GateDriver::start(
-            &prepared,
+            &mut prepared,
             network,
             crate::NetworkQualityTelemetry::default(),
-            None,
+            crate::vpngate::GatePurpose::Region(&selection.settings.country),
             &self.cancel,
             self.deadline,
         ))

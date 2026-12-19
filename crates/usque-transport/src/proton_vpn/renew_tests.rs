@@ -50,6 +50,7 @@ async fn prepare_with_http(
         &Selector::default(),
         Arc::new(ReachableProbe),
         cancel,
+        None,
     )
     .await
 }
@@ -385,6 +386,7 @@ async fn automatic_preparation_measures_all_cached_cities_without_persisting_a_m
             &Selector::default(),
             probe.clone(),
             &CancellationToken::new(),
+            None,
         )
         .await
         .unwrap();
@@ -484,6 +486,7 @@ async fn automatic_reconnect_keeps_node_after_cache_expiry_and_refreshes_its_end
         &Selector::default(),
         Arc::new(NoProbe),
         &CancellationToken::new(),
+        None,
     )
     .await
     .unwrap();
@@ -517,6 +520,7 @@ async fn missing_pinned_node_fails_without_probing_until_a_new_user_connection()
         &Selector::default(),
         Arc::new(NoProbe),
         &CancellationToken::new(),
+        None,
     )
     .await
     .err()
@@ -532,6 +536,7 @@ async fn missing_pinned_node_fails_without_probing_until_a_new_user_connection()
         &Selector::default(),
         probe.clone(),
         &CancellationToken::new(),
+        None,
     )
     .await
     .unwrap();
@@ -1140,7 +1145,7 @@ async fn runtime_preparation_sends_its_first_api_request_through_the_warp_handle
         crate::InternalNetwork::for_streams(dialer.clone(), receiver, CancellationToken::new());
     let (record, mut prepared, storage) = fixture();
     assert!(matches!(
-        prepare(&mut prepared, warp, &CancellationToken::new()).await,
+        prepare(&mut prepared, warp.clone(), &CancellationToken::new(), None).await,
         Err(GateFailure::Proton(ConnectionFailure {
             kind: FailureKind::Transport,
             ..
@@ -1152,6 +1157,30 @@ async fn runtime_preparation_sends_its_first_api_request_through_the_warp_handle
     );
     assert!(storage.writes.lock().unwrap().is_empty());
     assert_eq!(storage.load().unwrap().session.uid, record.session.uid);
+
+    // The regional driver must run the same lease preparation over A. A
+    // plain WireGuard startup would never call the provider API here.
+    dialer.0.lock().unwrap().clear();
+    let result = crate::vpngate::GateDriver::start(
+        &mut prepared,
+        warp,
+        crate::NetworkQualityTelemetry::default(),
+        crate::vpngate::GatePurpose::Region("IS"),
+        &CancellationToken::new(),
+        tokio::time::Instant::now() + Duration::from_secs(3),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(crate::TransportError::VpnGate(GateFailure::Proton(
+            ConnectionFailure {
+                kind: FailureKind::Transport,
+                ..
+            }
+        )))
+    ));
+    assert_eq!(*dialer.0.lock().unwrap(), ["vpn-api.proton.me:443"]);
+    assert!(storage.writes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1917,4 +1946,125 @@ async fn lease_fails_immediately_when_warp_underlay_changes_before_monitor_inter
         );
         assert!(started.elapsed() < Duration::from_secs(1));
     }
+}
+
+#[tokio::test]
+async fn regional_proton_selection_is_temporary_country_scoped_and_pinned_across_retries() {
+    for explicit in [false, true] {
+        let (mut record, mut profile, store) = fixture();
+        cache_record(&mut record);
+        let cache = record.connection_cache.as_mut().unwrap();
+        let mut us = cache.peers[0].clone();
+        us.metadata.id = "us".into();
+        us.metadata.country = "US".into();
+        us.domain = "us.example.invalid".into();
+        us.endpoint.host = "1.1.1.1".into();
+        cache.peers.push(us);
+        store.save(&record).unwrap();
+        profile.proton_server_id = Some(if explicit { "us" } else { "" }.into());
+        let mut retry = profile.clone();
+        let http = mock(vec![]);
+        let probe = Arc::new(RecordingProbe(Mutex::new(Vec::new())));
+        let (_, lease) = super::prepare_with_http(
+            &mut profile,
+            http.clone(),
+            &Selector::default(),
+            probe.clone(),
+            &CancellationToken::new(),
+            Some("US"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(lease.peer.as_ref().unwrap().metadata.id, "us");
+        assert_eq!(profile.summary.as_ref().unwrap().endpoint.host, "1.1.1.1");
+        assert!(probe.0.lock().unwrap().iter().all(|id| id == "us"));
+        assert_eq!(probe.0.lock().unwrap().is_empty(), explicit);
+        drop(lease);
+        let (_, resumed) = super::prepare_with_http(
+            &mut retry,
+            http.clone(),
+            &Selector::default(),
+            Arc::new(NoProbe),
+            &CancellationToken::new(),
+            Some("US"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed.peer.as_ref().unwrap().metadata.id, "us");
+        assert_eq!(store.load().unwrap().server_id.as_deref(), Some("logical"));
+        assert!(
+            store
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| r.server_id == record.server_id)
+        );
+        assert!(http.requests.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn regional_proton_automatic_never_probes_unrelated_countries() {
+    let (mut record, mut profile, store) = fixture();
+    cache_record(&mut record);
+    store.save(&record).unwrap();
+    profile.proton_server_id = Some(String::new());
+    let result = super::prepare_with_http(
+        &mut profile,
+        mock(vec![]),
+        &Selector::default(),
+        Arc::new(NoProbe),
+        &CancellationToken::new(),
+        Some("VN"),
+    )
+    .await;
+    assert_eq!(result.err().unwrap().reason, "selected_server_unavailable");
+    assert_eq!(store.load().unwrap().server_id.as_deref(), Some("logical"));
+}
+
+#[test]
+fn regional_proton_binding_requires_the_selected_server_and_both_credentials() {
+    use usque_core::exit_region::ExitRegionSettings;
+    let (_, mut prepared, _) = fixture();
+    prepared.proton_server_id = Some("logical".into());
+    let summary = prepared.summary.as_ref().unwrap();
+    let server = summary.server_summary();
+    let mut choice = summary.selection();
+    choice.proton_server_id = prepared.proton_server_id.clone();
+    let profile = usque_core::Profile {
+        exit_region: Some(Box::new(ExitRegionSettings {
+            enabled: true,
+            country: "IS".into(),
+            node: None,
+            custom: Some(choice),
+            direct: false,
+        })),
+        ..Default::default()
+    };
+    let local = usque_core::MasqueKeyPair::generate();
+    let peer = usque_core::MasqueKeyPair::generate();
+    let mut identity = crate::MasqueTlsIdentity::new(
+        local.private_sec1_der().unwrap(),
+        &peer.public_spki_der().unwrap(),
+        "192.0.2.2".parse().unwrap(),
+        "2001:db8::2".parse().unwrap(),
+    )
+    .unwrap();
+    let mut bind = |helper| {
+        identity.bind_exit_region(
+            &profile,
+            std::path::Path::new("unused"),
+            Some((server.clone(), helper)),
+        )
+    };
+    bind(prepared.clone()).unwrap();
+    let mut wrong = prepared.clone();
+    wrong.proton_server_id = Some("other".into());
+    assert_eq!(bind(wrong), Err(crate::RegionError::MissingHelper));
+    let mut incomplete = prepared.clone();
+    incomplete.proton = None;
+    assert_eq!(bind(incomplete), Err(crate::RegionError::MissingHelper));
+    prepared.proton_persistence = None;
+    assert_eq!(bind(prepared), Err(crate::RegionError::MissingHelper));
 }

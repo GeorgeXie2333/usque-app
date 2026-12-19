@@ -21,6 +21,18 @@ workstation probe notes remain in the
 `WARP → Proton WireGuard / local-agent` 隧道。早期开发机实验记录仍保留于
 [原生验证记录](PROTON_VPN_NATIVE_VALIDATION.md)。
 
+## Use Proton as a temporary helper / 使用 Proton 作为临时辅助节点
+
+In [WARP exit region](WARP_EXIT_REGION.md), choose **Choose server → Proton VPN**.
+The account connects over a temporary MASQUE session. Select a server or let
+Proton's **Automatic** option choose within the requested country. After the
+target HTTP/3 session switches to local UDP, Usque closes Proton and the
+temporary MASQUE session, then checks the WARP exit before forwarding traffic.
+
+在 [WARP 出口地区](WARP_EXIT_REGION.md)中选择 **手动指定 → 辅助节点 → Proton VPN**。
+通过临时 MASQUE 连接 Proton，可指定服务器或在 Proton 内选“自动”以限定在目标地区内选点。
+目标 HTTP/3 会话切回本机 UDP 后，Usque 关闭 Proton 和临时 MASQUE 会话，核验 WARP 出口后再放行。
+
 ## Prepare an account / 准备账号
 
 macOS provides account sign-in, authenticator codes and saved-account management.

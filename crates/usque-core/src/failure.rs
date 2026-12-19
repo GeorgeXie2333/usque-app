@@ -513,6 +513,7 @@ impl TransportFailure {
         if matches!(
             detail,
             "exit_region_no_verified_nodes"
+                | "exit_region_directory_unavailable"
                 | "exit_region_missing_helper"
                 | "exit_region_helper_unavailable"
                 | "exit_region_unverified"

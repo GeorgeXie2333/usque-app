@@ -54,6 +54,10 @@ class ExitRegionSettings {
             (!profile.enabled ||
                 profile.profileId == null ||
                 profile.revision == null ||
+                profile.source == ChainSource.protonVpn &&
+                    map['direct'] == true ||
+                profile.source != ChainSource.protonVpn &&
+                    profile.protonServerId != null ||
                 !sources.contains(profile.source))) {
       throw const FormatException('Invalid region helper');
     }
@@ -70,6 +74,7 @@ class ExitRegionSettings {
     ChainSource.openvpnCustom,
     ChainSource.wireguardCustom,
     ChainSource.socks5Proxy,
+    ChainSource.protonVpn,
   };
 
   Map<String, Object?> toMap() => {
