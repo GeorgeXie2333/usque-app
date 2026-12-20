@@ -7422,6 +7422,24 @@ impl<F: BufFactory> Connection<F> {
         path.active_dcid_seq.ok_or(Error::InvalidState)
     }
 
+    /// Revalidates the client's current path after a route change that
+    /// preserves both socket addresses. Discards outstanding challenges so
+    /// that only a fresh PATH_RESPONSE can validate the new route.
+    ///
+    /// Unlike [`probe_path()`](Self::probe_path) on a previously validated
+    /// path, [`is_path_validated()`](Self::is_path_validated) becomes false
+    /// until validation completes again. No connection IDs are allocated.
+    pub fn revalidate_active_path(&mut self) -> Result<()> {
+        if self.is_server || !self.is_established() || self.is_closed() ||
+            self.is_draining()
+        {
+            return Err(Error::InvalidState);
+        }
+
+        self.paths.get_active_mut()?.revalidate_route();
+        Ok(())
+    }
+
     /// Migrates the connection to a new local address `local_addr`.
     ///
     /// The behavior is similar to [`migrate()`], with the nuance that the

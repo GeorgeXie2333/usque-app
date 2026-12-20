@@ -438,6 +438,17 @@ impl Path {
         self.request_validation();
     }
 
+    // A new physical route behind the same client socket address needs its
+    // own proof of reachability and minimum datagram size.
+    pub fn revalidate_route(&mut self) {
+        self.state = PathState::Validating;
+        self.max_challenge_size = 0;
+        self.probing_lost = 0;
+        self.last_probe_lost_time = None;
+        self.received_challenges.clear();
+        self.restart_validation();
+    }
+
     /// Returns whether a validation is requested.
     #[inline]
     pub fn validation_requested(&self) -> bool {
@@ -1359,6 +1370,32 @@ mod tests {
             path_mgr.pop_event(),
             Some(PathEvent::Validated(client_addr_2, server_addr))
         );
+    }
+
+    #[test]
+    fn rebound_route_requires_its_own_full_size_challenge() {
+        let client = "127.0.0.1:1234".parse().unwrap();
+        let peer = "127.0.0.1:4321".parse().unwrap();
+        let config = Config::new(crate::PROTOCOL_VERSION).unwrap();
+        let mut path = Path::new(
+            client, peer, &RecoveryConfig::from_config(&config),
+            config.path_challenge_recv_max_queue_len, true, None,
+        );
+        path.max_challenge_size = MIN_CLIENT_INITIAL_LEN;
+        path.add_challenge_sent([1; 8], MIN_CLIENT_INITIAL_LEN, Instant::now());
+        path.on_challenge_received([2; 8]);
+        path.revalidate_route();
+        assert!(path.validation_requested());
+        assert!(!path.has_pending_challenge([1; 8]));
+        assert!(!path.has_received_challenges());
+        assert!(!path.validated());
+
+        path.add_challenge_sent([3; 8], 100, Instant::now());
+        assert!(!path.on_response_received([3; 8]));
+        assert!(!path.validated());
+        path.add_challenge_sent([4; 8], MIN_CLIENT_INITIAL_LEN, Instant::now());
+        assert!(path.on_response_received([4; 8]));
+        assert!(path.validated());
     }
 
     #[test]

@@ -72,6 +72,12 @@ public example/test fixtures are retained. See [COPYING](COPYING) (BSD-2-Clause)
    race. The test checks that the reset stays retired and a new stream works.
    Production ACK validation and the general packet encoder are unchanged.
    See [investigation and validation](../../docs/QUICHE_0_30_2_VALIDATION.md).
+8. `Connection::revalidate_active_path` lets an established client obtain
+   fresh proof of reachability after a physical network change that preserves
+   both socket addresses. The path forgets old challenges and their maximum
+   size. A fresh response to a full-size challenge is required before
+   `is_path_validated` returns true again. The existing `probe_path` API,
+   connection IDs and server migration behavior are unchanged.
 
 Related upstream work, rechecked on 2026-11-12:
 [runtime-path PMTUD PR #2573](https://github.com/cloudflare/quiche/pull/2573)

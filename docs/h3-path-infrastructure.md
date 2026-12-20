@@ -118,7 +118,40 @@ may release the old transport's transaction-bound sockets. Subsequent proxy
 connections use ordinary host networking and do not query the released Agent
 operation. A failed or incomplete rollback never authorizes this transition.
 
-## Migration transmit barrier
+## Android UDP rebinding
+
+On Android a CONNECT-IP network change can preserve the local UDP port.
+The packet pump suspends application delivery and drains outgoing TUN traffic
+while it waits for a usable network. The H3 actor stops old-path I/O, joins
+the old receiver, discards queued wire packets and outgoing QUIC DATAGRAMs,
+and closes the socket before releasing its lease. It binds a new socket to
+the same local address and port and obtains protection and an exact-generation
+binding for the same peer. The two sockets never share the port.
+
+The kernel can report an unreachable route before Android selects a network
+or finishes updating the VPN underlay. On an established tunnel the actor
+can pause I/O for up to three seconds on route or address loss. Only a
+published generation change allows handover. Without one, the original
+error propagates. Cancellation and any earlier migration deadline take
+precedence.
+
+The local address pair still identifies the active quiche path. The actor
+resets its PMTU and asks quiche to revalidate reachability without allocating
+a candidate or consuming spare connection IDs. A delayed response to an old
+challenge cannot validate the new binding. The actor requires a fresh
+response to a challenge of at least 1200 bytes and checks the generation
+again before publishing success. A newer generation supersedes outstanding
+checks, including any regional exit check, and keeps application traffic
+suspended until the latest checks succeed.
+
+The same local port can recover a previous NAT mapping when returning to a
+network. The upstream NAT can assign a different port, especially after an
+idle interval. Neither the public mapping nor the peer's acceptance of a
+new path is guaranteed. If binding or validation fails, the client
+re-establishes the tunnel with the selected profile. A regional connection
+must repeat helper setup and exit verification.
+
+## Candidate migration transmit barrier
 
 `MigrationTxBarrier` pauses new application DATAGRAM injection only during a
 validation send cycle. Active output must reach quiche `Done` within 50 ms and
@@ -149,8 +182,9 @@ requests return `StaleRequest`. Preparation is one actor-polled future, not an
 unbounded task queue. Dropped callers, timeout and supersession cancel that
 future and close the candidate before replying or starting another attempt.
 
-Netstack keeps pumping the old active path while the migration reply is
-pending. On Android, an active CONNECT-IP tunnel checks the physical generation
+Ordinary sessions using separate candidate sockets keep pumping the old
+active path while the migration reply is pending. On Android, an active
+CONNECT-IP tunnel checks the physical generation
 immediately after subscribing and whenever the socket protector signals a
 change. The signal carries no authorization. The pump reads the current
 generation even when several changes arrive together. Platforms without this
@@ -160,15 +194,17 @@ H2 and a withdrawn outer family immediately use complete reconnect. Missing
 platform family metadata is resolved by exact protected socket preparation
 and QUIC validation; it never permits an unprotected send.
 
-Only an explicit validated event plus `is_path_validated` and a fresh
-generation/connection/lease check permit promotion. In one non-awaiting actor
+For separate candidate sockets, promotion requires an explicit validation
+event, `is_path_validated` and a fresh generation, connection and lease check.
+In one non-awaiting actor
 section, `migrate_source`, the full socket/lease/generation role swap, and PMTU
 invalidation occur together. PMTU is revalidated once. An unexpected mismatch
 between quiche's active path and the socket binding fails the connection rather
 than performing a partial reverse migration.
 
-The old socket remains receive-only for at most two seconds, or until a path
-closed event/new generation removes it. A packet sent before promotion may
+After candidate promotion the old socket remains receive-only for at most
+two seconds. A path closure or a new generation removes it sooner.
+A packet sent before promotion may
 arrive afterward; tests distinguish delayed arrival from a new retiring-path
 send. The latter is always forbidden.
 

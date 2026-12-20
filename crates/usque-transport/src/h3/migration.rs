@@ -28,6 +28,8 @@ use crate::socket::SocketProtector;
 use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionEventType};
 use crate::udp_io::SendDatagram;
 
+mod rebind;
+
 pub(super) const H3_CONTROL_CAPACITY: usize = 1;
 pub(crate) const MIGRATION_TIMEOUT: Duration = Duration::from_secs(3);
 const MIGRATION_PROBE_INTERVAL: Duration = Duration::from_millis(100);
@@ -158,6 +160,7 @@ pub(super) struct MigrationDrive<'a> {
 
 pub(super) struct MigrationActor {
     protector: Arc<dyn SocketProtector>,
+    rebind: bool,
     quality: NetworkQualityTelemetry,
     attempt: Option<ConnectionAttemptTelemetry>,
     pending: Option<PendingMigration>,
@@ -174,9 +177,11 @@ impl MigrationActor {
         quality: NetworkQualityTelemetry,
         attempt: Option<ConnectionAttemptTelemetry>,
         initial_generation: u64,
+        rebind: bool,
     ) -> Self {
         Self {
             protector,
+            rebind,
             quality,
             attempt,
             pending: None,
@@ -189,7 +194,7 @@ impl MigrationActor {
     }
 
     pub(super) fn allows_application_injection(&self) -> bool {
-        self.barrier.allows_application_injection()
+        !(self.rebind && self.pending.is_some()) && self.barrier.allows_application_injection()
     }
 
     pub(super) fn is_preparing(&self) -> bool {
@@ -284,7 +289,11 @@ impl MigrationActor {
             self.abort(reason, paths).await;
             return;
         }
-        let availability = maintain_connection_ids(connection);
+        let availability = if self.rebind {
+            Ok(CidAvailability::Ready)
+        } else {
+            maintain_connection_ids(connection)
+        };
         #[cfg(any(test, feature = "fault-injection"))]
         let availability = if self
             .quality
@@ -304,6 +313,11 @@ impl MigrationActor {
         };
         if let Some(reason) = reason {
             self.abort(reason, paths).await;
+            return;
+        }
+        if self.rebind {
+            // The active port must be relinquished before we can bind it
+            // again. The actor does this with exclusive access in tick().
             return;
         }
         let protector = Arc::clone(&self.protector);
@@ -455,6 +469,10 @@ impl MigrationActor {
         }
         if let Some(reason) = self.invalid_attempt_reason(now) {
             self.abort(reason, drive.paths).await;
+            if self.rebind && !self.awaiting_route(drive.paths) {
+                // The replacement has no validated fallback on this network.
+                return Err(TransportError::UnderlyingNetworkChanged);
+            }
         }
         self.process_path_events(drive.connection, drive.paths)
             .await;
@@ -476,7 +494,13 @@ impl MigrationActor {
                 _ => MigrationReasonCode::PathProbeRejected,
             };
             self.abort(reason, drive.paths).await;
+            if self.rebind {
+                return Err(TransportError::UnderlyingNetworkChanged);
+            }
             return Ok(());
+        }
+        if self.rebind {
+            return self.drive_rebind(&mut drive).await;
         }
         if attempt.phase == MigrationPhase::PreparingSocket
             || now < attempt.next_probe_at
@@ -605,13 +629,7 @@ impl MigrationActor {
                     if let Some(attempt) = self.pending.as_mut()
                         && attempt.phase == MigrationPhase::Probing
                     {
-                        attempt.phase = MigrationPhase::Validated;
-                        attempt.next_probe_at = Instant::now();
-                        self.quality.set_migration_phase(MigrationPhase::Validated);
-                        self.record(
-                            ConnectionEventType::MigrationPathValidated,
-                            TransportStage::QuicHandshake,
-                        );
+                        self.mark_validated();
                     }
                 }
                 quiche::PathEvent::FailedValidation(local, peer)
@@ -636,6 +654,17 @@ impl MigrationActor {
                 _ => {}
             }
         }
+    }
+
+    fn mark_validated(&mut self) {
+        let attempt = self.pending.as_mut().expect("validation owns a migration");
+        attempt.phase = MigrationPhase::Validated;
+        attempt.next_probe_at = Instant::now();
+        self.quality.set_migration_phase(MigrationPhase::Validated);
+        self.record(
+            ConnectionEventType::MigrationPathValidated,
+            TransportStage::QuicHandshake,
+        );
     }
 
     async fn promote(
@@ -674,6 +703,17 @@ impl MigrationActor {
             )
         })?;
         debug_assert_eq!(binding.path_id, candidate.path_id);
+        self.revalidate_pmtu(drive, binding)?;
+        self.retiring_deadline = Some(Instant::now() + RETIRING_GRACE);
+        self.finish_promotion(binding);
+        Ok(())
+    }
+
+    fn revalidate_pmtu(
+        &self,
+        drive: &mut MigrationDrive<'_>,
+        binding: PathBinding,
+    ) -> Result<(), TransportError> {
         let PmtuRevalidationAction::Revalidate(observation) = drive
             .pmtu
             .on_path_promoted(PmtuPathKey::new(binding.local_addr, binding.peer_addr))
@@ -690,7 +730,10 @@ impl MigrationActor {
             );
         }
         publish_pmtu_observation(&self.quality, observation);
-        self.retiring_deadline = Some(Instant::now() + RETIRING_GRACE);
+        Ok(())
+    }
+
+    fn finish_promotion(&mut self, binding: PathBinding) {
         let mut attempt = self
             .pending
             .take()
@@ -706,7 +749,6 @@ impl MigrationActor {
                 network_generation: binding.network_generation,
             });
         }
-        Ok(())
     }
 
     async fn abort(&mut self, reason: MigrationReasonCode, paths: &mut PathSocketSet) {
@@ -1029,7 +1071,9 @@ mod tests {
     }
 
     struct TestProtector {
+        rebind: bool,
         generation: AtomicU64,
+        changes: tokio::sync::watch::Sender<()>,
         family_available: AtomicBool,
         fail_protection: AtomicBool,
         stall_preparation: AtomicBool,
@@ -1040,6 +1084,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SocketProtector for TestProtector {
+        fn supports_masque_udp_rebind(&self) -> bool {
+            self.rebind
+        }
+
+        fn subscribe_network_generation(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+            self.rebind.then(|| self.changes.subscribe())
+        }
+
         fn protect(&self, _socket: SocketHandle) -> Result<(), String> {
             Err("un-targeted socket protection is forbidden in this test".to_owned())
         }
@@ -1110,6 +1162,10 @@ mod tests {
 
     impl Harness {
         async fn new(with_spares: bool) -> Self {
+            Self::with_mode(with_spares, false).await
+        }
+
+        async fn with_mode(with_spares: bool, rebind: bool) -> Self {
             let client_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let server_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let client_addr = client_socket.local_addr().unwrap();
@@ -1136,7 +1192,9 @@ mod tests {
             let quality = attempt.quality();
             let lease_drops = Arc::new(AtomicUsize::new(0));
             let protector = Arc::new(TestProtector {
+                rebind,
                 generation: AtomicU64::new(1),
+                changes: tokio::sync::watch::channel(()).0,
                 family_available: AtomicBool::new(true),
                 fail_protection: AtomicBool::new(false),
                 stall_preparation: AtomicBool::new(false),
@@ -1157,7 +1215,8 @@ mod tests {
             )
             .unwrap();
             let paths = PathSocketSet::with_active(active).unwrap();
-            let actor = MigrationActor::new(protector.clone(), quality.clone(), Some(attempt), 1);
+            let actor =
+                MigrationActor::new(protector.clone(), quality.clone(), Some(attempt), 1, rebind);
             let wire_queue = quality.register_queue(
                 QueueKind::H3WireSend,
                 MAX_PENDING_WIRE_DATAGRAMS,
@@ -1205,6 +1264,10 @@ mod tests {
         }
 
         async fn tick(&mut self) {
+            self.try_tick().await.unwrap();
+        }
+
+        async fn try_tick(&mut self) -> Result<(), TransportError> {
             self.actor
                 .tick(MigrationDrive {
                     connection: &mut self.client,
@@ -1217,7 +1280,6 @@ mod tests {
                     io_cancel: &self.cancel,
                 })
                 .await
-                .unwrap();
         }
 
         async fn observe_peer_wire(&mut self) -> Vec<WireObservation> {
@@ -1354,6 +1416,222 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn udp_route_loss_before_android_notification_holds_the_session_for_rebind() {
+        use std::io::ErrorKind;
+        let mut h = Harness::with_mode(false, true).await;
+        {
+            let wait =
+                h.actor
+                    .wait_for_route_change(&h.paths, ErrorKind::NetworkUnreachable, &h.cancel);
+            tokio::pin!(wait);
+            assert!(timeout(Duration::from_millis(50), &mut wait).await.is_err());
+            h.protector.changes.send_replace(());
+            assert!(
+                timeout(Duration::from_millis(750), &mut wait)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(h.protector.calls.load(Ordering::Acquire), 0);
+            h.protector.generation.store(2, Ordering::Release);
+            h.protector.changes.send_replace(());
+            assert!(wait.await.unwrap());
+        }
+        assert!(h.actor.awaiting_route(&h.paths));
+        assert_eq!(h.protector.calls.load(Ordering::Acquire), 0);
+        assert_eq!(h.close().await, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_a_route_during_validation_never_extends_its_deadline() {
+        let mut h = Harness::with_mode(false, true).await;
+        h.protector.generation.store(2, Ordering::Release);
+        let response = h.request(2).await;
+        h.tick().await;
+        let deadline = Instant::now() + Duration::from_millis(125);
+        h.actor.pending.as_mut().unwrap().deadline = deadline;
+        assert!(
+            !h.actor
+                .wait_for_route_change(&h.paths, std::io::ErrorKind::HostUnreachable, &h.cancel)
+                .await
+                .unwrap()
+        );
+        assert_eq!(Instant::now(), deadline);
+        assert!(matches!(
+            h.try_tick().await,
+            Err(TransportError::UnderlyingNetworkChanged)
+        ));
+        assert_eq!(
+            migration_reply(response).await,
+            H3MigrationResult::Failed(MigrationReasonCode::PathValidationTimeout)
+        );
+        assert_eq!(h.close().await, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn route_loss_grace_preserves_errors_and_respects_cancellation() {
+        use std::io::ErrorKind;
+        let mut h = Harness::with_mode(false, true).await;
+        let start = Instant::now();
+        assert!(
+            !h.actor
+                .wait_for_route_change(&h.paths, ErrorKind::PermissionDenied, &h.cancel)
+                .await
+                .unwrap()
+        );
+        assert_eq!(Instant::now(), start);
+        assert!(
+            !h.actor
+                .wait_for_route_change(&h.paths, ErrorKind::NetworkUnreachable, &h.cancel)
+                .await
+                .unwrap()
+        );
+        assert_eq!(start.elapsed(), MIGRATION_TIMEOUT);
+        h.cancel.cancel();
+        assert!(matches!(
+            h.actor
+                .wait_for_route_change(&h.paths, ErrorKind::NetworkDown, &h.cancel)
+                .await,
+            Err(TransportError::TunnelClosed)
+        ));
+        assert_eq!(start.elapsed(), MIGRATION_TIMEOUT);
+        assert_eq!(h.close().await, 1);
+    }
+
+    #[tokio::test]
+    async fn rebind_requires_a_fresh_response_on_the_original_port_without_spare_ids() {
+        let mut h = Harness::with_mode(false, true).await;
+        let initial = h.paths.active().unwrap().binding();
+        assert_eq!(h.client.available_dcids(), 0);
+        h.queue_application_marker(42);
+        h.protector.generation.store(2, Ordering::Release);
+        assert!(h.actor.awaiting_route(&h.paths));
+        let first = h.request(2).await;
+        h.tick().await;
+        assert!(!h.actor.allows_application_injection());
+        assert_eq!(h.paths.len(), 1);
+        assert_eq!(h.protector.lease_drops.load(Ordering::Acquire), 1);
+        h.flush_active().await;
+        let probes = h.observe_peer_wire().await;
+        assert!(!probes.is_empty());
+        assert!(
+            probes
+                .iter()
+                .all(|p| p.source == initial.local_addr && p.application_datagrams.is_empty())
+        );
+
+        // The first response is still at the peer when the next callback
+        // supersedes its generation. Both replies have the same UDP tuple.
+        h.protector.generation.store(3, Ordering::Release);
+        let mut current = h.request(3).await;
+        assert_eq!(
+            migration_reply(first).await,
+            H3MigrationResult::Failed(MigrationReasonCode::Superseded)
+        );
+        h.tick().await;
+        h.return_peer_flight().await;
+        h.tick().await;
+        assert_eq!(current.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert!(!h.actor.allows_application_injection());
+        assert_eq!(
+            h.client
+                .is_path_validated(initial.local_addr, initial.peer_addr),
+            Ok(false)
+        );
+
+        h.flush_active().await;
+        assert!(!h.observe_peer_wire().await.is_empty());
+        h.return_peer_flight().await;
+        h.tick().await;
+        assert_eq!(
+            migration_reply(current).await,
+            H3MigrationResult::Promoted {
+                network_generation: 3
+            }
+        );
+        assert!(h.actor.allows_application_injection());
+        assert!(!h.actor.awaiting_route(&h.paths));
+        let bound = h.paths.active().unwrap().binding();
+        assert_eq!(
+            (bound.local_addr, bound.peer_addr),
+            (initial.local_addr, initial.peer_addr)
+        );
+        assert_eq!(bound.network_generation, 3);
+        assert_ne!(bound.path_id, initial.path_id);
+        assert_eq!(h.client.path_stats().count(), 1);
+        assert_eq!(h.client.available_dcids(), 0);
+        assert_eq!(h.close().await, 3);
+    }
+
+    #[tokio::test]
+    async fn rebind_fails_closed_if_protection_fails_or_generation_advances() {
+        for race in [false, true] {
+            let mut h = Harness::with_mode(false, true).await;
+            h.protector.fail_protection.store(!race, Ordering::Release);
+            h.protector.race_preparation.store(race, Ordering::Release);
+            h.protector.generation.store(2, Ordering::Release);
+            let response = h.request(2).await;
+            assert!(matches!(
+                h.try_tick().await,
+                Err(TransportError::UnderlyingNetworkChanged)
+            ));
+            assert_eq!(
+                migration_reply(response).await,
+                H3MigrationResult::Failed(if race {
+                    MigrationReasonCode::GenerationChangedDuringSetup
+                } else {
+                    MigrationReasonCode::SocketProtectFailed
+                })
+            );
+            assert_eq!(h.paths.len(), 0);
+            assert!(h.observe_peer_wire().await.is_empty());
+            assert_eq!(h.close().await, if race { 2 } else { 1 });
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_rebind_never_promotes_the_old_validation() {
+        let mut h = Harness::with_mode(false, true).await;
+        h.protector.generation.store(2, Ordering::Release);
+        let response = h.request(2).await;
+        h.tick().await;
+        h.actor.pending.as_mut().unwrap().deadline = Instant::now();
+        assert!(matches!(
+            h.try_tick().await,
+            Err(TransportError::UnderlyingNetworkChanged)
+        ));
+        assert_eq!(
+            migration_reply(response).await,
+            H3MigrationResult::Failed(MigrationReasonCode::PathValidationTimeout)
+        );
+        assert_eq!(h.close().await, 2);
+    }
+
+    #[tokio::test]
+    async fn cancelled_rebind_releases_the_socket_and_both_leases() {
+        let mut h = Harness::with_mode(false, true).await;
+        h.protector.stall_preparation.store(true, Ordering::Release);
+        h.protector.generation.store(2, Ordering::Release);
+        let response = h.request(2).await;
+        let protector = h.protector.clone();
+        let cancel = h.cancel.clone();
+        let (result, ()) = timeout(Duration::from_secs(1), async {
+            tokio::join!(h.try_tick(), async {
+                while protector.calls.load(Ordering::Acquire) == 0 {
+                    tokio::task::yield_now().await;
+                }
+                cancel.cancel();
+            })
+        })
+        .await
+        .expect("cancelling a pending rebind must interrupt socket preparation");
+        assert!(matches!(result, Err(TransportError::TunnelClosed)));
+        assert_eq!(h.close().await, 2);
+        assert_eq!(
+            migration_reply(response).await,
+            H3MigrationResult::Failed(MigrationReasonCode::ConnectionClosed)
+        );
+    }
     #[tokio::test]
     async fn inv_migration_candidate_no_app_send_validated_atomic_promotion_and_grace() {
         let mut harness = Harness::new(true).await;
@@ -1874,7 +2152,9 @@ mod tests {
         let local = socket.local_addr().unwrap();
         let mut wire = vec![0_u8; 65_535];
         let (length, peer) = socket.recv_from(&mut wire).await.unwrap();
-        let (mut config, _) = crate::h3::quic_config(&identity, IPV4_MAX_UDP_PAYLOAD).unwrap();
+        let (mut config, _) =
+            crate::h3::quic_config(&identity, crate::pmtu::family_udp_payload_ceiling(local))
+                .unwrap();
         let mut connection = quiche::accept_with_buf_factory::<crate::h3_buffer::H3BufferFactory>(
             &quiche::ConnectionId::from_ref(&[0x71; 20]),
             None,
@@ -1970,6 +2250,20 @@ mod tests {
 
     #[tokio::test]
     async fn full_h3_actor_keeps_one_connect_ip_session_across_migration_and_cleans_up() {
+        exercise_handover("127.0.0.1:0", false, 2).await;
+    }
+
+    #[tokio::test]
+    async fn one_connect_ip_session_survives_six_same_port_rebindings() {
+        exercise_handover("127.0.0.1:0", true, 7).await;
+    }
+
+    #[tokio::test]
+    async fn ipv6_outer_path_can_rebind_repeatedly() {
+        exercise_handover("[::1]:0", true, 4).await;
+    }
+
+    async fn exercise_handover(bind: &str, rebind: bool, last: u64) {
         let client_key = usque_core::MasqueKeyPair::generate();
         let server_key = usque_core::MasqueKeyPair::generate();
         let client_identity = crate::h2::MasqueTlsIdentity::new(
@@ -1986,7 +2280,7 @@ mod tests {
             "2606:4700:110:8f13::3".parse().unwrap(),
         )
         .unwrap();
-        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let socket = UdpSocket::bind(bind).await.unwrap();
         let endpoint = socket.local_addr().unwrap();
         let server_cancel = CancellationToken::new();
         let connect_requests = Arc::new(AtomicUsize::new(0));
@@ -1997,7 +2291,9 @@ mod tests {
             Arc::clone(&connect_requests),
         )));
         let protector = Arc::new(TestProtector {
+            rebind,
             generation: AtomicU64::new(1),
+            changes: tokio::sync::watch::channel(()).0,
             family_available: AtomicBool::new(true),
             fail_protection: AtomicBool::new(false),
             stall_preparation: AtomicBool::new(false),
@@ -2009,7 +2305,11 @@ mod tests {
         let attempt = ConnectionAttemptTelemetry::new(
             telemetry.clone(),
             Transport::Http3,
-            AddressFamily::Ipv4,
+            if endpoint.is_ipv4() {
+                AddressFamily::Ipv4
+            } else {
+                AddressFamily::Ipv6
+            },
         );
         let tunnel = timeout(
             Duration::from_secs(3),
@@ -2046,23 +2346,25 @@ mod tests {
                 .as_ref(),
             packet
         );
-        protector.generation.store(2, Ordering::Release);
-        assert_eq!(
-            migration.migrate(2).await,
-            H3MigrationResult::Promoted {
-                network_generation: 2
-            }
-        );
-        packet[63] = 2;
-        send.send_packet(&packet).await.unwrap();
-        assert_eq!(
-            timeout(Duration::from_secs(1), receive.receive_packet())
-                .await
-                .unwrap()
-                .unwrap()
-                .as_ref(),
-            packet
-        );
+        for generation in 2..=last {
+            protector.generation.store(generation, Ordering::Release);
+            assert_eq!(
+                migration.migrate(generation).await,
+                H3MigrationResult::Promoted {
+                    network_generation: generation
+                }
+            );
+            packet[63] = generation as u8;
+            send.send_packet(&packet).await.unwrap();
+            assert_eq!(
+                timeout(Duration::from_secs(1), receive.receive_packet())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .as_ref(),
+                packet
+            );
+        }
         assert_eq!(connect_requests.load(Ordering::Acquire), 1);
         assert_eq!(
             NetworkQualitySampler::new(quality).sample().connection_id,
@@ -2076,7 +2378,7 @@ mod tests {
             .unwrap()
             .unwrap();
         timeout(Duration::from_secs(1), async {
-            while protector.lease_drops.load(Ordering::Acquire) != 2 {
+            while protector.lease_drops.load(Ordering::Acquire) != last as usize {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })

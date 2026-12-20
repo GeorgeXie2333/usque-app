@@ -475,19 +475,14 @@ pub trait SocketProtector: Send + Sync {
         } else {
             source
         };
-        let socket =
-            std::net::UdpSocket::bind(SocketAddr::new(source, 0)).map_err(|e| e.to_string())?;
-        socket.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let lease = self
-            .authorize_created_socket(
-                socket_handle(&socket),
-                remote,
-                DirectProtocol::Udp,
-                purpose,
-                generation,
-            )
-            .await?;
-        Ok((socket, lease))
+        prepare_bound_udp(
+            self,
+            SocketAddr::new(source, 0),
+            remote,
+            purpose,
+            generation,
+        )
+        .await
     }
 
     async fn authorize_created_socket(
@@ -722,6 +717,13 @@ pub trait SocketProtector: Send + Sync {
         None
     }
 
+    /// The platform can bind a replacement UDP socket with the same local
+    /// address and port to a specific new physical network generation.
+    /// Only opt in for sockets the caller may create and authorize locally.
+    fn supports_masque_udp_rebind(&self) -> bool {
+        false
+    }
+
     /// Wake active tunnels after every advance of `network_generation`. Unlike
     /// recovery hints, this requires complete coverage of generation writes.
     /// The receiver only signals change. Callers re-read the authoritative
@@ -838,6 +840,30 @@ pub struct ProbeLeaseTarget {
 pub struct EndpointProbeLeaseHandle {
     pub lease_id: String,
     pub expires_at_unix_ms: u64,
+}
+
+pub(crate) async fn prepare_bound_udp(
+    protector: &(impl SocketProtector + ?Sized),
+    local: SocketAddr,
+    remote: SocketAddr,
+    purpose: PhysicalSocketPurpose,
+    generation: u64,
+) -> Result<(std::net::UdpSocket, DirectEgressLease), String> {
+    if protector.requires_owned_sockets() {
+        return Err("platform requires an Agent-created socket".into());
+    }
+    let socket = std::net::UdpSocket::bind(local).map_err(|e| e.to_string())?;
+    socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let lease = protector
+        .authorize_created_socket(
+            socket_handle(&socket),
+            remote,
+            DirectProtocol::Udp,
+            purpose,
+            generation,
+        )
+        .await?;
+    Ok((socket, lease))
 }
 
 #[derive(Debug, Default)]

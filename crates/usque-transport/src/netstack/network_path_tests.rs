@@ -1,6 +1,6 @@
 //! Production pump, scripted migration replies, and memory-only packet queues.
 use super::*;
-use crate::h3::regression_tests::scripted_tunnel_with_generation;
+use crate::h3::regression_tests::{ScriptedTunnelPeer, scripted_tunnel_with_generation};
 use crate::socket::{PhysicalNetworkAvailability as Availability, PhysicalNetworkSnapshot};
 
 struct Physical(AtomicU64);
@@ -174,15 +174,25 @@ async fn regional_handover_keeps_the_carrier_until_cellular_is_ready() {
     region_path_change(Handover::Gap).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn superseded_rebind_requires_a_new_region_probe_before_admitting_traffic() {
+    region_path_change(Handover::Rebind).await;
+}
+
 enum Handover {
     BeforePump,
     Online,
     Gap,
+    Rebind,
 }
 
-struct Mobile(watch::Sender<PhysicalNetworkSnapshot>);
+struct Mobile(watch::Sender<PhysicalNetworkSnapshot>, bool);
 
 impl SocketProtector for Mobile {
+    fn supports_masque_udp_rebind(&self) -> bool {
+        self.1
+    }
+
     fn protect(&self, _: crate::socket::SocketHandle) -> Result<(), String> {
         panic!("scripted handover must not open system sockets")
     }
@@ -192,6 +202,21 @@ impl SocketProtector for Mobile {
     fn subscribe_physical_network(&self) -> Option<watch::Receiver<PhysicalNetworkSnapshot>> {
         Some(self.0.subscribe())
     }
+}
+
+async fn next_region_probe(
+    actor: &mut ScriptedTunnelPeer,
+) -> (PacketBatch, tokio::sync::oneshot::Sender<PacketBatchResult>) {
+    timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some(batch) = actor.take_outgoing() {
+                return batch;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("one fresh in-tunnel check")
 }
 
 async fn region_path_change(handover: Handover) {
@@ -204,7 +229,8 @@ async fn region_path_change(handover: Handover) {
         },
     };
     let (tunnel, mut actor) = scripted_tunnel_with_generation(Some(1));
-    let physical = Arc::new(Mobile(watch::channel(online(1)).0));
+    let rebind = matches!(handover, Handover::Rebind);
+    let physical = Arc::new(Mobile(watch::channel(online(1)).0, rebind));
     let network_path = ActiveNetworkPath::default();
     let cancel = CancellationToken::new();
     let path = runtime_path(Transport::Http3, AddressFamily::Ipv4);
@@ -327,16 +353,7 @@ async fn region_path_change(handover: Handover) {
             network_generation: generation,
         })
         .unwrap();
-    let (batch, _completion) = timeout(Duration::from_secs(1), async {
-        loop {
-            if let Some(batch) = actor.take_outgoing() {
-                return batch;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("one fresh in-tunnel check");
+    let (batch, _completion) = next_region_probe(&mut actor).await;
     let check = batch.front().unwrap();
     assert_ne!(check, &app_data);
     assert_eq!(&check[16..20], &[1, 1, 1, 1]);
@@ -345,9 +362,37 @@ async fn region_path_change(handover: Handover) {
         *health.borrow(),
         RuntimeHealth::Reconnecting { .. }
     ));
-    // Another switch invalidates the outstanding result. Only a full
-    // re-establishment can admit application packets on this network.
+    // Another switch invalidates the outstanding result.
     physical.0.send_replace(online(generation + 1));
+    if rebind {
+        let (new_generation, reply) = timeout(Duration::from_secs(1), actor.migration_request())
+            .await
+            .unwrap();
+        assert_eq!(new_generation, generation + 1);
+        assert!(actor.take_outgoing().is_none());
+        assert_eq!(network_path.generation(Some(new_generation)), None);
+        reply
+            .send(H3MigrationResult::Promoted {
+                network_generation: new_generation,
+            })
+            .unwrap();
+        let (new_batch, _new_completion) = next_region_probe(&mut actor).await;
+        assert_eq!(&new_batch.front().unwrap()[16..20], &[1, 1, 1, 1]);
+        assert_eq!(network_path.generation(Some(new_generation)), None);
+        assert!(matches!(
+            *health.borrow(),
+            RuntimeHealth::Reconnecting { .. }
+        ));
+        cancel.cancel();
+        assert!(matches!(
+            timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap(),
+            ActiveOutcome::Shutdown
+        ));
+        return;
+    }
     let result = timeout(Duration::from_secs(1), task)
         .await
         .unwrap()

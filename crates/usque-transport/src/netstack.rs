@@ -3402,8 +3402,13 @@ async fn pump_active_tunnel(
         );
     }
     let regional = profile.active_region().is_some();
-    let stale_region = |generation| regional && protector.network_generation() != generation;
-    if !stale_region(active_generation) {
+    let rebind = migration_handle.as_ref().is_some_and(|h| h.enabled())
+        && protector.supports_masque_udp_rebind()
+        && !protector.requires_owned_sockets();
+    let exclusive_handover = regional || rebind;
+    let stale_handover =
+        |generation| exclusive_handover && protector.network_generation() != generation;
+    if !stale_handover(active_generation) {
         network_path.activate(active_generation);
         let _ = health_tx.send(RuntimeHealth::Connected {
             path: current_path,
@@ -3446,8 +3451,8 @@ async fn pump_active_tunnel(
         }
         // A queue can already be readable before a notification arrives
         // (polling backends) or before the pump subscribes. Fence data work
-        // synchronously in that case. Ordinary sessions keep their fast path.
-        let stale = stale_region(observed_generation);
+        // synchronously in that case. Make-before-break paths keep their fast path.
+        let stale = stale_handover(observed_generation);
         if !stale {
             feedback.start_delivery(packet_io);
         }
@@ -3468,7 +3473,7 @@ async fn pump_active_tunnel(
                     continue;
                 }
                 record_migration_network_change(telemetry, active_path);
-                let current = if regional {
+                let current = if exclusive_handover {
                     network_path.deactivate();
                     // Cancel any old application batch before requesting the
                     // new path. The H3 actor discards closed producers.
@@ -3512,15 +3517,16 @@ async fn pump_active_tunnel(
                 ) {
                     break ActiveOutcome::Reconnect(network_change_failure(active_path));
                 }
-                if let Some(region) = profile.active_region() {
-                    // Keep exclusive access to the carrier until the new
-                    // generation passes a fresh in-tunnel region check.
+                if exclusive_handover {
+                    // The old socket is no longer usable during a rebind.
+                    // Regional sessions additionally need an in-tunnel check.
                     let work = async {
                         if !matches!(handle.migrate(target_generation).await,
                             H3MigrationResult::Promoted { network_generation } if network_generation == target_generation)
                             || protector.network_generation() != Some(target_generation) {
                             return false;
                         }
+                        let Some(region) = profile.active_region() else { return true; };
                         let (crate::tunnel::MasqueSendHalf::Http3(tx), crate::tunnel::MasqueReceiveHalf::Http3(rx))
                             = (&mut send, &mut receive) else { return false; };
                         Box::pin(crate::exit_region::probe::verify(tx, rx, &identity, current_path,
@@ -3531,15 +3537,23 @@ async fn pump_active_tunnel(
                     let verified = loop {
                         tokio::select! {
                             biased;
-                            _ = cancellation.cancelled() => break false,
+                            _ = cancellation.cancelled() => break None,
                             _ = network_changes.changed() => {
-                                if protector.network_generation() != Some(target_generation) { break false; }
+                                if protector.network_generation() != Some(target_generation) { break Some(false); }
                             }
-                            result = &mut work => break result,
-                            batch = packet_io.receive_outgoing_batch() => if batch.is_none() { break false; },
+                            result = &mut work => break Some(result),
+                            batch = packet_io.receive_outgoing_batch() => if batch.is_none() { break None; },
                         }
                     };
-                    if !verified || stale_region(Some(target_generation)) {
+                    let Some(verified) = verified else { break ActiveOutcome::Shutdown; };
+                    let superseded = stale_handover(Some(target_generation));
+                    if rebind && superseded {
+                        // Android may add IPv6 or DNS while the first path
+                        // check is running. Stay fenced and take the newest
+                        // generation, even if both changes used the same port.
+                        continue;
+                    }
+                    if !verified || superseded {
                         break ActiveOutcome::Reconnect(network_change_failure(active_path));
                     }
                     active_generation = Some(target_generation);
@@ -3676,7 +3690,7 @@ async fn pump_active_tunnel(
                 }
             }
             batch = packet_io.receive_outgoing_batch(), if !stale && pending_send.len() < pipeline => {
-                if stale_region(observed_generation) { continue; }
+                if stale_handover(observed_generation) { continue; }
                 let Some(mut batch) = batch else {
                     break ActiveOutcome::Shutdown;
                 };
@@ -3704,7 +3718,7 @@ async fn pump_active_tunnel(
                 pending_send.push(start_timed_batch_send(send.start_owned_batch(allowed)));
             }
             result = receive.receive_batch(), if !stale && pending_incoming.is_none() => {
-                if stale_region(observed_generation) { continue; }
+                if stale_handover(observed_generation) { continue; }
                 match result {
                     Ok(mut batch) => {
                         let mut allowed = PacketBatch::new();

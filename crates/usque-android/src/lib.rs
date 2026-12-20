@@ -3276,6 +3276,10 @@ mod recovery_snapshot_tests {
 
 #[async_trait::async_trait]
 impl SocketProtector for AndroidSocketProtector {
+    fn supports_masque_udp_rebind(&self) -> bool {
+        true
+    }
+
     fn subscribe_physical_network(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<PhysicalNetworkSnapshot>> {

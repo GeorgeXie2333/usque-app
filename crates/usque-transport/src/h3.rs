@@ -368,17 +368,36 @@ async fn prepare_udp_for_generation(
     expected_generation: u64,
     protector: &dyn SocketProtector,
 ) -> Result<PreparedPathSocket, SocketPrepareError> {
+    prepare_path_socket(target, expected_generation, protector, None).await
+}
+
+async fn prepare_path_socket(
+    target: SocketAddr,
+    expected_generation: u64,
+    protector: &dyn SocketProtector,
+    rebind: Option<SocketAddr>,
+) -> Result<PreparedPathSocket, SocketPrepareError> {
     if protector.network_generation().unwrap_or_default() != expected_generation {
         return Err(SocketPrepareError::StaleGeneration);
     }
-    let (std_socket, egress_lease) = protector
-        .prepare_udp(
-            target,
-            crate::socket::PhysicalSocketPurpose::Masque,
-            expected_generation,
-        )
-        .await
-        .map_err(SocketPrepareError::from)?;
+    let purpose = crate::socket::PhysicalSocketPurpose::Masque;
+    let (std_socket, egress_lease) = match rebind {
+        Some(local) if protector.supports_masque_udp_rebind() => {
+            crate::socket::prepare_bound_udp(protector, local, target, purpose, expected_generation)
+                .await
+        }
+        Some(_) => {
+            return Err(SocketPrepareError::Protection(
+                "UDP rebind unavailable".into(),
+            ));
+        }
+        None => {
+            protector
+                .prepare_udp(target, purpose, expected_generation)
+                .await
+        }
+    }
+    .map_err(SocketPrepareError::from)?;
     crate::udp_options::configure_quic_socket(&std_socket)?;
     if protector.network_generation().unwrap_or_default() != expected_generation
         || egress_lease.generation() != Some(expected_generation)
@@ -995,6 +1014,11 @@ async fn drive_h3_actor(
         pmtu.set_reliable_stream_mode();
     }
     let migration_platform_supported = protector.network_generation().is_some();
+    let rebind = !is_l4
+        && quality.features().quic_migration
+        && migration_platform_supported
+        && protector.supports_masque_udp_rebind()
+        && !protector.requires_owned_sockets();
     let mut migration = MigrationActor::new(
         protector,
         quality.clone(),
@@ -1003,6 +1027,7 @@ async fn drive_h3_actor(
             .active()
             .expect("H3 starts with an active socket")
             .network_generation,
+        rebind,
     );
     let mut migration_commands_open = true;
     let mut keepalive = interval_at(Instant::now() + KEEPALIVE_INTERVAL, KEEPALIVE_INTERVAL);
@@ -1030,6 +1055,7 @@ async fn drive_h3_actor(
                 Err(mpsc::error::TryRecvError::Empty) => {}
             }
         }
+        let before = path_sockets.active().map(|path| path.path_id);
         migration
             .tick(MigrationDrive {
                 connection: &mut connection,
@@ -1042,9 +1068,35 @@ async fn drive_h3_actor(
                 io_cancel: &io_cancel,
             })
             .await?;
+        if rebind && before != path_sockets.active().map(|path| path.path_id) {
+            // The local tuple no longer identifies a change of route.
+            liveness = liveness::Liveness::default();
+        }
+        if ready && migration.awaiting_route(path_sockets) {
+            // Stop all old-path I/O during the gap between Android's network
+            // callbacks. The packet pump issues a command once a usable
+            // network settles, or tears down this driver on cancellation.
+            tokio::select! {
+                biased;
+                _ = io_cancel.cancelled() => return Err(TransportError::TunnelClosed),
+                _ = incoming_tx.closed() => return Err(TransportError::TunnelClosed),
+                command = migration_rx.recv() => {
+                    let command = command.ok_or(TransportError::TunnelClosed)?;
+                    migration.handle_command(command, &mut connection, path_sockets).await;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(MAX_IDLE_TIMEOUT_MS)) =>
+                    return Err(TransportError::UnderlyingNetworkChanged),
+            }
+            continue;
+        }
         if connection.is_established() {
+            let availability = maintain_connection_ids(&mut connection)?;
             quality.set_migration_availability_reason(migration_availability_reason(
-                maintain_connection_ids(&mut connection)?,
+                if rebind {
+                    CidAvailability::Ready
+                } else {
+                    availability
+                },
                 migration_platform_supported && quality.features().quic_migration,
             ));
         }
@@ -1298,6 +1350,9 @@ async fn drive_h3_actor(
                     }
                     PathReceiveEvent::Failed { path_id, error }
                         if path_sockets.contains(path_id) => {
+                        if ready && migration.wait_for_route_change(path_sockets, error.kind(), &io_cancel).await? {
+                            continue;
+                        }
                         if !migration.handle_receive_failure(path_id, path_sockets).await {
                             return Err(error.into());
                         }
@@ -1347,6 +1402,11 @@ async fn drive_h3_actor(
                 quality,
                 &io_cancel,
             ), if wire_is_due && wire_fits_quantum && pmtu_suppressed_until.is_none() => {
+                if ready && let Err(TransportError::Io(error)) = &sent
+                    && migration.wait_for_route_change(path_sockets, error.kind(), &io_cancel).await?
+                {
+                    continue;
+                }
                 if let WireSendOutcome::MessageTooLarge { payload_len, from, to } = sent? {
                     let probe_only = is_discovery_probe_rejection(&connection, payload_len, quality)
                         && connection.on_pmtu_probe_send_error(from, to, payload_len);
