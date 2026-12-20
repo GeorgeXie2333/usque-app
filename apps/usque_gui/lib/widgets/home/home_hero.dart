@@ -11,12 +11,12 @@ import '../../state/app_controller.dart';
 import '../common.dart';
 import '../connection_ring.dart';
 import '../controller_selector.dart';
-import '../country_flag.dart';
 import '../live_duration.dart';
 import '../profile_identity_dialog.dart';
 import '../setup_handoff.dart';
 import 'home_details.dart';
 import 'home_endpoint_subscription.dart';
+import 'home_exit_location.dart';
 import 'home_scenario.dart';
 
 typedef _HeroView = ({
@@ -486,29 +486,7 @@ class _DesktopSessionReadout extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            key: const ValueKey('home-exit-location'),
-            children: [
-              Icon(LucideIcons.mapPin, size: 16, color: muted),
-              const SizedBox(width: UsqueSpace.xs),
-              if (view.connected) ...[
-                CountryFlag(countryCode: view.countryCode),
-                const SizedBox(width: UsqueSpace.xs),
-              ],
-              Expanded(
-                child: Text(
-                  view.connected
-                      ? view.location
-                      : strings.get('location_disconnected'),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: view.connected
-                      ? theme.textTheme.titleSmall
-                      : theme.textTheme.bodyMedium?.copyWith(color: muted),
-                ),
-              ),
-            ],
-          ),
+          HomeExitLocation(controller: controller),
           const SizedBox(height: UsqueSpace.l - 4),
           Wrap(
             spacing: UsqueSpace.l,
@@ -641,57 +619,36 @@ class _CompactSessionLine extends StatelessWidget {
       final strings = controller.strings;
       final theme = Theme.of(context);
       final muted = theme.colorScheme.onSurfaceVariant;
-      if (!view.connected) {
-        return Text(
-          strings.get('location_disconnected'),
-          key: const ValueKey('home-exit-location'),
-          textAlign: TextAlign.center,
-          style: theme.textTheme.bodyMedium?.copyWith(color: muted),
-        );
-      }
-      return Wrap(
-        key: const ValueKey('home-exit-location'),
-        alignment: WrapAlignment.center,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: UsqueSpace.xs,
-        runSpacing: UsqueSpace.xxs,
-        children: [
-          Tooltip(
-            message: '${strings.get('home_exit_region')}: ${view.location}',
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CountryFlag(countryCode: view.countryCode),
-                const SizedBox(width: UsqueSpace.xs),
-                Flexible(
-                  child: Text(
-                    view.location,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleSmall,
+      return HomeExitLocation(
+        controller: controller,
+        compact: true,
+        // A session without a reported start shows no clock rather than a
+        // dangling dash.
+        trailing: view.connected && view.since != null
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ExcludeSemantics(
+                    child: Text(
+                      '·',
+                      style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          // A session without a reported start shows no clock rather
-          // than a dangling dash.
-          if (view.since != null) ...[
-            ExcludeSemantics(
-              child: Text(
-                '·',
-                style: theme.textTheme.bodyMedium?.copyWith(color: muted),
-              ),
-            ),
-            Semantics(
-              label: strings.get('duration'),
-              child: LiveDuration(
-                since: view.since,
-                style: UsqueTheme.readout(context, size: 14, color: muted),
-              ),
-            ),
-          ],
-        ],
+                  const SizedBox(width: UsqueSpace.xs),
+                  Semantics(
+                    label: strings.get('duration'),
+                    child: LiveDuration(
+                      since: view.since,
+                      style: UsqueTheme.readout(
+                        context,
+                        size: 14,
+                        color: muted,
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : null,
       );
     },
   );

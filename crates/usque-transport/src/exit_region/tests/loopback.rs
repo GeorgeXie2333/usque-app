@@ -484,6 +484,7 @@ async fn ipv6_h3_underlay_carries_target_h3_then_exits_before_admission() {
         generation: None,
         cancel: CancellationToken::new(),
         deadline: Instant::now() + Duration::from_secs(15),
+        source: "ipv6",
     };
     let mut private = attempt.private_profile();
     private.ip_policy = usque_core::IpPolicy::Ipv6Only;
@@ -494,6 +495,8 @@ async fn ipv6_h3_underlay_carries_target_h3_then_exits_before_admission() {
             .await
             .unwrap();
         let accepted = Box::pin(attempt.admit(target, Some("US"))).await.unwrap();
+        assert_eq!(accepted.country.as_deref(), Some("US"));
+        assert_eq!(accepted.source, "ipv6");
         complete.await.unwrap();
         assert!(accepted.is_alive());
         accepted.shutdown().await;
@@ -615,6 +618,7 @@ async fn verified_loopback(
                 generation: None,
                 cancel: CancellationToken::new(),
                 deadline: Instant::now() + Duration::from_secs(10),
+                source: "vpngate",
             };
             let store = CatalogueStore::new(Path::new("unused"));
             let mut selection = Selection {
@@ -623,12 +627,32 @@ async fn verified_loopback(
                 manual: Some(&prepared),
                 candidates: None,
             };
-            Box::pin(attempt.run(&mut selection)).await
+            Box::pin(attempt.run(&mut selection))
+                .await
+                .map(|admitted| admitted.connection)
         };
         let result = tokio::select! {
             result = &mut server => panic!("fixture stopped: {result:?}"),
             result = Box::pin(run) => result,
         };
+        if country == "JP" {
+            // A manual round reports only kinds and the target's own trace.
+            let progress = telemetry.region_progress().unwrap();
+            assert!(!progress.searching);
+            assert!(progress.target_country.is_empty());
+            assert_eq!(progress.max_attempts, 2);
+            assert!((1..=2).contains(&progress.attempts));
+            let source = match route {
+                #[cfg(feature = "wireguard")]
+                Route::MasqueWireGuard => "wireguard",
+                _ => "socks5",
+            };
+            assert_eq!(progress.sources, [source]);
+            if result.is_ok() {
+                assert_eq!(progress.source, source);
+                assert_eq!(progress.verified_country, country);
+            }
+        }
         if let Some(helper) = helper {
             assert_eq!(
                 telemetry.helper_country().as_deref(),

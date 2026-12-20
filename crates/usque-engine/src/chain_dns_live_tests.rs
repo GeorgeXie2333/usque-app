@@ -334,6 +334,7 @@ async fn live_wireguard_dns_through_loopback_socks_without_tun() {
             status: Some(status),
             cancellation: cancel.clone(),
             deadline: Some(tokio::time::Instant::now() + Duration::from_secs(120)),
+            region: None,
         },
     )
     .await;

@@ -256,9 +256,36 @@ impl ConnectionAttemptTelemetry {
     }
 }
 
+/// Regional admission progress for the local UI, excluded from timeline
+/// exports. Source kinds only: never server addresses, names, identifiers,
+/// credentials or accounts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegionProgress {
+    /// A round is choosing and verifying a helper.
+    pub searching: bool,
+    /// Smart target. Empty for a manual helper.
+    pub target_country: String,
+    /// Helpers started in this round, bounded by `max_attempts`.
+    pub attempts: u32,
+    pub max_attempts: u32,
+    /// Wall-clock end of the current round.
+    pub deadline_unix_ms: u64,
+    /// `ipv6`, `proton`, `vpngate`, `openvpn`, `wireguard` or `socks5`.
+    pub sources: Vec<&'static str>,
+    /// The WARP exit country Cloudflare reported at admission, if any.
+    pub verified_country: String,
+    /// The kind of source whose helper was admitted.
+    pub source: &'static str,
+}
+
+/// Receives every change to [`RegionProgress`] for one connection owner.
+pub type RegionSink = tokio::sync::watch::Sender<Option<RegionProgress>>;
+
 struct TelemetryState {
     // Local UI state for the active connection, excluded from timeline exports.
     helper_country: Option<String>,
+    region: Option<RegionProgress>,
+    region_sink: Option<RegionSink>,
     capacity: usize,
     attempt_started: Instant,
     events: VecDeque<ConnectionEvent>,
@@ -285,6 +312,8 @@ impl ConnectionTelemetry {
         Self {
             inner: Arc::new(Mutex::new(TelemetryState {
                 helper_country: None,
+                region: None,
+                region_sink: None,
                 capacity,
                 attempt_started: Instant::now(),
                 events: VecDeque::with_capacity(capacity),
@@ -320,6 +349,87 @@ impl ConnectionTelemetry {
 
     pub(crate) fn helper_country(&self) -> Option<String> {
         self.state().helper_country.clone()
+    }
+
+    /// Publish regional progress to the owner of a connection, including
+    /// while the first runtime is still starting. Shared by every clone.
+    pub(crate) fn attach_region_sink(&self, sink: RegionSink) {
+        let mut state = self.state();
+        sink.send_replace(state.region.clone());
+        state.region_sink = Some(sink);
+    }
+
+    fn update_region(&self, update: impl FnOnce(&mut Option<RegionProgress>)) {
+        let mut state = self.state();
+        let before = state.region.clone();
+        update(&mut state.region);
+        if state.region != before
+            && let Some(sink) = &state.region_sink
+        {
+            sink.send_replace(state.region.clone());
+        }
+    }
+
+    /// Start a fresh round. A previous admission result no longer describes
+    /// the session being built.
+    pub(crate) fn begin_region_round(
+        &self,
+        target_country: Option<&str>,
+        max_attempts: usize,
+        expires: tokio::time::Instant,
+        sources: Vec<&'static str>,
+    ) {
+        let remaining = expires.saturating_duration_since(tokio::time::Instant::now());
+        let deadline = SystemTime::now()
+            .checked_add(remaining)
+            .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
+        self.update_region(|region| {
+            *region = Some(RegionProgress {
+                searching: true,
+                target_country: target_country.unwrap_or_default().to_owned(),
+                attempts: 0,
+                max_attempts: u32::try_from(max_attempts).unwrap_or(u32::MAX),
+                deadline_unix_ms: deadline,
+                sources,
+                verified_country: String::new(),
+                source: "",
+            });
+        });
+    }
+
+    pub(crate) fn region_sources(&self, sources: Vec<&'static str>) {
+        self.update_region(|region| {
+            if let Some(region) = region {
+                region.sources = sources;
+            }
+        });
+    }
+
+    pub(crate) fn region_attempt_started(&self) {
+        self.update_region(|region| {
+            if let Some(region) = region.as_mut().filter(|r| r.searching) {
+                region.attempts = region.attempts.saturating_add(1).min(region.max_attempts);
+            }
+        });
+    }
+
+    /// Ends the round. Only an admitted carrier reports its observation.
+    pub(crate) fn finish_region_round(&self, admitted: Option<(Option<&str>, &'static str)>) {
+        self.update_region(|region| {
+            if let Some(region) = region {
+                region.searching = false;
+                if let Some((country, source)) = admitted {
+                    region.verified_country = country.unwrap_or_default().to_owned();
+                    region.source = source;
+                }
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn region_progress(&self) -> Option<RegionProgress> {
+        self.state().region.clone()
     }
 
     pub fn reset_attempt(&self) {
@@ -643,6 +753,54 @@ impl ConnectionTelemetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn region_progress_reaches_the_owner_from_every_clone() {
+        let telemetry = ConnectionTelemetry::default();
+        let (sink, mut updates) = tokio::sync::watch::channel(None);
+        telemetry.attach_region_sink(sink);
+        let clone = telemetry.clone();
+        let expires = tokio::time::Instant::now() + Duration::from_secs(120);
+        clone.begin_region_round(Some("JP"), 5, expires, Vec::new());
+        assert!(updates.has_changed().unwrap());
+        let started = updates.borrow_and_update().clone().unwrap();
+        assert!(started.searching);
+        assert_eq!(started.target_country, "JP");
+        assert_eq!((started.attempts, started.max_attempts), (0, 5));
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        assert!((now + 110_000..=now + 121_000).contains(&started.deadline_unix_ms));
+        clone.region_sources(vec!["ipv6", "proton", "vpngate"]);
+        for _ in 0..7 {
+            telemetry.region_attempt_started();
+        }
+        assert_eq!(updates.borrow_and_update().as_ref().unwrap().attempts, 5);
+        telemetry.finish_region_round(Some((Some("JP"), "proton")));
+        let finished = updates.borrow_and_update().clone().unwrap();
+        assert!(!finished.searching);
+        assert_eq!(finished.verified_country, "JP");
+        assert_eq!(finished.source, "proton");
+        assert_eq!(finished.sources, ["ipv6", "proton", "vpngate"]);
+        // Later attempts and an unchanged state publish nothing.
+        telemetry.region_attempt_started();
+        telemetry.finish_region_round(None);
+        assert!(!updates.has_changed().unwrap());
+        assert_eq!(telemetry.region_progress(), Some(finished.clone()));
+        // A recovery round starts over without the previous observation.
+        telemetry.begin_region_round(None, 2, expires, vec!["socks5"]);
+        let manual = updates.borrow_and_update().clone().unwrap();
+        assert!(manual.searching && manual.target_country.is_empty());
+        assert!(manual.verified_country.is_empty() && manual.source.is_empty());
+        telemetry.finish_region_round(None);
+        let failed = updates.borrow_and_update().clone().unwrap();
+        assert!(!failed.searching && failed.verified_country.is_empty());
+        // The regional underlay never reports to the owner.
+        let private = telemetry.for_region_underlay(CancellationToken::new());
+        private.begin_region_round(Some("US"), 5, expires, Vec::new());
+        assert!(!updates.has_changed().unwrap());
+    }
 
     #[test]
     fn repeated_recovery_reasons_are_counted_without_filling_the_timeline() {

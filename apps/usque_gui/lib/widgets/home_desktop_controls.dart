@@ -14,6 +14,7 @@ import 'chain_exit_summary.dart';
 import 'chain_source_picker.dart';
 import 'common.dart';
 import 'controller_selector.dart';
+import 'exit_region.dart';
 
 /// Desktop shortcuts to the confirmed network configuration.
 ///
@@ -43,6 +44,7 @@ typedef _ControlsView = ({
   bool http,
   bool systemProxy,
   bool chainEnabled,
+  bool regionEnabled,
   String? failure,
   bool unconfirmed,
   bool reconnect,
@@ -118,6 +120,7 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
       http: profile.frontends.http,
       systemProxy: profile.proxy.systemProxy,
       chainEnabled: profile.chainEnabled,
+      regionEnabled: profile.regionEnabled,
       failure:
           failed || unknown || deferredFailure || settings.saveError != null
           ? app.networkSettingsMessage
@@ -208,6 +211,12 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
       widget.onOpenChainProxy();
       return;
     }
+    if (enabled && profile.regionEnabled) {
+      // The engine rejects a chain beside an active WARP exit region. Offer
+      // the same explicit switch as the chain editor; the region is kept.
+      unawaited(_chainReplacingRegion(profile));
+      return;
+    }
     if (source == ChainSource.vpnGate) {
       // Keep both the legacy selection and a modern VPN Gate chain in sync.
       // No new node is selected or prepared by this shortcut.
@@ -226,6 +235,42 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
           profile.copyWith(chainExit: exit.copyWith(enabled: enabled)),
           const ['chain_exit'],
         ),
+      );
+    }
+  }
+
+  Future<void> _chainReplacingRegion(UsqueProfile profile) async {
+    final app = widget.controller;
+    final intent = app.connectionIntent;
+    if (!await confirmExitChange(
+          context,
+          app.strings,
+          app.strings.get('region_disable'),
+        ) ||
+        !mounted ||
+        !sameExitInputs(app.activeProfile, profile) ||
+        app.connectionIntent != intent ||
+        _locked(app)) {
+      return;
+    }
+    final region = profile.exitRegion!.withEnabled(false);
+    final exit = profile.chainExit;
+    if (profile.chainSource == ChainSource.vpnGate) {
+      await _save(
+        profile.copyWith(
+          exitRegion: region,
+          vpnGate: profile.vpnGate.copyWith(enabled: true),
+          chainExit: exit?.copyWith(enabled: true),
+        ),
+        ['exit_region', 'vpn_gate', if (exit != null) 'chain_exit'],
+      );
+    } else if (exit != null) {
+      await _save(
+        profile.copyWith(
+          exitRegion: region,
+          chainExit: exit.copyWith(enabled: true),
+        ),
+        const ['exit_region', 'chain_exit'],
       );
     }
   }
@@ -308,7 +353,12 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
                 icon: LucideIcons.link,
                 openKey: const ValueKey('home-chain-proxy-settings'),
                 onOpen: _saving ? null : widget.onOpenChainProxy,
-                details: _ChainDetails(controller: widget.controller),
+                details: view.regionEnabled && !view.chainEnabled
+                    ? Text(
+                        strings.get('region_chain_hint'),
+                        key: const ValueKey('home-chain-region-hint'),
+                      )
+                    : _ChainDetails(controller: widget.controller),
                 switchKey: const ValueKey('home-chain-proxy-switch'),
                 value: view.chainEnabled,
                 onChanged: enabled ? _chain : null,

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../core/iso_countries.dart';
 import '../models/app_models.dart';
 import '../models/diagnostics_models.dart';
 import '../services/engine_client.dart';
@@ -11,7 +12,8 @@ class PreviewEngine
         EngineClient,
         InitialIdentityClient,
         OnboardingPermissionsClient,
-        EndpointSubscriptionClient {
+        EndpointSubscriptionClient,
+        VpnGateClient {
   @override
   Future<Map<String, Object?>> scenarioCommand(
     Map<String, Object?> command,
@@ -54,7 +56,88 @@ class PreviewEngine
     endpointSubscriptionConnectedTunProbe: true,
     h3CongestionControlAlgorithms: CongestionControlAlgorithm.values,
     tlsFingerprints: TlsFingerprint.values,
+    exitRegion: true,
   );
+
+  /// Simulated WARP exit region inventory. No helper is ever contacted; the
+  /// counts only drive the picker and editor.
+  static const _regionCountries = [
+    VpnGateCountry(code: 'US', count: 52, verifiedCount: 34),
+    VpnGateCountry(code: 'JP', count: 38, verifiedCount: 21),
+    VpnGateCountry(code: 'KR', count: 19, verifiedCount: 11),
+    VpnGateCountry(code: 'TH', count: 9, verifiedCount: 4),
+    VpnGateCountry(code: 'DE', count: 6, verifiedCount: 2),
+  ];
+  DateTime _gateFetchedAt = DateTime.now();
+  RegionStatus? _region;
+
+  @override
+  Future<VpnGateDirectory> listVpnGate({
+    String? countryCode,
+    bool unknownCountry = false,
+    int offset = 0,
+    int limit = 50,
+    bool favoritesOnly = false,
+    bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
+  }) async => VpnGateDirectory(
+    countries: _regionCountries,
+    fetchedAt: _gateFetchedAt,
+    refreshStage: 'complete',
+    regionIpv6Available: true,
+  );
+
+  @override
+  Future<void> refreshVpnGate({bool cancel = false}) async {
+    _gateFetchedAt = DateTime.now();
+  }
+
+  @override
+  Future<void> vpnGateNode(VpnGateNodeRequest request) async => _unavailable();
+
+  /// A Smart round that verifies its target on the second helper.
+  Future<bool> _simulateRegion(ExitRegionSettings region, int intent) async {
+    final automatic = region.automatic;
+    final max = automatic ? 5 : 2;
+    final deadline = DateTime.now().toUtc().add(const Duration(seconds: 120));
+    final sources = automatic
+        ? [
+            if (const {
+              'US',
+              'DE',
+              'FI',
+              'NL',
+              'GB',
+              'MY',
+            }.contains(region.country))
+              'ipv6',
+            'vpngate',
+          ]
+        : ['vpngate'];
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      _region = RegionStatus(
+        searching: true,
+        targetCountry: automatic ? region.country : '',
+        attempts: attempt,
+        maxAttempts: max,
+        deadline: deadline,
+        sources: sources,
+      );
+      _publish(ConnectionPhase.connectingH3);
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      if (_disposed || intent != _intent) return false;
+    }
+    _region = RegionStatus(
+      targetCountry: automatic ? region.country : '',
+      attempts: 2,
+      maxAttempts: max,
+      deadline: deadline,
+      sources: sources,
+      verifiedCountry: automatic ? region.country : 'JP',
+      source: sources.last,
+    );
+    return true;
+  }
 
   Timer? _probeTimer;
   String? _activeProbeId;
@@ -499,8 +582,14 @@ class PreviewEngine
             ]
           : const [],
     );
+    final verified = connected ? _region?.verifiedCountry ?? '' : '';
+    final exitName = kIsoCountries
+        .where((country) => country.code == verified)
+        .map((country) => country.name)
+        .firstOrNull;
     _current = EngineSnapshot(
       phase: phase,
+      region: phase == ConnectionPhase.disconnected ? null : _region,
       transport: connected ? 'HTTP/3' : null,
       addressFamily: connected ? 'IPv6' : null,
       connectedAt: connected ? _connectedAt : null,
@@ -509,15 +598,22 @@ class PreviewEngine
       downloadedBytes: connected ? _downloaded : 0,
       uploadedBytes: connected ? _uploaded : 0,
       killSwitchState: 'inactive',
-      exit: connected
-          ? const ExitInfo(
+      exit: !connected
+          ? const ExitInfo()
+          : exitName != null
+          ? ExitInfo(
+              country: exitName,
+              countryCode: verified,
+              ipv4: '198.51.100.7',
+              ipv6: '2001:db8::7',
+            )
+          : const ExitInfo(
               city: 'Tokyo',
               country: 'Japan',
               countryCode: 'JP',
               ipv4: '198.51.100.7',
               ipv6: '2001:db8::7',
-            )
-          : const ExitInfo(),
+            ),
       errorCode: phase == ConnectionPhase.error ? 'CONNECTION_FAILED' : null,
       errorRetryable: phase == ConnectionPhase.error ? true : null,
       networkQuality: quality,
@@ -540,15 +636,22 @@ class PreviewEngine
   @override
   Future<EngineSnapshot> connect(UsqueProfile profile) async {
     if (_disposed) _unavailable();
+    _region = null;
     showPhase(ConnectionPhase.connectingH3);
     final intent = _intent;
-    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final region = _active.exitRegion;
+    if (region != null && region.enabled) {
+      if (!await _simulateRegion(region, intent)) return _current;
+    } else {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
     if (!_disposed && intent == _intent) showPhase(ConnectionPhase.connected);
     return _current;
   }
 
   @override
   Future<EngineSnapshot> disconnect() async {
+    _region = null;
     showPhase(ConnectionPhase.disconnected);
     return _current;
   }
@@ -679,16 +782,23 @@ class PreviewEngine
     List<String> changedFields,
   ) async {
     await upsertProfile(values);
+    // Like the engine, a new exit for a live session rebuilds it.
+    final rebuild =
+        changedFields.contains('exit_region') &&
+        (_current.isConnected || _current.isTransitional);
     _settings = NetworkSettingsState(
       sourceEpoch: 'ui-preview',
       sequence: ++_settingsSequence,
       operationId: operationId,
       storedProfile: _profiles.firstWhere((profile) => profile.id == accountId),
       sharedNetwork: _active,
-      status: NetworkSettingsApplyStatus.deferred,
-      deferredFields: changedFields,
+      status: rebuild
+          ? NetworkSettingsApplyStatus.applied
+          : NetworkSettingsApplyStatus.deferred,
+      deferredFields: rebuild ? const [] : changedFields,
       persisted: true,
     );
+    if (rebuild) unawaited(connect(_active));
     return _settings!;
   }
 

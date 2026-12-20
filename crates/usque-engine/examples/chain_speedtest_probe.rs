@@ -327,6 +327,7 @@ mod windows_probe {
                 status: None,
                 cancellation: cancel.clone(),
                 deadline: Some(tokio::time::Instant::now() + Duration::from_secs(120)),
+                region: None,
             },
         )
         .await?;

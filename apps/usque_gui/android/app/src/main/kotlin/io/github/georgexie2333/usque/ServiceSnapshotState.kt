@@ -78,6 +78,7 @@ internal class ServiceSnapshotState {
     var adsRuleRevision: String? = null
     var endpointSource: String? = null
     var regionHelperCountry: String? = null
+    var regionJson: String? = null
     var dataPlane: String? = null
     var l4Json: String? = null
     var vpnGateJson: String? = null
@@ -176,6 +177,7 @@ internal class ServiceSnapshotState {
         val adsRuleRevision: String? = null,
         val endpointSource: String? = null,
         val regionHelperCountry: String? = null,
+        val regionJson: String? = null,
         val dataPlane: String? = null,
         val l4Json: String? = null,
         val vpnGateJson: String? = null,
@@ -237,6 +239,7 @@ internal class ServiceSnapshotState {
         const val ADS_RULE_REVISION = "ads_rule_revision"
         const val ENDPOINT_SOURCE = "endpoint_source"
         const val REGION_HELPER_COUNTRY = "region_helper_country"
+        const val REGION = "region_json"
         const val DATA_PLANE = "data_plane"
         const val L4 = "l4_json"
         const val VPN_GATE = "vpn_gate_json"
@@ -268,6 +271,7 @@ internal class ServiceSnapshotState {
         adsRuleRevision = null
         endpointSource = null
         regionHelperCountry = null
+        regionJson = null
         dataPlane = null
         l4Json = null
         vpnGateJson = null
@@ -410,6 +414,7 @@ internal class ServiceSnapshotState {
         val adsRuleRevision: String? = null,
         val endpointSource: String? = null,
         val regionHelperCountry: String? = null,
+        val regionJson: String? = null,
         val dataPlane: String? = null,
         val l4Json: String? = null,
         val vpnGateJson: String? = null,
@@ -431,6 +436,13 @@ internal class ServiceSnapshotState {
                 (phase == "connected" || phase == "degraded") &&
                     (code.isEmpty() || (code.length == 2 && code.all { it in 'A'..'Z' }))
             }
+        // A round runs while connecting or reconnecting; its result stays
+        // with the session until the data plane stops.
+        regionJson =
+            RegionStatusFields
+                .decode(source.regionJson)
+                ?.takeIf { phase != "disconnected" }
+                ?.let { JSONObject(it).toString() }
         downloadBytesPerSecond = source.downloadBytesPerSecond.coerceAtLeast(0)
         uploadBytesPerSecond = source.uploadBytesPerSecond.coerceAtLeast(0)
         downloadedBytes = source.downloadedBytes.coerceAtLeast(0)
@@ -501,6 +513,7 @@ internal class ServiceSnapshotState {
                 addressFamily = source.optNullableString("address_family"),
                 endpointSource = source.optNullableString("endpoint_source"),
                 regionHelperCountry = source.opt("region_helper_country") as? String,
+                regionJson = RegionStatusFields.encode(source.optJSONObject("region")),
                 downloadBytesPerSecond = source.optLong("download_bytes_per_second", 0),
                 uploadBytesPerSecond = source.optLong("upload_bytes_per_second", 0),
                 downloadedBytes = source.optLong("downloaded_bytes", 0),
@@ -646,6 +659,7 @@ internal class ServiceSnapshotState {
             adsRuleRevision = adsRuleRevision,
             endpointSource = endpointSource,
             regionHelperCountry = regionHelperCountry,
+            regionJson = regionJson,
             dataPlane = dataPlane,
             l4Json = l4Json,
             vpnGateJson = vpnGateJson,
@@ -717,6 +731,7 @@ internal class ServiceSnapshotState {
             WireKeys.ADS_RULE_REVISION to fields.adsRuleRevision,
             WireKeys.ENDPOINT_SOURCE to fields.endpointSource,
             WireKeys.REGION_HELPER_COUNTRY to fields.regionHelperCountry,
+            WireKeys.REGION to fields.regionJson,
             WireKeys.DATA_PLANE to fields.dataPlane,
             WireKeys.L4 to fields.l4Json,
             WireKeys.VPN_GATE to fields.vpnGateJson,
@@ -762,6 +777,7 @@ internal class ServiceSnapshotState {
             putString(WireKeys.ADDRESS_FAMILY, entries[WireKeys.ADDRESS_FAMILY] as String?)
             putString(WireKeys.ENDPOINT_SOURCE, entries[WireKeys.ENDPOINT_SOURCE] as String?)
             putString(WireKeys.REGION_HELPER_COUNTRY, entries[WireKeys.REGION_HELPER_COUNTRY] as String?)
+            putString(WireKeys.REGION, entries[WireKeys.REGION] as String?)
             putString(WireKeys.CONNECTED_AT, entries[WireKeys.CONNECTED_AT] as String?)
             putLong(
                 WireKeys.DOWNLOAD_BYTES_PER_SECOND,
@@ -862,6 +878,7 @@ internal class ServiceSnapshotState {
             adsRuleRevision,
             endpointSource,
             regionHelperCountry,
+            regionJson,
             dataPlane,
             l4Json,
             vpnGateJson,

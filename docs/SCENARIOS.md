@@ -74,10 +74,13 @@ country or a manual helper reference and applicable direct option. Each
 connection checks current sources again. The winning Smart server, its account
 and observed countries stay out of the scene. Region and long-lived chain
 settings are independent. Only one exit mode can be enabled at once.
+Switching the country from **Home** changes the current settings only, so the
+selected scene then shows **Modified** in Profiles until you update or restore it.
 
 在场景中选择 [WARP 出口地区](WARP_EXIT_REGION.md)，可保存 **Smart** 目标地区，或手动辅助节点引用和适用的直连选项。
 建连时重新检查当前来源。Smart 自动选中的服务器、账号及实测地区不写入场景。
 辅助节点选择独立于长期链式出口，两种模式互斥。
+在**首页**切换国家只改变当前设置，所选场景随后在配置页显示**已修改**，可用当前设置更新场景或还原场景设置。
 
 1. Choose **New scene** to capture the current confirmed saved network settings.
 2. Keep or replace the suggested name. Open **WARP account** and pick **Use the current account**

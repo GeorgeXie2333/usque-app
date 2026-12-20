@@ -151,7 +151,7 @@ impl SocketProtector for Preset {
 }
 
 impl Attempt<'_> {
-    pub(super) async fn run_preset(&self, region: EndpointPresetRegion) -> DialResult {
+    pub(super) async fn run_preset(&self, region: EndpointPresetRegion) -> Admission {
         let settings = self
             .profile
             .active_region()

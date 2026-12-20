@@ -293,6 +293,7 @@ impl ControlService {
                         tokio::time::Instant::now()
                             + usque_core::endpoint_connection_budget(target),
                     ),
+                    region: None,
                 },
             ))
             .await

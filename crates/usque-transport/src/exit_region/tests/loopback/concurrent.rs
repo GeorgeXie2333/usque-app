@@ -154,6 +154,7 @@ async fn same_identity_three_migrations_keep_only_the_first_verified_socket() {
                         generation: None,
                         cancel,
                         deadline,
+                        source: "vpngate",
                     };
                     let result = match lane.via {
                         PathKind::V6(first) => {

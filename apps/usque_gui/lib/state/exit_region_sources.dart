@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../core/app_strings.dart';
+import '../core/country_strings.dart';
 import '../core/iso_countries.dart';
 import '../models/app_models.dart';
 import 'app_controller.dart';
@@ -54,6 +56,30 @@ class ExitRegionSources extends ChangeNotifier {
       }
     }
     return result;
+  }
+
+  /// Countries with at least one eligible server, most servers first, then
+  /// by local name. [query] matches the local or English name or the code.
+  List<String> rankedCountries(AppStrings strings, {String query = ''}) {
+    final counts = totals();
+    final q = query.trim().toLowerCase();
+    final codes = kIsoCountries
+        .where((c) => counts.containsKey(c.code))
+        .where(
+          (c) =>
+              q.isEmpty ||
+              c.code.toLowerCase().contains(q) ||
+              c.name.toLowerCase().contains(q) ||
+              strings.countryName(c.code).toLowerCase().contains(q),
+        )
+        .map((c) => c.code)
+        .toList();
+    codes.sort((a, b) {
+      final byCount = counts[b]!.compareTo(counts[a]!);
+      if (byCount != 0) return byCount;
+      return strings.countryName(a).compareTo(strings.countryName(b));
+    });
+    return codes;
   }
 
   Iterable<String> sourcesFor(String code) sync* {

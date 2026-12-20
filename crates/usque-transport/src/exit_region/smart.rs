@@ -14,17 +14,35 @@ enum Source {
     Gate(Option<std::vec::IntoIter<ServerSummary>>),
 }
 
+impl Source {
+    /// The kind shown in the local UI. Never a server or account.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Preset(_) => "ipv6",
+            #[cfg(feature = "wireguard")]
+            Self::Proton(..) => "proton",
+            Self::Gate(_) => "vpngate",
+        }
+    }
+}
+
 pub(super) async fn connect(
     profile: &Profile,
     identity: &MasqueTlsIdentity,
     protector: Arc<dyn SocketProtector>,
     telemetry: &ConnectionTelemetry,
     intent: &RegionSelection,
-) -> DialResult {
+) -> Admission {
     let RegionSelection {
         settings, store, ..
     } = intent;
     let round = Round::new(true);
+    telemetry.begin_region_round(
+        settings.target_country(),
+        round.remaining,
+        round.expires,
+        Vec::new(),
+    );
     let generation = protector.network_generation();
     let country = settings.country.clone();
     let pool = store.clone();
@@ -59,6 +77,7 @@ pub(super) async fn connect(
     {
         sources.insert(0, Source::Preset(region));
     }
+    telemetry.region_sources(sources.iter().map(Source::kind).collect());
     if sources.is_empty() {
         return Err(if unavailable {
             RegionError::DirectoryUnavailable
@@ -92,6 +111,7 @@ pub(super) async fn connect(
         sources,
         round,
         |source, cancel, deadline| {
+            telemetry.region_attempt_started();
             let attempt = Attempt {
                 profile,
                 identity,
@@ -100,6 +120,7 @@ pub(super) async fn connect(
                 generation,
                 cancel,
                 deadline,
+                source: source.kind(),
             };
             Box::pin(dial(source, attempt, settings, store))
         },
@@ -118,7 +139,7 @@ async fn dial(
     attempt: Attempt<'_>,
     settings: &ExitRegionSettings,
     store: &CatalogueStore,
-) -> (Option<Source>, DialResult) {
+) -> (Option<Source>, Admission) {
     let mut selection = Selection {
         settings,
         store,

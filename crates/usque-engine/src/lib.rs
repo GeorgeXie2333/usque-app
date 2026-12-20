@@ -234,6 +234,8 @@ pub struct ControlServiceState {
     ))]
     proton_manager: Arc<usque_transport::proton_vpn::Manager>,
     gate_status: watch::Sender<usque_core::vpngate::GateStatus>,
+    /// WARP exit region progress for the current connection. Local UI only.
+    region_status: usque_transport::RegionSink,
     gate_supervisor: Mutex<Option<AbortOnDropHandle<()>>>,
     gate_startup_cancel: Mutex<tokio_util::sync::CancellationToken>,
     continuous_connection: Mutex<Option<continuous_connection::ConnectionIntent>>,
@@ -774,6 +776,7 @@ impl ControlService {
                 geo_downloads: Default::default(),
                 gate_fetch_task: Mutex::new(None),
                 gate_status: watch::channel(Default::default()).0,
+                region_status: watch::channel(None).0,
                 gate_supervisor: Mutex::new(None),
                 gate_startup_cancel: Mutex::new(tokio_util::sync::CancellationToken::new()),
                 continuous_connection: Mutex::new(None),
@@ -983,6 +986,9 @@ impl ControlService {
     ) -> v1::ConnectionSnapshot {
         let mut proto = snapshot_to_proto(snapshot);
         proto.network_quality = self.network_quality_payload().map(Box::new);
+        if snapshot.phase != ConnectionPhase::Disconnected {
+            proto.region = self.region_status.borrow().as_ref().map(region_to_proto);
+        }
         let chain_status = self.gate_status.borrow();
         proto.vpn_gate = Some(vpngate::status_to_proto(&chain_status, None));
         proto.chain_exit = Some(v1::ChainExitStatus {
@@ -2916,6 +2922,7 @@ impl ControlService {
 
         let continuous = self.continuous_requested(profile_id).await;
         self.gate_status.send_replace(Default::default());
+        self.region_status.send_replace(None);
         {
             let mut session = self.session_congestion_control.lock().await;
             let algorithm = match *session {
@@ -3151,6 +3158,7 @@ impl ControlService {
                         status: Some(self.gate_status.clone()),
                         cancellation: startup_cancel.clone(),
                         deadline: Some(connection_deadline),
+                        region: Some(self.region_status.clone()),
                     },
                     &self.windows_device,
                 ))
@@ -3195,6 +3203,7 @@ impl ControlService {
                         status: Some(self.gate_status.clone()),
                         cancellation: startup_cancel.clone(),
                         deadline: Some(connection_deadline),
+                        region: Some(self.region_status.clone()),
                     },
                     cipher,
                     startup_attempt.clone(),
@@ -3249,6 +3258,7 @@ impl ControlService {
                                 status: Some(self.gate_status.clone()),
                                 cancellation: startup_cancel.clone(),
                                 deadline: Some(connection_deadline),
+                                region: Some(self.region_status.clone()),
                             },
                             telemetry: telemetry.clone(),
                         },
@@ -3323,6 +3333,7 @@ impl ControlService {
                     status: Some(self.gate_status.clone()),
                     cancellation: startup_cancel.clone(),
                     deadline: Some(connection_deadline),
+                    region: Some(self.region_status.clone()),
                 },
             ))
             .await
@@ -3806,6 +3817,7 @@ impl ControlService {
         keep_reconnecting: bool,
     ) -> Result<ConnectionSnapshot, ControlServiceError> {
         self.gate_status.send_replace(Default::default());
+        self.region_status.send_replace(None);
         self.abort_exit_probe().await;
         self.clear_network_quality_source().await;
         let mut data_plane = self.data_plane.lock().await;
@@ -7385,9 +7397,29 @@ fn current_capabilities() -> v1::Capabilities {
     }
 }
 
+/// Kinds only. The transport never reports a server, account or address.
+fn region_to_proto(region: &usque_transport::RegionProgress) -> v1::RegionStatus {
+    v1::RegionStatus {
+        searching: region.searching,
+        target_country: region.target_country.clone(),
+        attempts: region.attempts,
+        max_attempts: region.max_attempts,
+        deadline_unix_ms: region.deadline_unix_ms,
+        sources: region
+            .sources
+            .iter()
+            .map(|source| (*source).to_owned())
+            .collect(),
+        verified_country: region.verified_country.clone(),
+        source: region.source.to_owned(),
+    }
+}
+
 pub(crate) fn snapshot_to_proto(snapshot: &ConnectionSnapshot) -> v1::ConnectionSnapshot {
     v1::ConnectionSnapshot {
         region_helper_country: snapshot.region_helper_country.clone(),
+        // Added with the live gate status in `snapshot_with_quality_to_proto`.
+        region: None,
         endpoint_source: snapshot
             .endpoint_source
             .map(|source| source.as_str().to_owned())

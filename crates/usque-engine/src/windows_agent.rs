@@ -2384,6 +2384,7 @@ impl WindowsVpnRuntime {
                     status: Some(status.clone()),
                     cancellation: startup_cancel.clone(),
                     deadline: Some(deadline),
+                    region: None,
                 },
             ));
             let tunnel =

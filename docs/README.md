@@ -36,7 +36,7 @@ Continuous connection behavior and control compatibility: [English technical ref
 | [Chain proxy](CHAIN_PROXY.md) | OpenVPN, WireGuard, WARP via WireGuard, Proton VPN, VPN Gate, HTTP, SOCKS5: configure, select and apply / 导入、选用与应用 |
 | [Native Proton VPN](PROTON_VPN.md) | Guest/account setup, manual verification, renewal, and platform/protocol limits / 游客与账号准备、人工验证、续期及平台与协议边界 |
 | Proton VPN over MASQUE: [English](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE) / [简体中文](https://github.com/GeorgeXie2333/usque-app/wiki/Proton-VPN-over-MASQUE-zh-CN) | Download a WireGuard configuration, import, apply, verify the exit and troubleshoot / 下载 WireGuard 配置、导入、应用、验证出口与排障 |
-| [WARP exit region](WARP_EXIT_REGION.md) | Verify a Smart target region or choose a temporary helper / Smart 核验目标出口地区，或手动指定辅助节点 |
+| [WARP exit region](WARP_EXIT_REGION.md) | Switch the exit country from Home, verify a Smart target region or choose a temporary helper / 在首页快速切换出口国家，Smart 核验目标出口地区，或手动指定辅助节点 |
 | [VPN Gate directory](VPN_GATE.md) | Manage the volunteer directory and favorites / 管理志愿服务器目录与收藏 |
 | [Experimental L4](L4_PROXY.md) | Enable TCP proxy mode and understand its traffic limits / 启用 TCP 代理模式及了解限制 |
 | [Experimental Zero Trust](ZERO_TRUST_EXPERIMENTAL.md) | Enrollment, local private routes, split DNS and optional Mesh reception / 实验性注册、私网路由、DNS 分流与可选的 Mesh 入站连接 |

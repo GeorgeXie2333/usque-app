@@ -264,10 +264,45 @@ struct Attempt<'a> {
     generation: Option<u64>,
     cancel: CancellationToken,
     deadline: Instant,
+    /// Source kind reported to the local UI after admission.
+    source: &'static str,
 }
 
 type Connection = (MasqueTunnel, AddressFamily);
 type DialResult = Result<Connection, TransportError>;
+
+/// A verified carrier and what admission observed. The observation is local
+/// UI state only and never selects or limits a manual exit.
+pub(crate) struct Admitted {
+    connection: Connection,
+    country: Option<String>,
+    source: &'static str,
+}
+
+#[async_trait::async_trait]
+impl crate::endpoint_race::RaceConnection for Admitted {
+    async fn shutdown(self) {
+        crate::endpoint_race::RaceConnection::shutdown(self.connection).await;
+    }
+    fn is_alive(&self) -> bool {
+        crate::endpoint_race::RaceConnection::is_alive(&self.connection)
+    }
+}
+
+type Admission = Result<Admitted, TransportError>;
+
+/// Kinds only. Never an address, name, identifier or account.
+fn manual_source(settings: &ExitRegionSettings) -> &'static str {
+    use usque_core::chain_exit::ChainSource;
+    match settings.custom.as_ref().map(|custom| custom.source) {
+        None => "vpngate",
+        Some(ChainSource::ProtonVpn) => "proton",
+        Some(ChainSource::OpenvpnCustom) => "openvpn",
+        Some(ChainSource::WireguardCustom) => "wireguard",
+        Some(ChainSource::Socks5Proxy) => "socks5",
+        Some(_) => "",
+    }
+}
 
 /// Break the recursion through the headless A stack. It has no regional
 /// settings or route, so only the outer dial can start another runtime.
@@ -278,6 +313,27 @@ pub(crate) fn connect<'a>(
     telemetry: &'a ConnectionTelemetry,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = DialResult> + Send + 'a>> {
     Box::pin(async move {
+        let result = connect_round(profile, identity, protector, telemetry).await;
+        match result {
+            Ok(admitted) => {
+                telemetry.finish_region_round(Some((admitted.country.as_deref(), admitted.source)));
+                Ok(admitted.connection)
+            }
+            Err(error) => {
+                telemetry.finish_region_round(None);
+                Err(error)
+            }
+        }
+    })
+}
+
+async fn connect_round(
+    profile: &Profile,
+    identity: &MasqueTlsIdentity,
+    protector: Arc<dyn SocketProtector>,
+    telemetry: &ConnectionTelemetry,
+) -> Admission {
+    {
         telemetry.set_helper_country(None);
         let Some(RegionRoute::Selection(intent)) = identity.region.as_deref() else {
             return Err(RegionError::MissingHelper.into());
@@ -309,11 +365,14 @@ pub(crate) fn connect<'a>(
             candidates: None,
         };
         let mut round = Round::new(false);
+        let source = manual_source(settings);
+        telemetry.begin_region_round(None, round.remaining, round.expires, vec![source]);
         let mut last = RegionError::HelperUnavailable;
         while let Some(deadline) = round.next_deadline()? {
             if telemetry.startup_is_cancelled() {
                 return Err(TransportError::TunnelClosed);
             }
+            telemetry.region_attempt_started();
             let generation = protector.network_generation();
             let cancel = CancellationToken::new();
             let _cancel_on_drop = cancel.clone().drop_guard();
@@ -325,6 +384,7 @@ pub(crate) fn connect<'a>(
                 generation,
                 cancel: cancel.clone(),
                 deadline,
+                source,
             };
             let mut work = Box::pin(attempt.run(&mut selection));
             let result = tokio::select! {
@@ -347,8 +407,11 @@ pub(crate) fn connect<'a>(
                 || Instant::now() >= attempt.deadline
                 || telemetry.startup_is_cancelled();
             match result {
-                Ok(connection) if !interrupted => return Ok(connection),
-                Ok((tunnel, _)) => tunnel.shutdown().await,
+                Ok(admitted) if !interrupted => return Ok(admitted),
+                Ok(Admitted {
+                    connection: (tunnel, _),
+                    ..
+                }) => tunnel.shutdown().await,
                 Err(TransportError::ExitRegion(
                     e @ (RegionError::NoNodes
                     | RegionError::DirectoryUnavailable
@@ -386,7 +449,7 @@ pub(crate) fn connect<'a>(
             }
         }
         Err(last.into())
-    })
+    }
 }
 
 impl Attempt<'_> {
@@ -402,7 +465,7 @@ impl Attempt<'_> {
         private
     }
 
-    async fn run(&self, selection: &mut Selection<'_>) -> DialResult {
+    async fn run(&self, selection: &mut Selection<'_>) -> Admission {
         let private = self.private_profile();
         let mut underlay = None;
         let network = if selection.settings.direct {
@@ -443,16 +506,21 @@ impl Attempt<'_> {
             .await
     }
 
-    async fn admit(&self, (mut tunnel, family): Connection, country: Option<&str>) -> DialResult {
-        let verified = self.verify(&mut tunnel, family, country).await;
-        if let Err(error) = verified {
-            tunnel.shutdown().await;
-            if country.is_none() && error == RegionError::Unverified {
-                return Err(RegionError::WarpUnavailable.into());
+    async fn admit(&self, (mut tunnel, family): Connection, country: Option<&str>) -> Admission {
+        match self.verify(&mut tunnel, family, country).await {
+            Ok(observed) => Ok(Admitted {
+                connection: (tunnel, family),
+                country: observed,
+                source: self.source,
+            }),
+            Err(error) => {
+                tunnel.shutdown().await;
+                if country.is_none() && error == RegionError::Unverified {
+                    return Err(RegionError::WarpUnavailable.into());
+                }
+                Err(error.into())
             }
-            return Err(error.into());
         }
-        Ok((tunnel, family))
     }
 
     async fn dial_via_helper(
@@ -581,7 +649,7 @@ impl Attempt<'_> {
         tunnel: &mut MasqueTunnel,
         family: AddressFamily,
         country: Option<&str>,
-    ) -> Result<(), RegionError> {
+    ) -> Result<Option<String>, RegionError> {
         if self.cancel.is_cancelled() || self.generation != self.protector.network_generation() {
             return Err(RegionError::Unverified);
         }

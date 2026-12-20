@@ -499,6 +499,7 @@ async fn live_saved_vpngate_handshake_without_tun() {
             status: None,
             cancellation,
             deadline: None,
+            region: None,
         },
     )
     .await

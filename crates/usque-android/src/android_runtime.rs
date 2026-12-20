@@ -650,6 +650,26 @@ async fn run(
             }
         }
     }));
+    let (region_tx, mut region_rx) = tokio::sync::watch::channel(None);
+    let region_status = Arc::clone(&status);
+    let region_cancel = cancellation.clone();
+    let _region_watch = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = region_cancel.cancelled() => break,
+                changed = region_rx.changed() => {
+                    if changed.is_err() { break; }
+                    if let Ok(mut snapshot) = region_status.lock() {
+                        if region_cancel.is_cancelled() { break; }
+                        snapshot.region = region_rx
+                            .borrow_and_update()
+                            .as_ref()
+                            .map(super::NativeRegion::from);
+                    }
+                }
+            }
+        }
+    }));
     let startup_telemetry = usque_transport::ConnectionTelemetry::default();
     let mut tunnel = {
         let startup = Box::pin(DataPlaneRuntime::start_with_vpngate_and_telemetry(
@@ -668,6 +688,7 @@ async fn run(
                     .ok()
                     .and_then(|value| *value)
                     .map(tokio::time::Instant::from_std),
+                region: Some(region_tx.clone()),
             },
             startup_telemetry.clone(),
         ));

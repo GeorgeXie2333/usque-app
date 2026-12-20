@@ -217,6 +217,59 @@ class ServiceSnapshotStateTest {
     }
 
     @Test
+    fun regionProgressCarriesOnlyKindsAndLastsUntilTheSessionStops() {
+        val snapshot = state()
+        val key = ServiceSnapshotState.WireKeys.REGION
+
+        fun region() =
+            JSONObject()
+                .put("searching", true)
+                .put("target_country", "JP")
+                .put("attempts", 2)
+                .put("max_attempts", 5)
+                .put("deadline_unix_ms", 1_800_000_000_000)
+                .put("sources", JSONArray(listOf("ipv6", "proton", "vpngate")))
+                .put("verified_country", "")
+                .put("source", "")
+        snapshot.applyNativeSnapshot(JSONObject().put("phase", "connecting_h3").put("region", region()))
+        val decoded = RegionStatusFields.decode(snapshot.wireEntries(platform())[key] as String)!!
+        assertEquals(true, decoded["searching"])
+        assertEquals("JP", decoded["target_country"])
+        assertEquals(2, decoded["attempts"])
+        assertEquals(5, decoded["max_attempts"])
+        assertEquals(1_800_000_000_000, decoded["deadline_unix_ms"])
+        assertEquals(listOf("ipv6", "proton", "vpngate"), decoded["sources"])
+        val admitted = region().put("searching", false).put("verified_country", "JP").put("source", "proton")
+        snapshot.applyNativeSnapshot(JSONObject().put("phase", "connected").put("region", admitted))
+        val connected = RegionStatusFields.decode(snapshot.wireEntries(platform())[key] as String)!!
+        assertEquals("JP", connected["verified_country"])
+        assertEquals("proton", connected["source"])
+        // Anything outside the contract is dropped as a whole.
+        for (bad in listOf(
+            region().put("target_country", "jp"),
+            region().put("verified_country", "Japan"),
+            region().put("source", "server.example"),
+            region().put("sources", JSONArray(listOf("vpngate", "vpngate"))),
+            region().put("sources", JSONArray(listOf("203.0.113.1"))),
+            region().put("attempts", 6),
+            region().put("max_attempts", 0),
+            region().put("deadline_unix_ms", -1),
+            region().put("searching", "yes"),
+        )) {
+            snapshot.applyNativeSnapshot(JSONObject().put("phase", "connected").put("region", bad))
+            assertNull(snapshot.wireEntries(platform())[key])
+        }
+        assertNull(RegionStatusFields.decode("{" + " ".repeat(4096) + "}"))
+        snapshot.applyNativeSnapshot(JSONObject().put("phase", "error").put("region", admitted))
+        assertNotNull(snapshot.wireEntries(platform())[key])
+        snapshot.applyNativeSnapshot(JSONObject().put("phase", "disconnected").put("region", admitted))
+        assertNull(snapshot.wireEntries(platform())[key])
+        snapshot.applyNativeSnapshot(JSONObject().put("phase", "connected").put("region", admitted))
+        snapshot.reset("disconnected")
+        assertNull(snapshot.regionJson)
+    }
+
+    @Test
     fun presetEndpointSourceIsObservedAllowlistedAndCleared() {
         val snapshot = state()
         for (source in listOf("preset_ipv6", "manual_ipv4_fallback")) {
@@ -537,6 +590,7 @@ class ServiceSnapshotStateTest {
                 keys.ADS_RULE_REVISION,
                 keys.ENDPOINT_SOURCE,
                 keys.REGION_HELPER_COUNTRY,
+                keys.REGION,
                 keys.DATA_PLANE,
                 keys.L4,
                 keys.VPN_GATE,
@@ -550,6 +604,8 @@ class ServiceSnapshotStateTest {
         assertEquals("data_plane", keys.DATA_PLANE)
         assertEquals("l4_json", keys.L4)
         assertEquals("vpn_gate_json", keys.VPN_GATE)
+        assertEquals("region_json", keys.REGION)
+        assertNull(wire[keys.REGION])
         assertNull(wire[keys.VPN_GATE])
         assertNull(wire[keys.SESSION_CONGESTION_CONTROL])
         assertEquals("warning", keys.WARNING)

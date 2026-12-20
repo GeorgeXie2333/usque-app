@@ -29,6 +29,40 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('a simulated Smart round reports progress, then verifies', (
+    tester,
+  ) async {
+    final engine = PreviewEngine();
+    addTearDown(engine.dispose);
+    final profile = UsqueProfile.defaultProfile();
+    await engine.saveNetworkSettings(
+      'preview-region',
+      profile.id,
+      profile.copyWith(exitRegion: const ExitRegionSettings(country: 'KR')),
+      const ['exit_region'],
+    );
+    final directory = await engine.listVpnGate();
+    expect(directory.countries.map((c) => c.code), contains('KR'));
+    final pending = engine.connect(profile);
+    await tester.pump();
+    final searching = await engine.snapshot();
+    expect(searching.phase, ConnectionPhase.connectingH3);
+    expect(searching.region?.searching, isTrue);
+    expect(searching.region?.targetCountry, 'KR');
+    expect(searching.region?.attempts, 1);
+    await tester.pump(const Duration(milliseconds: 1500));
+    expect((await engine.snapshot()).region?.attempts, 2);
+    await tester.pump(const Duration(milliseconds: 1500));
+    final connected = await pending;
+    expect(connected.isConnected, isTrue);
+    expect(connected.region?.verifiedCountry, 'KR');
+    expect(connected.region?.source, 'vpngate');
+    expect(connected.exit.countryCode, 'KR');
+    expect((await engine.disconnect()).region, isNull);
+    engine.dispose();
+    await tester.pump();
+  });
+
   testWidgets('disposal stops traffic and prevents late reconnection', (
     tester,
   ) async {

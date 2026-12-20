@@ -34,14 +34,16 @@ fn trace(body: &[u8], warp_family: Option<bool>) -> Option<Option<&str>> {
     }))
 }
 
-fn admit(body: &[u8], v6: bool, expected: Option<&str>) -> Result<(), RegionError> {
+/// Returns the location Cloudflare reported for the admitted WARP exit. It is
+/// only an observation for the local UI unless a target is required.
+fn admit(body: &[u8], v6: bool, expected: Option<&str>) -> Result<Option<String>, RegionError> {
     let location = trace(body, Some(v6)).ok_or(RegionError::Unverified)?;
     if let Some(expected) = expected
         && location.ok_or(RegionError::Unverified)? != expected
     {
         return Err(RegionError::WrongCountry);
     }
-    Ok(())
+    Ok(location.map(str::to_owned))
 }
 
 fn request(v6: bool) -> InternalRequest<'static> {
@@ -164,7 +166,7 @@ pub(crate) async fn verify(
     path: RuntimePath,
     expected: Option<&str>,
     cancel: &CancellationToken,
-) -> Result<(), RegionError> {
+) -> Result<Option<String>, RegionError> {
     let v6 = !path.ipv4_available || identity.assigned_ipv4.is_unspecified();
     if v6 && (!path.ipv6_available || identity.assigned_ipv6.is_unspecified()) {
         return Err(RegionError::Unverified);
@@ -268,7 +270,8 @@ mod tests {
         assert_eq!(trace(helper, None).flatten(), Some("CA"));
         assert_eq!(admit(helper, false, None), Err(RegionError::Unverified));
         let target = b"ip=1.1.1.1\nwarp=on\nloc=US\n";
-        assert_eq!(admit(target, false, None), Ok(()));
+        assert_eq!(admit(target, false, None), Ok(Some("US".into())));
+        assert_eq!(admit(target, false, Some("US")), Ok(Some("US".into())));
         assert_eq!(
             admit(target, false, Some("CA")),
             Err(RegionError::WrongCountry)
@@ -276,7 +279,7 @@ mod tests {
         for location in ["", "loc=XX\n", "loc=us\n", "loc=US\nloc=CA\n"] {
             let body = format!("ip=1.1.1.1\nwarp=plus\n{location}");
             assert_eq!(trace(body.as_bytes(), None).flatten(), None);
-            assert_eq!(admit(body.as_bytes(), false, None), Ok(()));
+            assert_eq!(admit(body.as_bytes(), false, None), Ok(None));
             assert_eq!(
                 admit(body.as_bytes(), false, Some("US")),
                 Err(RegionError::Unverified)

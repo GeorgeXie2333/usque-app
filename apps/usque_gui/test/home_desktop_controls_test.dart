@@ -22,6 +22,7 @@ class _ControlsEngine extends FakeEngineClient {
   NetworkSettingsApplyStatus applyStatus = NetworkSettingsApplyStatus.deferred;
   String? applyError;
   bool chainAvailable = true;
+  bool exitRegion = false;
 
   @override
   Future<EngineCapabilities?> getCapabilities() async => EngineCapabilities(
@@ -35,6 +36,7 @@ class _ControlsEngine extends FakeEngineClient {
     chainProtonVpn: chainAvailable,
     chainHttpProxy: chainAvailable,
     chainSocks5Proxy: chainAvailable,
+    exitRegion: exitRegion,
   );
 
   @override
@@ -245,6 +247,51 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.windows),
     );
   }
+
+  testWidgets(
+    'chain shortcut asks before replacing an active WARP exit region',
+    (tester) async {
+      final engine = _ControlsEngine()..exitRegion = true;
+      const selection = ChainExitSettings(
+        source: ChainSource.socks5Proxy,
+        profileId: 'saved-profile',
+        revision: 'revision-1',
+      );
+      const region = ExitRegionSettings(country: 'JP');
+      final app = await _app(
+        tester,
+        engine,
+        width: 420,
+        profile: UsqueProfile.defaultProfile().copyWith(
+          chainExit: selection,
+          exitRegion: region,
+        ),
+      );
+      final hint = find.byKey(const ValueKey('home-chain-region-hint'));
+      expect(
+        tester.widget<Text>(hint).data,
+        app.strings.get('region_chain_hint'),
+      );
+      await tester.tap(_toggle('chain-proxy'));
+      await tester.pumpAndSettle();
+      expect(find.text(app.strings.get('region_disable')), findsOneWidget);
+      await tester.tap(find.text(app.strings.get('cancel')));
+      await tester.pumpAndSettle();
+      expect(engine.edits, isEmpty);
+      expect(app.activeProfile.regionEnabled, isTrue);
+
+      await tester.tap(_toggle('chain-proxy'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('region-confirm')));
+      await tester.pumpAndSettle();
+      expect(engine.edits.single.$2, ['exit_region', 'chain_exit']);
+      expect(app.activeProfile.exitRegion, region.withEnabled(false));
+      expect(app.activeProfile.chainExit, selection.copyWith(enabled: true));
+      expect(hint, findsNothing);
+      expect(engine.calls, isNot(contains('connect')));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
 
   for (final legacy in [false, true]) {
     testWidgets(

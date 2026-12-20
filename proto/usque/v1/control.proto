@@ -694,6 +694,28 @@ message ConnectionSnapshot {
   // Manual regional connections only. Present but empty when the helper
   // did not provide a location. Never copied into the persistent profile.
   optional string region_helper_country = 25;
+  // Regional connections only. Never copied into the persistent profile.
+  RegionStatus region = 26;
+}
+
+// WARP exit region progress for the local UI. Source kinds only: no server
+// address, hostname, identifier, credential or account.
+message RegionStatus {
+  // A round is choosing and verifying a helper.
+  bool searching = 1;
+  // Smart target. Empty for a manual helper.
+  string target_country = 2;
+  // Helpers started in this round, and the round's limit.
+  uint32 attempts = 3;
+  uint32 max_attempts = 4;
+  // Wall-clock end of the current round.
+  uint64 deadline_unix_ms = 5;
+  // ipv6, proton, vpngate, openvpn, wireguard or socks5.
+  repeated string sources = 6;
+  // After admission: the WARP exit country Cloudflare reported, if any.
+  string verified_country = 7;
+  // After admission: the kind of source whose helper was admitted.
+  string source = 8;
 }
 
 // No destinations, DNS content, connection IDs, or credential material.

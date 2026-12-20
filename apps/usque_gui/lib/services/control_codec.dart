@@ -3390,6 +3390,42 @@ _StructuredEngineError _decodeError(_ProtoReader reader) {
   return _StructuredEngineError(code, message, retryable);
 }
 
+/// The same allowlisted shape as the Android bridge, validated once by
+/// [RegionStatus.fromMap].
+Map<String, Object?> _decodeRegion(_ProtoReader reader) {
+  final region = <String, Object?>{
+    'searching': false,
+    'attempts': 0,
+    'max_attempts': 0,
+    'deadline_unix_ms': 0,
+  };
+  final sources = <String>[];
+  while (!reader.isDone) {
+    final field = reader.field();
+    switch (field.number) {
+      case 1:
+        region['searching'] = reader.varint(field) != 0;
+      case 2:
+        region['target_country'] = reader.string(field);
+      case 3:
+        region['attempts'] = reader.varint(field);
+      case 4:
+        region['max_attempts'] = reader.varint(field);
+      case 5:
+        region['deadline_unix_ms'] = reader.varint(field);
+      case 6:
+        sources.add(reader.string(field));
+      case 7:
+        region['verified_country'] = reader.string(field);
+      case 8:
+        region['source'] = reader.string(field);
+      default:
+        reader.skip(field);
+    }
+  }
+  return region..['sources'] = sources;
+}
+
 EngineSnapshot _decodeSnapshot(_ProtoReader reader) {
   var vpnGate = const VpnGateStatus();
   var chainExit = const ChainExitStatus();
@@ -3400,6 +3436,7 @@ EngineSnapshot _decodeSnapshot(_ProtoReader reader) {
   var adsRuleRevision = '';
   String? endpointSource;
   String? regionHelperCountry;
+  RegionStatus? region;
   var phase = ConnectionPhase.error;
   String? transport;
   String? family;
@@ -3422,6 +3459,8 @@ EngineSnapshot _decodeSnapshot(_ProtoReader reader) {
   while (!reader.isDone) {
     final field = reader.field();
     switch (field.number) {
+      case 26:
+        region = RegionStatus.fromMap(_decodeRegion(reader.message(field)));
       case 25:
         regionHelperCountry = reader.string(field);
       case 24:
@@ -3508,6 +3547,7 @@ EngineSnapshot _decodeSnapshot(_ProtoReader reader) {
     adsRuleRevision: adsRuleRevision,
     endpointSource: endpointSource,
     regionHelperCountry: regionHelperCountry,
+    region: region,
     phase: phase,
     sessionCongestionControl: sessionCongestionControl,
     dataPlane: dataPlane,

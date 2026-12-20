@@ -566,6 +566,68 @@ class AppController extends ChangeNotifier {
   bool get regionSetupComplete =>
       _preferences?.getBool('exit_region_setup_complete') ?? false;
 
+  static const _recentRegionsKey = 'exit_region_recent';
+  static const _regionNoticeKey = 'exit_region_notice_seen';
+
+  /// Smart countries whose WARP exit was verified, newest first. Local UI
+  /// history only: cleared with app data and never exported.
+  List<String> get recentRegions =>
+      _preferences?.getStringList(_recentRegionsKey) ?? const <String>[];
+
+  /// The one-time explanation that Smart may contact several helper sources.
+  bool get regionNoticeSeen => _preferences?.getBool(_regionNoticeKey) ?? false;
+
+  Future<void> acknowledgeRegionNotice() async {
+    if (regionNoticeSeen) return;
+    try {
+      await _writeOnboardingPreference(
+        (preferences) => preferences.setBool(_regionNoticeKey, true),
+      );
+    } on Object {
+      // Explaining again next time is harmless.
+    }
+  }
+
+  Future<void> _rememberRegion(String code) async {
+    final recent = recentRegions;
+    if (recent.isNotEmpty && recent.first == code) return;
+    final next = [code, ...recent.where((c) => c != code)].take(5).toList();
+    try {
+      await _writeOnboardingPreference(
+        (preferences) => preferences.setStringList(_recentRegionsKey, next),
+      );
+    } on Object {
+      // History is a convenience; the selection itself is already saved.
+    }
+  }
+
+  /// Records a Smart country once the engine has verified its exit. Older
+  /// engines report no verification, so a connected Smart session counts.
+  void _observeRegion(EngineSnapshot previous, EngineSnapshot value) {
+    if (!value.isConnected || !initialized) return;
+    final region = value.region;
+    final String? code;
+    if (region != null) {
+      code =
+          !region.searching &&
+              region.targetCountry.isNotEmpty &&
+              region.verifiedCountry == region.targetCountry
+          ? region.targetCountry
+          : null;
+      if (code == null || previous.region == region && previous.isConnected) {
+        return;
+      }
+    } else {
+      if (previous.isConnected) return;
+      final applied = networkSettings.state?.appliedProfile ?? activeProfile;
+      final settings = applied.exitRegion;
+      code = settings != null && settings.enabled && settings.automatic
+          ? settings.country
+          : null;
+    }
+    if (code != null && code.isNotEmpty) unawaited(_rememberRegion(code));
+  }
+
   Future<void> rememberRegionSetup() async {
     if (regionSetupComplete) return;
     try {
@@ -831,7 +893,9 @@ class AppController extends ChangeNotifier {
       endpointSubscriptions.invalidateProbeResults();
     }
     final banner = _connectionBanner(value);
+    final previous = _snapshot;
     _snapshot = value;
+    _observeRegion(previous, value);
     if (value.isConnected || value.phase == ConnectionPhase.disconnected) {
       _proxyCleanupIntent = null;
       if (_lastErrorFromConnection) lastError = null;

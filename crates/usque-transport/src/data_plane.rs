@@ -53,6 +53,9 @@ pub struct VpnGateStart {
     /// Cancels startup only; the established OpenVPN worker owns its lifetime.
     pub cancellation: CancellationToken,
     pub deadline: Option<Instant>,
+    /// Receives WARP exit region progress for this connection, from its first
+    /// round through later recovery rounds.
+    pub region: Option<crate::RegionSink>,
 }
 pub type ChainExitStart = VpnGateStart;
 struct StartupContext {
@@ -514,9 +517,13 @@ impl DataPlaneRuntime {
             status,
             cancellation,
             deadline,
+            region,
         } = gate;
         if continuous {
             telemetry.enable_continuous_connection();
+        }
+        if let Some(region) = region {
+            telemetry.attach_region_sink(region);
         }
         let overall_deadline = deadline
             .unwrap_or_else(|| Instant::now() + usque_core::endpoint_connection_budget(profile));
@@ -657,6 +664,7 @@ impl DataPlaneRuntime {
                         status: status.clone(),
                         cancellation: cancellation.clone(),
                         deadline: Some(deadline),
+                        region: None,
                     },
                 )
                 .await
@@ -738,6 +746,7 @@ impl DataPlaneRuntime {
             status,
             cancellation,
             deadline,
+            region: _,
         } = gate;
         let selected = selected.ok_or(TransportError::VpnGate(GateFailure::Configuration))?;
         let (server, prepared) = selected;
@@ -958,6 +967,7 @@ impl DataPlaneRuntime {
                             status: Some(status.clone()),
                             cancellation: cancellation.clone(),
                             deadline: self.activation_deadline,
+                            region: None,
                         },
                     ))
                     .await

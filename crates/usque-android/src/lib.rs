@@ -4080,6 +4080,8 @@ struct NativeSnapshot {
     endpoint_source: Option<usque_core::EndpointSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     region_helper_country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<NativeRegion>,
     upload_bytes_per_second: u64,
     downloaded_bytes: u64,
     uploaded_bytes: u64,
@@ -4104,12 +4106,44 @@ struct NativeSnapshot {
     network_quality: Option<serde_json::Value>,
 }
 
+/// WARP exit region progress for the Android UI. Source kinds only: never a
+/// server address, name, identifier, credential or account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct NativeRegion {
+    searching: bool,
+    target_country: String,
+    attempts: u32,
+    max_attempts: u32,
+    deadline_unix_ms: u64,
+    sources: Vec<&'static str>,
+    verified_country: String,
+    source: &'static str,
+}
+
+#[cfg(any(test, target_os = "android"))]
+impl From<&usque_transport::RegionProgress> for NativeRegion {
+    fn from(region: &usque_transport::RegionProgress) -> Self {
+        Self {
+            searching: region.searching,
+            target_country: region.target_country.clone(),
+            attempts: region.attempts,
+            max_attempts: region.max_attempts,
+            deadline_unix_ms: region.deadline_unix_ms,
+            sources: region.sources.clone(),
+            verified_country: region.verified_country.clone(),
+            source: region.source,
+        }
+    }
+}
+
 impl NativeSnapshot {
     #[cfg(any(test, target_os = "android"))]
     fn finish_runtime(&mut self, mut gate: usque_core::vpngate::GateStatus) {
         use usque_core::vpngate::{GateFailure, GateFailureSource, GateStage};
         self.ads_rule_revision.clear();
         self.region_helper_country = None;
+        self.region = None;
         self.active_frontends.clear();
         self.active_listeners.clear();
         self.final_network = None;
@@ -4149,6 +4183,7 @@ impl NativeSnapshot {
             address_family: None,
             endpoint_source: None,
             region_helper_country: None,
+            region: None,
             download_bytes_per_second: 0,
             upload_bytes_per_second: 0,
             downloaded_bytes: 0,

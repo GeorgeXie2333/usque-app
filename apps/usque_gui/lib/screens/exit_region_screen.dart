@@ -3,10 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../core/app_strings.dart';
 import '../core/chain_strings.dart';
 import '../core/country_strings.dart';
-import '../core/iso_countries.dart';
 import '../core/proton_strings.dart';
+import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
 import '../state/exit_region_sources.dart';
@@ -14,6 +15,7 @@ import '../state/scenario_gate_leases.dart';
 import '../widgets/common.dart';
 import '../widgets/country_flag.dart';
 import '../widgets/exit_region.dart';
+import '../widgets/home/home_exit_location.dart';
 import '../widgets/proton_vpn_panel.dart';
 import '../widgets/save_changes_bar.dart';
 import '../widgets/tv_text_input.dart';
@@ -38,6 +40,8 @@ class ExitRegionScreen extends StatefulWidget {
 }
 
 typedef RegionChoice = ({UsqueProfile profile, ScenarioGateLease? lease});
+
+enum _Mode { off, smart, manual }
 
 class _ExitRegionScreenState extends State<ExitRegionScreen> {
   AppController get app => widget.controller;
@@ -137,6 +141,86 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
           _custom != null &&
           _custom!.source != ChainSource.protonVpn &&
           _direct,
+    );
+  }
+
+  _Mode get _mode => !_enabled
+      ? _Mode.off
+      : _manual
+      ? _Mode.manual
+      : _Mode.smart;
+
+  /// Details of the selected mode line up with its title.
+  static const _nested = EdgeInsetsDirectional.fromSTEB(56, 0, 8, 8);
+
+  Widget _modeTile(
+    _Mode mode, {
+    required String key,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) => Padding(
+    padding: RowInsets.tile,
+    child: RadioListTile<_Mode>(
+      key: ValueKey(key),
+      value: mode,
+      enabled: !_busy,
+      contentPadding: EdgeInsets.zero,
+      controlAffinity: ListTileControlAffinity.trailing,
+      secondary: Icon(icon),
+      title: Text(title),
+      subtitle: Text(subtitle),
+    ),
+  );
+
+  /// The exit of the current connection, shown only for the saved region.
+  Widget? _status(AppStrings s) {
+    final snapshot = app.snapshot;
+    if (_scene || !snapshot.isConnected || _saved?.enabled != true) {
+      return null;
+    }
+    final view = ExitLocationView.of(app);
+    final source = snapshot.region?.source ?? '';
+    final details = [
+      ?view.detail,
+      if (source.isNotEmpty)
+        s.get('region_via').replaceAll('{source}', regionSourceLabel(source)),
+    ];
+    return ContentGroup(
+      title: s.get('region_current'),
+      children: [
+        Padding(
+          key: const ValueKey('region-current-exit'),
+          padding: RowInsets.row,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CountryFlag(countryCode: view.countryCode),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      [view.label, ?view.badge].join(' · '),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    for (final line in details) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        line,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -335,21 +419,10 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     final strings = app.strings;
     final intent = app.connectionIntent;
     final region = _value;
-    final switchExit = _enabled && _base.chainEnabled;
     // Edge DNS on CONNECT-IP needs the retained proxy. Offer an explicit
     // return to that proxy instead of silently overwriting the DNS preference.
-    final restoreProxy =
-        !_enabled &&
-        _base.dataPlane != DataPlaneMode.l4Proxy &&
-        _base.proxy.dnsMode == ProxyDnsMode.edgeResolved &&
-        _base.chainExit?.source.isProxy == true;
-    final warnings = <String>[
-      if (switchExit) replaceChainHint(strings),
-      if (restoreProxy) strings.get('region_disable'),
-      if (_enabled && !_scene) regionRuntimeHint(strings, _base),
-      if (_enabled && region?.direct == true)
-        strings.get('region_direct_warning'),
-    ];
+    // Changing only the country keeps the temporary transport in effect.
+    final warnings = regionChangeNotices(app, _base, region, scene: _scene);
     if (warnings.isNotEmpty &&
         !await confirmExitChange(context, strings, warnings.join('\n\n'))) {
       return;
@@ -364,13 +437,8 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
         _error = strings.get('region_changed');
         return;
       }
-      final next = _base.copyWith(
-        exitRegion: region,
-        chainExit: switchExit || restoreProxy
-            ? _base.chainExit?.copyWith(enabled: restoreProxy)
-            : null,
-        vpnGate: switchExit ? _base.vpnGate.copyWith(enabled: false) : null,
-      );
+      final change = regionChange(_base, region);
+      final next = change.profile;
       if (_scene) {
         final lease = region?.node == null ? null : _lease;
         if (identical(lease, _owned)) _owned = null;
@@ -402,13 +470,8 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
           unawaited(ScenarioGateLeases.of(app).release(previous));
         }
       }
-      final saved = await app.saveNetwork(
-        next,
-        changedFields: [
-          'exit_region',
-          if (switchExit || restoreProxy) ...['vpn_gate', 'chain_exit'],
-        ],
-      );
+      if (region?.enabled == true) unawaited(app.acknowledgeRegionNotice());
+      final saved = await app.saveNetwork(next, changedFields: change.fields);
       if (!mounted) return;
       if (!saved) {
         _error = app.lastError ?? strings.get('gate_save_error');
@@ -479,117 +542,113 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
         child: PanelStack(
           spacing: 28,
           children: [
-            RowTileTheme(
-              child: Padding(
-                padding: RowInsets.tile,
-                child: SwitchListTile.adaptive(
-                  key: const ValueKey('region-toggle'),
-                  contentPadding: EdgeInsets.zero,
-                  secondary: const Icon(LucideIcons.mapPin),
-                  title: Text(s.get('region_title')),
-                  subtitle: Text(
-                    s.get(_manual ? 'region_manual_hint' : 'region_strict'),
-                  ),
-                  value: _enabled,
-                  onChanged: _busy
-                      ? null
-                      : (v) => setState(() {
-                          _enabled = v;
-                          _error = null;
-                        }),
-                ),
-              ),
-            ),
-            if (_enabled) ...[
-              ContentGroup(
-                title: s.get('region_helper'),
-                children: [
-                  Padding(
-                    padding: RowInsets.row,
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
+            ?_status(s),
+            ContentGroup(
+              title: s.get('region_mode'),
+              children: [
+                RowTileTheme(
+                  child: RadioGroup<_Mode>(
+                    groupValue: _mode,
+                    onChanged: (mode) {
+                      if (_busy || mode == null) return;
+                      setState(() {
+                        _enabled = mode != _Mode.off;
+                        if (_enabled) _manual = mode == _Mode.manual;
+                        _error = null;
+                      });
+                    },
+                    child: Column(
                       children: [
-                        for (final manual in [false, true])
-                          ChoiceChip(
-                            key: ValueKey(
-                              manual ? 'region-manual' : 'region-auto',
-                            ),
-                            label: Text(
-                              manual ? s.get('region_manual') : 'Smart',
-                            ),
-                            selected: _manual == manual,
-                            onSelected: _busy
-                                ? null
-                                : (_) => setState(() {
-                                    _manual = manual;
-                                    _error = null;
-                                  }),
+                        _modeTile(
+                          _Mode.off,
+                          key: 'region-off',
+                          icon: LucideIcons.globe,
+                          title: s.get('region_default'),
+                          subtitle: s.get('region_default_hint'),
+                        ),
+                        _modeTile(
+                          _Mode.smart,
+                          key: 'region-auto',
+                          icon: LucideIcons.mapPin,
+                          title: s.get('region_smart'),
+                          subtitle: s.get('region_strict'),
+                        ),
+                        if (_mode == _Mode.smart) ...[
+                          LinkRow(
+                            key: const ValueKey('region-country'),
+                            icon: LucideIcons.flag,
+                            title: _country == null
+                                ? s.get('region_choose')
+                                : s.countryName(_country),
+                            value: _country,
+                            padding: _nested,
+                            onTap: _busy ? null : _chooseCountry,
                           ),
+                          Padding(
+                            padding: _nested,
+                            child: HintText(s.get('region_automatic')),
+                          ),
+                        ],
+                        _modeTile(
+                          _Mode.manual,
+                          key: 'region-manual',
+                          icon: LucideIcons.server,
+                          title: s.get('region_manual_mode'),
+                          subtitle: s.get('region_manual_hint'),
+                        ),
+                        if (_mode == _Mode.manual) ...[
+                          LinkRow(
+                            key: const ValueKey('region-node'),
+                            icon: LucideIcons.server,
+                            title: s.get('region_helper'),
+                            subtitle: helperLabel,
+                            padding: _nested,
+                            details:
+                                !_scene &&
+                                    !_dirty &&
+                                    app.snapshot.isConnected &&
+                                    app.snapshot.regionHelperCountry != null
+                                ? Text(
+                                    observedHelperLabel(
+                                      s,
+                                      app.snapshot.regionHelperCountry!,
+                                    ),
+                                  )
+                                : null,
+                            onTap: _busy ? null : _chooseHelper,
+                          ),
+                          if (source == ChainSource.socks5Proxy)
+                            Padding(
+                              padding: _nested,
+                              child: HintText(s.get('region_socks')),
+                            ),
+                          if (source != null && source != ChainSource.protonVpn)
+                            Padding(
+                              padding: _nested,
+                              child: SwitchListTile.adaptive(
+                                key: const ValueKey('region-direct'),
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(s.get('region_direct')),
+                                subtitle: Text(s.get('region_direct_warning')),
+                                value: _direct,
+                                onChanged: _busy
+                                    ? null
+                                    : (v) => setState(() => _direct = v),
+                              ),
+                            ),
+                        ],
                       ],
                     ),
                   ),
-                  if (!_manual) ...[
-                    LinkRow(
-                      key: const ValueKey('region-country'),
-                      icon: LucideIcons.globe,
-                      title: _country == null
-                          ? s.get('region_choose')
-                          : s.countryName(_country),
-                      value: _country,
-                      onTap: _busy ? null : _chooseCountry,
-                    ),
-                    Padding(
-                      padding: RowInsets.row,
-                      child: HintText(s.get('region_automatic')),
-                    ),
-                  ],
-                  if (_manual)
-                    LinkRow(
-                      key: const ValueKey('region-node'),
-                      icon: LucideIcons.server,
-                      title: s.get('region_helper'),
-                      subtitle: helperLabel,
-                      details:
-                          !_scene &&
-                              !_dirty &&
-                              app.snapshot.isConnected &&
-                              app.snapshot.regionHelperCountry != null
-                          ? Text(
-                              observedHelperLabel(
-                                s,
-                                app.snapshot.regionHelperCountry!,
-                              ),
-                            )
-                          : null,
-                      onTap: _busy ? null : _chooseHelper,
-                    ),
-                  if (_manual && source == ChainSource.socks5Proxy)
-                    Padding(
-                      padding: RowInsets.row,
-                      child: HintText(s.get('region_socks')),
-                    ),
-                  if (_manual &&
-                      source != null &&
-                      source != ChainSource.protonVpn)
-                    RowTileTheme(
-                      child: Padding(
-                        padding: RowInsets.tile,
-                        child: SwitchListTile.adaptive(
-                          key: const ValueKey('region-direct'),
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(s.get('region_direct')),
-                          subtitle: Text(s.get('region_direct_warning')),
-                          value: _direct,
-                          onChanged: _busy
-                              ? null
-                              : (v) => setState(() => _direct = v),
-                        ),
-                      ),
-                    ),
-                ],
+                ),
+              ],
+            ),
+            // Only differences from the saved transport need explaining.
+            if (_enabled && regionTransportChanges(s, _base).isNotEmpty) ...[
+              HintText(
+                regionRuntimeHint(s, _base),
+                key: const ValueKey('region-transport-hint'),
               ),
-              HintText(regionRuntimeHint(s, _base)),
             ],
             _sourceGroup(setup: false),
           ],
@@ -635,24 +694,50 @@ class _CountryPickerState extends State<_CountryPicker> {
   @override
   Widget build(BuildContext context) {
     final s = sources.app.strings;
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
     final totals = sources.totals();
-    final query = _search.text.trim().toLowerCase();
-    final countries = kIsoCountries
-        .where((c) => totals.containsKey(c.code))
-        .where(
-          (c) =>
-              query.isEmpty ||
-              c.code.toLowerCase().contains(query) ||
-              c.name.toLowerCase().contains(query) ||
-              s.countryName(c.code).toLowerCase().contains(query),
-        )
-        .toList();
-    countries.sort((a, b) {
-      if (a.code == b.code) return 0;
-      final byCount = totals[b.code]!.compareTo(totals[a.code]!);
-      if (byCount != 0) return byCount;
-      return s.countryName(a.code).compareTo(s.countryName(b.code));
-    });
+    final countries = sources.rankedCountries(s, query: _search.text);
+    // Verified Smart exits, while they still have eligible servers.
+    final recent = _search.text.trim().isEmpty
+        ? sources.app.recentRegions.where(totals.containsKey).toList()
+        : const <String>[];
+    Widget heading(String text) => Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(16, 16, 16, 4),
+      child: Semantics(
+        header: true,
+        child: Text(
+          text,
+          style: theme.textTheme.titleSmall?.copyWith(color: muted),
+        ),
+      ),
+    );
+    Widget row(String code, {required String keyPrefix}) {
+      final selected = code == widget.selected;
+      return ListTile(
+        key: ValueKey('$keyPrefix-$code'),
+        selected: selected,
+        leading: CountryFlag(countryCode: code),
+        title: Text(s.countryName(code)),
+        subtitle: Text("$code · ${sources.sourcesFor(code).join(' · ')}"),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '${totals[code]}',
+              style: UsqueTheme.readout(context, size: 13, color: muted),
+            ),
+            const SizedBox(width: 12),
+            Icon(
+              selected ? LucideIcons.circleDot : LucideIcons.circle,
+              size: 18,
+            ),
+          ],
+        ),
+        onTap: () => Navigator.pop(context, code),
+      );
+    }
+
     return SubPage(
       title: s.get('gate_country'),
       backLabel: s.get('back'),
@@ -692,30 +777,25 @@ class _CountryPickerState extends State<_CountryPicker> {
               ),
             ),
           ),
+        if (recent.isNotEmpty) ...[
+          SliverToBoxAdapter(child: heading(s.get('region_recent'))),
+          SliverList.list(
+            children: [
+              for (final code in recent) row(code, keyPrefix: 'region-recent'),
+            ],
+          ),
+          SliverToBoxAdapter(child: heading(s.get('region_all'))),
+        ],
         SliverList.builder(
           itemCount: countries.length,
           findChildIndexCallback: (key) {
             final index = countries.indexWhere(
-              (c) => key == ValueKey('region-country-${c.code}'),
+              (code) => key == ValueKey('region-country-$code'),
             );
             return index < 0 ? null : index;
           },
-          itemBuilder: (context, i) {
-            final code = countries[i].code;
-            final selected = code == widget.selected;
-            return ListTile(
-              key: ValueKey('region-country-$code'),
-              selected: selected,
-              leading: CountryFlag(countryCode: code),
-              title: Text('${s.countryName(code)} (${totals[code]})'),
-              subtitle: Text("$code · ${sources.sourcesFor(code).join(' · ')}"),
-              trailing: Icon(
-                selected ? LucideIcons.circleDot : LucideIcons.circle,
-                size: 18,
-              ),
-              onTap: () => Navigator.pop(context, code),
-            );
-          },
+          itemBuilder: (context, i) =>
+              row(countries[i], keyPrefix: 'region-country'),
         ),
       ],
     );

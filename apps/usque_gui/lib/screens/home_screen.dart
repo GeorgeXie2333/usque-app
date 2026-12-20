@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/app_strings.dart';
@@ -8,6 +9,9 @@ import '../models/app_models.dart';
 import '../state/app_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/controller_selector.dart';
+import '../widgets/desktop_shortcuts.dart';
+import '../widgets/exit_region.dart';
+import '../widgets/exit_region_picker.dart';
 import '../widgets/home/home_details.dart';
 import '../widgets/home/home_hero.dart';
 import '../widgets/home/home_local_proxies.dart';
@@ -101,18 +105,24 @@ class HomeScreen extends StatelessWidget {
         ),
       );
     }
-    return PageFrame(
-      title: strings.get('home'),
-      showHeading:
-          defaultTargetPlatform != TargetPlatform.windows &&
-          defaultTargetPlatform != TargetPlatform.macOS,
-      fillViewport: true,
-      child: SetupEntranceTransition(
-        child: _DesktopHome(
-          controller: controller,
-          strings: strings,
-          header: [notice, errorSlot],
-          onOpenChainProxy: onOpenChainProxy ?? openChainProxy,
+    // Cmd/Ctrl+L opens the exit region picker, like the location row.
+    return PageShortcut(
+      activator: primaryDesktopShortcut(LogicalKeyboardKey.keyL),
+      // The picker itself does nothing for engines without exit regions.
+      onInvoke: () => showExitRegionPicker(context, controller),
+      child: PageFrame(
+        title: strings.get('home'),
+        showHeading:
+            defaultTargetPlatform != TargetPlatform.windows &&
+            defaultTargetPlatform != TargetPlatform.macOS,
+        fillViewport: true,
+        child: SetupEntranceTransition(
+          child: _DesktopHome(
+            controller: controller,
+            strings: strings,
+            header: [notice, errorSlot],
+            onOpenChainProxy: onOpenChainProxy ?? openChainProxy,
+          ),
         ),
       ),
     );
@@ -337,35 +347,73 @@ class _ErrorSlot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ControllerSelector<({String? error, bool failed})>(
+    return ControllerSelector<({String? error, bool failed, bool region})>(
       controller: controller,
       active: (controller) => controller.section == AppSection.home,
       selector: (controller) => (
         error: controller.lastError,
         failed: controller.snapshot.phase == ConnectionPhase.error,
+        region:
+            controller.engineCapabilities?.exitRegion == true &&
+            controller.activeProfile.regionEnabled &&
+            (controller.snapshot.failure?.sanitizedDetail?.startsWith(
+                  'exit_region_',
+                ) ??
+                false),
       ),
-      builder: (context, view) => BannerSlot(
-        child: view.error == null
-            ? null
-            : WarningBanner(
-                // The connection heading already names a failed connection.
-                // Other operations share this slot and get a neutral title.
-                title: view.failed ? null : strings.get('error_generic'),
-                message: view.error!,
-                danger: true,
-                onDismiss: controller.clearError,
-                // A failed connection gets a next step beyond Retry; other
-                // operations sharing this slot report their own outcome.
-                action: view.failed && onOpenDiagnostics != null
-                    ? TextButton.icon(
-                        key: const ValueKey('home-error-diagnostics'),
-                        onPressed: onOpenDiagnostics,
-                        icon: const Icon(LucideIcons.stethoscope),
-                        label: Text(strings.get('diag_start')),
-                      )
-                    : null,
-              ),
-      ),
+      builder: (context, view) {
+        final diagnose = view.failed && onOpenDiagnostics != null
+            ? TextButton.icon(
+                key: const ValueKey('home-error-diagnostics'),
+                onPressed: onOpenDiagnostics,
+                icon: const Icon(LucideIcons.stethoscope),
+                label: Text(strings.get('diag_start')),
+              )
+            : null;
+        // A region that could not be reached or verified is fixed by
+        // choosing again, never by silently leaving the requested country.
+        final region = view.failed && view.region
+            ? Wrap(
+                spacing: UsqueSpace.xs,
+                runSpacing: UsqueSpace.xxs,
+                children: [
+                  TextButton.icon(
+                    key: const ValueKey('home-error-region-change'),
+                    onPressed: () => showExitRegionPicker(context, controller),
+                    icon: const Icon(LucideIcons.mapPin),
+                    label: Text(strings.get('region_change')),
+                  ),
+                  TextButton.icon(
+                    key: const ValueKey('home-error-region-default'),
+                    onPressed: () async {
+                      if (await applyQuickRegion(context, controller, null) &&
+                          context.mounted) {
+                        await controller.retry();
+                      }
+                    },
+                    icon: const Icon(LucideIcons.globe),
+                    label: Text(strings.get('region_clear_retry')),
+                  ),
+                  ?diagnose,
+                ],
+              )
+            : null;
+        return BannerSlot(
+          child: view.error == null
+              ? null
+              : WarningBanner(
+                  // The connection heading already names a failed connection.
+                  // Other operations share this slot and get a neutral title.
+                  title: view.failed ? null : strings.get('error_generic'),
+                  message: view.error!,
+                  danger: true,
+                  onDismiss: controller.clearError,
+                  // A failed connection gets a next step beyond Retry; other
+                  // operations sharing this slot report their own outcome.
+                  action: region ?? diagnose,
+                ),
+        );
+      },
     );
   }
 }

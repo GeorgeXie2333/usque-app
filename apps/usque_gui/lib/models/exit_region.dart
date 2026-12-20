@@ -105,3 +105,132 @@ class ExitRegionSettings {
   @override
   int get hashCode => Object.hash(enabled, country, node, custom, direct);
 }
+
+/// WARP exit region progress reported by the engine for one connection.
+///
+/// Source kinds only: never a server address, name, identifier, credential
+/// or account. A searching round has no verified country yet.
+@immutable
+class RegionStatus {
+  const RegionStatus({
+    this.searching = false,
+    this.targetCountry = '',
+    this.attempts = 0,
+    this.maxAttempts = 0,
+    this.deadline,
+    this.sources = const <String>[],
+    this.verifiedCountry = '',
+    this.source = '',
+  });
+
+  /// A round is choosing and verifying a helper.
+  final bool searching;
+
+  /// Smart target. Empty for a manual helper.
+  final String targetCountry;
+  final int attempts;
+  final int maxAttempts;
+
+  /// Wall-clock end of the current round.
+  final DateTime? deadline;
+
+  /// Kinds taking part in the round, from [kinds].
+  final List<String> sources;
+
+  /// The WARP exit country Cloudflare reported at admission, if any.
+  final String verifiedCountry;
+
+  /// The kind of source whose helper was admitted.
+  final String source;
+
+  static const kinds = {
+    'ipv6',
+    'proton',
+    'vpngate',
+    'openvpn',
+    'wireguard',
+    'socks5',
+  };
+  static final _country = RegExp(r'^[A-Z]{2}$');
+
+  /// Null for anything outside the contract rather than a partial status.
+  static RegionStatus? fromMap(Object? value) {
+    if (value is! Map) return null;
+    bool code(Object? c) =>
+        c == null || c == '' || c is String && _country.hasMatch(c);
+    final searching = value['searching'];
+    final target = value['target_country'];
+    final verified = value['verified_country'];
+    final attempts = value['attempts'] ?? 0;
+    final max = value['max_attempts'];
+    final deadline = value['deadline_unix_ms'] ?? 0;
+    final source = value['source'] ?? '';
+    final sources = value['sources'] ?? const <Object?>[];
+    if (searching is! bool ||
+        !code(target) ||
+        !code(verified) ||
+        attempts is! int ||
+        max is! int ||
+        max < 1 ||
+        max > 16 ||
+        attempts < 0 ||
+        attempts > max ||
+        deadline is! int ||
+        deadline < 0 ||
+        source is! String ||
+        source.isNotEmpty && !kinds.contains(source) ||
+        sources is! List ||
+        sources.length > kinds.length ||
+        sources.any((kind) => kind is! String || !kinds.contains(kind)) ||
+        sources.toSet().length != sources.length) {
+      return null;
+    }
+    return RegionStatus(
+      searching: searching,
+      targetCountry: target as String? ?? '',
+      attempts: attempts,
+      maxAttempts: max,
+      deadline: deadline == 0
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(deadline, isUtc: true),
+      sources: List.unmodifiable(sources.cast<String>()),
+      verifiedCountry: verified as String? ?? '',
+      source: source,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+    'searching': searching,
+    'target_country': targetCountry,
+    'attempts': attempts,
+    'max_attempts': maxAttempts,
+    'deadline_unix_ms': deadline?.millisecondsSinceEpoch ?? 0,
+    'sources': sources,
+    'verified_country': verifiedCountry,
+    'source': source,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is RegionStatus &&
+      searching == other.searching &&
+      targetCountry == other.targetCountry &&
+      attempts == other.attempts &&
+      maxAttempts == other.maxAttempts &&
+      deadline == other.deadline &&
+      listEquals(sources, other.sources) &&
+      verifiedCountry == other.verifiedCountry &&
+      source == other.source;
+
+  @override
+  int get hashCode => Object.hash(
+    searching,
+    targetCountry,
+    attempts,
+    maxAttempts,
+    deadline,
+    Object.hashAll(sources),
+    verifiedCountry,
+    source,
+  );
+}
