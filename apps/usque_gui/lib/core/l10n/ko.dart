@@ -12,6 +12,10 @@ const Map<String, String> kKoCatalog = <String, String>{
   'zt_private_requires':
       'VPN, CONNECT-IP, Kill Switch 및 터널 DNS를 켜고 체인 프록시를 끄세요.',
   'zt_mesh_status': '기기 IP · Cloudflare Mesh 연결 가능 여부 미확인',
+  'warp_exit_ip': 'WARP 출구 IP 버전',
+  'dual_stack': '듀얼 스택(IPv4 및 IPv6)',
+  'warp_exit_ip_hint':
+      'WARP 출구에만 적용됩니다. 엔드포인트 IP 설정, 직접 연결 및 프록시 체인 출구는 변경되지 않습니다.',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': '선택 사항',
   'warp_dns_plain': '일반 DNS',

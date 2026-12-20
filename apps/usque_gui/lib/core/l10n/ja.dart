@@ -12,6 +12,10 @@ const Map<String, String> kJaCatalog = <String, String>{
   'zt_private_requires':
       'VPN、CONNECT-IP、Kill Switch、トンネル DNS が必要です。チェーンプロキシをオフにしてください。',
   'zt_mesh_status': 'デバイス IP · Cloudflare Mesh の到達性は未確認',
+  'warp_exit_ip': 'WARP 出口の IP バージョン',
+  'dual_stack': 'デュアルスタック（IPv4 と IPv6）',
+  'warp_exit_ip_hint':
+      'WARP 出口のみに適用されます。エンドポイントの IP 設定、直接接続、プロキシチェーンの出口には影響しません。',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': '任意',
   'warp_dns_plain': '通常の DNS',

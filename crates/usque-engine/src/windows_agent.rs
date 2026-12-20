@@ -8145,6 +8145,21 @@ mod tests {
     }
 
     #[test]
+    fn ipv4_only_warp_exit_keeps_dual_stack_capture_and_internal_dns() {
+        let profile = Profile {
+            ip_policy: IpPolicy::Ipv6Only,
+            warp_ipv4_only: true,
+            ..Default::default()
+        };
+        let plan = tunnel_plan(&profile, &identity(), &[], false);
+        assert!(plan.split_dns);
+        assert_eq!(plan.dns_servers, ["198.18.0.1", "fd00::1"]);
+        assert!(!plan.assigned_ipv6.is_empty());
+        assert!(!plan.assigned_ipv4.is_empty());
+        assert!(plan.endpoint.parse::<SocketAddr>().unwrap().is_ipv6());
+    }
+
+    #[test]
     fn encrypted_warp_dns_uses_internal_addresses_without_bypass_rules() {
         for mode in [usque_core::WarpDnsMode::Doh, usque_core::WarpDnsMode::Dot] {
             let mut profile = Profile {

@@ -28,6 +28,30 @@ GEO 校验在内存中保留一份已解析规则，每次保存仍读取规则�
 未变时复用，规则变化、损坏或缺失时重新校验或拒绝保存。当前 DNS 防绕过检查、
 配置锁、临时文件同步及原子替换保持不变。
 
+## WARP exit IP version / WARP 出口 IP 版本
+
+Open **Settings → Advanced network settings → WARP exit IP version**. Choose
+**Dual stack (IPv4 and IPv6)**, the default, or **IPv4 only**, then select
+**Apply changes**. An active standalone WARP session reconnects. Resetting
+Advanced settings stages dual stack. Accounts and scenes share this setting.
+
+IPv4 only applies to the WARP exit for device traffic and local HTTP and
+SOCKS5 proxies. An IPv6 endpoint can still carry the connection. The VPN
+continues to capture both families. After routing, WARP rejects IPv6 traffic
+and the built-in DNS service returns an empty answer for tunnel-only AAAA
+queries. Use a DNS server reachable over IPv4. IPv6-only destinations are
+unavailable through WARP. Direct rules and chain exits keep their own routing.
+
+打开**设置 → 高级网络设置 → WARP 出口 IP 版本**，选择**双栈（IPv4 和 IPv6）**
+（默认）或**仅 IPv4**，然后点击**应用修改**。已连接的独立 WARP 会话会重新连接。
+恢复默认会将选项改回双栈，应用后生效。所有账号和场景共用此设置。
+
+选择仅 IPv4 后，虚拟网卡和本地 HTTP、SOCKS5 代理经 WARP 出口访问目标时只使用
+IPv4，连接 WARP 的端点仍可使用 IPv6。VPN 继续接管双栈流量，分流后拦截原本会走
+WARP 的 IPv6 流量。内置 DNS 对仅走 WARP 的 AAAA 查询返回空结果。请确保 DNS
+服务器可通过 IPv4 访问。仅支持 IPv6 的目标无法通过 WARP 访问。直连规则和链式代理
+出口不受影响。
+
 ## WARP exit region / WARP 出口地区
 
 [WARP exit region](WARP_EXIT_REGION.md) saves a **Smart** target country or a

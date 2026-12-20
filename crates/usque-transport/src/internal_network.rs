@@ -167,7 +167,10 @@ impl InternalNetwork {
     /// exact session. Failure never substitutes the directory's endpoint IP.
     pub async fn probe_exit(&self) -> Result<usque_core::ExitInfo, DirectoryError> {
         let cancel = self.cancellation.child_token();
-        let probe = usque_core::exit_probe::probe_exit_with_retry(
+        let path = self.health_snapshot().path();
+        let probe = usque_core::exit_probe::probe_exit_for_families(
+            path.ipv4_available,
+            path.ipv6_available,
             |family| match family {
                 usque_core::AddressFamily::Ipv4 => {
                     self.probe_ip("https://api-ipv4.ip.sb/ip", false, &cancel)
@@ -262,6 +265,7 @@ impl InternalNetwork {
         ipv4: Ipv4Addr,
         ipv6: Ipv6Addr,
     ) -> Self {
+        let ipv6 = profile.exit_ipv6(ipv6);
         Self {
             #[cfg(feature = "wireguard")]
             proton_selector: Arc::default(),
@@ -284,7 +288,8 @@ impl InternalNetwork {
                     stack.protector.clone(),
                 )
                 .with_final_exit(profile.chain_enabled(), stack.cancellation.clone())
-                .with_warp_dns(stack.warp_dns.clone()),
+                .with_warp_dns(stack.warp_dns.clone())
+                .with_warp_ipv4_only(profile.uses_ipv4_only_warp_exit()),
             )),
             health: stack.subscribe_health(),
             cancellation: stack.cancellation.clone(),

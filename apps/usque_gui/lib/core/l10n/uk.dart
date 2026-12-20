@@ -14,6 +14,10 @@ const Map<String, String> kUkCatalog = <String, String>{
       'Потрібні VPN, CONNECT-IP, Kill Switch і DNS тунелю без ланцюжка проксі.',
   'zt_mesh_status':
       'IP пристрою · Доступність через Cloudflare Mesh не перевірено',
+  'warp_exit_ip': 'Версія IP на виході WARP',
+  'dual_stack': 'Подвійний стек (IPv4 та IPv6)',
+  'warp_exit_ip_hint':
+      'Застосовується лише до виходу WARP. Налаштування кінцевої точки, прямі з’єднання та вихід ланцюжка проксі не змінюються.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Необов’язково',
   'warp_dns_plain': 'Звичайний DNS',

@@ -526,6 +526,59 @@ async fn shared_session_serves_parallel_connects_socks_http_and_half_close_witho
 }
 
 #[tokio::test]
+async fn ipv4_only_warp_never_delegates_a_hostname_or_ipv6_connect_to_l4() {
+    let (mut identity, peer) = identities();
+    identity.provider = Some(IdentityProvider::Consumer);
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let targets = Arc::new(Mutex::new(Vec::new()));
+    let _server = AbortOnDropHandle::new(tokio::spawn(server(
+        socket,
+        peer,
+        usque_core::CONSUMER_L4_SNI,
+        targets.clone(),
+        None,
+    )));
+    let mut profile = Profile {
+        data_plane: DataPlaneMode::L4Proxy,
+        transport: TransportPolicy::Http3,
+        ip_policy: IpPolicy::Ipv4Only,
+        warp_ipv4_only: true,
+        masque_connections: 1,
+        ..Profile::default()
+    };
+    profile.endpoint.selection = usque_core::EndpointSelection::Custom;
+    profile.endpoint.ipv4 = "127.0.0.1".parse().unwrap();
+    profile.endpoint.port = endpoint.port();
+    let cancel = CancellationToken::new();
+    let client = L4Client::start(
+        profile,
+        identity,
+        Arc::new(crate::NoopSocketProtector),
+        None,
+        Default::default(),
+        Arc::default(),
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert!(!client.health.borrow().path().ipv6_available);
+    for host in ["2001:db8::1", "edge.test", "192.0.2.1"] {
+        let result = client
+            .connect(
+                TcpTarget::new(host, 443).unwrap(),
+                Instant::now() + Duration::from_secs(3),
+                &cancel,
+                FlowClass::Business,
+            )
+            .await;
+        assert_eq!(result.is_ok(), host == "192.0.2.1");
+    }
+    assert_eq!(*targets.lock().unwrap(), ["192.0.2.1:443"]);
+    client.shutdown().await;
+}
+
+#[tokio::test]
 async fn authenticated_l4_peer_without_settings_never_publishes_readiness() {
     let (mut identity, peer) = identities();
     identity.provider = Some(IdentityProvider::Consumer);

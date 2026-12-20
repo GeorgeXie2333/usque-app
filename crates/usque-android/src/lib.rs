@@ -169,6 +169,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "application_quic_blocking": engine_ready(),
             "network_quality": engine_ready() && usque_transport::PRODUCTION_NETWORK_FEATURES.network_quality_metrics,
             "encrypted_direct_dns": engine_ready() && usque_transport::ENCRYPTED_DIRECT_DNS_ENABLED,
+            "warp_ipv4_only": engine_ready(),
             "encrypted_warp_dns": engine_ready() && usque_transport::ENCRYPTED_DIRECT_DNS_ENABLED,
             "quic_migration": engine_ready() && usque_transport::PRODUCTION_NETWORK_FEATURES.quic_migration,
             "automatic_pmtu": engine_ready() && usque_transport::PRODUCTION_NETWORK_FEATURES.automatic_pmtu,
@@ -1557,6 +1558,8 @@ struct AndroidProfile {
     #[serde(default)]
     disable_quic: bool,
     #[serde(default)]
+    warp_ipv4_only: bool,
+    #[serde(default)]
     vpn_gate: usque_core::vpngate::VpnGateSettings,
     #[serde(default)]
     data_plane: usque_core::DataPlaneMode,
@@ -1822,6 +1825,7 @@ fn android_profile_to_core(source: AndroidProfile) -> Result<Profile, String> {
         exit_region: source.exit_region,
         allow_lan: source.allow_lan,
         disable_quic: source.disable_quic,
+        warp_ipv4_only: source.warp_ipv4_only,
         split_exclusions: source
             .bypass_cidrs
             .iter()
@@ -2907,6 +2911,7 @@ fn android_profile_fields(
         "masque_connections": profile.masque_connections,
         "data_plane": profile.data_plane,
         "disable_quic": profile.disable_quic,
+        "warp_ipv4_only": profile.warp_ipv4_only,
         "ip_policy": match profile.ip_policy {
             IpPolicy::Auto => "automatic",
             IpPolicy::PreferIpv4 => "preferIpv4",
@@ -5013,6 +5018,25 @@ mod tests {
             usque_core::classify_reconfigure(&attached, &rotated),
             usque_core::ReconfigureClass::HotFrontends
         );
+    }
+
+    #[test]
+    fn android_warp_exit_round_trips_and_requires_a_boolean() {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_profile_json()).unwrap();
+        assert!(
+            !parse_android_profile(&value.to_string())
+                .unwrap()
+                .warp_ipv4_only
+        );
+        value["warp_ipv4_only"] = serde_json::json!(true);
+        let profile = parse_android_profile(&value.to_string()).unwrap();
+        assert!(profile.uses_ipv4_only_warp_exit());
+        assert_eq!(
+            android_profile_value(&profile, None, false)["warp_ipv4_only"],
+            true
+        );
+        value["warp_ipv4_only"] = serde_json::json!("true");
+        assert!(parse_android_profile(&value.to_string()).is_err());
     }
 
     #[test]

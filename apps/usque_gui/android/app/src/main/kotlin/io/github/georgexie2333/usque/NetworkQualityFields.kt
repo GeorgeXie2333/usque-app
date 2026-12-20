@@ -164,6 +164,7 @@ internal object NetworkQualityFields {
             "network_quality",
             "encrypted_direct_dns",
             "encrypted_warp_dns",
+            "warp_ipv4_only",
             "quic_migration",
             "automatic_pmtu",
             "l4_tcp",

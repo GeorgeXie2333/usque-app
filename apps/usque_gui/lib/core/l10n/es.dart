@@ -14,6 +14,10 @@ const Map<String, String> kEsCatalog = <String, String>{
       'Requiere VPN, CONNECT-IP, Kill Switch y DNS del túnel sin cadena de proxies.',
   'zt_mesh_status':
       'IP del dispositivo · Acceso por Cloudflare Mesh sin verificar',
+  'warp_exit_ip': 'Versión de IP de salida de WARP',
+  'dual_stack': 'Pila dual (IPv4 e IPv6)',
+  'warp_exit_ip_hint':
+      'Solo afecta a la salida de WARP. No cambia las preferencias del punto de conexión, las conexiones directas ni la salida de la cadena de proxies.',
   'warp_dns_type': 'DNS de WARP',
   'warp_dns_bootstrap_optional': 'Opcional',
   'warp_dns_plain': 'DNS normal',

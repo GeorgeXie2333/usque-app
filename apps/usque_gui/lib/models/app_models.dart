@@ -1278,6 +1278,7 @@ class UsqueProfile {
     this.killSwitch = true,
     this.allowLan = true,
     this.disableQuic = false,
+    this.warpIpv4Only = false,
     this.autoConnect = false,
     this.bypassCidrs = const <String>[],
     this.geoDirectCountries = const <String>[],
@@ -1326,6 +1327,7 @@ class UsqueProfile {
   final bool killSwitch;
   final bool allowLan;
   final bool disableQuic;
+  final bool warpIpv4Only;
   final bool autoConnect;
   final List<String> bypassCidrs;
   final List<String> geoDirectCountries;
@@ -1392,6 +1394,7 @@ class UsqueProfile {
       dnsMode: DnsMode.tunnel,
       allowLan: true,
       disableQuic: false,
+      warpIpv4Only: false,
       proxy: const ProxySettings(),
       directDns: const DirectDnsSettings(),
       warpDns: const WarpDnsSettings(),
@@ -1426,6 +1429,7 @@ class UsqueProfile {
     bool? killSwitch,
     bool? allowLan,
     bool? disableQuic,
+    bool? warpIpv4Only,
     bool? autoConnect,
     List<String>? bypassCidrs,
     List<String>? geoDirectCountries,
@@ -1475,6 +1479,7 @@ class UsqueProfile {
       killSwitch: killSwitch ?? this.killSwitch,
       allowLan: allowLan ?? this.allowLan,
       disableQuic: disableQuic ?? this.disableQuic,
+      warpIpv4Only: warpIpv4Only ?? this.warpIpv4Only,
       autoConnect: autoConnect ?? this.autoConnect,
       bypassCidrs: bypassCidrs ?? this.bypassCidrs,
       geoDirectCountries: geoDirectCountries ?? this.geoDirectCountries,
@@ -1521,6 +1526,7 @@ class UsqueProfile {
       'kill_switch': killSwitch,
       'allow_lan': allowLan,
       'disable_quic': disableQuic,
+      'warp_ipv4_only': warpIpv4Only,
       'auto_connect': autoConnect,
       'bypass_cidrs': bypassCidrs,
       'geo_direct_countries': geoDirectCountries,
@@ -1636,6 +1642,9 @@ class UsqueProfile {
       dnsMode: _enumByName(DnsMode.values, _string(map, 'dns_mode')),
       killSwitch: _bool(map, 'kill_switch'),
       allowLan: _bool(map, 'allow_lan'),
+      warpIpv4Only: map.containsKey('warp_ipv4_only')
+          ? _bool(map, 'warp_ipv4_only')
+          : false,
       disableQuic: map.containsKey('disable_quic')
           ? _bool(map, 'disable_quic')
           : false,
@@ -2611,6 +2620,7 @@ class EngineCapabilities {
     this.networkQuality = false,
     this.encryptedDirectDns = false,
     this.encryptedWarpDns = false,
+    this.warpIpv4Only = false,
     this.quicMigration = false,
     this.automaticPmtu = false,
     this.endpointSubscriptions = false,
@@ -2691,6 +2701,7 @@ class EngineCapabilities {
     networkQuality: map['network_quality'] == true,
     encryptedDirectDns: map['encrypted_direct_dns'] == true,
     encryptedWarpDns: map['encrypted_warp_dns'] == true,
+    warpIpv4Only: map['warp_ipv4_only'] == true,
     quicMigration: map['quic_migration'] == true,
     automaticPmtu: map['automatic_pmtu'] == true,
     endpointSubscriptions: map['endpoint_subscriptions'] == true,
@@ -2764,6 +2775,7 @@ class EngineCapabilities {
         );
   final bool encryptedDirectDns;
   final bool encryptedWarpDns;
+  final bool warpIpv4Only;
   final bool quicMigration;
   final bool automaticPmtu;
   final bool endpointSubscriptions;
@@ -2835,6 +2847,7 @@ class EngineCapabilities {
           networkQuality == other.networkQuality &&
           encryptedDirectDns == other.encryptedDirectDns &&
           encryptedWarpDns == other.encryptedWarpDns &&
+          warpIpv4Only == other.warpIpv4Only &&
           quicMigration == other.quicMigration &&
           automaticPmtu == other.automaticPmtu &&
           endpointSubscriptions == other.endpointSubscriptions &&
@@ -2896,7 +2909,7 @@ class EngineCapabilities {
       ),
     ),
     networkQuality,
-    Object.hash(encryptedDirectDns, encryptedWarpDns),
+    Object.hash(encryptedDirectDns, encryptedWarpDns, warpIpv4Only),
     Object.hash(
       quicMigration,
       automaticPmtu,

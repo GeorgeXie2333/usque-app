@@ -14,6 +14,10 @@ const Map<String, String> kItCatalog = <String, String>{
       'Richiede VPN, CONNECT-IP, Kill Switch e DNS del tunnel senza catena di proxy.',
   'zt_mesh_status':
       'IP del dispositivo · Raggiungibilità tramite Cloudflare Mesh non verificata',
+  'warp_exit_ip': 'Versione IP in uscita da WARP',
+  'dual_stack': 'Dual stack (IPv4 e IPv6)',
+  'warp_exit_ip_hint':
+      'Si applica solo all’uscita WARP. Le preferenze dell’endpoint, le connessioni dirette e l’uscita della catena di proxy restano invariate.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Facoltativo',
   'warp_dns_plain': 'DNS normale',

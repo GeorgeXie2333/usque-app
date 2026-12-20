@@ -43,6 +43,7 @@ pub(crate) struct L4Runtime {
     listeners: Vec<SocketAddr>,
     dns: Arc<StreamDns>,
     warp_dns_servers: Vec<IpAddr>,
+    warp_ipv4_only: bool,
     services: ProxyServices,
     cancellation: CancellationToken,
     tasks: Vec<JoinHandle<()>>,
@@ -73,7 +74,8 @@ impl L4Runtime {
                 ProxyDnsMode::Remote,
                 self.services.protector.clone(),
             )
-            .with_warp_dns(self.services.resolver.final_doh()),
+            .with_warp_dns(self.services.resolver.final_doh())
+            .with_warp_ipv4_only(self.warp_ipv4_only),
         )
     }
     pub(crate) async fn start_with_telemetry(
@@ -213,7 +215,7 @@ impl L4Runtime {
                 }
             }
         }));
-        let tunnel_families = super::TunnelFamilies::from_assigned(ipv4, ipv6);
+        let tunnel_families = super::TunnelFamilies::from_assigned(ipv4, profile.exit_ipv6(ipv6));
         let servers = dns_servers(profile, client.proxy.as_deref());
         let mut doh = proxy_doh
             .then(|| {
@@ -237,7 +239,8 @@ impl L4Runtime {
                         profile.dns_servers.clone(),
                         ProxyDnsMode::Remote,
                         protector.clone(),
-                    ),
+                    )
+                    .with_warp_ipv4_only(profile.uses_ipv4_only_warp_exit()),
                     dialer.clone(),
                     protector.clone(),
                     quality.clone(),
@@ -265,7 +268,9 @@ impl L4Runtime {
         let resolver = if client.proxy.is_some() {
             resolver.with_doh(doh)
         } else {
-            resolver.with_warp_dns(doh)
+            resolver
+                .with_warp_dns(doh)
+                .with_warp_ipv4_only(profile.uses_ipv4_only_warp_exit())
         };
         let services = ProxyServices {
             telemetry: telemetry.clone(),
@@ -350,6 +355,7 @@ impl L4Runtime {
             listeners: Vec::new(),
             dns,
             warp_dns_servers: profile.dns_servers.clone(),
+            warp_ipv4_only: profile.uses_ipv4_only_warp_exit(),
             services,
             cancellation,
             tasks: vec![sampler.detach(), pool_maintenance.detach()],
@@ -544,6 +550,7 @@ impl L4Runtime {
             services
                 .resolver
                 .with_warp_dns(self.services.resolver.final_doh())
+                .with_warp_ipv4_only(self.warp_ipv4_only)
         };
         services
     }
@@ -772,7 +779,10 @@ impl L4Runtime {
                     self.client.budget.clone(),
                     self.client.metrics.clone(),
                     self.monitor.network_quality_telemetry(),
-                    super::TunnelFamilies::from_assigned(self.assigned_ipv4, self.assigned_ipv6),
+                    super::TunnelFamilies::from_assigned(
+                        self.assigned_ipv4,
+                        profile.exit_ipv6(self.assigned_ipv6),
+                    ),
                 )
                 .await?,
             );

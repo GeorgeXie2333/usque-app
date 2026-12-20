@@ -14,6 +14,10 @@ const Map<String, String> kArCatalog = <String, String>{
       'يلزم تفعيل VPN وCONNECT-IP وKill Switch وDNS النفق دون سلسلة وكلاء.',
   'zt_mesh_status':
       'عنوان IP للجهاز · لم يتم التحقق من إمكانية الوصول عبر Cloudflare Mesh',
+  'warp_exit_ip': 'إصدار IP لمخرج WARP',
+  'dual_stack': 'مزدوج (IPv4 وIPv6)',
+  'warp_exit_ip_hint':
+      'ينطبق على مخرج WARP فقط. لا تتغير تفضيلات نقطة الاتصال أو الاتصالات المباشرة أو مخارج سلاسل الوكلاء.',
   'warp_dns_type': 'DNS ‏WARP',
   'warp_dns_bootstrap_optional': 'اختياري',
   'warp_dns_plain': 'DNS عادي',

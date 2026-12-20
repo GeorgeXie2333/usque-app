@@ -393,6 +393,8 @@ impl Attempt<'_> {
     fn private_profile(&self) -> Profile {
         let mut private = crate::DataPlaneRuntime::headless_profile(self.profile);
         private.exit_region = None;
+        // This private carrier reaches a helper, not the application exit.
+        private.warp_ipv4_only = false;
         private.mesh_inbound = false;
         private.private_network = Default::default();
         private.mtu = crate::chain_mss::WARP_MTU;
@@ -587,12 +589,7 @@ impl Attempt<'_> {
             return Err(RegionError::Unverified);
         };
         let path = apply_peer_network_state(
-            RuntimePath {
-                transport: Transport::Http3,
-                endpoint_family: family,
-                ipv4_available: true,
-                ipv6_available: true,
-            },
+            crate::netstack::warp_path(self.profile, Transport::Http3, family),
             &h3.control_state(),
             self.identity.assigned_ipv4,
             self.identity.assigned_ipv6,

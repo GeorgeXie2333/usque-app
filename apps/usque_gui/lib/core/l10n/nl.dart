@@ -14,6 +14,10 @@ const Map<String, String> kNlCatalog = <String, String>{
       'Vereist VPN, CONNECT-IP, Kill Switch en tunnel-DNS zonder proxyketen.',
   'zt_mesh_status':
       'Apparaat-IP · Bereikbaarheid via Cloudflare Mesh niet gecontroleerd',
+  'warp_exit_ip': 'IP-versie van de WARP-uitgang',
+  'dual_stack': 'Dual stack (IPv4 en IPv6)',
+  'warp_exit_ip_hint':
+      'Geldt alleen voor de WARP-uitgang. De voorkeuren voor het eindpunt, directe verbindingen en de uitgang van de proxyketen blijven ongewijzigd.',
   'warp_dns_type': 'WARP-DNS',
   'warp_dns_bootstrap_optional': 'Optioneel',
   'warp_dns_plain': 'Gewone DNS',

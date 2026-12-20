@@ -685,6 +685,9 @@ impl SplitDnsResolver {
         if let Some(server) = private_resolver(query, &self.policy)
             .map_err(|()| "incompatible private DNS question".to_owned())?
         {
+            if !self.tunnel_families.contains(server) {
+                return Err("Private DNS server family unavailable".to_owned());
+            }
             return self
                 .query_tunnel_servers(
                     query_bytes,
@@ -924,6 +927,7 @@ pub(crate) struct SplitDnsConfig {
     tunnel_channel: Channel,
     assigned_addresses: (Ipv4Addr, Ipv6Addr),
     tunnel_dns_servers: Vec<IpAddr>,
+    tunnel_families: TunnelFamilies,
     final_exit: bool,
     final_doh: Option<Arc<crate::encrypted_dns::FinalDohResolver>>,
     policy: Arc<GeoDirectPolicy>,
@@ -932,6 +936,10 @@ pub(crate) struct SplitDnsConfig {
 }
 
 impl SplitDnsConfig {
+    pub(crate) fn with_warp_ipv4_only(mut self, enabled: bool) -> Self {
+        self.tunnel_families.ipv6 = !enabled;
+        self
+    }
     pub(crate) fn with_doh(
         mut self,
         resolver: Option<Arc<crate::encrypted_dns::FinalDohResolver>>,
@@ -955,6 +963,7 @@ impl SplitDnsConfig {
             tunnel_channel,
             assigned_addresses,
             tunnel_dns_servers: tunnel_dns_servers.to_vec(),
+            tunnel_families: TunnelFamilies::DUAL_STACK,
             final_exit: false,
             final_doh: None,
             policy,
@@ -1027,10 +1036,11 @@ impl SplitDnsRuntime {
             }),
             final_exit: config.final_exit,
             final_doh: config.final_doh,
-            tunnel_families: TunnelFamilies::DUAL_STACK,
+            tunnel_families: config.tunnel_families,
             tunnel_servers: config
                 .tunnel_dns_servers
                 .into_iter()
+                .filter(|ip| config.tunnel_families.contains(*ip))
                 .map(|server| SocketAddr::new(server, DNS_PORT))
                 .collect(),
             policy: config.policy,

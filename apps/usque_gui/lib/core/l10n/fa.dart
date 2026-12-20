@@ -13,6 +13,10 @@ const Map<String, String> kFaCatalog = <String, String>{
   'zt_private_requires':
       'به VPN، ‏CONNECT-IP، ‏Kill Switch و DNS تونل بدون زنجیره پراکسی نیاز است.',
   'zt_mesh_status': 'IP دستگاه · دسترسی از طریق Cloudflare Mesh تأیید نشده است',
+  'warp_exit_ip': 'نسخهٔ IP خروجی WARP',
+  'dual_stack': 'دوگانه (IPv4 و IPv6)',
+  'warp_exit_ip_hint':
+      'فقط برای خروجی WARP است. تنظیمات نقطهٔ پایانی، اتصال‌های مستقیم و خروجی زنجیرهٔ پروکسی تغییری نمی‌کنند.',
   'warp_dns_type': 'DNS ‏WARP',
   'warp_dns_bootstrap_optional': 'اختیاری',
   'warp_dns_plain': 'DNS معمولی',

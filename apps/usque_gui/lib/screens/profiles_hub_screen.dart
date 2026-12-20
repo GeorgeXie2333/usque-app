@@ -1608,6 +1608,7 @@ String scenarioFieldLabel(AppStrings strings, String field) =>
       'geo_direct_countries' => 'bypass_countries',
       'direct_dns' => 'nq_direct_dns',
       'warp_dns' => 'warp_dns_type',
+      'warp_ipv4_only' => 'warp_exit_ip',
       'dns_mode' ||
       'dns_servers' ||
       'proxy.dns_mode' ||

@@ -1861,6 +1861,7 @@ impl ControlService {
                                 != ConnectionPhase::connected_tunnel(
                                     path.ipv4_available,
                                     path.ipv6_available,
+                                    active.profile.uses_ipv4_only_warp_exit(),
                                     Some(&gate),
                                 )) =>
                     {
@@ -1873,8 +1874,8 @@ impl ControlService {
                         if let Err(error) = state.mark_connected_with_gate(
                             path.transport,
                             path.endpoint_family,
-                            path.ipv4_available,
-                            path.ipv6_available,
+                            (path.ipv4_available, path.ipv6_available),
+                            active.profile.uses_ipv4_only_warp_exit(),
                             Some(&gate),
                         ) {
                             state.mark_error(ConnectionError {
@@ -3533,8 +3534,8 @@ impl ControlService {
                     state.mark_connected_with_gate(
                         path.transport,
                         path.endpoint_family,
-                        path.ipv4_available,
-                        path.ipv6_available,
+                        (path.ipv4_available, path.ipv6_available),
+                        profile.uses_ipv4_only_warp_exit(),
                         Some(&runtime.gate_status()),
                     )?;
                 }
@@ -3627,8 +3628,13 @@ impl ControlService {
             self.spawn_gate_exit_probe(profile_id, session_generation)
                 .await;
         } else {
-            self.spawn_exit_probe(exit_probe, profile_id, session_generation)
-                .await;
+            self.spawn_exit_probe(
+                exit_probe,
+                profile_id,
+                session_generation,
+                !profile.uses_ipv4_only_warp_exit(),
+            )
+            .await;
         }
         self.publish_settings_runtime(Some(profile), Some(session_generation))
             .await;
@@ -3640,6 +3646,7 @@ impl ControlService {
         probe: Option<IpSbProbe>,
         profile_id: Uuid,
         session_generation: u64,
+        ipv6_available: bool,
     ) {
         self.abort_exit_probe().await;
         let Some(probe) = probe else {
@@ -3659,7 +3666,7 @@ impl ControlService {
             {
                 return;
             }
-            let Ok(exit) = probe.probe().await else {
+            let Ok(exit) = probe.probe(ipv6_available).await else {
                 return;
             };
             apply_exit_info(&state, &data_plane, profile_id, session_generation, exit).await;
@@ -6852,6 +6859,7 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
             .map_err(ControlServiceError::configuration)?,
         allow_lan: source.allow_lan,
         disable_quic: source.disable_quic,
+        warp_ipv4_only: source.warp_ipv4_only,
         split_exclusions: source
             .split_exclusions
             .iter()
@@ -7046,6 +7054,7 @@ pub(crate) fn profile_to_proto(profile: &Profile) -> v1::Profile {
             .collect(),
         allow_lan: profile.allow_lan,
         disable_quic: profile.disable_quic,
+        warp_ipv4_only: profile.warp_ipv4_only,
         split_exclusions: profile
             .split_exclusions
             .iter()
@@ -7366,6 +7375,7 @@ fn current_capabilities() -> v1::Capabilities {
         network_quality: usque_transport::PRODUCTION_NETWORK_FEATURES.network_quality_metrics,
         encrypted_direct_dns: usque_transport::ENCRYPTED_DIRECT_DNS_ENABLED,
         encrypted_warp_dns: usque_transport::ENCRYPTED_DIRECT_DNS_ENABLED,
+        warp_ipv4_only: true,
         quic_migration: usque_transport::PRODUCTION_NETWORK_FEATURES.quic_migration,
         automatic_pmtu: usque_transport::PRODUCTION_NETWORK_FEATURES.automatic_pmtu,
         endpoint_subscriptions: true,
@@ -9631,6 +9641,32 @@ mod tests {
             upsert.error.as_ref().map(|error| error.code.as_str()),
             Some("INVALID_ARGUMENT")
         );
+    }
+
+    #[test]
+    fn warp_exit_wire_fields_are_append_only_and_default_to_dual_stack() {
+        let wire = v1::Profile {
+            warp_ipv4_only: true,
+            ..Default::default()
+        };
+        assert_eq!(&usque_ipc::encode_frame(&wire).unwrap()[4..], &[0xf8, 1, 1]);
+        let capabilities = v1::Capabilities {
+            warp_ipv4_only: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            &usque_ipc::encode_frame(&capabilities).unwrap()[4..],
+            &[0xc8, 4, 1]
+        );
+        assert!(current_capabilities().warp_ipv4_only);
+        for warp_ipv4_only in [false, true] {
+            let profile = Profile {
+                warp_ipv4_only,
+                ..Profile::default()
+            };
+            let roundtrip = profile_from_proto(profile_to_proto(&profile)).unwrap();
+            assert_eq!(roundtrip.warp_ipv4_only, warp_ipv4_only);
+        }
     }
 
     #[test]

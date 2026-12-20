@@ -16,13 +16,14 @@ use super::{BufferBudget, L4Actor, L4Metrics, Limits, OpenRequest, SessionHandle
 use crate::endpoint_race::RaceConnection;
 use crate::h2::{MasqueTlsIdentity, TransportError};
 use crate::h3::{H3ConnectSettings, H3MigrationResult, H3Tunnel};
-use crate::netstack::{RuntimeHealth, RuntimePath, TrafficCounters};
+use crate::netstack::{RuntimeHealth, TrafficCounters, warp_path};
 use crate::pin_refresh::EndpointPinRefresher;
 use crate::socket::SocketProtector;
 use crate::tcp::{DialError, FlowClass, TcpDialer, TcpStream, TcpTarget};
 use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionTelemetry};
 
 pub(crate) struct L4Client {
+    warp_ipv4_only: bool,
     epoch: Arc<AtomicU64>,
     requests: mpsc::Sender<OpenRequest>,
     pending: Arc<Semaphore>,
@@ -62,6 +63,15 @@ impl TcpDialer for L4Client {
         cancellation: &CancellationToken,
         class: FlowClass,
     ) -> Result<TcpStream, DialError> {
+        // Never delegate a hostname to edge DNS when the selected exit must
+        // be IPv4. Resolution must have supplied a numeric IPv4 target.
+        if self.warp_ipv4_only
+            && !target
+                .socket_address()
+                .is_some_and(|address| address.is_ipv4())
+        {
+            return Err(DialError::Network);
+        }
         // A retry here can only repeat an undelivered CONNECT, never application
         // bytes: the caller has not received its stream yet.
         for attempt in 0..2 {
@@ -226,13 +236,14 @@ impl L4Client {
         ));
         let (requests, rx) = mpsc::channel(limits.pending + 80);
         let pool = super::pool::ReceivePool::shared(&budget);
-        let path = path_for(AddressFamily::Ipv4);
+        let path = warp_path(&profile, Transport::Http3, AddressFamily::Ipv4);
         let (health_tx, health) = watch::channel(RuntimeHealth::Connecting {
             requested: path,
             attempt: 0,
         });
         let (startup_tx, startup_rx) = oneshot::channel();
         let client = Arc::new(Self {
+            warp_ipv4_only: profile.uses_ipv4_only_warp_exit(),
             epoch: epoch.clone(),
             requests,
             pending: Arc::new(Semaphore::new(limits.pending)),
@@ -455,7 +466,7 @@ impl Supervisor {
                 {
                     session.tunnel.activate_network_quality();
                     self.health.send_replace(RuntimeHealth::Connected {
-                        path: path_for(session.family),
+                        path: warp_path(&self.profile, Transport::Http3, session.family),
                         reconnect_count: reconnects,
                     });
                 }
@@ -594,7 +605,7 @@ impl Supervisor {
                             if self.startup.is_none() { reconnects = reconnects.saturating_add(1); }
                             if self.startup.is_none() || sessions.iter().filter(|s| s.admitting()).count() == requested {
                                 let primary = sessions.iter().find(|s| s.admitting()).expect("new member is active");
-                                let path = path_for(primary.family);
+                                let path = warp_path(&self.profile, Transport::Http3, primary.family);
                                 self.health.send_replace(RuntimeHealth::Connected { path, reconnect_count: reconnects });
                                 if let Some(startup) = self.startup.take() { let _ = startup.send(Ok(())); }
                             }
@@ -1074,15 +1085,6 @@ impl Setup {
             family,
             generation,
         })
-    }
-}
-
-fn path_for(family: AddressFamily) -> RuntimePath {
-    RuntimePath {
-        transport: Transport::Http3,
-        endpoint_family: family,
-        ipv4_available: true,
-        ipv6_available: true,
     }
 }
 

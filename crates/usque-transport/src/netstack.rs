@@ -327,7 +327,7 @@ impl PacketStack {
         budget_publisher.publish(tunnel.packet_budget().as_ref().and_then(|rx| *rx.borrow()));
         tunnel.activate_network_quality();
         let transport = tunnel.transport();
-        let initial_path = runtime_path(transport, endpoint_family);
+        let initial_path = warp_path(profile, transport, endpoint_family);
         let assigned_addresses = (identity.assigned_ipv4, identity.assigned_ipv6);
         let (config, tcp_buffer_metrics) = proxy_netstack_config(profile);
         let (stack, pipe) = bounded_piped(config);
@@ -447,6 +447,7 @@ impl PacketStack {
         if !profile.uses_encrypted_warp_dns() {
             return Ok(());
         }
+        let ipv6 = profile.exit_ipv6(ipv6);
         let dialer = Arc::new(crate::tcp::RuntimeStackDialer {
             inner: crate::tcp::StackDialer {
                 channel: self.channel.clone(),
@@ -471,7 +472,8 @@ impl PacketStack {
                     profile.dns_servers.clone(),
                     usque_core::ProxyDnsMode::Remote,
                     self.protector.clone(),
-                ),
+                )
+                .with_warp_ipv4_only(profile.uses_ipv4_only_warp_exit()),
                 dialer,
                 self.protector.clone(),
                 self.telemetry.network_quality(),
@@ -1093,7 +1095,7 @@ impl ManagedTunnelRuntime {
         let (budget_publisher, budget_updates) = crate::tcp_packet_budget::BudgetPublisher::new();
         let initial_health = if let Some((tunnel, family, _, _)) = &initial {
             RuntimeHealth::Connected {
-                path: runtime_path(tunnel.transport(), *family),
+                path: warp_path(profile, tunnel.transport(), *family),
                 reconnect_count: 0,
             }
         } else {
@@ -2910,7 +2912,7 @@ async fn run_transport_supervisor(
     loop {
         active_tunnel.activate_network_quality();
         let active_transport = active_tunnel.transport();
-        let active_path = runtime_path(active_transport, active_family);
+        let active_path = warp_path(&profile, active_transport, active_family);
         // A regional carrier publishes only inside the pump, after checking
         // that the admitted generation is still the one being opened.
         if profile.active_region().is_none() {
@@ -3697,10 +3699,12 @@ async fn pump_active_tunnel(
                 let mut allowed = PacketBatch::new();
                 while let Some(packet) = batch.pop_front() {
                     if !packet_allowed_by_peer_state(&packet, current_path) {
-                        tracing::warn!(
-                            family = packet.first().map(|byte| byte >> 4),
-                            "discarded a packet for an address family withdrawn by the CONNECT-IP peer"
-                        );
+                        if packet_allowed_by_peer_state(&packet, base_path) {
+                            tracing::warn!(
+                                family = packet.first().map(|byte| byte >> 4),
+                                "discarded a packet for an address family withdrawn by the CONNECT-IP peer"
+                            );
+                        }
                         continue;
                     }
                     let packet = if regional {
@@ -4186,15 +4190,23 @@ fn packet_allowed_by_peer_state(packet: &[u8], path: RuntimePath) -> bool {
     }
 }
 
+#[cfg(test)]
 fn runtime_path(transport: Transport, endpoint_family: AddressFamily) -> RuntimePath {
+    warp_path(&Profile::default(), transport, endpoint_family)
+}
+
+pub(crate) fn warp_path(
+    profile: &Profile,
+    transport: Transport,
+    endpoint_family: AddressFamily,
+) -> RuntimePath {
     RuntimePath {
         transport,
         endpoint_family,
-        // The outer endpoint family is only the CONNECT-IP carrier. WARP's
-        // out-of-band identity assigns both payload families over that single
-        // active channel. Peer capsules may narrow these flags later.
+        // The carrier can use either endpoint family. Intersect peer updates
+        // with this policy on every connection, including after migration.
         ipv4_available: true,
-        ipv6_available: true,
+        ipv6_available: !profile.uses_ipv4_only_warp_exit(),
     }
 }
 
@@ -5060,6 +5072,28 @@ mod tests {
                     TransportError::EndpointPinMismatch
                 ))
             ));
+        }
+    }
+
+    #[test]
+    fn warp_policy_limits_payloads_on_either_carrier_and_survives_peer_updates() {
+        let profile = Profile {
+            warp_ipv4_only: true,
+            ..Default::default()
+        };
+        for transport in [Transport::Http2, Transport::Http3] {
+            for endpoint_family in [AddressFamily::Ipv4, AddressFamily::Ipv6] {
+                let base = warp_path(&profile, transport, endpoint_family);
+                let path = apply_peer_network_state(
+                    base,
+                    &PeerNetworkState::default(),
+                    Ipv4Addr::new(172, 16, 0, 2),
+                    "2606:4700:110::2".parse().unwrap(),
+                );
+                assert_eq!(path.endpoint_family, endpoint_family);
+                assert!(packet_allowed_by_peer_state(&[0x45], path));
+                assert!(!packet_allowed_by_peer_state(&[0x60], path));
+            }
         }
     }
 

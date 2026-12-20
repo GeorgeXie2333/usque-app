@@ -1596,6 +1596,7 @@ fn update_health(
             let connected = usque_core::ConnectionPhase::connected_tunnel(
                 path.ipv4_available,
                 path.ipv6_available,
+                profile.uses_ipv4_only_warp_exit(),
                 Some(&gate),
             ) == usque_core::ConnectionPhase::Connected;
             snapshot.phase = if connected { "connected" } else { "degraded" }.to_owned();

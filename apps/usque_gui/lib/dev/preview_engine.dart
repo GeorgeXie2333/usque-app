@@ -47,6 +47,7 @@ class PreviewEngine
     networkQuality: true,
     encryptedDirectDns: true,
     encryptedWarpDns: true,
+    warpIpv4Only: true,
     endpointSubscriptions: true,
     endpointSubscriptionDomainEndpoints: true,
     endpointSubscriptionProbe: true,

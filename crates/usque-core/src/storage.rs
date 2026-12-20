@@ -2078,6 +2078,29 @@ mod tests {
     }
 
     #[test]
+    fn warp_exit_defaults_to_dual_stack_for_existing_configs_and_resets() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(directory.path().join("config.json"));
+        let mut legacy = serde_json::to_value(AppConfig::default()).unwrap();
+        legacy["network"]
+            .as_object_mut()
+            .unwrap()
+            .remove("warp_ipv4_only");
+        fs::write(store.path(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mut config = store.load().unwrap();
+        assert!(!config.network.warp_ipv4_only);
+        config.network.warp_ipv4_only = true;
+        store.save(&config).unwrap();
+        let mut loaded = store.load().unwrap();
+        let mut profile = loaded.active_profile().unwrap();
+        assert!(profile.uses_ipv4_only_warp_exit());
+        profile.reset_network_defaults();
+        assert!(!profile.warp_ipv4_only);
+        loaded.network.reset_user_defaults();
+        assert!(!loaded.network.warp_ipv4_only);
+    }
+
+    #[test]
     fn quic_policy_migrates_off_persists_and_resets_across_accounts() {
         let directory = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(directory.path().join("config.json"));

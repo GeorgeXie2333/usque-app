@@ -656,6 +656,9 @@ pub struct Profile {
     /// numeric DNS servers and existing DNS-mode behavior.
     #[serde(default)]
     pub warp_dns: WarpDnsSettings,
+    /// Limit WARP exit traffic, independently of the MASQUE endpoint family.
+    #[serde(default)]
+    pub warp_ipv4_only: bool,
     #[serde(default, skip_serializing_if = "PrivateNetwork::is_empty")]
     pub private_network: PrivateNetwork,
     /// Allow peer-initiated Mesh traffic only on this Zero Trust account.
@@ -708,6 +711,7 @@ impl Default for Profile {
             dns_mode: DnsMode::Tunnel,
             dns_servers: default_dns_servers(),
             warp_dns: WarpDnsSettings::default(),
+            warp_ipv4_only: false,
             private_network: Default::default(),
             mesh_inbound: false,
             allow_lan: true,
@@ -730,6 +734,19 @@ impl Default for Profile {
 }
 
 impl Profile {
+    pub fn uses_ipv4_only_warp_exit(&self) -> bool {
+        self.warp_ipv4_only && !self.chain_enabled()
+    }
+
+    /// For userspace sockets only. The OS must still capture IPv6 packets.
+    pub fn exit_ipv6(&self, assigned: Ipv6Addr) -> Ipv6Addr {
+        if self.uses_ipv4_only_warp_exit() {
+            Ipv6Addr::UNSPECIFIED
+        } else {
+            assigned
+        }
+    }
+
     pub fn uses_encrypted_warp_dns(&self) -> bool {
         !self.chain_enabled() && self.warp_dns.is_encrypted()
     }
@@ -920,6 +937,7 @@ impl Profile {
         self.dns_mode = DnsMode::Tunnel;
         self.dns_servers = default_dns_servers();
         self.warp_dns = WarpDnsSettings::default();
+        self.warp_ipv4_only = false;
         self.allow_lan = true;
         self.disable_quic = false;
         self.split_exclusions.clear();

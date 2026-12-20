@@ -391,8 +391,8 @@ impl ControlService {
             state.mark_connected_with_gate(
                 path.transport,
                 path.endpoint_family,
-                path.ipv4_available,
-                path.ipv6_available,
+                (path.ipv4_available, path.ipv6_available),
+                target.uses_ipv4_only_warp_exit(),
                 Some(&status),
             )?;
             state.update_frontends(frontends);

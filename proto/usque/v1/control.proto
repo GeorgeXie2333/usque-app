@@ -248,6 +248,8 @@ message Profile {
   string private_network = 28;
   bool mesh_inbound = 29;
   ExitRegionSettings exit_region = 30;
+  // WARP exit only. False preserves dual-stack behavior.
+  bool warp_ipv4_only = 31;
 }
 
 // Smart sets a target country and omits both helpers. Manual sets exactly
@@ -653,6 +655,7 @@ message Capabilities {
   bool mesh_inbound = 70;
   bool exit_region = 71;
   bool p384_device_keys = 72;
+  bool warp_ipv4_only = 73;
 }
 
 message FrontendStatus {

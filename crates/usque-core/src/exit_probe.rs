@@ -43,9 +43,33 @@ where
     FetchGeo: Fn(IpAddr) -> GeoFuture,
     GeoFuture: Future<Output = Option<GeoLocation>>,
 {
+    probe_exit_for_families(true, true, fetch_ip, fetch_geo).await
+}
+
+/// Do not query a disabled address family, even if a DIRECT rule would
+/// otherwise allow the probe to reach the physical network.
+pub async fn probe_exit_for_families<FetchIp, IpFuture, FetchGeo, GeoFuture>(
+    ipv4_available: bool,
+    ipv6_available: bool,
+    fetch_ip: FetchIp,
+    fetch_geo: FetchGeo,
+) -> Result<ExitInfo, ProbeError>
+where
+    FetchIp: Fn(AddressFamily) -> IpFuture,
+    IpFuture: Future<Output = Option<IpAddr>>,
+    FetchGeo: Fn(IpAddr) -> GeoFuture,
+    GeoFuture: Future<Output = Option<GeoLocation>>,
+{
+    let lookup = async |enabled, family| {
+        if enabled {
+            retry_lookup(|| fetch_ip(family)).await
+        } else {
+            None
+        }
+    };
     let (ipv4, ipv6) = tokio::join!(
-        retry_lookup(|| fetch_ip(AddressFamily::Ipv4)),
-        retry_lookup(|| fetch_ip(AddressFamily::Ipv6)),
+        lookup(ipv4_available, AddressFamily::Ipv4),
+        lookup(ipv6_available, AddressFamily::Ipv6),
     );
     if ipv4.is_none() && ipv6.is_none() {
         return Err(ProbeError::NoAddressFamily);
@@ -169,8 +193,10 @@ impl IpSbProbe {
 
     /// The caller must arrange for this client's sockets to use the tunnel data
     /// plane. Probe failure is diagnostic and must not tear down a healthy VPN.
-    pub async fn probe(&self) -> Result<ExitInfo, ProbeError> {
-        probe_exit_with_retry(
+    pub async fn probe(&self, ipv6_available: bool) -> Result<ExitInfo, ProbeError> {
+        probe_exit_for_families(
+            true,
+            ipv6_available,
             |family| async move {
                 self.fetch_ip(match family {
                     AddressFamily::Ipv4 => IPV4_ENDPOINT,
@@ -279,6 +305,25 @@ mod tests {
             timezone: None,
             flag_svg: None,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ipv4_exit_skips_ipv6_lookup_and_retry() {
+        let started = tokio::time::Instant::now();
+        let exit = probe_exit_for_families(
+            true,
+            false,
+            |family| {
+                assert_eq!(family, AddressFamily::Ipv4);
+                std::future::ready(Some(sample_ip(family)))
+            },
+            |ip| std::future::ready(Some(sample_location(ip))),
+        )
+        .await
+        .unwrap();
+        assert!(exit.ipv4.is_some());
+        assert!(exit.ipv6.is_none());
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]

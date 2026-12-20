@@ -12,6 +12,10 @@ const Map<String, String> kEnCatalog = <String, String>{
   'zt_private_requires':
       'Requires VPN, CONNECT-IP, Kill Switch and tunnel DNS without a proxy chain.',
   'zt_mesh_status': 'Device IP · Cloudflare Mesh reachability unverified',
+  'warp_exit_ip': 'WARP exit IP version',
+  'dual_stack': 'Dual stack (IPv4 and IPv6)',
+  'warp_exit_ip_hint':
+      'Applies only to the WARP exit. Endpoint preferences, direct connections and proxy chain exits stay unchanged.',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': 'Optional',
   'warp_dns_plain': 'Plain DNS',

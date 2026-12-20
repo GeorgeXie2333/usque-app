@@ -122,6 +122,7 @@ pub(crate) fn tunnel_plan_from_assignment(
     let split_dns = split_dns
         || !profile.private_network.is_empty()
         || profile.uses_encrypted_warp_dns()
+        || profile.uses_ipv4_only_warp_exit()
         || profile.chain_enabled()
             && (profile.dns_mode == usque_core::DnsMode::Tunnel
                 || profile.custom_chain().is_some())
@@ -214,8 +215,8 @@ pub(crate) fn tunnel_plan_from_assignment(
         profile_id: profile.id.to_string(),
         endpoint: endpoint.to_string(),
         mtu: u32::from(profile.mtu),
-        // Endpoint policy selects the physical MASQUE ingress only. DNS is
-        // carried inside CONNECT-IP and remains dual-stack over either ingress.
+        // Keep both assigned families captured, even with an IPv4-only exit.
+        // The internal resolver filters tunnel answers after direct routing.
         dns_servers: if split_dns {
             [
                 (!assigned_ipv4.is_unspecified()).then_some(SPLIT_DNS_IPV4.to_string()),

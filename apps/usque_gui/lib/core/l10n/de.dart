@@ -13,6 +13,10 @@ const Map<String, String> kDeCatalog = <String, String>{
   'zt_private_requires':
       'Erfordert VPN, CONNECT-IP, Kill Switch und Tunnel-DNS ohne Proxy-Kette.',
   'zt_mesh_status': 'Geräte-IP · Erreichbarkeit über Cloudflare Mesh ungeprüft',
+  'warp_exit_ip': 'IP-Version am WARP-Ausgang',
+  'dual_stack': 'Dual Stack (IPv4 und IPv6)',
+  'warp_exit_ip_hint':
+      'Gilt nur für den WARP-Ausgang. Endpunkteinstellungen, direkte Verbindungen und Ausgänge von Proxyketten bleiben unverändert.',
   'warp_dns_type': 'WARP-DNS',
   'warp_dns_bootstrap_optional': 'Optional',
   'warp_dns_plain': 'Normales DNS',

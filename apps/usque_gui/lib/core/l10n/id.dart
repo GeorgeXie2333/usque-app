@@ -13,6 +13,10 @@ const Map<String, String> kIdCatalog = <String, String>{
   'zt_private_requires':
       'Memerlukan VPN, CONNECT-IP, Kill Switch, dan DNS terowongan tanpa rantai proksi.',
   'zt_mesh_status': 'IP perangkat · Akses Cloudflare Mesh belum diverifikasi',
+  'warp_exit_ip': 'Versi IP keluar WARP',
+  'dual_stack': 'Dual stack (IPv4 dan IPv6)',
+  'warp_exit_ip_hint':
+      'Hanya berlaku untuk jalur keluar WARP. Preferensi endpoint, koneksi langsung, dan jalur keluar rantai proksi tetap sama.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Opsional',
   'warp_dns_plain': 'DNS biasa',

@@ -13,6 +13,10 @@ const Map<String, String> kViCatalog = <String, String>{
       'Cần bật VPN, CONNECT-IP, Kill Switch và DNS đường hầm, đồng thời tắt chuỗi proxy.',
   'zt_mesh_status':
       'IP thiết bị · Chưa xác minh khả năng kết nối qua Cloudflare Mesh',
+  'warp_exit_ip': 'Phiên bản IP đầu ra WARP',
+  'dual_stack': 'Ngăn xếp kép (IPv4 và IPv6)',
+  'warp_exit_ip_hint':
+      'Chỉ áp dụng cho đầu ra WARP. Tùy chọn điểm cuối, kết nối trực tiếp và đầu ra chuỗi proxy không thay đổi.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Không bắt buộc',
   'warp_dns_plain': 'DNS thường',

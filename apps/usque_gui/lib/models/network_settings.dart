@@ -161,6 +161,7 @@ Map<String, Object?> _fields(UsqueProfile p) => {
   'routing': p.routing,
   'direct_dns': p.directDns,
   'warp_dns': p.warpDns,
+  'warp_ipv4_only': p.warpIpv4Only,
   'proxy.socks5_listeners': p.proxy.socksListeners,
   'proxy.http_listeners': p.proxy.httpListeners,
   'proxy.system_proxy': p.proxy.systemProxy,

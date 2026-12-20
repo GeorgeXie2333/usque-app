@@ -13,6 +13,10 @@ const Map<String, String> kFrCatalog = <String, String>{
   'zt_private_requires':
       'Activez le VPN, CONNECT-IP, le Kill Switch et le DNS du tunnel sans chaîne de proxys.',
   'zt_mesh_status': 'IP de l’appareil · Accès via Cloudflare Mesh non vérifié',
+  'warp_exit_ip': 'Version IP de sortie de WARP',
+  'dual_stack': 'Double pile (IPv4 et IPv6)',
+  'warp_exit_ip_hint':
+      'Ce choix ne concerne que la sortie WARP. Les préférences du point de terminaison, les connexions directes et la sortie de la chaîne de proxys restent inchangées.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Facultatif',
   'warp_dns_plain': 'DNS classique',

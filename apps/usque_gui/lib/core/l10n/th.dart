@@ -14,6 +14,10 @@ const Map<String, String> kThCatalog = <String, String>{
       'ต้องเปิด VPN, CONNECT-IP, Kill Switch และ DNS ในอุโมงค์ พร้อมปิดพร็อกซีแบบลูกโซ่',
   'zt_mesh_status':
       'IP อุปกรณ์ · ยังไม่ได้ตรวจสอบการเข้าถึงผ่าน Cloudflare Mesh',
+  'warp_exit_ip': 'เวอร์ชัน IP ขาออกของ WARP',
+  'dual_stack': 'สแต็กคู่ (IPv4 และ IPv6)',
+  'warp_exit_ip_hint':
+      'มีผลเฉพาะทางออกของ WARP เท่านั้น ไม่เปลี่ยนการตั้งค่าปลายทาง การเชื่อมต่อโดยตรง หรือทางออกของพร็อกซีแบบลูกโซ่',
   'warp_dns_type': 'DNS ของ WARP',
   'warp_dns_bootstrap_optional': 'ไม่บังคับ',
   'warp_dns_plain': 'DNS ปกติ',

@@ -165,6 +165,7 @@ class ControlCodec {
     );
     writer.enumeration(19, profile.dataPlane.index + 1);
     writer.boolean(21, profile.disableQuic);
+    if (profile.warpIpv4Only) writer.boolean(31, true);
     if (profile.chainExit case final chain?) {
       writer.message(22, _encodeChain(chain));
     }
@@ -1220,6 +1221,7 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
   var transport = defaults.transport;
   var dataPlane = defaults.dataPlane;
   var disableQuic = false;
+  var warpIpv4Only = false;
   var congestionControl = defaults.congestionControl;
   var tlsFingerprint = defaults.tlsFingerprint;
   var privateNetwork = '';
@@ -1400,6 +1402,8 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
         );
       case 21:
         disableQuic = reader.varint(field) != 0;
+      case 31:
+        warpIpv4Only = reader.varint(field) != 0;
       default:
         reader.skip(field);
     }
@@ -1421,6 +1425,7 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
     chainExit: chainExit,
     exitRegion: exitRegion,
     disableQuic: disableQuic,
+    warpIpv4Only: warpIpv4Only,
     congestionControl: congestionControl,
     tlsFingerprint: tlsFingerprint,
     privateNetwork: privateNetwork,
@@ -2266,6 +2271,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var networkQuality = false;
   var encryptedDirectDns = false;
   var encryptedWarpDns = false;
+  var warpIpv4Only = false;
   var zeroTrustPrivateNetwork = false;
   var exitRegion = false;
   var meshInbound = false;
@@ -2371,6 +2377,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         exitRegion = reader.varint(field) != 0;
       case 72:
         p384DeviceKeys = reader.varint(field) != 0;
+      case 73:
+        warpIpv4Only = reader.varint(field) != 0;
       case 40:
         chainSocks5Proxy = reader.varint(field) != 0;
       case 38:
@@ -2465,6 +2473,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     networkQuality: networkQuality,
     encryptedDirectDns: encryptedDirectDns,
     encryptedWarpDns: encryptedWarpDns,
+    warpIpv4Only: warpIpv4Only,
     zeroTrustPrivateNetwork: zeroTrustPrivateNetwork,
     exitRegion: exitRegion,
     meshInbound: meshInbound,

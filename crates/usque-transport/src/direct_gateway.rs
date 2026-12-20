@@ -370,6 +370,7 @@ pub(crate) struct DirectGatewayRouter {
     stack_task: Option<JoinHandle<()>>,
     incoming_task: Option<JoinHandle<()>>,
     split_dns: Option<SplitDnsRuntime>,
+    warp_ipv4_only: bool,
     dns_hints: Arc<DnsRouteCache>,
     rejection_tx: mpsc::Sender<Bytes>,
     rejector: crate::routing_reject::RoutingRejector,
@@ -498,6 +499,7 @@ impl DirectGatewayRouter {
                     stack_task: None,
                     incoming_task: None,
                     split_dns: None,
+                    warp_ipv4_only: profile.uses_ipv4_only_warp_exit(),
                     dns_hints: Arc::new(DnsRouteCache::default()),
                     rejection_tx,
                     rejector: Default::default(),
@@ -540,6 +542,7 @@ impl DirectGatewayRouter {
                     Arc::clone(&protector),
                     quality.clone(),
                 )
+                .with_warp_ipv4_only(profile.uses_ipv4_only_warp_exit())
                 .with_final_exit(profile.chain_enabled())
                 .with_doh(warp_dns),
                 &cancellation,
@@ -603,6 +606,7 @@ impl DirectGatewayRouter {
                 stack_task: Some(stack_task),
                 incoming_task: Some(incoming_task),
                 split_dns,
+                warp_ipv4_only: profile.uses_ipv4_only_warp_exit(),
                 dns_hints,
                 rejection_tx,
                 rejector: Default::default(),
@@ -671,7 +675,12 @@ impl DirectGatewayRouter {
                 &routing,
             )
         };
-        if !split_dns_client && route == GeoRoute::Reject {
+        if !split_dns_client
+            && (route == GeoRoute::Reject
+                || (self.warp_ipv4_only
+                    && route == GeoRoute::Tunnel
+                    && parsed.destination.is_ipv6()))
+        {
             if let Some(reply) = self.rejector.reply(packet) {
                 try_send_return_packet(&self.rejection_tx, reply, &self.diagnostics);
             }
@@ -2740,6 +2749,57 @@ mod tests {
         assert_eq!(protector.protect_calls.load(Ordering::SeqCst), 0);
         assert!(gateway.flows.lock().unwrap().forward.is_empty());
         assert!(incoming.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn ipv4_only_warp_rejects_ipv6_and_answers_aaaa_without_network_io() {
+        let profile = Profile {
+            warp_ipv4_only: true,
+            ..Profile::default()
+        };
+        let (stack, mut pipe) = bounded_piped(proxy_netstack_config(&profile).0);
+        let channel = stack.command_channel();
+        let _task = tokio_util::task::AbortOnDropHandle::new(stack.spawn_tokio());
+        let (mut gateway, mut incoming) = DirectGatewayRouter::start(
+            &profile,
+            Arc::new(GeoDirectPolicy::disabled()),
+            Arc::new(crate::socket::NoopSocketProtector),
+            Arc::default(),
+            Some((channel, (CLIENT_IPV4, CLIENT_IPV6))),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let mut v6 = diagnostic_datagram("[2001:db8::7]:443".parse().unwrap());
+        assert!(gateway.route_outgoing(&mut v6).await);
+        assert_eq!(incoming.try_recv().unwrap()[6], 58);
+        let mut v4 = diagnostic_datagram("192.0.2.7:443".parse().unwrap());
+        assert!(!gateway.route_outgoing(&mut v4).await);
+        let query = [
+            0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, b'a', 0, 0, 28, 0, 1,
+        ];
+        let meta = NatPacket {
+            version: 4,
+            protocol: 17,
+            source: SPLIT_DNS_IPV4.into(),
+            destination: CLIENT_IPV4.into(),
+            source_port: 53,
+            destination_port: 50_030,
+            transport_offset: 20,
+            checksum_offset: 26,
+            checksum_optional: true,
+        };
+        let mut request = BytesMut::from(crate::l4::tun_wire::udp_response(&meta, &query).as_ref());
+        assert!(gateway.route_outgoing(&mut request).await);
+        let response = timeout(TEST_TIMEOUT, incoming.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let dns = &response[28..];
+        assert_eq!(&dns[..2], &query[..2]);
+        assert_eq!(dns[3] & 15, 0);
+        assert_eq!(&dns[6..8], &[0, 0]);
+        assert!(pipe.rx.try_recv().is_none());
     }
 
     #[tokio::test]

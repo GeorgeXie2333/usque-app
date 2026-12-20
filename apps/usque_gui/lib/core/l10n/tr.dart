@@ -13,6 +13,10 @@ const Map<String, String> kTrCatalog = <String, String>{
   'zt_private_requires':
       'VPN, CONNECT-IP, Kill Switch ve tünel DNS’i gerekir. Proxy zincirini kapatın.',
   'zt_mesh_status': 'Cihaz IP adresi · Cloudflare Mesh erişimi doğrulanmadı',
+  'warp_exit_ip': 'WARP çıkış IP sürümü',
+  'dual_stack': 'Çift yığın (IPv4 ve IPv6)',
+  'warp_exit_ip_hint':
+      'Yalnızca WARP çıkışı için geçerlidir. Uç nokta tercihleri, doğrudan bağlantılar ve proxy zinciri çıkışı değişmez.',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': 'İsteğe bağlı',
   'warp_dns_plain': 'Normal DNS',

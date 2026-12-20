@@ -14,6 +14,10 @@ const Map<String, String> kRuCatalog = <String, String>{
       'Требуются VPN, CONNECT-IP, Kill Switch и DNS туннеля без цепочки прокси.',
   'zt_mesh_status':
       'IP устройства · Доступность через Cloudflare Mesh не проверена',
+  'warp_exit_ip': 'Версия IP на выходе WARP',
+  'dual_stack': 'Двойной стек (IPv4 и IPv6)',
+  'warp_exit_ip_hint':
+      'Влияет только на выход WARP. Настройки входного узла, прямые подключения и выход цепочки прокси не меняются.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Необязательно',
   'warp_dns_plain': 'Обычный DNS',

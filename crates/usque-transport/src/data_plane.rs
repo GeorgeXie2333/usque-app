@@ -549,6 +549,8 @@ impl DataPlaneRuntime {
         }
         let mut underlay_profile = profile.clone();
         underlay_profile.disable_chain();
+        // A chain selects its own exit. Its carrier may need IPv6 to reach it.
+        underlay_profile.warp_ipv4_only = false;
         if underlay_profile.proxy.dns_mode == usque_core::ProxyDnsMode::EdgeResolved {
             underlay_profile.proxy.dns_mode = usque_core::ProxyDnsMode::Remote;
         }
@@ -1687,6 +1689,7 @@ fn proxy_exit_network(
 pub(crate) fn final_profile(profile: &Profile, network: &FinalNetworkParameters) -> Profile {
     let mut final_profile = profile.clone();
     final_profile.warp_dns = usque_core::WarpDnsSettings::default();
+    final_profile.warp_ipv4_only = false;
     if !profile.custom_chain().is_some_and(|c| c.source.is_proxy()) {
         final_profile.data_plane = DataPlaneMode::ConnectIp;
     }

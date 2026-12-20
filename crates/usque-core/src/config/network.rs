@@ -65,6 +65,8 @@ pub struct SharedNetworkSettings {
     pub dns_servers: Vec<IpAddr>,
     #[serde(default)]
     pub warp_dns: WarpDnsSettings,
+    #[serde(default)]
+    pub warp_ipv4_only: bool,
     pub allow_lan: bool,
     #[serde(default)]
     pub disable_quic: bool,
@@ -117,6 +119,7 @@ impl SharedNetworkSettings {
             dns_mode: profile.dns_mode,
             dns_servers: profile.dns_servers.clone(),
             warp_dns: profile.warp_dns.clone(),
+            warp_ipv4_only: profile.warp_ipv4_only,
             allow_lan: profile.allow_lan,
             disable_quic: profile.disable_quic,
             split_exclusions: profile.split_exclusions.clone(),
@@ -175,6 +178,7 @@ impl SharedNetworkSettings {
             dns_mode: self.dns_mode,
             dns_servers: self.dns_servers.clone(),
             warp_dns: self.warp_dns.clone(),
+            warp_ipv4_only: self.warp_ipv4_only,
             private_network: account.private_network.clone(),
             mesh_inbound: account.mesh_inbound,
             allow_lan: self.allow_lan,

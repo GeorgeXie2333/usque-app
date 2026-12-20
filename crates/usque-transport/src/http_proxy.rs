@@ -220,7 +220,8 @@ impl HttpProxyFrontend {
                     services.telemetry.clone(),
                 ),
             dialer: services.dialer,
-            edge_resolved: profile.proxy.dns_mode == usque_core::ProxyDnsMode::EdgeResolved,
+            edge_resolved: profile.proxy.dns_mode == usque_core::ProxyDnsMode::EdgeResolved
+                && !profile.uses_ipv4_only_warp_exit(),
             protector: services.protector,
             geo_policy: services.geo_policy,
             counters: services.counters,

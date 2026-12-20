@@ -55,6 +55,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
   String? _endpointSubscriptionId;
   late bool _allowLan;
   late bool _disableQuic;
+  late bool _warpIpv4Only;
   late DirectDnsSettings _directDns;
   late WarpDnsSettings _warpDns;
   late DnsMode _dnsMode;
@@ -131,6 +132,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
     _usingSubscription ? (_endpointSubscriptionId ?? '') : '',
     _privateNetwork.text.trim(),
     _meshInbound,
+    _warpIpv4Only,
   ];
   bool get _dirty => !listEquals(_values, _baseline);
 
@@ -358,6 +360,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
     _presetRegion = profile.endpointPresetRegion ?? EndpointPresetRegion.us;
     _allowLan = profile.allowLan;
     _disableQuic = profile.disableQuic;
+    _warpIpv4Only = profile.warpIpv4Only;
     _directDns = profile.directDns;
     _warpDns = profile.warpDns;
     _dnsMode = profile.dnsMode;
@@ -507,6 +510,8 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
                 title: null,
                 message: strings.get('advanced_warning'),
               ),
+              if (widget.controller.engineCapabilities?.warpIpv4Only == true)
+                _warpExitSection(),
               _warpDnsSection(),
               if (_zeroTrustEndpointIpsManaged &&
                   widget
@@ -686,6 +691,41 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
         ),
         const SizedBox(height: 8),
         HintText(strings.get('zt_private_requires')),
+      ],
+    );
+  }
+
+  Widget _warpExitSection() {
+    final strings = widget.controller.strings;
+    return FormGroup(
+      title: strings.get('warp_exit_ip'),
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) => SegmentedButton<bool>(
+            key: const ValueKey('warp-exit-ip'),
+            direction:
+                constraints.maxWidth < 480 ||
+                    MediaQuery.textScalerOf(context).scale(1) > 1.3
+                ? Axis.vertical
+                : Axis.horizontal,
+            segments: [
+              ButtonSegment(
+                value: false,
+                label: Text(strings.get('dual_stack')),
+              ),
+              ButtonSegment(value: true, label: Text(strings.get('ipv4_only'))),
+            ],
+            selected: {_warpIpv4Only},
+            onSelectionChanged: _saving
+                ? null
+                : (selection) {
+                    _warpIpv4Only = selection.single;
+                    _edited();
+                  },
+          ),
+        ),
+        const SizedBox(height: 8),
+        HintText(strings.get('warp_exit_ip_hint')),
       ],
     );
   }
@@ -1414,6 +1454,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
       'endpoint.subscription_id',
       'private_network',
       'mesh_inbound',
+      'warp_ipv4_only',
     ];
     final selectedManual =
         _baseline[26] != '' &&
@@ -1469,6 +1510,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
           : profile.dnsIpv6,
       allowLan: _allowLan,
       disableQuic: _disableQuic,
+      warpIpv4Only: _warpIpv4Only,
       directDns: _directDns,
       warpDns: _warpDns,
       dnsMode: _dnsMode,

@@ -427,6 +427,7 @@ impl ProxyServices {
         ipv6: Ipv6Addr,
         stack: &crate::netstack::PacketStack,
     ) -> Self {
+        let ipv6 = profile.exit_ipv6(ipv6);
         let servers = if profile.proxy.dns_mode == usque_core::ProxyDnsMode::LocalConfigured {
             profile.proxy.dns_servers.clone()
         } else {
@@ -455,7 +456,8 @@ impl ProxyServices {
                 Arc::clone(&stack.protector),
             )
             .with_final_exit(profile.chain_enabled(), stack.cancellation.clone())
-            .with_warp_dns(stack.warp_dns.clone()),
+            .with_warp_dns(stack.warp_dns.clone())
+            .with_warp_ipv4_only(profile.uses_ipv4_only_warp_exit()),
             protector: Arc::clone(&stack.protector),
             geo_policy: Arc::clone(&stack.geo_policy),
             counters: Arc::clone(&stack.counters),

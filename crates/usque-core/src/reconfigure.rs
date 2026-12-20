@@ -44,7 +44,9 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
 
     // A different country, source or access path needs a fresh authenticated B.
     // A long-lived chain must never be hot-installed on the temporary route.
-    if previous.active_region() != next.active_region() {
+    if previous.uses_ipv4_only_warp_exit() != next.uses_ipv4_only_warp_exit()
+        || previous.active_region() != next.active_region()
+    {
         return ReconfigureClass::ColdReconnect;
     }
     // A direct helper is bound to its exact physical permissions and checks
@@ -63,6 +65,9 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
     if previous.active_region().is_none() {
         runtime_next.exit_region.clone_from(&previous.exit_region);
     }
+    // Chains have their own exit policy. Changing the saved WARP preference
+    // there takes effect when returning to a standalone WARP session.
+    runtime_next.warp_ipv4_only = previous.warp_ipv4_only;
     runtime_next.congestion_control = previous.congestion_control;
     runtime_next.disable_quic = previous.disable_quic;
     runtime_next.routing.ads_enabled = previous.routing.ads_enabled;
@@ -81,7 +86,8 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
     }
     let rules_changed = previous.routing.rules != next.routing.rules;
     if previous == &runtime_next {
-        return if previous.disable_quic != next.disable_quic
+        return if previous.warp_ipv4_only != next.warp_ipv4_only
+            || previous.disable_quic != next.disable_quic
             || previous.routing.ads_enabled != next.routing.ads_enabled
             || rules_changed
         {
@@ -214,6 +220,29 @@ mod tests {
 
     fn base() -> Profile {
         Profile::default()
+    }
+
+    #[test]
+    fn chain_has_its_own_exit_and_restores_warp_policy_on_disconnect() {
+        let mut chain = base();
+        chain.vpn_gate.enabled = true;
+        let mut saved = chain.clone();
+        saved.warp_ipv4_only = true;
+        assert!(!saved.uses_ipv4_only_warp_exit());
+        assert_eq!(
+            classify_reconfigure(&chain, &saved),
+            ReconfigureClass::HotTrafficPolicy
+        );
+        let mut warp = saved.clone();
+        warp.disable_chain();
+        assert_eq!(
+            classify_reconfigure(&saved, &warp),
+            ReconfigureClass::ColdReconnect
+        );
+        assert_eq!(
+            classify_reconfigure(&warp, &saved),
+            ReconfigureClass::ColdReconnect
+        );
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub(crate) struct Resolver {
     mode: ProxyDnsMode,
     routing: Arc<crate::geo_direct::GeoDirectPolicy>,
     final_exit: bool,
+    warp_ipv4_only: bool,
     final_doh: Option<Arc<crate::encrypted_dns::FinalDohResolver>>,
     final_tcp: Option<Arc<crate::dns_stream::StreamDns>>,
     protector: Arc<dyn SocketProtector>,
@@ -60,6 +61,7 @@ impl Resolver {
             mode: ProxyDnsMode::EdgeResolved,
             routing: Arc::new(crate::geo_direct::GeoDirectPolicy::disabled()),
             final_exit: false,
+            warp_ipv4_only: false,
             final_doh: None,
             final_tcp: None,
             protector,
@@ -131,6 +133,18 @@ impl Resolver {
         self.final_doh = resolver;
         self
     }
+    pub(crate) fn with_warp_ipv4_only(mut self, enabled: bool) -> Self {
+        self.warp_ipv4_only = enabled;
+        if enabled {
+            if self.mode == ProxyDnsMode::EdgeResolved {
+                self.mode = ProxyDnsMode::Remote;
+            }
+            if self.mode == ProxyDnsMode::Remote {
+                self.servers.retain(IpAddr::is_ipv4);
+            }
+        }
+        self
+    }
     pub(crate) fn final_doh(&self) -> Option<Arc<crate::encrypted_dns::FinalDohResolver>> {
         self.final_doh.clone()
     }
@@ -173,6 +187,7 @@ impl Resolver {
             mode,
             routing: Arc::new(crate::geo_direct::GeoDirectPolicy::disabled()),
             final_exit: false,
+            warp_ipv4_only: false,
             final_doh: None,
             final_tcp: None,
             protector,
@@ -198,6 +213,7 @@ impl Resolver {
             mode,
             routing: Arc::new(crate::geo_direct::GeoDirectPolicy::disabled()),
             final_exit: false,
+            warp_ipv4_only: false,
             final_doh: None,
             final_tcp: None,
             protector,
@@ -248,6 +264,12 @@ impl Resolver {
                 Ok(mut values) => addresses.append(&mut values),
                 Err(error) => errors.push(error.to_string()),
             }
+        }
+        if self.warp_ipv4_only {
+            addresses.retain(|ip| {
+                ip.is_ipv4()
+                    || self.routing.resolved_route(name, *ip) == crate::geo_direct::GeoRoute::Direct
+            });
         }
         // Keep the legacy UDP caller's IPv4-first ordering. System resolution
         // retains the operating system's ordering instead.
@@ -361,7 +383,9 @@ impl Resolver {
                 Ok(CandidateResolution {
                     ready: None,
                     first: Some(make_query(true)),
-                    second: Some(make_query(false)),
+                    // A returned IPv6 address can still match a DIRECT rule.
+                    second: (!self.warp_ipv4_only || self.routing.has_direct_routes())
+                        .then(|| make_query(false)),
                 })
             }
             ProxyDnsMode::System => {
@@ -1041,6 +1065,28 @@ fn deduplicate(addresses: &mut Vec<IpAddr>) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn warp_ipv4_only_limits_remote_dns_but_keeps_explicit_direct_ipv6() {
+        let v6: IpAddr = "2001:db8::7".parse().unwrap();
+        let v4: IpAddr = "192.0.2.53".parse().unwrap();
+        let mut resolver = Resolver::system_proxy(Arc::new(NoopSocketProtector));
+        resolver.servers = vec![v6, v4];
+        let resolver = resolver.with_warp_ipv4_only(true);
+        assert_eq!(resolver.mode, ProxyDnsMode::Remote);
+        assert_eq!(resolver.servers(), &[v4]);
+        let requests = resolver
+            .resolve_candidates("warp.test", Instant::now() + DNS_TIMEOUT)
+            .unwrap();
+        assert!(requests.pending_family(true));
+        assert!(!requests.pending_family(false));
+        assert!(resolver.resolve("2001:db8::7").await.is_err());
+        let direct = resolver.with_routing(Arc::new(crate::geo_direct::routing_test_policy(&[(
+            "2001:db8::7",
+            usque_core::RoutingAction::Direct,
+        )])));
+        assert_eq!(direct.resolve("2001:db8::7").await.unwrap(), [v6]);
+    }
+
     #[tokio::test]
     async fn lazy_dns_candidates_keep_the_policy_captured_before_publication() {
         use ts_netstack_smoltcp::CreateSocket;

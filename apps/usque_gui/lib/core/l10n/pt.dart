@@ -14,6 +14,10 @@ const Map<String, String> kPtCatalog = <String, String>{
       'Requer VPN, CONNECT-IP, Kill Switch e DNS do túnel sem cadeia de proxies.',
   'zt_mesh_status':
       'IP do dispositivo · Acesso via Cloudflare Mesh não verificado',
+  'warp_exit_ip': 'Versão de IP da saída do WARP',
+  'dual_stack': 'Pilha dupla (IPv4 e IPv6)',
+  'warp_exit_ip_hint':
+      'Aplica-se apenas à saída do WARP. As preferências do endpoint, as conexões diretas e a saída da cadeia de proxies não mudam.',
   'warp_dns_type': 'DNS do WARP',
   'warp_dns_bootstrap_optional': 'Opcional',
   'warp_dns_plain': 'DNS comum',

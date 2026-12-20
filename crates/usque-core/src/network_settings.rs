@@ -37,6 +37,7 @@ macro_rules! network_fields {
             "dns_mode" => dns_mode,
             "dns_servers" => dns_servers,
             "warp_dns" => warp_dns,
+            "warp_ipv4_only" => warp_ipv4_only,
             "allow_lan" => allow_lan,
             "disable_quic" => disable_quic,
             "split_exclusions" => split_exclusions,
@@ -985,6 +986,32 @@ mod tests {
         assert_eq!(stored.proxy.dns_mode, crate::ProxyDnsMode::Remote);
         assert_eq!(stored.dns_servers, before.dns_servers);
         assert_eq!(stored.proxy.dns_servers, before.proxy.dns_servers);
+    }
+
+    #[test]
+    fn warp_exit_preference_preserves_endpoint_and_reconnects_in_both_directions() {
+        let mut config = AppConfig::default();
+        config.network.ip_policy = crate::IpPolicy::Ipv6Only;
+        for enabled in [true, false] {
+            let previous = config.active_profile().unwrap();
+            let mut edit = patch(&config, &["warp_ipv4_only"]);
+            edit.values.warp_ipv4_only = enabled;
+            edit.values.ip_policy = crate::IpPolicy::Ipv4Only;
+            let stored = merge_patch(&mut config, &edit).unwrap();
+            assert_eq!(stored.ip_policy, crate::IpPolicy::Ipv6Only);
+            assert_eq!(stored.dns_servers, previous.dns_servers);
+            assert_eq!(changed_fields(&previous, &stored), ["warp_ipv4_only"]);
+            let plan = plan_application(
+                Some(&previous),
+                &stored,
+                &edit.changed_fields,
+                ConnectionPhase::Connected,
+                true,
+            )
+            .unwrap();
+            assert_eq!(plan.class, ReconfigureClass::ColdReconnect);
+            assert_eq!(plan.target.unwrap().uses_ipv4_only_warp_exit(), enabled);
+        }
     }
 
     #[test]

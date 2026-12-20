@@ -21,11 +21,12 @@ pub enum ConnectionPhase {
 
 impl ConnectionPhase {
     /// Classify an already connected tunnel without changing the available
-    /// address families. An IPv4-only Gate assignment is an expected capability,
+    /// address families. An IPv4-only WARP exit or Gate assignment is expected,
     /// while losing a family from a dual-stack assignment remains degraded.
     pub fn connected_tunnel(
         ipv4_available: bool,
         ipv6_available: bool,
+        ipv4_only: bool,
         gate: Option<&crate::vpngate::GateStatus>,
     ) -> Self {
         let ipv4_only_gate = gate.is_some_and(|gate| {
@@ -36,7 +37,7 @@ impl ConnectionPhase {
                     .as_ref()
                     .is_some_and(|network| network.ipv4.is_some() && network.ipv6.is_none())
         });
-        if ipv4_available && (ipv6_available || ipv4_only_gate) {
+        if ipv4_available && (ipv6_available || ipv4_only || ipv4_only_gate) {
             Self::Connected
         } else {
             Self::Degraded
@@ -308,18 +309,25 @@ impl StateMachine {
         ipv4_available: bool,
         ipv6_available: bool,
     ) -> Result<&ConnectionSnapshot, TransitionError> {
-        self.mark_connected_with_gate(transport, family, ipv4_available, ipv6_available, None)
+        self.mark_connected_with_gate(
+            transport,
+            family,
+            (ipv4_available, ipv6_available),
+            false,
+            None,
+        )
     }
 
     pub fn mark_connected_with_gate(
         &mut self,
         transport: Transport,
         family: AddressFamily,
-        ipv4_available: bool,
-        ipv6_available: bool,
+        (ipv4_available, ipv6_available): (bool, bool),
+        ipv4_only: bool,
         gate: Option<&crate::vpngate::GateStatus>,
     ) -> Result<&ConnectionSnapshot, TransitionError> {
-        let phase = ConnectionPhase::connected_tunnel(ipv4_available, ipv6_available, gate);
+        let phase =
+            ConnectionPhase::connected_tunnel(ipv4_available, ipv6_available, ipv4_only, gate);
         self.transition(phase)?;
         self.snapshot.transport = Some(transport);
         self.snapshot.address_family = Some(family);
@@ -552,6 +560,29 @@ mod tests {
     }
 
     #[test]
+    fn ipv4_only_warp_is_connected_without_advertising_ipv6() {
+        let mut state = StateMachine::default();
+        state.transition(ConnectionPhase::Preparing).unwrap();
+        state.transition(ConnectionPhase::ConnectingHttp3).unwrap();
+        let snapshot = state
+            .mark_connected_with_gate(
+                Transport::Http3,
+                AddressFamily::Ipv6,
+                (true, false),
+                true,
+                None,
+            )
+            .unwrap();
+        assert_eq!(snapshot.phase, ConnectionPhase::Connected);
+        assert_eq!(snapshot.address_family, Some(AddressFamily::Ipv6));
+        assert!(!snapshot.ipv6_available);
+        assert_eq!(
+            ConnectionPhase::connected_tunnel(false, false, true, None),
+            ConnectionPhase::Degraded
+        );
+    }
+
+    #[test]
     fn ipv4_only_gate_is_connected_without_advertising_ipv6() {
         use crate::vpngate::{FinalNetworkParameters, GateStage, GateStatus};
         let mut gate = GateStatus {
@@ -574,7 +605,7 @@ mod tests {
                     .mark_connected_with_gate(
                         transport,
                         AddressFamily::Ipv4,
-                        true,
+                        (true, false),
                         false,
                         Some(&gate),
                     )
@@ -600,26 +631,26 @@ mod tests {
         ] {
             gate.stage = stage;
             assert_eq!(
-                ConnectionPhase::connected_tunnel(true, false, Some(&gate)),
+                ConnectionPhase::connected_tunnel(true, false, false, Some(&gate)),
                 ConnectionPhase::Degraded
             );
         }
         gate.stage = GateStage::Connected;
         assert_eq!(
-            ConnectionPhase::connected_tunnel(false, false, Some(&gate)),
+            ConnectionPhase::connected_tunnel(false, false, false, Some(&gate)),
             ConnectionPhase::Degraded
         );
         assert_eq!(
-            ConnectionPhase::connected_tunnel(false, true, Some(&gate)),
+            ConnectionPhase::connected_tunnel(false, true, false, Some(&gate)),
             ConnectionPhase::Degraded
         );
         gate.network.as_mut().unwrap().ipv6 = Some("fd00::2".parse().unwrap());
         assert_eq!(
-            ConnectionPhase::connected_tunnel(true, false, Some(&gate)),
+            ConnectionPhase::connected_tunnel(true, false, false, Some(&gate)),
             ConnectionPhase::Degraded
         );
         assert_eq!(
-            ConnectionPhase::connected_tunnel(true, true, Some(&gate)),
+            ConnectionPhase::connected_tunnel(true, true, false, Some(&gate)),
             ConnectionPhase::Connected
         );
     }
