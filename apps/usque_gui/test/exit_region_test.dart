@@ -15,6 +15,7 @@ import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
 import 'package:usque/state/exit_region_sources.dart';
 import 'package:usque/widgets/chain_source_picker.dart';
+import 'package:usque/widgets/country_flag.dart';
 import 'package:usque/widgets/exit_region.dart';
 import 'package:usque/widgets/tv_input_scope.dart';
 
@@ -310,7 +311,7 @@ void main() {
   );
 
   testWidgets(
-    'manual status uses only the helper observation on desktop and phone',
+    'manual Home shows the WARP exit country and flag on desktop and phone',
     (tester) async {
       final app = await pumpWorkflow(
         tester,
@@ -318,22 +319,49 @@ void main() {
         section: AppSection.home,
       );
       app.engineCapabilities = _capabilities;
+      app.sharedNetwork = app.sharedNetwork.copyWith(exitRegion: _gate);
+      const us = ExitInfo(country: 'United States', countryCode: 'US');
       for (final width in [1280.0, 390.0]) {
         tester.view.physicalSize = Size(width, 900);
-        for (final code in ['CA', '']) {
+        for (final (helper, exit) in const [
+          ('CA', ExitInfo()),
+          ('CA', us),
+          ('', us),
+        ]) {
           app.snapshot = EngineSnapshot(
             phase: ConnectionPhase.connected,
-            regionHelperCountry: code,
-            exit: const ExitInfo(country: 'United States', countryCode: 'US'),
+            regionHelperCountry: helper,
+            exit: exit,
           );
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pumpWidget(workflowHost(app, dark: width < 400));
           await tester.pumpAndSettle();
+          final location = _key('home-exit-location');
+          final country = exit.country ?? app.strings.get('home_exit_unknown');
+          final flag = find.descendant(
+            of: location,
+            matching: find.byType(CountryFlag),
+          );
           expect(
-            find.text(observedHelperLabel(app.strings, code)),
+            tester.widget<CountryFlag>(flag).countryCode,
+            exit.countryCode,
+          );
+          expect(
+            find.descendant(of: location, matching: find.text(country)),
             findsOneWidget,
           );
-          expect(find.text('United States'), findsNothing);
+          expect(
+            find.text(observedHelperLabel(app.strings, helper)),
+            findsNothing,
+          );
+          if (width < 400) {
+            expect(
+              find.byTooltip(
+                '${app.strings.get('home_exit_region')}: $country',
+              ),
+              findsOneWidget,
+            );
+          }
         }
       }
     },

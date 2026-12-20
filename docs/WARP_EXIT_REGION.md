@@ -51,8 +51,10 @@ The public IP can change on reconnection. Websites may locate that IP differentl
 Pick a helper without choosing a country. Usque measures the helper's location
 through its own connection. If the lookup fails, **Region unknown** is shown
 and migration continues. After disconnecting the helper, Usque still requires
-a working WARP session with a public address. Its location can differ from
-**Server region at setup**.
+a working WARP session with a public address. **Home** shows the detected WARP
+exit country and flag, just as it does for direct WARP and Smart. The helper's
+location can differ. To check it, open **Proxy → WARP exit region** and look
+for **Server region at setup**.
 
 | Selection | What happens |
 | --- | --- |
@@ -131,7 +133,8 @@ Smart 同时启动所有可用来源。即使最后由其他来源胜出，也�
 ### 手动指定
 
 直接选择辅助节点，无需选择国家。Usque 通过辅助链查询该节点的实际出口地区。查询失败时显示**地区未知**，继续迁移。
-断开辅助链后仍须确认 WARP 已启用且公网地址有效。最终出口地区可能与**辅助节点地区（建连时）**不同。
+断开辅助链后仍须确认 WARP 已启用且公网地址有效。**首页**与 WARP 直连和 Smart 模式一样，显示实测的 WARP 出口国家和国旗。
+辅助节点的地区可能与最终出口不同，可在**代理 → WARP 出口地区**页面查看**辅助节点地区（建连时）**。
 
 | 来源 | 使用条件 |
 | --- | --- |
