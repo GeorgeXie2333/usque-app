@@ -2968,7 +2968,20 @@ async fn rollback_startup(
     operation_id: Uuid,
     reason: &'static str,
 ) -> Result<(), WindowsVpnError> {
-    agent.rollback(operation_id, reason).await.map(|_| ())
+    let result = agent.rollback(operation_id, reason).await;
+    // CommitTunnel can fail after the Agent has already restored the transaction
+    // and cleared its operation ID. A second rollback then reports a mismatch.
+    // Only a fresh, fully clean snapshot can resolve that ambiguous reply.
+    if reason == "COMMIT_FAILED"
+        && matches!(&result, Err(WindowsVpnError::Remote { code, .. }) if code == "AGENT_OPERATION_FAILED")
+        && agent
+            .get_state()
+            .await
+            .is_ok_and(|state| platform_state_clean(&state))
+    {
+        return Ok(());
+    }
+    result.map(|_| ())
 }
 
 async fn prepare_hot_attach_probe_protector(
@@ -4733,7 +4746,7 @@ impl WindowsAgentClient {
         tunnel_lease: bool,
     ) -> Result<(), WindowsVpnError> {
         let state = self.get_state().await?;
-        if system_proxy_clean(&state) {
+        if platform_state_clean(&state) {
             // The original RPC, lease EOF or whole-tunnel rollback may have
             // completed before this explicit retry acquired a fresh pipe.
             return Ok(());
@@ -4793,7 +4806,7 @@ impl WindowsAgentClient {
     ) -> Result<(), WindowsVpnError> {
         let error = match result {
             Ok(state)
-                if system_proxy_clean(&state)
+                if platform_state_clean(&state)
                     || system_proxy_restore_succeeded(tunnel_lease, operation_id, &state) =>
             {
                 return Ok(());
@@ -4807,7 +4820,7 @@ impl WindowsAgentClient {
         if self
             .get_state()
             .await
-            .is_ok_and(|state| system_proxy_clean(&state))
+            .is_ok_and(|state| platform_state_clean(&state))
         {
             Ok(())
         } else {
@@ -5295,11 +5308,11 @@ fn system_proxy_restore_succeeded(
                 .as_ref()
                 .is_none_or(|replacement| !replacement.guard_active)
     } else {
-        system_proxy_clean(state)
+        platform_state_clean(state)
     }
 }
 
-fn system_proxy_clean(state: &AgentState) -> bool {
+fn platform_state_clean(state: &AgentState) -> bool {
     require_recovered_state(state).is_ok()
         && state.plan.is_none()
         && replacement::pending_replacement(state).is_ok_and(|pending| pending.is_none())
@@ -5904,6 +5917,52 @@ mod tests {
         .await;
         assert!(matches!(error, WindowsVpnError::PhysicalDnsUnavailable));
         assert_eq!(task.await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn commit_rollback_mismatch_requires_a_fresh_clean_snapshot() {
+        use agent_v1::AgentPhase;
+        let mut guarded = recovery_state_response(AgentPhase::Clean);
+        let Some(agent_response::Payload::State(state)) = guarded.payload.as_mut() else {
+            unreachable!()
+        };
+        state.kill_switch_active = true;
+        for (snapshot, clean) in [
+            (recovery_state_response(AgentPhase::Clean), true),
+            (guarded, false),
+            (recovery_state_response(AgentPhase::Active), false),
+            (recovery_state_response(AgentPhase::RecoveryRequired), false),
+            (AgentResponse::default(), false),
+        ] {
+            let mismatch = AgentResponse {
+                error: Some(agent_v1::AgentError {
+                    code: "AGENT_OPERATION_FAILED".to_owned(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let (client, task) = scripted_recovery_client(vec![mismatch, snapshot]);
+            let error = fail_startup(
+                &client,
+                Uuid::new_v4(),
+                false,
+                "COMMIT_FAILED",
+                WindowsVpnError::RpcTimeout,
+            )
+            .await;
+            if clean {
+                assert!(matches!(error, WindowsVpnError::RpcTimeout));
+            } else {
+                assert!(matches!(error, WindowsVpnError::StartupAndRecovery { .. }));
+            }
+            assert!(matches!(
+                task.await.unwrap().as_slice(),
+                [
+                    agent_request::Payload::RollbackTunnel(_),
+                    agent_request::Payload::GetState(_)
+                ]
+            ));
+        }
     }
 
     #[tokio::test]

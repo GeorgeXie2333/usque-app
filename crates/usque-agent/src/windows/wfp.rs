@@ -92,8 +92,7 @@ pub fn apply_metadata(receipt: MutationReceipt) -> Result<MutationReceipt, WfpEr
     };
     let engine = WfpEngine::open()?;
     let transaction = WfpTransaction::begin(&engine)?;
-    add_provider(&engine, *provider_key)?;
-    add_sublayer(&engine, *provider_key, *sublayer_key)?;
+    ensure_metadata(&engine, *provider_key, *sublayer_key)?;
     transaction.commit()?;
     Ok(receipt)
 }
@@ -151,8 +150,7 @@ pub fn apply_kill_switch(
     let engine = WfpEngine::open()?;
     let application_id = ApplicationId::from_path(engine_path)?;
     let transaction = WfpTransaction::begin(&engine)?;
-    add_provider(&engine, *provider_key)?;
-    add_sublayer(&engine, *provider_key, *sublayer_key)?;
+    ensure_metadata(&engine, *provider_key, *sublayer_key)?;
 
     let mut ids = Vec::with_capacity(rules.len());
     for ((rule, filter_key), index) in rules.iter().zip(filter_keys.iter().copied()).zip(0_usize..)
@@ -519,12 +517,37 @@ fn effective_exclusions(plan: &ValidatedTunnelPlan) -> Result<BTreeSet<IpNet>, W
     Ok(output)
 }
 
-fn add_provider(engine: &WfpEngine, provider_key: Uuid) -> Result<(), WfpError> {
+// All callers hold the same BFE write transaction through filter installation.
+// Automatic endpoints create the metadata before CommitTunnel. Reuse the
+// original selection even if another provider has since freed a higher slot.
+fn ensure_metadata(
+    engine: &WfpEngine,
+    provider_key: Uuid,
+    sublayer_key: Uuid,
+) -> Result<(), WfpError> {
+    let weight = match guard::provider_weight(engine, provider_key, sublayer_key)? {
+        Some(weight) => weight,
+        None => {
+            let weight = guard::free_weight(engine, sublayer_key)?;
+            add_provider(engine, provider_key, sublayer_key, weight)?;
+            weight
+        }
+    };
+    add_sublayer(engine, provider_key, sublayer_key, weight)
+}
+
+fn add_provider(
+    engine: &WfpEngine,
+    provider_key: Uuid,
+    sublayer_key: Uuid,
+    weight: u16,
+) -> Result<(), WfpError> {
     let mut name = wide(PROVIDER_NAME);
     let mut description = wide(PROVIDER_DESCRIPTION);
     // BFE checks the owning service at startup. The Agent switches to
     // automatic start before journaling any privileged network changes.
     let mut service_name = wide(super::service_config::SERVICE_NAME);
+    let mut data = guard::weight_record(weight);
     let provider = FWPM_PROVIDER0 {
         providerKey: guid_from_uuid(provider_key),
         displayData: FWPM_DISPLAY_DATA0 {
@@ -532,19 +555,20 @@ fn add_provider(engine: &WfpEngine, provider_key: Uuid) -> Result<(), WfpError> 
             description: description.as_mut_ptr(),
         },
         flags: FWPM_PROVIDER_FLAG_PERSISTENT,
+        providerData: FWP_BYTE_BLOB {
+            size: data.len() as u32,
+            data: data.as_mut_ptr(),
+        },
         serviceName: service_name.as_mut_ptr(),
-        ..Default::default()
     };
-    // SAFETY: all pointed-to strings remain alive for the synchronous call.
+    // SAFETY: the strings and data remain alive for the synchronous call.
     let status = unsafe { FwpmProviderAdd0(engine.0, &provider, ptr::null_mut()) };
     check_metadata("FwpmProviderAdd0", status, || {
-        guard::provider_present(engine, provider_key)
+        Ok(guard::provider_weight(engine, provider_key, sublayer_key)? == Some(weight))
     })
 }
 
-// BFE can assign a lower weight when the requested value is already
-// occupied. During handoff either sublayer may be installed first, so
-// reserve distinct priorities and verify each by its own key.
+// Preferred weights are also the exact values for legacy, untagged providers.
 fn sublayer_weight(key: Uuid) -> u16 {
     if key == crate::journal::REPLACEMENT_WFP_SUBLAYER_KEY {
         0x7ffd
@@ -557,6 +581,7 @@ fn add_sublayer(
     engine: &WfpEngine,
     provider_key: Uuid,
     sublayer_key: Uuid,
+    weight: u16,
 ) -> Result<(), WfpError> {
     let mut provider_guid = guid_from_uuid(provider_key);
     let mut name = wide(PROVIDER_NAME);
@@ -569,13 +594,13 @@ fn add_sublayer(
         },
         flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
         providerKey: &mut provider_guid,
-        weight: sublayer_weight(sublayer_key),
+        weight,
         ..Default::default()
     };
     // SAFETY: all pointed-to values remain alive for the synchronous call.
     let status = unsafe { FwpmSubLayerAdd0(engine.0, &sublayer, ptr::null_mut()) };
     check_metadata("FwpmSubLayerAdd0", status, || {
-        guard::sublayer_present(engine, provider_key, sublayer_key)
+        guard::sublayer_present(engine, provider_key, sublayer_key, weight)
     })
 }
 
@@ -687,8 +712,7 @@ pub fn apply_session_guard(
     // this sublayer. Only the filters are removed on dynamic-session close.
     let metadata = WfpEngine::open()?;
     let transaction = WfpTransaction::begin(&metadata)?;
-    add_provider(&metadata, *provider_key)?;
-    add_sublayer(&metadata, *provider_key, *sublayer_key)?;
+    ensure_metadata(&metadata, *provider_key, *sublayer_key)?;
     transaction.commit()?;
     let engine = WfpEngine::open_dynamic()?;
     let app_id = ApplicationId::from_path(engine_path)?;
@@ -1157,12 +1181,13 @@ fn check(operation: &'static str, code: u32) -> Result<(), WfpError> {
 fn check_metadata(
     operation: &'static str,
     code: u32,
-    verify_existing: impl FnOnce() -> Result<bool, WfpError>,
+    verify: impl FnOnce() -> Result<bool, WfpError>,
 ) -> Result<(), WfpError> {
     if code != FWP_E_ALREADY_EXISTS as u32 {
-        return check(operation, code);
+        check(operation, code)?;
     }
-    if !verify_existing()? {
+    // A successful Add can still have been assigned a different weight.
+    if !verify()? {
         return Err(WfpError::GuardMetadata);
     }
     Ok(())

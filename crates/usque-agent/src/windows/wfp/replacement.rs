@@ -151,8 +151,7 @@ pub fn apply_replacement_guard(
     let engine = WfpEngine::open()?;
     let application = ApplicationId::from_path(engine_path)?;
     let transaction = WfpTransaction::begin(&engine)?;
-    add_provider(&engine, REPLACEMENT_WFP_PROVIDER_KEY)?;
-    add_sublayer(
+    ensure_metadata(
         &engine,
         REPLACEMENT_WFP_PROVIDER_KEY,
         REPLACEMENT_WFP_SUBLAYER_KEY,

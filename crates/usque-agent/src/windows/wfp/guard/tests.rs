@@ -42,8 +42,6 @@ fn a_persistent_provider_requires_the_live_agent_service() {
 
 #[test]
 fn overlapping_primary_and_replacement_guards_have_distinct_priorities() {
-    use crate::journal::{REPLACEMENT_WFP_PROVIDER_KEY, REPLACEMENT_WFP_SUBLAYER_KEY};
-
     assert_eq!(sublayer_weight(SUBLAYER_KEY), 0x7ffe);
     assert_eq!(sublayer_weight(REPLACEMENT_WFP_SUBLAYER_KEY), 0x7ffd);
     for (key, provider, other) in [
@@ -54,28 +52,85 @@ fn overlapping_primary_and_replacement_guards_have_distinct_priorities() {
             SUBLAYER_KEY,
         ),
     ] {
+        let weight = recorded_weight(key, &[]).unwrap();
+        assert_eq!(weight, sublayer_weight(key));
+        assert_eq!(select_weight(key, &BTreeSet::new()).unwrap(), weight);
         let mut layer = FWPM_SUBLAYER0 {
             subLayerKey: guid_from_uuid(key),
             flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
             weight: sublayer_weight(key),
             ..Default::default()
         };
-        assert!(matches_sublayer(&layer, Some(provider), provider, key));
-        assert!(!matches_sublayer(&layer, None, provider, key));
-        assert!(!matches_sublayer(&layer, Some(Uuid::nil()), provider, key));
-        assert!(!matches_sublayer(&layer, Some(provider), provider, other));
+        let verify =
+            |row: &FWPM_SUBLAYER0, owner, id| matches_sublayer(row, owner, provider, id, weight);
+        assert!(verify(&layer, Some(provider), key));
+        assert!(!verify(&layer, None, key));
+        assert!(!verify(&layer, Some(Uuid::nil()), key));
+        assert!(!verify(&layer, Some(provider), other));
         layer.weight = sublayer_weight(other);
-        assert!(!matches_sublayer(&layer, Some(provider), provider, key));
+        assert!(!verify(&layer, Some(provider), key));
         layer.weight = sublayer_weight(key);
         layer.flags = 0;
-        assert!(!matches_sublayer(&layer, Some(provider), provider, key));
+        assert!(!verify(&layer, Some(provider), key));
     }
 }
 
 #[test]
-fn metadata_collisions_require_an_independent_readback() {
+fn automatic_endpoint_commit_uses_the_providers_original_free_slot() {
+    let occupied = (0x7ffc..=0x8000).collect();
+    let primary = select_weight(SUBLAYER_KEY, &occupied).unwrap();
+    let replacement = select_weight(REPLACEMENT_WFP_SUBLAYER_KEY, &occupied).unwrap();
+    assert!(!occupied.contains(&primary));
+    assert!(!occupied.contains(&replacement));
+    assert_ne!(primary, replacement);
+    let record = weight_record(primary);
+    let mut layer = FWPM_SUBLAYER0 {
+        subLayerKey: guid_from_uuid(SUBLAYER_KEY),
+        flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
+        weight: primary,
+        ..Default::default()
+    };
+    let verify = |layer: &FWPM_SUBLAYER0, weight| {
+        matches_sublayer(
+            layer,
+            Some(PROVIDER_KEY),
+            PROVIDER_KEY,
+            SUBLAYER_KEY,
+            weight,
+        )
+    };
+    // A legacy object with a silently lowered priority is still rejected.
+    assert!(!verify(&layer, recorded_weight(SUBLAYER_KEY, &[]).unwrap()));
+    let pinned = recorded_weight(SUBLAYER_KEY, &record).unwrap();
+    assert!(verify(&layer, pinned));
+    // Freeing the preferred slot must not authorize a changed sublayer.
+    layer.weight = select_weight(SUBLAYER_KEY, &BTreeSet::new()).unwrap();
+    assert!(!verify(&layer, pinned));
+}
+
+#[test]
+fn invalid_weight_records_and_exhausted_slots_fail_closed() {
+    let all: BTreeSet<_> = weights(SUBLAYER_KEY).collect();
+    assert!(select_weight(SUBLAYER_KEY, &all).is_err());
+    for weight in weights(REPLACEMENT_WFP_SUBLAYER_KEY) {
+        assert!(!all.contains(&weight));
+        assert!(recorded_weight(SUBLAYER_KEY, &weight_record(weight)).is_err());
+    }
+    let mut record = weight_record(sublayer_weight(SUBLAYER_KEY));
+    assert!(recorded_weight(SUBLAYER_KEY, &record[..5]).is_err());
+    record[3] += 1;
+    assert!(recorded_weight(SUBLAYER_KEY, &record).is_err());
+    assert!(recorded_weight(SUBLAYER_KEY, &weight_record(0)).is_err());
+}
+
+#[test]
+fn fresh_and_existing_metadata_require_an_independent_readback() {
     let exists = FWP_E_ALREADY_EXISTS as u32;
-    assert!(check_metadata("add", 0, || panic!("fresh object")).is_ok());
+    assert!(check_metadata("add", 0, || Ok(true)).is_ok());
+    assert!(matches!(
+        check_metadata("add", 0, || Ok(false)),
+        Err(WfpError::GuardMetadata)
+    ));
     assert!(check_metadata("add", exists, || Ok(true)).is_ok());
     assert!(matches!(
         check_metadata("add", exists, || Ok(false)),

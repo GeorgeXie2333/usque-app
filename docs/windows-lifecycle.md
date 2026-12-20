@@ -172,10 +172,18 @@ the Agent reads the provider, sublayer and each journaled filter in one
 read-only transaction. Disabled rules cannot prove protection. Each
 required Application Layer Enforcement (ALE) connection authorization layer
 must have an unconditional block. Replacement and chain protection
-require both address families. The primary and replacement sublayers
-use distinct weights. In the Windows 11 test guest, requesting the same
-weight twice made Windows assign the second sublayer a lower weight.
-Removing the first sublayer left that assignment unchanged.
+require both address families.
+
+Windows can assign a different sublayer weight when another provider already
+uses the requested weight. The Agent selects a free weight in the same
+write transaction that creates the provider. It tries up to 32 even weights
+starting at `0x7ffe` for the primary sublayer and 32 odd weights starting at
+`0x7ffd` for replacement, in descending order. It stores that choice in the
+persistent provider and verifies the actual sublayer weight before commit.
+Automatic endpoint preparation, tunnel commit and later reattachment all
+use the same recorded weight, even if a higher weight becomes available.
+Older providers without this record still require the original exact weight.
+An invalid record, a mismatch or no available slot fails the operation.
 Cleanup still removes the owned objects when they are disabled.
 
 Windows distinguishes [persistent and boot-time filters](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management).

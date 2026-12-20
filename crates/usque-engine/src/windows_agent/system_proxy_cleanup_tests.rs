@@ -349,14 +349,14 @@ fn clean_confirmation_rejects_dirty_fields_and_pending_replacement() {
     }
     for (field, state) in dirty {
         assert!(
-            !system_proxy_clean(&state),
+            !platform_state_clean(&state),
             "{field} must remain unconfirmed"
         );
         for tunnel in [false, true] {
             assert!(!system_proxy_restore_succeeded(tunnel, operation, &state));
         }
     }
-    assert!(system_proxy_clean(&clean_state()));
+    assert!(platform_state_clean(&clean_state()));
     assert!(system_proxy_restore_succeeded(
         false,
         operation,
