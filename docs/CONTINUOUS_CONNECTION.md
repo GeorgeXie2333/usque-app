@@ -54,6 +54,15 @@ routes are evaluated before WARP readiness. UDP associations retain their local
 port and control connection; idle expiration pauses and outage datagrams are
 dropped. A failed chained SOCKS UDP upstream is replaced on the next datagram.
 UDP DNS/send tasks are bounded and cancelled when their tunnel generation ends.
+
+During normal operation, the UDP idle timer (60 seconds by default) retires
+outbound sockets, route decisions, pending replies and workers. The TCP control
+connection keeps its own local UDP relay port and client address binding.
+A new datagram can resume forwarding without another UDP ASSOCIATE. A zero
+client port is learned from the first accepted datagram. A second connection
+from the same IP receives a separate relay. The tunnel uses the assigned
+address for each available IP version and rejects a missing version locally.
+Closing the TCP connection or stopping the session also closes an idle relay.
 HTTP and encrypted-DNS pools retire entries from previous generations.
 
 Packet-based chain exits activate local HTTP/SOCKS protocol handling while

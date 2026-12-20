@@ -514,8 +514,6 @@ async fn serve_udp_association(
         ));
     }
 
-    let association_cancel = context.cancellation.child_token();
-    let association_guard = association_cancel.clone().drop_guard();
     let _udp_buffers = if dns.is_some()
         && let Some(admission) = &context.admission
     {
@@ -527,42 +525,81 @@ async fn serve_udp_association(
     } else {
         None
     };
-    let opened = match context.channel.as_ref() {
-        Some(channel) => Ok(Arc::new(crate::proxy_udp::LazyAssociation::new(
-            channel.clone(),
-            association_cancel.clone(),
-        )) as Arc<dyn crate::proxy_udp::UdpAssociation>),
-        None => {
-            Ok(Arc::new(crate::proxy_udp::DirectOnly) as Arc<dyn crate::proxy_udp::UdpAssociation>)
-        }
-    };
-    let (association, tunnel_udp_unavailable): (Arc<dyn crate::proxy_udp::UdpAssociation>, bool) =
-        match opened {
-            Ok(a) => (a, context.channel.is_none()),
-            Err(crate::tcp::DialError::Rejected(7))
-                if dns.is_some() || context.geo_policy.is_enabled() =>
-            {
-                (Arc::new(crate::proxy_udp::DirectOnly), true)
-            }
-            Err(error) => {
-                send_reply(
-                    &mut control,
-                    if matches!(error, crate::tcp::DialError::Rejected(7)) {
-                        REPLY_COMMAND_UNSUPPORTED
-                    } else {
-                        REPLY_GENERAL_FAILURE
-                    },
-                    unspecified_for(peer),
-                )
-                .await?;
-                return Ok(());
-            }
-        };
     let relay_ip = control.local_addr()?.ip();
     let relay = Arc::new(TokioUdpSocket::bind(SocketAddr::new(relay_ip, 0)).await?);
     let relay_address = relay.local_addr()?;
     send_reply(&mut control, REPLY_SUCCEEDED, relay_address).await?;
 
+    let requested_port = NonZeroU16::new(request.port);
+    let mut client_endpoint = requested_port.map(|port| SocketAddr::new(peer.ip(), port.get()));
+    // RFC 1928 section 6 ties the association to the TCP control connection.
+    // Keep its dedicated relay and source pin across idle periods. All workers,
+    // pending replies, upstream sockets and route leases belong to one interval.
+    let mut health = context.health.clone();
+    loop {
+        match relay_udp_until_idle(
+            &mut control,
+            &relay,
+            peer,
+            requested_port,
+            &mut client_endpoint,
+            &context,
+        )
+        .await?
+        {
+            UdpIntervalEnd::Closed => return Ok(()),
+            UdpIntervalEnd::Idle => {}
+        }
+        // Stay parked without timers or outbound sockets until the next packet.
+        loop {
+            if matches!(*health.borrow_and_update(), RuntimeHealth::Failed { .. }) {
+                return Ok(());
+            }
+            tokio::select! {
+                biased;
+                _ = context.cancellation.cancelled() => return Ok(()),
+                result = control.read_u8() => return udp_control_end(result),
+                changed = health.changed() => if changed.is_err() { return Ok(()); },
+                ready = relay.readable() => { ready?; break; }
+            }
+        }
+    }
+}
+
+fn udp_control_end(result: std::io::Result<u8>) -> Result<(), TransportError> {
+    match result {
+        Ok(_) => Err(TransportError::Socks5(
+            "unexpected data on UDP ASSOCIATE control connection".to_owned(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(()),
+        Err(error) => Err(TransportError::Io(error)),
+    }
+}
+
+enum UdpIntervalEnd {
+    Idle,
+    Closed,
+}
+
+async fn relay_udp_until_idle(
+    control: &mut TcpStream,
+    relay: &TokioUdpSocket,
+    peer: SocketAddr,
+    requested_port: Option<NonZeroU16>,
+    client_endpoint: &mut Option<SocketAddr>,
+    context: &Arc<SocksContext>,
+) -> Result<UdpIntervalEnd, TransportError> {
+    let dns = context.resolver.stream_dns();
+    let association_cancel = context.cancellation.child_token();
+    let association_guard = association_cancel.clone().drop_guard();
+    let tunnel_udp_unavailable = context.channel.is_none();
+    let association: Arc<dyn crate::proxy_udp::UdpAssociation> = match &context.channel {
+        Some(channel) => Arc::new(crate::proxy_udp::LazyAssociation::new(
+            channel.clone(),
+            association_cancel.clone(),
+        )),
+        None => Arc::new(crate::proxy_udp::DirectOnly),
+    };
     let packet_limit = if dns.is_some() {
         crate::chain_udp::MAX_PAYLOAD
     } else {
@@ -585,13 +622,11 @@ async fn serve_udp_association(
         &direct_udp,
         &response_tx,
         &association_cancel,
-        &context,
+        context,
         packet_limit,
     );
     let mut physical = context.protector.subscribe_physical_network();
 
-    let requested_port = NonZeroU16::new(request.port);
-    let mut client_endpoint = requested_port.map(|port| SocketAddr::new(peer.ip(), port.get()));
     let mut datagram = vec![0u8; packet_limit + 1];
     let mut dns_queries = JoinSet::<Option<UdpDnsReply>>::new();
     let mut udp_sends = udp_dispatch::Workers::new(
@@ -606,7 +641,7 @@ async fn serve_udp_association(
         .then_some(context.udp_idle_timeout);
     let result = loop {
         if context.cancellation.is_cancelled() {
-            break Ok(());
+            break Ok(UdpIntervalEnd::Closed);
         }
         if direct_udp.network_generation != context.protector.network_generation() {
             // Native UDP receive buffers cannot identify the epoch of a late
@@ -617,7 +652,7 @@ async fn serve_udp_association(
             replace_direct_udp_epoch(
                 &mut direct_udp,
                 &mut direct_receivers,
-                &context,
+                context,
                 &response_tx,
                 &association_cancel,
                 packet_limit,
@@ -626,30 +661,20 @@ async fn serve_udp_association(
         }
         tokio::select! {
             biased;
-            _ = context.cancellation.cancelled() => break Ok(()),
+            _ = context.cancellation.cancelled() => break Ok(UdpIntervalEnd::Closed),
             changed = async { match physical.as_mut() { Some(physical) => physical.changed().await, None => std::future::pending().await } }, if physical.is_some() => {
                 if changed.is_err() { physical = None; }
             },
             changed = health.changed() => {
-                if changed.is_err() || matches!(*health.borrow(), RuntimeHealth::Failed { .. }) { break Ok(()); }
+                if changed.is_err() || matches!(*health.borrow(), RuntimeHealth::Failed { .. }) { break Ok(UdpIntervalEnd::Closed); }
                 if matches!(*health.borrow(), RuntimeHealth::Connected { .. }) {
                     if let Some(remaining) = paused_remaining.take() { idle.as_mut().reset(Instant::now() + remaining); }
                 } else if paused_remaining.is_none() {
                     paused_remaining = Some(idle.deadline().saturating_duration_since(Instant::now()));
                 }
             },
-            _ = &mut idle, if paused_remaining.is_none() => break Ok(()),
-            control_result = control.read_u8() => {
-                match control_result {
-                    Ok(_) => {
-                        break Err(TransportError::Socks5(
-                            "unexpected data on UDP ASSOCIATE control connection".to_owned(),
-                        ));
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break Ok(()),
-                    Err(error) => break Err(TransportError::Io(error)),
-                }
-            }
+            _ = &mut idle, if paused_remaining.is_none() => break Ok(UdpIntervalEnd::Idle),
+            result = control.read_u8() => break udp_control_end(result).map(|()| UdpIntervalEnd::Closed),
             completed = dns_queries.join_next(), if !dns_queries.is_empty() => {
                 let mut reply = match completed {
                     Some(Ok(Some(reply))) => reply,
@@ -661,11 +686,11 @@ async fn serve_udp_association(
                     reply.packet.truncate(reply.header_bytes);
                     reply.packet.extend_from_slice(&crate::split_dns::l4_dns_error(&reply.query));
                 }
-                let Some(endpoint) = client_endpoint else { continue; };
+                let Some(endpoint) = *client_endpoint else { continue; };
                 tokio::select! {
                     biased;
-                    _ = association_cancel.cancelled() => break Ok(()),
-                    _ = control.read_u8() => break Ok(()),
+                    _ = association_cancel.cancelled() => break Ok(UdpIntervalEnd::Closed),
+                    _ = control.read_u8() => break Ok(UdpIntervalEnd::Closed),
                     result = relay.send_to(&reply.packet, endpoint) => {
                         if let Err(error) = result { break Err(TransportError::Io(error)); }
                     }
@@ -695,20 +720,20 @@ async fn serve_udp_association(
                     udp_sends.shutdown().await;
                     dns_queries.abort_all();
                     while dns_queries.join_next().await.is_some() {}
-                    replace_direct_udp_epoch(&mut direct_udp, &mut direct_receivers, &context, &response_tx, &association_cancel, packet_limit).await;
+                    replace_direct_udp_epoch(&mut direct_udp, &mut direct_receivers, context, &response_tx, &association_cancel, packet_limit).await;
                 }
                 if length > packet_limit { continue; }
                 if source.ip() != peer.ip()
                     || requested_port.is_some_and(|port| source.port() != port.get())
                     || client_endpoint.is_some_and(|endpoint| endpoint != source)
                 {
-                    tracing::warn!(%source, %peer, "rejected UDP datagram outside its SOCKS5 association");
+                    tracing::debug!("rejected UDP datagram outside its SOCKS5 association");
                     continue;
                 }
                 let parsed = match decode_udp_request(&datagram[..length]) {
                     Ok(parsed) => parsed,
                     Err(error) => {
-                        tracing::debug!(%source, %error, "discarded malformed SOCKS5 UDP datagram");
+                        tracing::debug!(%error, "discarded malformed SOCKS5 UDP datagram");
                         continue;
                     }
                 };
@@ -720,7 +745,7 @@ async fn serve_udp_association(
                     continue;
                 }
                 let slot = if valid_dns { None } else {
-                    match direct_udp.target_route(&context, &parsed.target, parsed.port) {
+                    match direct_udp.target_route(context, &parsed.target, parsed.port) {
                         Ok(slot) => Some(slot),
                         Err(_) => continue,
                     }
@@ -741,6 +766,7 @@ async fn serve_udp_association(
                     let mut response = vec![0, 0, 0];
                     crate::proxy_exit::encode_target(&target, &mut response);
                     response.extend_from_slice(&refused);
+                    client_endpoint.get_or_insert(source);
                     let _ = relay.send_to(&response, source).await;
                     continue;
                 }
@@ -783,8 +809,8 @@ async fn serve_udp_association(
                         packet.extend_from_slice(&response);
                         tokio::select! {
                             biased;
-                            _ = association_cancel.cancelled() => break Ok(()),
-                            _ = control.read_u8() => break Ok(()),
+                            _ = association_cancel.cancelled() => break Ok(UdpIntervalEnd::Closed),
+                            _ = control.read_u8() => break Ok(UdpIntervalEnd::Closed),
                             result = relay.send_to(&packet, source) => {
                                 if let Err(error) = result { break Err(TransportError::Io(error)); }
                             }
@@ -794,7 +820,7 @@ async fn serve_udp_association(
                     let query = parsed.payload.to_vec();
                     let target = parsed.target;
                     let port = parsed.port;
-                    let mut query_context = (*context).clone();
+                    let mut query_context = (**context).clone();
                     query_context.geo_policy = policy;
                     query_context.resolver = query_context.resolver.with_routing(query_context.geo_policy.clone());
                     let context = Arc::new(query_context);
@@ -856,7 +882,7 @@ async fn serve_udp_association(
                 if response.route == GeoRoute::Tunnel && !association.accounts_traffic() {
                     context.counters.record_received(response.payload.len());
                 }
-                let Some(client_endpoint) = client_endpoint else {
+                let Some(client_endpoint) = *client_endpoint else {
                     continue;
                 };
                 let Ok(packet) = crate::proxy_udp::encode_datagram(
@@ -2410,6 +2436,7 @@ mod dns_tests;
 #[cfg(test)]
 mod tests {
     mod queued_datagrams;
+    mod udp_lifetime;
 
     #[tokio::test]
     async fn stalled_udp_target_resumes_a_bounded_burst_in_order() {

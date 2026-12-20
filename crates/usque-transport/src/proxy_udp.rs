@@ -214,8 +214,8 @@ impl StackFactory {
     }
 }
 struct StackAssociation {
-    v4: Arc<UdpSocket>,
-    v6: Arc<UdpSocket>,
+    v4: Option<Arc<UdpSocket>>,
+    v6: Option<Arc<UdpSocket>>,
     received: Mutex<mpsc::Receiver<Result<(TcpTarget, Bytes), DialError>>>,
     cancel: CancellationToken,
     readers: Vec<AbortOnDropHandle<()>>,
@@ -228,32 +228,31 @@ impl UdpFactory for StackFactory {
         deadline: Instant,
     ) -> Result<Arc<dyn UdpAssociation>, DialError> {
         use ts_netstack_smoltcp::CreateSocket;
+        // A wildcard is a valid SOCKS client declaration, never a tunnel
+        // source. Keep the usable family alive on single-stack exits.
+        let bind_family = async |ip: std::net::IpAddr| {
+            if ip.is_unspecified() {
+                return Ok(None);
+            }
+            self.channel
+                .udp_bind(SocketAddr::new(ip, crate::port_allocator::next_udp_port()))
+                .await
+                .map(|socket| Some(Arc::new(socket)))
+                .map_err(|_| DialError::Closed)
+        };
         let bind = async {
-            let v4 = Arc::new(
-                self.channel
-                    .udp_bind(SocketAddr::new(
-                        self.ipv4.into(),
-                        crate::port_allocator::next_udp_port(),
-                    ))
-                    .await
-                    .map_err(|_| DialError::Closed)?,
-            );
-            let v6 = Arc::new(
-                self.channel
-                    .udp_bind(SocketAddr::new(
-                        self.ipv6.into(),
-                        crate::port_allocator::next_udp_port(),
-                    ))
-                    .await
-                    .map_err(|_| DialError::Closed)?,
-            );
+            let v4 = bind_family(self.ipv4.into()).await?;
+            let v6 = bind_family(self.ipv6.into()).await?;
+            if v4.is_none() && v6.is_none() {
+                return Err(DialError::InvalidTarget);
+            }
             Ok::<_, DialError>((v4, v6))
         };
         let (v4, v6) = tokio::select! { _ = cancel.cancelled() => return Err(DialError::Cancelled), r = timeout_at(deadline, bind) => r.map_err(|_| DialError::Timeout)?? };
         let (tx, rx) = mpsc::channel(16);
         let token = cancel.child_token();
         let mut readers = vec![];
-        for socket in [v4.clone(), v6.clone()] {
+        for socket in [v4.clone(), v6.clone()].into_iter().flatten() {
             let tx = tx.clone();
             let token = token.clone();
             readers.push(AbortOnDropHandle::new(tokio::spawn(async move {
@@ -286,7 +285,9 @@ impl UdpFactory for StackFactory {
 impl UdpAssociation for StackAssociation {
     async fn send(&self, target: &TcpTarget, payload: &[u8]) -> Result<(), DialError> {
         let remote = target.socket_address().ok_or(DialError::InvalidTarget)?;
-        let socket = if remote.is_ipv4() { &self.v4 } else { &self.v6 };
+        let socket = if remote.is_ipv4() { &self.v4 } else { &self.v6 }
+            .as_ref()
+            .ok_or(DialError::InvalidTarget)?;
         tokio::select! { _ = self.cancel.cancelled() => Err(DialError::Closed), r = socket.send_to(remote, payload) => r.map_err(|_| DialError::Closed) }
     }
     async fn recv(&self) -> Result<(TcpTarget, Bytes), DialError> {
