@@ -93,6 +93,7 @@ class HeldIdentityMutation extends FakeEngineClient {
   Future<void> provisionIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,

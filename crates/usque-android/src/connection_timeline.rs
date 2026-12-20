@@ -145,6 +145,7 @@ fn to_value(snapshot: &ConnectionTimelineSnapshot) -> Value {
         "dropped_event_count": snapshot.dropped_event_count.saturating_add(skipped as u64).min(i64::MAX as u64),
         "metrics": {
             "last_connect_duration_milliseconds": metrics.last_connect_duration.map(millis),
+            "last_key_exchange": metrics.last_key_exchange,
             "last_h3_handshake_duration_milliseconds": metrics.last_h3_handshake_duration.map(millis),
             "last_h2_handshake_duration_milliseconds": metrics.last_h2_handshake_duration.map(millis),
             "current_smoothed_rtt_milliseconds": metrics.current_smoothed_rtt.map(millis),

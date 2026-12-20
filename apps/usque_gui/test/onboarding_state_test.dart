@@ -17,6 +17,7 @@ class ReadbackFailureEngine extends FakeEngineClient {
     UsqueProfile profile, {
     required String operationId,
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     bool resumeOnly = false,
     String? licenseKey,
     String? teamName,
@@ -26,6 +27,7 @@ class ReadbackFailureEngine extends FakeEngineClient {
       profile,
       operationId: operationId,
       method: method,
+      useP384: useP384,
       resumeOnly: resumeOnly,
       licenseKey: licenseKey,
       teamName: teamName,
@@ -58,6 +60,7 @@ class TimedOutInitialEngine extends FakeEngineClient {
     UsqueProfile profile, {
     required String operationId,
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     bool resumeOnly = false,
     String? licenseKey,
     String? teamName,
@@ -94,6 +97,7 @@ class QueuedInitialEngine extends FakeEngineClient {
     UsqueProfile profile, {
     required String operationId,
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     bool resumeOnly = false,
     String? licenseKey,
     String? teamName,

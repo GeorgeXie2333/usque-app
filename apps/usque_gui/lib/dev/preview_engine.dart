@@ -604,6 +604,7 @@ class PreviewEngine
   Future<void> provisionIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -615,6 +616,7 @@ class PreviewEngine
   Future<ProfileCatalog> createProfileWithIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -639,6 +641,7 @@ class PreviewEngine
     UsqueProfile profile, {
     required String operationId,
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     bool resumeOnly = false,
     String? licenseKey,
     String? teamName,

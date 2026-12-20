@@ -201,6 +201,7 @@ internal object NetworkQualityFields {
             "endpoint_subscription_probe",
             "endpoint_subscription_connected_tun_probe",
             "warp_config_import",
+            "p384_device_keys",
         ).associateWith {
             source?.opt(it) ==
                 true

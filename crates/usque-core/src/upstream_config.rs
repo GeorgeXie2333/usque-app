@@ -56,7 +56,7 @@ pub enum UpstreamConfigError {
     MissingCredential,
     #[error("the device ID or access token is not a usable API credential")]
     InvalidCredential,
-    #[error("the MASQUE private key is not a Base64 P-256 SEC1 key")]
+    #[error("the MASQUE private key is not a Base64 P-256 or P-384 SEC1 key")]
     InvalidPrivateKey,
     #[error("the endpoint public key is not a PEM P-256 public key")]
     InvalidEndpointPin,

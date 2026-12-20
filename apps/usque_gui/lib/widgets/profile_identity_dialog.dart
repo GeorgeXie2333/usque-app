@@ -50,6 +50,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
   String? _nameError;
   String? _licenseError;
   String? _operationError;
+  bool _useP384 = false;
   bool _showLicense = false;
   bool _submitting = false;
 
@@ -139,6 +140,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
     }
     setState(() {
       _method = value;
+      _useP384 = false;
       _licenseError = null;
       _operationError = null;
     });
@@ -191,6 +193,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
         ? await widget.controller.provisionProfileIdentity(
             widget.profile!,
             method: _method,
+            useP384: _useP384,
             licenseKey: licenseKey,
             teamName: teamName,
             callbackUri: callbackUri,
@@ -199,6 +202,7 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
         : await widget.controller.createProfileWithIdentity(
             name,
             method: _method,
+            useP384: _useP384,
             licenseKey: licenseKey,
             teamName: teamName,
             callbackUri: callbackUri,
@@ -352,6 +356,15 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
             showImport: _importAvailable,
             zeroTrustRepair: _isZeroTrustRepair,
             onChanged: _changeMethod,
+          ),
+        if (!_methodBlocked &&
+            widget.controller.supportsP384 &&
+            _method != IdentityProvisioningMethod.importConfig)
+          DeviceKeyChoice(
+            strings: _strings,
+            enabled: !_submitting,
+            value: _useP384,
+            onChanged: (v) => setState(() => _useP384 = v),
           ),
         if (_isZeroTrustRepair &&
             _method == IdentityProvisioningMethod.zeroTrust &&

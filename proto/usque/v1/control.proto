@@ -41,6 +41,9 @@ enum TlsFingerprint {
   // Retired pre-release value. Kept only to avoid reusing a wire number.
   TLS_FINGERPRINT_CHROME131 = 2 [deprecated = true];
   TLS_FINGERPRINT_CHROME155 = 3;
+  // Strict versions use the existing closed selection and capability check.
+  TLS_FINGERPRINT_DEFAULT_PQ = 4;
+  TLS_FINGERPRINT_CHROME155_PQ = 5;
 }
 
 enum DataPlaneMode {
@@ -649,6 +652,7 @@ message Capabilities {
   bool zero_trust_private_network = 69;
   bool mesh_inbound = 70;
   bool exit_region = 71;
+  bool p384_device_keys = 72;
 }
 
 message FrontendStatus {
@@ -1121,6 +1125,8 @@ message ConnectionMetrics {
   MetricAvailability latest_rtt_availability = 66;
   uint64 waiting_requests = 67;
   uint64 peak_waiting_requests = 68;
+  // Negotiated TLS group of the most recently promoted MASQUE connection.
+  string last_key_exchange = 69;
 }
 
 enum MetricAvailability {
@@ -1267,6 +1273,7 @@ message ProvisionIdentityRequest {
   bytes license_key = 6;
   IdentityProvisioningMethod method = 7;
   ZeroTrustEnrollment zero_trust = 8;
+  bool use_p384 = 9;
 }
 
 // Initial provisioning never replaces an existing identity. Transport timeouts
@@ -1313,6 +1320,7 @@ message IdentityProvisioning {
   string device_name = 5;
   bytes license_key = 6;
   ZeroTrustEnrollment zero_trust = 7;
+  bool use_p384 = 8;
 }
 
 message CreateProfileWithIdentityRequest {

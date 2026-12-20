@@ -24,14 +24,14 @@ Continuous connection behavior and control compatibility: [English technical ref
 | [Installation and removal](INSTALLATION.md) | Package verification, upgrades, uninstall, recovery, and version applicability / 校验、升级、卸载、恢复与适用版本 |
 | [Profiles and scenes](SCENARIOS.md) | Save, bind, preview, use and restore local network scenes / 保存、绑定、预览、使用与恢复本机场景 |
 | [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md) | Import HTTPS MASQUE endpoint lists per WARP tier and switch or probe endpoints quickly / 按 WARP 账号类型导入 HTTPS 端点订阅、快速切换与握手测速 |
-| [Import and export config.json](CONFIG_IMPORT_EXPORT.md) | Move an account to or from upstream usque: file format, endpoint rules, Zero Trust notes and error codes / 与上游 usque 互通账号文件：格式、端点规则、Zero Trust 注意事项与错误码 |
+| [Import and export config.json](CONFIG_IMPORT_EXPORT.md) | Transfer an account between clients, choose P-256 or P-384 and review endpoint rules / 与上游 usque 互通账号文件，选择 P-256 或 P-384，了解端点规则和错误码 |
 | [Linux desktop](LINUX_DESKTOP.md) | Linux packages, keyring, service installation, recovery and validation limits / Linux 安装包、钥匙串、后台服务、恢复与验证范围 |
 | [Network Doctor](network-doctor.md) | Run checks, read results, and export a local report / 运行检查、理解结果与导出诊断 |
 | [Routing and Ads](ROUTING.md) | Configure DIRECT, REJECT, PROXY, exceptions and Ads / 配置分流动作、例外与广告拦截 |
 | [Desktop per-app routing](DESKTOP_PER_APP.md) | Windows session setup, supported programs, direct access and recovery / Windows 分应用代理、直连范围与恢复 |
 | [Direct DNS](encrypted-direct-dns.md) | Choose System, DoH or DoT and fill in resolver settings / 选择直连 DNS 模式与填写服务器配置 |
 | [WARP® exit DNS](WARP_DNS.md) | Configure Plain DNS, DoH or DoT inside the WARP tunnel / 配置 WARP 隧道内普通 DNS、DoH、DoT |
-| [MASQUE TLS fingerprint](TLS_FINGERPRINT.md) | Choose Chrome 155 (default) or unsafe for H2/H3 and apply the change / 选择并应用 H2、H3 的 Chrome 155（默认）或 unsafe 指纹 |
+| [MASQUE TLS fingerprint](TLS_FINGERPRINT.md) | Choose the H2/H3/L4 fingerprint and optionally require hybrid key exchange / 选择 H2、H3、L4 指纹及是否强制后量子密钥交换 |
 | [WARP via WireGuard](WARP_WIREGUARD.md) | Generate/import WARP configurations and edit endpoints / 生成、导入 WARP 配置与编辑端点 |
 | [Chain proxy](CHAIN_PROXY.md) | OpenVPN, WireGuard, WARP via WireGuard, Proton VPN, VPN Gate, HTTP, SOCKS5: configure, select and apply / 导入、选用与应用 |
 | [Native Proton VPN](PROTON_VPN.md) | Guest/account setup, manual verification, renewal, and platform/protocol limits / 游客与账号准备、人工验证、续期及平台与协议边界 |
@@ -137,6 +137,7 @@ Common terms in these references:
 | [quiche 0.30.1 upgrade](QUICHE_UPGRADE_VALIDATION.md) | Rebased transport patches, dependency constraints, local checks and unrun platform/lab validation / 传输补丁迁移、依赖约束、本地检查与未运行的平台和隔离验证 |
 | [Dependency upgrade validation](DEPENDENCY_UPGRADE_VALIDATION.md) | Netstack, OpenVPN, trust roots and Flutter dependencies; JNI lifecycle adaptation and local checks / 网络栈、OpenVPN、根证书与 Flutter 依赖升级，JNI 生命周期适配及本地验证 |
 | [Linux implementation validation](LINUX_IMPLEMENTATION_VALIDATION.md) | Local Linux source/build checks, cross-platform regressions and explicitly unavailable native acceptance / Linux 本地源码与构建检查、跨平台回归及未运行的原生验收 |
+| [Upstream v5 compatibility](UPSTREAM_V5_VALIDATION.md) | Hybrid key exchange, P-384 devices, SOCKS5 UDP regressions and validation limits / 后量子混合密钥交换、P-384 设备密钥及 SOCKS5 UDP 回归测试与验证范围 |
 | [Upstream transport fixes](UPSTREAM_TRANSPORT_VALIDATION.md) | ICMP saturation and TCP packet-budget regressions, safe checks and isolated-test limits / ICMP 拥塞、TCP 包预算回归、安全检查与隔离测试边界 |
 | [Chrome ClientHello compatibility](CHROME_FINGERPRINT_VALIDATION.md) | Explicit H2/H3 WARP handshake and CONNECT-IP experiment, profile limits and validation / H2、H3 指纹握手与 CONNECT-IP 实测、指纹范围与验证 |
 | [Chrome 155 WARP signature negotiation](CHROME155_WARP_VALIDATION.md) | Default/131/155 H2/H3/L4 comparison and observed certificate/signature algorithms / 默认、131、155 在 H2/H3/L4 的对照及服务端证书与签名算法实测 |

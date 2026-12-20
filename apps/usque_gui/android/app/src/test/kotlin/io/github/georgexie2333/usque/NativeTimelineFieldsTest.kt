@@ -34,6 +34,17 @@ class NativeTimelineFieldsTest {
         assertFalse(exported.toString().contains("private-device"))
     }
 
+    @Test
+    fun onlyKnownTlsGroupsReachTheLiveTimeline() {
+        for (group in listOf("X25519MLKEM768", "X25519", "private.invalid")) {
+            val input = mapOf("metrics" to mapOf("last_key_exchange" to group))
+            val live = AndroidMaintenance.sanitizeConnectionTimeline(input, includeLiveTimestamps = true)
+            val expected = group.takeUnless { it == "private.invalid" }.orEmpty()
+            assertEquals(expected, live.getJSONObject("metrics").optString("last_key_exchange"))
+            assertFalse(AndroidMaintenance.sanitizeConnectionTimeline(input).toString().contains(group))
+        }
+    }
+
     private val native =
         """
         {"schema_version":1,"events":[

@@ -141,6 +141,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "vpn_gate_epoch_requests": engine_ready(),
             "chain_profile_import": engine_ready(),
             "warp_config_import": engine_ready(),
+            "p384_device_keys": engine_ready(),
             "chain_openvpn_udp": engine_ready(),
             "chain_wireguard": engine_ready() && cfg!(feature = "wireguard"),
             "chain_warp_wireguard": engine_ready() && cfg!(feature = "wireguard"),
@@ -658,19 +659,24 @@ fn native_snapshot(environment: &mut Env<'_>) -> jstring {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeRegisterConsumerWarp<
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeRegisterConsumerWarpV2<
     'local,
 >(
     mut environment: EnvUnowned<'local>,
     _class: JClass<'local>,
     locale: JString<'local>,
+    use_p384: jboolean,
 ) -> jbyteArray {
     with_jni_env(&mut environment, |environment| {
-        native_register_consumer_warp(environment, locale)
+        native_register_consumer_warp(environment, locale, use_p384 == JNI_TRUE)
     })
 }
 
-fn native_register_consumer_warp(environment: &mut Env<'_>, locale: JString<'_>) -> jbyteArray {
+fn native_register_consumer_warp(
+    environment: &mut Env<'_>,
+    locale: JString<'_>,
+    use_p384: bool,
+) -> jbyteArray {
     let locale = match locale.try_to_string(environment) {
         Ok(locale) => locale,
         Err(error) => {
@@ -678,7 +684,7 @@ fn native_register_consumer_warp(environment: &mut Env<'_>, locale: JString<'_>)
             return std::ptr::null_mut();
         }
     };
-    let secret = match register_consumer_warp(&locale) {
+    let secret = match register_consumer_warp(&locale, use_p384) {
         Ok(secret) => secret,
         Err(error) => {
             throw_io_error(environment, &error);
@@ -695,16 +701,22 @@ fn native_register_consumer_warp(environment: &mut Env<'_>, locale: JString<'_>)
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeRegisterConsumerWarpWithLicense<
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeRegisterConsumerWarpWithLicenseV2<
     'local,
 >(
     mut environment: EnvUnowned<'local>,
     _class: JClass<'local>,
     locale: JString<'local>,
     license_key: JString<'local>,
+    use_p384: jboolean,
 ) -> jbyteArray {
     with_jni_env(&mut environment, |environment| {
-        native_register_consumer_warp_with_license(environment, locale, license_key)
+        native_register_consumer_warp_with_license(
+            environment,
+            locale,
+            license_key,
+            use_p384 == JNI_TRUE,
+        )
     })
 }
 
@@ -712,6 +724,7 @@ fn native_register_consumer_warp_with_license(
     environment: &mut Env<'_>,
     locale: JString<'_>,
     license_key: JString<'_>,
+    use_p384: bool,
 ) -> jbyteArray {
     let locale = match locale.try_to_string(environment) {
         Ok(locale) => locale,
@@ -727,7 +740,8 @@ fn native_register_consumer_warp_with_license(
             return std::ptr::null_mut();
         }
     };
-    let secret = match register_consumer_warp_with_license(&locale, license_key.as_str()) {
+    let secret = match register_consumer_warp_with_license(&locale, license_key.as_str(), use_p384)
+    {
         Ok(secret) => secret,
         Err(error) => {
             throw_io_error(environment, &error);
@@ -744,7 +758,7 @@ fn native_register_consumer_warp_with_license(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeRegisterZeroTrustWarp<
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeRegisterZeroTrustWarpV2<
     'local,
 >(
     mut environment: EnvUnowned<'local>,
@@ -752,9 +766,16 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeReg
     locale: JString<'local>,
     team: JString<'local>,
     callback_uri: JString<'local>,
+    use_p384: jboolean,
 ) -> jbyteArray {
     with_jni_env(&mut environment, |environment| {
-        native_register_zero_trust_warp(environment, locale, team, callback_uri)
+        native_register_zero_trust_warp(
+            environment,
+            locale,
+            team,
+            callback_uri,
+            use_p384 == JNI_TRUE,
+        )
     })
 }
 
@@ -763,6 +784,7 @@ fn native_register_zero_trust_warp(
     locale: JString<'_>,
     team: JString<'_>,
     callback_uri: JString<'_>,
+    use_p384: bool,
 ) -> jbyteArray {
     let locale = match locale.try_to_string(environment) {
         Ok(value) => value,
@@ -785,7 +807,7 @@ fn native_register_zero_trust_warp(
             return std::ptr::null_mut();
         }
     };
-    let envelope = match register_zero_trust_warp(&locale, &team, &callback_uri) {
+    let envelope = match register_zero_trust_warp(&locale, &team, &callback_uri, use_p384) {
         Ok(value) => value,
         Err(error) => {
             throw_io_error(environment, &error);
@@ -4339,7 +4361,7 @@ fn detach_tun_engine() -> jint {
     }
 }
 
-fn register_consumer_warp(locale: &str) -> Result<Zeroizing<String>, String> {
+fn register_consumer_warp(locale: &str, use_p384: bool) -> Result<Zeroizing<String>, String> {
     if locale.trim().is_empty() || locale.chars().count() > 32 {
         return Err("USQUE_CONSUMER_INVALID_LOCALE".to_owned());
     }
@@ -4351,6 +4373,7 @@ fn register_consumer_warp(locale: &str) -> Result<Zeroizing<String>, String> {
         .map_err(|_| "USQUE_CONSUMER_HTTP_CLIENT_INITIALIZATION_FAILED".to_owned())?;
     let identity = runtime
         .block_on(client.register(&RegistrationOptions {
+            use_p384,
             terms_accepted: true,
             model: "Android".to_owned(),
             device_name: None,
@@ -4365,6 +4388,7 @@ fn register_consumer_warp(locale: &str) -> Result<Zeroizing<String>, String> {
 fn register_consumer_warp_with_license(
     locale: &str,
     license_key: &str,
+    use_p384: bool,
 ) -> Result<Zeroizing<String>, String> {
     if locale.trim().is_empty() || locale.chars().count() > 32 {
         return Err("USQUE_CONSUMER_INVALID_LOCALE".to_owned());
@@ -4378,6 +4402,7 @@ fn register_consumer_warp_with_license(
     let identity = runtime
         .block_on(client.register_with_license(
             &RegistrationOptions {
+                use_p384,
                 terms_accepted: true,
                 model: "Android".to_owned(),
                 device_name: None,
@@ -4417,6 +4442,7 @@ fn register_zero_trust_warp(
     locale: &str,
     team: &str,
     callback_uri: &str,
+    use_p384: bool,
 ) -> Result<Zeroizing<String>, String> {
     if locale.trim().is_empty() || locale.chars().count() > 32 {
         return Err("Android locale is invalid".to_owned());
@@ -4429,6 +4455,7 @@ fn register_zero_trust_warp(
     let result = runtime
         .block_on(client.register_zero_trust(
             &RegistrationOptions {
+                use_p384,
                 terms_accepted: true,
                 model: "Android".to_owned(),
                 device_name: None,
@@ -4867,8 +4894,8 @@ mod tests {
     #[test]
     fn consumer_registration_errors_never_use_zero_trust_codes() {
         for error in [
-            register_consumer_warp("").unwrap_err(),
-            register_consumer_warp_with_license("", "unused").unwrap_err(),
+            register_consumer_warp("", false).unwrap_err(),
+            register_consumer_warp_with_license("", "unused", false).unwrap_err(),
         ] {
             assert!(!error.contains("USQUE_ZT_"), "{error}");
         }
@@ -6706,8 +6733,8 @@ mod tests {
 
     #[test]
     fn automatic_registration_rejects_invalid_locale_before_network_access() {
-        assert!(register_consumer_warp("").is_err());
-        assert!(register_consumer_warp(&"x".repeat(33)).is_err());
+        assert!(register_consumer_warp("", false).is_err());
+        assert!(register_consumer_warp(&"x".repeat(33), false).is_err());
     }
 }
 

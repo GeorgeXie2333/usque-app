@@ -256,10 +256,23 @@ fn identity(
 }
 
 async fn h2_authentication_case(correct_pin: bool, chrome155: bool) {
+    h2_handshake(correct_pin, chrome155, TlsFingerprint::Chrome155, None).await;
+}
+
+async fn h2_handshake(
+    correct_pin: bool,
+    chrome155: bool,
+    preset: TlsFingerprint,
+    group: Option<&str>,
+) {
     use boring::ssl::{SslAcceptor, SslMethod};
     use tokio::time::{Duration, timeout};
 
-    let client_key = usque_core::MasqueKeyPair::generate();
+    let client_key = if group.is_some() {
+        usque_core::MasqueKeyPair::generate_p384()
+    } else {
+        usque_core::MasqueKeyPair::generate()
+    };
     let server_key = usque_core::MasqueKeyPair::generate();
     let wrong_key = usque_core::MasqueKeyPair::generate();
     let mut client_identity = identity(
@@ -270,13 +283,24 @@ async fn h2_authentication_case(correct_pin: bool, chrome155: bool) {
         client_identity.fingerprint_probe =
             Some(crate::chrome_fingerprint_tests::Probe::chrome155());
     }
-    let server_identity = identity(&server_key, &client_key);
-    let connector = crate::h2::fingerprint_test_connector(&client_identity).unwrap();
+    client_identity.tls_fingerprint = preset;
+    let server_identity = identity(
+        &server_key,
+        if group.is_some() {
+            &server_key
+        } else {
+            &client_key
+        },
+    );
+    let (connector, client_pin) = crate::h2::tls_connector(&client_identity).unwrap();
     let mut client_config = connector.configure().unwrap();
-    configure_h2_connection(&mut client_config, TlsFingerprint::Chrome155).unwrap();
+    configure_h2_connection(&mut client_config, preset).unwrap();
 
     let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
     crate::h2::configure_client_identity_and_pin(&mut acceptor, &server_identity).unwrap();
+    if let Some(group) = group {
+        configure_test_peer(&mut acceptor, group, &client_key);
+    }
     if chrome155 {
         // SAFETY: acceptor exclusively owns a live context before SSL creation.
         unsafe { boring_sys::USQUE_SSL_CTX_set_chrome155_extensions(acceptor.as_ptr(), 1) };
@@ -308,7 +332,12 @@ async fn h2_authentication_case(correct_pin: bool, chrome155: bool) {
     })
     .await
     .expect("in-memory TLS authentication must terminate");
+    if preset.require_pq() && group == Some("X25519") {
+        assert!(client.is_err() && server.is_err());
+        return;
+    }
     if correct_pin {
+        check_group(&client_pin, group);
         let client = client.expect("the pinned peer must be accepted");
         let server = server.expect("the client identity must remain usable");
         assert_eq!(client.ssl().version_str(), "TLSv1.3");
@@ -389,9 +418,17 @@ fn transfer_quic_packets(
 }
 
 fn h3_authentication_case(correct_pin: bool, chrome155: bool) {
+    h3_handshake(correct_pin, chrome155, TlsFingerprint::Chrome155, None);
+}
+
+fn h3_handshake(correct_pin: bool, chrome155: bool, preset: TlsFingerprint, group: Option<&str>) {
     use boring::ssl::SslMethod;
 
-    let client_key = usque_core::MasqueKeyPair::generate();
+    let client_key = if group.is_some() {
+        usque_core::MasqueKeyPair::generate_p384()
+    } else {
+        usque_core::MasqueKeyPair::generate()
+    };
     let server_key = usque_core::MasqueKeyPair::generate();
     let wrong_key = usque_core::MasqueKeyPair::generate();
     let mut client_identity = identity(
@@ -402,11 +439,22 @@ fn h3_authentication_case(correct_pin: bool, chrome155: bool) {
         client_identity.fingerprint_probe =
             Some(crate::chrome_fingerprint_tests::Probe::chrome155());
     }
-    let server_identity = identity(&server_key, &client_key);
+    client_identity.tls_fingerprint = preset;
+    let server_identity = identity(
+        &server_key,
+        if group.is_some() {
+            &server_key
+        } else {
+            &client_key
+        },
+    );
     let (mut client_config, client_pin) = crate::h3::quic_config(&client_identity, 1350).unwrap();
     let mut server_tls = SslContextBuilder::new(SslMethod::tls()).unwrap();
     let server_pin =
         crate::h2::configure_client_identity_and_pin(&mut server_tls, &server_identity).unwrap();
+    if let Some(group) = group {
+        configure_test_peer(&mut server_tls, group, &client_key);
+    }
     let mut server_config =
         quiche::Config::with_boring_ssl_ctx_builder(quiche::PROTOCOL_VERSION, server_tls).unwrap();
     server_config.set_application_protos(&[b"h3"]).unwrap();
@@ -453,7 +501,13 @@ fn h3_authentication_case(correct_pin: bool, chrome155: bool) {
             break;
         }
     }
+    if preset.require_pq() && group == Some("X25519") {
+        assert!(handshake_error.is_some());
+        assert!(!client.is_established());
+        return;
+    }
     if correct_pin {
+        check_group(&client_pin, group);
         assert!(handshake_error.is_none(), "{handshake_error:?}");
         assert!(client.is_established() && server.is_established());
         assert!(!client_pin.rejected() && !server_pin.rejected());
@@ -511,6 +565,61 @@ fn chrome155_advertisement_does_not_enable_unsupported_signature_verification() 
                 0
             );
             assert!(!ErrorStack::get().errors().is_empty());
+        }
+    }
+}
+
+fn configure_test_peer(
+    builder: &mut SslContextBuilder,
+    group: &str,
+    key: &usque_core::MasqueKeyPair,
+) {
+    use boring::ssl::{SslAlert, SslVerifyError, SslVerifyMode};
+    builder.set_curves_list(group).unwrap();
+    // Only the test server pins a P-384 client. Production always pins
+    // the P-256 WARP server, regardless of the device curve.
+    let expected = key.public_spki_der().unwrap();
+    builder.set_custom_verify_callback(
+        SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT,
+        move |ssl| {
+            if ssl
+                .peer_certificate()
+                .and_then(|cert| cert.public_key().ok())
+                .and_then(|key| key.public_key_to_der().ok())
+                .is_some_and(|der| der == expected)
+            {
+                Ok(())
+            } else {
+                Err(SslVerifyError::Invalid(SslAlert::BAD_CERTIFICATE))
+            }
+        },
+    );
+}
+
+fn check_group(pin: &crate::h2::PinState, group: Option<&str>) {
+    let telemetry = crate::ConnectionTelemetry::default();
+    let attempt = crate::telemetry::ConnectionAttemptTelemetry::candidate(
+        telemetry.clone(),
+        usque_core::Transport::Http3,
+        usque_core::AddressFamily::Ipv4,
+    );
+    pin.verify_handshake(Some(&attempt)).unwrap();
+    assert_eq!(telemetry.snapshot().metrics.last_key_exchange, None);
+    attempt.promote();
+    if let Some(group) = group {
+        assert_eq!(telemetry.snapshot().metrics.last_key_exchange, Some(group));
+    }
+}
+
+#[tokio::test]
+async fn p384_device_with_p256_pin_enforces_hybrid_on_both_carriers() {
+    for preset in TlsFingerprint::ALL {
+        for group in ["X25519", "X25519MLKEM768"] {
+            if !preset.chrome() && !preset.require_pq() && group == "X25519MLKEM768" {
+                continue;
+            }
+            h2_handshake(true, false, preset, Some(group)).await;
+            h3_handshake(true, false, preset, Some(group));
         }
     }
 }

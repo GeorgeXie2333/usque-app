@@ -162,11 +162,12 @@ and endpoint public-key pin checks remain enforced. See the
 [fingerprint guide](TLS_FINGERPRINT.md) for instructions, scope and compatibility
 limits.
 
-The `tls_fingerprint` field was introduced in schema 25. Current values are
-`default` (displayed as **unsafe**) and `chrome155`; missing values use Chrome 155.
-The unreleased `chrome131` value has no migration or alias. Profile protobuf
-field 26 carries unsafe = 1 (the historical `DEFAULT` enum name) or Chrome 155 = 3;
-unspecified = 0 uses Chrome 155, and value 2 is retired. Capability
+The `tls_fingerprint` field was introduced in schema 25. Profile protobuf
+field 26 accepts `default` (unsafe, 1), `chrome155` (3), `default_pq` (4) and
+`chrome155_pq` (5). The last two require X25519MLKEM768. An absent value or 0
+selects Chrome 155 without the requirement. Value 2 (`chrome131`) is retired.
+Both controls share the same setting so older readers reject unknown strict
+presets instead of losing the requirement during a settings update. Capability
 field 48 (`tls_fingerprints`) advertises supported values. The settings mask is
 `tls_fingerprint`. Unknown explicit values are rejected. The GUI disables the
 picker for an older engine and does not silently connect a saved Chrome profile
@@ -176,6 +177,7 @@ using unsafe.
 再点击 **应用修改**。此选项由所有账号共享；连接稳定时应用会重新连接，其他状态
 遵循下述应用规则。新配置、缺省值及恢复默认值使用 Chrome 155，已保存的显式选择保持不变；
 原“默认”选项显示为 unsafe，客户端认证和端点公钥校验不变。
+**强制后量子密钥交换** 默认关闭。开启后只允许 X25519MLKEM768，详见[指纹设置](TLS_FINGERPRINT.md)。
 
 ## Zero Trust endpoint editing / Zero Trust 端点编辑
 

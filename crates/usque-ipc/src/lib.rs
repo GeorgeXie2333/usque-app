@@ -1685,6 +1685,48 @@ mod tests {
     }
 
     #[test]
+    fn device_key_choice_and_key_exchange_are_append_only() {
+        use crate::v1::{
+            Capabilities, ConnectionMetrics, IdentityProvisioning, ProvisionIdentityRequest,
+        };
+        assert!(!Capabilities::decode(&[][..]).unwrap().p384_device_keys);
+        assert!(!IdentityProvisioning::decode(&[][..]).unwrap().use_p384);
+        assert!(!ProvisionIdentityRequest::decode(&[][..]).unwrap().use_p384);
+        assert_eq!(
+            Capabilities {
+                p384_device_keys: true,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            [0xc0, 4, 1]
+        );
+        assert_eq!(
+            IdentityProvisioning {
+                use_p384: true,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            [64, 1]
+        );
+        assert_eq!(
+            ProvisionIdentityRequest {
+                use_p384: true,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            [72, 1]
+        );
+        let metrics = ConnectionMetrics {
+            last_key_exchange: "X25519".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            metrics.encode_to_vec(),
+            [0xaa, 4, 6, 88, 50, 53, 53, 49, 57]
+        );
+    }
+
+    #[test]
     fn warp_config_import_capability_wire_field_is_append_only() {
         let capabilities = crate::v1::Capabilities {
             warp_config_import: true,

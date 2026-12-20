@@ -53,11 +53,29 @@ Export does not write `license`. The upstream structure has no such key, and
 Usque never stores a License Key in an export. This is a change from the
 earlier "WARP login information" export, which could include it.
 
+## Device keys
+
+New registrations use P-256 by default. During initial setup or when adding
+or repairing an account, **P-384 device key (experimental)** selects P-384
+for that registration only. It applies to Consumer WARP, WARP License Key
+and Zero Trust. The official WARP client may reject this device key, as
+[upstream documents](https://github.com/Diniboy1123/usque/blob/v5.0.0/README.md#client-key-types).
+P-384 is an authentication choice separate from
+[post-quantum key exchange](TLS_FINGERPRINT.md).
+
+Import uses the curve in the file. Saving, exporting and refreshing the
+endpoint pin preserve that key. The enrolled endpoint public key remains
+P-256. No existing key rotates when the app updates.
+
+首次设置、添加或修复账号时，默认使用 P-256。可为本次注册开启 **P-384 设备密钥（实验性）**，
+官方 WARP 客户端可能不兼容。导入配置时自动识别文件中的设备密钥，保存、导出和刷新端点
+公钥时保留原密钥。端点公钥仍为 P-256。后量子密钥交换可单独设置。
+
 ## Importing / 导入
 
 **Accepted files.** One JSON object of at most 32 KiB, as UTF-8 with or without
 a byte-order mark. Unknown keys are ignored. The account needs `private_key`
-(Base64 SEC1 P-256 key), `endpoint_pub_key` (P-256 public key in PEM), `id`,
+(Base64 SEC1 P-256 key or named-curve P-384 key), `endpoint_pub_key` (P-256 public key in PEM), `id`,
 `access_token`, `ipv4` and `ipv6`. The keys `license`, `entitlement` and
 `endpoint_h2_*` are never read.
 

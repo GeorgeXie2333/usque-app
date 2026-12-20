@@ -14,6 +14,8 @@ futures.workspace = true
 ipnet.workspace = true
 jiff.workspace = true
 p256.workspace = true
+p384.workspace = true
+sec1 = { version = "0.8.1", default-features = false, features = ["der"] }
 reqwest.workspace = true
 ring.workspace = true
 rustls.workspace = true

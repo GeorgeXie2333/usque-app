@@ -50,7 +50,16 @@ enum TransportPolicy { automatic, http3, http2 }
 enum TlsFingerprint {
   // Original handshake, displayed as unsafe; retain its persisted wire name.
   defaultProfile('default', 1),
-  chrome155('chrome155', 3);
+  chrome155('chrome155', 3),
+  defaultPq('default_pq', 4),
+  chrome155Pq('chrome155_pq', 5);
+
+  bool get requirePq => this == defaultPq || this == chrome155Pq;
+
+  TlsFingerprint withPq(bool required) => switch (this) {
+    defaultProfile || defaultPq => required ? defaultPq : defaultProfile,
+    chrome155 || chrome155Pq => required ? chrome155Pq : chrome155,
+  };
 
   const TlsFingerprint(this.wireName, this.protoValue);
   final String wireName;
@@ -2609,6 +2618,7 @@ class EngineCapabilities {
     this.endpointSubscriptionProbe = false,
     this.endpointSubscriptionConnectedTunProbe = false,
     this.warpConfigImport = false,
+    this.p384DeviceKeys = false,
     this.perAppProxy = false,
     this.desktopPerAppDrafts = false,
     this.desktopPerAppEnforcement = false,
@@ -2690,6 +2700,7 @@ class EngineCapabilities {
     endpointSubscriptionConnectedTunProbe:
         map['endpoint_subscription_connected_tun_probe'] == true,
     warpConfigImport: map['warp_config_import'] == true,
+    p384DeviceKeys: map['p384_device_keys'] == true,
     perAppProxy: map['per_app_proxy'] == true,
     desktopPerAppDrafts: map['desktop_per_app_drafts'] == true,
     desktopPerAppEnforcement: map['desktop_per_app_enforcement'] == true,
@@ -2763,6 +2774,7 @@ class EngineCapabilities {
   /// The Engine can import an upstream `config.json` and export one for
   /// Consumer and Zero Trust accounts.
   final bool warpConfigImport;
+  final bool p384DeviceKeys;
 
   /// Legacy capability 65 is informational only. Never authorize with it.
   final bool perAppProxy;
@@ -2832,6 +2844,7 @@ class EngineCapabilities {
           endpointSubscriptionConnectedTunProbe ==
               other.endpointSubscriptionConnectedTunProbe &&
           warpConfigImport == other.warpConfigImport &&
+          p384DeviceKeys == other.p384DeviceKeys &&
           perAppProxy == other.perAppProxy &&
           desktopPerAppDrafts == other.desktopPerAppDrafts &&
           desktopPerAppEnforcement == other.desktopPerAppEnforcement &&
@@ -2892,6 +2905,7 @@ class EngineCapabilities {
       endpointSubscriptionProbe,
       endpointSubscriptionConnectedTunProbe,
       warpConfigImport,
+      p384DeviceKeys,
       perAppProxy,
       desktopPerAppDrafts,
       desktopPerAppEnforcement,

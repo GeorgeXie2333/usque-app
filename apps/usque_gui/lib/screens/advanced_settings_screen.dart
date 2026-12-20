@@ -1028,17 +1028,20 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
           key: ValueKey('tls-fingerprint-$_tlsFingerprint'),
           style: FieldDropdown.valueStyle(context),
           iconSize: FieldDropdown.iconSize,
-          initialValue: _tlsFingerprint,
+          initialValue: _tlsFingerprint.withPq(false),
           isExpanded: true,
           decoration: FieldDropdown.decoration(
             context,
             labelText: strings.get('tls_fingerprint'),
           ),
           items: TlsFingerprint.values
+              .where((value) => !value.requirePq)
               .map(
                 (value) => DropdownMenuItem(
                   value: value,
-                  enabled: supported.contains(value),
+                  enabled: supported.contains(
+                    value.withPq(_tlsFingerprint.requirePq),
+                  ),
                   child: Text(
                     value == TlsFingerprint.defaultProfile
                         ? 'unsafe'
@@ -1051,7 +1054,11 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
               ? null
               : (value) {
                   if (value == null) return;
-                  setState(() => _tlsFingerprint = value);
+                  setState(
+                    () => _tlsFingerprint = value.withPq(
+                      _tlsFingerprint.requirePq,
+                    ),
+                  );
                   _edited();
                 },
         ),
@@ -1062,6 +1069,29 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
                 ? 'tls_fingerprint_unsupported'
                 : 'tls_fingerprint_help',
           ),
+        ),
+        SwitchListTile(
+          key: const ValueKey('require-pq-switch'),
+          contentPadding: EdgeInsets.zero,
+          title: Text(strings.get('tls_require_pq')),
+          subtitle: Text(
+            supported.contains(_tlsFingerprint.withPq(true))
+                ? strings.get('tls_require_pq_help')
+                : strings.get('tls_fingerprint_unsupported'),
+          ),
+          value: _tlsFingerprint.requirePq,
+          onChanged:
+              _saving ||
+                  !supported.contains(
+                    _tlsFingerprint.withPq(!_tlsFingerprint.requirePq),
+                  )
+              ? null
+              : (value) {
+                  setState(
+                    () => _tlsFingerprint = _tlsFingerprint.withPq(value),
+                  );
+                  _edited();
+                },
         ),
       ],
     );

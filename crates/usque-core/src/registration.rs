@@ -16,6 +16,9 @@ use crate::identity::{
     ConsumerEntitlement, EndpointPin, IdentityError, IdentityProvider, MasqueKeyPair, WarpIdentity,
 };
 
+// The WARP API uses this label even for a P-384 device SPKI. Changing
+// the label prevents subsequent re-enrollment (upstream usque 671805c).
+const MASQUE_ENROLLMENT_KEY_TYPE: &str = "secp256r1";
 const API_ROOT: &str = "https://api.cloudflareclient.com/";
 const FALLBACK_API_ROOT: &str = "https://api.devices.cloudflare.com/";
 const API_VERSION: &str = "v0a4471";
@@ -145,6 +148,8 @@ pub fn parse_zero_trust_callback(
 
 #[derive(Debug, Clone)]
 pub struct RegistrationOptions {
+    /// Opt-in device authentication key for a new enrollment only.
+    pub use_p384: bool,
     pub terms_accepted: bool,
     pub model: String,
     pub device_name: Option<String>,
@@ -155,9 +160,20 @@ impl Default for RegistrationOptions {
     fn default() -> Self {
         Self {
             terms_accepted: false,
+            use_p384: false,
             model: "PC".to_owned(),
             device_name: None,
             locale: "en_US".to_owned(),
+        }
+    }
+}
+
+impl RegistrationOptions {
+    fn generate_device_key(&self) -> MasqueKeyPair {
+        if self.use_p384 {
+            MasqueKeyPair::generate_p384()
+        } else {
+            MasqueKeyPair::generate()
         }
     }
 }
@@ -257,7 +273,7 @@ pub fn prepare_endpoint_pin_refresh(
     }
     let body = EnrollmentRequest {
         key: BASE64_STANDARD.encode(identity.key_pair.public_spki_der()?),
-        key_type: "secp256r1",
+        key_type: MASQUE_ENROLLMENT_KEY_TYPE,
         tunnel_type: "masque",
         name: device_name.filter(|name| !name.trim().is_empty()),
     };
@@ -346,7 +362,7 @@ impl ConsumerRegistrationClient {
             return Err(RegistrationError::InvalidApiResponse);
         }
 
-        let key_pair = MasqueKeyPair::generate();
+        let key_pair = options.generate_device_key();
         let enrolled = self
             .enroll(
                 &registered.id,
@@ -366,7 +382,7 @@ impl ConsumerRegistrationClient {
     }
 
     /// Exchanges a one-time Cloudflare Access assertion for a persistent
-    /// organization device registration, then enrolls a fresh P-256 MASQUE
+    /// organization device registration, then enrolls a fresh MASQUE
     /// identity. The Access assertion is never returned or persisted.
     pub async fn register_zero_trust(
         &self,
@@ -393,7 +409,7 @@ impl ConsumerRegistrationClient {
 
         let registration_id = registered.id;
         let device_token = registered.token;
-        let key_pair = MasqueKeyPair::generate();
+        let key_pair = options.generate_device_key();
         let enrolled = self
             .enroll(
                 &registration_id,
@@ -543,7 +559,7 @@ impl ConsumerRegistrationClient {
         }
         let body = EnrollmentRequest {
             key: BASE64_STANDARD.encode(public_spki_der),
-            key_type: "secp256r1",
+            key_type: MASQUE_ENROLLMENT_KEY_TYPE,
             tunnel_type: "masque",
             name: device_name.filter(|name| !name.trim().is_empty()),
         };
@@ -1756,6 +1772,45 @@ mod tests {
             ),
             Err(RegistrationError::InvalidApiResponse)
         ));
+    }
+
+    #[tokio::test]
+    async fn registration_uses_selected_device_spki_with_the_stable_api_label() {
+        for use_p384 in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let socket = listener.local_addr().unwrap();
+            let mut registered = enrollment(&MasqueKeyPair::generate());
+            registered.token = "test-token".into();
+            let body = serde_json::to_vec(&registered).unwrap();
+            let server = tokio::spawn(async move {
+                serve_registration_response(&listener, &body).await;
+                serve_registration_response(&listener, &body).await
+            });
+            let client = ConsumerRegistrationClient::with_api_root(
+                Url::parse(&format!("http://{socket}/")).unwrap(),
+            )
+            .unwrap();
+            let mut options = RegistrationOptions {
+                terms_accepted: true,
+                ..Default::default()
+            };
+            assert!(!options.use_p384);
+            options.use_p384 = use_p384;
+            let identity = client.register(&options).await.unwrap();
+            let patch = server.await.unwrap();
+            let request: serde_json::Value =
+                serde_json::from_str(patch.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(request["key_type"], "secp256r1");
+            let spki = BASE64_STANDARD
+                .decode(request["key"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(spki, identity.key_pair.public_spki_der().unwrap());
+            assert_eq!(
+                p384::PublicKey::from_public_key_der(&spki).is_ok(),
+                use_p384
+            );
+            assert_eq!(PublicKey::from_public_key_der(&spki).is_ok(), !use_p384);
+        }
     }
 
     #[tokio::test]

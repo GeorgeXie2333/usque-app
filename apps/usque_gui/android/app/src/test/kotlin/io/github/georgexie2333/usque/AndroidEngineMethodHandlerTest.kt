@@ -399,6 +399,7 @@ class AndroidEngineMethodHandlerTest {
                 "operation_id" to "00000000-0000-4000-8000-000000000001",
                 "profile_id" to profileId,
                 "method" to "registerWithLicense",
+                "use_p384" to true,
                 "license_key" to "test-key",
                 "terms_accepted" to true,
             )
@@ -412,6 +413,7 @@ class AndroidEngineMethodHandlerTest {
         handler.handle(MethodCall("initializeIdentity", arguments - "license_key"), resumed)
         assertEquals("completed", (resumed.successValue as Map<*, *>)["phase"])
         assertEquals(1, engineBridge.licensedRegistrationCount)
+        assertTrue(engineBridge.lastLicensedP384)
         assertNull(identityStore.get(profileId, SecureIdentityStore.Record.INITIAL_IDENTITY_CANDIDATE))
         assertTrue(engineBridge.commands.none { it.contains("test-key") })
     }
@@ -3857,16 +3859,23 @@ class AndroidEngineMethodHandlerTest {
             return profileCatalogJson
         }
 
-        override fun registerConsumerWarp(locale: String): ByteArray? {
+        override fun registerConsumerWarp(
+            locale: String,
+            useP384: Boolean,
+        ): ByteArray? {
             consumerRegistrationCount += 1
             return byteArrayOf(1, 2, 3)
         }
 
+        var lastLicensedP384 = false
+
         override fun registerConsumerWarpWithLicense(
             locale: String,
             licenseKey: String,
+            useP384: Boolean,
         ): ByteArray? {
             consumerLicenseFailure?.let { throw it }
+            lastLicensedP384 = useP384
             licensedRegistrationCount += 1
             afterLicensedRegistration?.invoke()
             return byteArrayOf(4, 5, 6)
@@ -3876,6 +3885,7 @@ class AndroidEngineMethodHandlerTest {
             locale: String,
             team: String,
             callbackUri: String,
+            useP384: Boolean,
         ): ByteArray? {
             zeroTrustRegistrationCount += 1
             zeroTrustFailure?.let { throw it }

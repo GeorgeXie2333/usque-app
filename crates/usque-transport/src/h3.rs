@@ -697,6 +697,7 @@ async fn connect_h3_application(
         control_tx,
         budget_tx,
         startup_tx,
+        pin_state.clone(),
         attempt.cloned(),
         quality,
         datagram_queue,
@@ -783,6 +784,7 @@ fn quic_config_with_features(
         &mut tls,
         identity.tls_fingerprint,
         crate::tls_fingerprint::Carrier::H3,
+        pin_state.clone(),
         #[cfg(test)]
         identity.fingerprint_probe.clone(),
     )?;
@@ -922,6 +924,7 @@ async fn run_h3_actor(
     control_tx: watch::Sender<PeerNetworkState>,
     budget_tx: watch::Sender<Option<crate::tcp_packet_budget::H3PacketBudget>>,
     startup_tx: oneshot::Sender<()>,
+    handshake: Arc<PinState>,
     attempt: Option<ConnectionAttemptTelemetry>,
     quality: NetworkQualityTelemetry,
     datagram_queue: Arc<QueueMetrics>,
@@ -951,6 +954,7 @@ async fn run_h3_actor(
         control_tx,
         budget_tx,
         &mut startup_tx,
+        &handshake,
         attempt.as_ref(),
         &quality,
         &datagram_queue,
@@ -982,6 +986,7 @@ async fn drive_h3_actor(
     control_tx: watch::Sender<PeerNetworkState>,
     budget_tx: watch::Sender<Option<crate::tcp_packet_budget::H3PacketBudget>>,
     startup_tx: &mut Option<oneshot::Sender<()>>,
+    handshake: &PinState,
     attempt: Option<&ConnectionAttemptTelemetry>,
     quality: &NetworkQualityTelemetry,
     datagram_queue: &Arc<QueueMetrics>,
@@ -1101,6 +1106,7 @@ async fn drive_h3_actor(
             ));
         }
         if connection.is_established() && http3.is_none() {
+            handshake.verify_handshake(attempt)?;
             if let Some(attempt) = attempt {
                 attempt.record(
                     ConnectionEventType::QuicReady,
@@ -2800,7 +2806,7 @@ pub(crate) mod tests {
         server_addr: SocketAddr,
         configure: impl FnOnce(&mut quiche::Config, &mut quiche::Config),
     ) -> (H3QuicConnection, H3QuicConnection, SocketAddr, SocketAddr) {
-        test_quic_pair_with_server_config(
+        let (client, server, _, _, _) = test_quic_pair_with_server_config(
             client_addr,
             server_addr,
             |identity| {
@@ -2809,7 +2815,8 @@ pub(crate) mod tests {
                     .0
             },
             configure,
-        )
+        );
+        (client, server, client_addr, server_addr)
     }
 
     pub(super) fn test_quic_pair_with_server_config(
@@ -2817,7 +2824,13 @@ pub(crate) mod tests {
         server_addr: SocketAddr,
         server_config: impl FnOnce(&MasqueTlsIdentity) -> quiche::Config,
         configure: impl FnOnce(&mut quiche::Config, &mut quiche::Config),
-    ) -> (H3QuicConnection, H3QuicConnection, SocketAddr, SocketAddr) {
+    ) -> (
+        H3QuicConnection,
+        H3QuicConnection,
+        SocketAddr,
+        SocketAddr,
+        Arc<PinState>,
+    ) {
         let client_key = MasqueKeyPair::generate();
         let server_key = MasqueKeyPair::generate();
         let client_identity = MasqueTlsIdentity::new(
@@ -2834,7 +2847,7 @@ pub(crate) mod tests {
             "2606:4700:110:8f13::3".parse().unwrap(),
         )
         .unwrap();
-        let (mut client_config, _) =
+        let (mut client_config, pin) =
             quic_config(&client_identity, crate::pmtu::IPV4_MAX_UDP_PAYLOAD).unwrap();
         let mut server_config = server_config(&server_identity);
         configure(&mut client_config, &mut server_config);
@@ -2856,7 +2869,7 @@ pub(crate) mod tests {
             &mut server_config,
         )
         .unwrap();
-        (client, server, client_addr, server_addr)
+        (client, server, client_addr, server_addr, pin)
     }
 
     fn transfer_test_flight(

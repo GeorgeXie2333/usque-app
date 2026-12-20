@@ -11,9 +11,9 @@ class TlsFingerprintSettingsTest {
             assertEquals(emptyList<String>(), TlsFingerprintSettings.capabilities(value))
         }
         assertEquals(
-            listOf("default", "chrome155"),
+            listOf("default", "chrome155", "default_pq", "chrome155_pq"),
             TlsFingerprintSettings.capabilities(
-                """{"tls_fingerprints":["default","chrome155","unknown",2,"Chrome155","chrome155"]}""",
+                """{"tls_fingerprints":["default","chrome155","unknown",2,"Chrome155","chrome155","default_pq","chrome155_pq"]}""",
             ),
         )
     }

@@ -71,6 +71,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   /// user came from.
   bool _forward = true;
   bool _savingTerms = false;
+  bool _useP384 = false;
   IdentityProvisioningMethod _method = IdentityProvisioningMethod.register;
   bool _licenseVisible = false;
   bool _zeroTrustValid = false;
@@ -168,6 +169,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     }
     setState(() {
       _method = value;
+      _useP384 = false;
       _licenseVisible = false;
       _zeroTrustValid = false;
       _importValid = false;
@@ -207,6 +209,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
 
     final success = await widget.controller.finishOnboarding(
       method: _method,
+      useP384: _useP384 && _method != IdentityProvisioningMethod.importConfig,
       licenseKey: licenseKey,
       teamName: enrollment?.teamName ?? imported?.teamName,
       callbackUri: enrollment?.callbackUri,
@@ -516,6 +519,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
             !widget.controller.busy &&
             !widget.controller.onboardingOperationPending,
         method: _method,
+        useP384: _useP384,
+        onKeyChanged: (value) => setState(() => _useP384 = value),
         licenseVisible: _licenseVisible,
         licenseController: _licenseController,
         zeroTrustKey: _zeroTrustKey,
@@ -1552,6 +1557,8 @@ class _IdentityStep extends StatelessWidget {
     required this.controller,
     required this.enabled,
     required this.method,
+    required this.useP384,
+    required this.onKeyChanged,
     required this.licenseVisible,
     required this.licenseController,
     required this.zeroTrustKey,
@@ -1568,6 +1575,8 @@ class _IdentityStep extends StatelessWidget {
   final AppController controller;
   final bool enabled;
   final IdentityProvisioningMethod method;
+  final bool useP384;
+  final ValueChanged<bool> onKeyChanged;
   final bool licenseVisible;
   final TextEditingController licenseController;
   final GlobalKey<ZeroTrustEnrollmentEditorState> zeroTrustKey;
@@ -1634,6 +1643,14 @@ class _IdentityStep extends StatelessWidget {
               ),
             ),
           ),
+          if (controller.supportsP384 &&
+              method != IdentityProvisioningMethod.importConfig)
+            DeviceKeyChoice(
+              strings: strings,
+              enabled: enabled,
+              value: useP384,
+              onChanged: onKeyChanged,
+            ),
           _OnboardingAnimatedSize(
             child: switch (method) {
               IdentityProvisioningMethod.register => const SizedBox(

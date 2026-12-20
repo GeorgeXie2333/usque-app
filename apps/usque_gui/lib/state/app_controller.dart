@@ -183,8 +183,16 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// Whether an account's identity can come from an upstream `config.json`.
-  /// Both the client surface and the Engine must offer it.
+  bool get supportsP384 => engineCapabilities?.p384DeviceKeys == true;
+
+  bool _canEnroll(bool useP384) {
+    if (!useP384 || supportsP384) return true;
+    lastError = strings.get('device_p384_unsupported');
+    _notifyListeners();
+    return false;
+  }
+
+  /// Whether both the client and engine accept upstream configuration files.
   bool get supportsConfigImport =>
       _engine is IdentityConfigurationClient &&
       (engineCapabilities?.warpConfigImport ?? false);
@@ -1533,11 +1541,13 @@ class AppController extends ChangeNotifier {
 
   Future<bool> finishOnboarding({
     IdentityProvisioningMethod method = IdentityProvisioningMethod.register,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
     IdentityConfigurationFile? configuration,
   }) async {
+    if (!_canEnroll(useP384)) return false;
     if (_disposed || _clearing || _onboardingSubmitting) return false;
     if (!onboardingTermsAccepted) {
       lastError = strings.get('terms_accept');
@@ -1633,6 +1643,7 @@ class AppController extends ChangeNotifier {
                           .initializeIdentity(
                             profile,
                             operationId: operationId,
+                            useP384: useP384,
                             method: method,
                             licenseKey: licenseKey,
                             teamName: teamName,
@@ -3885,11 +3896,13 @@ class AppController extends ChangeNotifier {
   Future<bool> createProfileWithIdentity(
     String name, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
     IdentityConfigurationFile? configuration,
   }) async {
+    if (!_canEnroll(useP384)) return false;
     final normalized = name.trim();
     if (normalized.isEmpty || normalized.runes.length > 64) return false;
     final profile = sharedNetwork.copyWith(
@@ -3912,6 +3925,7 @@ class AppController extends ChangeNotifier {
               )
             : await _engine.createProfileWithIdentity(
                 profile,
+                useP384: useP384,
                 method: method,
                 licenseKey: licenseKey,
                 teamName: teamName,
@@ -3950,11 +3964,13 @@ class AppController extends ChangeNotifier {
   Future<bool> provisionProfileIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
     IdentityConfigurationFile? configuration,
   }) async {
+    if (!_canEnroll(useP384)) return false;
     final imported = method == IdentityProvisioningMethod.importConfig;
     // A repaired account can already have scenes of its own.
     final before = imported ? await _scenesBoundTo(profile.id) : null;
@@ -3972,6 +3988,7 @@ class AppController extends ChangeNotifier {
               )
             : _engine.provisionIdentity(
                 profile,
+                useP384: useP384,
                 method: method,
                 licenseKey: licenseKey,
                 teamName: teamName,

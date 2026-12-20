@@ -184,7 +184,8 @@ save or interrupted sign-in preserves the previous settings.
 
 Internally, a `Profile` combines an account's identity with a copy of shared
 network settings. Usque exchanges the one-time assertion for a device ID/token
-and P-256 MASQUE registration, validates the returned endpoints, and saves the
+and MASQUE registration (default P-256 or [optional P-384](CONFIG_IMPORT_EXPORT.md#device-keys)),
+validates the returned endpoints, and saves the
 identity and profile together. The rules below also cover interrupted saves.
 
 - A profile with no provider binding, identity material, or pending identity transaction may select Consumer WARP or Zero Trust during its first provisioning. Once a provider is claimed, the existing provider boundary applies.

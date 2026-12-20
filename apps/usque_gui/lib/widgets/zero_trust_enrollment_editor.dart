@@ -25,6 +25,30 @@ class ZeroTrustEnrollmentDraft {
   final String callbackUri;
 }
 
+/// This choice belongs to one new registration, never to an imported key.
+class DeviceKeyChoice extends StatelessWidget {
+  const DeviceKeyChoice({
+    required this.strings,
+    required this.enabled,
+    required this.value,
+    required this.onChanged,
+    super.key,
+  });
+  final AppStrings strings;
+  final bool enabled;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    key: const ValueKey('p384-device-key'),
+    title: Text(strings.get('device_p384')),
+    subtitle: Text(strings.get('device_p384_help')),
+    value: value,
+    onChanged: enabled ? onChanged : null,
+  );
+}
+
 class IdentityProvisioningMethodSelector extends StatelessWidget {
   const IdentityProvisioningMethodSelector({
     required this.strings,

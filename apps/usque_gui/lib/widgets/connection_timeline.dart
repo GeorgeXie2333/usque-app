@@ -166,6 +166,8 @@ class _MetricsStrip extends StatelessWidget {
         label: strings.get('diag_metric_queue_high_water'),
         value: counter(metrics.sendQueueHighWatermark),
       ),
+      if (metrics.lastKeyExchange case final group?)
+        (label: strings.get('tls_last_exchange'), value: group),
       (
         label: 'RTT',
         value: metrics.currentSmoothedRttMilliseconds == null

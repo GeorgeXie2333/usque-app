@@ -140,6 +140,7 @@ class DesktopEngineClient
     UsqueProfile profile, {
     required String operationId,
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     bool resumeOnly = false,
     String? licenseKey,
     String? teamName,
@@ -153,6 +154,7 @@ class DesktopEngineClient
         ..boolean(3, true)
         ..string(4, Platform.localeName)
         ..bytes(6, license);
+      if (useP384) provisioning.boolean(8, true);
       if (method == IdentityProvisioningMethod.zeroTrust) {
         provisioning.message(
           7,
@@ -738,6 +740,7 @@ class DesktopEngineClient
   Future<void> provisionIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -752,6 +755,7 @@ class DesktopEngineClient
           ..string(4, Platform.localeName)
           ..bytes(6, license)
           ..enumeration(7, _identityProvisioningWireValue(method));
+        if (useP384) payload.boolean(9, true);
         if (method == IdentityProvisioningMethod.zeroTrust) {
           final enrollment = ControlPayloadWriter()
             ..string(1, teamName ?? '')
@@ -770,6 +774,7 @@ class DesktopEngineClient
   Future<ProfileCatalog> createProfileWithIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -783,6 +788,7 @@ class DesktopEngineClient
           ..boolean(3, true)
           ..string(4, Platform.localeName)
           ..bytes(6, license);
+        if (useP384) identity.boolean(8, true);
         if (method == IdentityProvisioningMethod.zeroTrust) {
           final enrollment = ControlPayloadWriter()
             ..string(1, teamName ?? '')

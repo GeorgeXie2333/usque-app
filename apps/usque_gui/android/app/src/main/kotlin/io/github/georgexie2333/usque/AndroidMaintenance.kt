@@ -535,6 +535,10 @@ internal object AndroidMaintenance {
         val metrics = JSONObject()
         if (includeLiveTimestamps) {
             metrics.put("current_smoothed_rtt_known", metricsSource["current_smoothed_rtt_known"] == true)
+            val group = metricsSource["last_key_exchange"] as? String
+            if (group in setOf("X25519MLKEM768", "X25519", "P-256", "P-384", "P-521")) {
+                metrics.put("last_key_exchange", group)
+            }
         }
         for (key in DURATION_METRICS) {
             (metricsSource[key] as? Number)?.let { value ->

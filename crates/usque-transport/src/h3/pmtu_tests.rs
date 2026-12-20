@@ -200,7 +200,7 @@ impl Pair {
         discover: bool,
         max_probes: u8,
     ) -> Self {
-        let (client, server, client_addr, server_addr) = test_quic_pair_with_server_config(
+        let (client, server, client_addr, server_addr, _) = test_quic_pair_with_server_config(
             "127.0.0.1:12340".parse().unwrap(),
             "127.0.0.1:44330".parse().unwrap(),
             |identity| {

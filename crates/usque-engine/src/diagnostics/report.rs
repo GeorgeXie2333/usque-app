@@ -229,6 +229,7 @@ fn metrics_to_proto(metrics: &ConnectionMetrics) -> v1::ConnectionMetrics {
         last_connect_duration_milliseconds: metrics
             .last_connect_duration
             .map_or(0, duration_milliseconds),
+        last_key_exchange: metrics.last_key_exchange.unwrap_or_default().to_owned(),
         last_h3_handshake_duration_milliseconds: metrics
             .last_h3_handshake_duration
             .map_or(0, duration_milliseconds),

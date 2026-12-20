@@ -10,7 +10,22 @@ setting, so changing accounts keeps the selection.
 2. In **Transport**, find **TLS fingerprint**.
 3. Choose **Chrome 155** (the default) to use the fixed Chrome 155 ClientHello
    profile, or **unsafe** to use the original handshake behavior.
-4. Choose **Apply changes**.
+4. Leave **Require post-quantum key exchange** off for compatibility, or turn it
+   on to require TLS 1.3 with X25519MLKEM768.
+5. Choose **Apply changes**.
+
+The switch defaults to off, including after a reset. Chrome 155 already offers
+X25519MLKEM768 alongside classical groups when it is off. Turning it on limits
+either preset to the hybrid group, which changes the ClientHello. A server that
+only accepts a classical group cannot connect. The same restriction follows
+automatic HTTP/2 fallback, reconnects, endpoint probes and experimental L4.
+Changing the fingerprint preserves the switch.
+
+In the connection timeline, **Last TLS key exchange** shows the negotiated
+group for the most recently selected MASQUE connection when known. This
+does not summarize parallel connections or probe attempts. Device authentication
+still uses an [EC device key](CONFIG_IMPORT_EXPORT.md#device-keys), and the
+endpoint pin is still required.
 
 New installations and configurations without a saved fingerprint use
 **Chrome 155**. Existing explicit selections are preserved; the former **Default**
@@ -74,6 +89,12 @@ The [L4 compatibility record](L4_CHROME_FINGERPRINT_VALIDATION.md) separately
 verifies Consumer L4 CONNECT and an HTTPS exchange with both profiles.
 
 ## 选择与应用
+
+**强制后量子密钥交换** 默认关闭。关闭时 Chrome 155 已提供混合密钥交换选项。
+开启后，两种指纹都只允许 TLS 1.3 和 X25519MLKEM768，服务器不支持时会连接失败。
+自动回退到 HTTP/2、重连、端点探测及 L4 连接都执行同一限制。切换指纹会保留开关状态。
+连接时间线中的 **上次 TLS 密钥交换** 显示最近一次选中的 MASQUE 连接实际协商的算法，
+不代表所有并行连接。此项不改变设备认证密钥和端点公钥校验。
 
 在 **设置 → 高级网络设置 → 传输协议 → TLS 指纹** 中，选择 **Chrome 155**（默认）或
 **unsafe**（原握手行为），再点击 **应用修改**。这是所有账号共用的网络设置。

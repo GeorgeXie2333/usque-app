@@ -79,6 +79,7 @@ jiff = { version = "=1.1.1", default-features = false, features = ["std"] }
 jni = "0.22.4"
 libc = "0.2.189"
 p256 = { version = "0.14.0", features = ["pem", "pkcs8"] }
+p384 = { version = "0.14.0", default-features = false, features = ["arithmetic", "pkcs8", "std"] }
 regex = "=1.13.2"
 ring = "=0.17.14"
 prost = "0.14.1"

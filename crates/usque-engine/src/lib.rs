@@ -4512,7 +4512,8 @@ impl ControlService {
             // profile whose identity is missing or unreadable.
             self.ensure_identity_importable(profile_id).await?;
         }
-        let options = registration_options(request.device_name, request.locale);
+        let mut options = registration_options(request.device_name, request.locale);
+        options.use_p384 = request.use_p384;
         // Built only by the registration arms: an import contacts no
         // registration endpoint, and its credential check degrades to
         // "unverified" on its own when no client can be built.
@@ -6488,6 +6489,7 @@ fn registration_options(device_name: String, locale: String) -> RegistrationOpti
     RegistrationOptions {
         terms_accepted: true,
         model: desktop_registration_model().to_owned(),
+        use_p384: false,
         device_name: nonempty(device_name),
         locale: if locale.trim().is_empty() {
             "en_US".to_owned()
@@ -6591,6 +6593,8 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
         Ok(v1::TlsFingerprint::Unspecified) => usque_core::TlsFingerprint::default(),
         Ok(v1::TlsFingerprint::Default) => usque_core::TlsFingerprint::Default,
         Ok(v1::TlsFingerprint::Chrome155) => usque_core::TlsFingerprint::Chrome155,
+        Ok(v1::TlsFingerprint::DefaultPq) => usque_core::TlsFingerprint::DefaultPq,
+        Ok(v1::TlsFingerprint::Chrome155Pq) => usque_core::TlsFingerprint::Chrome155Pq,
         _ => {
             return Err(ControlServiceError::InvalidRequest(
                 "unknown TLS fingerprint".to_owned(),
@@ -7201,6 +7205,8 @@ fn tls_fingerprint_to_proto(preset: usque_core::TlsFingerprint) -> i32 {
     match preset {
         usque_core::TlsFingerprint::Default => v1::TlsFingerprint::Default as i32,
         usque_core::TlsFingerprint::Chrome155 => v1::TlsFingerprint::Chrome155 as i32,
+        usque_core::TlsFingerprint::DefaultPq => v1::TlsFingerprint::DefaultPq as i32,
+        usque_core::TlsFingerprint::Chrome155Pq => v1::TlsFingerprint::Chrome155Pq as i32,
     }
 }
 
@@ -7348,6 +7354,7 @@ fn current_capabilities() -> v1::Capabilities {
         license_management: true,
         warp_secret_export: true,
         warp_config_import: true,
+        p384_device_keys: true,
         per_app_proxy: false,
         desktop_per_app_drafts: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         // Runtime state is queried separately and never inferred from these bits.
@@ -9133,7 +9140,7 @@ mod tests {
         assert!(capabilities.encrypted_direct_dns);
         assert!(capabilities.quic_migration);
         assert!(capabilities.automatic_pmtu);
-        assert_eq!(capabilities.tls_fingerprints, [1, 3]);
+        assert_eq!(capabilities.tls_fingerprints, [1, 3, 4, 5]);
     }
 
     #[tokio::test]
@@ -9770,6 +9777,7 @@ mod tests {
             .handle(request(
                 "terms",
                 control_request::Payload::ProvisionIdentity(v1::ProvisionIdentityRequest {
+                    use_p384: false,
                     profile_id: profile_id.clone(),
                     warp_secret: b"not-used".to_vec(),
                     terms_accepted: false,
@@ -9792,6 +9800,7 @@ mod tests {
             .handle(request(
                 "stray",
                 control_request::Payload::ProvisionIdentity(v1::ProvisionIdentityRequest {
+                    use_p384: false,
                     profile_id: profile_id.clone(),
                     warp_secret: vec![0xff],
                     terms_accepted: true,
@@ -9813,6 +9822,7 @@ mod tests {
                 "encoding",
                 control_request::Payload::ProvisionIdentity(v1::ProvisionIdentityRequest {
                     profile_id,
+                    use_p384: false,
                     warp_secret: vec![0xff],
                     terms_accepted: true,
                     locale: "en_US".to_owned(),
@@ -9852,6 +9862,7 @@ mod tests {
                     v1::CreateProfileWithIdentityRequest {
                         profile: Some(profile_to_proto(&profile)),
                         identity: Some(v1::IdentityProvisioning {
+                            use_p384: false,
                             method: v1::IdentityProvisioningMethod::ImportSecret as i32,
                             warp_secret: b"not-a-valid-secret".to_vec(),
                             terms_accepted: true,
@@ -11411,7 +11422,7 @@ mod tests {
             legacy.tls_fingerprint = retired_or_unknown;
             assert!(profile_from_proto(legacy.clone()).is_err());
         }
-        assert_eq!(current_capabilities().tls_fingerprints, [1, 3]);
+        assert_eq!(current_capabilities().tls_fingerprints, [1, 3, 4, 5]);
     }
 
     #[tokio::test]

@@ -6,7 +6,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use p256::PublicKey;
 use p256::SecretKey;
 use p256::elliptic_curve::Generate;
-use p256::pkcs8::{DecodePublicKey, EncodePublicKey};
+use p256::pkcs8::{DecodePublicKey, EncodePrivateKey, EncodePublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -236,16 +236,22 @@ impl fmt::Debug for EndpointPin {
     }
 }
 
-/// A MASQUE P-256 keypair. The private scalar is zeroized by `p256` on drop.
-pub struct MasqueKeyPair {
-    secret_key: SecretKey,
+/// The device authentication curve is independent of both the TLS exchange
+/// and the enrolled P-256 endpoint pin. Both SecretKey types zeroize on drop.
+pub struct MasqueKeyPair(DeviceSecret);
+
+enum DeviceSecret {
+    P256(SecretKey),
+    P384(p384::SecretKey),
 }
 
 impl MasqueKeyPair {
     pub fn generate() -> Self {
-        Self {
-            secret_key: SecretKey::generate(),
-        }
+        Self(DeviceSecret::P256(SecretKey::generate()))
+    }
+
+    pub fn generate_p384() -> Self {
+        Self(DeviceSecret::P384(p384::SecretKey::generate()))
     }
 
     pub fn from_base64_sec1(value: &str) -> Result<Self, IdentityError> {
@@ -261,25 +267,49 @@ impl MasqueKeyPair {
     ///
     /// Callers must keep the supplied DER buffer in secure, zeroizing storage.
     pub fn from_sec1_der(value: &[u8]) -> Result<Self, IdentityError> {
-        let secret_key =
-            SecretKey::from_sec1_der(value).map_err(|_| IdentityError::InvalidPrivateKey)?;
-        Ok(Self { secret_key })
+        // Keep legacy, parameterless P-256 records readable. The curve
+        // decoder validates a supplied named curve and public point.
+        if let Ok(secret) = SecretKey::from_sec1_der(value) {
+            return Ok(Self(DeviceSecret::P256(secret)));
+        }
+        // Never reinterpret an invalid or ambiguous legacy record as a new
+        // curve. Go's P-384 encoding includes its named curve and full width.
+        let encoded =
+            sec1::EcPrivateKey::try_from(value).map_err(|_| IdentityError::InvalidPrivateKey)?;
+        if encoded.parameters.is_none() || encoded.private_key.len() != 48 {
+            return Err(IdentityError::InvalidPrivateKey);
+        }
+        p384::SecretKey::try_from(encoded)
+            .map(|secret| Self(DeviceSecret::P384(secret)))
+            .map_err(|_| IdentityError::InvalidPrivateKey)
     }
 
     /// Returns a temporary SEC1 DER copy for transfer into a platform vault.
-    /// The returned buffer zeroizes itself on drop.
     pub fn private_sec1_der(&self) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
-        self.secret_key
-            .to_sec1_der()
-            .map_err(|_| IdentityError::InvalidPrivateKey)
+        match &self.0 {
+            DeviceSecret::P256(key) => key.to_sec1_der(),
+            DeviceSecret::P384(key) => key.to_sec1_der(),
+        }
+        .map_err(|_| IdentityError::InvalidPrivateKey)
+    }
+
+    /// PKCS#8 supplies the named curve even for old compact SEC1 records.
+    pub fn private_pkcs8_der(&self) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
+        match &self.0 {
+            DeviceSecret::P256(key) => key.to_pkcs8_der(),
+            DeviceSecret::P384(key) => key.to_pkcs8_der(),
+        }
+        .map(|document| document.to_bytes())
+        .map_err(|_| IdentityError::InvalidPrivateKey)
     }
 
     pub fn public_spki_der(&self) -> Result<Vec<u8>, IdentityError> {
-        self.secret_key
-            .public_key()
-            .to_public_key_der()
-            .map(|document| document.as_bytes().to_vec())
-            .map_err(|_| IdentityError::InvalidPrivateKey)
+        match &self.0 {
+            DeviceSecret::P256(key) => key.public_key().to_public_key_der(),
+            DeviceSecret::P384(key) => key.public_key().to_public_key_der(),
+        }
+        .map(|document| document.as_bytes().to_vec())
+        .map_err(|_| IdentityError::InvalidPrivateKey)
     }
 }
 
@@ -654,7 +684,7 @@ pub enum IdentityError {
     InvalidManualSecret,
     #[error("the MASQUE private key is not valid Base64")]
     InvalidPrivateKeyEncoding,
-    #[error("the MASQUE private key is not a P-256 SEC1 key")]
+    #[error("the MASQUE private key is not a P-256 or P-384 SEC1 key")]
     InvalidPrivateKey,
     #[error("the endpoint pin is not a PEM-encoded P-256 public key")]
     InvalidEndpointPin,
@@ -863,7 +893,26 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_p256_or_malformed_material() {
+    fn p384_requires_a_named_curve_and_consistent_public_key() {
+        let key = MasqueKeyPair::generate_p384();
+        let mut der = key.private_sec1_der().unwrap();
+        assert!(MasqueKeyPair::from_sec1_der(&der).is_ok());
+        let name = der
+            .windows(7)
+            .position(|v| v == [6, 5, 43, 129, 4, 0, 34])
+            .unwrap();
+        der[name + 6] ^= 1;
+        assert!(MasqueKeyPair::from_sec1_der(&der).is_err());
+        der[name + 6] ^= 1;
+        *der.last_mut().unwrap() ^= 1;
+        assert!(MasqueKeyPair::from_sec1_der(&der).is_err());
+        let mut ambiguous = vec![0x30, 53, 2, 1, 1, 4, 48];
+        ambiguous.extend([0x33; 48]);
+        assert!(MasqueKeyPair::from_sec1_der(&ambiguous).is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_material() {
         assert_eq!(
             parse_manual_warp_secret("{}").unwrap_err(),
             IdentityError::InvalidManualSecret

@@ -679,6 +679,7 @@ class ConnectionTimelineEvent {
 class ConnectionMetrics {
   const ConnectionMetrics({
     this.lastConnectDurationMilliseconds,
+    this.lastKeyExchange,
     this.lastH3HandshakeDurationMilliseconds,
     this.lastH2HandshakeDurationMilliseconds,
     this.currentSmoothedRttMilliseconds,
@@ -694,6 +695,15 @@ class ConnectionMetrics {
   });
 
   final int? lastConnectDurationMilliseconds;
+  final String? lastKeyExchange;
+  static String? keyExchangeName(Object? value) => switch (value) {
+    'X25519MLKEM768' ||
+    'X25519' ||
+    'P-256' ||
+    'P-384' ||
+    'P-521' => value as String,
+    _ => null,
+  };
   final int? lastH3HandshakeDurationMilliseconds;
   final int? lastH2HandshakeDurationMilliseconds;
   final int? currentSmoothedRttMilliseconds;
@@ -809,6 +819,9 @@ ConnectionTimeline connectionTimelineFromMap(Map<Object?, Object?> map) {
     metrics: ConnectionMetrics(
       lastConnectDurationMilliseconds: optionalInt(
         'last_connect_duration_milliseconds',
+      ),
+      lastKeyExchange: ConnectionMetrics.keyExchangeName(
+        metrics['last_key_exchange'],
       ),
       lastH3HandshakeDurationMilliseconds: optionalInt(
         'last_h3_handshake_duration_milliseconds',

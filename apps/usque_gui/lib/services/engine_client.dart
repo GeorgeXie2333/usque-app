@@ -21,6 +21,7 @@ abstract interface class InitialIdentityClient {
     UsqueProfile profile, {
     required String operationId,
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     bool resumeOnly = false,
     String? licenseKey,
     String? teamName,
@@ -346,6 +347,7 @@ abstract interface class EngineClient {
   Future<void> provisionIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -354,6 +356,7 @@ abstract interface class EngineClient {
   Future<ProfileCatalog> createProfileWithIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -656,6 +659,7 @@ class MethodChannelEngineClient
     UsqueProfile profile, {
     required String operationId,
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     bool resumeOnly = false,
     String? licenseKey,
     String? teamName,
@@ -665,6 +669,7 @@ class MethodChannelEngineClient
       'operation_id': operationId,
       'profile_id': profile.id,
       'method': method.name,
+      if (useP384) 'use_p384': true,
       'resume_only': resumeOnly,
       'license_key': licenseKey,
       'team_name': teamName,
@@ -1184,6 +1189,7 @@ class MethodChannelEngineClient
   Future<void> provisionIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -1191,6 +1197,7 @@ class MethodChannelEngineClient
     await _invoke<void>('provisionIdentity', <String, Object?>{
       'profile_id': profile.id,
       'method': method.name,
+      if (useP384) 'use_p384': true,
       'license_key': licenseKey,
       'team_name': teamName,
       'callback_uri': callbackUri,
@@ -1203,6 +1210,7 @@ class MethodChannelEngineClient
   Future<ProfileCatalog> createProfileWithIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -1213,6 +1221,7 @@ class MethodChannelEngineClient
         <String, Object?>{
           'profile': profile.toMap(),
           'method': method.name,
+          if (useP384) 'use_p384': true,
           'license_key': licenseKey,
           'team_name': teamName,
           'callback_uri': callbackUri,

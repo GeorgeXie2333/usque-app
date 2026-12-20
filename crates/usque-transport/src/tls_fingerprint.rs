@@ -28,9 +28,10 @@ pub(crate) fn configure_context(
     builder: &mut SslContextBuilder,
     profile: TlsFingerprint,
     carrier: Carrier,
+    handshake: std::sync::Arc<crate::h2::PinState>,
     #[cfg(test)] probe: Option<crate::chrome_fingerprint_tests::Probe>,
 ) -> Result<(), ErrorStack> {
-    if profile == TlsFingerprint::Chrome155 {
+    if profile.chrome() {
         // set_cipher_list only controls TLS <= 1.2. Pin the TLS 1.3 order and
         // ECH GREASE AEAD independently of AES acceleration on this device.
         // SAFETY: builder exclusively owns a live SSL_CTX before SSL creation.
@@ -67,24 +68,27 @@ pub(crate) fn configure_context(
             Carrier::H3 => H3_ALPN,
         })?;
     }
+    if profile.require_pq() {
+        // Enforce the policy before the first ClientHello, including H2
+        // fallback. TLS 1.2 cannot negotiate this hybrid key exchange.
+        builder.set_min_proto_version(Some(SslVersion::TLS1_3))?;
+        builder.set_curves_list("X25519MLKEM768")?;
+    }
     #[cfg(test)]
     if let Some(probe) = &probe {
         probe.observe_messages(builder)?;
     }
     // QUIC owns SSL creation; the infallible ECH GREASE switch is set before
     // its first ClientHello. H2's fallible ALPS setup is done before dialing TLS.
-    let needs_callback = profile == TlsFingerprint::Chrome155 && carrier == Carrier::H3;
-    #[cfg(test)]
-    let needs_callback = needs_callback || probe.is_some();
-    if !needs_callback {
-        return Ok(());
-    }
     builder.set_info_callback(move |ssl, mode, _| {
-        if profile == TlsFingerprint::Chrome155
+        if profile.chrome()
             && carrier == Carrier::H3
             && mode == SslInfoCallbackMode::HANDSHAKE_START
         {
             ssl.set_enable_ech_grease(true);
+        }
+        if mode == SslInfoCallbackMode::HANDSHAKE_DONE {
+            handshake.observe_group(ssl.curve_name());
         }
         #[cfg(test)]
         if mode == SslInfoCallbackMode::HANDSHAKE_DONE
@@ -100,7 +104,7 @@ pub(crate) fn configure_h2_connection(
     ssl: &mut SslRef,
     profile: TlsFingerprint,
 ) -> Result<(), ErrorStack> {
-    if profile == TlsFingerprint::Default {
+    if !profile.chrome() {
         return Ok(());
     }
     ssl.set_enable_ech_grease(true);

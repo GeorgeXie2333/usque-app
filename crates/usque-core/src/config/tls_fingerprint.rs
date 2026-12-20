@@ -9,10 +9,27 @@ pub enum TlsFingerprint {
     Default,
     #[default]
     Chrome155,
+    // Keep the policy in the closed preset enum so older serialized-profile
+    // readers reject it instead of discarding an unknown security flag.
+    DefaultPq,
+    Chrome155Pq,
 }
 
 impl TlsFingerprint {
-    pub const ALL: [Self; 2] = [Self::Default, Self::Chrome155];
+    pub const ALL: [Self; 4] = [
+        Self::Default,
+        Self::Chrome155,
+        Self::DefaultPq,
+        Self::Chrome155Pq,
+    ];
+
+    pub const fn require_pq(self) -> bool {
+        matches!(self, Self::DefaultPq | Self::Chrome155Pq)
+    }
+
+    pub const fn chrome(self) -> bool {
+        matches!(self, Self::Chrome155 | Self::Chrome155Pq)
+    }
 }
 
 #[cfg(test)]
@@ -54,6 +71,8 @@ mod tests {
         for (preset, name) in [
             (TlsFingerprint::Default, "default"),
             (TlsFingerprint::Chrome155, "chrome155"),
+            (TlsFingerprint::DefaultPq, "default_pq"),
+            (TlsFingerprint::Chrome155Pq, "chrome155_pq"),
         ] {
             assert_eq!(serde_json::to_value(preset).unwrap(), name);
             let profile = Profile {

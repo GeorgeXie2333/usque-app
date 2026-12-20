@@ -1362,6 +1362,8 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
         tlsFingerprint = switch (reader.varint(field)) {
           0 || 3 => TlsFingerprint.chrome155,
           1 => TlsFingerprint.defaultProfile,
+          4 => TlsFingerprint.defaultPq,
+          5 => TlsFingerprint.chrome155Pq,
           _ => throw const FormatException('Invalid TLS fingerprint'),
         };
       case 18:
@@ -2161,6 +2163,7 @@ ConnectionMetrics _decodeConnectionMetrics(_ProtoReader reader) {
   var dropCount = 0;
   String? lastFailureCode;
   String? lastReconnectCode;
+  String? lastKeyExchange;
   var waitingRequests = 0;
   var peakWaitingRequests = 0;
   while (!reader.isDone) {
@@ -2197,12 +2200,17 @@ ConnectionMetrics _decodeConnectionMetrics(_ProtoReader reader) {
         waitingRequests = reader.varint(field);
       case 68:
         peakWaitingRequests = reader.varint(field);
+      case 69:
+        lastKeyExchange = ConnectionMetrics.keyExchangeName(
+          reader.string(field),
+        );
       default:
         reader.skip(field);
     }
   }
   return ConnectionMetrics(
     lastConnectDurationMilliseconds: lastConnectDuration,
+    lastKeyExchange: lastKeyExchange,
     lastH3HandshakeDurationMilliseconds: h3Duration,
     lastH2HandshakeDurationMilliseconds: h2Duration,
     currentSmoothedRttMilliseconds: rttKnown ? rtt : null,
@@ -2269,6 +2277,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var endpointSubscriptionProbe = false;
   var endpointSubscriptionConnectedTunProbe = false;
   var warpConfigImport = false;
+  var p384DeviceKeys = false;
   var perAppProxy = false;
   var desktopPerAppDrafts = false;
   var desktopPerAppEnforcement = false;
@@ -2360,6 +2369,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         meshInbound = reader.varint(field) != 0;
       case 71:
         exitRegion = reader.varint(field) != 0;
+      case 72:
+        p384DeviceKeys = reader.varint(field) != 0;
       case 40:
         chainSocks5Proxy = reader.varint(field) != 0;
       case 38:
@@ -2466,6 +2477,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     endpointSubscriptionConnectedTunProbe:
         endpointSubscriptionConnectedTunProbe,
     warpConfigImport: warpConfigImport,
+    p384DeviceKeys: p384DeviceKeys,
     perAppProxy: perAppProxy,
     desktopPerAppDrafts: desktopPerAppDrafts,
     desktopPerAppEnforcement: desktopPerAppEnforcement,

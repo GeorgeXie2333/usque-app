@@ -1,7 +1,7 @@
 //! Wire-level and loopback regressions for the H3 receive and lifecycle fixes.
 use super::tests::{
     advance_test_pair, encode_for_test, established_test_pair, ipv4_packet_with_length,
-    test_quic_pair_with_config,
+    test_quic_pair_with_server_config,
 };
 use super::*;
 
@@ -398,12 +398,20 @@ async fn full_actor_wakes_immediately_on_returned_receive_capacity() {
     let peer_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let client_address = client_socket.local_addr().unwrap();
     let peer_address = peer_socket.local_addr().unwrap();
-    let (mut client, mut server, _, _) =
-        test_quic_pair_with_config(client_address, peer_address, |client, server| {
+    let (mut client, mut server, _, _, pin) = test_quic_pair_with_server_config(
+        client_address,
+        peer_address,
+        |identity| {
+            quic_config(identity, crate::pmtu::IPV4_MAX_UDP_PAYLOAD)
+                .unwrap()
+                .0
+        },
+        |client, server| {
             client.set_max_ack_delay(0);
             server.set_max_ack_delay(0);
             server.enable_pacing(false);
-        });
+        },
+    );
     settle(&mut client, &mut server);
     assert!(client.is_established() && server.is_established());
     let quality = NetworkQualityTelemetry::default();
@@ -448,6 +456,7 @@ async fn full_actor_wakes_immediately_on_returned_receive_capacity() {
         control_tx,
         watch::channel(None).0,
         startup_tx,
+        pin,
         None,
         quality,
         datagram_queue,

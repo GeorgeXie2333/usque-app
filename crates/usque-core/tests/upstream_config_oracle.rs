@@ -59,6 +59,32 @@ fn exporting_the_parsed_oracle_file_reproduces_it_byte_for_byte() {
 }
 
 #[test]
+fn upstream_v5_p384_survives_vault_reload_export_and_refresh_with_a_p256_pin() {
+    const FILE: &[u8] = include_bytes!("../../../oracle/fixtures/upstream-config-p384.json");
+    let identity = UpstreamConfigImport::parse(FILE)
+        .unwrap()
+        .into_identity(IdentityProvider::Consumer, None)
+        .unwrap();
+    let portable = identity.to_portable_secret_json().unwrap();
+    let restored = usque_core::parse_manual_warp_secret(&portable).unwrap();
+    let exported = restored
+        .to_upstream_config_json(&UpstreamEndpoints::consumer_default())
+        .unwrap();
+    assert!(exported.as_bytes() == FILE);
+    let refresh = usque_core::prepare_endpoint_pin_refresh(&restored, None).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(refresh.body()).unwrap();
+    assert_eq!(body["key_type"], "secp256r1");
+    use base64::Engine;
+    let spki = base64::engine::general_purpose::STANDARD
+        .decode(body["key"].as_str().unwrap())
+        .unwrap();
+    use p256::pkcs8::DecodePublicKey;
+    assert!(p384::PublicKey::from_public_key_der(&spki).is_ok());
+    assert!(usque_core::EndpointPin::from_spki_der(&spki).is_err());
+    assert_eq!(spki, identity.key_pair.public_spki_der().unwrap());
+}
+
+#[test]
 fn the_default_endpoint_constants_match_the_oracle() {
     let defaults = UpstreamEndpoints::consumer_default();
     assert_eq!(defaults.v4, UPSTREAM_DEFAULT_ENDPOINT_V4);

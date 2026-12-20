@@ -102,6 +102,8 @@ impl ConnectionEventPath {
 pub struct ConnectionMetrics {
     pub waiting_requests: u64,
     pub peak_waiting_requests: u64,
+    /// Only the promoted attempt can update this public algorithm name.
+    pub last_key_exchange: Option<&'static str>,
     pub last_connect_duration: Option<Duration>,
     pub last_h3_handshake_duration: Option<Duration>,
     pub last_h2_handshake_duration: Option<Duration>,
@@ -159,6 +161,7 @@ pub(crate) struct ConnectionAttemptTelemetry {
     transport: Transport,
     family: AddressFamily,
     path: ConnectionEventPath,
+    key_exchange: Arc<std::sync::OnceLock<&'static str>>,
 }
 
 impl ConnectionAttemptTelemetry {
@@ -175,6 +178,7 @@ impl ConnectionAttemptTelemetry {
             transport,
             family,
             path: ConnectionEventPath::known(transport, family),
+            key_exchange: Default::default(),
         }
     }
 
@@ -221,10 +225,18 @@ impl ConnectionAttemptTelemetry {
         self.quality.clone()
     }
 
+    pub(crate) fn negotiated(&self, group: &'static str) {
+        let _ = self.key_exchange.set(group);
+    }
+
     pub(crate) fn promote(&self) {
         if self.telemetry.quality.activate_attempt(&self.quality) {
-            self.telemetry
-                .record_tunnel_ready(self.transport, self.family, self.started.elapsed());
+            self.telemetry.record_tunnel_ready(
+                self.transport,
+                self.family,
+                self.started.elapsed(),
+                self.key_exchange.get().copied(),
+            );
         }
     }
 
@@ -484,14 +496,16 @@ impl ConnectionTelemetry {
         );
     }
 
-    pub fn record_tunnel_ready(
+    fn record_tunnel_ready(
         &self,
         transport: Transport,
         family: AddressFamily,
         duration: Duration,
+        group: Option<&'static str>,
     ) {
         {
             let mut state = self.state();
+            state.metrics.last_key_exchange = group;
             state.metrics.last_connect_duration = Some(duration);
             state.metrics.last_failure_code = None;
             match transport {
@@ -820,6 +834,7 @@ mod tests {
             Duration::from_millis(15),
             Duration::ZERO,
         );
+        active.negotiated("X25519MLKEM768");
         active.promote();
         let mut sampler = NetworkQualitySampler::new(telemetry.network_quality());
         let before = sampler.sample();
@@ -828,11 +843,16 @@ mod tests {
             Transport::Http3,
             AddressFamily::Ipv6,
         );
+        probe.negotiated("X25519");
         probe.quality().record_pmtu_send_too_large();
         probe.quality().record_pmtu_revalidation_failure();
         probe.quality().set_pmtu_phase(PmtuPhase::Degraded);
         probe.record(ConnectionEventType::Failed, TransportStage::QuicHandshake);
         let after = sampler.sample();
+        assert_eq!(
+            telemetry.snapshot().metrics.last_key_exchange,
+            Some("X25519MLKEM768")
+        );
         assert_eq!(after.connection_id, before.connection_id);
         assert_eq!(after.transport, Some(Transport::Http2));
         assert_eq!(after.rtt, before.rtt);

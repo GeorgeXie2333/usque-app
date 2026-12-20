@@ -89,6 +89,7 @@ class FakeEngineClient
     UsqueProfile profile, {
     required String operationId,
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     bool resumeOnly = false,
     String? licenseKey,
     String? teamName,
@@ -109,6 +110,7 @@ class FakeEngineClient
       await provisionIdentity(
         profile,
         method: method,
+        useP384: useP384,
         licenseKey: licenseKey,
         teamName: teamName,
         callbackUri: callbackUri,
@@ -189,6 +191,7 @@ class FakeEngineClient
       );
 
   bool provisioned = false;
+  bool? lastUseP384;
   IdentityProvisioningMethod? lastProvisioningMethod;
   String? lastZeroTrustTeam;
   String? lastZeroTrustCallback;
@@ -343,6 +346,7 @@ class FakeEngineClient
   Future<void> provisionIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -356,6 +360,7 @@ class FakeEngineClient
     }
     provisioned = true;
     lastProvisioningMethod = method;
+    lastUseP384 = useP384;
     lastZeroTrustTeam = teamName;
     lastZeroTrustCallback = callbackUri;
     storedIdentityStatuses = <String, ProfileIdentityStatus>{
@@ -387,6 +392,7 @@ class FakeEngineClient
   Future<ProfileCatalog> createProfileWithIdentity(
     UsqueProfile profile, {
     required IdentityProvisioningMethod method,
+    bool useP384 = false,
     String? licenseKey,
     String? teamName,
     String? callbackUri,
@@ -406,6 +412,7 @@ class FakeEngineClient
     }
     provisioned = true;
     lastProvisioningMethod = method;
+    lastUseP384 = useP384;
     lastZeroTrustTeam = teamName;
     lastZeroTrustCallback = callbackUri;
     final storedProfile = method == IdentityProvisioningMethod.zeroTrust

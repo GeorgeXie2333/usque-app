@@ -26,8 +26,6 @@ use bytes::Buf;
 use bytes::{Bytes, BytesMut};
 use h2::{Ping, PingPong, RecvStream, SendStream};
 use http::{Method, Request, StatusCode, Version};
-use p256::SecretKey;
-use p256::pkcs8::EncodePrivateKey;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
@@ -99,7 +97,7 @@ impl H2FlowControlConfig {
 
 /// Secret and enrolled identity material required by a MASQUE TLS session.
 ///
-/// The SEC1 key bytes remain zeroizing from secure-vault read through BoringSSL
+/// The private key bytes remain zeroizing from secure-vault read through BoringSSL
 /// import. Public pin and assigned addresses are safe to retain for the session.
 #[derive(Clone)]
 pub struct MasqueTlsIdentity {
@@ -108,7 +106,7 @@ pub struct MasqueTlsIdentity {
     pub(crate) tls_fingerprint: usque_core::TlsFingerprint,
     #[cfg(test)]
     pub(crate) fingerprint_probe: Option<crate::chrome_fingerprint_tests::Probe>,
-    private_key_sec1_der: Zeroizing<Vec<u8>>,
+    private_key_pkcs8_der: Zeroizing<Vec<u8>>,
     endpoint_pin: EndpointPin,
     pub(crate) provider: Option<usque_core::IdentityProvider>,
     pub(crate) entitlement: Option<usque_core::ConsumerEntitlement>,
@@ -153,7 +151,8 @@ impl MasqueTlsIdentity {
     ) -> Result<Self, TransportError> {
         // Validate before retaining material so malformed vault records fail
         // deterministically rather than surfacing as an opaque TLS error.
-        SecretKey::from_sec1_der(&private_key_sec1_der)
+        let private_key_pkcs8_der = usque_core::MasqueKeyPair::from_sec1_der(&private_key_sec1_der)
+            .and_then(|key| key.private_pkcs8_der())
             .map_err(|_| TransportError::InvalidPrivateKey)?;
         let endpoint_pin = EndpointPin::from_spki_der(endpoint_pin_spki_der)
             .map_err(|_| TransportError::InvalidEndpointPin)?;
@@ -162,7 +161,7 @@ impl MasqueTlsIdentity {
             tls_fingerprint: usque_core::TlsFingerprint::default(),
             #[cfg(test)]
             fingerprint_probe: None,
-            private_key_sec1_der,
+            private_key_pkcs8_der,
             endpoint_pin,
             provider: None,
             entitlement: None,
@@ -655,6 +654,7 @@ pub(crate) async fn connect_h2_with_cancellation(
         }
         Err(_) => return Err(TransportError::EndpointTimeout(endpoint)),
     };
+    pin_state.verify_handshake(attempt)?;
     // The Cloudflare MASQUE TCP endpoint currently accepts the HTTP/2
     // connection preface but does not echo ALPN. Go's http2.Transport follows
     // the same behavior when DialTLSContext is supplied. Reject an explicitly
@@ -1167,17 +1167,51 @@ fn connect_request() -> Result<Request<()>, http::Error> {
 }
 
 pub(crate) struct PinState {
+    require_pq: bool,
+    group: std::sync::OnceLock<&'static str>,
     checked: AtomicBool,
     matched: AtomicBool,
 }
 
 impl PinState {
+    pub(crate) fn observe_group(&self, group: Option<&'static str>) {
+        // No raw TLS or peer-controlled metadata enters diagnostics.
+        let name = group
+            .filter(|value| {
+                matches!(
+                    *value,
+                    "X25519MLKEM768" | "X25519" | "P-256" | "P-384" | "P-521"
+                )
+            })
+            .unwrap_or("unknown");
+        let _ = self.group.set(name);
+    }
+
+    pub(crate) fn verify_handshake(
+        &self,
+        attempt: Option<&ConnectionAttemptTelemetry>,
+    ) -> Result<(), TransportError> {
+        if !self.matched.load(Ordering::SeqCst) {
+            return Err(TransportError::EndpointPinMismatch);
+        }
+        let group = self.group.get().copied().unwrap_or("unknown");
+        if self.require_pq && group != "X25519MLKEM768" {
+            return Err(TransportError::TlsHandshake(
+                "required hybrid key exchange unavailable".into(),
+            ));
+        }
+        if let Some(attempt) = attempt {
+            attempt.negotiated(group);
+        }
+        Ok(())
+    }
+
     pub(crate) fn rejected(&self) -> bool {
         self.checked.load(Ordering::SeqCst) && !self.matched.load(Ordering::SeqCst)
     }
 }
 
-fn tls_connector(
+pub(crate) fn tls_connector(
     identity: &MasqueTlsIdentity,
 ) -> Result<(SslConnector, Arc<PinState>), TransportError> {
     let mut builder = SslConnector::builder(SslMethod::tls())?;
@@ -1187,6 +1221,7 @@ fn tls_connector(
         &mut builder,
         identity.tls_fingerprint,
         crate::tls_fingerprint::Carrier::H2,
+        pin_state.clone(),
         #[cfg(test)]
         identity.fingerprint_probe.clone(),
     )?;
@@ -1205,15 +1240,7 @@ pub(crate) fn configure_client_identity_and_pin(
     builder: &mut SslContextBuilder,
     identity: &MasqueTlsIdentity,
 ) -> Result<Arc<PinState>, TransportError> {
-    // `p256` emits the compact SEC1 form used by the Go oracle. BoringSSL's
-    // `d2i_ECPrivateKey` cannot infer a curve when optional SEC1 parameters
-    // are absent, so normalize it to PKCS#8 before import.
-    let secret_key = SecretKey::from_sec1_der(&identity.private_key_sec1_der)
-        .map_err(|_| TransportError::InvalidPrivateKey)?;
-    let private_key_pkcs8 = secret_key
-        .to_pkcs8_der()
-        .map_err(|_| TransportError::InvalidPrivateKey)?;
-    let private_key = PKey::private_key_from_der(private_key_pkcs8.as_bytes())
+    let private_key = PKey::private_key_from_der(&identity.private_key_pkcs8_der)
         .map_err(|_| TransportError::InvalidPrivateKey)?;
     let certificate = self_signed_certificate(&private_key)?;
 
@@ -1223,6 +1250,8 @@ pub(crate) fn configure_client_identity_and_pin(
 
     let endpoint_pin = identity.endpoint_pin.clone();
     let pin_state = Arc::new(PinState {
+        require_pq: identity.tls_fingerprint.require_pq(),
+        group: Default::default(),
         checked: AtomicBool::new(false),
         matched: AtomicBool::new(false),
     });
@@ -1362,7 +1391,7 @@ pub(crate) mod diagnostic {
                         SubscriptionProbeOutcome::NetworkChanged
                     } else if !pin_ok {
                         SubscriptionProbeOutcome::PinMismatch
-                    } else if !alpn_ok {
+                    } else if !alpn_ok || pin_state.verify_handshake(None).is_err() {
                         SubscriptionProbeOutcome::Failed
                     } else {
                         SubscriptionProbeOutcome::Passed {
@@ -1525,7 +1554,7 @@ pub enum TransportError {
     L4(Box<TransportFailure>),
     #[error("the secure identity records are incomplete or invalid")]
     InvalidIdentity,
-    #[error("the enrolled MASQUE private key is not valid P-256 SEC1 DER")]
+    #[error("the enrolled MASQUE private key is not valid P-256 or P-384 SEC1 DER")]
     InvalidPrivateKey,
     #[error("the enrolled MASQUE endpoint pin is not valid P-256 SPKI DER")]
     InvalidEndpointPin,
@@ -1984,6 +2013,29 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn strict_postcheck_requires_positive_pin_and_negotiated_group() {
+        for group in [None, Some("other"), Some("X25519"), Some("X25519MLKEM768")] {
+            let pin = super::PinState {
+                require_pq: true,
+                checked: Default::default(),
+                matched: Default::default(),
+                group: Default::default(),
+            };
+            pin.observe_group(group);
+            assert!(matches!(
+                pin.verify_handshake(None),
+                Err(TransportError::EndpointPinMismatch)
+            ));
+            pin.checked.store(true, std::sync::atomic::Ordering::SeqCst);
+            pin.matched.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                pin.verify_handshake(None).is_ok(),
+                group == Some("X25519MLKEM768")
+            );
+        }
     }
 
     #[test]

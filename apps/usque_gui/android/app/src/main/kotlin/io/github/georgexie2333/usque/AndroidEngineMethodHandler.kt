@@ -229,17 +229,22 @@ internal class AndroidEngineMethodHandler(
             requestJson: String,
         ): String?
 
-        fun registerConsumerWarp(locale: String): ByteArray?
+        fun registerConsumerWarp(
+            locale: String,
+            useP384: Boolean,
+        ): ByteArray?
 
         fun registerConsumerWarpWithLicense(
             locale: String,
             licenseKey: String,
+            useP384: Boolean,
         ): ByteArray?
 
         fun registerZeroTrustWarp(
             locale: String,
             team: String,
             callbackUri: String,
+            useP384: Boolean,
         ): ByteArray?
 
         fun unbindConsumerWarp(warpSecret: ByteArray): Boolean
@@ -304,18 +309,23 @@ internal class AndroidEngineMethodHandler(
             requestJson: String,
         ): String? = NativeEngine.applyProfileCommand(configPath, requestJson)
 
-        override fun registerConsumerWarp(locale: String): ByteArray? = NativeEngine.registerConsumerWarp(locale)
+        override fun registerConsumerWarp(
+            locale: String,
+            useP384: Boolean,
+        ): ByteArray? = NativeEngine.registerConsumerWarp(locale, useP384)
 
         override fun registerConsumerWarpWithLicense(
             locale: String,
             licenseKey: String,
-        ): ByteArray? = NativeEngine.registerConsumerWarpWithLicense(locale, licenseKey)
+            useP384: Boolean,
+        ): ByteArray? = NativeEngine.registerConsumerWarpWithLicense(locale, licenseKey, useP384)
 
         override fun registerZeroTrustWarp(
             locale: String,
             team: String,
             callbackUri: String,
-        ): ByteArray? = NativeEngine.registerZeroTrustWarp(locale, team, callbackUri)
+            useP384: Boolean,
+        ): ByteArray? = NativeEngine.registerZeroTrustWarp(locale, team, callbackUri, useP384)
 
         override fun unbindConsumerWarp(warpSecret: ByteArray): Boolean = NativeEngine.unbindConsumerWarp(warpSecret)
 
@@ -2498,6 +2508,7 @@ internal class AndroidEngineMethodHandler(
         var licenseBytes: ByteArray? = null
         var stored = false
         var remoteRegistered = false
+        val useP384 = call.argument<Boolean>("use_p384") == true
         val completion = JSONObject()
         try {
             if (request.method == "registerWithLicense" && call.argument<String>("license_key").isNullOrBlank()) {
@@ -2528,6 +2539,7 @@ internal class AndroidEngineMethodHandler(
                             locale,
                             request.organization!!,
                             call.argument<String>("callback_uri")!!,
+                            useP384,
                         )
                             ?: throw IllegalStateException("Registration returned no identity")
                     remoteRegistered = true
@@ -2546,14 +2558,14 @@ internal class AndroidEngineMethodHandler(
                 request.method == "registerWithLicense" -> {
                     val license = call.argument<String>("license_key")!!.trim()
                     licenseBytes = license.toByteArray(Charsets.UTF_8)
-                    identity = engineBridge.registerConsumerWarpWithLicense(locale, license)
+                    identity = engineBridge.registerConsumerWarpWithLicense(locale, license, useP384)
                         ?: throw IllegalStateException("Registration returned no identity")
                     remoteRegistered = true
                     metadata = consumerIdentityMetadata(identity)
                 }
 
                 else -> {
-                    identity = engineBridge.registerConsumerWarp(locale)
+                    identity = engineBridge.registerConsumerWarp(locale, useP384)
                         ?: throw IllegalStateException("Registration returned no identity")
                     metadata = consumerIdentityMetadata(identity)
                 }
@@ -2818,6 +2830,7 @@ internal class AndroidEngineMethodHandler(
         licenseChange: Boolean = false,
     ) {
         val replacing = creating == null
+        val useP384 = !licenseChange && call.argument<Boolean>("use_p384") == true
         val generation = dataGeneration.get()
         identityExecutor.execute {
             var lease: AutoCloseable? = null
@@ -2903,7 +2916,7 @@ internal class AndroidEngineMethodHandler(
                     zeroTrust -> {
                         registering = true
                         val envelopeBytes =
-                            engineBridge.registerZeroTrustWarp(locale, team!!, callbackUri!!)
+                            engineBridge.registerZeroTrustWarp(locale, team!!, callbackUri!!, useP384)
                                 ?: throw IllegalStateException("Rust Zero Trust registration returned no identity")
                         registered = true
                         try {
@@ -2925,9 +2938,9 @@ internal class AndroidEngineMethodHandler(
                         secret =
                             if (method == "registerWithLicense") {
                                 license = licenseKey!!.toByteArray(Charsets.UTF_8)
-                                engineBridge.registerConsumerWarpWithLicense(locale, licenseKey)
+                                engineBridge.registerConsumerWarpWithLicense(locale, licenseKey, useP384)
                             } else {
-                                engineBridge.registerConsumerWarp(locale)
+                                engineBridge.registerConsumerWarp(locale, useP384)
                             } ?: throw IllegalStateException("Rust registration returned no identity")
                         registered = true
                         if (license != null) {

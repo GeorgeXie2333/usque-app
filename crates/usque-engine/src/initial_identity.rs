@@ -469,7 +469,8 @@ impl ControlService {
                 "a configuration file is only valid for the import method".into(),
             ));
         }
-        let options = registration_options(provisioning.device_name, provisioning.locale);
+        let mut options = registration_options(provisioning.device_name, provisioning.locale);
+        options.use_p384 = provisioning.use_p384;
         // Only registration builds a client; an import contacts no
         // registration endpoint.
         let client = ConsumerRegistrationClient::new;
