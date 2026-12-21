@@ -5679,7 +5679,7 @@ impl ControlService {
         {
             return Err(ControlServiceError::ProfileNotFound(id));
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let cancellation = self.gate_connection_request().await;
         #[cfg(windows)]
         self.clear_windows_connection_intent().await;
@@ -5705,38 +5705,83 @@ impl ControlService {
                 "ACCOUNT_PROTECTION_UNAVAILABLE",
             ));
         }
+        #[cfg(target_os = "macos")]
+        let old_selection = next.active_profile_id;
         next.active_profile_id = Some(id);
         self.persist(next).await?;
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if !cancellation.is_cancelled() {
-            let handed_off = self
+            #[cfg(any(windows, target_os = "linux"))]
+            if self
                 .retry_protected_target(id, &cancellation, false)
-                .await?;
-            if handed_off.is_none()
-                && let Some(previous) = previous.filter(|previous| previous.id != id)
+                .await?
+                .is_some()
             {
-                let mut target = self
-                    .config
-                    .read()
-                    .await
-                    .runtime_profile(id)
-                    .ok_or(ControlServiceError::ProfileNotFound(id))?;
-                target.apply_region_transport();
-                self.hydrate_profile_subscription_endpoint(&mut target)
+                if let Some(previous) = previous {
+                    self.transfer_continuous_account(previous.id, id).await;
+                }
+                return Ok(());
+            }
+            if let Some(previous) = previous.filter(|previous| previous.id != id) {
+                // The cold plan replaces a macOS TUN under its existing guard.
+                // A proxy instead closes its listeners before starting the new account.
+                let result = self.switch_running_profile(id, &previous, intent).await;
+                #[cfg(target_os = "macos")]
+                if result.is_err()
+                    && !cancellation.is_cancelled()
+                    && self.settings_intent.load(Ordering::SeqCst) == intent
+                    && self
+                        .data_plane
+                        .lock()
+                        .await
+                        .as_ref()
+                        .is_none_or(|a| a.profile_id != id)
+                {
+                    self.update_config(move |config| {
+                        if config.active_profile_id == Some(id) {
+                            config.active_profile_id = old_selection;
+                        }
+                        Ok(())
+                    })
                     .await?;
-                self.attach_proxy_auth(&mut target).await?;
-                Box::pin(self.execute_settings_plan(
-                    &target,
-                    &previous,
-                    usque_core::ReconfigureClass::ColdReconnect,
-                    intent,
-                ))
-                .await?;
+                }
+                result?;
             }
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let _ = (intent, previous);
         Ok(())
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    async fn switch_running_profile(
+        &self,
+        id: Uuid,
+        previous: &Profile,
+        intent: u64,
+    ) -> Result<(), ControlServiceError> {
+        let mut target = self
+            .config
+            .read()
+            .await
+            .runtime_profile(id)
+            .ok_or(ControlServiceError::ProfileNotFound(id))?;
+        target.apply_region_transport();
+        self.hydrate_profile_subscription_endpoint(&mut target)
+            .await?;
+        self.attach_proxy_auth(&mut target).await?;
+        self.transfer_continuous_account(previous.id, id).await;
+        let result = Box::pin(self.execute_settings_plan(
+            &target,
+            previous,
+            usque_core::ReconfigureClass::ColdReconnect,
+            intent,
+        ))
+        .await;
+        if result.is_err() {
+            self.transfer_continuous_account(id, previous.id).await;
+        }
+        result
     }
 
     /// Roll back an identity replacement that was interrupted after its vault

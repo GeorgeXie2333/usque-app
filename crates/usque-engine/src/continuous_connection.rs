@@ -92,6 +92,19 @@ impl ControlService {
             })
     }
 
+    /// Carry an established session's recovery policy across an account switch.
+    /// A queued worker owns its own immutable target and must never be retargeted.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(super) async fn transfer_continuous_account(&self, from: Uuid, to: Uuid) {
+        if let Some(intent) = self.continuous_connection.lock().await.as_mut()
+            && intent.is_active()
+            && intent.task.is_finished()
+            && intent.profile_id == from
+        {
+            intent.profile_id = to;
+        }
+    }
+
     pub(super) async fn connect_continuously(
         &self,
         profile_id: Uuid,
@@ -382,6 +395,38 @@ pub(super) fn retry_network_error(error: &ControlServiceError) -> bool {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn account_recovery_follows_only_a_completed_live_intent() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(directory.path().join("config.json")),
+            Arc::new(crate::tests::MemoryVault::default()),
+        )
+        .unwrap();
+        let first = service.config_snapshot().await.active_profile_id.unwrap();
+        let second = Uuid::new_v4();
+        let pending = service.mutation_lock.lock().await;
+        service.connect_continuously(first).await.unwrap();
+        service.transfer_continuous_account(first, second).await;
+        assert!(service.continuous_requested(first).await);
+        drop(pending);
+        // Empty vault: startup finishes without contacting the network.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while service.profile_starting(first).await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        service.transfer_continuous_account(first, second).await;
+        assert!(service.continuous_requested(second).await);
+        assert!(!service.continuous_requested(first).await);
+        service.disable_continuous().await;
+        service.transfer_continuous_account(second, first).await;
+        assert!(!service.continuous_enabled().await);
+    }
 
     #[tokio::test]
     async fn automatic_restart_keeps_proton_affinity_and_new_user_intent_resets_it() {

@@ -50,10 +50,7 @@ class HomePhoneHeader extends StatelessWidget {
             child: ControllerSelector<(String, String)>(
               controller: controller,
               active: (app) => app.section == AppSection.home,
-              selector: (app) => (
-                app.strings.accountName(app.activeProfile),
-                app.strings.catalogId,
-              ),
+              selector: (app) => (app.homeAccountName, app.strings.catalogId),
               builder: (context, view) =>
                   _AccountChip(controller: controller, name: view.$1),
             ),

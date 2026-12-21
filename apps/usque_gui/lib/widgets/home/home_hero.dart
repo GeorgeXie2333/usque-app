@@ -46,7 +46,7 @@ _HeroView _heroView(AppController controller) => (
   errorCode: controller.snapshot.errorCode,
   canDisconnectProtectedError: controller.canDisconnectProtectedError,
   needsDisconnectCleanup: controller.needsDisconnectCleanup,
-  profileName: controller.strings.accountName(controller.activeProfile),
+  profileName: controller.homeAccountName,
   identityReady: controller
       .identityState(controller.activeProfileId)
       .canConnect,

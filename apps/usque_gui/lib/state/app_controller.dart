@@ -1059,6 +1059,32 @@ class AppController extends ChangeNotifier {
     return _hydrateAccount(account);
   }
 
+  /// Account shown beside the connection status. A selection is optimistic
+  /// while a switch is pending and can differ from the session in use.
+  String get homeAccountName {
+    if (!snapshot.isConnected) return strings.accountName(activeProfile);
+    final settings = networkSettings.state;
+    final applied = settings?.runtimeObserved == true
+        ? settings?.appliedProfile?.id
+        : null;
+    final running =
+        applied ??
+        (scenarios.runtimeConfirmed
+            ? scenarios.catalog?.appliedAccountId
+            : null);
+    if (running != null) {
+      for (final account in profiles) {
+        if (account.id == running) return strings.accountName(account);
+      }
+      return strings.get('scenario_unknown');
+    }
+    if (settings != null &&
+        (!settings.runtimeObserved || settings.sessionId != null)) {
+      return strings.get('scenario_unknown');
+    }
+    return strings.accountName(activeProfile);
+  }
+
   EndpointSubscriptionTier? get activeAccountSubscriptionTier =>
       accountSubscriptionTierFor(activeProfile.id);
 
