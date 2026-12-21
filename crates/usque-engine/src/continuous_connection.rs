@@ -20,6 +20,18 @@ impl ConnectionIntent {
 
 impl ControlService {
     #[cfg(target_os = "macos")]
+    pub(super) async fn established_macos_intent(&self, id: Uuid) -> Option<CancellationToken> {
+        self.continuous_connection
+            .lock()
+            .await
+            .as_ref()
+            .filter(|intent| {
+                intent.is_active() && intent.task.is_finished() && intent.profile_id == id
+            })
+            .map(|intent| intent.cancellation.clone())
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) async fn track_macos_agent_dial(
         &self,
         request: Option<(&tokio::sync::Notify, Profile)>,

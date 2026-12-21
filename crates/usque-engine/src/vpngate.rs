@@ -56,6 +56,8 @@ impl ControlService {
                         continue;
                     };
                     let _ = service.stop_failed_gate_locked().await;
+                    #[cfg(target_os = "macos")]
+                    service.resume_lost_macos_network().await;
                 }
             },
         )));

@@ -974,6 +974,74 @@ impl ControlService {
         self.reconnect_protected_chain(&profile, cancellation).await
     }
 
+    /// Invoked by the lifecycle supervisor under mutation_lock. Reuse only
+    /// the applied profile, never a different saved account or pending draft.
+    pub(super) async fn resume_lost_macos_network(&self) {
+        use crate::macos_agent::{ResumeReadiness, check_resume};
+        let (target, lost) = {
+            let active = self.data_plane.lock().await;
+            let Some(active) = active.as_ref() else {
+                return;
+            };
+            let crate::ActiveRuntime::Vpn(runtime) = &active.runtime else {
+                return;
+            };
+            let Some(lost) = runtime.pending_resume() else {
+                return;
+            };
+            if !active.profile.kill_switch || !active.profile.frontends.tunnel {
+                return;
+            }
+            (active.profile.clone(), lost.clone())
+        };
+        let Some(cancel) = self.established_macos_intent(target.id).await else {
+            return;
+        };
+        let readiness = check_resume(&lost).await;
+        if cancel.is_cancelled() {
+            return;
+        }
+        let error = match readiness {
+            Ok(ResumeReadiness::Offline) => {
+                let mut state = self.state.lock().await;
+                if state.snapshot().phase != usque_core::ConnectionPhase::Reconnecting {
+                    let _ = state.transition(usque_core::ConnectionPhase::Reconnecting);
+                }
+                return;
+            }
+            Ok(ResumeReadiness::Ready) => {
+                tracing::info!("macOS physical network returned; resuming retained TUN");
+                match self.reconnect_protected_chain(&target, &cancel).await {
+                    Ok(Some(_)) => return,
+                    Ok(None) => error("macos_tun_owner_changed"),
+                    Err(failure) => failure,
+                }
+            }
+            Ok(ResumeReadiness::Unconfirmed) | Err(_) => {
+                self.state
+                    .lock()
+                    .await
+                    .update_safety_state(KillSwitchState::Error, LockdownState::NotSupported);
+                ControlServiceError::MacAgentRecovery(std::io::Error::other(
+                    "macOS retained protection could not be confirmed",
+                ))
+            }
+        };
+        // No retry loop on a failed handoff or unverified evidence. Leave
+        // cleanup to explicit Disconnect, including any successor fence.
+        if let Some(active) = self.data_plane.lock().await.as_mut()
+            && let crate::ActiveRuntime::Vpn(runtime) = &mut active.runtime
+        {
+            runtime.stop_automatic_resume();
+        }
+        if !cancel.is_cancelled() {
+            self.state
+                .lock()
+                .await
+                .mark_error(crate::connection_error_for(&error));
+        }
+    }
+
     /// Both native backends replace a TUN session under its existing protection.
     /// Use the actual requested settings, which can differ from the saved draft.
     pub(crate) async fn reconnect_protected_chain(

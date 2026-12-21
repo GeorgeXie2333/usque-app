@@ -1862,7 +1862,10 @@ impl ControlService {
                 self.gate_status.send_replace(gate.clone());
             }
             state.update_data_plane(active.profile.data_plane, active.runtime.l4_snapshot());
+            // The health of a retired carrier cannot override the current
+            // recovery result or turn a failed guarded handoff into a retry.
             if !platform_recovery_pending
+                && !(cfg!(target_os = "macos") && active.runtime.failure_retained())
                 && active.session_generation
                     != self.superseded_session_generation.load(Ordering::Acquire)
             {
@@ -3266,6 +3269,7 @@ impl ControlService {
                         Arc::new(geo_policy.clone()),
                         macos_agent_runtime::Startup {
                             rebuilding,
+                            lost_fence: None,
                             gate: usque_transport::VpnGateStart {
                                 continuous,
                                 selected: selected_gate,
