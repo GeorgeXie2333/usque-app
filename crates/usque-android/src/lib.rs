@@ -93,6 +93,76 @@ impl Default for JniCode {
     }
 }
 
+/// Runs Android's one-time library initialization in each process that loads
+/// the library. It touches no VM state and only installs the panic hook.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn JNI_OnLoad(
+    _vm: *mut jni::sys::JavaVM,
+    _reserved: *mut std::ffi::c_void,
+) -> jint {
+    install_panic_logging();
+    jni::sys::JNI_VERSION_1_6
+}
+
+/// Release libraries use panic = "abort". Android discards native standard
+/// error, and the system crash report keeps only the panic message. Log the
+/// sanitized source location so a crash report can be tied to code. The
+/// message is not repeated: it may embed error text and the crash report
+/// already contains it.
+#[cfg(target_os = "android")]
+fn install_panic_logging() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(location) = info.location() {
+                let thread = std::thread::current();
+                android_log::fatal(&panic_log_line(location, thread.name()));
+            }
+            previous(info);
+        }));
+    });
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn panic_log_line(location: &std::panic::Location<'_>, thread: Option<&str>) -> String {
+    format!(
+        "Rust panic at {}:{}:{} on thread {}",
+        usque_core::panic_location::source_label(location.file()),
+        location.line(),
+        location.column(),
+        usque_core::panic_location::thread_label(thread),
+    )
+}
+
+#[cfg(target_os = "android")]
+mod android_log {
+    use std::ffi::{CString, c_char, c_int};
+
+    const ANDROID_LOG_FATAL: c_int = 7;
+
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+
+    pub(super) fn fatal(text: &str) {
+        let Ok(text) = CString::new(text) else {
+            return;
+        };
+        // SAFETY: both pointers are NUL-terminated strings that outlive the
+        // call, and liblog copies the message before returning.
+        unsafe {
+            __android_log_write(ANDROID_LOG_FATAL, c"usque".as_ptr(), text.as_ptr());
+        }
+    }
+}
+
+/// Runs a JNI entry point. Ordinary JNI errors become Java exceptions with a
+/// default return value. jni's panic-to-exception conversion only applies to
+/// unwinding builds: release libraries use panic = "abort", so a Rust panic
+/// ends the process after the `JNI_OnLoad` panic hook logs its location.
 fn with_jni_env<'local, T, F>(environment: &mut EnvUnowned<'local>, operation: F) -> T
 where
     T: Default + 'local,
@@ -4650,6 +4720,20 @@ fn jni_command_abandoned(cancelled: &AtomicBool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn panic_log_line_names_only_the_sanitized_location_and_thread() {
+        let location = std::panic::Location::caller();
+        assert_eq!(
+            super::panic_log_line(location, Some("usque-vpn")),
+            format!(
+                "Rust panic at crates/usque-android/src/lib.rs:{}:{} on thread usque-vpn",
+                location.line(),
+                location.column()
+            )
+        );
+        assert!(super::panic_log_line(location, Some("a b")).ends_with("on thread other"));
+    }
+
     #[test]
     fn a_provider_job_in_another_process_fences_account_mutations() {
         let directory = tempfile::tempdir().unwrap();

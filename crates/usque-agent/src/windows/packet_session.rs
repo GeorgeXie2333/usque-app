@@ -238,6 +238,8 @@ impl PacketPump {
         self.signal_shutdown()?;
         // join() only reports the joined worker's result or panic. Neither
         // payload is safe to log, and neither should strand a recovery lease.
+        // A panic is observable here only in unwinding test builds; release
+        // builds abort and leave the panic location in the panic record.
         match self.join() {
             Ok(()) => {}
             Err(PacketSessionError::PumpPanicked) => {

@@ -271,6 +271,9 @@ impl Manager {
             std::thread::Builder::new()
                 .name("proton-control".into())
                 .spawn(move || {
+                    // Release builds use panic = "abort": a worker panic ends
+                    // the whole process and this fallback runs only in test and
+                    // debug builds. Do not rely on it for production behavior.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let runtime = tokio::runtime::Builder::new_current_thread()
                             .enable_all()

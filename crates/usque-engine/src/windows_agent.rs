@@ -3598,6 +3598,8 @@ async fn stop_tasks(tasks: &mut Vec<JoinHandle<()>>) {
                 task.await
             }
         };
+        // Release builds abort on panic, so this event is reachable only in
+        // unwinding test builds; the Engine panic hook logs release panics.
         if let Err(error) = result
             && !error.is_cancelled()
         {

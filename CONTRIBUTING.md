@@ -182,6 +182,12 @@ avoid deleting the entire `target/` tree.
 
 Every `unsafe` block needs a `// SAFETY:` comment that states the invariants. A public unsafe API needs a rustdoc `# Safety` section.
 
+Release builds use `panic = "abort"`, so a panic ends the process. Fallbacks
+based on `catch_unwind`, a panicked `JoinHandle` or jni's panic-to-exception
+conversion run only in unwinding test and development builds; production code
+must return errors instead of relying on them. The Engine log, the Agent panic
+record and Android logcat keep only a sanitized panic location.
+
 Userspace TCP budget or pinned stack changes also run the dependency tests;
 workspace tests do not execute dependency unit tests. On Windows, initialize
 the native environment through the Windows Rust helper before these commands.
