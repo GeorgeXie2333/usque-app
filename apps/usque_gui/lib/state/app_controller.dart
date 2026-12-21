@@ -760,32 +760,13 @@ class AppController extends ChangeNotifier {
   bool _macosServiceBusy = false;
   bool get macosServiceBusy => _macosServiceBusy;
 
-  /// Claim the automatic prompt once, including across a cancelled setup and
-  /// a new process. The install button remains available independently.
-  Future<bool> claimMacosOnboardingInstallPrompt() async {
-    if (!supportsMacosServiceMaintenance ||
-        onboardingComplete ||
-        onboardingStep != 1) {
-      return false;
-    }
-    try {
-      return await _writeOnboardingPreference((preferences) async {
-        const key = 'onboarding_macos_service_prompted';
-        if (onboardingStep != 1 ||
-            onboardingComplete ||
-            preferences.getBool(key) == true) {
-          return false;
-        }
-        return preferences.setBool(key, true);
-      });
-    } on Object {
-      return false;
-    }
-  }
-
   Future<MacosServiceState> getMacosServiceState() async {
+    final observed = snapshot.connectionErrorKey;
     final state = await (_engine as MacosServiceClient).getMacosServiceState();
     if (state.cleanupConfirmed &&
+        !state.protectionRetained &&
+        !state.recoveryPending &&
+        observed == snapshot.connectionErrorKey &&
         lastError == strings.get('macos_agent_quit_failed')) {
       clearError();
     }
@@ -803,9 +784,33 @@ class AppController extends ChangeNotifier {
       );
     }
     final service = _engine as MacosServiceClient;
+    _verifyingMacosReplacement =
+        action == MacosServiceAction.repair &&
+        snapshot.phase == ConnectionPhase.disconnected &&
+        !snapshot.pendingCleanup;
     _macosServiceBusy = true;
     _notifyListeners();
     try {
+      if (action == MacosServiceAction.recover) {
+        // A disconnect or another client can finish cleanup while the old
+        // button is still on screen. Only an authenticated clean read suffices.
+        final current = await getMacosServiceState();
+        if (current.cleanupConfirmed &&
+            !current.recoveryPending &&
+            !current.protectionRetained) {
+          return;
+        }
+        if (!current.canMaintain ||
+            !current.installed ||
+            snapshot.isConnected ||
+            snapshot.isTransitional ||
+            _exitCleanup != null) {
+          throw const EngineException(
+            'MACOS_AGENT_BUSY',
+            'Cannot restore now.',
+          );
+        }
+      }
       await service.maintainMacosService(action);
       if (action == MacosServiceAction.install) {
         // Installation has already been verified by the native bridge. A
@@ -823,6 +828,12 @@ class AppController extends ChangeNotifier {
         await _refreshCapabilities();
       }
     } finally {
+      // The old service can disappear during an authorized replacement.
+      // Keep the underlying error intact until the final observation arrives.
+      if (_verifyingMacosReplacement && !_disposed) {
+        await refreshSnapshot(silent: true).catchError((Object _) {});
+      }
+      _verifyingMacosReplacement = false;
       _macosServiceBusy = false;
       _notifyListeners();
     }
@@ -947,7 +958,13 @@ class AppController extends ChangeNotifier {
   String? _lastError;
   bool _lastErrorFromConnection = false;
   String? _dismissedConnectionErrorKey;
-  String? get lastError => _lastError;
+  bool _verifyingMacosReplacement = false;
+  String? get lastError =>
+      _verifyingMacosReplacement &&
+          _lastErrorFromConnection &&
+          snapshot.errorCode == 'MACOS_AGENT_RECOVERY_UNCONFIRMED'
+      ? null
+      : _lastError;
   set lastError(String? value) {
     _lastError = value;
     _lastErrorFromConnection = false;

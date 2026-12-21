@@ -201,7 +201,9 @@ package hash for each run. A loopback test cannot observe physical egress.
 
 Build the matching architecture using [packaging instructions](MACOS_DEVELOPMENT_PACKAGING.md),
 copy the manually trusted app to Applications and open it. The setup wizard's
-permissions page requests administrator authorization once if installation is needed.
+permissions page checks the installed service without prompting. Choose
+**Authorize and install** to start installation. The macOS authorization dialog
+names `osascript`, which Usque uses to launch the maintenance tool.
 You can cancel and retry on that page, or continue setup and install later in
 **Settings → macOS background service**. Installing the service reopens Usque
 with the pinned Engine after cleanup. Setup resumes at the saved step.

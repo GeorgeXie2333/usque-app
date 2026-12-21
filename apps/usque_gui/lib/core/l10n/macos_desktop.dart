@@ -18,7 +18,11 @@ import 'macos/vi.dart';
 
 const kMacDesktopEn = <String, String>{
   'macos_onboarding_permissions_body':
-      'You can install the background service now or later in Settings.',
+      'You can install the background service now or later in Settings. macOS shows osascript when Usque asks for administrator approval.',
+  'macos_service_continue': 'The service is installed. Continue with setup.',
+  'macos_service_checking': 'Checking service status…',
+  'macos_service_working':
+      'Waiting for authorization and service verification…',
   'macos_keychain_locked': 'Connect to unlock this account in Keychain.',
   'macos_keychain_permission':
       'Access to this account is pending. Click Connect to retry and allow Usque to read the account from your login keychain.',
@@ -84,7 +88,11 @@ const kMacDesktopEn = <String, String>{
 };
 
 const kMacDesktopZhCN = <String, String>{
-  'macos_onboarding_permissions_body': '你可以现在授权安装后台服务，也可以稍后在设置中安装。',
+  'macos_onboarding_permissions_body':
+      '你可以现在授权安装后台服务，也可以稍后在设置中安装。Usque 请求管理员授权时，系统弹窗会显示 osascript。',
+  'macos_service_continue': '后台服务已安装，可以继续设置。',
+  'macos_service_checking': '正在核实后台服务状态…',
+  'macos_service_working': '正在等待授权并核实操作结果…',
   'macos_keychain_locked': '点击“连接”即可授权访问钥匙串中的账户。',
   'macos_keychain_permission': '尚未获得账户访问权限。请点击“连接”重试，在登录钥匙串弹窗中允许 Usque 读取此账户。',
   'macos_keychain_unlock_title': '允许访问钥匙串',
@@ -133,7 +141,11 @@ const kMacDesktopZhCN = <String, String>{
 };
 
 const kMacDesktopZhHant = <String, String>{
-  'macos_onboarding_permissions_body': '你可以現在授權安裝背景服務，也可以稍後在設定中安裝。',
+  'macos_onboarding_permissions_body':
+      '你可以現在授權安裝背景服務，也可以稍後在設定中安裝。Usque 要求管理員授權時，系統對話框會顯示 osascript。',
+  'macos_service_continue': '背景服務已安裝，可以繼續設定。',
+  'macos_service_checking': '正在確認背景服務狀態…',
+  'macos_service_working': '正在等待授權並確認操作結果…',
   'macos_keychain_locked': '按下「連線」即可授權存取鑰匙圈中的帳戶。',
   'macos_keychain_permission': '尚未取得帳戶存取權限。請按下「連線」重試，在登入鑰匙圈提示中允許 Usque 讀取此帳戶。',
   'macos_keychain_unlock_title': '允許存取鑰匙圈',
@@ -179,7 +191,7 @@ const kMacDesktopZhHant = <String, String>{
   'macos_kill_switch_unavailable': '斷網保護需要系統 TUN。請在「設定 → macOS 背景服務」查看狀態。',
   'macos_quit_failed': '中斷後的清理尚未完成。請重試「中斷並結束」；清理成功前視窗會保持開啟。',
   'macos_agent_quit_failed':
-      '無法確認中斷後的清理。請查看「設定 → macOS 背景服務」：若服務無法使用，請修復服務；若顯示網路復原尚未完成，請點「還原網路」。然後重試「中斷並結束」。',
+      '無法確認中斷後的清理。請查看「設定 → macOS 背景服務」：若服務無法使用，請修復服務；若顯示網路恢復尚未完成，請點「恢復網路」。然後重試「中斷並結束」。',
 };
 
 const kMacDesktopCatalogs = <String, Map<String, String>>{

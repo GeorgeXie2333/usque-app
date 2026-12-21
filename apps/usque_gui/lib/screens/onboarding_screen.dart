@@ -1372,13 +1372,13 @@ class _PermissionsStep extends StatelessWidget {
         _StepHeading(
           icon: _permissionsIcon,
           title: strings.get('permissions_title'),
-          body: strings.get(
-            controller.supportsMacosServiceMaintenance
-                ? 'macos_onboarding_permissions_body'
-                : controller.requiresOnboardingPermissions
-                ? 'onboarding_android_permissions_body'
-                : 'permissions_body',
-          ),
+          body: controller.supportsMacosServiceMaintenance
+              ? null
+              : strings.get(
+                  controller.requiresOnboardingPermissions
+                      ? 'onboarding_android_permissions_body'
+                      : 'permissions_body',
+                ),
         ),
         const SizedBox(height: 22),
         if (controller.supportsLinuxServiceMaintenance) ...<Widget>[

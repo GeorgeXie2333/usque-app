@@ -67,5 +67,9 @@ const kMacDesktopPt = <String, String>{
   "macos_agent_quit_failed":
       "Não foi possível confirmar a limpeza. Em Configurações → Serviço em segundo plano do macOS, repare o serviço se estiver indisponível ou restaure a rede se a recuperação estiver pendente. Depois, tente “Desconectar e sair” novamente.",
   "macos_onboarding_permissions_body":
-      "Você pode instalar o serviço em segundo plano agora ou mais tarde nas Configurações.",
+      "Você pode instalar o serviço em segundo plano agora ou mais tarde nas Configurações. O macOS mostra osascript quando o Usque pede autorização de administrador.",
+  "macos_service_continue":
+      "O serviço está instalado. Continue a configuração.",
+  "macos_service_checking": "Verificando o estado do serviço…",
+  "macos_service_working": "Aguardando autorização e verificação do resultado…",
 };

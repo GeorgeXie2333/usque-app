@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../core/usque_theme.dart';
+import '../models/app_models.dart';
 import '../services/engine_client.dart';
 import '../state/app_controller.dart';
 import 'common.dart';
@@ -23,43 +25,78 @@ class _MacosServiceSectionState extends State<MacosServiceSection> {
   String? _notice;
   bool _restartNeeded = false;
 
+  int _readGeneration = 0;
+  late Object _observation;
+
+  Object get _currentObservation {
+    final app = widget.controller;
+    final snapshot = app.snapshot;
+    return (
+      app.section == AppSection.settings,
+      app.uiVisible,
+      app.macosServiceBusy,
+      snapshot.phase,
+      snapshot.errorCode,
+      snapshot.pendingCleanup,
+      snapshot.killSwitchState,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
-    // Present the system sheet over the visible permissions page.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _refresh(requestInstall: widget.onboarding);
-    });
+    _observe();
   }
 
-  Future<void> _refresh({String? notice, bool requestInstall = false}) async {
+  @override
+  void didUpdateWidget(MacosServiceSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onChanged);
+      _state = null;
+      _observe();
+    }
+  }
+
+  void _observe() {
+    widget.controller.addListener(_onChanged);
+    _observation = _currentObservation;
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    final next = _currentObservation;
+    if (next == _observation) return;
+    _observation = next;
+    if (_working) return;
+    final app = widget.controller;
+    if (!app.uiVisible || app.macosServiceBusy || app.snapshot.isTransitional) {
+      _readGeneration++;
+      setState(() => _reading = true);
+      return;
+    }
+    _refresh();
+  }
+
+  Future<void> _refresh({String? notice}) async {
+    final request = ++_readGeneration;
     setState(() => _reading = true);
-    final controller = widget.controller;
     try {
-      final state = await controller.getMacosServiceState();
-      if (!mounted) return;
-      final install =
-          requestInstall &&
-          !state.installed &&
-          state.canMaintain &&
-          !state.recoveryPending &&
-          !state.protectionRetained &&
-          !controller.snapshot.isConnected &&
-          !controller.snapshot.isTransitional &&
-          await controller.claimMacosOnboardingInstallPrompt();
-      if (!mounted) return;
+      final state = await widget.controller.getMacosServiceState();
+      if (!mounted || request != _readGeneration) return;
       setState(() {
         _state = state;
         _notice = notice;
         _reading = false;
       });
-      if (install &&
-          controller.onboardingStep == 1 &&
-          !controller.onboardingComplete) {
-        await _maintain(MacosServiceAction.install);
-      }
     } on Object {
-      if (!mounted) return;
+      if (!mounted || request != _readGeneration) return;
       setState(() {
         _state = null;
         _notice = notice ?? 'macos_service_status_failed';
@@ -176,7 +213,7 @@ class _MacosServiceSectionState extends State<MacosServiceSection> {
       }
     }
 
-    return Padding(
+    final contents = Padding(
       padding: RowInsets.row,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -207,7 +244,7 @@ class _MacosServiceSectionState extends State<MacosServiceSection> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (state != null) ...[
+                if (state != null && !busy) ...[
                   Wrap(
                     spacing: 12,
                     runSpacing: 4,
@@ -256,10 +293,21 @@ class _MacosServiceSectionState extends State<MacosServiceSection> {
                 ],
                 if (busy) ...[
                   const SizedBox(height: 8),
-                  const LinearProgressIndicator(),
+                  Semantics(
+                    liveRegion: true,
+                    child: InlineStatus(
+                      label: strings.get(
+                        _reading
+                            ? 'macos_service_checking'
+                            : 'macos_service_working',
+                      ),
+                      tone: StatusTone.neutral,
+                      icon: LucideIcons.clock,
+                    ),
+                  ),
                 ],
                 for (final message in [
-                  ?_notice,
+                  if (!busy) ?_notice,
                   if (_restartNeeded) 'macos_service_restart',
                   if (connected) 'macos_service_disconnect',
                 ]) ...[
@@ -301,7 +349,7 @@ class _MacosServiceSectionState extends State<MacosServiceSection> {
                           icon: const Icon(LucideIcons.ellipsis),
                           onSelected: _maintain,
                           itemBuilder: (_) => [
-                            if (!recovery)
+                            if (!recovery && !state.cleanupConfirmed)
                               PopupMenuItem(
                                 value: MacosServiceAction.recover,
                                 child: Text(
@@ -328,6 +376,28 @@ class _MacosServiceSectionState extends State<MacosServiceSection> {
           ),
         ],
       ),
+    );
+
+    if (!widget.onboarding || state == null || _reading) return contents;
+    final description = !installed
+        ? 'macos_onboarding_permissions_body'
+        : !incompatible && !recovery && !state.protectionRetained
+        ? 'macos_service_continue'
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (description != null) ...[
+          Text(
+            strings.get(description),
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: UsqueSpace.m),
+        ],
+        contents,
+      ],
     );
   }
 }

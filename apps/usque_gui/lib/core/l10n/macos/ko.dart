@@ -54,5 +54,8 @@ const kMacDesktopKo = <String, String>{
   "macos_agent_quit_failed":
       "정리 완료를 확인할 수 없습니다. 설정 → macOS 백그라운드 서비스에서 서비스를 사용할 수 없으면 복구하고 네트워크 복원이 보류 중이면 복원하세요. 그런 다음 ‘연결 해제 후 종료’를 다시 시도하세요.",
   "macos_onboarding_permissions_body":
-      "백그라운드 서비스는 지금 설치하거나 나중에 설정에서 설치할 수 있습니다.",
+      "백그라운드 서비스는 지금 설치하거나 나중에 설정에서 설치할 수 있습니다. Usque가 관리자 승인을 요청하면 macOS에 osascript가 표시됩니다.",
+  "macos_service_continue": "서비스가 설치되었습니다. 설정을 계속하세요.",
+  "macos_service_checking": "서비스 상태 확인 중…",
+  "macos_service_working": "승인 및 결과 확인 대기 중…",
 };
