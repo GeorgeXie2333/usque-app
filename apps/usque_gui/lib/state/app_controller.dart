@@ -1715,8 +1715,9 @@ class AppController extends ChangeNotifier {
     }
     if (_disposed || generation != _dataGeneration || _clearing) return;
     if (idleOnly &&
-        (!_idleForTunnelCheck || !identical(observed, engineCapabilities)))
+        (!_idleForTunnelCheck || !identical(observed, engineCapabilities))) {
       return;
+    }
     if (value != null) {
       engineCapabilities = value;
       _notifyListeners();
