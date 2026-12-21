@@ -25,6 +25,8 @@ const Map<String, String> kViCatalog = <String, String>{
   'warp_dns_invalid_name': 'Nhập tên máy chủ',
   'warp_dns_invalid_path': 'Nhập đường dẫn hợp lệ',
   'warp_dns_invalid_bootstrap': 'Nhập 1–8 địa chỉ IP',
+  'warp_dns_ipv4_required':
+      'Chế độ chỉ IPv4 của WARP cần ít nhất một địa chỉ DNS IPv4.',
 
   'disable_quic': "Tắt QUIC",
   'disable_quic_managed': 'Được kết nối hiện tại quản lý tự động',

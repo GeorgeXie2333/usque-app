@@ -3,6 +3,53 @@ use super::*;
 use crate::h3::regression_tests::{ScriptedTunnelPeer, scripted_tunnel_with_generation};
 use crate::socket::{PhysicalNetworkAvailability as Availability, PhysicalNetworkSnapshot};
 
+#[test]
+fn only_current_successful_migrations_publish_a_manual_exit() {
+    let telemetry = ConnectionTelemetry::default();
+    let (sink, mut updates) = watch::channel(None);
+    telemetry.attach_region_sink(sink);
+    telemetry.begin_region_round(
+        None,
+        1,
+        Instant::now() + Duration::from_secs(120),
+        vec!["socks5"],
+    );
+    telemetry.finish_region_round(Some((Some("JP"), "socks5")));
+    assert_eq!(
+        updates
+            .borrow_and_update()
+            .as_ref()
+            .unwrap()
+            .verified_country,
+        "JP"
+    );
+    let canada = || MigrationCheck::Region(Some("CA".into()));
+    assert!(!canada().admit(2, Some(3), &telemetry));
+    assert!(!canada().admit(3, None, &telemetry));
+    assert!(!MigrationCheck::Failed.admit(3, Some(3), &telemetry));
+    assert!(!updates.has_changed().unwrap());
+    assert!(canada().admit(3, Some(3), &telemetry));
+    assert_eq!(
+        updates
+            .borrow_and_update()
+            .as_ref()
+            .unwrap()
+            .verified_country,
+        "CA"
+    );
+    assert!(!MigrationCheck::Region(None).admit(2, Some(3), &telemetry));
+    assert!(!updates.has_changed().unwrap());
+    assert!(MigrationCheck::Region(None).admit(4, Some(4), &telemetry));
+    assert!(
+        updates
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .verified_country
+            .is_empty()
+    );
+}
+
 struct Physical(AtomicU64);
 impl SocketProtector for Physical {
     fn protect(&self, _: crate::socket::SocketHandle) -> Result<(), String> {

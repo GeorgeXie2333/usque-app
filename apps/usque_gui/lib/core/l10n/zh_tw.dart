@@ -22,6 +22,7 @@ const Map<String, String> kZhTwCatalog = <String, String>{
   'warp_dns_invalid_name': '請輸入伺服器網域',
   'warp_dns_invalid_path': '請輸入有效路徑',
   'warp_dns_invalid_bootstrap': '請輸入 1–8 個 IP 位址',
+  'warp_dns_ipv4_required': 'WARP 僅使用 IPv4 時，DNS 至少需要一個 IPv4 位址。',
 
   'disable_quic': "停用 QUIC",
   'disable_quic_managed': '由目前連線自動管理',

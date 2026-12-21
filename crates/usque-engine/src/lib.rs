@@ -235,7 +235,7 @@ pub struct ControlServiceState {
     proton_manager: Arc<usque_transport::proton_vpn::Manager>,
     gate_status: watch::Sender<usque_core::vpngate::GateStatus>,
     /// WARP exit region progress for the current connection. Local UI only.
-    region_status: usque_transport::RegionSink,
+    region_status: std::sync::Mutex<watch::Receiver<Option<usque_transport::RegionProgress>>>,
     gate_supervisor: Mutex<Option<AbortOnDropHandle<()>>>,
     gate_startup_cancel: Mutex<tokio_util::sync::CancellationToken>,
     continuous_connection: Mutex<Option<continuous_connection::ConnectionIntent>>,
@@ -657,7 +657,7 @@ impl ControlService {
     ) -> Result<Self, ControlServiceError> {
         let config = store.load_or_default()?;
         config
-            .validate()
+            .validate_for_read()
             .map_err(ControlServiceError::configuration)?;
         if !store.path().exists() {
             store.save(&config)?;
@@ -776,7 +776,7 @@ impl ControlService {
                 geo_downloads: Default::default(),
                 gate_fetch_task: Mutex::new(None),
                 gate_status: watch::channel(Default::default()).0,
-                region_status: watch::channel(None).0,
+                region_status: std::sync::Mutex::new(watch::channel(None).1),
                 gate_supervisor: Mutex::new(None),
                 gate_startup_cancel: Mutex::new(tokio_util::sync::CancellationToken::new()),
                 continuous_connection: Mutex::new(None),
@@ -980,6 +980,14 @@ impl ControlService {
             .send_replace(network_quality::disconnected_snapshot());
     }
 
+    /// Retire the old channel, including every sender the previous transport
+    /// may still hold while it is being stopped.
+    fn begin_region_observation(&self) -> usque_transport::RegionSink {
+        let (sink, receiver) = watch::channel(None);
+        *self.region_status.lock().unwrap_or_else(|e| e.into_inner()) = receiver;
+        sink
+    }
+
     pub(crate) fn snapshot_with_quality_to_proto(
         &self,
         snapshot: &ConnectionSnapshot,
@@ -987,7 +995,13 @@ impl ControlService {
         let mut proto = snapshot_to_proto(snapshot);
         proto.network_quality = self.network_quality_payload().map(Box::new);
         if snapshot.phase != ConnectionPhase::Disconnected {
-            proto.region = self.region_status.borrow().as_ref().map(region_to_proto);
+            proto.region = self
+                .region_status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .borrow()
+                .as_ref()
+                .map(region_to_proto);
         }
         let chain_status = self.gate_status.borrow();
         proto.vpn_gate = Some(vpngate::status_to_proto(&chain_status, None));
@@ -2922,7 +2936,7 @@ impl ControlService {
 
         let continuous = self.continuous_requested(profile_id).await;
         self.gate_status.send_replace(Default::default());
-        self.region_status.send_replace(None);
+        let region = self.begin_region_observation();
         {
             let mut session = self.session_congestion_control.lock().await;
             let algorithm = match *session {
@@ -3158,7 +3172,7 @@ impl ControlService {
                         status: Some(self.gate_status.clone()),
                         cancellation: startup_cancel.clone(),
                         deadline: Some(connection_deadline),
-                        region: Some(self.region_status.clone()),
+                        region: Some(region),
                     },
                     &self.windows_device,
                 ))
@@ -3203,7 +3217,7 @@ impl ControlService {
                         status: Some(self.gate_status.clone()),
                         cancellation: startup_cancel.clone(),
                         deadline: Some(connection_deadline),
-                        region: Some(self.region_status.clone()),
+                        region: Some(region),
                     },
                     cipher,
                     startup_attempt.clone(),
@@ -3258,7 +3272,7 @@ impl ControlService {
                                 status: Some(self.gate_status.clone()),
                                 cancellation: startup_cancel.clone(),
                                 deadline: Some(connection_deadline),
-                                region: Some(self.region_status.clone()),
+                                region: Some(region),
                             },
                             telemetry: telemetry.clone(),
                         },
@@ -3333,7 +3347,7 @@ impl ControlService {
                     status: Some(self.gate_status.clone()),
                     cancellation: startup_cancel.clone(),
                     deadline: Some(connection_deadline),
-                    region: Some(self.region_status.clone()),
+                    region: Some(region),
                 },
             ))
             .await
@@ -3817,7 +3831,7 @@ impl ControlService {
         keep_reconnecting: bool,
     ) -> Result<ConnectionSnapshot, ControlServiceError> {
         self.gate_status.send_replace(Default::default());
-        self.region_status.send_replace(None);
+        drop(self.begin_region_observation());
         self.abort_exit_probe().await;
         self.clear_network_quality_source().await;
         let mut data_plane = self.data_plane.lock().await;

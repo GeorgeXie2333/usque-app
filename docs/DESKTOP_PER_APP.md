@@ -14,8 +14,9 @@ Windows 可以在 VPN 连接期间让指定程序直连。即使启用 Kill Swit
 
 1. Connect a dual-stack CONNECT-IP tunnel with tunnel DNS and Kill Switch.
    Disable local HTTP and SOCKS5 listeners, the system proxy, LAN access,
-   chains, ad blocking, domain rules and other direct routes. The active
-   settings and the actual routing table must agree.
+   chains, ad blocking, private network rules, Mesh inbound, domain rules and
+   other direct routes. The active settings and the actual routing table must
+   agree. The built-in DNS listener can stay active on the tunnel.
 2. In **Settings → Per-app proxy**, choose a program or enter its full
    executable path. Prefer installed, standalone programs in Program Files.
    The list searches both Program Files folders to a depth of three
@@ -117,7 +118,8 @@ use these commands as a development workstation check.
 ## Windows 使用说明
 
 1. 使用双栈 CONNECT-IP 隧道，选择隧道 DNS，并开启 Kill Switch。关闭本地和系统代理、
-   局域网访问、链式代理、广告拦截、域名规则和其他直连规则。
+   局域网访问、链式代理、广告拦截、私网规则、Mesh 入站、域名规则和其他直连规则。
+   隧道上的内置 DNS 监听可以保持开启。
 2. 在**设置 → 分应用代理**中选择本机安装的程序，或输入完整的 `.exe` 路径。
    列表在两个 Program Files 目录下最多查找三层子目录。找不到程序时，请点按
    输入框里的文件夹图标选择文件，或输入路径后选择**添加应用**。

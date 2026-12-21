@@ -391,14 +391,17 @@ async fn old_lease_drop_does_not_remove_a_successor_with_recycled_numbers() {
     assert_eq!(c.backend.restricted.retired.lock().await.len(), 2);
 }
 
-#[tokio::test]
-async fn application_source_receipt_only_recovers_the_exact_dual_stack_session() {
+async fn application_session() -> (
+    tempfile::TempDir,
+    Coordinator,
+    crate::journal::RecoveryJournal,
+    crate::journal::ApplicationIngress,
+) {
     use crate::journal::{
-        APPLICATION_JOURNAL_SCHEMA_VERSION, AddressReceipt, ApplicationIngress, IngressState,
-        WFP_PROVIDER_KEY, WFP_SUBLAYER_KEY,
+        AddressReceipt, ApplicationIngress, IngressState, WFP_PROVIDER_KEY, WFP_SUBLAYER_KEY,
     };
 
-    let (_dir, c, _key, operation_id) = active().await;
+    let (dir, c, _key, operation_id) = active().await;
     let mut j = c.state().await;
     let v6 = "fd23:ab::1/128";
     j.plan.as_mut().unwrap().assigned_ipv6 = Some(v6.parse().unwrap());
@@ -442,6 +445,56 @@ async fn application_source_receipt_only_recovers_the_exact_dual_stack_session()
         image_count: 2,
         state: IngressState::Preparing,
     };
+    (dir, c, j, record)
+}
+
+#[tokio::test]
+async fn application_accepts_internal_dns_only_on_both_managed_host_routes() {
+    let (_dir, c, mut j, record) = application_session().await;
+    let mut wire = j.plan.as_ref().unwrap().to_proto();
+    wire.split_dns = true;
+    wire.dns_servers = vec!["198.18.0.1".into(), "fd00::1".into()];
+    j.plan = Some(ValidatedTunnelPlan::try_from(wire).unwrap());
+    j.set_application_ingress(Some(record));
+    assert!(record.validate(&j).is_err());
+    for dst in ["198.18.0.1/32", "fd00::1/128"] {
+        let routes = j
+            .steps
+            .iter_mut()
+            .find_map(|step| match &mut step.receipt {
+                MutationReceipt::DefaultRoutes { created, .. } => Some(created),
+                _ => None,
+            })
+            .unwrap();
+        let mut route = routes[0].clone();
+        route.destination = dst.into();
+        routes.push(route);
+        if dst == "198.18.0.1/32" {
+            assert!(record.validate(&j).is_err());
+        }
+    }
+    record.validate(&j).unwrap();
+    j.validate().unwrap();
+    c.store.save(&mut j).unwrap();
+    assert_eq!(
+        c.store.load_or_clean().unwrap().application_ingress,
+        Some(record)
+    );
+    let mut wrong_dns = j.clone();
+    wrong_dns.plan.as_mut().unwrap().dns_servers[0] = "1.1.1.1".parse().unwrap();
+    assert!(record.validate(&wrong_dns).is_err());
+    for step in &mut j.steps {
+        if let MutationReceipt::DefaultRoutes { created, .. } = &mut step.receipt {
+            created.last_mut().unwrap().interface_luid += 1;
+        }
+    }
+    assert!(record.validate(&j).is_err());
+}
+
+#[tokio::test]
+async fn application_source_receipt_only_recovers_the_exact_dual_stack_session() {
+    use crate::journal::{APPLICATION_JOURNAL_SCHEMA_VERSION, ApplicationIngress, IngressState};
+    let (_dir, c, mut j, record) = application_session().await;
     for state in [
         IngressState::Preparing,
         IngressState::Published,

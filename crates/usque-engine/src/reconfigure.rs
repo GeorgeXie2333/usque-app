@@ -99,8 +99,12 @@ impl ControlService {
             let applied = self
                 .upsert_client_profile_locked(profile, routing_present)
                 .await?;
+            // Keep the stored preferences, but run regional admission over
+            // the same effective transport as an ordinary connection.
+            let mut target = applied.clone();
+            target.apply_region_transport();
             let cancellation = self.gate_startup_cancel.lock().await.clone();
-            let snapshot = Box::pin(self.reconnect_protected_chain(&applied, &cancellation))
+            let snapshot = Box::pin(self.reconnect_protected_chain(&target, &cancellation))
                 .await?
                 .ok_or_else(|| {
                     ControlServiceError::InvalidRequest(
@@ -128,9 +132,7 @@ impl ControlService {
         let snapshot = match self.connect_locked(profile_id).await {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                if previous.vpn_gate != applied.vpn_gate
-                    || previous.mesh_inbound && !applied.mesh_inbound
-                {
+                if !crate::network_settings::can_restore_previous(&previous, &applied) {
                     return Err(error);
                 }
                 self.upsert_client_profile_locked(previous.clone(), routing_present)

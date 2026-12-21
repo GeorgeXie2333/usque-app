@@ -11,9 +11,12 @@
 2. On Home, pick a country. In the full editor, choose **Country or region (Smart)**
    to request a country or region, or **Choose a server (advanced)** to use a
    specific helper. Open **Server sources** to manage accounts or refresh the list.
-3. Apply. The first time you turn the region on, Usque explains the temporary
-   adjustments it makes and the helper sources Smart may contact. Changing only
-   the country asks nothing more. Cancel keeps the current settings and
+3. Apply. Usque explains any temporary adjustments when enabling a region.
+   The first time you choose Smart, including through a scene, it also explains
+   which helper sources Smart may contact. Using a manual server leaves this
+   prompt for later. An upgrade from a version that used a shared acknowledgment
+   can show the Smart explanation once more. After confirmation, changing only
+   the country skips this prompt. Cancel keeps the current settings and
    connection. If connected, changing the active selection rebuilds WARP.
    Otherwise, choose **Connect** when ready.
 4. To restore saved transport settings, choose **Default (no region)**. You can
@@ -28,7 +31,7 @@ change the exit. It reads:
 | --- | --- |
 | Disconnected | **Next connection** and the requested country, the selected server, the chain proxy, or **Default exit**. |
 | Smart round in progress | **Finding an exit in** the country, the server number out of the round's limit and the time left. |
-| Connected through Smart | The country Cloudflare verified for the WARP exit, marked **Verified**. If a GeoIP database places the address elsewhere, a second line says so. |
+| Connected through Smart | **Verified** appears only when the current connection reports a verified match for the requested country. A second line notes any GeoIP disagreement. A GeoIP lookup alone does not verify the exit. |
 | Connected through a chosen server or chain | The detected exit, marked **Manual** or **Chain**. |
 
 Select it, or press Ctrl+L (⌘L on macOS) on desktop, to open the picker: a sheet
@@ -131,8 +134,9 @@ application bypass to fix a loop. A failed MASQUE attempt never switches to dire
 - On a network change, forwarding pauses. If Wi-Fi disconnects before mobile
   data is ready, Usque waits for a usable network without consuming helper
   attempts. It then tries to move the current H3 session and checks WARP
-  again. Smart rechecks the region. Manual keeps the original
-  helper observation. A failed migration or check, or loss of the session, starts
+  again. Smart rechecks the region. Manual keeps the original helper observation
+  and updates the WARP exit country. A check without a country clears the old
+  exit observation. A failed migration or check, or loss of the session, starts
   a new round. Manual then measures the same helper again. **Disconnect** cancels
   recovery. After exhaustion choose **Connect** to retry.
 
@@ -143,7 +147,9 @@ application bypass to fix a loop. A failed MASQUE attempt never switches to dire
    已有无需重新登录且有可选服务器的 Proton 账号，或本地已有合格的 VPN Gate 公开节点，就可以直接进入。仅有内置 IPv6 端点时仍需完成引导。
 2. 在首页直接选择国家。在完整设置页中，需要指定国家或地区时选择**指定国家或地区（Smart）**，需要固定辅助节点时选择**手动指定辅助节点（高级）**。
    可随时在**辅助节点来源**管理账号或刷新列表。
-3. 应用更改。首次开启地区时，Usque 会说明临时调整的设置以及 Smart 可能联系的辅助节点来源；之后只换国家不再询问。
+3. 应用更改。开启地区时，Usque 会说明临时调整的设置。第一次选择 Smart 时（包括通过场景启用），
+   还会说明 Smart 可能联系的辅助节点来源。先用手动节点不会跳过这条提示。从共用确认记录的旧版本
+   升级后，可能会再次看到这条说明。确认后只换国家不再询问。
    取消会保留原设置和连接。已连接时，更改生效中的选项会重建会话。未连接时，按需点击**连接**。
 4. 选择**默认（不指定地区）**即可恢复已保存的传输偏好。需要长期使用其他出口时，可另行启用[链式代理](CHAIN_PROXY.md)。
 
@@ -155,7 +161,7 @@ application bypass to fix a loop. A failed MASQUE attempt never switches to dire
 | --- | --- |
 | 未连接 | **下次连接**及目标国家、指定的辅助节点、链式代理，或**默认出口**。 |
 | Smart 正在选点 | **正在寻找**某国家**出口**、第几个节点（共几个）以及剩余时间。 |
-| 已通过 Smart 连接 | Cloudflare 核验的 WARP 出口国家，并标记**已核验**。若 IP 库把该地址定位到别处，会在第二行说明。 |
+| 已通过 Smart 连接 | 只有当前连接的核验结果与目标国家一致时，才会显示**已核验**。若 IP 库的结果与核验结果不同，会在第二行说明。仅凭 IP 库定位无法核验出口。 |
 | 已通过指定辅助节点或链式代理连接 | 实测出口，并标记**手动**或**链式**。 |
 
 点这一行，或在桌面端按 Ctrl+L（macOS 为 ⌘L），即可打开选择面板：手机上为底部面板，其他设备为对话框。
@@ -221,5 +227,6 @@ Smart 同时启动所有可用来源。即使最后由其他来源胜出，也�
 - 在**配置**中编辑[场景](SCENARIOS.md)，可保存 Smart 的目标地区，或手动辅助节点引用和适用的直连选项。
   场景不保存实测地区或 Smart 自动选中的节点，应用场景保留全局入口开关。
 - 换网时暂停 WARP 转发。如果 Wi-Fi 已断开而蜂窝网络尚未就绪，Usque 会等待网络恢复，期间不消耗辅助节点尝试次数。
-  网络就绪后优先迁移原 H3 会话并复核 WARP 连通性。Smart 同时复核目标地区，手动模式保留建连时的观测值。
+  网络就绪后优先迁移原 H3 会话并复核 WARP 连通性。Smart 同时复核目标地区。手动模式保留建连时的辅助节点位置，
+  并更新 WARP 出口国家。新探测未返回国家时，清除旧的出口观测值。
   迁移或复核失败、原会话丢失时重新执行完整流程，手动模式重新测量同一辅助节点。主动断开会取消恢复。本轮耗尽后需手动重新连接。

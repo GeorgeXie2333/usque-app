@@ -77,17 +77,11 @@ class ExitLocationView {
       // Without the lookup's own name the exit is not yet detected, as
       // before regions existed.
       final geoName = exitName != null && exitName.isNotEmpty ? exitName : null;
-      // Older engines report no verification; an admitted Smart session has
-      // necessarily passed its target check. A session without a region
-      // ignores any regional report that outlived its round.
       final regional =
           mode == RegionExitMode.smart || mode == RegionExitMode.manual;
-      final reported = !regional || region == null || region.searching
-          ? null
-          : _code(region.verifiedCountry);
-      final verifiedCode =
-          reported ??
-          (region == null && mode == RegionExitMode.smart ? target : null);
+      final verifiedCode = regional
+          ? region?.countryFor(profile.exitRegion)
+          : null;
       final code = verifiedCode ?? exitCode;
       final label = verifiedCode != null
           ? s.countryName(verifiedCode)

@@ -1141,8 +1141,7 @@ void main() {
                 .replaceAll('{country}', 'United States'),
           );
 
-          // Older engines report no verification; an admitted Smart session
-          // has necessarily passed its country check.
+          // A GeoIP match alone cannot verify the requested exit.
           await show(
             tester,
             app,
@@ -1151,7 +1150,8 @@ void main() {
               exit: ExitInfo(country: 'Japan', countryCode: 'JP'),
             ),
           );
-          expect(inLocation('Verified'), findsOneWidget);
+          expect(inLocation('Japan'), findsOneWidget);
+          expect(inLocation('Verified'), findsNothing);
           expect(_key('home-exit-detail'), findsNothing);
 
           app.sharedNetwork = app.sharedNetwork.copyWith(clearExitRegion: true);
@@ -1346,6 +1346,120 @@ void main() {
         expect(engine.writes, writes);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'an old or missing observation cannot verify a new Smart target',
+      (tester) async {
+        final app = await home(
+          tester,
+          _Engine(),
+          region: const ExitRegionSettings(country: 'CA'),
+        );
+        await show(
+          tester,
+          app,
+          const EngineSnapshot(
+            phase: ConnectionPhase.connected,
+            exit: ExitInfo(country: 'Canada', countryCode: 'CA'),
+            region: RegionStatus(
+              targetCountry: 'JP',
+              verifiedCountry: 'JP',
+              maxAttempts: 5,
+              attempts: 1,
+              source: 'proton',
+            ),
+          ),
+        );
+        expect(inLocation('Canada'), findsOneWidget);
+        expect(inLocation('Verified'), findsNothing);
+        expect(_key('home-exit-detail'), findsNothing);
+        expect(app.recentRegions, isEmpty);
+        await show(
+          tester,
+          app,
+          const EngineSnapshot(phase: ConnectionPhase.reconnecting),
+        );
+        await show(
+          tester,
+          app,
+          const EngineSnapshot(phase: ConnectionPhase.degraded),
+        );
+        expect(ExitLocationView.of(app).verified, isFalse);
+        expect(app.recentRegions, isEmpty);
+        await show(
+          tester,
+          app,
+          const EngineSnapshot(
+            phase: ConnectionPhase.connected,
+            region: RegionStatus(
+              targetCountry: 'CA',
+              verifiedCountry: 'CA',
+              maxAttempts: 5,
+              attempts: 1,
+              source: 'proton',
+            ),
+          ),
+        );
+        expect(inLocation('Verified'), findsOneWidget);
+        expect(app.recentRegions, ['CA']);
+      },
+    );
+
+    testWidgets(
+      'manual selection does not acknowledge the first Smart notice',
+      (tester) async {
+        final engine = _Engine()..countries = countries;
+        final app = await home(
+          tester,
+          engine,
+          region: _custom.withEnabled(false),
+        );
+        final preferences = await SharedPreferences.getInstance();
+        // A previous build could have acknowledged a manual selection.
+        await preferences.setBool('exit_region_notice_seen', true);
+        expect(app.regionNoticeSeen, isFalse);
+        await tester.pumpWidget(
+          workflowHost(
+            app,
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ExitRegionScreen(controller: app),
+                    ),
+                  ),
+                  child: const Text('Review'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        await _tap(tester, 'region-manual');
+        await _tap(tester, 'region-apply');
+        expect(
+          find.textContaining(app.strings.get('region_privacy')),
+          findsNothing,
+        );
+        await _tap(tester, 'region-confirm');
+        expect(engine.storedProfiles.first.exitRegion, _custom);
+        expect(app.regionNoticeSeen, isFalse);
+        await tester.pumpWidget(workflowHost(app));
+        await tester.pumpAndSettle();
+        await _tap(tester, 'home-exit-location');
+        await _tap(tester, 'region-pick-JP');
+        expect(
+          find.textContaining(app.strings.get('region_privacy')),
+          findsOneWidget,
+        );
+        await _tap(tester, 'region-confirm');
+        expect(app.regionNoticeSeen, isTrue);
+        expect(preferences.getBool('exit_region_smart_notice_seen'), isTrue);
       },
     );
 

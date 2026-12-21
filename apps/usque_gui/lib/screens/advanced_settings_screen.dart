@@ -738,6 +738,8 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
         WarpDnsEditor(
           key: _warpDnsKey,
           value: _warpDns,
+          ipv4Only:
+              _warpIpv4Only && !widget.controller.activeProfile.chainEnabled,
           resetRevision: _dnsResetRevision,
           enabled: !_saving,
           encryptedAvailable:

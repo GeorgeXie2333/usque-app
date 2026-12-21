@@ -24,6 +24,8 @@ const Map<String, String> kEnCatalog = <String, String>{
   'warp_dns_invalid_name': 'Enter a server name',
   'warp_dns_invalid_path': 'Enter a valid path',
   'warp_dns_invalid_bootstrap': 'Enter 1–8 IP addresses',
+  'warp_dns_ipv4_required':
+      'IPv4-only WARP needs at least one IPv4 DNS address.',
 
   'disable_quic': "Disable QUIC",
   'disable_quic_managed': 'Automatically managed by this connection',

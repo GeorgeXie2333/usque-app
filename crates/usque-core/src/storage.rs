@@ -464,9 +464,11 @@ impl ConfigStore {
         } else {
             serde_json::from_value(value)?
         };
-        config.validate()?;
         if persist_migration && schema < CURRENT_SCHEMA_VERSION {
+            config.validate()?;
             self.save_validated(&config, Some(file))?;
+        } else {
+            config.validate_for_read()?;
         }
         Ok(config)
     }
@@ -950,6 +952,19 @@ pub enum StoreError {
     UnsupportedMigration { found: u32, target: u32 },
 }
 
+impl From<crate::network_settings::SettingsError> for StoreError {
+    fn from(error: crate::network_settings::SettingsError) -> Self {
+        // The submitted fields can be valid in isolation but incompatible
+        // with the DNS settings read under the writer lock.
+        match error {
+            crate::network_settings::SettingsError::Configuration(
+                error @ ConfigError::WarpDnsRequiresIpv4,
+            ) => Self::Config(error),
+            other => Self::NetworkSettings(other.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1306,6 +1321,25 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(directory.path().join("config.json"));
         let config = AppConfig::default();
+        store.save(&config).unwrap();
+        assert_eq!(store.load().unwrap(), config);
+    }
+
+    #[test]
+    fn older_ipv4_exit_with_ipv6_only_dns_can_be_read_and_corrected() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(directory.path().join("config.json"));
+        let mut legacy = AppConfig::default();
+        legacy.network.warp_ipv4_only = true;
+        legacy.network.dns_servers = vec!["2606:4700:4700::1111".parse().unwrap()];
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        std::fs::write(store.path(), &bytes).unwrap();
+        let mut config = store.load().unwrap();
+        assert_eq!(config, legacy);
+        assert!(config.active_profile().unwrap().validate().is_err());
+        assert!(store.save(&config).is_err());
+        assert_eq!(std::fs::read(store.path()).unwrap(), bytes);
+        config.network.dns_servers.push("1.1.1.1".parse().unwrap());
         store.save(&config).unwrap();
         assert_eq!(store.load().unwrap(), config);
     }

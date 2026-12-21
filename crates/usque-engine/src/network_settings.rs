@@ -183,8 +183,7 @@ impl ControlService {
         let sub_store = self.endpoint_subscriptions.store().clone();
         let commit = tokio::task::spawn_blocking(move || {
             store.update(|latest| {
-                let mut merged = merge_patch(latest, &edit)
-                    .map_err(|error| StoreError::NetworkSettings(error.to_string()))?;
+                let mut merged = merge_patch(latest, &edit)?;
                 // Validate the committed combination, including fields omitted
                 // by old clients, while holding the configuration transaction.
                 ControlService::validate_chain_selection_at(
@@ -236,6 +235,9 @@ impl ControlService {
                 state.advance();
                 self.settings_tx.send_replace(state.sequence);
                 return Ok(to_proto(&state));
+            }
+            Err(StoreError::Config(error @ usque_core::ConfigError::WarpDnsRequiresIpv4)) => {
+                return Err(ControlServiceError::profile_configuration(error));
             }
             Err(error) => return Err(error.into()),
         };
@@ -778,7 +780,7 @@ impl ControlService {
 }
 
 // Recovery must not reopen a listener after the user revoked admission.
-fn can_restore_previous(previous: &Profile, target: &Profile) -> bool {
+pub(crate) fn can_restore_previous(previous: &Profile, target: &Profile) -> bool {
     target.active_region().is_none()
         && previous.active_region().is_none()
         && previous.vpn_gate == target.vpn_gate
@@ -870,6 +872,62 @@ mod tests {
             account_id: profile.id.to_string(),
             values: Some(profile_to_proto(profile)),
             changed_fields: fields.iter().map(|field| (*field).into()).collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_unreachable_dns_can_be_corrected_before_startup() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        let mut legacy = usque_core::AppConfig::default();
+        legacy.network.warp_ipv4_only = true;
+        legacy.network.dns_servers = vec!["2606:4700:4700::1111".parse().unwrap()];
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(path),
+            Arc::new(crate::tests::MemoryVault::default()),
+        )
+        .unwrap();
+        let mut profile = service.config_snapshot().await.active_profile().unwrap();
+        let error = service.profile_for_startup(profile.id).await.unwrap_err();
+        assert_eq!(error.as_structured_error().code, "WARP_DNS_IPV4_REQUIRED");
+        profile.dns_servers.push("1.1.1.1".parse().unwrap());
+        service
+            .save_network_settings(request(&profile, &["dns_servers"]))
+            .await
+            .unwrap();
+        let ready = service.profile_for_startup(profile.id).await.unwrap();
+        assert_eq!(ready.dns_servers, profile.dns_servers);
+    }
+
+    #[tokio::test]
+    async fn ipv4_only_save_returns_the_same_code_after_concurrent_dns_edits() {
+        let (_directory, service) = service();
+        let mut stale = service.config_snapshot().await.active_profile().unwrap();
+        let mut latest = stale.clone();
+        latest.warp_dns = usque_core::WarpDnsSettings {
+            mode: usque_core::WarpDnsMode::Doh,
+            server_name: "dns.private.example".into(),
+            bootstrap_ips: vec!["2606:4700:4700::1111".parse().unwrap()],
+            ..Default::default()
+        };
+        latest.warp_dns.canonicalize();
+        service
+            .save_network_settings(request(&latest, &["warp_dns"]))
+            .await
+            .unwrap();
+        stale.warp_ipv4_only = true;
+        latest.warp_ipv4_only = true;
+        for profile in [&stale, &latest] {
+            let error = service
+                .save_network_settings(request(profile, &["warp_ipv4_only"]))
+                .await
+                .unwrap_err()
+                .as_structured_error();
+            assert_eq!(error.code, "WARP_DNS_IPV4_REQUIRED");
+            assert!(!error.message.contains("private.example"));
+            assert!(!error.retryable);
+            assert!(!service.config_snapshot().await.network.warp_ipv4_only);
         }
     }
 

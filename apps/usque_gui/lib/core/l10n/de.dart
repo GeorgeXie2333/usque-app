@@ -25,6 +25,8 @@ const Map<String, String> kDeCatalog = <String, String>{
   'warp_dns_invalid_name': 'Servernamen eingeben',
   'warp_dns_invalid_path': 'Gültigen Pfad eingeben',
   'warp_dns_invalid_bootstrap': '1–8 IP-Adressen eingeben',
+  'warp_dns_ipv4_required':
+      'Für WARP nur mit IPv4 ist mindestens eine IPv4-Adresse für DNS erforderlich.',
 
   'disable_quic': "QUIC deaktivieren",
   'disable_quic_managed': 'Automatisch von dieser Verbindung verwaltet',

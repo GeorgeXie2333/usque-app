@@ -759,10 +759,7 @@ where
             ]
         };
 
-        if plan.automatic_endpoint_policy.is_some()
-            || plan.preset_endpoint_policy.is_some()
-            || plan.hostname_endpoint_policy.is_some()
-        {
+        if plan.needs_wfp_metadata() {
             kinds.insert(1, MutationKind::WfpMetadata);
         }
         for kind in kinds {

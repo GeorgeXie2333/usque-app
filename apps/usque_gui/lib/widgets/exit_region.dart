@@ -73,6 +73,9 @@ bool sameExitInputs(UsqueProfile a, UsqueProfile b) =>
     a.masqueConnections == b.masqueConnections &&
     a.proxy.dnsMode == b.proxy.dnsMode;
 
+bool needsSmartRegionNotice(AppController app, ExitRegionSettings? next) =>
+    next != null && next.enabled && next.automatic && !app.regionNoticeSeen;
+
 /// What a region change must explain before it is saved. Changing only the
 /// country keeps the temporary transport already in effect, so it needs no
 /// confirmation of its own.
@@ -91,8 +94,7 @@ List<String> regionChangeNotices(
     if (enabling && !scene && regionTransportChanges(s, base).isNotEmpty)
       regionRuntimeHint(s, base),
     if (enabled && next!.direct) s.get('region_direct_warning'),
-    if (enabled && next!.automatic && !scene && !app.regionNoticeSeen)
-      s.get('region_privacy'),
+    if (!scene && needsSmartRegionNotice(app, next)) s.get('region_privacy'),
   ];
 }
 
@@ -146,6 +148,7 @@ Future<bool> applyQuickRegion(
     next = ExitRegionSettings(country: country);
     if (saved == next) return false;
   }
+  final explainSmart = needsSmartRegionNotice(app, next);
   final notices = regionChangeNotices(app, base, next);
   if (notices.isNotEmpty &&
       !await confirmExitChange(context, s, notices.join('\n\n'))) {
@@ -157,7 +160,7 @@ Future<bool> applyQuickRegion(
     if (context.mounted) tell(s.get('region_changed'));
     return false;
   }
-  if (next.enabled) unawaited(app.acknowledgeRegionNotice());
+  if (explainSmart) unawaited(app.acknowledgeRegionNotice());
   final change = regionChange(base, next);
   return app.saveNetwork(change.profile, changedFields: change.fields);
 }

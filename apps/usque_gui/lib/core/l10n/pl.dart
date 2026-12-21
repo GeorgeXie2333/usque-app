@@ -26,6 +26,8 @@ const Map<String, String> kPlCatalog = <String, String>{
   'warp_dns_invalid_name': 'Wpisz nazwę serwera',
   'warp_dns_invalid_path': 'Wpisz poprawną ścieżkę',
   'warp_dns_invalid_bootstrap': 'Wpisz 1–8 adresów IP',
+  'warp_dns_ipv4_required':
+      'Tryb WARP tylko z IPv4 wymaga co najmniej jednego adresu IPv4 dla DNS.',
 
   'disable_quic': "Wyłącz QUIC",
   'disable_quic_managed': 'Zarządzane automatycznie przez bieżące połączenie',

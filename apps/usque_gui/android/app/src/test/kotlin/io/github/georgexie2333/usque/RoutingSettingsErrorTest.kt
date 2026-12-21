@@ -12,11 +12,13 @@ class RoutingSettingsErrorTest {
             "ROUTING_RULE_INVALID:$id",
             "ROUTING_RULE_LIMIT",
             "ROUTING_UPGRADE_REQUIRED",
+            "WARP_DNS_IPV4_REQUIRED",
         )) {
             assertEquals(token, RoutingSettingsError.nativeFailure("JNI exception: $token private.example"))
             assertEquals(token, RoutingSettingsError.fromWire(token))
         }
         assertNull(RoutingSettingsError.fromWire("ROUTING_RULE_INVALID:private.example"))
+        assertNull(RoutingSettingsError.fromWire("WARP_DNS_IPV4_REQUIRED:private.example"))
         assertNull(RoutingSettingsError.fromWire("ROUTING_RULE_INVALID:$id:private.example"))
         assertEquals("NETWORK_SETTINGS_UNCONFIRMED", RoutingSettingsError.nativeFailure("private.example failed"))
         assertEquals("NETWORK_SETTINGS_SAVE_FAILED", RoutingSettingsError.nativeFailure("NETWORK_SETTINGS_SAVE_FAILED"))

@@ -376,6 +376,20 @@ impl AppConfig {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_profiles(Profile::validate)
+    }
+
+    /// Also accept previously saved DNS lists that need correction before
+    /// use. All field, identity and catalog checks still run. Writes and
+    /// connection attempts must validate the effective exit as well.
+    pub fn validate_for_read(&self) -> Result<(), ConfigError> {
+        self.validate_profiles(Profile::validate_fields)
+    }
+
+    fn validate_profiles(
+        &self,
+        check: fn(&Profile) -> Result<(), ConfigError>,
+    ) -> Result<(), ConfigError> {
         if let Some(operation) = &self.initial_identity_operation {
             operation.validate()?;
             if self.account(operation.profile_id).is_none() {
@@ -441,9 +455,7 @@ impl AppConfig {
             {
                 return Err(ConfigError::InvalidEndpointSubscription);
             }
-            network
-                .hydrate_for_tier(account, self.account_tier(account.id))
-                .validate()?;
+            check(&network.hydrate_for_tier(account, self.account_tier(account.id)))?;
         }
 
         if self.consumer_entitlements.len() > MAX_PROFILES {
@@ -773,6 +785,29 @@ impl Profile {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_fields()?;
+        self.validate_warp_exit_dns()
+    }
+
+    /// Explicit bootstrap IPs replace the numeric WARP resolvers. An empty
+    /// bootstrap list instead needs those resolvers to look up the server.
+    /// Physical DNS, endpoint family and chain exits have separate policies.
+    pub fn validate_warp_exit_dns(&self) -> Result<(), ConfigError> {
+        if self.uses_ipv4_only_warp_exit() {
+            let servers =
+                if self.uses_encrypted_warp_dns() && !self.warp_dns.bootstrap_ips.is_empty() {
+                    &self.warp_dns.bootstrap_ips
+                } else {
+                    &self.dns_servers
+                };
+            if !servers.iter().any(IpAddr::is_ipv4) {
+                return Err(ConfigError::WarpDnsRequiresIpv4);
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_fields(&self) -> Result<(), ConfigError> {
         if let Some(region) = &self.exit_region {
             region.validate()?;
             if region.enabled && (self.chain_enabled() || self.vpn_gate.enabled) {
@@ -1804,6 +1839,8 @@ pub enum ConfigError {
     InvalidMasqueConnections(u8),
     #[error("at least one DNS server is required")]
     MissingDnsServer,
+    #[error("IPv4-only WARP requires an IPv4 DNS server or bootstrap address")]
+    WarpDnsRequiresIpv4,
     #[error("no more than {MAX_DNS_SERVERS} DNS servers are allowed, got {0}")]
     TooManyDnsServers(usize),
     #[error("duplicate DNS server")]
@@ -1965,6 +2002,7 @@ impl ConfigError {
             Self::TooManyWarpDnsBootstrapIps(_) => Some("WARP_DNS_BOOTSTRAP_TOO_MANY"),
             Self::DuplicateWarpDnsBootstrapIp => Some("WARP_DNS_BOOTSTRAP_DUPLICATE"),
             Self::InvalidWarpDnsBootstrapIp => Some("WARP_DNS_BOOTSTRAP_INVALID"),
+            Self::WarpDnsRequiresIpv4 => Some("WARP_DNS_IPV4_REQUIRED"),
             Self::InvalidWarpDnsDohPath => Some("WARP_DNS_DOH_PATH_INVALID"),
             Self::WarpDnsDotPathForbidden => Some("WARP_DNS_DOT_PATH_FORBIDDEN"),
             _ => None,

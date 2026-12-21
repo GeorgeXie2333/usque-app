@@ -45,6 +45,75 @@ async fn replace(
 }
 
 #[tokio::test]
+async fn regional_replacement_keeps_helper_scoped_and_guarded_through_commit() {
+    let backend = Arc::new(MockBackend::default());
+    let (_dir, coordinator) = coordinator(backend.clone());
+    let (source_id, key) = source(&coordinator).await;
+    let target = Uuid::new_v4();
+    let mut wire = plan().to_proto();
+    let hostname =
+        usque_core::EndpointPresetRegion::Us.hostname(usque_core::EndpointPresetTier::Free);
+    wire.region_helper = Some(agent_v1::RegionHelperPolicy {
+        smart_preset: Some(agent_v1::PresetEndpointPolicy {
+            hostname: hostname.into(),
+            port: 443,
+            udp: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let requested = ValidatedTunnelPlan::try_from(wire.clone()).unwrap();
+    wire.vpn_chain = true;
+    wire.defer_network_configuration = true;
+    assert!(matches!(
+        ValidatedTunnelPlan::try_from(wire),
+        Err(crate::plan::PlanError::RegionHelper)
+    ));
+    let prepared = replace(&coordinator, source_id, target, requested.clone(), key)
+        .await
+        .unwrap();
+    assert!(prepared.replacement_pending());
+    assert!(
+        coordinator
+            .replacement_status(&prepared)
+            .await
+            .unwrap()
+            .guard_active
+    );
+    assert!(
+        prepared
+            .steps
+            .iter()
+            .any(|s| s.kind == MutationKind::WfpMetadata && s.state == MutationState::Applied)
+    );
+    assert_eq!(prepared.plan.as_ref(), Some(&requested));
+    // A missing packet session must not release the source guard.
+    assert!(coordinator.commit(target, &caller()).await.is_err());
+    assert!(
+        coordinator
+            .replacement_status(&coordinator.state().await)
+            .await
+            .unwrap()
+            .guard_active
+    );
+    coordinator
+        .open_packet_session(target, MIN_PACKET_RING_CAPACITY, &caller())
+        .await
+        .unwrap();
+    let committed = coordinator.commit(target, &caller()).await.unwrap();
+    assert!(!committed.replacement_pending());
+    assert_eq!(committed.plan, Some(requested));
+    coordinator.rollback(target, &caller()).await.unwrap();
+    assert!(
+        backend
+            .restored
+            .lock()
+            .await
+            .contains(&MutationKind::WfpMetadata)
+    );
+}
+
+#[tokio::test]
 async fn replacement_installs_guard_before_cleanup_and_commit_alone_releases_it() {
     for (source_persistent, kill_switch) in
         [(true, true), (true, false), (false, true), (false, false)]

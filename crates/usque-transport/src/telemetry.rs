@@ -272,7 +272,7 @@ pub struct RegionProgress {
     pub deadline_unix_ms: u64,
     /// `ipv6`, `proton`, `vpngate`, `openvpn`, `wireguard` or `socks5`.
     pub sources: Vec<&'static str>,
-    /// The WARP exit country Cloudflare reported at admission, if any.
+    /// The WARP exit country from the latest successful path check, if any.
     pub verified_country: String,
     /// The kind of source whose helper was admitted.
     pub source: &'static str,
@@ -355,7 +355,11 @@ impl ConnectionTelemetry {
     /// while the first runtime is still starting. Shared by every clone.
     pub(crate) fn attach_region_sink(&self, sink: RegionSink) {
         let mut state = self.state();
-        sink.send_replace(state.region.clone());
+        // A replacement may reuse the timeline. Its new connection has not
+        // yet admitted a carrier, even if the last one completed a round.
+        state.region = None;
+        state.helper_country = None;
+        sink.send_replace(None);
         state.region_sink = Some(sink);
     }
 
@@ -423,6 +427,20 @@ impl ConnectionTelemetry {
                     region.verified_country = country.unwrap_or_default().to_owned();
                     region.source = source;
                 }
+            }
+        });
+    }
+
+    /// Called only after a promoted path passes its generation and WARP checks.
+    /// Smart pins its country. A manual helper's setup location is independent
+    /// of the current public exit, whose new trace may omit the country.
+    pub(crate) fn update_migrated_exit(&self, country: Option<String>) {
+        self.update_region(|status| {
+            if let Some(region) = status
+                .as_mut()
+                .filter(|r| !r.searching && r.target_country.is_empty() && !r.source.is_empty())
+            {
+                region.verified_country = country.unwrap_or_default();
             }
         });
     }
@@ -800,6 +818,48 @@ mod tests {
         let private = telemetry.for_region_underlay(CancellationToken::new());
         private.begin_region_round(Some("US"), 5, expires, Vec::new());
         assert!(!updates.has_changed().unwrap());
+    }
+
+    #[test]
+    fn migrated_manual_exit_replaces_or_clears_location_without_changing_helper() {
+        let telemetry = ConnectionTelemetry::default();
+        let (sink, updates) = tokio::sync::watch::channel(None);
+        telemetry.attach_region_sink(sink);
+        let expires = tokio::time::Instant::now() + Duration::from_secs(120);
+        telemetry.set_helper_country(Some("DE".into()));
+        telemetry.begin_region_round(None, 2, expires, vec!["socks5"]);
+        telemetry.update_migrated_exit(Some("CA".into()));
+        assert!(
+            updates
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .verified_country
+                .is_empty()
+        );
+        telemetry.finish_region_round(Some((Some("JP"), "socks5")));
+        telemetry.update_migrated_exit(Some("CA".into()));
+        assert_eq!(updates.borrow().as_ref().unwrap().verified_country, "CA");
+        telemetry.update_migrated_exit(None);
+        assert!(
+            updates
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .verified_country
+                .is_empty()
+        );
+        assert_eq!(updates.borrow().as_ref().unwrap().source, "socks5");
+        assert_eq!(telemetry.helper_country().as_deref(), Some("DE"));
+
+        telemetry.begin_region_round(Some("JP"), 5, expires, vec!["proton"]);
+        telemetry.finish_region_round(Some((Some("JP"), "proton")));
+        telemetry.update_migrated_exit(None);
+        assert_eq!(updates.borrow().as_ref().unwrap().verified_country, "JP");
+        let (next_sink, next) = tokio::sync::watch::channel(None);
+        telemetry.attach_region_sink(next_sink);
+        assert!(next.borrow().is_none());
+        assert!(telemetry.helper_country().is_none());
     }
 
     #[test]

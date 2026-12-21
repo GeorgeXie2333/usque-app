@@ -297,8 +297,7 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                 // resolve the merged binding. An unrelated edit must not fail
                 // or rewrite selection because the submitted copy carries a
                 // stale or unresolved subscription.
-                let mut profile = merge_patch(config, &patch)
-                    .map_err(|error| StoreError::NetworkSettings(error.to_string()))?;
+                let mut profile = merge_patch(config, &patch)?;
                 let sub_changed = patch
                     .changed_fields
                     .iter()
@@ -522,6 +521,11 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
 }
 
 fn save_failure(error: StoreError) -> String {
+    if let StoreError::Config(config @ usque_core::ConfigError::WarpDnsRequiresIpv4) = &error
+        && let Some(code) = config.stable_code()
+    {
+        return code.into();
+    }
     if let StoreError::NetworkSettings(message) = error {
         let message = message
             .strip_prefix("network settings validation failed: ")
@@ -1114,6 +1118,14 @@ mod tests {
         assert!(receipts.contains(&json!(second)));
         assert!(!receipts.contains(&json!(rejected)));
         assert!(receipts.len() <= usque_core::network_settings::PERSISTED_OPERATION_HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn merged_ipv4_only_dns_failure_is_definitive_and_redacted() {
+        let error = usque_core::network_settings::SettingsError::Configuration(
+            usque_core::ConfigError::WarpDnsRequiresIpv4,
+        );
+        assert_eq!(save_failure(error.into()), "WARP_DNS_IPV4_REQUIRED");
     }
 
     #[test]

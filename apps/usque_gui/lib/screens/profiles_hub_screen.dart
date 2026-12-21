@@ -1329,8 +1329,8 @@ Future<bool> _previewAndUseScenario(
   bool canPresent() => app.section == section && (route?.isCurrent ?? true);
   final preview = await load();
   if (preview == null || !context.mounted || !canPresent()) return false;
-  final enablingRegion =
-      scenarioMap(preview.targetSettings['exit_region'])['enabled'] == true;
+  final region = scenarioMap(preview.targetSettings['exit_region']);
+  final enablingRegion = region['enabled'] == true;
   final appliedRegion = scenarioMap(preview.appliedSettings?['exit_region']);
   final previousRegion = appliedRegion['enabled'] == true
       ? ExitRegionSettings.fromMap(appliedRegion)
@@ -1340,6 +1340,11 @@ Future<bool> _previewAndUseScenario(
     app.scenarios.previewUnavailable();
     return false;
   }
+  // Editing a scene does not activate it. Explain the sources when the
+  // user reviews the actual selection, including restore and quick use.
+  final explainSmart =
+      enablingRegion &&
+      needsSmartRegionNotice(app, ExitRegionSettings.fromMap(region));
   if (direct &&
       !enablingRegion &&
       !leavingRegion &&
@@ -1467,10 +1472,8 @@ Future<bool> _previewAndUseScenario(
                                 },
                           ),
                         ),
-                        if (scenarioMap(
-                              preview.targetSettings['exit_region'],
-                            )['direct'] ==
-                            true)
+                        if (explainSmart) strings.get('region_privacy'),
+                        if (region['direct'] == true)
                           strings.get('region_direct_warning'),
                       ].join('\n'),
               ),
@@ -1573,7 +1576,9 @@ Future<bool> _previewAndUseScenario(
       ],
     ),
   );
-  return confirmed == true ? app.scenarios.activate(preview) : false;
+  if (confirmed != true) return false;
+  if (explainSmart) unawaited(app.acknowledgeRegionNotice());
+  return app.scenarios.activate(preview);
 }
 
 String scenarioFieldLabel(AppStrings strings, String field) =>

@@ -108,7 +108,8 @@ large UDP replies fit, particularly inside another tunnel.
    or a WARP enrollment credential is unsuitable.
 4. Choose **Start sharing**. Check the audience, addresses, ports, outbound
    path, tunnel UUID and component digest. Acknowledge the review. A review
-   expires after two minutes. Changing the host or network requires a new
+   expires after two minutes, including the time spent checking cloud resources
+   and loading credentials before startup. Changing the host or network requires a new
    review. The connector never starts on application launch.
 5. **Connector online** confirms registration and an accepted configuration.
    **Local service reached** means the host successfully opened an origin

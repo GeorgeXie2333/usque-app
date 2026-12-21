@@ -26,7 +26,7 @@ fn older_agent_handoff_error_uses_the_existing_component_update_message() {
     ));
 }
 
-async fn fixture(
+pub(super) async fn fixture(
     source: ChainSource,
     vpn: bool,
     kill_switch: bool,
@@ -86,6 +86,77 @@ async fn stopped_token(service: &ControlService) -> CancellationToken {
         panic!("fixture must remain an in-memory runtime")
     };
     runtime.stopped.clone()
+}
+
+#[tokio::test]
+async fn whole_profile_region_handoff_keeps_draft_and_uses_http3_for_admission() {
+    let (_dir, service, mut target) = fixture(ChainSource::Socks5Proxy, true, true, true).await;
+    target.disable_chain();
+    target.transport = usque_core::TransportPolicy::Http2;
+    target.masque_connections = 4;
+    target.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+        country: "US".into(),
+        enabled: true,
+        node: None,
+        custom: None,
+        direct: false,
+    }));
+    service.reconfigure_active_profile(target).await.unwrap();
+    let stored = service.config_snapshot().await.active_profile().unwrap();
+    assert_eq!(stored.transport, usque_core::TransportPolicy::Http2);
+    assert_eq!(stored.masque_connections, 4);
+    let active = service.data_plane.lock().await;
+    let applied = &active.as_ref().unwrap().profile;
+    assert_eq!(applied.transport, usque_core::TransportPolicy::Http3);
+    assert_eq!(applied.masque_connections, 1);
+    assert_eq!(applied.active_region(), stored.active_region());
+}
+
+#[tokio::test]
+async fn protected_handoff_retires_the_previous_regions_sender() {
+    let (_dir, service, mut target) = fixture(ChainSource::Socks5Proxy, true, true, true).await;
+    let old = service.begin_region_observation();
+    let report = |country: &str| {
+        Some(usque_transport::RegionProgress {
+            target_country: country.into(),
+            verified_country: country.into(),
+            attempts: 1,
+            max_attempts: 5,
+            source: "proton",
+            ..Default::default()
+        })
+    };
+    old.send_replace(report("JP"));
+    target.disable_chain();
+    target.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+        country: "CA".into(),
+        enabled: true,
+        node: None,
+        custom: None,
+        direct: false,
+    }));
+    target.apply_region_transport();
+    let snapshot = service
+        .reconnect_protected_chain(&target, &CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        service
+            .snapshot_with_quality_to_proto(&snapshot)
+            .region
+            .is_none()
+    );
+    let current = service.begin_region_observation();
+    current.send_replace(report("CA"));
+    old.send_replace(report("JP"));
+    assert!(old.is_closed());
+    let new = service
+        .snapshot_with_quality_to_proto(&snapshot)
+        .region
+        .unwrap();
+    assert_eq!(new.target_country, "CA");
+    assert_eq!(new.verified_country, "CA");
 }
 
 /// Account insertion preserves the global network configuration. Save a real

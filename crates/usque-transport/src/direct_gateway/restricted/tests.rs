@@ -710,6 +710,22 @@ async fn tcp_half_close_preserves_the_final_response_and_eof() {
 }
 
 #[test]
+fn internal_dns_is_compatible_but_private_rules_and_ipv4_only_are_not() {
+    let mut p = profile();
+    let cache = tempfile::tempdir().unwrap();
+    let live = policy(&p).with_ads(cache.path());
+    assert!(live.supports_live_ads());
+    assert!(supports_ingress(&p, &live));
+    p.warp_ipv4_only = true;
+    assert!(!supports_ingress(&p, &live));
+    p.warp_ipv4_only = false;
+    p.private_network = "lab.example 10.0.0.53".to_owned().try_into().unwrap();
+    assert!(!supports_ingress(&p, &live));
+    assert!(!valid_address(crate::SPLIT_DNS_IPV4.into()));
+    assert!(!valid_address(crate::SPLIT_DNS_IPV6.into()));
+}
+
+#[test]
 fn app_routing_requires_the_current_ads_switch_and_the_exact_rule_table() {
     let cache = tempfile::tempdir().unwrap();
     let disabled = profile();

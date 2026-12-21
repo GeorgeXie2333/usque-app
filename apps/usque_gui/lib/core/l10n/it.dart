@@ -26,6 +26,8 @@ const Map<String, String> kItCatalog = <String, String>{
   'warp_dns_invalid_name': 'Inserisci il nome del server',
   'warp_dns_invalid_path': 'Inserisci un percorso valido',
   'warp_dns_invalid_bootstrap': 'Inserisci da 1 a 8 indirizzi IP',
+  'warp_dns_ipv4_required':
+      'WARP in modalità solo IPv4 richiede almeno un indirizzo DNS IPv4.',
 
   'disable_quic': "Disattiva QUIC",
   'disable_quic_managed': 'Gestito automaticamente da questa connessione',

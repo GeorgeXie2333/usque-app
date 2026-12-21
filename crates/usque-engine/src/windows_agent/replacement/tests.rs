@@ -35,6 +35,115 @@ fn pending(request: &agent_v1::ReplaceTunnelRequest) -> AgentState {
         ..Default::default()
     }
 }
+
+fn assert_agent_round_trip(plan: &agent_v1::TunnelPlan) {
+    let frame = usque_ipc::encode_frame_vec(plan).unwrap();
+    let received: agent_v1::TunnelPlan = usque_ipc::decode_frame(frame.into()).unwrap();
+    let validated = usque_agent::plan::ValidatedTunnelPlan::try_from(received).unwrap();
+    assert_eq!(validated.to_proto(), *plan);
+}
+
+#[test]
+fn regional_handoff_preserves_warp_plan_and_requires_its_exact_guard() {
+    let identity =
+        super::super::tests::identity().with_identity_metadata(usque_core::IdentityMetadata {
+            provider: usque_core::IdentityProvider::Consumer,
+            entitlement: Some(usque_core::ConsumerEntitlement::WarpPlus),
+        });
+    let mut profile = Profile::default();
+    profile.frontends.tunnel = true;
+    profile.canonicalize_mode();
+    let api = ["198.51.100.10:443".parse().unwrap()];
+    for preset in usque_core::EndpointPresetRegion::ALL {
+        profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+            enabled: true,
+            country: preset.as_str().to_ascii_uppercase(),
+            node: None,
+            custom: None,
+            direct: false,
+        }));
+        profile.apply_region_transport();
+        let mut request = request();
+        let op = Uuid::parse_str(&request.operation_id).unwrap();
+        let plan = replacement_plan(&profile, &identity, &api);
+        assert_agent_round_trip(&plan);
+        assert_eq!(
+            plan,
+            canonical_plan(tunnel_plan(&profile, &identity, &api, true))
+        );
+        assert!(!plan.vpn_chain && !plan.defer_network_configuration);
+        assert_eq!(
+            plan.region_helper
+                .as_ref()
+                .unwrap()
+                .smart_preset
+                .as_ref()
+                .unwrap()
+                .hostname,
+            preset.hostname(usque_core::EndpointPresetTier::Plus)
+        );
+        request.plan = Some(plan);
+        let mut state = pending(&request);
+        verify_warp_preparation(&state, op, Some(&request)).unwrap();
+        assert!(verify_warp_preparation(&state, Uuid::new_v4(), Some(&request)).is_err());
+        state.replacement.as_mut().unwrap().guard_active = false;
+        assert!(verify_warp_preparation(&state, op, Some(&request)).is_err());
+        state.replacement.as_mut().unwrap().guard_active = true;
+        state.plan.as_mut().unwrap().region_helper = None;
+        assert!(verify_warp_preparation(&state, op, Some(&request)).is_err());
+    }
+    profile.exit_region.as_mut().unwrap().country = "JP".into();
+    let japan = replacement_plan(&profile, &identity, &api);
+    assert_agent_round_trip(&japan);
+    assert!(japan.region_helper.is_none());
+    assert!(!japan.vpn_chain && !japan.defer_network_configuration);
+    profile.exit_region = None;
+    profile.allow_lan = false;
+    let warp = replacement_plan(&profile, &identity, &api);
+    assert_agent_round_trip(&warp);
+    assert!(warp.split_dns && warp.kill_switch);
+    assert_eq!(warp.dns_servers, ["198.18.0.1", "fd00::1"]);
+    assert!(!warp.allow_lan && !warp.vpn_chain && !warp.defer_network_configuration);
+    assert!(warp.region_helper.is_none());
+    profile.vpn_gate.enabled = true;
+    let chain = replacement_plan(&profile, &identity, &api);
+    assert_agent_round_trip(&chain);
+    assert!(chain.vpn_chain && chain.defer_network_configuration && chain.region_helper.is_none());
+}
+
+#[tokio::test]
+async fn manual_handoff_requests_physical_permissions_only_for_direct_access() {
+    use usque_core::chain_exit::ChainSource;
+    let (_dir, service, mut profile) =
+        crate::protected_chain_tests::fixture(ChainSource::Socks5Proxy, true, true, false).await;
+    let custom = profile.chain_exit.take();
+    let api = ["198.51.100.10:443".parse().unwrap()];
+    for direct in [false, true] {
+        profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+            enabled: true,
+            country: String::new(),
+            node: None,
+            custom: custom.clone(),
+            direct,
+        }));
+        profile.apply_region_transport();
+        profile.validate().unwrap();
+        let identity = service
+            .bind_region_identity(super::super::tests::identity(), &profile)
+            .unwrap();
+        let plan = replacement_plan(&profile, &identity, &api);
+        assert_agent_round_trip(&plan);
+        assert!(!plan.vpn_chain && !plan.defer_network_configuration);
+        assert_eq!(plan.region_helper.is_some(), direct);
+        if let Some(helper) = plan.region_helper {
+            assert!(helper.socks5 && helper.smart_preset.is_none());
+            assert_eq!(helper.protocol, 6);
+            assert_eq!(helper.targets.len(), 1);
+            assert_eq!(helper.targets[0].port, 1080);
+        }
+    }
+}
+
 fn response(state: AgentState) -> AgentResponse {
     AgentResponse {
         payload: Some(agent_response::Payload::State(state)),
@@ -398,6 +507,16 @@ fn fresh_engine_handoff_uses_chain_scope_even_when_kill_switch_preference_is_off
     assert!(!active_chain_needs_handoff(&state, Uuid::new_v4()));
 }
 
+fn protected_start(profile: &Profile) -> ProtectedStart<'_> {
+    ProtectedStart {
+        profile,
+        identity: super::super::tests::identity(),
+        refresher: Arc::new(UnusedPinRefresher),
+        policy: Arc::new(GeoDirectPolicy::disabled()),
+        gate: usque_transport::VpnGateStart::default(),
+    }
+}
+
 struct UnusedPinRefresher;
 #[async_trait::async_trait]
 impl EndpointPinRefresher for UnusedPinRefresher {
@@ -437,18 +556,13 @@ async fn missing_handoff_capability_retains_a_live_ks_off_source_until_explicit_
         response(clean()),
     ]);
     let mut runtime = runtime(client, operation);
-    let error = Box::pin(runtime.replace_protected_connection(
-        &profile,
-        super::super::tests::identity(),
-        Arc::new(UnusedPinRefresher),
-        Arc::new(GeoDirectPolicy::disabled()),
-        None,
-        watch::channel(Default::default()).0,
-        &CancellationToken::new(),
-        &WindowsDeviceOwner::default(),
-    ))
-    .await
-    .unwrap_err();
+    let error =
+        Box::pin(runtime.replace_protected_connection(
+            protected_start(&profile),
+            &WindowsDeviceOwner::default(),
+        ))
+        .await
+        .unwrap_err();
     assert!(matches!(error, WindowsVpnError::MissingCapabilities(_)));
     assert!(runtime.replacement_pending());
     assert!(!runtime.target_committed());
@@ -484,16 +598,9 @@ async fn plain_vpn_retry_failure_on_get_state_preserves_target_committed_protect
     runtime.target_committed = true;
     runtime.protection_committed = true;
 
-    let _error = Box::pin(runtime.retry_protected_chain(
-        &profile,
-        super::super::tests::identity(),
-        Arc::new(UnusedPinRefresher),
-        Arc::new(GeoDirectPolicy::disabled()),
-        None,
-        watch::channel(Default::default()).0,
-        &CancellationToken::new(),
-        &WindowsDeviceOwner::default(),
-    ))
+    let _error = Box::pin(
+        runtime.retry_protected_chain(protected_start(&profile), &WindowsDeviceOwner::default()),
+    )
     .await
     .unwrap_err();
     assert!(
@@ -559,13 +666,7 @@ async fn http_chain_to_direct_retry_get_state_failure_preserves_old_profile_and_
     rt.protection_committed = true;
 
     let retry_result = Box::pin(rt.retry_protected_chain(
-        &direct_profile,
-        super::super::tests::identity(),
-        Arc::new(UnusedPinRefresher),
-        Arc::new(GeoDirectPolicy::disabled()),
-        None,
-        watch::channel(Default::default()).0,
-        &CancellationToken::new(),
+        protected_start(&direct_profile),
         &WindowsDeviceOwner::default(),
     ))
     .await

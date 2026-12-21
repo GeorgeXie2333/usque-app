@@ -85,7 +85,10 @@ impl ApplicationIngress {
             || [self.operation_id, self.session_id, self.primary.device_id].contains(&self.id)
             || !plan.kill_switch
             || plan.vpn_chain
-            || plan.split_dns
+            // Windows keeps its internal resolver ready even when no domain
+            // rules are active. Validate the exact resolver addresses here
+            // and require their on-tunnel host routes below.
+            || plan.validate().is_err()
             || plan.allow_lan
             || !plan.split_exclusions.is_empty()
             || !plan
@@ -121,11 +124,17 @@ impl ApplicationIngress {
                 } => luid == interface_luid,
                 MutationReceipt::Dns { interface_guid, .. } => interface_guid == adapter_guid,
                 MutationReceipt::DefaultRoutes { created, .. } => {
-                    ["0.0.0.0/0", "::/0"].iter().all(|dst| {
-                        created
-                            .iter()
-                            .any(|r| r.destination == *dst && r.interface_luid == *interface_luid)
-                    })
+                    let on_tunnel = |dst: &str| {
+                        created.iter().any(|r| {
+                            r.destination == dst
+                                && r.interface_luid == *interface_luid
+                                && r.next_hop.is_none()
+                        })
+                    };
+                    on_tunnel("0.0.0.0/0")
+                        && on_tunnel("::/0")
+                        && (!plan.split_dns
+                            || (on_tunnel("198.18.0.1/32") && on_tunnel("fd00::1/128")))
                 }
                 MutationReceipt::KillSwitch {
                     provider_key,

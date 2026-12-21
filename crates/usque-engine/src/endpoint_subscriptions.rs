@@ -580,6 +580,9 @@ impl ControlService {
         {
             profile = session.clone();
         }
+        profile
+            .validate_warp_exit_dns()
+            .map_err(ControlServiceError::profile_configuration)?;
         // Settings application and rollback can both supply an exact,
         // previously validated dial target. A fresh dial resolves the store.
         if profile.subscription_endpoint.is_none() {

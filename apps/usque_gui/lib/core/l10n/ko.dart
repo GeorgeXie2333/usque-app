@@ -24,6 +24,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'warp_dns_invalid_name': '서버 이름을 입력하세요',
   'warp_dns_invalid_path': '올바른 경로를 입력하세요',
   'warp_dns_invalid_bootstrap': 'IP 주소를 1–8개 입력하세요',
+  'warp_dns_ipv4_required': 'WARP의 IPv4 전용 모드에서는 DNS에 IPv4 주소가 하나 이상 필요합니다.',
 
   'disable_quic': "QUIC 비활성화",
   'disable_quic_managed': '현재 연결에서 자동으로 관리합니다',

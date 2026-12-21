@@ -536,15 +536,11 @@ fn validate_receipt(
             sublayer_key,
         } => {
             let plan = tunnel_plan.expect("validated tunnel operation");
-            if (plan.automatic_endpoint_policy.is_none()
-                && plan.preset_endpoint_policy.is_none()
-                && plan.hostname_endpoint_policy.is_none())
+            if !plan.needs_wfp_metadata()
                 || *provider_key != WFP_PROVIDER_KEY
                 || *sublayer_key != WFP_SUBLAYER_KEY
             {
-                return Err(unsafe_receipt(
-                    "invalid automatic endpoint WFP metadata identity",
-                ));
+                return Err(unsafe_receipt("invalid endpoint WFP metadata identity"));
             }
         }
         MutationReceipt::WintunAdapter {
@@ -904,14 +900,14 @@ impl JournalStore {
             return Err(JournalError::InvalidDevice);
         }
         if matches!(journal.schema_version, 2 | 3) {
-            if journal.plan.as_ref().is_some_and(|plan| {
-                plan.automatic_endpoint_policy.is_some()
-                    || plan.preset_endpoint_policy.is_some()
-                    || plan.hostname_endpoint_policy.is_some()
-            }) || journal
-                .steps
-                .iter()
-                .any(|step| step.kind == MutationKind::WfpMetadata)
+            if journal
+                .plan
+                .as_ref()
+                .is_some_and(ValidatedTunnelPlan::needs_wfp_metadata)
+                || journal
+                    .steps
+                    .iter()
+                    .any(|step| step.kind == MutationKind::WfpMetadata)
             {
                 return Err(JournalError::Schema {
                     found: journal.schema_version,

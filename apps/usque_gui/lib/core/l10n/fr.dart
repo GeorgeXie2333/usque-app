@@ -25,6 +25,8 @@ const Map<String, String> kFrCatalog = <String, String>{
   'warp_dns_invalid_name': 'Saisissez le nom du serveur',
   'warp_dns_invalid_path': 'Saisissez un chemin valide',
   'warp_dns_invalid_bootstrap': 'Saisissez 1 à 8 adresses IP',
+  'warp_dns_ipv4_required':
+      'En mode IPv4 uniquement, WARP exige au moins une adresse DNS IPv4.',
 
   'disable_quic': "Désactiver QUIC",
   'disable_quic_managed': 'Géré automatiquement par cette connexion',

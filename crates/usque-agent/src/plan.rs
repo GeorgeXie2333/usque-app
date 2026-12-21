@@ -311,6 +311,15 @@ impl TryFrom<agent_v1::TunnelPlan> for ValidatedTunnelPlan {
 }
 
 impl ValidatedTunnelPlan {
+    /// A regional helper may need a dynamic grant even when the WARP endpoint
+    /// itself is numeric. The grant must never outlive the journaled metadata.
+    pub(crate) fn needs_wfp_metadata(&self) -> bool {
+        self.automatic_endpoint_policy.is_some()
+            || self.preset_endpoint_policy.is_some()
+            || self.hostname_endpoint_policy.is_some()
+            || self.region_helper.is_some()
+    }
+
     /// Darwin applies interface addresses only after the remote data plane is ready.
     #[cfg(target_os = "macos")]
     pub(crate) fn from_macos_prepare(value: agent_v1::TunnelPlan) -> Result<Self, PlanError> {

@@ -2742,7 +2742,12 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
     }
 
     usque_core::scenarios::retire_restore_after_change(&before, &mut config);
-    config.validate().map_err(|error| error.to_string())?;
+    if changed {
+        config.validate()
+    } else {
+        config.validate_for_read()
+    }
+    .map_err(|error| error.to_string())?;
     if changed {
         if let Some(active) = config.active_profile()
             && active.chain_enabled()
@@ -5311,6 +5316,12 @@ mod tests {
         assert_eq!(
             parse_android_profile(&source.to_string()).unwrap_err(),
             "WARP_DNS_BOOTSTRAP_INVALID"
+        );
+        source["warp_ipv4_only"] = serde_json::json!(true);
+        source["warp_dns"]["bootstrap_ips"] = serde_json::json!(["2606:4700:4700::1111"]);
+        assert_eq!(
+            parse_android_profile(&source.to_string()).unwrap_err(),
+            "WARP_DNS_IPV4_REQUIRED"
         );
         source["warp_dns"]["bootstrap_ips"] = serde_json::json!([]);
         assert!(

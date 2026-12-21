@@ -172,6 +172,7 @@ impl ControlService {
             let ActiveRuntime::Harness(runtime) = &mut active.runtime else {
                 unreachable!()
             };
+            drop(self.begin_region_observation());
             let result = if runtime.fail_protected_reconnect {
                 Err(ControlServiceError::PlatformVpn(
                     "injected protected replacement failure".into(),
@@ -234,43 +235,41 @@ impl ControlService {
         let ActiveRuntime::Vpn(runtime) = &mut active.runtime else {
             unreachable!("non-test Windows VPN")
         };
-        #[cfg(windows)]
-        runtime.set_continuous_connection(self.continuous_enabled().await);
+        let gate = usque_transport::VpnGateStart {
+            continuous: self.continuous_enabled().await,
+            selected,
+            status: Some(self.gate_status.clone()),
+            cancellation: cancellation.clone(),
+            region: Some(self.begin_region_observation()),
+            deadline: Some(
+                tokio::time::Instant::now() + usque_core::endpoint_connection_budget(target),
+            ),
+        };
         #[cfg(windows)]
         let result = {
             let class = usque_core::classify_reconfigure(&previous, target);
             let same_operation = previous.id == target.id
                 && !runtime.replacement_pending()
+                && target.chain_enabled()
                 && matches!(
                     class,
                     usque_core::ReconfigureClass::PersistOnly
                         | usque_core::ReconfigureClass::HotVpnGate
                 );
+            let start = crate::windows_agent::ProtectedStart {
+                profile: target,
+                identity,
+                refresher,
+                policy,
+                gate,
+            };
             if same_operation {
                 runtime
-                    .retry_protected_chain(
-                        target,
-                        identity,
-                        refresher,
-                        policy,
-                        selected,
-                        self.gate_status.clone(),
-                        cancellation,
-                        &self.windows_device,
-                    )
+                    .retry_protected_chain(start, &self.windows_device)
                     .await
             } else {
                 runtime
-                    .replace_protected_connection(
-                        target,
-                        identity,
-                        refresher,
-                        policy,
-                        selected,
-                        self.gate_status.clone(),
-                        cancellation,
-                        &self.windows_device,
-                    )
+                    .replace_protected_connection(start, &self.windows_device)
                     .await
             }
             .map_err(crate::map_windows_vpn_error)
@@ -279,25 +278,10 @@ impl ControlService {
         let result = {
             let _ = previous;
             let mut retired = runtime.cleanup_operations();
-            let result = Box::pin(runtime.replace_connection(
-                target,
-                identity,
-                refresher,
-                policy,
-                usque_transport::VpnGateStart {
-                    continuous: self.continuous_enabled().await,
-                    selected,
-                    status: Some(self.gate_status.clone()),
-                    cancellation: cancellation.clone(),
-                    deadline: Some(
-                        tokio::time::Instant::now()
-                            + usque_core::endpoint_connection_budget(target),
-                    ),
-                    region: None,
-                },
-            ))
-            .await
-            .map_err(crate::linux_runtime::map_error);
+            let result =
+                Box::pin(runtime.replace_connection(target, identity, refresher, policy, gate))
+                    .await
+                    .map_err(crate::linux_runtime::map_error);
             if result.is_ok() {
                 // A retry may adopt an already prepared target. Only its
                 // predecessor's samples become obsolete at this handoff.
@@ -372,7 +356,9 @@ impl ControlService {
         let quality = active.runtime.subscribe_network_quality();
         let frontends = active.runtime.frontend_statuses(target.frontends);
         let l4 = active.runtime.l4_snapshot();
-        let reconnect_count = active.runtime.health().reconnect_count();
+        let health = active.runtime.health();
+        let reconnect_count = health.reconnect_count();
+        let helper_country = active.runtime.region_helper_country();
         let listeners = active
             .runtime
             .listeners()
@@ -389,13 +375,25 @@ impl ControlService {
             }
             state.clear_exit_info();
             state.update_data_plane(target.data_plane, l4);
-            state.mark_connected_with_gate(
-                path.transport,
-                path.endpoint_family,
-                (path.ipv4_available, path.ipv6_available),
-                target.uses_ipv4_only_warp_exit(),
-                Some(&status),
-            )?;
+            match health {
+                usque_transport::RuntimeHealth::Connected { .. } => {
+                    state.mark_connected_with_gate(
+                        path.transport,
+                        path.endpoint_family,
+                        (path.ipv4_available, path.ipv6_available),
+                        target.uses_ipv4_only_warp_exit(),
+                        Some(&status),
+                    )?;
+                }
+                usque_transport::RuntimeHealth::Failed {
+                    failure, message, ..
+                } => {
+                    state.mark_failure(failure, message);
+                }
+                usque_transport::RuntimeHealth::Connecting { .. }
+                | usque_transport::RuntimeHealth::Reconnecting { .. } => {}
+            }
+            state.update_region_helper_country(helper_country);
             state.update_frontends(frontends);
             let warnings = state.snapshot().warnings.clone();
             state.update_runtime_metadata(reconnect_count, listeners, warnings);

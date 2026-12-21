@@ -26,6 +26,8 @@ const Map<String, String> kRuCatalog = <String, String>{
   'warp_dns_invalid_name': 'Введите имя сервера',
   'warp_dns_invalid_path': 'Введите допустимый путь',
   'warp_dns_invalid_bootstrap': 'Введите 1–8 IP-адресов',
+  'warp_dns_ipv4_required':
+      'В режиме «Только IPv4» для WARP нужен хотя бы один IPv4-адрес DNS.',
 
   'disable_quic': "Отключить QUIC",
   'disable_quic_managed': 'Автоматически управляется текущим подключением',

@@ -26,6 +26,8 @@ const Map<String, String> kUkCatalog = <String, String>{
   'warp_dns_invalid_name': 'Введіть ім’я сервера',
   'warp_dns_invalid_path': 'Введіть допустимий шлях',
   'warp_dns_invalid_bootstrap': 'Введіть 1–8 IP-адрес',
+  'warp_dns_ipv4_required':
+      'У режимі «Лише IPv4» для WARP потрібна принаймні одна IPv4-адреса DNS.',
 
   'disable_quic': "Вимкнути QUIC",
   'disable_quic_managed': 'Автоматично керується поточним з’єднанням',

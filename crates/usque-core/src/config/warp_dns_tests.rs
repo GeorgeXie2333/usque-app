@@ -85,6 +85,49 @@ fn validation_uses_stable_warp_codes_and_encrypted_dns_restrictions() {
 }
 
 #[test]
+fn ipv4_only_warp_requires_reachable_dns_for_the_effective_exit() {
+    let v4: IpAddr = "1.1.1.1".parse().unwrap();
+    let v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+    let mut profile = Profile {
+        dns_servers: vec![v6],
+        ..Default::default()
+    };
+    profile.validate().unwrap();
+    profile.warp_ipv4_only = true;
+    assert_eq!(profile.validate(), Err(ConfigError::WarpDnsRequiresIpv4));
+    assert_eq!(
+        ConfigError::WarpDnsRequiresIpv4.stable_code(),
+        Some("WARP_DNS_IPV4_REQUIRED")
+    );
+    profile.dns_servers.push(v4);
+    profile.validate().unwrap();
+    for mode in [WarpDnsMode::Doh, WarpDnsMode::Dot] {
+        profile.warp_dns = encrypted(mode);
+        profile.warp_dns.bootstrap_ips = vec![v6];
+        assert_eq!(profile.validate(), Err(ConfigError::WarpDnsRequiresIpv4));
+        profile.warp_dns.bootstrap_ips.push(v4);
+        profile.validate().unwrap();
+        profile.dns_servers = vec![v6];
+        profile.validate().unwrap();
+        profile.warp_dns.bootstrap_ips.clear();
+        assert_eq!(profile.validate(), Err(ConfigError::WarpDnsRequiresIpv4));
+        profile.dns_servers.push(v4);
+        profile.validate().unwrap();
+    }
+    profile.warp_dns.bootstrap_ips = vec![v6];
+    profile.chain_exit = Some(crate::chain_exit::ChainExitSettings {
+        enabled: true,
+        source: crate::chain_exit::ChainSource::HttpProxy,
+        profile_id: Some(Uuid::new_v4()),
+        revision: Some(Uuid::new_v4()),
+        ..Default::default()
+    });
+    profile.validate().unwrap();
+    profile.disable_chain();
+    assert_eq!(profile.validate(), Err(ConfigError::WarpDnsRequiresIpv4));
+}
+
+#[test]
 fn encrypted_warp_bootstrap_ips_are_optional_but_direct_dns_stays_explicit() {
     for mode in [WarpDnsMode::Doh, WarpDnsMode::Dot] {
         let mut settings = encrypted(mode);

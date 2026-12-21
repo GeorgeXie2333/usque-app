@@ -24,6 +24,7 @@ const Map<String, String> kJaCatalog = <String, String>{
   'warp_dns_invalid_name': 'サーバー名を入力',
   'warp_dns_invalid_path': '有効なパスを入力',
   'warp_dns_invalid_bootstrap': 'IP アドレスを 1〜8 個入力',
+  'warp_dns_ipv4_required': 'WARP が IPv4 のみの場合、DNS に少なくとも 1 つの IPv4 アドレスが必要です。',
 
   'disable_quic': "QUIC を無効化",
   'disable_quic_managed': '現在の接続が自動的に管理します',

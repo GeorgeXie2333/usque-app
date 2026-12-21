@@ -25,6 +25,8 @@ const Map<String, String> kTrCatalog = <String, String>{
   'warp_dns_invalid_name': 'Sunucu adını girin',
   'warp_dns_invalid_path': 'Geçerli bir yol girin',
   'warp_dns_invalid_bootstrap': '1–8 IP adresi girin',
+  'warp_dns_ipv4_required':
+      "WARP'ın yalnızca IPv4 modunda DNS için en az bir IPv4 adresi gerekir.",
 
   'disable_quic': "QUIC’i devre dışı bırak",
   'disable_quic_managed': 'Bu bağlantı tarafından otomatik olarak yönetilir',

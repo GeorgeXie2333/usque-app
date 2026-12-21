@@ -267,10 +267,14 @@ impl ControlService {
                 crate::active_runtime::ActiveRuntime::Vpn(runtime) => runtime
                     .replace_gate(
                         profile,
-                        selected,
                         policy,
-                        self.gate_status.clone(),
-                        startup_cancel,
+                        usque_transport::VpnGateStart {
+                            selected,
+                            continuous: self.continuous_enabled().await,
+                            status: Some(self.gate_status.clone()),
+                            cancellation: startup_cancel.clone(),
+                            ..Default::default()
+                        },
                     )
                     .await
                     .map_err(crate::map_windows_vpn_error),

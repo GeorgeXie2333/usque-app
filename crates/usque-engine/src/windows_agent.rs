@@ -1669,6 +1669,15 @@ pub(crate) struct WindowsVpnRuntime {
     connected_tun_probe_supported: bool,
 }
 
+/// Inputs bound to one protected start, including its own progress channel.
+pub(crate) struct ProtectedStart<'a> {
+    pub profile: &'a Profile,
+    pub identity: MasqueTlsIdentity,
+    pub refresher: Arc<dyn EndpointPinRefresher>,
+    pub policy: Arc<GeoDirectPolicy>,
+    pub gate: usque_transport::VpnGateStart,
+}
+
 struct WarpBootstrap {
     identity: MasqueTlsIdentity,
     refresher: Arc<dyn EndpointPinRefresher>,
@@ -1873,9 +1882,6 @@ impl WindowsVpnRuntime {
                 Uuid::parse_str(owned_id).map_err(|_| WindowsVpnError::InvalidAgentOperationId)?;
             let registration_api =
                 replacement::state_bootstrap_candidates(&state).unwrap_or_default();
-            let status = gate
-                .status
-                .unwrap_or_else(|| watch::channel(Default::default()).0);
             let mut runtime = Self::blocked_chain(
                 agent,
                 operation_id,
@@ -1891,7 +1897,7 @@ impl WindowsVpnRuntime {
             );
             runtime.held_failure = true;
             let pending = replacement::pending_replacement(&state)?;
-            let mut requested_plan = tunnel_plan(
+            let requested_plan = replacement::replacement_plan(
                 profile,
                 &identity,
                 &runtime
@@ -1899,10 +1905,7 @@ impl WindowsVpnRuntime {
                     .as_ref()
                     .expect("bootstrap")
                     .registration_api,
-                geo_enabled,
             );
-            requested_plan.vpn_chain = true;
-            requested_plan.defer_network_configuration = true;
             // Adopt a surviving guard before any fallible device/capability
             // step. A fresh request likewise retains the old applied policy
             // until the Agent can acknowledge its successor.
@@ -1916,20 +1919,20 @@ impl WindowsVpnRuntime {
                 expected_journal_generation: state.journal_generation,
                 plan: pending
                     .and_then(|r| r.target_plan.as_deref().cloned())
-                    .or_else(|| Some(replacement::canonical_plan(requested_plan))),
+                    .or(Some(requested_plan)),
                 ..Default::default()
             });
             // Even an unknown RPC outcome must retain the object that owns the
             // requested replacement identity. Explicit disconnect can inspect
             // and abort only that exact request; ordinary recovery is forbidden.
             if let Err(error) = Box::pin(runtime.replace_protected_connection(
-                profile,
-                identity,
-                pin_refresher,
-                geo_policy,
-                gate.selected,
-                status,
-                &startup_cancel,
+                ProtectedStart {
+                    profile,
+                    identity,
+                    refresher: pin_refresher,
+                    policy: geo_policy,
+                    gate,
+                },
                 device,
             ))
             .await
@@ -2159,10 +2162,6 @@ impl WindowsVpnRuntime {
         }
     }
 
-    pub(crate) fn set_continuous_connection(&self, enabled: bool) {
-        self.monitor.tunnel.set_continuous_connection(enabled);
-    }
-
     pub(crate) fn health(&self) -> RuntimeHealth {
         if let Some(tunnel) = &self.tunnel {
             let health = tunnel.health();
@@ -2337,25 +2336,39 @@ impl WindowsVpnRuntime {
     pub(crate) async fn replace_gate(
         &mut self,
         profile: &Profile,
-        selected: Option<(
-            usque_core::vpngate::ServerSummary,
-            usque_core::vpngate::PreparedProfile,
-        )>,
         policy: Arc<GeoDirectPolicy>,
-        status: watch::Sender<usque_core::vpngate::GateStatus>,
-        startup_cancel: &CancellationToken,
+        mut gate: usque_transport::VpnGateStart,
     ) -> Result<(), WindowsVpnError> {
-        let deadline =
-            tokio::time::Instant::now() + usque_core::endpoint_connection_budget(profile);
+        let deadline = *gate.deadline.get_or_insert_with(|| {
+            tokio::time::Instant::now() + usque_core::endpoint_connection_budget(profile)
+        });
+        let startup_cancel = gate.cancellation.clone();
+        let status = gate
+            .status
+            .get_or_insert_with(|| watch::channel(Default::default()).0)
+            .clone();
         self.quiesce_final();
         require_open_vpn_transaction(self.transaction_open, self.operation_id)?;
-        self.agent.begin_chain_transition(self.operation_id).await?;
+        if self.replacement_request.is_some() && !profile.chain_enabled() {
+            if self.bootstrap.is_none() {
+                return Err(WindowsVpnError::RecoveryConflict);
+            }
+            replacement::verify_warp_preparation(
+                &self.agent.get_state().await?,
+                self.operation_id,
+                self.replacement_request.as_ref(),
+            )?;
+        } else if profile.active_region().is_some() {
+            return Err(WindowsVpnError::RecoveryConflict);
+        } else {
+            self.agent.begin_chain_transition(self.operation_id).await?;
+        }
         self.stop_packet_pumps().await;
         if self.mapping.is_some() {
             self.agent.close_packet_session(self.operation_id).await?;
         }
         if let Some(bootstrap) = &mut self.bootstrap {
-            bootstrap.status = pending_chain_status(selected.as_ref());
+            bootstrap.status = pending_chain_status(gate.selected.as_ref());
             if self.socket_protector.is_none() {
                 self.socket_protector = Some(
                     prepare_vpn_protector(
@@ -2378,17 +2391,10 @@ impl WindowsVpnRuntime {
                 protector,
                 Some(bootstrap.refresher.clone()),
                 policy,
-                usque_transport::VpnGateStart {
-                    continuous: self.monitor.tunnel.continuous_connection(),
-                    selected,
-                    status: Some(status.clone()),
-                    cancellation: startup_cancel.clone(),
-                    deadline: Some(deadline),
-                    region: None,
-                },
+                gate,
             ));
             let tunnel =
-                await_prepared_gate_startup(startup_cancel, &mut self.startup_lease, startup)
+                await_prepared_gate_startup(&startup_cancel, &mut self.startup_lease, startup)
                     .await
                     .inspect_err(|_| {
                         bootstrap.status = status.borrow().clone();
@@ -2396,7 +2402,7 @@ impl WindowsVpnRuntime {
             self.monitor.tunnel = tunnel.monitor();
             self.tunnel = Some(tunnel);
             self.bootstrap = None;
-            return self.finish_chain_network(profile, startup_cancel).await;
+            return self.finish_chain_network(profile, &startup_cancel).await;
         }
         let tunnel = self
             .tunnel
@@ -2404,7 +2410,14 @@ impl WindowsVpnRuntime {
             .ok_or(WindowsVpnError::MissingMasqueRuntime)?;
         tunnel.detach_tun();
         if let Err(error) = tunnel
-            .replace_gate_before(profile, selected, policy, status, startup_cancel, deadline)
+            .replace_gate_before(
+                profile,
+                gate.selected,
+                policy,
+                status,
+                &startup_cancel,
+                deadline,
+            )
             .await
         {
             let reason = match &error {
@@ -2414,7 +2427,7 @@ impl WindowsVpnRuntime {
             tunnel.fail_gate(reason).await;
             return Err(error.into());
         }
-        self.finish_chain_network(profile, startup_cancel).await
+        self.finish_chain_network(profile, &startup_cancel).await
     }
 
     /// Retain the operation's guard and underlay on every finalization failure.
@@ -2448,6 +2461,15 @@ impl WindowsVpnRuntime {
             }
             // Use the immutable bootstrap policy recorded for this operation.
             let agent_state = self.agent.get_state().await?;
+            let warp_prepared = self.replacement_request.is_some() && !profile.chain_enabled();
+            if warp_prepared {
+                replacement::verify_warp_preparation(
+                    &agent_state,
+                    self.operation_id,
+                    self.replacement_request.as_ref(),
+                )?;
+            }
+            let generation = agent_state.journal_generation;
             let mut plan = *agent_state
                 .plan
                 .ok_or(WindowsVpnError::MissingMasqueRuntime)?;
@@ -2458,16 +2480,30 @@ impl WindowsVpnRuntime {
                 &[],
                 true,
             );
-            plan.assigned_ipv4 = final_values.assigned_ipv4;
-            plan.assigned_ipv6 = final_values.assigned_ipv6;
-            plan.dns_servers = final_values.dns_servers;
-            plan.split_dns = final_values.split_dns;
-            plan.mtu = final_values.mtu;
-            plan.defer_network_configuration = false;
-            let prepared = self
-                .agent
-                .finalize_tunnel(self.operation_id, plan.clone())
-                .await?;
+            let prepared_generation = if warp_prepared {
+                // WARP uses its original assignment. Never install
+                // a helper's network or change its bootstrap permissions.
+                if plan.assigned_ipv4 != final_values.assigned_ipv4
+                    || plan.assigned_ipv6 != final_values.assigned_ipv6
+                    || plan.dns_servers != final_values.dns_servers
+                    || plan.split_dns != final_values.split_dns
+                    || plan.mtu != final_values.mtu
+                {
+                    return Err(WindowsVpnError::RecoveryConflict);
+                }
+                generation
+            } else {
+                plan.assigned_ipv4 = final_values.assigned_ipv4;
+                plan.assigned_ipv6 = final_values.assigned_ipv6;
+                plan.dns_servers = final_values.dns_servers;
+                plan.split_dns = final_values.split_dns;
+                plan.mtu = final_values.mtu;
+                plan.defer_network_configuration = false;
+                self.agent
+                    .finalize_tunnel(self.operation_id, plan.clone())
+                    .await?
+                    .journal_generation
+            };
             let io = tunnel.attach_tun()?;
             let handles = self
                 .agent
@@ -2485,7 +2521,7 @@ impl WindowsVpnRuntime {
                 self.cancellation.clone(),
                 self.pump_failure_tx.clone(),
             );
-            unacknowledged_commit = Some((prepared.journal_generation, plan));
+            unacknowledged_commit = Some((prepared_generation, plan));
             let reply = self.agent.commit(self.operation_id).await;
             if !matches!(&reply, Err(error) if error.commit_reply_unknown()) {
                 unacknowledged_commit = None;

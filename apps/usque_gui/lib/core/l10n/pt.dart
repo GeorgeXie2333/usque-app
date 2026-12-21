@@ -26,6 +26,8 @@ const Map<String, String> kPtCatalog = <String, String>{
   'warp_dns_invalid_name': 'Digite o nome do servidor',
   'warp_dns_invalid_path': 'Digite um caminho válido',
   'warp_dns_invalid_bootstrap': 'Digite de 1 a 8 endereços IP',
+  'warp_dns_ipv4_required':
+      'O modo somente IPv4 do WARP exige pelo menos um endereço DNS IPv4.',
 
   'disable_quic': "Desativar QUIC",
   'disable_quic_managed': 'Gerenciado automaticamente por esta conexão',

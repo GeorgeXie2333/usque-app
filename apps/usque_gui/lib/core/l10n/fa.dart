@@ -25,6 +25,8 @@ const Map<String, String> kFaCatalog = <String, String>{
   'warp_dns_invalid_name': 'نام سرور را وارد کنید',
   'warp_dns_invalid_path': 'مسیر معتبر وارد کنید',
   'warp_dns_invalid_bootstrap': '۱ تا ۸ نشانی IP وارد کنید',
+  'warp_dns_ipv4_required':
+      'در حالت فقط IPv4 در WARP، حداقل یک نشانی IPv4 برای DNS لازم است.',
 
   'disable_quic': "غیرفعال کردن QUIC",
   'disable_quic_managed': 'به‌طور خودکار توسط اتصال فعلی مدیریت می‌شود',

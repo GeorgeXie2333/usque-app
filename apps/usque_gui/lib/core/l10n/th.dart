@@ -26,6 +26,8 @@ const Map<String, String> kThCatalog = <String, String>{
   'warp_dns_invalid_name': 'ป้อนชื่อเซิร์ฟเวอร์',
   'warp_dns_invalid_path': 'ป้อนเส้นทางที่ถูกต้อง',
   'warp_dns_invalid_bootstrap': 'ป้อนที่อยู่ IP 1–8 รายการ',
+  'warp_dns_ipv4_required':
+      'โหมด IPv4 เท่านั้นของ WARP ต้องมีที่อยู่ DNS แบบ IPv4 อย่างน้อยหนึ่งรายการ',
 
   'disable_quic': "ปิดใช้งาน QUIC",
   'disable_quic_managed': 'จัดการโดยอัตโนมัติตามการเชื่อมต่อปัจจุบัน',

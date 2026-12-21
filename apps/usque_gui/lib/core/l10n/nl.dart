@@ -26,6 +26,8 @@ const Map<String, String> kNlCatalog = <String, String>{
   'warp_dns_invalid_name': 'Voer een servernaam in',
   'warp_dns_invalid_path': 'Voer een geldig pad in',
   'warp_dns_invalid_bootstrap': 'Voer 1–8 IP-adressen in',
+  'warp_dns_ipv4_required':
+      'WARP met alleen IPv4 vereist minstens één IPv4-adres voor DNS.',
 
   'disable_quic': "QUIC uitschakelen",
   'disable_quic_managed': 'Automatisch beheerd door deze verbinding',

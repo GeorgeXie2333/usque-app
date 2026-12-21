@@ -103,6 +103,9 @@ pub(crate) fn supports_ingress(profile: &Profile, policy: &GeoDirectPolicy) -> b
         && !profile.proxy.system_proxy
         && profile.data_plane == DataPlaneMode::ConnectIp
         && !profile.chain_enabled()
+        && !profile.uses_ipv4_only_warp_exit()
+        && profile.private_network.is_empty()
+        && policy.private_network.is_empty()
         && !profile.allow_lan
         && profile.split_exclusions.is_empty()
         && !profile.needs_domain_routing()

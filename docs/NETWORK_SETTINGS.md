@@ -627,6 +627,10 @@ read saved settings. A cold application failure can attempt one runtime
 restoration using the previous session, without changing the durable file.
 Android keeps the confirmed recovery profile separate from an in-progress
 settings target and confirms the target after native and platform completion.
+Changing the active region, helper or access path, or revoking Mesh inbound,
+retires the old automatic recovery target. A restarted Android service checks
+the persisted selection again before admitting a saved recovery profile.
+The previous owner remains protected from deletion until cleanup completes.
 
 Android startup preferences, recovery records and per-app policy use separate
 versioned files. Every read and field patch takes the same stable file lock;
@@ -1004,7 +1008,10 @@ preset authorization; older Agents reject newer journal schemas.
 The bridge preserves the intersection of the old and requested static LAN/CIDR
 bypasses. Retargeting a failed replacement can only narrow that bridge's existing
 exceptions. Exact Engine bootstrap targets remain available, including bounded
-automatic endpoint leases mirrored into both WFP sublayers. The bridge grants
+automatic endpoint leases mirrored into both WFP sublayers. A standalone
+WARP target keeps its known address assignment under the bridge. Region
+helpers use the same scoped grants as at first connection. Only a long-lived
+chain defers network configuration to negotiate its final assignment. The bridge grants
 no general application, business-flow or TUN-interface exemption. Saved bypass
 and Kill Switch preferences are unchanged; the complete requested policy takes
 effect after the target is committed.

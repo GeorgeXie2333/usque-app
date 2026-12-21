@@ -2473,6 +2473,27 @@ struct PendingNetworkMigration {
     completion: Pin<Box<dyn Future<Output = H3MigrationResult> + Send + 'static>>,
 }
 
+enum MigrationCheck {
+    Failed,
+    Plain,
+    // A valid manual WARP trace may have no location.
+    Region(Option<String>),
+}
+
+impl MigrationCheck {
+    fn admit(self, target: u64, current: Option<u64>, telemetry: &ConnectionTelemetry) -> bool {
+        if current != Some(target) {
+            return false;
+        }
+        match self {
+            Self::Failed => return false,
+            Self::Plain => {}
+            Self::Region(country) => telemetry.update_migrated_exit(country),
+        }
+        true
+    }
+}
+
 enum ActiveOutcome {
     Switch(Box<MasqueTunnel>, AddressFamily),
     Reconnect(TransportFailure),
@@ -3526,14 +3547,16 @@ async fn pump_active_tunnel(
                         if !matches!(handle.migrate(target_generation).await,
                             H3MigrationResult::Promoted { network_generation } if network_generation == target_generation)
                             || protector.network_generation() != Some(target_generation) {
-                            return false;
+                            return MigrationCheck::Failed;
                         }
-                        let Some(region) = profile.active_region() else { return true; };
+                        let Some(region) = profile.active_region() else { return MigrationCheck::Plain; };
                         let (crate::tunnel::MasqueSendHalf::Http3(tx), crate::tunnel::MasqueReceiveHalf::Http3(rx))
-                            = (&mut send, &mut receive) else { return false; };
-                        Box::pin(crate::exit_region::probe::verify(tx, rx, &identity, current_path,
-                            region.target_country(), cancellation)).await.is_ok()
-                            && protector.network_generation() == Some(target_generation)
+                            = (&mut send, &mut receive) else { return MigrationCheck::Failed; };
+                        match Box::pin(crate::exit_region::probe::verify(tx, rx, &identity, current_path,
+                            region.target_country(), cancellation)).await {
+                            Ok(country) => MigrationCheck::Region(country),
+                            Err(_) => MigrationCheck::Failed,
+                        }
                     };
                     tokio::pin!(work);
                     let verified = loop {
@@ -3541,21 +3564,21 @@ async fn pump_active_tunnel(
                             biased;
                             _ = cancellation.cancelled() => break None,
                             _ = network_changes.changed() => {
-                                if protector.network_generation() != Some(target_generation) { break Some(false); }
+                                if protector.network_generation() != Some(target_generation) { break Some(MigrationCheck::Failed); }
                             }
                             result = &mut work => break Some(result),
                             batch = packet_io.receive_outgoing_batch() => if batch.is_none() { break None; },
                         }
                     };
                     let Some(verified) = verified else { break ActiveOutcome::Shutdown; };
-                    let superseded = stale_handover(Some(target_generation));
-                    if rebind && superseded {
+                    let current = protector.network_generation();
+                    if rebind && current != Some(target_generation) {
                         // Android may add IPv6 or DNS while the first path
                         // check is running. Stay fenced and take the newest
                         // generation, even if both changes used the same port.
                         continue;
                     }
-                    if !verified || superseded {
+                    if !verified.admit(target_generation, current, telemetry) {
                         break ActiveOutcome::Reconnect(network_change_failure(active_path));
                     }
                     active_generation = Some(target_generation);

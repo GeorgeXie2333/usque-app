@@ -26,6 +26,8 @@ const Map<String, String> kEsCatalog = <String, String>{
   'warp_dns_invalid_name': 'Introduce el nombre del servidor',
   'warp_dns_invalid_path': 'Introduce una ruta válida',
   'warp_dns_invalid_bootstrap': 'Introduce de 1 a 8 direcciones IP',
+  'warp_dns_ipv4_required':
+      'WARP en modo solo IPv4 necesita al menos una dirección DNS IPv4.',
 
   'disable_quic': "Desactivar QUIC",
   'disable_quic_managed': 'Esta conexión lo gestiona automáticamente',

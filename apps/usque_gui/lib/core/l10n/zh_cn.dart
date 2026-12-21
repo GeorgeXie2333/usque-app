@@ -22,6 +22,7 @@ const Map<String, String> kZhCnCatalog = <String, String>{
   'warp_dns_invalid_name': '请输入服务器域名',
   'warp_dns_invalid_path': '请输入有效路径',
   'warp_dns_invalid_bootstrap': '请输入 1–8 个 IP 地址',
+  'warp_dns_ipv4_required': 'WARP 仅使用 IPv4 时，DNS 至少需要一个 IPv4 地址。',
 
   'disable_quic': "禁用 QUIC",
   'disable_quic_managed': '由当前连接自动管理',

@@ -984,6 +984,9 @@ impl ControlService {
         if !target.frontends.tunnel || !self.has_macos_tun_owner().await {
             return Ok(None);
         }
+        target
+            .validate_warp_exit_dns()
+            .map_err(ControlServiceError::profile_configuration)?;
         let identity = self.load_warp_identity(target.id).await?;
         let selected = self.prepare_gate_selection(target)?;
         let continuous = self.continuous_enabled().await;
@@ -1000,6 +1003,7 @@ impl ControlService {
                 }
                 state.clear_exit_info();
             }
+            let region = self.begin_region_observation();
             let active = owner.active();
             match &mut active.runtime {
                 crate::ActiveRuntime::MacVpn(runtime) => {
@@ -1035,6 +1039,7 @@ impl ControlService {
                                 selected,
                                 status: Some(self.gate_status.clone()),
                                 cancellation: cancellation.clone(),
+                                region: Some(region),
                                 ..Default::default()
                             },
                         )

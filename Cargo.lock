@@ -3128,6 +3128,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "usque-agent",
  "usque-core",
  "usque-geo",
  "usque-ipc",

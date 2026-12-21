@@ -43,6 +43,39 @@ fn approval_is_specific_and_expires() {
 }
 
 #[test]
+fn start_cannot_extend_review_while_waiting_for_cloud_and_vault() {
+    let mut state = State::default();
+    let draft = private();
+    let issued = Instant::now();
+    let request = |when| Review {
+        draft: draft.clone(),
+        purpose: "start".into(),
+        missing: None,
+        hash: "signed".into(),
+        epoch: "network".into(),
+        nonce: Uuid::new_v4(),
+        when,
+    };
+    let ticket = request(issued);
+    let nonce = Some(ticket.nonce);
+    state.reviews.insert(draft.id, ticket);
+    let submitted = issued + Duration::from_secs(119);
+    let start = request(submitted);
+    let approved = state.consume_review(&start, nonce).unwrap();
+    assert!(state.consume_review(&start, nonce).is_err());
+    approved.check_start("network", submitted).unwrap();
+    assert!(approved.check_start("changed", submitted).is_err());
+    for wait in [1, 2] {
+        assert_eq!(
+            approved
+                .check_start("network", submitted + Duration::from_secs(wait))
+                .unwrap_err(),
+            STALE
+        );
+    }
+}
+
+#[test]
 fn dns_is_a_dedicated_single_host_pair() {
     let mut d = private();
     d.rules[0].first = 53;

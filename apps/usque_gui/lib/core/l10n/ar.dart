@@ -26,6 +26,8 @@ const Map<String, String> kArCatalog = <String, String>{
   'warp_dns_invalid_name': 'أدخل اسم الخادم',
   'warp_dns_invalid_path': 'أدخل مسارًا صالحًا',
   'warp_dns_invalid_bootstrap': 'أدخل من 1 إلى 8 عناوين IP',
+  'warp_dns_ipv4_required':
+      'يتطلب وضع IPv4 فقط في WARP عنوان DNS واحدًا على الأقل من نوع IPv4.',
 
   'disable_quic': "تعطيل QUIC",
   'disable_quic_managed': 'يديره الاتصال الحالي تلقائيًا',

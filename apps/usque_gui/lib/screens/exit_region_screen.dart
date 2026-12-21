@@ -422,6 +422,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     // Edge DNS on CONNECT-IP needs the retained proxy. Offer an explicit
     // return to that proxy instead of silently overwriting the DNS preference.
     // Changing only the country keeps the temporary transport in effect.
+    final explainSmart = !_scene && needsSmartRegionNotice(app, region);
     final warnings = regionChangeNotices(app, _base, region, scene: _scene);
     if (warnings.isNotEmpty &&
         !await confirmExitChange(context, strings, warnings.join('\n\n'))) {
@@ -470,7 +471,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
           unawaited(ScenarioGateLeases.of(app).release(previous));
         }
       }
-      if (region?.enabled == true) unawaited(app.acknowledgeRegionNotice());
+      if (explainSmart) unawaited(app.acknowledgeRegionNotice());
       final saved = await app.saveNetwork(next, changedFields: change.fields);
       if (!mounted) return;
       if (!saved) {

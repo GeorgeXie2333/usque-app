@@ -183,6 +183,9 @@ void main() {
             app.sharedNetwork = app.sharedNetwork.copyWith(exitRegion: region);
             if (fixture.scene == _Scene.picker) {
               // A verified United States exit becomes a recent choice.
+              app.sharedNetwork = app.sharedNetwork.copyWith(
+                exitRegion: const ExitRegionSettings(country: 'US'),
+              );
               app.snapshot = _verified.copyWithRegion(
                 const RegionStatus(
                   targetCountry: 'US',
@@ -194,6 +197,9 @@ void main() {
               );
               await tester.pumpAndSettle();
               expect(app.recentRegions, ['US']);
+              app.sharedNetwork = app.sharedNetwork.copyWith(
+                exitRegion: region,
+              );
             }
             app.snapshot = switch (fixture.scene) {
               _Scene.homeVerified || _Scene.editor => _verified,

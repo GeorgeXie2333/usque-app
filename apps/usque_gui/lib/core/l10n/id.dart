@@ -25,6 +25,8 @@ const Map<String, String> kIdCatalog = <String, String>{
   'warp_dns_invalid_name': 'Masukkan nama server',
   'warp_dns_invalid_path': 'Masukkan jalur yang valid',
   'warp_dns_invalid_bootstrap': 'Masukkan 1–8 alamat IP',
+  'warp_dns_ipv4_required':
+      'Mode khusus IPv4 di WARP memerlukan setidaknya satu alamat DNS IPv4.',
 
   'disable_quic': "Nonaktifkan QUIC",
   'disable_quic_managed': 'Dikelola otomatis oleh koneksi ini',
