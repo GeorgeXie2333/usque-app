@@ -1118,25 +1118,32 @@ class AppController extends ChangeNotifier {
     return _hydrateAccount(account);
   }
 
-  /// Account shown beside the connection status. A selection is optimistic
-  /// while a switch is pending and can differ from the session in use.
+  /// Account confirmed by the running session. Its settings can arrive
+  /// before the scene catalogue catches up to a new session.
+  String? get runningAccountId {
+    if (!snapshot.isConnected) return null;
+    final settings = networkSettings.state;
+    if (settings != null &&
+        settings.runtimeObserved &&
+        settings.sessionId != null &&
+        settings.appliedProfile != null) {
+      return settings.appliedProfile!.id;
+    }
+    return scenarios.runtimeConfirmed
+        ? scenarios.catalog?.appliedAccountId
+        : null;
+  }
+
   String get homeAccountName {
     if (!snapshot.isConnected) return strings.accountName(activeProfile);
-    final settings = networkSettings.state;
-    final applied = settings?.runtimeObserved == true
-        ? settings?.appliedProfile?.id
-        : null;
-    final running =
-        applied ??
-        (scenarios.runtimeConfirmed
-            ? scenarios.catalog?.appliedAccountId
-            : null);
+    final running = runningAccountId;
     if (running != null) {
       for (final account in profiles) {
         if (account.id == running) return strings.accountName(account);
       }
       return strings.get('scenario_unknown');
     }
+    final settings = networkSettings.state;
     if (settings != null &&
         (!settings.runtimeObserved || settings.sessionId != null)) {
       return strings.get('scenario_unknown');

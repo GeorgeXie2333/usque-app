@@ -1756,6 +1756,17 @@ impl ControlService {
                 if superseded {
                     return;
                 }
+                if updated_gen.is_none() {
+                    service
+                        .finish_settings_error(
+                            operation_id,
+                            "NETWORK_SETTINGS_RUNTIME_PENDING",
+                            ApplyStatus::Applying,
+                            true,
+                        )
+                        .await;
+                    return;
+                }
                 service
                     .publish_settings_runtime(Some(target), updated_gen)
                     .await;

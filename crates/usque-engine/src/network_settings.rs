@@ -727,6 +727,14 @@ impl ControlService {
                     }
                     return Err(error);
                 }
+                // Continuous startup acknowledges a new worker. It cannot
+                // install the session until this caller releases mutation_lock.
+                // That worker publishes the target policy and its generation.
+                if self.profile_starting(target.id).await
+                    && self.continuous_requested(target.id).await
+                {
+                    return Ok(());
+                }
             }
             ReconfigureClass::PersistOnly | ReconfigureClass::Reject => {}
         }
@@ -864,6 +872,43 @@ mod tests {
         )
         .unwrap();
         (directory, service)
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn switching_a_continuous_proxy_accepts_startup_without_publishing_an_unconfirmed_session()
+     {
+        let (_directory, service) = service();
+        let mut first = service.config_snapshot().await.active_profile().unwrap();
+        first.frontends.tunnel = false;
+        first.frontends.http = true;
+        first.canonicalize_mode();
+        service.upsert_profile(first.clone()).await.unwrap();
+        let second = Profile {
+            id: uuid::Uuid::new_v4(),
+            name: "Second".into(),
+            ..first.clone()
+        };
+        service.upsert_profile(second.clone()).await.unwrap();
+        // The empty vault stops real startup before network access. Supply
+        // a running proxy fixture while retaining the continuous intent.
+        service.connect_continuously(first.id).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while service.profile_starting(first.id).await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        service.install_test_session(first, false, 0).await.unwrap();
+        service.set_active_profile(second.id).await.unwrap();
+        assert_eq!(
+            service.config_snapshot().await.active_profile_id,
+            Some(second.id)
+        );
+        assert!(service.continuous_requested(second.id).await);
+        assert!(service.settings.lock().await.applied_profile.is_none());
+        service.retire_continuous_startup().await;
     }
 
     fn request(profile: &Profile, fields: &[&str]) -> v1::SaveNetworkSettingsRequest {

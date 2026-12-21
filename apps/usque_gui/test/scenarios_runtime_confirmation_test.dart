@@ -510,6 +510,7 @@ void main() {
       engine.failQuery = true;
       app.setActiveProfile(b.id);
       expect(app.homeAccountName, 'Account A');
+      expect(profilesConnectedAccountId(app), a.id);
       await app.flushProfileWrites();
       app.networkSettings.accept(
         runtime(epoch: 'engine-b', session: 'session-b', profile: b),
@@ -521,6 +522,7 @@ void main() {
       );
       await tester.pump();
       expect(app.homeAccountName, 'Account B');
+      expect(profilesConnectedAccountId(app), b.id);
       expect(app.scenarios.runtimeConfirmed, false);
       expect(
         tester

@@ -1825,8 +1825,10 @@ Duration requestTimeoutForPayload(int payloadField) {
       // Covers the maximum automatic endpoint cycle, chain startup and native
       // reporting margin. Native code applies the profile's narrower budget.
       return const Duration(seconds: 715);
+    case 17:
     case 27:
-      // A legacy cold reconfigure may connect the target and then roll back.
+      // An account switch uses the same cold reconnect as reconfiguration.
+      // Both may wait for a protected replacement and its rollback.
       return const Duration(seconds: 1415);
     case 23:
     case 29:
