@@ -1,5 +1,33 @@
 # WARP exit region / WARP 出口地区
 
+## How it works
+
+A WARP exit region keeps the connection on Cloudflare WARP and changes only the
+country it exits in. It is not a chain proxy:
+
+1. A temporary server (built-in IPv6, Proton VPN or VPN Gate) opens the WARP
+   connection, so Cloudflare assigns an exit in that country. Proton VPN and
+   VPN Gate servers are reached through a private WARP (MASQUE) connection
+   unless **Connect directly to this server** is on.
+2. After the exit country is verified, the same WARP connection moves back to
+   your network and talks to Cloudflare's official endpoint directly.
+3. The temporary server is then disconnected. From then on, traffic goes only
+   through WARP.
+
+| | WARP exit region | [Chain proxy](CHAIN_PROXY.md) |
+| --- | --- | --- |
+| Traffic path | Application → WARP → Internet | Application → WARP → chain exit → Internet |
+| Speed and latency | No relay after setup | Every packet also crosses the third-party server |
+| Who handles your traffic | Cloudflare, as with ordinary WARP | Cloudflare and the third-party server |
+| Exit IP | Cloudflare WARP, in the verified country | The third-party server |
+
+The Home picker opens with a one-line summary that expands to the steps and
+this comparison under **How it works**. The editor shows the same explanation,
+expanded until a region is saved. The first confirmation of a country exit,
+including through a scene, always shows all of it. Server counts and source
+names in the country lists describe the temporary servers available for setup,
+not where traffic goes.
+
 ## Get started
 
 1. On **Home**, select the exit location under the connection status, or open
@@ -8,17 +36,18 @@
    to ordinary WARP first can help if registration or the download is blocked.
    One ready source is enough. A local Proton server list or a verified public
    VPN Gate server lets you skip setup. An IPv6 preset alone cannot complete it.
-2. On Home, pick a country. In the full editor, choose **Country or region (Smart)**
-   to request a country or region, or **Choose a server (advanced)** to use a
-   specific helper. Open **Server sources** to manage accounts or refresh the list.
+2. On Home, pick a country. In the full editor, the **Exit** control offers
+   **Default**, **Country** to request a country or region, and **Server** to
+   use a specific helper. Open **Server sources** to manage accounts or refresh
+   the list.
 3. Apply. Usque explains any temporary adjustments when enabling a region.
-   The first time you choose Smart, including through a scene, it also explains
-   which helper sources Smart may contact. Using a manual server leaves this
-   prompt for later. An upgrade from a version that used a shared acknowledgment
-   can show the Smart explanation once more. After confirmation, changing only
-   the country skips this prompt. Cancel keeps the current settings and
-   connection. If connected, changing the active selection rebuilds WARP.
-   Otherwise, choose **Connect** when ready.
+   The first time you choose a country, including through a scene, the
+   confirmation also explains how the exit works and which helper sources may
+   be contacted. Using a manual server leaves this prompt for later. An upgrade
+   from a version that used a shared acknowledgment can show it once more.
+   After confirmation, changing only the country skips this prompt. Cancel
+   keeps the current settings and connection. If connected, changing the
+   active selection rebuilds WARP. Otherwise, choose **Connect** when ready.
 4. To restore saved transport settings, choose **Default (no region)**. You can
    then enable a long-lived [chain proxy](CHAIN_PROXY.md).
 
@@ -30,20 +59,23 @@ change the exit. It reads:
 | State | Home shows |
 | --- | --- |
 | Disconnected | **Next connection** and the requested country, the selected server, the chain proxy, or **Default exit**. |
-| Smart round in progress | **Finding an exit in** the country, the server number out of the round's limit and the time left. |
-| Connected through Smart | **Verified** appears only when the current connection reports a verified match for the requested country. A second line notes any GeoIP disagreement. A GeoIP lookup alone does not verify the exit. |
+| Connecting or reconnecting to a country | **Finding an exit in** the country, the server number out of the round's limit and the time left. After a change while connected, it names the newly chosen country, not the session being replaced. |
+| Connected to a country | **Verified** appears only when the current connection reports a verified match for the requested country. A second line notes any GeoIP disagreement. A GeoIP lookup alone does not verify the exit. |
 | Connected through a chosen server or chain | The detected exit, marked **Manual** or **Chain**. |
 
 Select it, or press Ctrl+L (⌘L on macOS) on desktop, to open the picker: a sheet
-on phones and a dialog elsewhere. It lists **Default (no region)**, up to five
-**Recent** countries whose exit was verified, and every country with eligible
-servers, most servers first, with a search field for long lists. Choosing a
-country saves it at once. While disconnected it applies to the next connection;
-while connected it rebuilds the session. The picker states the cost first: WARP
-traffic pauses for up to 2 minutes and the connection stops if the region cannot
-be verified. Changes are unavailable while a connection is starting or
-reconnecting. To choose a specific server or manage sources, select
-**More options**.
+on phones and a dialog elsewhere. It starts with the one-line summary from
+[How it works](#how-it-works) and a note on what a choice does now. While
+disconnected, the choice is saved at once and used when you connect. While
+connected, choosing reconnects right away: for a country, WARP traffic pauses
+for up to 2 minutes while the exit is found and verified, and the connection
+stops if it cannot be verified. The picker lists **Default (no region)**, up to
+five **Recent** countries whose exit was verified, and every country with
+eligible servers, most servers first, with a search field for long lists. Each
+country reads, for example, **Temporary servers: 32 · Built-in IPv6 · Proton
+VPN · VPN Gate**. Changes are unavailable while a connection is starting or
+reconnecting, and the picker then shows only that. To choose a specific server
+or manage sources, select **More options**.
 
 Choosing a country while the chain proxy is on asks before turning the chain off;
 its settings are kept. The chain proxy switch on desktop Home does the same for an
@@ -52,9 +84,9 @@ active region. When a region cannot be reached or verified, the Home error offer
 **Start diagnostics**. Usque never falls back to another country on its own.
 The recent list stays on the device, is cleared with app data and is not exported.
 
-### Smart
+### Country
 
-Search by local name, English name or two-letter code. Regions are sorted by
+Choosing a country uses Smart selection. Search by local name, English name or two-letter code. Regions are sorted by
 their combined number of eligible servers, including servers beyond the first
 page or connection budget. Each source counts its own distinct servers.
 
@@ -68,7 +100,7 @@ The first VPN Gate download is manual. Once a list exists, opening the editor
 refreshes it if it is over an hour old. During setup of a connection, a missing
 eligible server in the target region can also trigger a refresh via WARP.
 
-Usque starts available sources together. Multiple services, including volunteer
+Smart starts available sources together. Multiple services, including volunteer
 servers, may be contacted even when another source wins. Home and the editor show
 the round's progress and, after admission, the kind of source that won, such as
 **Connected through Proton VPN**. Only source kinds and country codes leave the
@@ -86,13 +118,13 @@ before forwarding WARP traffic. If no candidate passes, the connection stops.
 The public IP can change on reconnection. Websites may locate that IP differently:
 Home shows the verified country and notes when a GeoIP database disagrees.
 
-### Choose server
+### Server
 
 Pick a helper without choosing a country. Usque measures the helper's location
 through its own connection. If the lookup fails, **Region unknown** is shown
 and migration continues. After disconnecting the helper, Usque still requires
 a working WARP session with a public address. **Home** shows the detected WARP
-exit country and flag, just as it does for direct WARP and Smart. The helper's
+exit country and flag, just as it does for direct WARP and a country exit. The helper's
 location can differ. To check it, open **Proxy → WARP exit region** and look
 for **Server region at setup**.
 
@@ -140,15 +172,35 @@ application bypass to fix a loop. A failed MASQUE attempt never switches to dire
   a new round. Manual then measures the same helper again. **Disconnect** cancels
   recovery. After exhaustion choose **Connect** to retry.
 
+## 工作原理
+
+WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家，并不是链式代理：
+
+1. 先借助辅助节点（内置 IPv6、Proton VPN 或 VPN Gate）建立 WARP 连接，使 Cloudflare 分配该国家的出口。
+   除非开启**直连此节点**，Proton VPN 和 VPN Gate 节点都经一条私有 WARP（MASQUE）连接访问。
+2. 核验出口国家后，同一条 WARP 连接迁回你的网络，直连 Cloudflare 官方端点。
+3. 辅助节点随即断开，此后流量只经过 WARP。
+
+| | WARP 出口地区 | [链式代理](CHAIN_PROXY.md) |
+| --- | --- | --- |
+| 流量路径 | 应用 → WARP → 互联网 | 应用 → WARP → 链式出口 → 互联网 |
+| 速度与延迟 | 建连后不经任何中转 | 每个数据包都要再经过第三方节点 |
+| 谁经手你的流量 | Cloudflare，与普通 WARP 相同 | Cloudflare 和第三方节点 |
+| 出口 IP | Cloudflare WARP，位于已核验的国家 | 第三方节点 |
+
+首页选择面板顶部有一行摘要，展开**工作原理**可查看上述步骤和对比。设置页显示同样的说明，保存地区前默认展开。
+第一次选择国家出口（包括通过场景）时，确认框始终完整显示这些内容。国家列表中的节点数量和来源名称指可用于建连的辅助节点，
+并非流量去向。
+
 ## 开始使用
 
 1. 在**首页**点连接状态下方的出口位置，或进入 **代理 → WARP 出口地区**。如果看到引导，可以先连接普通 WARP，方便注册或下载。
    设置 [Proton VPN](PROTON_VPN.md) 账号，或在 [VPN Gate](VPN_GATE.md) 下选择**下载服务器列表**。
    已有无需重新登录且有可选服务器的 Proton 账号，或本地已有合格的 VPN Gate 公开节点，就可以直接进入。仅有内置 IPv6 端点时仍需完成引导。
-2. 在首页直接选择国家。在完整设置页中，需要指定国家或地区时选择**指定国家或地区（Smart）**，需要固定辅助节点时选择**手动指定辅助节点（高级）**。
-   可随时在**辅助节点来源**管理账号或刷新列表。
-3. 应用更改。开启地区时，Usque 会说明临时调整的设置。第一次选择 Smart 时（包括通过场景启用），
-   还会说明 Smart 可能联系的辅助节点来源。先用手动节点不会跳过这条提示。从共用确认记录的旧版本
+2. 在首页直接选择国家。在完整设置页的**出口**选项中，**默认**使用 WARP 分配的出口，需要指定国家或地区时选择**按国家**，
+   需要固定辅助节点时选择**指定节点**。可随时在**辅助节点来源**管理账号或刷新列表。
+3. 应用更改。开启地区时，Usque 会说明临时调整的设置。第一次选择国家时（包括通过场景启用），
+   确认框还会说明工作原理以及可能联系的辅助节点来源。先用手动节点不会跳过这条提示。从共用确认记录的旧版本
    升级后，可能会再次看到这条说明。确认后只换国家不再询问。
    取消会保留原设置和连接。已连接时，更改生效中的选项会重建会话。未连接时，按需点击**连接**。
 4. 选择**默认（不指定地区）**即可恢复已保存的传输偏好。需要长期使用其他出口时，可另行启用[链式代理](CHAIN_PROXY.md)。
@@ -160,22 +212,24 @@ application bypass to fix a loop. A failed MASQUE attempt never switches to dire
 | 状态 | 首页显示 |
 | --- | --- |
 | 未连接 | **下次连接**及目标国家、指定的辅助节点、链式代理，或**默认出口**。 |
-| Smart 正在选点 | **正在寻找**某国家**出口**、第几个节点（共几个）以及剩余时间。 |
-| 已通过 Smart 连接 | 只有当前连接的核验结果与目标国家一致时，才会显示**已核验**。若 IP 库的结果与核验结果不同，会在第二行说明。仅凭 IP 库定位无法核验出口。 |
+| 正在连接或重连到某国家 | **正在寻找**某国家**出口**、第几个节点（共几个）以及剩余时间。已连接时换国家，重连期间显示新选的国家，而非被替换的会话。 |
+| 已连接到指定国家 | 只有当前连接的核验结果与目标国家一致时，才会显示**已核验**。若 IP 库的结果与核验结果不同，会在第二行说明。仅凭 IP 库定位无法核验出口。 |
 | 已通过指定辅助节点或链式代理连接 | 实测出口，并标记**手动**或**链式**。 |
 
 点这一行，或在桌面端按 Ctrl+L（macOS 为 ⌘L），即可打开选择面板：手机上为底部面板，其他设备为对话框。
-面板列出**默认（不指定地区）**、最多 5 个曾核验通过的**最近使用**国家，以及所有有合格节点的国家（按节点数排序，列表较长时可搜索）。
-选择国家后立即保存：未连接时用于下次连接，已连接时重建会话。面板会先说明代价：WARP 流量最多暂停约 2 分钟，无法核验地区时会断开连接。
-连接建立或重连期间不能更改。需要指定辅助节点或管理来源时，选择**更多选项**。
+面板顶部是[工作原理](#工作原理)的一行摘要，以及选择后会发生什么：未连接时立即保存，连接时使用；已连接时立即重新连接，
+指定国家时寻找并核验出口最长约 2 分钟，期间暂停 WARP 流量，无法核验时断开连接。
+面板列出**默认（不指定地区）**、最多 5 个曾核验通过的**最近使用**国家，以及所有有合格节点的国家（按节点数排序，列表较长时可搜索），
+每个国家显示如**辅助节点 32 个 · 内置 IPv6 · Proton VPN · VPN Gate**。
+连接建立或重连期间不能更改，面板只说明这一点。需要指定辅助节点或管理来源时，选择**更多选项**。
 
 链式代理开启时选择国家，会先确认再关闭链式代理，其设置保留。桌面首页的链式代理开关在地区开启时同样会先确认。
 地区无法连接或核验失败时，首页错误提示在**开始诊断**旁提供**换个地区**和**改用默认出口并重连**。Usque 不会自行改用其他国家。
 最近使用记录只保存在本机，清除应用数据时一并清除，也不会导出。
 
-### Smart
+### 按国家
 
-可以搜索本地名称、英文名或两位地区码。列表合并所有可用来源，按各来源独立去重后的节点总数从高到低排列。计数覆盖全部合格节点，不受分页和每轮尝试次数影响。
+选择国家时使用 Smart 选点。可以搜索本地名称、英文名或两位地区码。列表合并所有可用来源，按各来源独立去重后的节点总数从高到低排列。计数覆盖全部合格节点，不受分页和每轮尝试次数影响。
 
 | 来源 | 计数方式 |
 | --- | --- |
@@ -195,7 +249,7 @@ Smart 同时启动所有可用来源。即使最后由其他来源胜出，也�
 优先使用 IPv4 核验，不可用时使用 IPv6，只核验一次。首条符合条件的会话胜出，等其余尝试取消并清理完成后再放行。
 全部失败时停止连接。重连后公网 IP 可能变化，不同网站对地区的判断也可能不同：首页显示核验的国家，并在 IP 库定位不一致时提示。
 
-### 手动指定
+### 指定节点
 
 直接选择辅助节点，无需选择国家。Usque 通过辅助链查询该节点的实际出口地区。查询失败时显示**地区未知**，继续迁移。
 断开辅助链后仍须确认 WARP 已启用且公网地址有效。**首页**与 WARP 直连和 Smart 模式一样，显示实测的 WARP 出口国家和国旗。

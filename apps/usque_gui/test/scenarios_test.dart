@@ -1353,6 +1353,11 @@ void main() {
         find.textContaining(app.strings.get('region_privacy')),
         findsOneWidget,
       );
+      // The same unfolded explanation as the first quick choice.
+      expect(
+        find.byKey(const ValueKey('region-explainer-details')),
+        findsOneWidget,
+      );
       await tester.tap(find.text(app.strings.get('cancel')).last);
       await tester.pumpAndSettle();
       expect(app.regionNoticeSeen, isFalse);

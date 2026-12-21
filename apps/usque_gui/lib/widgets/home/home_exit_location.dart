@@ -57,10 +57,11 @@ class ExitLocationView {
     final s = app.strings;
     final snapshot = app.snapshot;
     final interactive = app.engineCapabilities?.exitRegion == true;
-    final live = snapshot.isConnected || snapshot.isTransitional;
-    // A running session is described by what it applied; the next one by
-    // what is saved.
-    final profile = live
+    // An established session is described by what it applied. A connection
+    // being built, including the reconnect a region change triggers, follows
+    // what is saved: the applied profile still names the previous exit until
+    // the new session is up.
+    final profile = snapshot.isConnected
         ? app.networkSettings.state?.appliedProfile ?? app.activeProfile
         : app.activeProfile;
     final mode = interactive

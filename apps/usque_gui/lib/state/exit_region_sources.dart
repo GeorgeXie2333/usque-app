@@ -82,6 +82,16 @@ class ExitRegionSources extends ChangeNotifier {
     return codes;
   }
 
+  /// "Temporary servers: 23 · Built-in IPv6 · VPN Gate". The servers only
+  /// help open WARP, so the count is named as such rather than as exits.
+  String describe(AppStrings strings, String code, Map<String, int> counts) => [
+    strings
+        .get('region_servers_count')
+        .replaceAll('{n}', '${counts[code] ?? 0}'),
+    for (final source in sourcesFor(code))
+      source == 'IPv6' ? strings.get('region_ipv6') : source,
+  ].join(' · ');
+
   Iterable<String> sourcesFor(String code) sync* {
     if (_ipv6 &&
         app.engineCapabilities?.endpointPresets == true &&

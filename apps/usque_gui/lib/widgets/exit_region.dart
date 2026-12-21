@@ -9,11 +9,12 @@ import '../core/country_strings.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
 import 'common.dart';
+import 'exit_region_explainer.dart';
 import 'usque_dialog.dart';
 
 String regionLabel(AppStrings strings, ExitRegionSettings? region) {
   if (region == null || !region.enabled) return strings.get('off');
-  if (region.automatic) return '${strings.countryName(region.country)} · Smart';
+  if (region.automatic) return strings.countryName(region.country);
   final helper = region.custom?.source.label ?? 'VPN Gate';
   return "${strings.get('region_manual')} · $helper";
 }
@@ -78,7 +79,8 @@ bool needsSmartRegionNotice(AppController app, ExitRegionSettings? next) =>
 
 /// What a region change must explain before it is saved. Changing only the
 /// country keeps the temporary transport already in effect, so it needs no
-/// confirmation of its own.
+/// confirmation of its own. The first Smart choice is explained separately by
+/// [RegionExplainer] in the same confirmation.
 List<String> regionChangeNotices(
   AppController app,
   UsqueProfile base,
@@ -94,7 +96,6 @@ List<String> regionChangeNotices(
     if (enabling && !scene && regionTransportChanges(s, base).isNotEmpty)
       regionRuntimeHint(s, base),
     if (enabled && next!.direct) s.get('region_direct_warning'),
-    if (!scene && needsSmartRegionNotice(app, next)) s.get('region_privacy'),
   ];
 }
 
@@ -150,8 +151,13 @@ Future<bool> applyQuickRegion(
   }
   final explainSmart = needsSmartRegionNotice(app, next);
   final notices = regionChangeNotices(app, base, next);
-  if (notices.isNotEmpty &&
-      !await confirmExitChange(context, s, notices.join('\n\n'))) {
+  if ((notices.isNotEmpty || explainSmart) &&
+      !await confirmExitChange(
+        context,
+        s,
+        notices.join('\n\n'),
+        explainSmart: explainSmart,
+      )) {
     return false;
   }
   if (!sameExitInputs(app.activeProfile, base) ||
@@ -165,17 +171,30 @@ Future<bool> applyQuickRegion(
   return app.saveNetwork(change.profile, changedFields: change.fields);
 }
 
+/// [explainSmart] adds the full explanation of how a region stays on WARP,
+/// shown the first time Smart is chosen.
 Future<bool> confirmExitChange(
   BuildContext context,
   AppStrings strings,
-  String message,
-) async {
+  String message, {
+  bool explainSmart = false,
+}) async {
   final result = await showDialog<bool>(
     context: context,
     builder: (context) => UsqueDialog(
       title: strings.get('region_title'),
       icon: LucideIcons.mapPin,
-      content: Text(message),
+      width: explainSmart ? 560 : 480,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (explainSmart)
+            RegionExplainer(strings: strings, collapsible: false),
+          if (explainSmart && message.isNotEmpty) const SizedBox(height: 16),
+          if (message.isNotEmpty) Text(message),
+        ],
+      ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
@@ -208,7 +227,7 @@ class ExitRegionEntry extends StatelessWidget {
     key: const ValueKey('exit-region-entry'),
     icon: LucideIcons.mapPin,
     title: strings.get('region_title'),
-    subtitle: profile.regionEnabled ? strings.get('region_transport') : null,
+    subtitle: strings.get('region_entry_hint'),
     value: regionLabel(strings, profile.exitRegion),
     onTap: onTap,
   );

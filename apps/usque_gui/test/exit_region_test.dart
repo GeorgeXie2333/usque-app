@@ -181,6 +181,30 @@ Future<void> _tap(WidgetTester tester, String key) async {
   await tester.pumpAndSettle();
 }
 
+String? _modeHint(WidgetTester tester) => tester
+    .widget<Text>(
+      find.descendant(
+        of: _key('region-mode-hint'),
+        matching: find.byType(Text),
+      ),
+    )
+    .data;
+
+/// Taps a quick picker row, scrolling the lazily built list to it first.
+Future<void> _pickRow(WidgetTester tester, String key) async {
+  await tester.scrollUntilVisible(
+    _key(key),
+    120,
+    scrollable: find
+        .ancestor(
+          of: _key('region-picker-default'),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+  await _tap(tester, key);
+}
+
 void main() {
   testWidgets(
     'manual helper editor waits for an explicit first VPN Gate download',
@@ -284,12 +308,19 @@ void main() {
           'JP',
         ].map((code) => ValueKey('region-country-$code')),
       );
-      expect(find.text('32'), findsOneWidget);
-      expect(find.text('19'), findsOneWidget);
+      // Each row counts the temporary servers that can set up the session;
+      // the sources name where they come from, not where traffic goes.
       expect(
-        find.textContaining('IPv6 · Proton VPN · VPN Gate'),
+        find.text(
+          'Temporary servers: 32 · Built-in IPv6 · Proton VPN · VPN Gate',
+        ),
         findsOneWidget,
       );
+      expect(
+        find.text('Temporary servers: 19 · Built-in IPv6 · Proton VPN'),
+        findsOneWidget,
+      );
+      expect(find.text('32'), findsNothing);
       expect(_key('region-country-CA'), findsNothing);
       expect(_key('region-country-QQ'), findsNothing);
       await tester.enterText(_key('region-search'), 'fi');
@@ -498,6 +529,50 @@ void main() {
   );
 
   testWidgets(
+    'a saved region folds the explanation and each mode shows only its own rows',
+    (tester) async {
+      final engine = _Engine()
+        ..countries = const [
+          VpnGateCountry(code: 'JP', count: 3, verifiedCount: 1),
+        ];
+      engine.storedProfiles = [
+        for (final profile in engine.storedProfiles)
+          profile.copyWith(exitRegion: _auto),
+      ];
+      final app = await pumpWorkflow(tester, engine);
+      app.engineCapabilities = _capabilities;
+      app.sharedNetwork = app.sharedNetwork.copyWith(exitRegion: _auto);
+      await tester.pumpWidget(
+        workflowHost(app, home: ExitRegionScreen(controller: app)),
+      );
+      await tester.pumpAndSettle();
+      expect(_key('region-explainer'), findsOneWidget);
+      expect(_key('region-explainer-details'), findsNothing);
+      await _tap(tester, 'region-explainer-toggle');
+      expect(_key('region-explainer-details'), findsOneWidget);
+      expect(find.text(app.strings.get('region_vs_speed')), findsOneWidget);
+
+      expect(_modeHint(tester), app.strings.get('region_mode_smart_hint'));
+      expect(_key('region-country'), findsOneWidget);
+      expect(_key('region-node'), findsNothing);
+      await _tap(tester, 'region-manual');
+      expect(_modeHint(tester), app.strings.get('region_mode_manual_hint'));
+      expect(_key('region-country'), findsNothing);
+      expect(_key('region-node'), findsOneWidget);
+      await _tap(tester, 'region-off');
+      expect(_modeHint(tester), app.strings.get('region_default_hint'));
+      expect(_key('region-country'), findsNothing);
+      expect(_key('region-node'), findsNothing);
+      expect(_key('region-apply'), findsOneWidget);
+      await _tap(tester, 'region-auto');
+      // Back to the saved choice: nothing to save.
+      expect(_key('region-apply'), findsNothing);
+      expect(engine.writes, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'older engines have no entry, current engines confirm before saving a region',
     (tester) async {
       final engine = _Engine();
@@ -509,6 +584,14 @@ void main() {
       app.engineCapabilities = _capabilities;
       await tester.pumpWidget(workflowHost(app));
       await tester.pumpAndSettle();
+      // The Proxy entry sets it apart from a chain proxy at a glance.
+      expect(
+        find.descendant(
+          of: _key('exit-region-entry'),
+          matching: find.text(app.strings.get('region_entry_hint')),
+        ),
+        findsOneWidget,
+      );
       await _tap(tester, 'exit-region-entry');
       await _tap(tester, 'region-auto');
       await _tap(tester, 'region-country');
@@ -803,15 +886,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(engine.refreshes, 0);
       expect(_key('region-auto'), findsNothing);
+      // Before any source exists, the page says what the sources are for.
+      expect(_key('region-explainer-details'), findsOneWidget);
+      expect(find.text(app.strings.get('region_entry_hint')), findsOneWidget);
       await _tap(tester, 'region-gate-setup');
+      expect(_modeHint(tester), app.strings.get('region_default_hint'));
       await _tap(tester, 'region-auto');
+      expect(_modeHint(tester), app.strings.get('region_mode_smart_hint'));
       await _tap(tester, 'region-country');
       expect(engine.refreshes, 1);
       expect(engine.polls, 2);
       expect(_key('region-country-US'), findsOneWidget);
       expect(_key('region-country-VN'), findsOneWidget);
-      expect(find.text('26'), findsOneWidget);
-      expect(find.text('15'), findsOneWidget);
+      expect(find.text('Temporary servers: 26 · VPN Gate'), findsOneWidget);
+      expect(find.text('Temporary servers: 15 · VPN Gate'), findsOneWidget);
       expect(_key('region-country-JP'), findsNothing);
       expect(_key('region-country-DE'), findsNothing);
       expect(find.byType(ListTile), findsNWidgets(2));
@@ -1295,6 +1383,144 @@ void main() {
     }
 
     testWidgets(
+      'switching country while connected names the new country until the new session is up',
+      (tester) async {
+        final engine = _Engine()..countries = countries;
+        final app = await home(tester, engine, region: _auto);
+        final japan = app.activeProfile;
+        // The running session applied Japan; the Engine keeps reporting it
+        // until a new session applies the saved country.
+        void applied() => app.networkSettings.accept(
+          NetworkSettingsState(
+            sourceEpoch: engine.settingsEpoch,
+            sequence: ++engine.settingsSequence,
+            sharedNetwork: app.sharedNetwork,
+            appliedProfile: japan,
+          ),
+        );
+        applied();
+        await show(
+          tester,
+          app,
+          const EngineSnapshot(
+            phase: ConnectionPhase.connected,
+            region: RegionStatus(
+              targetCountry: 'JP',
+              verifiedCountry: 'JP',
+              maxAttempts: 5,
+              attempts: 1,
+              source: 'proton',
+            ),
+          ),
+        );
+        expect(inLocation('Verified'), findsOneWidget);
+
+        await _tap(tester, 'home-exit-location');
+        // The note says what happens now, not "on the next connection".
+        expect(
+          tester.widget<Text>(_key('region-picker-note')).data,
+          app.strings.get('region_switch_connected'),
+        );
+        // How the exit works folds under one link in the picker.
+        expect(_key('region-explainer'), findsOneWidget);
+        expect(
+          find.text(app.strings.get('region_explain_title')),
+          findsOneWidget,
+        );
+        expect(_key('region-explainer-details'), findsNothing);
+        await _tap(tester, 'region-explainer-toggle');
+        expect(_key('region-explainer-details'), findsOneWidget);
+        expect(find.text(app.strings.get('region_vs_chain')), findsOneWidget);
+        await _tap(tester, 'region-explainer-toggle');
+        expect(_key('region-explainer-details'), findsNothing);
+
+        // The first Smart choice shows the whole explanation, unfolded.
+        await _tap(tester, 'region-pick-US');
+        expect(_key('region-confirm'), findsOneWidget);
+        final dialog = find.ancestor(
+          of: _key('region-confirm'),
+          matching: find.byType(Dialog),
+        );
+        expect(
+          find.descendant(
+            of: dialog,
+            matching: _key('region-explainer-details'),
+          ),
+          findsOneWidget,
+        );
+        expect(_key('region-explainer-toggle'), findsNothing);
+        await _tap(tester, 'region-confirm');
+        expect(
+          engine.storedProfiles.first.exitRegion,
+          const ExitRegionSettings(country: 'US'),
+        );
+
+        // The engine reports the replaced session until the new one is up.
+        applied();
+        expect(
+          app.networkSettings.state?.appliedProfile?.exitRegion?.country,
+          'JP',
+        );
+        for (final region in const [
+          null,
+          // A status left from the replaced session.
+          RegionStatus(
+            targetCountry: 'JP',
+            verifiedCountry: 'JP',
+            maxAttempts: 5,
+            attempts: 1,
+            source: 'proton',
+          ),
+          RegionStatus(
+            searching: true,
+            targetCountry: 'US',
+            attempts: 1,
+            maxAttempts: 5,
+          ),
+        ]) {
+          await show(
+            tester,
+            app,
+            EngineSnapshot(phase: ConnectionPhase.reconnecting, region: region),
+          );
+          expect(inLocation('Finding an exit in United States'), findsOne);
+          expect(inLocation('Japan'), findsNothing);
+          expect(
+            tester
+                .widget<CountryFlag>(
+                  find.descendant(
+                    of: _key('home-exit-location'),
+                    matching: find.byType(CountryFlag),
+                  ),
+                )
+                .countryCode,
+            'US',
+          );
+        }
+        // A round already under way names its own target.
+        await show(
+          tester,
+          app,
+          const EngineSnapshot(
+            phase: ConnectionPhase.connectingH3,
+            region: RegionStatus(
+              searching: true,
+              targetCountry: 'DE',
+              attempts: 1,
+              maxAttempts: 5,
+            ),
+          ),
+        );
+        expect(inLocation('Finding an exit in Germany'), findsOne);
+        await show(tester, app, const EngineSnapshot());
+        expect(inLocation('Next connection'), findsOne);
+        expect(inLocation('United States'), findsOne);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
       'picker replaces a chain only after confirmation and stays read-only while connecting',
       (tester) async {
         final engine = _Engine()..countries = countries;
@@ -1315,7 +1541,7 @@ void main() {
           contains(app.strings.get('region_switch_chain')),
         );
         expect(_key('region-picker-current'), findsOneWidget);
-        await _tap(tester, 'region-pick-DE');
+        await _pickRow(tester, 'region-pick-DE');
         expect(find.textContaining(replaceChainHint(app.strings)), findsOne);
         // HTTP/3 needs no temporary transport explanation.
         expect(
@@ -1341,6 +1567,8 @@ void main() {
         );
         await _tap(tester, 'home-exit-location');
         expect(_key('region-picker-locked'), findsOneWidget);
+        // Nothing can be chosen, so no note describes what a choice does.
+        expect(_key('region-picker-note'), findsNothing);
         await tester.tap(_key('region-pick-JP'));
         await tester.pumpAndSettle();
         expect(engine.writes, writes);
@@ -1442,17 +1670,26 @@ void main() {
         await tester.pumpAndSettle();
         await _tap(tester, 'region-manual');
         await _tap(tester, 'region-apply');
+        // The page explains every mode; the confirmation of a manual server
+        // carries no country disclosure.
         expect(
-          find.textContaining(app.strings.get('region_privacy')),
+          find.descendant(
+            of: find.ancestor(
+              of: _key('region-confirm'),
+              matching: find.byType(Dialog),
+            ),
+            matching: find.textContaining(app.strings.get('region_privacy')),
+          ),
           findsNothing,
         );
+        expect(_key('region-explainer-details'), findsOneWidget);
         await _tap(tester, 'region-confirm');
         expect(engine.storedProfiles.first.exitRegion, _custom);
         expect(app.regionNoticeSeen, isFalse);
         await tester.pumpWidget(workflowHost(app));
         await tester.pumpAndSettle();
         await _tap(tester, 'home-exit-location');
-        await _tap(tester, 'region-pick-JP');
+        await _pickRow(tester, 'region-pick-JP');
         expect(
           find.textContaining(app.strings.get('region_privacy')),
           findsOneWidget,

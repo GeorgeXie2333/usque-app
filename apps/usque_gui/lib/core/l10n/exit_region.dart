@@ -4,8 +4,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_title': "WARP exit region",
     'region_intro':
         "Temporary servers help WARP connect, then disconnect. Your routing rules stay in effect.",
-    'region_strict':
-        "If the region cannot be verified, the connection stops. Existing routing rules still apply.",
     'region_transport':
         "Temporarily use one HTTP/3 CONNECT-IP connection. Your saved settings stay intact.",
     'region_dns': "Resolve through WARP",
@@ -13,7 +11,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Temporary server",
     'region_manual': "Choose server",
     'region_automatic':
-        "Smart tries available IPv6 presets, Proton VPN and VPN Gate in parallel. The first connection verified in the selected region wins. Up to 5 servers in 120 seconds.",
+        "Tries available built-in IPv6, Proton VPN and VPN Gate servers in parallel and keeps the first connection verified in the chosen country. Up to 5 servers in 120 seconds.",
     'region_direct': "Connect directly to this server",
     'region_direct_warning':
         "The server can see your network address. Leave this off to connect through MASQUE.",
@@ -36,18 +34,17 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Server region at setup",
     'region_mode': "Exit",
     'region_default': "Default (no region)",
-    'region_default_hint': "WARP chooses a nearby exit.",
+    'region_default_hint':
+        "WARP assigns an exit based on your network location. No temporary servers are used.",
     'region_home_default': "Default exit",
-    'region_smart': "Country or region (Smart)",
-    'region_manual_mode': "Choose a server (advanced)",
     'region_current': "Current exit",
     'region_via': "Connected through {source}",
     'region_recent': "Recent",
     'region_all': "All countries and regions",
     'region_none_now': "No servers available right now",
     'region_switch_connected':
-        "Switching rebuilds the connection. WARP traffic pauses for up to 2 minutes, and the connection stops if the region cannot be verified.",
-    'region_switch_idle': "Takes effect the next time you connect.",
+        "Choosing reconnects right away. For a country, finding and verifying the exit takes up to 2 minutes and pauses WARP traffic. If it cannot be verified, the connection stops.",
+    'region_switch_idle': "Your choice is saved now and used when you connect.",
     'region_switch_chain':
         "Choosing a region turns off the chain proxy. Its settings are kept.",
     'region_more': "More options",
@@ -65,20 +62,47 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Choose another region",
     'region_clear_retry': "Use default exit and reconnect",
     'region_privacy':
-        "Smart may contact Proton VPN and volunteer VPN Gate servers at the same time, even when another source wins.",
+        "Choosing a country may contact Proton VPN and volunteer VPN Gate servers at the same time, even when another source is used.",
     'region_chain_hint': "Turning this on turns off WARP exit region",
+    'region_explain_title':
+        "Direct to Cloudflare WARP, exiting in the country you choose",
+    'region_explain_summary':
+        "Temporary servers only help set up the connection, then disconnect. They never carry your traffic.",
+    'region_explain_more': "How it works",
+    'region_step_setup':
+        "A temporary server (built-in IPv6, Proton VPN or VPN Gate) opens the WARP connection, so Cloudflare assigns an exit in that country.",
+    'region_step_migrate':
+        "After the exit country is verified, the same WARP connection moves back to your network and talks to Cloudflare's official endpoint directly.",
+    'region_step_release':
+        "The temporary server is then disconnected. From then on, your traffic only goes through WARP.",
+    'region_vs_chain': "Compared with a chain proxy",
+    'region_vs_speed':
+        "Faster, with lower latency: no third-party server relays your traffic.",
+    'region_vs_privacy':
+        "More private: temporary servers are reached through WARP by default, so they never see your real IP or your later traffic.",
+    'region_vs_security':
+        "Safer: your traffic leaves through Cloudflare WARP, not through a third-party server.",
+    'region_servers_count': "Temporary servers: {n}",
+    'region_ipv6': "Built-in IPv6",
+    'region_entry_hint': "Stays on WARP and only changes the exit country",
+    'region_mode_off': "Default",
+    'region_mode_smart': "Country",
+    'region_mode_manual': "Server",
+    'region_mode_smart_hint':
+        "Temporary servers open WARP in the chosen country. Once the exit is verified, WARP connects directly. If it cannot be verified, the connection stops. Existing routing rules still apply.",
+    'region_mode_manual_hint':
+        "Advanced: always use one temporary server to open WARP, without choosing a country. Only the server's location at setup is shown; the final WARP exit may be elsewhere.",
   },
   'zh_CN': {
     'region_title': "WARP 出口地区",
     'region_intro': "辅助节点只在建立 WARP 连接时使用，连接迁移后即断开。原有分流规则继续生效。",
-    'region_strict': "无法确认目标地区时停止连接。现有分流规则继续生效。",
     'region_transport': "地区模式临时使用一条 HTTP/3 CONNECT-IP 连接，保留原设置。",
     'region_dns': "通过 WARP 解析",
     'region_choose': "选择国家或地区",
     'region_helper': "辅助节点",
     'region_manual': "手动指定",
     'region_automatic':
-        "Smart 同时尝试可用的内置 IPv6、Proton VPN 和 VPN Gate，保留迁移后最先通过地区核验的连接。每轮最多 5 个节点，最长 120 秒。",
+        "同时尝试可用的内置 IPv6、Proton VPN 和 VPN Gate 辅助节点，保留最先通过地区核验的连接。每轮最多 5 个节点，最长 120 秒。",
     'region_direct': "直连此节点",
     'region_direct_warning': "直连时节点能看到本机网络地址。关闭此项可通过 MASQUE 连接。",
     'region_socks': "SOCKS5 需要支持 UDP。本机代理可填写 localhost。SOCKS5 密码以明文发送。",
@@ -96,17 +120,16 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "辅助节点地区（建连时）",
     'region_mode': "出口",
     'region_default': "默认（不指定地区）",
-    'region_default_hint': "由 WARP 就近分配出口。",
+    'region_default_hint': "WARP 按你的网络位置分配出口，不使用辅助节点。",
     'region_home_default': "默认出口",
-    'region_smart': "指定国家或地区（Smart）",
-    'region_manual_mode': "手动指定辅助节点（高级）",
     'region_current': "当前出口",
     'region_via': "经 {source} 建立",
     'region_recent': "最近使用",
     'region_all': "全部国家和地区",
     'region_none_now': "暂无可用节点",
-    'region_switch_connected': "切换会重建连接，WARP 流量最多暂停约 2 分钟；无法核验地区时会断开连接。",
-    'region_switch_idle': "下次连接时生效。",
+    'region_switch_connected':
+        "选择后会立即重新连接。指定国家时，寻找并核验出口最长约 2 分钟，期间暂停 WARP 流量；无法核验时断开连接。",
+    'region_switch_idle': "选择后立即保存，连接时使用。",
     'region_switch_chain': "选择地区会关闭链式代理，其设置会保留。",
     'region_more': "更多选项",
     'region_more_hint': "手动指定辅助节点或管理辅助节点来源",
@@ -121,20 +144,40 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_geoip': "IP 库可能显示为{country}，部分网站会按此识别。",
     'region_change': "换个地区",
     'region_clear_retry': "改用默认出口并重连",
-    'region_privacy': "Smart 可能同时联系 Proton VPN 和 VPN Gate 志愿者节点，即使最终由其他来源建立连接。",
+    'region_privacy': "按国家选择时，可能同时联系 Proton VPN 和 VPN Gate 志愿者节点，即使最终使用的是其他来源。",
     'region_chain_hint': "开启后将关闭 WARP 出口地区",
+    'region_explain_title': "直连 Cloudflare WARP，出口位于所选国家",
+    'region_explain_summary': "辅助节点只帮忙建立连接，随后断开，不转发你的流量。",
+    'region_explain_more': "工作原理",
+    'region_step_setup':
+        "先借助辅助节点（内置 IPv6、Proton VPN 或 VPN Gate）建立 WARP 连接，使 Cloudflare 分配该国家的出口。",
+    'region_step_migrate': "核验出口国家后，同一条 WARP 连接迁回你的网络，直连 Cloudflare 官方端点。",
+    'region_step_release': "辅助节点随即断开，此后流量只经过 WARP。",
+    'region_vs_chain': "与链式代理相比",
+    'region_vs_speed': "更快、延迟更低：没有第三方节点转发你的流量。",
+    'region_vs_privacy': "更私密：辅助节点默认经 WARP 访问，看不到你的真实 IP，也接触不到之后的流量。",
+    'region_vs_security': "更安全：流量从 Cloudflare WARP 出口离开，而不是第三方节点。",
+    'region_servers_count': "辅助节点 {n} 个",
+    'region_ipv6': "内置 IPv6",
+    'region_entry_hint': "仍走 WARP，只更换出口国家",
+    'region_mode_off': "默认",
+    'region_mode_smart': "按国家",
+    'region_mode_manual': "指定节点",
+    'region_mode_smart_hint':
+        "借助辅助节点在所选国家建立 WARP 连接，核验出口后直连。无法核验时停止连接，现有分流规则继续生效。",
+    'region_mode_manual_hint':
+        "高级：固定用一个辅助节点建立 WARP 连接，不指定国家。只显示建连时节点的实测地区，最终出口可能在别处。",
   },
   'zh_TW': {
     'region_title': "WARP 出口地區",
     'region_intro': "輔助節點只在建立 WARP 連線時使用，連線遷移後即中斷。原有分流規則繼續生效。",
-    'region_strict': "無法確認目標地區時停止連線。現有分流規則繼續生效。",
     'region_transport': "地區模式暫時使用一條 HTTP/3 CONNECT-IP 連線，保留原設定。",
     'region_dns': "透過 WARP 解析",
     'region_choose': "選擇國家或地區",
     'region_helper': "輔助節點",
     'region_manual': "手動指定",
     'region_automatic':
-        "Smart 會同時嘗試可用的內建 IPv6、Proton VPN 和 VPN Gate，保留遷移後最先通過地區驗證的連線。每輪最多 5 個節點，最長 120 秒。",
+        "同時嘗試可用的內建 IPv6、Proton VPN 和 VPN Gate 輔助節點，保留最先通過地區驗證的連線。每輪最多 5 個節點，最長 120 秒。",
     'region_direct': "直接連線至此節點",
     'region_direct_warning': "直接連線時，節點能看到您的網路位址。關閉此選項可透過 MASQUE 連線。",
     'region_socks': "SOCKS5 需支援 UDP。本機代理可填寫 localhost。SOCKS5 密碼以明文傳送。",
@@ -152,17 +195,16 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "輔助節點地區（連線時）",
     'region_mode': "出口",
     'region_default': "預設（不指定地區）",
-    'region_default_hint': "由 WARP 就近分配出口。",
+    'region_default_hint': "WARP 依你的網路位置分配出口，不使用輔助節點。",
     'region_home_default': "預設出口",
-    'region_smart': "指定國家或地區（Smart）",
-    'region_manual_mode': "手動指定輔助節點（進階）",
     'region_current': "目前出口",
     'region_via': "經 {source} 建立",
     'region_recent': "最近使用",
     'region_all': "所有國家和地區",
     'region_none_now': "目前沒有可用節點",
-    'region_switch_connected': "切換會重建連線，WARP 流量最多暫停約 2 分鐘；無法驗證地區時會中斷連線。",
-    'region_switch_idle': "下次連線時生效。",
+    'region_switch_connected':
+        "選擇後會立即重新連線。指定國家時，尋找並驗證出口最長約 2 分鐘，期間暫停 WARP 流量；無法驗證時中斷連線。",
+    'region_switch_idle': "選擇後立即儲存，連線時使用。",
     'region_switch_chain': "選擇地區會關閉鏈式代理，其設定會保留。",
     'region_more': "更多選項",
     'region_more_hint': "手動指定輔助節點或管理輔助節點來源",
@@ -177,20 +219,40 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_geoip': "IP 資料庫可能顯示為{country}，部分網站會依此判斷。",
     'region_change': "換個地區",
     'region_clear_retry': "改用預設出口並重新連線",
-    'region_privacy': "Smart 可能同時聯絡 Proton VPN 和 VPN Gate 志願者節點，即使最後由其他來源建立連線。",
+    'region_privacy': "按國家選擇時，可能同時聯絡 Proton VPN 和 VPN Gate 志願者節點，即使最後使用的是其他來源。",
     'region_chain_hint': "開啟後將關閉 WARP 出口地區",
+    'region_explain_title': "直連 Cloudflare WARP，出口位於所選國家",
+    'region_explain_summary': "輔助節點只協助建立連線，隨後中斷，不轉送你的流量。",
+    'region_explain_more': "運作方式",
+    'region_step_setup':
+        "先透過輔助節點（內建 IPv6、Proton VPN 或 VPN Gate）建立 WARP 連線，讓 Cloudflare 分配該國家的出口。",
+    'region_step_migrate': "驗證出口國家後，同一條 WARP 連線遷回你的網路，直連 Cloudflare 官方端點。",
+    'region_step_release': "輔助節點隨即中斷，之後的流量只經過 WARP。",
+    'region_vs_chain': "與鏈式代理相比",
+    'region_vs_speed': "更快、延遲更低：沒有第三方節點轉送你的流量。",
+    'region_vs_privacy': "更私密：輔助節點預設透過 WARP 存取，看不到你的真實 IP，也接觸不到之後的流量。",
+    'region_vs_security': "更安全：流量從 Cloudflare WARP 出口離開，而不是第三方節點。",
+    'region_servers_count': "輔助節點 {n} 個",
+    'region_ipv6': "內建 IPv6",
+    'region_entry_hint': "仍走 WARP，只更換出口國家",
+    'region_mode_off': "預設",
+    'region_mode_smart': "按國家",
+    'region_mode_manual': "指定節點",
+    'region_mode_smart_hint':
+        "透過輔助節點在所選國家建立 WARP 連線，驗證出口後直連。無法驗證時停止連線，現有分流規則繼續生效。",
+    'region_mode_manual_hint':
+        "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能在別處。",
   },
   'zh_HK': {
     'region_title': "WARP 出口地區",
     'region_intro': "輔助節點只在建立 WARP 連線時使用，連線轉移後便會中斷。原有分流規則繼續生效。",
-    'region_strict': "未能確認目標地區時會停止連線。現有分流規則繼續生效。",
     'region_transport': "地區模式暫時使用一條 HTTP/3 CONNECT-IP 連線，保留原有設定。",
     'region_dns': "經 WARP 解析",
     'region_choose': "選擇國家或地區",
     'region_helper': "輔助節點",
     'region_manual': "手動指定",
     'region_automatic':
-        "Smart 同時嘗試可用的內置 IPv6、Proton VPN 和 VPN Gate，保留轉移後最先通過地區驗證的連線。每輪最多 5 個節點，最長 120 秒。",
+        "同時嘗試可用的內置 IPv6、Proton VPN 和 VPN Gate 輔助節點，保留最先通過地區驗證的連線。每輪最多 5 個節點，最長 120 秒。",
     'region_direct': "直接連接此節點",
     'region_direct_warning': "直接連線時節點可看到你的網絡位址。關閉此選項可經 MASQUE 連線。",
     'region_socks': "SOCKS5 須支援 UDP。本機代理可填寫 localhost。SOCKS5 密碼以明文傳送。",
@@ -208,17 +270,16 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "輔助節點地區（連線時）",
     'region_mode': "出口",
     'region_default': "預設（不指定地區）",
-    'region_default_hint': "由 WARP 就近分配出口。",
+    'region_default_hint': "WARP 按你的網絡位置分配出口，不使用輔助節點。",
     'region_home_default': "預設出口",
-    'region_smart': "指定國家或地區（Smart）",
-    'region_manual_mode': "手動指定輔助節點（進階）",
     'region_current': "目前出口",
     'region_via': "經 {source} 建立",
     'region_recent': "最近使用",
     'region_all': "所有國家和地區",
     'region_none_now': "暫時沒有可用節點",
-    'region_switch_connected': "切換會重建連線，WARP 流量最多暫停約 2 分鐘；未能驗證地區時會中斷連線。",
-    'region_switch_idle': "下次連線時生效。",
+    'region_switch_connected':
+        "選擇後會立即重新連線。指定國家時，尋找及驗證出口最長約 2 分鐘，期間暫停 WARP 流量；未能驗證時中斷連線。",
+    'region_switch_idle': "選擇後立即儲存，連線時使用。",
     'region_switch_chain': "選擇地區會關閉鏈式代理，其設定會保留。",
     'region_more': "更多選項",
     'region_more_hint': "手動指定輔助節點或管理輔助節點來源",
@@ -233,20 +294,40 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_geoip': "IP 資料庫可能顯示為{country}，部分網站會據此判斷。",
     'region_change': "換個地區",
     'region_clear_retry': "改用預設出口並重新連線",
-    'region_privacy': "Smart 可能同時聯絡 Proton VPN 及 VPN Gate 義工節點，即使最後由其他來源建立連線。",
+    'region_privacy': "按國家選擇時，可能同時聯絡 Proton VPN 及 VPN Gate 義工節點，即使最後使用的是其他來源。",
     'region_chain_hint': "開啟後將關閉 WARP 出口地區",
+    'region_explain_title': "直連 Cloudflare WARP，出口位於所選國家",
+    'region_explain_summary': "輔助節點只協助建立連線，隨後中斷，不會轉送你的流量。",
+    'region_explain_more': "運作方式",
+    'region_step_setup':
+        "先經輔助節點（內置 IPv6、Proton VPN 或 VPN Gate）建立 WARP 連線，令 Cloudflare 分配該國家的出口。",
+    'region_step_migrate': "驗證出口國家後，同一條 WARP 連線轉回你的網絡，直連 Cloudflare 官方端點。",
+    'region_step_release': "輔助節點隨即中斷，之後的流量只經 WARP。",
+    'region_vs_chain': "與鏈式代理相比",
+    'region_vs_speed': "更快、延遲更低：沒有第三方節點轉送你的流量。",
+    'region_vs_privacy': "更私密：輔助節點預設經 WARP 連接，看不到你的真實 IP，亦接觸不到之後的流量。",
+    'region_vs_security': "更安全：流量經 Cloudflare WARP 出口離開，而非第三方節點。",
+    'region_servers_count': "輔助節點 {n} 個",
+    'region_ipv6': "內置 IPv6",
+    'region_entry_hint': "仍經 WARP，只更換出口國家",
+    'region_mode_off': "預設",
+    'region_mode_smart': "按國家",
+    'region_mode_manual': "指定節點",
+    'region_mode_smart_hint':
+        "經輔助節點在所選國家建立 WARP 連線，驗證出口後直連。未能驗證時停止連線，現有分流規則繼續生效。",
+    'region_mode_manual_hint':
+        "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能在別處。",
   },
   'ja': {
     'region_title': "WARP の出口地域",
     'region_intro': "一時サーバーは WARP 接続の確立後に切断されます。既存のルーティング規則は維持されます。",
-    'region_strict': "地域を確認できない場合は接続を停止します。既存のルーティング規則は維持されます。",
     'region_transport': "一時的に HTTP/3 CONNECT-IP 接続を 1 本使用します。保存済みの設定は維持されます。",
     'region_dns': "WARP 経由で名前解決",
     'region_choose': "国または地域を選択",
     'region_helper': "一時サーバー",
     'region_manual': "手動で選択",
     'region_automatic':
-        "Smart は利用可能な内蔵 IPv6、Proton VPN、VPN Gate を同時に試し、移行後に指定地域を最初に確認できた接続を使います。120 秒以内に最大 5 台を試します。",
+        "利用可能な内蔵 IPv6、Proton VPN、VPN Gate の一時サーバーを同時に試し、選んだ国を最初に確認できた接続を使います。120 秒以内に最大 5 台を試します。",
     'region_direct': "このサーバーに直接接続",
     'region_direct_warning':
         "直接接続するとサーバーにネットワークアドレスが伝わります。オフにすると MASQUE を経由します。",
@@ -267,18 +348,16 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "接続時のサーバー地域",
     'region_mode': "出口",
     'region_default': "既定（地域を指定しない）",
-    'region_default_hint': "WARP が近くの出口を選びます。",
+    'region_default_hint': "WARP がネットワークの場所に応じて出口を割り当てます。一時サーバーは使いません。",
     'region_home_default': "既定の出口",
-    'region_smart': "国または地域を指定（Smart）",
-    'region_manual_mode': "サーバーを手動で選択（詳細）",
     'region_current': "現在の出口",
     'region_via': "{source} 経由で接続",
     'region_recent': "最近使用",
     'region_all': "すべての国と地域",
     'region_none_now': "現在利用できるサーバーはありません",
     'region_switch_connected':
-        "切り替えると接続を作り直します。WARP の通信は最大約 2 分間止まり、地域を確認できない場合は接続を停止します。",
-    'region_switch_idle': "次回の接続から適用されます。",
+        "選ぶとすぐに再接続します。国を指定した場合、出口の検索と確認に最大約 2 分かかり、その間 WARP の通信は止まります。確認できない場合は接続を停止します。",
+    'region_switch_idle': "選択はすぐに保存され、接続時に使われます。",
     'region_switch_chain': "地域を選ぶとチェーンプロキシはオフになります。その設定は保持されます。",
     'region_more': "その他のオプション",
     'region_more_hint': "サーバーを指定するか、サーバーの提供元を管理します",
@@ -294,20 +373,42 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "別の地域を選ぶ",
     'region_clear_retry': "既定の出口で再接続",
     'region_privacy':
-        "Smart は Proton VPN と VPN Gate のボランティアサーバーに同時に接続することがあります。最終的に別の提供元が使われた場合も同様です。",
+        "国で指定すると、最終的に別の提供元が使われる場合でも、Proton VPN と VPN Gate のボランティアサーバーに同時に接続することがあります。",
     'region_chain_hint': "オンにすると WARP の出口地域はオフになります",
+    'region_explain_title': "WARP に直接接続、出口は選んだ国に",
+    'region_explain_summary': "一時サーバーは接続の確立を手伝うだけで、その後切断されます。通信を中継することはありません。",
+    'region_explain_more': "仕組み",
+    'region_step_setup':
+        "一時サーバー（内蔵 IPv6、Proton VPN、VPN Gate）を経由して WARP 接続を開き、Cloudflare にその国の出口を割り当てさせます。",
+    'region_step_migrate':
+        "出口の国を確認したら、同じ WARP 接続をお使いのネットワークに戻し、Cloudflare の公式エンドポイントへ直接接続します。",
+    'region_step_release': "一時サーバーはすぐに切断され、以降の通信は WARP だけを通ります。",
+    'region_vs_chain': "チェーンプロキシとの違い",
+    'region_vs_speed': "高速・低遅延：第三者のサーバーが通信を中継しません。",
+    'region_vs_privacy':
+        "プライバシー：一時サーバーには既定で WARP 経由で接続するため、実際の IP やその後の通信は見えません。",
+    'region_vs_security': "安全性：通信は第三者のサーバーではなく Cloudflare WARP から出ていきます。",
+    'region_servers_count': "一時サーバー {n} 台",
+    'region_ipv6': "内蔵 IPv6",
+    'region_entry_hint': "WARP のまま出口の国だけを変更",
+    'region_mode_off': "既定",
+    'region_mode_smart': "国で指定",
+    'region_mode_manual': "サーバー指定",
+    'region_mode_smart_hint':
+        "一時サーバーを使って選んだ国で WARP 接続を開き、出口を確認してから直接接続します。確認できない場合は接続を停止します。既存のルーティング規則は維持されます。",
+    'region_mode_manual_hint':
+        "詳細設定：国を選ばず、特定の一時サーバーで WARP 接続を開きます。表示されるのは接続時に確認したサーバーの地域のみで、最終的な出口は別の地域になる場合があります。",
   },
   'ko': {
     'region_title': "WARP 출구 지역",
     'region_intro': "임시 서버는 WARP 연결이 설정되면 해제됩니다. 기존 라우팅 규칙은 유지됩니다.",
-    'region_strict': "지역을 확인할 수 없으면 연결을 중지합니다. 기존 라우팅 규칙은 유지됩니다.",
     'region_transport': "HTTP/3 CONNECT-IP 연결 하나를 임시로 사용합니다. 저장된 설정은 유지됩니다.",
     'region_dns': "WARP를 통해 확인",
     'region_choose': "국가 또는 지역 선택",
     'region_helper': "임시 서버",
     'region_manual': "수동 선택",
     'region_automatic':
-        "Smart는 사용 가능한 내장 IPv6, Proton VPN, VPN Gate를 동시에 시도하고 이전 후 선택한 지역이 가장 먼저 확인된 연결을 사용합니다. 120초 이내에 최대 5개 서버를 시도합니다.",
+        "사용 가능한 내장 IPv6, Proton VPN, VPN Gate 임시 서버를 동시에 시도하고 선택한 국가가 가장 먼저 확인된 연결을 사용합니다. 120초 이내에 최대 5개 서버를 시도합니다.",
     'region_direct': "이 서버에 직접 연결",
     'region_direct_warning': "직접 연결하면 서버에 네트워크 주소가 노출됩니다. 끄면 MASQUE를 사용합니다.",
     'region_socks':
@@ -327,18 +428,16 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "연결 시 서버 지역",
     'region_mode': "출구",
     'region_default': "기본값(지역 지정 안 함)",
-    'region_default_hint': "WARP가 가까운 출구를 선택합니다.",
+    'region_default_hint': "WARP가 네트워크 위치에 따라 출구를 할당합니다. 임시 서버는 사용하지 않습니다.",
     'region_home_default': "기본 출구",
-    'region_smart': "국가 또는 지역 지정(Smart)",
-    'region_manual_mode': "서버 수동 선택(고급)",
     'region_current': "현재 출구",
     'region_via': "연결 경로: {source}",
     'region_recent': "최근 사용",
     'region_all': "모든 국가 및 지역",
     'region_none_now': "현재 사용 가능한 서버 없음",
     'region_switch_connected':
-        "전환하면 연결을 다시 만듭니다. WARP 트래픽이 최대 약 2분간 멈추며, 지역을 확인할 수 없으면 연결이 중지됩니다.",
-    'region_switch_idle': "다음 연결부터 적용됩니다.",
+        "선택하면 바로 다시 연결합니다. 국가를 지정하면 출구를 찾고 확인하는 데 최대 약 2분이 걸리며 그동안 WARP 트래픽이 멈춥니다. 확인할 수 없으면 연결이 중지됩니다.",
+    'region_switch_idle': "선택은 바로 저장되며 연결할 때 사용됩니다.",
     'region_switch_chain': "지역을 선택하면 체인 프록시가 꺼집니다. 설정은 유지됩니다.",
     'region_more': "추가 옵션",
     'region_more_hint': "특정 서버를 지정하거나 서버 출처를 관리합니다",
@@ -354,15 +453,36 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "다른 지역 선택",
     'region_clear_retry': "기본 출구로 다시 연결",
     'region_privacy':
-        "Smart는 다른 출처가 최종 선택되더라도 Proton VPN과 VPN Gate 자원봉사 서버에 동시에 연결할 수 있습니다.",
+        "국가를 지정하면 최종적으로 다른 출처가 사용되더라도 Proton VPN과 VPN Gate 자원봉사 서버에 동시에 연결할 수 있습니다.",
     'region_chain_hint': "켜면 WARP 출구 지역이 꺼집니다",
+    'region_explain_title': "Cloudflare WARP에 직접 연결, 선택한 국가에서 출구",
+    'region_explain_summary': "임시 서버는 연결 설정만 돕고 곧 끊어지며 트래픽을 중계하지 않습니다.",
+    'region_explain_more': "작동 방식",
+    'region_step_setup':
+        "임시 서버(내장 IPv6, Proton VPN 또는 VPN Gate)를 통해 WARP 연결을 열어 Cloudflare가 해당 국가의 출구를 할당하게 합니다.",
+    'region_step_migrate':
+        "출구 국가를 확인한 뒤 같은 WARP 연결을 내 네트워크로 옮겨 Cloudflare 공식 엔드포인트에 직접 연결합니다.",
+    'region_step_release': "임시 서버는 바로 끊어지고, 이후 트래픽은 WARP만 거칩니다.",
+    'region_vs_chain': "체인 프록시와 비교",
+    'region_vs_speed': "더 빠르고 지연이 낮음: 제3자 서버가 트래픽을 중계하지 않습니다.",
+    'region_vs_privacy':
+        "개인 정보 보호 강화: 임시 서버에는 기본적으로 WARP를 통해 접속하므로 실제 IP와 이후 트래픽을 볼 수 없습니다.",
+    'region_vs_security': "더 안전함: 트래픽이 제3자 서버가 아닌 Cloudflare WARP에서 나갑니다.",
+    'region_servers_count': "임시 서버 {n}개",
+    'region_ipv6': "내장 IPv6",
+    'region_entry_hint': "WARP를 유지한 채 출구 국가만 변경",
+    'region_mode_off': "기본",
+    'region_mode_smart': "국가 지정",
+    'region_mode_manual': "서버 지정",
+    'region_mode_smart_hint':
+        "임시 서버로 선택한 국가에서 WARP 연결을 열고 출구를 확인한 뒤 직접 연결합니다. 확인할 수 없으면 연결이 중지되며 기존 라우팅 규칙은 유지됩니다.",
+    'region_mode_manual_hint':
+        "고급: 국가를 지정하지 않고 특정 임시 서버 하나로 WARP 연결을 엽니다. 연결 시 측정한 서버 위치만 표시되며 최종 출구는 다를 수 있습니다.",
   },
   'es': {
     'region_title': "Región de salida de WARP",
     'region_intro':
         "Los servidores temporales se desconectan tras establecer la conexión WARP. Se mantienen las reglas de enrutamiento.",
-    'region_strict':
-        "La conexión se detiene si no se verifica la región. Se conservan las reglas de enrutamiento.",
     'region_transport':
         "Se usa temporalmente una conexión HTTP/3 CONNECT-IP. Se conservan los ajustes guardados.",
     'region_dns': "Resolver a través de WARP",
@@ -370,7 +490,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Servidor temporal",
     'region_manual': "Elegir servidor",
     'region_automatic':
-        "Smart prueba en paralelo las opciones de IPv6 integradas, Proton VPN y VPN Gate. Usa la primera conexión verificada en la región elegida. Hasta 5 servidores en 120 segundos.",
+        "Prueba en paralelo los servidores IPv6 integrados, Proton VPN y VPN Gate disponibles y conserva la primera conexión verificada en el país elegido. Hasta 5 servidores en 120 segundos.",
     'region_direct': "Conectar directamente con este servidor",
     'region_direct_warning':
         "El servidor verá tu dirección de red. Desactiva esta opción para usar MASQUE.",
@@ -393,18 +513,17 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Región del servidor al conectar",
     'region_mode': "Salida",
     'region_default': "Predeterminada (sin región)",
-    'region_default_hint': "WARP elige una salida cercana.",
+    'region_default_hint':
+        "WARP asigna una salida según la ubicación de tu red. No se usan servidores temporales.",
     'region_home_default': "Salida predeterminada",
-    'region_smart': "País o región (Smart)",
-    'region_manual_mode': "Elegir servidor (avanzado)",
     'region_current': "Salida actual",
     'region_via': "Conectado a través de {source}",
     'region_recent': "Recientes",
     'region_all': "Todos los países y regiones",
     'region_none_now': "No hay servidores disponibles ahora",
     'region_switch_connected':
-        "Al cambiar se reconstruye la conexión. El tráfico de WARP se detiene hasta 2 minutos y la conexión se interrumpe si no se puede verificar la región.",
-    'region_switch_idle': "Se aplicará la próxima vez que te conectes.",
+        "Al elegir se vuelve a conectar de inmediato. Para un país, buscar y verificar la salida tarda hasta 2 minutos y pausa el tráfico de WARP. Si no se puede verificar, la conexión se detiene.",
+    'region_switch_idle': "Tu elección se guarda ahora y se usa al conectarte.",
     'region_switch_chain':
         "Elegir una región desactiva el proxy en cadena. Su configuración se conserva.",
     'region_more': "Más opciones",
@@ -424,16 +543,42 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Elegir otra región",
     'region_clear_retry': "Usar la salida predeterminada y reconectar",
     'region_privacy':
-        "Smart puede contactar a la vez con Proton VPN y con servidores voluntarios de VPN Gate, aunque al final gane otra fuente.",
+        "Al elegir un país, se puede contactar a la vez con Proton VPN y con servidores voluntarios de VPN Gate, aunque al final se use otra fuente.",
     'region_chain_hint':
         "Al activarlo se desactiva la región de salida de WARP",
+    'region_explain_title':
+        "Directo a Cloudflare WARP, con salida en el país que elijas",
+    'region_explain_summary':
+        "Los servidores temporales solo ayudan a establecer la conexión y luego se desconectan. Nunca transportan tu tráfico.",
+    'region_explain_more': "Cómo funciona",
+    'region_step_setup':
+        "Un servidor temporal (IPv6 integrado, Proton VPN o VPN Gate) abre la conexión WARP para que Cloudflare asigne una salida en ese país.",
+    'region_step_migrate':
+        "Tras verificar el país de salida, la misma conexión WARP vuelve a tu red y se comunica directamente con el endpoint oficial de Cloudflare.",
+    'region_step_release':
+        "El servidor temporal se desconecta. A partir de ahí, tu tráfico solo pasa por WARP.",
+    'region_vs_chain': "Frente a un proxy en cadena",
+    'region_vs_speed':
+        "Más rápido y con menos latencia: ningún servidor de terceros retransmite tu tráfico.",
+    'region_vs_privacy':
+        "Más privado: a los servidores temporales se accede a través de WARP de forma predeterminada, así que no ven tu IP real ni tu tráfico posterior.",
+    'region_vs_security':
+        "Más seguro: tu tráfico sale por Cloudflare WARP, no por un servidor de terceros.",
+    'region_servers_count': "Servidores temporales: {n}",
+    'region_ipv6': "IPv6 integrado",
+    'region_entry_hint': "Sigue en WARP y solo cambia el país de salida",
+    'region_mode_off': "Predeterminada",
+    'region_mode_smart': "País",
+    'region_mode_manual': "Servidor",
+    'region_mode_smart_hint':
+        "Unos servidores temporales abren WARP en el país elegido. Tras verificar la salida, WARP se conecta directamente. Si no se puede verificar, la conexión se detiene. Las reglas de enrutamiento existentes se mantienen.",
+    'region_mode_manual_hint':
+        "Avanzado: usa siempre un servidor temporal para abrir WARP, sin elegir país. Solo se muestra la ubicación del servidor durante la conexión; la salida final de WARP puede estar en otro lugar.",
   },
   'pt': {
     'region_title': "Região de saída do WARP",
     'region_intro':
         "Os servidores temporários são desconectados após estabelecer a conexão WARP. As regras de roteamento são mantidas.",
-    'region_strict':
-        "A conexão para se a região não for confirmada. As regras de roteamento são mantidas.",
     'region_transport':
         "Usa temporariamente uma conexão HTTP/3 CONNECT-IP. As configurações salvas são mantidas.",
     'region_dns': "Resolver pelo WARP",
@@ -441,7 +586,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Servidor temporário",
     'region_manual': "Escolher servidor",
     'region_automatic':
-        "O Smart testa as opções de IPv6 integradas, Proton VPN e VPN Gate em paralelo. Usa a primeira conexão verificada na região escolhida. Até 5 servidores em 120 segundos.",
+        "Testa em paralelo os servidores IPv6 integrados, Proton VPN e VPN Gate disponíveis e mantém a primeira conexão verificada no país escolhido. Até 5 servidores em 120 segundos.",
     'region_direct': "Conectar diretamente a este servidor",
     'region_direct_warning':
         "O servidor verá seu endereço de rede. Desative para usar MASQUE.",
@@ -464,18 +609,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Região do servidor ao conectar",
     'region_mode': "Saída",
     'region_default': "Padrão (sem região)",
-    'region_default_hint': "O WARP escolhe uma saída próxima.",
+    'region_default_hint':
+        "O WARP atribui uma saída conforme a localização da sua rede. Nenhum servidor temporário é usado.",
     'region_home_default': "Saída padrão",
-    'region_smart': "País ou região (Smart)",
-    'region_manual_mode': "Escolher servidor (avançado)",
     'region_current': "Saída atual",
     'region_via': "Conectado por {source}",
     'region_recent': "Recentes",
     'region_all': "Todos os países e regiões",
     'region_none_now': "Nenhum servidor disponível agora",
     'region_switch_connected':
-        "A troca recria a conexão. O tráfego do WARP é pausado por até 2 minutos, e a conexão é encerrada se a região não puder ser verificada.",
-    'region_switch_idle': "Entra em vigor na próxima conexão.",
+        "Ao escolher, a conexão é refeita na hora. Para um país, encontrar e verificar a saída leva até 2 minutos e pausa o tráfego do WARP. Se não puder ser verificada, a conexão é encerrada.",
+    'region_switch_idle':
+        "Sua escolha é salva agora e usada quando você se conectar.",
     'region_switch_chain':
         "Escolher uma região desativa o proxy em cadeia. As configurações dele são mantidas.",
     'region_more': "Mais opções",
@@ -495,15 +640,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Escolher outra região",
     'region_clear_retry': "Usar a saída padrão e reconectar",
     'region_privacy':
-        "O Smart pode contatar ao mesmo tempo o Proton VPN e servidores voluntários do VPN Gate, mesmo quando outra fonte vence.",
+        "Ao escolher um país, o app pode contatar ao mesmo tempo o Proton VPN e servidores voluntários do VPN Gate, mesmo que outra fonte seja usada no fim.",
     'region_chain_hint': "Ativar isto desativa a região de saída do WARP",
+    'region_explain_title':
+        "Direto ao Cloudflare WARP, com saída no país escolhido",
+    'region_explain_summary':
+        "Os servidores temporários só ajudam a estabelecer a conexão e depois se desconectam. Nunca transportam seu tráfego.",
+    'region_explain_more': "Como funciona",
+    'region_step_setup':
+        "Um servidor temporário (IPv6 integrado, Proton VPN ou VPN Gate) abre a conexão WARP para que a Cloudflare atribua uma saída nesse país.",
+    'region_step_migrate':
+        "Depois de verificar o país de saída, a mesma conexão WARP volta para sua rede e fala diretamente com o endpoint oficial da Cloudflare.",
+    'region_step_release':
+        "O servidor temporário é então desconectado. Daí em diante, seu tráfego passa só pelo WARP.",
+    'region_vs_chain': "Comparado a um proxy em cadeia",
+    'region_vs_speed':
+        "Mais rápido e com menor latência: nenhum servidor de terceiros retransmite seu tráfego.",
+    'region_vs_privacy':
+        "Mais privado: os servidores temporários são acessados pelo WARP por padrão, então não veem seu IP real nem seu tráfego posterior.",
+    'region_vs_security':
+        "Mais seguro: seu tráfego sai pelo Cloudflare WARP, não por um servidor de terceiros.",
+    'region_servers_count': "Servidores temporários: {n}",
+    'region_ipv6': "IPv6 integrado",
+    'region_entry_hint': "Continua no WARP e só muda o país de saída",
+    'region_mode_off': "Padrão",
+    'region_mode_smart': "País",
+    'region_mode_manual': "Servidor",
+    'region_mode_smart_hint':
+        "Servidores temporários abrem o WARP no país escolhido. Depois de verificar a saída, o WARP se conecta diretamente. Se não for possível verificar, a conexão é encerrada. As regras de roteamento existentes continuam valendo.",
+    'region_mode_manual_hint':
+        "Avançado: sempre usa um servidor temporário para abrir o WARP, sem escolher país. Só a localização do servidor na conexão é exibida; a saída final do WARP pode estar em outro lugar.",
   },
   'fr': {
     'region_title': "Région de sortie WARP",
     'region_intro':
         "Les serveurs temporaires se déconnectent une fois la connexion WARP établie. Vos règles de routage restent actives.",
-    'region_strict':
-        "La connexion s’arrête si la région ne peut pas être vérifiée. Les règles de routage restent actives.",
     'region_transport':
         "Une seule connexion HTTP/3 CONNECT-IP est utilisée temporairement. Les paramètres enregistrés sont conservés.",
     'region_dns': "Résolution via WARP",
@@ -511,7 +682,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Serveur temporaire",
     'region_manual': "Choisir un serveur",
     'region_automatic':
-        "Smart essaie en parallèle les préréglages IPv6 intégrés, Proton VPN et VPN Gate. La première connexion vérifiée dans la région choisie est retenue. Jusqu’à 5 serveurs en 120 secondes.",
+        "Essaie en parallèle les serveurs IPv6 intégrés, Proton VPN et VPN Gate disponibles et garde la première connexion vérifiée dans le pays choisi. Jusqu’à 5 serveurs en 120 secondes.",
     'region_direct': "Connexion directe à ce serveur",
     'region_direct_warning':
         "Le serveur verra votre adresse réseau. Désactivez cette option pour utiliser MASQUE.",
@@ -534,18 +705,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Région du serveur à la connexion",
     'region_mode': "Sortie",
     'region_default': "Par défaut (aucune région)",
-    'region_default_hint': "WARP choisit une sortie proche.",
+    'region_default_hint':
+        "WARP attribue une sortie selon l’emplacement de votre réseau. Aucun serveur temporaire n’est utilisé.",
     'region_home_default': "Sortie par défaut",
-    'region_smart': "Pays ou région (Smart)",
-    'region_manual_mode': "Choisir un serveur (avancé)",
     'region_current': "Sortie actuelle",
     'region_via': "Connecté via {source}",
     'region_recent': "Récents",
     'region_all': "Tous les pays et régions",
     'region_none_now': "Aucun serveur disponible pour le moment",
     'region_switch_connected':
-        "Le changement recrée la connexion. Le trafic WARP est suspendu jusqu’à 2 minutes et la connexion s’arrête si la région ne peut pas être vérifiée.",
-    'region_switch_idle': "S’applique à la prochaine connexion.",
+        "Choisir reconnecte immédiatement. Pour un pays, trouver et vérifier la sortie prend jusqu’à 2 minutes et suspend le trafic WARP. Si elle ne peut pas être vérifiée, la connexion s’arrête.",
+    'region_switch_idle':
+        "Votre choix est enregistré maintenant et utilisé à la connexion.",
     'region_switch_chain':
         "Choisir une région désactive le proxy en chaîne. Ses réglages sont conservés.",
     'region_more': "Plus d’options",
@@ -565,15 +736,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Choisir une autre région",
     'region_clear_retry': "Utiliser la sortie par défaut et se reconnecter",
     'region_privacy':
-        "Smart peut contacter en même temps Proton VPN et des serveurs bénévoles VPN Gate, même lorsqu’une autre source l’emporte.",
+        "Choisir un pays peut contacter simultanément Proton VPN et des serveurs bénévoles VPN Gate, même si une autre source est finalement utilisée.",
     'region_chain_hint': "L’activer désactive la région de sortie WARP",
+    'region_explain_title':
+        "Directement vers Cloudflare WARP, avec une sortie dans le pays choisi",
+    'region_explain_summary':
+        "Les serveurs temporaires aident seulement à établir la connexion, puis se déconnectent. Ils ne transportent jamais votre trafic.",
+    'region_explain_more': "Fonctionnement",
+    'region_step_setup':
+        "Un serveur temporaire (IPv6 intégré, Proton VPN ou VPN Gate) ouvre la connexion WARP pour que Cloudflare attribue une sortie dans ce pays.",
+    'region_step_migrate':
+        "Une fois le pays de sortie vérifié, la même connexion WARP revient sur votre réseau et communique directement avec le point de terminaison officiel de Cloudflare.",
+    'region_step_release':
+        "Le serveur temporaire est alors déconnecté. Ensuite, votre trafic ne passe que par WARP.",
+    'region_vs_chain': "Par rapport à un proxy en chaîne",
+    'region_vs_speed':
+        "Plus rapide, avec moins de latence : aucun serveur tiers ne relaie votre trafic.",
+    'region_vs_privacy':
+        "Plus privé : les serveurs temporaires sont joints via WARP par défaut, ils ne voient donc ni votre IP réelle ni votre trafic ultérieur.",
+    'region_vs_security':
+        "Plus sûr : votre trafic sort par Cloudflare WARP, pas par un serveur tiers.",
+    'region_servers_count': "Serveurs temporaires : {n}",
+    'region_ipv6': "IPv6 intégré",
+    'region_entry_hint': "Reste sur WARP et change seulement le pays de sortie",
+    'region_mode_off': "Par défaut",
+    'region_mode_smart': "Pays",
+    'region_mode_manual': "Serveur",
+    'region_mode_smart_hint':
+        "Des serveurs temporaires ouvrent WARP dans le pays choisi. Une fois la sortie vérifiée, WARP se connecte directement. Si elle ne peut pas être vérifiée, la connexion s’arrête. Les règles de routage existantes restent appliquées.",
+    'region_mode_manual_hint':
+        "Avancé : utilise toujours un serveur temporaire pour ouvrir WARP, sans choisir de pays. Seule la position du serveur à la connexion est affichée ; la sortie WARP finale peut se trouver ailleurs.",
   },
   'nl': {
     'region_title': "WARP-uitgangsregio",
     'region_intro':
         "De tijdelijke servers worden na het maken van de WARP-verbinding losgekoppeld. Je routeringsregels blijven gelden.",
-    'region_strict':
-        "De verbinding stopt als de regio niet kan worden bevestigd. De routeringsregels blijven gelden.",
     'region_transport':
         "Tijdelijk wordt één HTTP/3 CONNECT-IP-verbinding gebruikt. Je opgeslagen instellingen blijven behouden.",
     'region_dns': "Omzetten via WARP",
@@ -581,7 +778,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Tijdelijke server",
     'region_manual': "Server kiezen",
     'region_automatic':
-        "Smart probeert de ingebouwde IPv6-opties, Proton VPN en VPN Gate tegelijk en gebruikt de eerste verbinding die in de gekozen regio is geverifieerd. Maximaal 5 servers in 120 seconden.",
+        "Probeert beschikbare ingebouwde IPv6-, Proton VPN- en VPN Gate-servers tegelijk en houdt de eerste verbinding die in het gekozen land is gecontroleerd. Maximaal 5 servers in 120 seconden.",
     'region_direct': "Rechtstreeks verbinden met deze server",
     'region_direct_warning':
         "De server ziet je netwerkadres. Schakel dit uit om MASQUE te gebruiken.",
@@ -606,18 +803,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Serverregio bij verbinding",
     'region_mode': "Uitgang",
     'region_default': "Standaard (geen regio)",
-    'region_default_hint': "WARP kiest een uitgang in de buurt.",
+    'region_default_hint':
+        "WARP wijst een uitgang toe op basis van de locatie van je netwerk. Er worden geen tijdelijke servers gebruikt.",
     'region_home_default': "Standaarduitgang",
-    'region_smart': "Land of regio (Smart)",
-    'region_manual_mode': "Server kiezen (geavanceerd)",
     'region_current': "Huidige uitgang",
     'region_via': "Verbonden via {source}",
     'region_recent': "Recent",
     'region_all': "Alle landen en regio’s",
     'region_none_now': "Er zijn nu geen servers beschikbaar",
     'region_switch_connected':
-        "Wisselen bouwt de verbinding opnieuw op. WARP-verkeer pauzeert maximaal 2 minuten en de verbinding stopt als de regio niet kan worden gecontroleerd.",
-    'region_switch_idle': "Wordt toegepast bij de volgende verbinding.",
+        "Kiezen verbindt meteen opnieuw. Voor een land duurt het vinden en controleren van de uitgang tot 2 minuten en pauzeert het WARP-verkeer. Als dat niet lukt, stopt de verbinding.",
+    'region_switch_idle':
+        "Je keuze wordt nu opgeslagen en gebruikt wanneer je verbinding maakt.",
     'region_switch_chain':
         "Een regio kiezen schakelt de ketenproxy uit. De instellingen blijven bewaard.",
     'region_more': "Meer opties",
@@ -636,15 +833,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Andere regio kiezen",
     'region_clear_retry': "Standaarduitgang gebruiken en opnieuw verbinden",
     'region_privacy':
-        "Smart kan tegelijk contact opnemen met Proton VPN en vrijwillige VPN Gate-servers, ook als een andere bron wint.",
+        "Bij het kiezen van een land kunnen Proton VPN en vrijwillige VPN Gate-servers tegelijk worden benaderd, ook als uiteindelijk een andere bron wordt gebruikt.",
     'region_chain_hint': "Inschakelen schakelt de WARP-uitgangsregio uit",
+    'region_explain_title':
+        "Rechtstreeks naar Cloudflare WARP, met een uitgang in het gekozen land",
+    'region_explain_summary':
+        "Tijdelijke servers helpen alleen de verbinding op te zetten en verbreken daarna. Ze vervoeren nooit je verkeer.",
+    'region_explain_more': "Hoe het werkt",
+    'region_step_setup':
+        "Een tijdelijke server (ingebouwde IPv6, Proton VPN of VPN Gate) opent de WARP-verbinding, zodat Cloudflare een uitgang in dat land toewijst.",
+    'region_step_migrate':
+        "Nadat het uitgangsland is gecontroleerd, gaat dezelfde WARP-verbinding terug naar je netwerk en praat rechtstreeks met het officiële Cloudflare-eindpunt.",
+    'region_step_release':
+        "De tijdelijke server wordt daarna verbroken. Vanaf dan gaat je verkeer alleen via WARP.",
+    'region_vs_chain': "Vergeleken met een ketenproxy",
+    'region_vs_speed':
+        "Sneller, met minder vertraging: geen externe server stuurt je verkeer door.",
+    'region_vs_privacy':
+        "Privéër: tijdelijke servers worden standaard via WARP bereikt, dus ze zien je echte IP en je latere verkeer niet.",
+    'region_vs_security':
+        "Veiliger: je verkeer gaat naar buiten via Cloudflare WARP, niet via een externe server.",
+    'region_servers_count': "Tijdelijke servers: {n}",
+    'region_ipv6': "Ingebouwde IPv6",
+    'region_entry_hint': "Blijft op WARP en wijzigt alleen het uitgangsland",
+    'region_mode_off': "Standaard",
+    'region_mode_smart': "Land",
+    'region_mode_manual': "Server",
+    'region_mode_smart_hint':
+        "Tijdelijke servers openen WARP in het gekozen land. Zodra de uitgang is gecontroleerd, verbindt WARP rechtstreeks. Lukt dat niet, dan stopt de verbinding. Bestaande routeringsregels blijven gelden.",
+    'region_mode_manual_hint':
+        "Geavanceerd: gebruikt altijd één tijdelijke server om WARP te openen, zonder land te kiezen. Alleen de locatie van de server bij het verbinden wordt getoond; de uiteindelijke WARP-uitgang kan elders liggen.",
   },
   'tr': {
     'region_title': "WARP çıkış bölgesi",
     'region_intro':
         "WARP bağlantısı kurulunca geçici sunucuların bağlantısı kesilir. Mevcut yönlendirme kuralları korunur.",
-    'region_strict':
-        "Bölge doğrulanamazsa bağlantı durur. Yönlendirme kuralları korunur.",
     'region_transport':
         "Geçici olarak tek bir HTTP/3 CONNECT-IP bağlantısı kullanılır. Kayıtlı ayarlar korunur.",
     'region_dns': "WARP üzerinden çözümle",
@@ -652,7 +875,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Geçici sunucu",
     'region_manual': "Sunucu seç",
     'region_automatic':
-        "Smart, yerleşik IPv6 seçeneklerini, Proton VPN ve VPN Gate’i aynı anda dener. Seçilen bölgede doğrulanan ilk bağlantıyı kullanır. 120 saniyede en fazla 5 sunucu denenir.",
+        "Kullanılabilir yerleşik IPv6, Proton VPN ve VPN Gate sunucularını aynı anda dener ve seçilen ülkede ilk doğrulanan bağlantıyı tutar. 120 saniyede en fazla 5 sunucu.",
     'region_direct': "Bu sunucuya doğrudan bağlan",
     'region_direct_warning':
         "Sunucu ağ adresinizi görebilir. MASQUE kullanmak için kapatın.",
@@ -675,18 +898,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Bağlantı anındaki sunucu bölgesi",
     'region_mode': "Çıkış",
     'region_default': "Varsayılan (bölge yok)",
-    'region_default_hint': "WARP yakın bir çıkış seçer.",
+    'region_default_hint':
+        "WARP, ağınızın konumuna göre bir çıkış atar. Geçici sunucu kullanılmaz.",
     'region_home_default': "Varsayılan çıkış",
-    'region_smart': "Ülke veya bölge (Smart)",
-    'region_manual_mode': "Sunucu seç (gelişmiş)",
     'region_current': "Geçerli çıkış",
     'region_via': "{source} üzerinden bağlandı",
     'region_recent': "Son kullanılanlar",
     'region_all': "Tüm ülkeler ve bölgeler",
     'region_none_now': "Şu anda kullanılabilir sunucu yok",
     'region_switch_connected':
-        "Geçiş bağlantıyı yeniden kurar. WARP trafiği en fazla 2 dakika duraklar ve bölge doğrulanamazsa bağlantı durur.",
-    'region_switch_idle': "Bir sonraki bağlantıda geçerli olur.",
+        "Seçim hemen yeniden bağlanır. Bir ülke için çıkışı bulup doğrulamak 2 dakikaya kadar sürer ve bu sırada WARP trafiği durur. Doğrulanamazsa bağlantı kesilir.",
+    'region_switch_idle':
+        "Seçiminiz hemen kaydedilir ve bağlandığınızda kullanılır.",
     'region_switch_chain':
         "Bölge seçmek zincir proxy'yi kapatır. Ayarları korunur.",
     'region_more': "Diğer seçenekler",
@@ -706,15 +929,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Başka bölge seç",
     'region_clear_retry': "Varsayılan çıkışla yeniden bağlan",
     'region_privacy':
-        "Smart, sonunda başka bir kaynak kazansa bile Proton VPN ve gönüllü VPN Gate sunucularıyla aynı anda iletişim kurabilir.",
+        "Ülke seçildiğinde, sonunda başka bir kaynak kullanılsa bile Proton VPN ve gönüllü VPN Gate sunucularıyla aynı anda iletişim kurulabilir.",
     'region_chain_hint': "Açmak WARP çıkış bölgesini kapatır",
+    'region_explain_title':
+        "Doğrudan Cloudflare WARP'a, çıkış seçtiğiniz ülkede",
+    'region_explain_summary':
+        "Geçici sunucular yalnızca bağlantının kurulmasına yardım eder, ardından bağlantıyı keser. Trafiğinizi asla taşımaz.",
+    'region_explain_more': "Nasıl çalışır",
+    'region_step_setup':
+        "Geçici bir sunucu (yerleşik IPv6, Proton VPN veya VPN Gate) WARP bağlantısını açar; böylece Cloudflare o ülkede bir çıkış atar.",
+    'region_step_migrate':
+        "Çıkış ülkesi doğrulandıktan sonra aynı WARP bağlantısı ağınıza geri taşınır ve Cloudflare'ın resmi uç noktasıyla doğrudan konuşur.",
+    'region_step_release':
+        "Geçici sunucunun bağlantısı ardından kesilir. Bundan sonra trafiğiniz yalnızca WARP üzerinden geçer.",
+    'region_vs_chain': "Zincir proxy ile karşılaştırıldığında",
+    'region_vs_speed':
+        "Daha hızlı ve daha düşük gecikme: Trafiğinizi hiçbir üçüncü taraf sunucu aktarmaz.",
+    'region_vs_privacy':
+        "Daha gizli: Geçici sunuculara varsayılan olarak WARP üzerinden ulaşılır, bu yüzden gerçek IP'nizi ve sonraki trafiğinizi göremezler.",
+    'region_vs_security':
+        "Daha güvenli: Trafiğiniz üçüncü taraf bir sunucudan değil, Cloudflare WARP'tan çıkar.",
+    'region_servers_count': "Geçici sunucu: {n}",
+    'region_ipv6': "Yerleşik IPv6",
+    'region_entry_hint': "WARP'ta kalır, yalnızca çıkış ülkesini değiştirir",
+    'region_mode_off': "Varsayılan",
+    'region_mode_smart': "Ülke",
+    'region_mode_manual': "Sunucu",
+    'region_mode_smart_hint':
+        "Geçici sunucular WARP'ı seçilen ülkede açar. Çıkış doğrulandıktan sonra WARP doğrudan bağlanır. Doğrulanamazsa bağlantı durur. Mevcut yönlendirme kuralları geçerli kalır.",
+    'region_mode_manual_hint':
+        "Gelişmiş: Ülke seçmeden WARP'ı açmak için her zaman tek bir geçici sunucu kullanır. Yalnızca bağlantı sırasındaki sunucu konumu gösterilir; son WARP çıkışı başka yerde olabilir.",
   },
   'ru': {
     'region_title': "Регион выхода WARP",
     'region_intro':
         "Временные серверы отключаются после установки соединения WARP. Правила маршрутизации сохраняются.",
-    'region_strict':
-        "Если регион подтвердить не удастся, подключение остановится. Правила маршрутизации сохраняются.",
     'region_transport':
         "Временно используется одно соединение HTTP/3 CONNECT-IP. Сохранённые настройки не меняются.",
     'region_dns': "Разрешать через WARP",
@@ -722,7 +971,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Временный сервер",
     'region_manual': "Выбрать сервер",
     'region_automatic':
-        "Smart одновременно пробует встроенные адреса IPv6, Proton VPN и VPN Gate. Используется первое подключение, прошедшее проверку региона после переноса. До 5 серверов за 120 секунд.",
+        "Параллельно пробует доступные встроенные IPv6, серверы Proton VPN и VPN Gate и оставляет первое подключение, подтверждённое в выбранной стране. До 5 серверов за 120 секунд.",
     'region_direct': "Подключаться к серверу напрямую",
     'region_direct_warning':
         "Сервер будет видеть ваш сетевой адрес. Отключите для подключения через MASQUE.",
@@ -745,18 +994,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Регион сервера при подключении",
     'region_mode': "Выход",
     'region_default': "По умолчанию (без региона)",
-    'region_default_hint': "WARP выбирает ближайший выход.",
+    'region_default_hint':
+        "WARP назначает выход по расположению вашей сети. Временные серверы не используются.",
     'region_home_default': "Выход по умолчанию",
-    'region_smart': "Страна или регион (Smart)",
-    'region_manual_mode': "Выбрать сервер (расширенно)",
     'region_current': "Текущий выход",
     'region_via': "Подключено через {source}",
     'region_recent': "Недавние",
     'region_all': "Все страны и регионы",
     'region_none_now': "Сейчас нет доступных серверов",
     'region_switch_connected':
-        "Переключение пересоздаёт подключение. Трафик WARP приостанавливается до 2 минут, а если регион не подтверждён, подключение останавливается.",
-    'region_switch_idle': "Вступит в силу при следующем подключении.",
+        "Выбор сразу переподключает. Для страны поиск и проверка выхода занимают до 2 минут, трафик WARP на это время приостанавливается. Если выход не подтверждён, подключение останавливается.",
+    'region_switch_idle':
+        "Выбор сохраняется сразу и используется при подключении.",
     'region_switch_chain':
         "Выбор региона отключает цепной прокси. Его настройки сохраняются.",
     'region_more': "Другие параметры",
@@ -776,15 +1025,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Выбрать другой регион",
     'region_clear_retry': "Выход по умолчанию и переподключение",
     'region_privacy':
-        "Smart может одновременно обращаться к Proton VPN и волонтёрским серверам VPN Gate, даже если в итоге выбран другой источник.",
+        "При выборе страны приложение может одновременно связываться с Proton VPN и волонтёрскими серверами VPN Gate, даже если в итоге используется другой источник.",
     'region_chain_hint': "Включение отключит регион выхода WARP",
+    'region_explain_title':
+        "Напрямую к Cloudflare WARP, с выходом в выбранной стране",
+    'region_explain_summary':
+        "Временные серверы только помогают установить подключение и затем отключаются. Они никогда не передают ваш трафик.",
+    'region_explain_more': "Как это работает",
+    'region_step_setup':
+        "Временный сервер (встроенный IPv6, Proton VPN или VPN Gate) открывает подключение WARP, чтобы Cloudflare назначил выход в этой стране.",
+    'region_step_migrate':
+        "После проверки страны выхода то же подключение WARP возвращается в вашу сеть и работает напрямую с официальной точкой подключения Cloudflare.",
+    'region_step_release':
+        "Затем временный сервер отключается. Дальше ваш трафик идёт только через WARP.",
+    'region_vs_chain': "По сравнению с цепным прокси",
+    'region_vs_speed':
+        "Быстрее и с меньшей задержкой: никакой сторонний сервер не пересылает ваш трафик.",
+    'region_vs_privacy':
+        "Приватнее: к временным серверам по умолчанию подключаются через WARP, поэтому они не видят ваш настоящий IP и дальнейший трафик.",
+    'region_vs_security':
+        "Безопаснее: трафик выходит через Cloudflare WARP, а не через сторонний сервер.",
+    'region_servers_count': "Временных серверов: {n}",
+    'region_ipv6': "Встроенный IPv6",
+    'region_entry_hint': "Остаётся в WARP и меняет только страну выхода",
+    'region_mode_off': "По умолчанию",
+    'region_mode_smart': "Страна",
+    'region_mode_manual': "Сервер",
+    'region_mode_smart_hint':
+        "Временные серверы открывают WARP в выбранной стране. После проверки выхода WARP подключается напрямую. Если выход не подтверждён, подключение останавливается. Действующие правила маршрутизации сохраняются.",
+    'region_mode_manual_hint':
+        "Расширенно: всегда использует один временный сервер для открытия WARP, без выбора страны. Показывается только местоположение сервера при подключении; итоговый выход WARP может быть в другом месте.",
   },
   'de': {
     'region_title': "WARP-Ausgangsregion",
     'region_intro':
         "Die temporären Server werden nach dem Aufbau der WARP-Verbindung getrennt. Deine Routingregeln bleiben aktiv.",
-    'region_strict':
-        "Wenn die Region nicht bestätigt werden kann, wird die Verbindung beendet. Die Routingregeln bleiben erhalten.",
     'region_transport':
         "Vorübergehend wird eine einzelne HTTP/3 CONNECT-IP-Verbindung verwendet. Gespeicherte Einstellungen bleiben erhalten.",
     'region_dns': "Über WARP auflösen",
@@ -792,7 +1067,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Temporärer Server",
     'region_manual': "Server wählen",
     'region_automatic':
-        "Smart testet die verfügbaren IPv6-Vorgaben, Proton VPN und VPN Gate parallel und nutzt die erste Verbindung, die für die gewählte Region bestätigt wird. Bis zu 5 Server in 120 Sekunden.",
+        "Testet verfügbare integrierte IPv6-, Proton-VPN- und VPN-Gate-Server parallel und behält die erste Verbindung, die im gewählten Land bestätigt wurde. Bis zu 5 Server in 120 Sekunden.",
     'region_direct': "Direkt mit diesem Server verbinden",
     'region_direct_warning':
         "Der Server sieht Ihre Netzwerkadresse. Für MASQUE deaktivieren.",
@@ -816,18 +1091,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Serverregion beim Verbindungsaufbau",
     'region_mode': "Ausgang",
     'region_default': "Standard (keine Region)",
-    'region_default_hint': "WARP wählt einen nahen Ausgang.",
+    'region_default_hint':
+        "WARP weist einen Ausgang anhand des Standorts deines Netzwerks zu. Es werden keine temporären Server verwendet.",
     'region_home_default': "Standardausgang",
-    'region_smart': "Land oder Region (Smart)",
-    'region_manual_mode': "Server wählen (erweitert)",
     'region_current': "Aktueller Ausgang",
     'region_via': "Verbunden über {source}",
     'region_recent': "Zuletzt verwendet",
     'region_all': "Alle Länder und Regionen",
     'region_none_now': "Derzeit keine Server verfügbar",
     'region_switch_connected':
-        "Der Wechsel baut die Verbindung neu auf. WARP-Verkehr pausiert bis zu 2 Minuten, und die Verbindung endet, wenn die Region nicht bestätigt werden kann.",
-    'region_switch_idle': "Gilt ab der nächsten Verbindung.",
+        "Die Auswahl verbindet sofort neu. Für ein Land dauert das Finden und Prüfen des Ausgangs bis zu 2 Minuten, währenddessen pausiert der WARP-Verkehr. Kann er nicht bestätigt werden, endet die Verbindung.",
+    'region_switch_idle':
+        "Deine Auswahl wird sofort gespeichert und beim Verbinden verwendet.",
     'region_switch_chain':
         "Eine Region zu wählen schaltet den Kettenproxy aus. Seine Einstellungen bleiben erhalten.",
     'region_more': "Weitere Optionen",
@@ -847,15 +1122,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Andere Region wählen",
     'region_clear_retry': "Standardausgang verwenden und neu verbinden",
     'region_privacy':
-        "Smart kann gleichzeitig Proton VPN und ehrenamtliche VPN-Gate-Server kontaktieren, auch wenn am Ende eine andere Quelle gewinnt.",
+        "Bei der Länderwahl können Proton VPN und ehrenamtliche VPN-Gate-Server gleichzeitig kontaktiert werden, auch wenn am Ende eine andere Quelle genutzt wird.",
     'region_chain_hint': "Einschalten schaltet die WARP-Ausgangsregion aus",
+    'region_explain_title':
+        "Direkt zu Cloudflare WARP, mit Ausgang im gewählten Land",
+    'region_explain_summary':
+        "Temporäre Server helfen nur beim Verbindungsaufbau und trennen sich dann. Sie transportieren nie deinen Datenverkehr.",
+    'region_explain_more': "So funktioniert es",
+    'region_step_setup':
+        "Ein temporärer Server (integriertes IPv6, Proton VPN oder VPN Gate) öffnet die WARP-Verbindung, damit Cloudflare einen Ausgang in diesem Land zuweist.",
+    'region_step_migrate':
+        "Nach der Prüfung des Ausgangslands wechselt dieselbe WARP-Verbindung zurück in dein Netzwerk und spricht direkt mit dem offiziellen Cloudflare-Endpunkt.",
+    'region_step_release':
+        "Der temporäre Server wird dann getrennt. Danach läuft dein Datenverkehr nur noch über WARP.",
+    'region_vs_chain': "Im Vergleich zum Kettenproxy",
+    'region_vs_speed':
+        "Schneller, mit geringerer Latenz: Kein Drittanbieter-Server leitet deinen Datenverkehr weiter.",
+    'region_vs_privacy':
+        "Privater: Temporäre Server werden standardmäßig über WARP erreicht und sehen weder deine echte IP noch deinen späteren Datenverkehr.",
+    'region_vs_security':
+        "Sicherer: Dein Datenverkehr verlässt das Netz über Cloudflare WARP, nicht über einen Drittanbieter-Server.",
+    'region_servers_count': "Temporäre Server: {n}",
+    'region_ipv6': "Integriertes IPv6",
+    'region_entry_hint': "Bleibt bei WARP und ändert nur das Ausgangsland",
+    'region_mode_off': "Standard",
+    'region_mode_smart': "Land",
+    'region_mode_manual': "Server",
+    'region_mode_smart_hint':
+        "Temporäre Server öffnen WARP im gewählten Land. Nach der Prüfung des Ausgangs verbindet sich WARP direkt. Kann er nicht bestätigt werden, endet die Verbindung. Bestehende Routing-Regeln gelten weiter.",
+    'region_mode_manual_hint':
+        "Erweitert: Öffnet WARP immer über einen bestimmten temporären Server, ohne Land. Angezeigt wird nur der Standort des Servers beim Verbindungsaufbau; der endgültige WARP-Ausgang kann woanders liegen.",
   },
   'fa': {
     'region_title': "منطقه خروجی WARP",
     'region_intro':
         "پس از برقراری اتصال WARP، سرورهای موقت قطع می‌شوند. قوانین مسیریابی شما همچنان فعال هستند.",
-    'region_strict':
-        "اگر منطقه تأیید نشود، اتصال متوقف می‌شود. قوانین مسیریابی حفظ می‌شوند.",
     'region_transport':
         "موقتاً از یک اتصال HTTP/3 CONNECT-IP استفاده می‌شود. تنظیمات ذخیره‌شده حفظ می‌شوند.",
     'region_dns': "ترجمه نام از طریق WARP",
@@ -863,7 +1164,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "سرور موقت",
     'region_manual': "انتخاب سرور",
     'region_automatic':
-        "Smart گزینه‌های داخلی IPv6 و سرورهای Proton VPN و VPN Gate را هم‌زمان امتحان می‌کند و اولین اتصال تأییدشده در منطقهٔ انتخابی را به کار می‌گیرد. حداکثر ۵ سرور در ۱۲۰ ثانیه.",
+        "سرورهای موجود IPv6 داخلی، Proton VPN و VPN Gate را هم‌زمان امتحان می‌کند و نخستین اتصالی را که در کشور انتخابی تأیید شود نگه می‌دارد. حداکثر ۵ سرور در ۱۲۰ ثانیه.",
     'region_direct': "اتصال مستقیم به این سرور",
     'region_direct_warning':
         "سرور نشانی شبکه شما را می‌بیند. برای استفاده از MASQUE این گزینه را خاموش کنید.",
@@ -885,18 +1186,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "منطقهٔ سرور هنگام اتصال",
     'region_mode': "خروجی",
     'region_default': "پیش‌فرض (بدون منطقه)",
-    'region_default_hint': "WARP یک خروجی نزدیک انتخاب می‌کند.",
+    'region_default_hint':
+        "WARP بر اساس مکان شبکه شما خروجی اختصاص می‌دهد. از سرور موقت استفاده نمی‌شود.",
     'region_home_default': "خروجی پیش‌فرض",
-    'region_smart': "کشور یا منطقه (Smart)",
-    'region_manual_mode': "انتخاب سرور (پیشرفته)",
     'region_current': "خروجی فعلی",
     'region_via': "متصل از طریق {source}",
     'region_recent': "اخیر",
     'region_all': "همه کشورها و مناطق",
     'region_none_now': "اکنون سروری در دسترس نیست",
     'region_switch_connected':
-        "تغییر، اتصال را از نو می‌سازد. ترافیک WARP تا ۲ دقیقه متوقف می‌شود و اگر منطقه تأیید نشود اتصال قطع می‌شود.",
-    'region_switch_idle': "در اتصال بعدی اعمال می‌شود.",
+        "انتخاب، بلافاصله دوباره متصل می‌شود. برای یک کشور، یافتن و تأیید خروجی تا ۲ دقیقه طول می‌کشد و ترافیک WARP در این مدت متوقف است. اگر تأیید نشود، اتصال متوقف می‌شود.",
+    'region_switch_idle':
+        "انتخاب شما همین حالا ذخیره می‌شود و هنگام اتصال به کار می‌رود.",
     'region_switch_chain':
         "انتخاب منطقه پروکسی زنجیره‌ای را خاموش می‌کند. تنظیمات آن حفظ می‌شود.",
     'region_more': "گزینه‌های بیشتر",
@@ -915,15 +1216,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "انتخاب منطقه دیگر",
     'region_clear_retry': "استفاده از خروجی پیش‌فرض و اتصال دوباره",
     'region_privacy':
-        "Smart ممکن است هم‌زمان با Proton VPN و سرورهای داوطلب VPN Gate تماس بگیرد، حتی اگر در نهایت منبع دیگری انتخاب شود.",
+        "با انتخاب کشور، ممکن است هم‌زمان با Proton VPN و سرورهای داوطلب VPN Gate تماس گرفته شود، حتی اگر در نهایت منبع دیگری استفاده شود.",
     'region_chain_hint': "روشن کردن، منطقه خروجی WARP را خاموش می‌کند",
+    'region_explain_title':
+        "اتصال مستقیم به Cloudflare WARP، با خروجی در کشور انتخابی",
+    'region_explain_summary':
+        "سرورهای موقت فقط به برقراری اتصال کمک می‌کنند و سپس قطع می‌شوند. آن‌ها هرگز ترافیک شما را منتقل نمی‌کنند.",
+    'region_explain_more': "نحوه کار",
+    'region_step_setup':
+        "یک سرور موقت (IPv6 داخلی، Proton VPN یا VPN Gate) اتصال WARP را باز می‌کند تا Cloudflare خروجی آن کشور را اختصاص دهد.",
+    'region_step_migrate':
+        "پس از تأیید کشور خروجی، همان اتصال WARP به شبکه شما برمی‌گردد و مستقیم با نقطه پایانی رسمی Cloudflare کار می‌کند.",
+    'region_step_release':
+        "سپس سرور موقت قطع می‌شود و از آن پس ترافیک شما فقط از WARP عبور می‌کند.",
+    'region_vs_chain': "در مقایسه با پروکسی زنجیره‌ای",
+    'region_vs_speed':
+        "سریع‌تر با تأخیر کمتر: هیچ سرور شخص ثالثی ترافیک شما را جابه‌جا نمی‌کند.",
+    'region_vs_privacy':
+        "خصوصی‌تر: سرورهای موقت به‌طور پیش‌فرض از طریق WARP در دسترس قرار می‌گیرند، پس IP واقعی و ترافیک بعدی شما را نمی‌بینند.",
+    'region_vs_security':
+        "امن‌تر: ترافیک شما از Cloudflare WARP خارج می‌شود، نه از یک سرور شخص ثالث.",
+    'region_servers_count': "سرورهای موقت: {n}",
+    'region_ipv6': "IPv6 داخلی",
+    'region_entry_hint': "روی WARP می‌ماند و فقط کشور خروجی را تغییر می‌دهد",
+    'region_mode_off': "پیش‌فرض",
+    'region_mode_smart': "کشور",
+    'region_mode_manual': "سرور",
+    'region_mode_smart_hint':
+        "سرورهای موقت، WARP را در کشور انتخابی باز می‌کنند. پس از تأیید خروجی، WARP مستقیم متصل می‌شود. اگر تأیید نشود، اتصال متوقف می‌شود. قوانین مسیریابی فعلی همچنان اعمال می‌شوند.",
+    'region_mode_manual_hint':
+        "پیشرفته: بدون انتخاب کشور، همیشه از یک سرور موقت برای باز کردن WARP استفاده می‌کند. فقط مکان سرور در زمان اتصال نمایش داده می‌شود؛ خروجی نهایی WARP ممکن است جای دیگری باشد.",
   },
   'ar': {
     'region_title': "منطقة خروج WARP",
     'region_intro':
         "ينقطع الاتصال بالخوادم المؤقتة بعد إنشاء اتصال WARP. تظل قواعد التوجيه الحالية سارية.",
-    'region_strict':
-        "يتوقف الاتصال إذا تعذر التحقق من المنطقة. تبقى قواعد التوجيه سارية.",
     'region_transport':
         "يُستخدم اتصال HTTP/3 CONNECT-IP واحد مؤقتًا مع الاحتفاظ بالإعدادات المحفوظة.",
     'region_dns': "حل الأسماء عبر WARP",
@@ -931,7 +1258,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "خادم مؤقت",
     'region_manual': "اختيار خادم",
     'region_automatic':
-        "يجرّب Smart خيارات IPv6 المدمجة وخوادم Proton VPN وVPN Gate بالتوازي ويستخدم أول اتصال يتم التحقق منه في المنطقة المحددة. حتى 5 خوادم خلال 120 ثانية.",
+        "يجرّب بالتوازي خوادم IPv6 المدمجة وProton VPN وVPN Gate المتاحة، ويحتفظ بأول اتصال يُتحقَّق منه في الدولة المختارة. حتى 5 خوادم خلال 120 ثانية.",
     'region_direct': "اتصال مباشر بهذا الخادم",
     'region_direct_warning':
         "سيرى الخادم عنوان شبكتك. عطّل الخيار لاستخدام MASQUE.",
@@ -952,18 +1279,17 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "منطقة الخادم عند الاتصال",
     'region_mode': "الخروج",
     'region_default': "افتراضي (بلا منطقة)",
-    'region_default_hint': "يختار WARP مخرجًا قريبًا.",
+    'region_default_hint':
+        "يخصص WARP مخرجًا حسب موقع شبكتك. لا تُستخدم خوادم مؤقتة.",
     'region_home_default': "المخرج الافتراضي",
-    'region_smart': "دولة أو منطقة (Smart)",
-    'region_manual_mode': "اختيار خادم (متقدم)",
     'region_current': "المخرج الحالي",
     'region_via': "متصل عبر {source}",
     'region_recent': "الأخيرة",
     'region_all': "كل الدول والمناطق",
     'region_none_now': "لا توجد خوادم متاحة الآن",
     'region_switch_connected':
-        "يعيد التبديل إنشاء الاتصال. تتوقف حركة WARP لمدة تصل إلى دقيقتين، ويتوقف الاتصال إذا تعذّر التحقق من المنطقة.",
-    'region_switch_idle': "يسري عند الاتصال التالي.",
+        "يعيد الاختيار الاتصال فورًا. في حالة الدولة، يستغرق العثور على المخرج والتحقق منه حتى دقيقتين مع إيقاف حركة WARP مؤقتًا. إذا تعذّر التحقق، يتوقف الاتصال.",
+    'region_switch_idle': "يُحفظ اختيارك الآن ويُستخدم عند الاتصال.",
     'region_switch_chain':
         "اختيار منطقة يوقف الوكيل المتسلسل. تبقى إعداداته محفوظة.",
     'region_more': "خيارات إضافية",
@@ -981,15 +1307,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "اختيار منطقة أخرى",
     'region_clear_retry': "استخدام المخرج الافتراضي وإعادة الاتصال",
     'region_privacy':
-        "قد يتصل Smart في الوقت نفسه بـ Proton VPN وبخوادم VPN Gate التطوعية، حتى عندما يفوز مصدر آخر.",
+        "عند اختيار دولة، قد يتم الاتصال بخوادم Proton VPN وخوادم VPN Gate التطوعية في الوقت نفسه، حتى لو استُخدم مصدر آخر في النهاية.",
     'region_chain_hint': "تشغيله يوقف منطقة خروج WARP",
+    'region_explain_title':
+        "اتصال مباشر بـ Cloudflare WARP، مع مخرج في الدولة التي تختارها",
+    'region_explain_summary':
+        "تساعد الخوادم المؤقتة فقط في إنشاء الاتصال ثم تنقطع، ولا تنقل حركة مرورك أبدًا.",
+    'region_explain_more': "طريقة العمل",
+    'region_step_setup':
+        "يفتح خادم مؤقت (IPv6 المدمج أو Proton VPN أو VPN Gate) اتصال WARP لكي تخصص Cloudflare مخرجًا في تلك الدولة.",
+    'region_step_migrate':
+        "بعد التحقق من دولة المخرج، يعود اتصال WARP نفسه إلى شبكتك ويتواصل مباشرة مع نقطة النهاية الرسمية لـ Cloudflare.",
+    'region_step_release':
+        "ثم يُفصل الخادم المؤقت، وبعدها تمر حركة مرورك عبر WARP فقط.",
+    'region_vs_chain': "مقارنةً بالوكيل المتسلسل",
+    'region_vs_speed':
+        "أسرع وبزمن انتقال أقل: لا يعيد أي خادم تابع لجهة خارجية توجيه حركة مرورك.",
+    'region_vs_privacy':
+        "خصوصية أكبر: يُوصَل إلى الخوادم المؤقتة عبر WARP افتراضيًا، فلا ترى عنوان IP الحقيقي ولا حركة مرورك اللاحقة.",
+    'region_vs_security':
+        "أمان أكبر: تخرج حركة مرورك عبر Cloudflare WARP وليس عبر خادم جهة خارجية.",
+    'region_servers_count': "الخوادم المؤقتة: {n}",
+    'region_ipv6': "IPv6 المدمج",
+    'region_entry_hint': "يبقى على WARP ويغيّر دولة المخرج فقط",
+    'region_mode_off': "افتراضي",
+    'region_mode_smart': "دولة",
+    'region_mode_manual': "خادم",
+    'region_mode_smart_hint':
+        "تفتح خوادم مؤقتة اتصال WARP في الدولة المختارة. بعد التحقق من المخرج يتصل WARP مباشرة. إذا تعذّر التحقق، يتوقف الاتصال. تبقى قواعد التوجيه الحالية سارية.",
+    'region_mode_manual_hint':
+        "متقدم: يستخدم دائمًا خادمًا مؤقتًا واحدًا لفتح WARP دون اختيار دولة. يُعرض موقع الخادم عند الاتصال فقط، وقد يكون مخرج WARP النهائي في مكان آخر.",
   },
   'id': {
     'region_title': "Wilayah keluar WARP",
     'region_intro':
         "Server sementara diputus setelah koneksi WARP terbentuk. Aturan perutean yang ada tetap berlaku.",
-    'region_strict':
-        "Koneksi berhenti jika wilayah tidak dapat diverifikasi. Aturan perutean tetap berlaku.",
     'region_transport':
         "Gunakan sementara satu koneksi HTTP/3 CONNECT-IP. Setelan tersimpan tetap sama.",
     'region_dns': "Resolusi melalui WARP",
@@ -997,7 +1349,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Server sementara",
     'region_manual': "Pilih server",
     'region_automatic':
-        "Smart mencoba IPv6 bawaan, Proton VPN, dan VPN Gate secara bersamaan. Koneksi pertama yang terverifikasi di wilayah pilihan akan digunakan. Hingga 5 server dalam 120 detik.",
+        "Mencoba server IPv6 bawaan, Proton VPN, dan VPN Gate yang tersedia secara paralel, lalu memakai koneksi pertama yang terverifikasi di negara pilihan. Hingga 5 server dalam 120 detik.",
     'region_direct': "Hubungkan langsung ke server ini",
     'region_direct_warning':
         "Server dapat melihat alamat jaringan Anda. Nonaktifkan untuk menggunakan MASQUE.",
@@ -1021,18 +1373,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Wilayah server saat terhubung",
     'region_mode': "Keluar",
     'region_default': "Default (tanpa wilayah)",
-    'region_default_hint': "WARP memilih titik keluar terdekat.",
+    'region_default_hint':
+        "WARP menetapkan titik keluar berdasarkan lokasi jaringan Anda. Server sementara tidak digunakan.",
     'region_home_default': "Titik keluar default",
-    'region_smart': "Negara atau wilayah (Smart)",
-    'region_manual_mode': "Pilih server (lanjutan)",
     'region_current': "Titik keluar saat ini",
     'region_via': "Terhubung melalui {source}",
     'region_recent': "Terbaru",
     'region_all': "Semua negara dan wilayah",
     'region_none_now': "Tidak ada server yang tersedia saat ini",
     'region_switch_connected':
-        "Beralih akan membangun ulang koneksi. Lalu lintas WARP berhenti hingga 2 menit, dan koneksi dihentikan jika wilayah tidak dapat diverifikasi.",
-    'region_switch_idle': "Berlaku saat Anda terhubung berikutnya.",
+        "Memilih akan langsung menyambung ulang. Untuk negara, mencari dan memverifikasi titik keluar memerlukan hingga 2 menit dan menjeda lalu lintas WARP. Jika tidak dapat diverifikasi, koneksi dihentikan.",
+    'region_switch_idle':
+        "Pilihan Anda langsung disimpan dan dipakai saat Anda terhubung.",
     'region_switch_chain':
         "Memilih wilayah akan menonaktifkan proksi berantai. Pengaturannya tetap disimpan.",
     'region_more': "Opsi lainnya",
@@ -1051,16 +1403,43 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Pilih wilayah lain",
     'region_clear_retry': "Gunakan titik keluar default dan sambungkan ulang",
     'region_privacy':
-        "Smart dapat menghubungi Proton VPN dan server sukarelawan VPN Gate secara bersamaan, meskipun sumber lain yang akhirnya dipakai.",
+        "Saat memilih negara, aplikasi dapat menghubungi Proton VPN dan server sukarelawan VPN Gate secara bersamaan, meskipun sumber lain yang akhirnya dipakai.",
     'region_chain_hint':
         "Mengaktifkan ini akan menonaktifkan wilayah keluar WARP",
+    'region_explain_title':
+        "Langsung ke Cloudflare WARP, dengan titik keluar di negara pilihan",
+    'region_explain_summary':
+        "Server sementara hanya membantu membuat koneksi, lalu terputus. Server ini tidak pernah membawa lalu lintas Anda.",
+    'region_explain_more': "Cara kerja",
+    'region_step_setup':
+        "Server sementara (IPv6 bawaan, Proton VPN, atau VPN Gate) membuka koneksi WARP agar Cloudflare memberikan titik keluar di negara itu.",
+    'region_step_migrate':
+        "Setelah negara titik keluar diverifikasi, koneksi WARP yang sama kembali ke jaringan Anda dan berkomunikasi langsung dengan endpoint resmi Cloudflare.",
+    'region_step_release':
+        "Server sementara lalu diputus. Setelah itu, lalu lintas Anda hanya melewati WARP.",
+    'region_vs_chain': "Dibandingkan proksi berantai",
+    'region_vs_speed':
+        "Lebih cepat dengan latensi lebih rendah: tidak ada server pihak ketiga yang meneruskan lalu lintas Anda.",
+    'region_vs_privacy':
+        "Lebih privat: server sementara diakses melalui WARP secara default, sehingga tidak melihat IP asli maupun lalu lintas Anda berikutnya.",
+    'region_vs_security':
+        "Lebih aman: lalu lintas Anda keluar melalui Cloudflare WARP, bukan melalui server pihak ketiga.",
+    'region_servers_count': "Server sementara: {n}",
+    'region_ipv6': "IPv6 bawaan",
+    'region_entry_hint':
+        "Tetap di WARP dan hanya mengganti negara titik keluar",
+    'region_mode_off': "Default",
+    'region_mode_smart': "Negara",
+    'region_mode_manual': "Server",
+    'region_mode_smart_hint':
+        "Server sementara membuka WARP di negara pilihan. Setelah titik keluar diverifikasi, WARP terhubung langsung. Jika tidak dapat diverifikasi, koneksi dihentikan. Aturan perutean yang ada tetap berlaku.",
+    'region_mode_manual_hint':
+        "Lanjutan: selalu memakai satu server sementara untuk membuka WARP, tanpa memilih negara. Hanya lokasi server saat terhubung yang ditampilkan; titik keluar WARP akhir bisa berada di tempat lain.",
   },
   'it': {
     'region_title': "Area di uscita WARP",
     'region_intro':
         "I server temporanei si disconnettono una volta stabilita la connessione WARP. Le regole di instradamento restano attive.",
-    'region_strict':
-        "Se non è possibile verificare l’area, la connessione si interrompe. Le regole di instradamento restano attive.",
     'region_transport':
         "Viene usata temporaneamente una sola connessione HTTP/3 CONNECT-IP. Le impostazioni salvate restano invariate.",
     'region_dns': "Risolvi tramite WARP",
@@ -1068,7 +1447,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Server temporaneo",
     'region_manual': "Scegli server",
     'region_automatic':
-        "Smart prova in parallelo le opzioni IPv6 integrate, Proton VPN e VPN Gate. Usa la prima connessione verificata nella regione scelta. Fino a 5 server in 120 secondi.",
+        "Prova in parallelo i server IPv6 integrati, Proton VPN e VPN Gate disponibili e mantiene la prima connessione verificata nel paese scelto. Fino a 5 server in 120 secondi.",
     'region_direct': "Connessione diretta al server",
     'region_direct_warning':
         "Il server vedrà il tuo indirizzo di rete. Disattiva per usare MASQUE.",
@@ -1092,18 +1471,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Regione del server alla connessione",
     'region_mode': "Uscita",
     'region_default': "Predefinita (nessuna regione)",
-    'region_default_hint': "WARP sceglie un’uscita vicina.",
+    'region_default_hint':
+        "WARP assegna un’uscita in base alla posizione della tua rete. Non si usano server temporanei.",
     'region_home_default': "Uscita predefinita",
-    'region_smart': "Paese o regione (Smart)",
-    'region_manual_mode': "Scegli server (avanzato)",
     'region_current': "Uscita attuale",
     'region_via': "Connesso tramite {source}",
     'region_recent': "Recenti",
     'region_all': "Tutti i paesi e le regioni",
     'region_none_now': "Nessun server disponibile al momento",
     'region_switch_connected':
-        "Il cambio ricrea la connessione. Il traffico WARP si interrompe per un massimo di 2 minuti e la connessione si ferma se la regione non può essere verificata.",
-    'region_switch_idle': "Si applica alla prossima connessione.",
+        "La scelta riconnette subito. Per un paese, trovare e verificare l’uscita richiede fino a 2 minuti e mette in pausa il traffico WARP. Se non può essere verificata, la connessione si interrompe.",
+    'region_switch_idle':
+        "La scelta viene salvata subito e usata quando ti connetti.",
     'region_switch_chain':
         "Scegliere una regione disattiva il proxy a catena. Le sue impostazioni vengono mantenute.",
     'region_more': "Altre opzioni",
@@ -1123,15 +1502,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Scegli un’altra regione",
     'region_clear_retry': "Usa l’uscita predefinita e riconnetti",
     'region_privacy':
-        "Smart può contattare contemporaneamente Proton VPN e i server volontari di VPN Gate, anche quando prevale un’altra origine.",
+        "Scegliendo un paese, si possono contattare contemporaneamente Proton VPN e server volontari di VPN Gate, anche se alla fine viene usata un’altra fonte.",
     'region_chain_hint': "Attivarlo disattiva l’area di uscita WARP",
+    'region_explain_title':
+        "Direttamente a Cloudflare WARP, con uscita nel paese scelto",
+    'region_explain_summary':
+        "I server temporanei aiutano solo a stabilire la connessione e poi si disconnettono. Non trasportano mai il tuo traffico.",
+    'region_explain_more': "Come funziona",
+    'region_step_setup':
+        "Un server temporaneo (IPv6 integrato, Proton VPN o VPN Gate) apre la connessione WARP, così Cloudflare assegna un’uscita in quel paese.",
+    'region_step_migrate':
+        "Verificato il paese di uscita, la stessa connessione WARP torna sulla tua rete e comunica direttamente con l’endpoint ufficiale di Cloudflare.",
+    'region_step_release':
+        "Il server temporaneo viene poi disconnesso. Da lì in avanti, il tuo traffico passa solo da WARP.",
+    'region_vs_chain': "Rispetto a un proxy a catena",
+    'region_vs_speed':
+        "Più veloce e con latenza minore: nessun server di terze parti inoltra il tuo traffico.",
+    'region_vs_privacy':
+        "Più privato: ai server temporanei si accede tramite WARP per impostazione predefinita, quindi non vedono il tuo IP reale né il traffico successivo.",
+    'region_vs_security':
+        "Più sicuro: il tuo traffico esce tramite Cloudflare WARP, non tramite un server di terze parti.",
+    'region_servers_count': "Server temporanei: {n}",
+    'region_ipv6': "IPv6 integrato",
+    'region_entry_hint': "Resta su WARP e cambia solo il paese di uscita",
+    'region_mode_off': "Predefinita",
+    'region_mode_smart': "Paese",
+    'region_mode_manual': "Server",
+    'region_mode_smart_hint':
+        "Server temporanei aprono WARP nel paese scelto. Dopo la verifica dell’uscita, WARP si connette direttamente. Se non può essere verificata, la connessione si interrompe. Le regole di instradamento esistenti restano valide.",
+    'region_mode_manual_hint':
+        "Avanzato: usa sempre un server temporaneo per aprire WARP, senza scegliere un paese. Viene mostrata solo la posizione del server durante la connessione; l’uscita WARP finale può trovarsi altrove.",
   },
   'pl': {
     'region_title': "Region wyjścia WARP",
     'region_intro':
         "Po nawiązaniu połączenia WARP serwery tymczasowe są odłączane. Reguły routingu pozostają aktywne.",
-    'region_strict':
-        "Jeśli nie można potwierdzić regionu, połączenie zostanie przerwane. Reguły routingu pozostają aktywne.",
     'region_transport':
         "Tymczasowo używane jest jedno połączenie HTTP/3 CONNECT-IP. Zapisane ustawienia pozostają bez zmian.",
     'region_dns': "Rozwiązuj przez WARP",
@@ -1139,7 +1544,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Serwer tymczasowy",
     'region_manual': "Wybierz serwer",
     'region_automatic':
-        "Smart równolegle sprawdza wbudowane ustawienia IPv6, Proton VPN i VPN Gate. Używa pierwszego połączenia potwierdzonego w wybranym regionie. Do 5 serwerów w ciągu 120 sekund.",
+        "Równolegle próbuje dostępnych wbudowanych serwerów IPv6, Proton VPN i VPN Gate i zachowuje pierwsze połączenie potwierdzone w wybranym kraju. Do 5 serwerów w 120 sekund.",
     'region_direct': "Połącz z serwerem bezpośrednio",
     'region_direct_warning':
         "Serwer zobaczy Twój adres sieciowy. Wyłącz, aby używać MASQUE.",
@@ -1162,18 +1567,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Region serwera podczas łączenia",
     'region_mode': "Wyjście",
     'region_default': "Domyślne (bez regionu)",
-    'region_default_hint': "WARP wybiera pobliskie wyjście.",
+    'region_default_hint':
+        "WARP przydziela wyjście na podstawie lokalizacji Twojej sieci. Serwery tymczasowe nie są używane.",
     'region_home_default': "Domyślne wyjście",
-    'region_smart': "Kraj lub region (Smart)",
-    'region_manual_mode': "Wybierz serwer (zaawansowane)",
     'region_current': "Bieżące wyjście",
     'region_via': "Połączono przez {source}",
     'region_recent': "Ostatnie",
     'region_all': "Wszystkie kraje i regiony",
     'region_none_now': "Obecnie brak dostępnych serwerów",
     'region_switch_connected':
-        "Przełączenie odbudowuje połączenie. Ruch WARP wstrzymuje się na maksymalnie 2 minuty, a połączenie zostaje przerwane, jeśli nie można potwierdzić regionu.",
-    'region_switch_idle': "Zacznie działać przy następnym połączeniu.",
+        "Wybór od razu ponownie łączy. Dla kraju znalezienie i potwierdzenie wyjścia trwa do 2 minut, a ruch WARP jest w tym czasie wstrzymany. Jeśli nie da się go potwierdzić, połączenie zostaje przerwane.",
+    'region_switch_idle':
+        "Wybór zostaje zapisany od razu i użyty przy łączeniu.",
     'region_switch_chain':
         "Wybranie regionu wyłącza proxy łańcuchowe. Jego ustawienia zostają zachowane.",
     'region_more': "Więcej opcji",
@@ -1193,15 +1598,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Wybierz inny region",
     'region_clear_retry': "Użyj domyślnego wyjścia i połącz ponownie",
     'region_privacy':
-        "Smart może jednocześnie łączyć się z Proton VPN i ochotniczymi serwerami VPN Gate, nawet gdy ostatecznie wygra inne źródło.",
+        "Przy wyborze kraju aplikacja może jednocześnie łączyć się z Proton VPN i wolontariackimi serwerami VPN Gate, nawet jeśli ostatecznie zostanie użyte inne źródło.",
     'region_chain_hint': "Włączenie wyłącza region wyjścia WARP",
+    'region_explain_title':
+        "Bezpośrednio do Cloudflare WARP, z wyjściem w wybranym kraju",
+    'region_explain_summary':
+        "Serwery tymczasowe tylko pomagają nawiązać połączenie, a potem się rozłączają. Nigdy nie przenoszą Twojego ruchu.",
+    'region_explain_more': "Jak to działa",
+    'region_step_setup':
+        "Serwer tymczasowy (wbudowane IPv6, Proton VPN lub VPN Gate) otwiera połączenie WARP, aby Cloudflare przydzielił wyjście w tym kraju.",
+    'region_step_migrate':
+        "Po potwierdzeniu kraju wyjścia to samo połączenie WARP wraca do Twojej sieci i komunikuje się bezpośrednio z oficjalnym punktem końcowym Cloudflare.",
+    'region_step_release':
+        "Serwer tymczasowy zostaje potem rozłączony. Od tej chwili Twój ruch przechodzi tylko przez WARP.",
+    'region_vs_chain': "W porównaniu z proxy łańcuchowym",
+    'region_vs_speed':
+        "Szybciej i z mniejszym opóźnieniem: żaden zewnętrzny serwer nie przekazuje Twojego ruchu.",
+    'region_vs_privacy':
+        "Bardziej prywatnie: z serwerami tymczasowymi domyślnie łączysz się przez WARP, więc nie widzą Twojego prawdziwego IP ani późniejszego ruchu.",
+    'region_vs_security':
+        "Bezpieczniej: Twój ruch wychodzi przez Cloudflare WARP, a nie przez zewnętrzny serwer.",
+    'region_servers_count': "Serwery tymczasowe: {n}",
+    'region_ipv6': "Wbudowane IPv6",
+    'region_entry_hint': "Pozostaje w WARP i zmienia tylko kraj wyjścia",
+    'region_mode_off': "Domyślne",
+    'region_mode_smart': "Kraj",
+    'region_mode_manual': "Serwer",
+    'region_mode_smart_hint':
+        "Serwery tymczasowe otwierają WARP w wybranym kraju. Po potwierdzeniu wyjścia WARP łączy się bezpośrednio. Jeśli nie można go potwierdzić, połączenie zostaje przerwane. Istniejące reguły routingu nadal obowiązują.",
+    'region_mode_manual_hint':
+        "Zaawansowane: zawsze używa jednego serwera tymczasowego do otwarcia WARP, bez wyboru kraju. Widać tylko lokalizację serwera przy łączeniu; końcowe wyjście WARP może być gdzie indziej.",
   },
   'th': {
     'region_title': "ภูมิภาคขาออกของ WARP",
     'region_intro':
         "ระบบจะตัดการเชื่อมต่อเซิร์ฟเวอร์ชั่วคราวเมื่อเชื่อมต่อ WARP สำเร็จ กฎการกำหนดเส้นทางเดิมยังมีผล",
-    'region_strict':
-        "หากยืนยันภูมิภาคไม่ได้ การเชื่อมต่อจะหยุด กฎการกำหนดเส้นทางเดิมยังคงใช้งานได้",
     'region_transport':
         "ใช้การเชื่อมต่อ HTTP/3 CONNECT-IP หนึ่งรายการชั่วคราว โดยคงการตั้งค่าที่บันทึกไว้",
     'region_dns': "แปลงชื่อผ่าน WARP",
@@ -1209,7 +1640,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "เซิร์ฟเวอร์ชั่วคราว",
     'region_manual': "เลือกเซิร์ฟเวอร์",
     'region_automatic':
-        "Smart ลองใช้ IPv6 ที่มีในตัว, Proton VPN และ VPN Gate พร้อมกัน แล้วใช้การเชื่อมต่อแรกที่ยืนยันภูมิภาคที่เลือกได้ โดยลองสูงสุด 5 เซิร์ฟเวอร์ภายใน 120 วินาที",
+        "ลองเซิร์ฟเวอร์ IPv6 ในตัว, Proton VPN และ VPN Gate ที่ใช้ได้พร้อมกัน แล้วใช้การเชื่อมต่อแรกที่ยืนยันได้ในประเทศที่เลือก สูงสุด 5 เซิร์ฟเวอร์ภายใน 120 วินาที",
     'region_direct': "เชื่อมต่อเซิร์ฟเวอร์นี้โดยตรง",
     'region_direct_warning':
         "เซิร์ฟเวอร์จะเห็นที่อยู่เครือข่ายของคุณ ปิดตัวเลือกนี้เพื่อใช้ MASQUE",
@@ -1232,18 +1663,17 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "ภูมิภาคของเซิร์ฟเวอร์ขณะเชื่อมต่อ",
     'region_mode': "ขาออก",
     'region_default': "ค่าเริ่มต้น (ไม่ระบุภูมิภาค)",
-    'region_default_hint': "WARP เลือกจุดขาออกที่อยู่ใกล้",
+    'region_default_hint':
+        "WARP กำหนดจุดขาออกตามตำแหน่งเครือข่ายของคุณ ไม่ใช้เซิร์ฟเวอร์ชั่วคราว",
     'region_home_default': "จุดขาออกเริ่มต้น",
-    'region_smart': "ประเทศหรือภูมิภาค (Smart)",
-    'region_manual_mode': "เลือกเซิร์ฟเวอร์ (ขั้นสูง)",
     'region_current': "จุดขาออกปัจจุบัน",
     'region_via': "เชื่อมต่อผ่าน {source}",
     'region_recent': "ล่าสุด",
     'region_all': "ทุกประเทศและภูมิภาค",
     'region_none_now': "ขณะนี้ไม่มีเซิร์ฟเวอร์ที่ใช้ได้",
     'region_switch_connected':
-        "การสลับจะสร้างการเชื่อมต่อใหม่ การรับส่งข้อมูลของ WARP จะหยุดชั่วคราวได้นานสูงสุด 2 นาที และการเชื่อมต่อจะหยุดหากยืนยันภูมิภาคไม่ได้",
-    'region_switch_idle': "มีผลเมื่อเชื่อมต่อครั้งถัดไป",
+        "การเลือกจะเชื่อมต่อใหม่ทันที สำหรับประเทศ การค้นหาและยืนยันจุดขาออกใช้เวลาสูงสุด 2 นาที และระหว่างนั้นข้อมูล WARP จะหยุดชั่วคราว หากยืนยันไม่ได้ การเชื่อมต่อจะหยุด",
+    'region_switch_idle': "บันทึกตัวเลือกทันทีและใช้เมื่อคุณเชื่อมต่อ",
     'region_switch_chain':
         "การเลือกภูมิภาคจะปิดพร็อกซีแบบลูกโซ่ โดยยังเก็บการตั้งค่าไว้",
     'region_more': "ตัวเลือกเพิ่มเติม",
@@ -1262,15 +1692,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "เลือกภูมิภาคอื่น",
     'region_clear_retry': "ใช้จุดขาออกเริ่มต้นแล้วเชื่อมต่อใหม่",
     'region_privacy':
-        "Smart อาจติดต่อ Proton VPN และเซิร์ฟเวอร์อาสาสมัครของ VPN Gate พร้อมกัน แม้แหล่งอื่นจะเป็นฝ่ายที่ใช้ในที่สุด",
+        "เมื่อเลือกประเทศ แอปอาจติดต่อ Proton VPN และเซิร์ฟเวอร์อาสาสมัครของ VPN Gate พร้อมกัน แม้สุดท้ายจะใช้แหล่งอื่น",
     'region_chain_hint': "การเปิดจะปิดภูมิภาคขาออกของ WARP",
+    'region_explain_title':
+        "เชื่อมต่อ Cloudflare WARP โดยตรง พร้อมจุดขาออกในประเทศที่เลือก",
+    'region_explain_summary':
+        "เซิร์ฟเวอร์ชั่วคราวช่วยแค่ตั้งค่าการเชื่อมต่อแล้วตัดการเชื่อมต่อ และไม่เคยรับส่งข้อมูลของคุณ",
+    'region_explain_more': "วิธีการทำงาน",
+    'region_step_setup':
+        "เซิร์ฟเวอร์ชั่วคราว (IPv6 ในตัว, Proton VPN หรือ VPN Gate) เปิดการเชื่อมต่อ WARP เพื่อให้ Cloudflare กำหนดจุดขาออกในประเทศนั้น",
+    'region_step_migrate':
+        "หลังยืนยันประเทศขาออกแล้ว การเชื่อมต่อ WARP เดิมจะย้ายกลับมายังเครือข่ายของคุณและเชื่อมต่อกับปลายทางทางการของ Cloudflare โดยตรง",
+    'region_step_release':
+        "จากนั้นเซิร์ฟเวอร์ชั่วคราวจะถูกตัด และข้อมูลของคุณจะผ่าน WARP เท่านั้น",
+    'region_vs_chain': "เมื่อเทียบกับพร็อกซีแบบลูกโซ่",
+    'region_vs_speed':
+        "เร็วกว่าและหน่วงน้อยกว่า: ไม่มีเซิร์ฟเวอร์บุคคลที่สามส่งต่อข้อมูลของคุณ",
+    'region_vs_privacy':
+        "เป็นส่วนตัวกว่า: เข้าถึงเซิร์ฟเวอร์ชั่วคราวผ่าน WARP เป็นค่าเริ่มต้น จึงไม่เห็น IP จริงและข้อมูลภายหลังของคุณ",
+    'region_vs_security':
+        "ปลอดภัยกว่า: ข้อมูลของคุณออกทาง Cloudflare WARP ไม่ใช่เซิร์ฟเวอร์บุคคลที่สาม",
+    'region_servers_count': "เซิร์ฟเวอร์ชั่วคราว: {n}",
+    'region_ipv6': "IPv6 ในตัว",
+    'region_entry_hint': "ยังคงใช้ WARP และเปลี่ยนเฉพาะประเทศขาออก",
+    'region_mode_off': "ค่าเริ่มต้น",
+    'region_mode_smart': "ประเทศ",
+    'region_mode_manual': "เซิร์ฟเวอร์",
+    'region_mode_smart_hint':
+        "เซิร์ฟเวอร์ชั่วคราวจะเปิด WARP ในประเทศที่เลือก เมื่อยืนยันจุดขาออกแล้ว WARP จะเชื่อมต่อโดยตรง หากยืนยันไม่ได้ การเชื่อมต่อจะหยุด กฎการกำหนดเส้นทางเดิมยังมีผล",
+    'region_mode_manual_hint':
+        "ขั้นสูง: ใช้เซิร์ฟเวอร์ชั่วคราวเครื่องเดียวเปิด WARP เสมอโดยไม่เลือกประเทศ แสดงเฉพาะตำแหน่งเซิร์ฟเวอร์ขณะเชื่อมต่อ จุดขาออก WARP สุดท้ายอาจอยู่ที่อื่น",
   },
   'uk': {
     'region_title': "Регіон виходу WARP",
     'region_intro':
         "Тимчасові сервери від’єднуються після встановлення з’єднання WARP. Правила маршрутизації залишаються чинними.",
-    'region_strict':
-        "Якщо регіон не вдасться підтвердити, з’єднання припиниться. Правила маршрутизації зберігаються.",
     'region_transport':
         "Тимчасово використовується одне з’єднання HTTP/3 CONNECT-IP. Збережені налаштування не змінюються.",
     'region_dns': "Визначати через WARP",
@@ -1278,7 +1734,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Тимчасовий сервер",
     'region_manual': "Вибрати сервер",
     'region_automatic':
-        "Smart одночасно перевіряє вбудовані адреси IPv6, Proton VPN і VPN Gate та використовує перше з’єднання, підтверджене у вибраному регіоні. До 5 серверів за 120 секунд.",
+        "Паралельно пробує доступні вбудовані IPv6, сервери Proton VPN і VPN Gate та залишає перше підключення, підтверджене у вибраній країні. До 5 серверів за 120 секунд.",
     'region_direct': "Підключатися до сервера напряму",
     'region_direct_warning':
         "Сервер бачитиме вашу мережеву адресу. Вимкніть для використання MASQUE.",
@@ -1301,18 +1757,18 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Регіон сервера під час підключення",
     'region_mode': "Вихід",
     'region_default': "Типово (без регіону)",
-    'region_default_hint': "WARP вибирає найближчий вихід.",
+    'region_default_hint':
+        "WARP призначає вихід за розташуванням вашої мережі. Тимчасові сервери не використовуються.",
     'region_home_default': "Типовий вихід",
-    'region_smart': "Країна або регіон (Smart)",
-    'region_manual_mode': "Вибрати сервер (розширено)",
     'region_current': "Поточний вихід",
     'region_via': "Підключено через {source}",
     'region_recent': "Нещодавні",
     'region_all': "Усі країни та регіони",
     'region_none_now': "Зараз немає доступних серверів",
     'region_switch_connected':
-        "Перемикання створює підключення заново. Трафік WARP призупиняється до 2 хвилин, а якщо регіон не підтверджено, підключення зупиняється.",
-    'region_switch_idle': "Набуде чинності під час наступного підключення.",
+        "Вибір одразу перепідключає. Для країни пошук і перевірка виходу триває до 2 хвилин, трафік WARP на цей час призупиняється. Якщо вихід не підтверджено, підключення зупиняється.",
+    'region_switch_idle':
+        "Вибір зберігається одразу й використовується під час підключення.",
     'region_switch_chain':
         "Вибір регіону вимикає ланцюговий проксі. Його налаштування зберігаються.",
     'region_more': "Інші параметри",
@@ -1332,15 +1788,41 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Вибрати інший регіон",
     'region_clear_retry': "Типовий вихід і повторне підключення",
     'region_privacy':
-        "Smart може одночасно звертатися до Proton VPN і волонтерських серверів VPN Gate, навіть якщо зрештою переможе інше джерело.",
+        "Під час вибору країни застосунок може одночасно звертатися до Proton VPN і волонтерських серверів VPN Gate, навіть якщо зрештою використано інше джерело.",
     'region_chain_hint': "Увімкнення вимкне регіон виходу WARP",
+    'region_explain_title':
+        "Напряму до Cloudflare WARP, з виходом у вибраній країні",
+    'region_explain_summary':
+        "Тимчасові сервери лише допомагають встановити підключення, а потім відключаються. Вони ніколи не передають ваш трафік.",
+    'region_explain_more': "Як це працює",
+    'region_step_setup':
+        "Тимчасовий сервер (вбудований IPv6, Proton VPN або VPN Gate) відкриває підключення WARP, щоб Cloudflare призначив вихід у цій країні.",
+    'region_step_migrate':
+        "Після перевірки країни виходу те саме підключення WARP повертається у вашу мережу й працює напряму з офіційною точкою підключення Cloudflare.",
+    'region_step_release':
+        "Потім тимчасовий сервер відключається. Далі ваш трафік іде лише через WARP.",
+    'region_vs_chain': "Порівняно з ланцюговим проксі",
+    'region_vs_speed':
+        "Швидше й з меншою затримкою: жоден сторонній сервер не пересилає ваш трафік.",
+    'region_vs_privacy':
+        "Приватніше: до тимчасових серверів типово підключаються через WARP, тому вони не бачать ваш справжній IP і подальший трафік.",
+    'region_vs_security':
+        "Безпечніше: трафік виходить через Cloudflare WARP, а не через сторонній сервер.",
+    'region_servers_count': "Тимчасових серверів: {n}",
+    'region_ipv6': "Вбудований IPv6",
+    'region_entry_hint': "Залишається у WARP і змінює лише країну виходу",
+    'region_mode_off': "Типово",
+    'region_mode_smart': "Країна",
+    'region_mode_manual': "Сервер",
+    'region_mode_smart_hint':
+        "Тимчасові сервери відкривають WARP у вибраній країні. Після перевірки виходу WARP підключається напряму. Якщо вихід не підтверджено, підключення зупиняється. Чинні правила маршрутизації зберігаються.",
+    'region_mode_manual_hint':
+        "Розширено: завжди використовує один тимчасовий сервер для відкриття WARP, без вибору країни. Показується лише розташування сервера під час підключення; остаточний вихід WARP може бути деінде.",
   },
   'vi': {
     'region_title': "Khu vực đầu ra WARP",
     'region_intro':
         "Máy chủ tạm thời sẽ ngắt kết nối sau khi thiết lập WARP. Các quy tắc định tuyến hiện có vẫn có hiệu lực.",
-    'region_strict':
-        "Kết nối sẽ dừng nếu không xác minh được khu vực. Các quy tắc định tuyến vẫn có hiệu lực.",
     'region_transport':
         "Tạm dùng một kết nối HTTP/3 CONNECT-IP. Cài đặt đã lưu được giữ nguyên.",
     'region_dns': "Phân giải qua WARP",
@@ -1348,7 +1830,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_helper': "Máy chủ tạm thời",
     'region_manual': "Chọn máy chủ",
     'region_automatic':
-        "Smart thử đồng thời IPv6 tích hợp, Proton VPN và VPN Gate rồi dùng kết nối đầu tiên được xác minh ở khu vực đã chọn. Tối đa 5 máy chủ trong 120 giây.",
+        "Thử song song các máy chủ IPv6 tích hợp, Proton VPN và VPN Gate hiện có, rồi giữ kết nối đầu tiên được xác minh ở quốc gia đã chọn. Tối đa 5 máy chủ trong 120 giây.",
     'region_direct': "Kết nối trực tiếp tới máy chủ này",
     'region_direct_warning':
         "Máy chủ sẽ thấy địa chỉ mạng của bạn. Tắt để dùng MASQUE.",
@@ -1370,18 +1852,17 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_observed': "Khu vực máy chủ khi kết nối",
     'region_mode': "Đầu ra",
     'region_default': "Mặc định (không chọn khu vực)",
-    'region_default_hint': "WARP chọn đầu ra gần nhất.",
+    'region_default_hint':
+        "WARP cấp đầu ra theo vị trí mạng của bạn. Không dùng máy chủ tạm thời.",
     'region_home_default': "Đầu ra mặc định",
-    'region_smart': "Quốc gia hoặc khu vực (Smart)",
-    'region_manual_mode': "Chọn máy chủ (nâng cao)",
     'region_current': "Đầu ra hiện tại",
     'region_via': "Đã kết nối qua {source}",
     'region_recent': "Gần đây",
     'region_all': "Tất cả quốc gia và khu vực",
     'region_none_now': "Hiện không có máy chủ khả dụng",
     'region_switch_connected':
-        "Chuyển đổi sẽ tạo lại kết nối. Lưu lượng WARP tạm dừng tối đa 2 phút và kết nối sẽ dừng nếu không xác minh được khu vực.",
-    'region_switch_idle': "Có hiệu lực ở lần kết nối tiếp theo.",
+        "Chọn sẽ kết nối lại ngay. Với một quốc gia, việc tìm và xác minh đầu ra mất tới 2 phút và tạm dừng lưu lượng WARP. Nếu không xác minh được, kết nối sẽ dừng.",
+    'region_switch_idle': "Lựa chọn được lưu ngay và dùng khi bạn kết nối.",
     'region_switch_chain':
         "Chọn khu vực sẽ tắt proxy chuỗi. Cài đặt của proxy vẫn được giữ.",
     'region_more': "Tùy chọn khác",
@@ -1400,7 +1881,35 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_change': "Chọn khu vực khác",
     'region_clear_retry': "Dùng đầu ra mặc định và kết nối lại",
     'region_privacy':
-        "Smart có thể liên hệ đồng thời Proton VPN và các máy chủ tình nguyện VPN Gate, kể cả khi nguồn khác được chọn cuối cùng.",
+        "Khi chọn quốc gia, ứng dụng có thể liên hệ đồng thời Proton VPN và các máy chủ tình nguyện của VPN Gate, kể cả khi cuối cùng dùng nguồn khác.",
     'region_chain_hint': "Bật mục này sẽ tắt khu vực đầu ra WARP",
+    'region_explain_title':
+        "Kết nối thẳng tới Cloudflare WARP, đầu ra ở quốc gia bạn chọn",
+    'region_explain_summary':
+        "Máy chủ tạm thời chỉ giúp thiết lập kết nối rồi ngắt. Chúng không bao giờ chuyển lưu lượng của bạn.",
+    'region_explain_more': "Cách hoạt động",
+    'region_step_setup':
+        "Một máy chủ tạm thời (IPv6 tích hợp, Proton VPN hoặc VPN Gate) mở kết nối WARP để Cloudflare cấp đầu ra ở quốc gia đó.",
+    'region_step_migrate':
+        "Sau khi xác minh quốc gia đầu ra, chính kết nối WARP đó chuyển về mạng của bạn và giao tiếp trực tiếp với điểm cuối chính thức của Cloudflare.",
+    'region_step_release':
+        "Sau đó máy chủ tạm thời bị ngắt. Từ đó, lưu lượng của bạn chỉ đi qua WARP.",
+    'region_vs_chain': "So với proxy chuỗi",
+    'region_vs_speed':
+        "Nhanh hơn, độ trễ thấp hơn: không có máy chủ bên thứ ba chuyển tiếp lưu lượng của bạn.",
+    'region_vs_privacy':
+        "Riêng tư hơn: máy chủ tạm thời mặc định được truy cập qua WARP nên không thấy IP thật và lưu lượng sau đó của bạn.",
+    'region_vs_security':
+        "An toàn hơn: lưu lượng của bạn đi ra qua Cloudflare WARP, không qua máy chủ bên thứ ba.",
+    'region_servers_count': "Máy chủ tạm thời: {n}",
+    'region_ipv6': "IPv6 tích hợp",
+    'region_entry_hint': "Vẫn dùng WARP và chỉ đổi quốc gia đầu ra",
+    'region_mode_off': "Mặc định",
+    'region_mode_smart': "Quốc gia",
+    'region_mode_manual': "Máy chủ",
+    'region_mode_smart_hint':
+        "Máy chủ tạm thời mở WARP ở quốc gia đã chọn. Sau khi xác minh đầu ra, WARP kết nối trực tiếp. Nếu không xác minh được, kết nối sẽ dừng. Các quy tắc định tuyến hiện có vẫn áp dụng.",
+    'region_mode_manual_hint':
+        "Nâng cao: luôn dùng một máy chủ tạm thời để mở WARP, không chọn quốc gia. Chỉ hiển thị vị trí máy chủ khi kết nối; đầu ra WARP cuối cùng có thể ở nơi khác.",
   },
 };

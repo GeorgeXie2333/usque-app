@@ -7,7 +7,6 @@ import '../core/app_strings.dart';
 import '../core/chain_strings.dart';
 import '../core/country_strings.dart';
 import '../core/proton_strings.dart';
-import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
 import '../state/exit_region_sources.dart';
@@ -15,6 +14,7 @@ import '../state/scenario_gate_leases.dart';
 import '../widgets/common.dart';
 import '../widgets/country_flag.dart';
 import '../widgets/exit_region.dart';
+import '../widgets/exit_region_explainer.dart';
 import '../widgets/home/home_exit_location.dart';
 import '../widgets/proton_vpn_panel.dart';
 import '../widgets/save_changes_bar.dart';
@@ -149,29 +149,6 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
       : _manual
       ? _Mode.manual
       : _Mode.smart;
-
-  /// Details of the selected mode line up with its title.
-  static const _nested = EdgeInsetsDirectional.fromSTEB(56, 0, 8, 8);
-
-  Widget _modeTile(
-    _Mode mode, {
-    required String key,
-    required IconData icon,
-    required String title,
-    required String subtitle,
-  }) => Padding(
-    padding: RowInsets.tile,
-    child: RadioListTile<_Mode>(
-      key: ValueKey(key),
-      value: mode,
-      enabled: !_busy,
-      contentPadding: EdgeInsets.zero,
-      controlAffinity: ListTileControlAffinity.trailing,
-      secondary: Icon(icon),
-      title: Text(title),
-      subtitle: Text(subtitle),
-    ),
-  );
 
   /// The exit of the current connection, shown only for the saved region.
   Widget? _status(AppStrings s) {
@@ -424,8 +401,13 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     // Changing only the country keeps the temporary transport in effect.
     final explainSmart = !_scene && needsSmartRegionNotice(app, region);
     final warnings = regionChangeNotices(app, _base, region, scene: _scene);
-    if (warnings.isNotEmpty &&
-        !await confirmExitChange(context, strings, warnings.join('\n\n'))) {
+    if ((warnings.isNotEmpty || explainSmart) &&
+        !await confirmExitChange(
+          context,
+          strings,
+          warnings.join('\n\n'),
+          explainSmart: explainSmart,
+        )) {
       return;
     }
     if (!mounted || _busy || _value != region || _validation != null) return;
@@ -494,11 +476,20 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     if (_saved == null && !_sources.setupComplete) {
       return SubPage(
         title: s.get('region_title'),
+        subtitle: s.get('region_entry_hint'),
         backLabel: s.get('back'),
         contentWidth: 720,
         child: _sources.loading
             ? const LinearProgressIndicator()
-            : _sourceGroup(setup: true),
+            : PanelStack(
+                spacing: 28,
+                children: [
+                  // Sources come first, so say what they are for before any
+                  // is downloaded or signed in.
+                  RegionExplainer(strings: s, initiallyExpanded: true),
+                  _sourceGroup(setup: true),
+                ],
+              ),
       );
     }
     final source = _custom?.source;
@@ -523,7 +514,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
         contentWidth: 880,
         title: s.get('region_title'),
         backLabel: s.get('back'),
-        subtitle: s.get('region_intro'),
+        subtitle: s.get('region_entry_hint'),
         bottomBar: _dirty
             ? SaveChangesBar(
                 strings: s,
@@ -544,104 +535,132 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
           spacing: 28,
           children: [
             ?_status(s),
+            RegionExplainer(
+              strings: s,
+              // Explain before the first region; stay out of the way after.
+              initiallyExpanded: _saved?.enabled != true,
+            ),
             ContentGroup(
               title: s.get('region_mode'),
               children: [
-                RowTileTheme(
-                  child: RadioGroup<_Mode>(
-                    groupValue: _mode,
-                    onChanged: (mode) {
-                      if (_busy || mode == null) return;
-                      setState(() {
-                        _enabled = mode != _Mode.off;
-                        if (_enabled) _manual = mode == _Mode.manual;
-                        _error = null;
-                      });
-                    },
-                    child: Column(
-                      children: [
-                        _modeTile(
-                          _Mode.off,
-                          key: 'region-off',
-                          icon: LucideIcons.globe,
-                          title: s.get('region_default'),
-                          subtitle: s.get('region_default_hint'),
-                        ),
-                        _modeTile(
-                          _Mode.smart,
-                          key: 'region-auto',
-                          icon: LucideIcons.mapPin,
-                          title: s.get('region_smart'),
-                          subtitle: s.get('region_strict'),
-                        ),
-                        if (_mode == _Mode.smart) ...[
-                          LinkRow(
-                            key: const ValueKey('region-country'),
-                            icon: LucideIcons.flag,
-                            title: _country == null
-                                ? s.get('region_choose')
-                                : s.countryName(_country),
-                            value: _country,
-                            padding: _nested,
-                            onTap: _busy ? null : _chooseCountry,
+                Padding(
+                  padding: RowInsets.row,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => SegmentedButton<_Mode>(
+                      key: const ValueKey('region-mode'),
+                      direction:
+                          constraints.maxWidth < 420 ||
+                              MediaQuery.textScalerOf(context).scale(1) > 1.3
+                          ? Axis.vertical
+                          : Axis.horizontal,
+                      showSelectedIcon: false,
+                      segments: [
+                        for (final (mode, key, icon, label) in const [
+                          (
+                            _Mode.off,
+                            'region-off',
+                            LucideIcons.globe,
+                            'region_mode_off',
                           ),
-                          Padding(
-                            padding: _nested,
-                            child: HintText(s.get('region_automatic')),
+                          (
+                            _Mode.smart,
+                            'region-auto',
+                            LucideIcons.mapPin,
+                            'region_mode_smart',
                           ),
-                        ],
-                        _modeTile(
-                          _Mode.manual,
-                          key: 'region-manual',
-                          icon: LucideIcons.server,
-                          title: s.get('region_manual_mode'),
-                          subtitle: s.get('region_manual_hint'),
-                        ),
-                        if (_mode == _Mode.manual) ...[
-                          LinkRow(
-                            key: const ValueKey('region-node'),
-                            icon: LucideIcons.server,
-                            title: s.get('region_helper'),
-                            subtitle: helperLabel,
-                            padding: _nested,
-                            details:
-                                !_scene &&
-                                    !_dirty &&
-                                    app.snapshot.isConnected &&
-                                    app.snapshot.regionHelperCountry != null
-                                ? Text(
-                                    observedHelperLabel(
-                                      s,
-                                      app.snapshot.regionHelperCountry!,
-                                    ),
-                                  )
-                                : null,
-                            onTap: _busy ? null : _chooseHelper,
+                          (
+                            _Mode.manual,
+                            'region-manual',
+                            LucideIcons.server,
+                            'region_mode_manual',
                           ),
-                          if (source == ChainSource.socks5Proxy)
-                            Padding(
-                              padding: _nested,
-                              child: HintText(s.get('region_socks')),
-                            ),
-                          if (source != null && source != ChainSource.protonVpn)
-                            Padding(
-                              padding: _nested,
-                              child: SwitchListTile.adaptive(
-                                key: const ValueKey('region-direct'),
-                                contentPadding: EdgeInsets.zero,
-                                title: Text(s.get('region_direct')),
-                                subtitle: Text(s.get('region_direct_warning')),
-                                value: _direct,
-                                onChanged: _busy
-                                    ? null
-                                    : (v) => setState(() => _direct = v),
-                              ),
-                            ),
-                        ],
+                        ])
+                          ButtonSegment<_Mode>(
+                            value: mode,
+                            icon: Icon(icon, size: 18),
+                            label: Text(s.get(label), key: ValueKey(key)),
+                          ),
                       ],
+                      selected: {_mode},
+                      onSelectionChanged: _busy
+                          ? null
+                          : (selection) => setState(() {
+                              final mode = selection.first;
+                              _enabled = mode != _Mode.off;
+                              if (_enabled) _manual = mode == _Mode.manual;
+                              _error = null;
+                            }),
                     ),
                   ),
                 ),
+                Padding(
+                  padding: RowInsets.row,
+                  child: HintText(
+                    s.get(switch (_mode) {
+                      _Mode.off => 'region_default_hint',
+                      _Mode.smart => 'region_mode_smart_hint',
+                      _Mode.manual => 'region_mode_manual_hint',
+                    }),
+                    key: const ValueKey('region-mode-hint'),
+                  ),
+                ),
+                if (_mode == _Mode.smart) ...[
+                  LinkRow(
+                    key: const ValueKey('region-country'),
+                    icon: LucideIcons.flag,
+                    title: _country == null
+                        ? s.get('region_choose')
+                        : s.countryName(_country),
+                    value: _country,
+                    onTap: _busy ? null : _chooseCountry,
+                  ),
+                  Padding(
+                    padding: RowInsets.row,
+                    child: HintText(s.get('region_automatic')),
+                  ),
+                ],
+                if (_mode == _Mode.manual) ...[
+                  LinkRow(
+                    key: const ValueKey('region-node'),
+                    icon: LucideIcons.server,
+                    title: s.get('region_helper'),
+                    subtitle: helperLabel,
+                    details:
+                        !_scene &&
+                            !_dirty &&
+                            app.snapshot.isConnected &&
+                            app.snapshot.regionHelperCountry != null
+                        ? Text(
+                            observedHelperLabel(
+                              s,
+                              app.snapshot.regionHelperCountry!,
+                            ),
+                          )
+                        : null,
+                    onTap: _busy ? null : _chooseHelper,
+                  ),
+                  if (source == ChainSource.socks5Proxy)
+                    Padding(
+                      padding: RowInsets.row,
+                      child: HintText(s.get('region_socks')),
+                    ),
+                  if (source != null && source != ChainSource.protonVpn)
+                    RowTileTheme(
+                      child: Padding(
+                        padding: RowInsets.tile,
+                        child: SwitchListTile.adaptive(
+                          key: const ValueKey('region-direct'),
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(s.get('region_direct')),
+                          subtitle: Text(s.get('region_direct_warning')),
+                          value: _direct,
+                          onChanged: _busy
+                              ? null
+                              : (v) => setState(() => _direct = v),
+                        ),
+                      ),
+                    ),
+                ],
               ],
             ),
             // Only differences from the saved transport need explaining.
@@ -720,20 +739,10 @@ class _CountryPickerState extends State<_CountryPicker> {
         selected: selected,
         leading: CountryFlag(countryCode: code),
         title: Text(s.countryName(code)),
-        subtitle: Text("$code · ${sources.sourcesFor(code).join(' · ')}"),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              '${totals[code]}',
-              style: UsqueTheme.readout(context, size: 13, color: muted),
-            ),
-            const SizedBox(width: 12),
-            Icon(
-              selected ? LucideIcons.circleDot : LucideIcons.circle,
-              size: 18,
-            ),
-          ],
+        subtitle: Text(sources.describe(s, code, totals)),
+        trailing: Icon(
+          selected ? LucideIcons.circleDot : LucideIcons.circle,
+          size: 18,
         ),
         onTap: () => Navigator.pop(context, code),
       );

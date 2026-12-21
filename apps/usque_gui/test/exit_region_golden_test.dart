@@ -60,7 +60,14 @@ class _RegionGoldenEngine extends WorkflowEngine implements VpnGateClient {
   Future<EngineCapabilities?> getCapabilities() async => _capabilities;
 }
 
-enum _Scene { homeVerified, homeSearchingPhone, picker, editor }
+enum _Scene {
+  homeVerified,
+  homeSearchingPhone,
+  picker,
+  pickerPhone,
+  confirm,
+  editor,
+}
 
 typedef _Fixture = ({
   String name,
@@ -94,6 +101,22 @@ const List<_Fixture> _fixtures = [
     size: Size(1100, 760),
     dark: true,
     locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.linux,
+  ),
+  (
+    name: 'exit_region_picker_en_phone',
+    scene: _Scene.pickerPhone,
+    size: Size(390, 844),
+    dark: false,
+    locale: LocalePreference.english,
+    platform: TargetPlatform.android,
+  ),
+  (
+    name: 'exit_region_confirm_en_dark',
+    scene: _Scene.confirm,
+    size: Size(1100, 900),
+    dark: true,
+    locale: LocalePreference.english,
     platform: TargetPlatform.linux,
   ),
   (
@@ -202,7 +225,9 @@ void main() {
               );
             }
             app.snapshot = switch (fixture.scene) {
-              _Scene.homeVerified || _Scene.editor => _verified,
+              _Scene.homeVerified ||
+              _Scene.pickerPhone ||
+              _Scene.editor => _verified,
               _Scene.homeSearchingPhone => const EngineSnapshot(
                 phase: ConnectionPhase.connectingH3,
                 region: RegionStatus(
@@ -213,8 +238,17 @@ void main() {
                   sources: ['ipv6', 'vpngate'],
                 ),
               ),
-              _Scene.picker => const EngineSnapshot(),
+              _Scene.picker || _Scene.confirm => const EngineSnapshot(),
             };
+            if (fixture.scene == _Scene.confirm) {
+              // The first country choice starts from the default exit.
+              app.sharedNetwork = app.sharedNetwork.copyWith(
+                exitRegion: const ExitRegionSettings(
+                  country: 'JP',
+                  enabled: false,
+                ),
+              );
+            }
             await tester.pumpWidget(_host(app, fixture, boundary));
             await tester.runAsync(() async {
               final context = tester.element(find.byType(MaterialApp));
@@ -242,6 +276,30 @@ void main() {
               await tester.pumpAndSettle();
               expect(
                 find.byKey(const ValueKey('region-recent-US')),
+                findsOneWidget,
+              );
+            }
+            if (fixture.scene == _Scene.pickerPhone) {
+              // Connected: the note says a choice reconnects right away.
+              await tester.tap(
+                find.byKey(const ValueKey('home-exit-location')),
+              );
+              await tester.pumpAndSettle();
+              expect(find.byType(BottomSheet), findsOneWidget);
+              expect(
+                find.byKey(const ValueKey('region-picker-note')),
+                findsOneWidget,
+              );
+            }
+            if (fixture.scene == _Scene.confirm) {
+              await tester.tap(
+                find.byKey(const ValueKey('home-exit-location')),
+              );
+              await tester.pumpAndSettle();
+              await tester.tap(find.byKey(const ValueKey('region-pick-US')));
+              await tester.pumpAndSettle();
+              expect(
+                find.byKey(const ValueKey('region-explainer-details')),
                 findsOneWidget,
               );
             }

@@ -6,7 +6,6 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/chain_strings.dart';
 import '../core/country_strings.dart';
 import '../core/usque_motion.dart';
-import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../screens/chain_proxy_screen.dart';
 import '../screens/exit_region_screen.dart';
@@ -15,6 +14,7 @@ import '../state/exit_region_sources.dart';
 import 'common.dart';
 import 'country_flag.dart';
 import 'exit_region.dart';
+import 'exit_region_explainer.dart';
 import 'tv_text_input.dart';
 import 'usque_dialog.dart';
 
@@ -145,14 +145,18 @@ class _RegionPickerState extends State<_RegionPicker> {
     final counts = _sources.totals();
     final setup = profile.exitRegion == null && !_sources.setupComplete;
 
-    final notes = [
-      s.get(
-        app.snapshot.isConnected || app.snapshot.isTransitional
-            ? 'region_switch_connected'
-            : 'region_switch_idle',
-      ),
-      if (mode == RegionExitMode.chain) s.get('region_switch_chain'),
-    ];
+    // While a connection is starting the engine defers settings, so the
+    // locked hint replaces any promise about when a choice applies.
+    final notes = locked
+        ? const <String>[]
+        : [
+            s.get(
+              app.snapshot.isConnected
+                  ? 'region_switch_connected'
+                  : 'region_switch_idle',
+            ),
+            if (mode == RegionExitMode.chain) s.get('region_switch_chain'),
+          ];
 
     Widget heading(String text, {Widget? trailing}) => Padding(
       padding: const EdgeInsetsDirectional.fromSTEB(8, 12, 0, 0),
@@ -181,9 +185,8 @@ class _RegionPickerState extends State<_RegionPicker> {
         code: code,
         name: s.countryName(code),
         subtitle: available
-            ? _sources.sourcesFor(code).join(' · ')
+            ? _sources.describe(s, code, counts)
             : s.get('region_none_now'),
-        count: count,
         selected: selected,
         onTap: locked || !available || selected
             ? null
@@ -191,7 +194,19 @@ class _RegionPickerState extends State<_RegionPicker> {
       );
     }
 
-    final children = <Widget>[];
+    final children = <Widget>[
+      RegionExplainer(strings: s, dense: true),
+      if (notes.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
+          child: Text(
+            notes.join('\n'),
+            key: const ValueKey('region-picker-note'),
+            style: theme.textTheme.bodySmall?.copyWith(color: muted),
+          ),
+        ),
+      const SizedBox(height: 8),
+    ];
     if (locked) {
       children.add(
         Padding(
@@ -363,14 +378,6 @@ class _RegionPickerState extends State<_RegionPicker> {
               style: theme.textTheme.titleLarge,
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Text(
-            notes.join('\n'),
-            key: const ValueKey('region-picker-note'),
-            style: theme.textTheme.bodySmall?.copyWith(color: muted),
-          ),
-        ),
         Flexible(
           child: ListView(
             shrinkWrap: true,
@@ -424,14 +431,12 @@ class _ChoiceTile extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.subtitle,
-    this.trailing,
     super.key,
   });
 
   final Widget leading;
   final String title;
   final String? subtitle;
-  final Widget? trailing;
   final bool selected;
   final VoidCallback? onTap;
 
@@ -449,19 +454,12 @@ class _ChoiceTile extends StatelessWidget {
         leading: leading,
         title: Text(title),
         subtitle: subtitle == null ? null : Text(subtitle!),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ?trailing,
-            const SizedBox(width: 8),
-            Icon(
-              selected ? LucideIcons.circleDot : LucideIcons.circle,
-              size: 18,
-              color: selected
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
-          ],
+        trailing: Icon(
+          selected ? LucideIcons.circleDot : LucideIcons.circle,
+          size: 18,
+          color: selected
+              ? theme.colorScheme.primary
+              : theme.colorScheme.onSurfaceVariant,
         ),
         onTap: onTap,
       ),
@@ -474,7 +472,6 @@ class _CountryTile extends StatelessWidget {
     required this.code,
     required this.name,
     required this.subtitle,
-    required this.count,
     required this.selected,
     required this.onTap,
     super.key,
@@ -482,8 +479,9 @@ class _CountryTile extends StatelessWidget {
 
   final String code;
   final String name;
+
+  /// How many temporary servers can open WARP there, and their sources.
   final String subtitle;
-  final int? count;
   final bool selected;
   final VoidCallback? onTap;
 
@@ -493,16 +491,6 @@ class _CountryTile extends StatelessWidget {
     title: name,
     subtitle: subtitle,
     selected: selected,
-    trailing: count == null
-        ? null
-        : Text(
-            '$count',
-            style: UsqueTheme.readout(
-              context,
-              size: 13,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
     onTap: onTap,
   );
 }

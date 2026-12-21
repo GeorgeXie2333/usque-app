@@ -18,6 +18,7 @@ import '../widgets/desktop_shortcuts.dart';
 import '../widgets/endpoint_subscription_dialog.dart';
 import '../widgets/endpoint_subscriptions_view.dart';
 import '../widgets/exit_region.dart';
+import '../widgets/exit_region_explainer.dart';
 import '../widgets/profiles_status.dart';
 import '../widgets/proton_vpn_panel.dart' show loadCachedProtonServers;
 import '../widgets/usque_dialog.dart';
@@ -1472,11 +1473,16 @@ Future<bool> _previewAndUseScenario(
                                 },
                           ),
                         ),
-                        if (explainSmart) strings.get('region_privacy'),
                         if (region['direct'] == true)
                           strings.get('region_direct_warning'),
                       ].join('\n'),
               ),
+            ],
+            // The first country exit explains, as everywhere else, that the
+            // session stays on WARP and what the temporary servers do.
+            if (explainSmart) ...[
+              const SizedBox(height: 12),
+              RegionExplainer(strings: strings, collapsible: false),
             ],
             if (preview.killSwitchOutputRemoved) ...[
               const SizedBox(height: 12),
