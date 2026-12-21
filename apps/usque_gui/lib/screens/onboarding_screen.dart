@@ -16,6 +16,7 @@ import '../widgets/common.dart';
 import '../widgets/controller_selector.dart';
 import '../widgets/external_link.dart';
 import '../widgets/identity_import_editor.dart';
+import '../widgets/form_reveal.dart';
 import '../widgets/linux_service_section.dart';
 import '../widgets/macos_service_section.dart';
 import '../widgets/setup_handoff.dart';
@@ -470,11 +471,21 @@ class _OnboardingScreenState extends State<OnboardingScreen>
             spacing: 0,
             child: widget.controller.lastError == null
                 ? null
-                : WarningBanner(
-                    title: strings.get('setup_failed'),
-                    message: widget.controller.lastError!,
-                    danger: true,
-                    onDismiss: widget.controller.clearError,
+                : FormReveal(
+                    error: widget.controller.lastError,
+                    child: Focus(
+                      autofocus: true,
+                      skipTraversal: true,
+                      child: Semantics(
+                        liveRegion: true,
+                        child: WarningBanner(
+                          title: strings.get('setup_failed'),
+                          message: widget.controller.lastError!,
+                          danger: true,
+                          onDismiss: widget.controller.clearError,
+                        ),
+                      ),
+                    ),
                   ),
           ),
           if (!layout.pinned) ...<Widget>[const SizedBox(height: 28), footer],
@@ -1658,22 +1669,25 @@ class _IdentityStep extends StatelessWidget {
               ),
               IdentityProvisioningMethod.registerWithLicense => Padding(
                 padding: const EdgeInsets.only(top: 20),
-                child: tvTextField(
-                  controller: licenseController,
-                  enabled: enabled,
-                  obscureText: !licenseVisible,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  onChanged: onLicenseChanged,
-                  decoration: InputDecoration(
-                    labelText: strings.get('warp_license_key'),
-                    suffixIcon: IconButton(
-                      tooltip: strings.get(
-                        licenseVisible ? 'hide_license' : 'show_license',
-                      ),
-                      onPressed: enabled ? onVisibilityChanged : null,
-                      icon: Icon(
-                        licenseVisible ? LucideIcons.eyeOff : LucideIcons.eye,
+                child: FormReveal(
+                  child: tvTextField(
+                    controller: licenseController,
+                    autofocus: true,
+                    enabled: enabled,
+                    obscureText: !licenseVisible,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    onChanged: onLicenseChanged,
+                    decoration: InputDecoration(
+                      labelText: strings.get('warp_license_key'),
+                      suffixIcon: IconButton(
+                        tooltip: strings.get(
+                          licenseVisible ? 'hide_license' : 'show_license',
+                        ),
+                        onPressed: enabled ? onVisibilityChanged : null,
+                        icon: Icon(
+                          licenseVisible ? LucideIcons.eyeOff : LucideIcons.eye,
+                        ),
                       ),
                     ),
                   ),
