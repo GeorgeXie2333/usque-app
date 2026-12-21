@@ -44,14 +44,19 @@ Measured download reductions are 46.63% (arm64) and 43.17% (Intel). See the
 
 ## Build one architecture
 
-On a macOS host with the repository's pinned Flutter/Rust dependencies and both
-Rust targets available:
+On a macOS host with the repository's pinned Flutter/Rust dependencies, both
+Rust targets and Python 3.11 or later (the Xcode Command Line Tools `python3` is
+older), install the hash-locked disk-image layout packages, then build:
 
 ```sh
 source .toolchains/env.sh
+python3 -m pip install --require-hashes --only-binary=:all: -r tool/macos_dmg_requirements.lock
 python3 tool/macos_package.py build --arch arm64
 python3 tool/macos_package.py build --arch x86_64
 ```
+
+Use a virtual environment if your Python installation is externally managed.
+`--no-dmg` builds do not need these packages.
 
 For a local TUN test package, add `--test-tun` to each build command. This
 compiles matching Engine and Agent binaries and writes a `*-tun-test.dmg` to
@@ -76,11 +81,36 @@ The output directory is `build/macos-development/<architecture>/`:
   `usque-v<version>-macos-x86_64.dmg`
 - A SHA-256 file, development manifest, and SPDX 2.3 file inventory.
 
-The disk image contains the app, an Applications folder link and a development
-status notice. It uses macOS's LZMA-compressed `ULMO` format, supported since
-macOS 10.15 and within this port's macOS 13 minimum. The builder verifies image integrity without mounting or
-installing it. `--no-dmg` builds and verifies only the app and reports no disk
-image artifact.
+The disk image contains the app and an Applications folder link. It uses
+macOS's LZMA-compressed `ULMO` format, supported since macOS 10.15 and within
+this port's macOS 13 minimum. `--no-dmg` builds and verifies only the app and
+reports no disk image artifact. Development and release images share the
+installer window described below; development volumes are named
+`Usque Development <version> <architecture>` and release volumes `Usque`.
+
+## Installer window
+
+Opening the image shows a toolbar-free Finder window with Usque on the left, an
+Applications link on the right and an arrow between them. The background is a
+1x and a [2x PNG](../packaging/macos/dmg/background@2x.png) in
+`packaging/macos/dmg`, which `tiffutil` combines into one Retina TIFF during
+packaging. The volume icon is built from the app icon set with `iconutil`.
+
+[`tool/macos_dmg.py`](../tool/macos_dmg.py) holds the window geometry and draws
+the background without third-party imaging libraries. After changing the
+layout or artwork, run `python3 tool/macos_dmg.py render-background` and commit
+both PNGs; a unit test rejects PNGs that differ from the generator. Keep the
+artwork light: Finder draws icon labels in black over a background picture in
+both light and dark mode.
+
+The builder writes the window's `.DS_Store` on a scratch read-write HFS+ image,
+mounted without appearing in Finder, then converts it to `ULMO`. It records only
+the classic background alias. Finder on macOS 26.2 and later shows no background
+when a background bookmark is present, and the alias requires HFS+. The builder
+then mounts the compressed image read-only, rejects any visible item besides the
+app and Applications link, checks the stored layout and the app's code
+signature, and verifies image integrity. It does not install or open the app.
+How Finder renders the window must still be checked by eye on a Mac.
 
 The build does not download, build or bundle CEF. App assembly and inspection
 reject stale `UsqueProtonVerification` helpers and Chromium frameworks copied
@@ -132,12 +162,14 @@ Applications. The image itself provides the drag-to-Applications layout.
 ## Validation
 
 ```sh
-python3 -m unittest discover -s tool -p test_macos_package.py
+python3 -m unittest discover -s tool -p "test_macos_*.py"
 ```
 
 The isolated fixtures exercise architecture/deployment/CPU checks, malformed
 universal slices, symlink boundaries, maintenance helper assembly, stale browser
-artifact rejection and development metadata. Real image builds and hardware acceptance must be recorded
+artifact rejection, development metadata, the installer window layout and
+image assembly order. Without the locked layout packages, the `.DS_Store`
+round-trip test is skipped locally; CI installs them and fails instead of skipping. Real image builds and hardware acceptance must be recorded
 separately. The builder never claims Intel execution, macOS 13 hardware or
 signed system VPN acceptance from a successful cross build.
 

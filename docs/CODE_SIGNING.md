@@ -110,7 +110,11 @@ leaf on both signing runners. PR and branch CI uses throwaway identities.
 
 Both native Mac jobs must pass before staging. Each checks the ordinary proxy
 build, signs and verifies the app, its Mach-O files and the final disk image,
-then attests the DMG digest through GitHub Actions. Staging verifies that
+then attests the DMG digest through GitHub Actions. Before signing the image,
+the job mounts it read-only and repeats the build and certificate checks on the
+app copy it contains. The only Python packages the jobs install are the
+hash-locked [Finder window layout packages](../tool/macos_dmg_requirements.lock).
+Staging verifies that
 provenance against the exact tag and commit. Publication has an independent
 `release-publish` review.
 
