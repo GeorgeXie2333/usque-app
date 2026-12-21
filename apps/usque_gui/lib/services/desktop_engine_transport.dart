@@ -302,13 +302,17 @@ class DesktopEngineTransport {
     }
     if (Platform.isWindows || Platform.isLinux) {
       try {
-        final response = await _nativeTransport
-            .invokeMethod<Uint8List>('exchangeFrame', <String, Object>{
-              'pipe_name': _endpoint,
-              'request': request,
-              if (Platform.isLinux) 'engine_pid': _process!.pid,
-              if (Platform.isLinux) 'timeout_ms': timeout.inMilliseconds,
-            });
+        final response = await _nativeTransport.invokeMethod<Uint8List>(
+          'exchangeFrame',
+          <String, Object>{
+            'pipe_name': _endpoint,
+            'request': request,
+            if (Platform.isLinux) 'engine_pid': _process!.pid,
+            // The native deadline releases its I/O thread if the Engine
+            // stalls; Dart's own timeout alone cannot cancel a pipe read.
+            'timeout_ms': timeout.inMilliseconds,
+          },
+        );
         if (response == null) {
           throw const EngineException(
             'ENGINE_IPC_INVALID_RESPONSE',

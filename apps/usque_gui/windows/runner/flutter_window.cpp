@@ -582,26 +582,42 @@ bool FlutterWindow::OnCreate() {
               arguments->find(flutter::EncodableValue("pipe_name"));
           const auto request_iterator =
               arguments->find(flutter::EncodableValue("request"));
+          const auto timeout_iterator =
+              arguments->find(flutter::EncodableValue("timeout_ms"));
           if (pipe_iterator == arguments->end() ||
-              request_iterator == arguments->end()) {
-            result->Error("ENGINE_IPC_INVALID_ARGUMENT",
-                          "Named Pipe name or request frame is missing.");
+              request_iterator == arguments->end() ||
+              timeout_iterator == arguments->end()) {
+            result->Error(
+                "ENGINE_IPC_INVALID_ARGUMENT",
+                "Named Pipe name, request frame or timeout is missing.");
             return;
           }
           const auto* pipe_name =
               std::get_if<std::string>(&pipe_iterator->second);
           const auto* request =
               std::get_if<std::vector<uint8_t>>(&request_iterator->second);
-          if (pipe_name == nullptr || request == nullptr) {
+          int64_t timeout_ms = 0;
+          if (const auto* timeout_32 =
+                  std::get_if<int32_t>(&timeout_iterator->second)) {
+            timeout_ms = *timeout_32;
+          } else if (const auto* timeout_64 =
+                         std::get_if<int64_t>(&timeout_iterator->second)) {
+            timeout_ms = *timeout_64;
+          }
+          if (pipe_name == nullptr || request == nullptr || timeout_ms <= 0 ||
+              timeout_ms > std::numeric_limits<uint32_t>::max()) {
             result->Error("ENGINE_IPC_INVALID_ARGUMENT",
                           "Named Pipe arguments have invalid types.");
             return;
           }
           const HWND window = GetHandle();
+          // The native deadline releases this thread when the Engine stalls.
           std::thread([window, pipe_name = *pipe_name, request = *request,
+                       timeout_ms = static_cast<uint32_t>(timeout_ms),
                        result = std::move(result)]() mutable {
             auto* pending = new PendingEngineReply{
-                std::move(result), ExchangeEngineFrame(pipe_name, request)};
+                std::move(result),
+                ExchangeEngineFrame(pipe_name, request, timeout_ms)};
             if (!::PostMessageW(window, kEngineIpcComplete, 0,
                                 reinterpret_cast<LPARAM>(pending))) {
               delete pending;
@@ -1339,7 +1355,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         pending->result->Success(
             flutter::EncodableValue(pending->ipc.response));
       } else {
-        pending->result->Error("ENGINE_IPC_UNAVAILABLE", pending->ipc.error);
+        // Like the Linux bridge, an expired deadline is a timeout, never an
+        // IPC outage that Dart may retry: the Engine may still be executing.
+        pending->result->Error(pending->ipc.timed_out
+                                   ? "ENGINE_REQUEST_TIMEOUT"
+                                   : "ENGINE_IPC_UNAVAILABLE",
+                               pending->ipc.error);
       }
       return 0;
     }

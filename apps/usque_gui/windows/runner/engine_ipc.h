@@ -12,6 +12,9 @@
 struct EngineIpcResult {
   std::vector<uint8_t> response;
   std::string error;
+  // The overall request deadline expired. The frame may already have reached
+  // the Engine, so callers must report a timeout and never replay it.
+  bool timed_out = false;
 };
 
 // Waits until the Engine has created a connectable control-pipe instance. The
@@ -21,8 +24,12 @@ struct EngineIpcResult {
 std::string WaitForEnginePipe(const std::string& pipe_name,
                               uint32_t timeout_ms);
 
+// Sends one request frame and reads its response under one overall deadline
+// covering connection, write and read. On expiry, pending I/O is cancelled and
+// the handle is closed so a stalled Engine cannot retain the calling thread.
 EngineIpcResult ExchangeEngineFrame(const std::string& pipe_name,
-                                     const std::vector<uint8_t>& request);
+                                    const std::vector<uint8_t>& request,
+                                    uint32_t timeout_ms);
 
 using EngineEventCallback = std::function<void(EngineIpcResult)>;
 
