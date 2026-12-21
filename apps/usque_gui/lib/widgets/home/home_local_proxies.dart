@@ -143,6 +143,7 @@ class _ListenerAddressesState extends State<_ListenerAddresses> {
       bucket: _textStorage,
       child: SelectableText.rich(
         TextSpan(children: spans),
+        textDirection: TextDirection.ltr,
         style: UsqueTheme.address(context, weight: FontWeight.w500),
       ),
     );

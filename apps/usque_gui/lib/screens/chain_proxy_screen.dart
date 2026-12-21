@@ -1347,7 +1347,8 @@ class _ProfileRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${profile.host}:${profile.port} · ${profile.transportLabel}',
+            '${ChainEndpoint(profile.host, profile.port).label} · ${profile.transportLabel}',
+            textDirection: TextDirection.ltr,
             style: UsqueTheme.address(
               context,
               color: enabled
@@ -1438,7 +1439,10 @@ class _ProfileDetails extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 6,
       children: [
-        row(s.chain('endpoint'), '${profile.host}:${profile.port}'),
+        row(
+          s.chain('endpoint'),
+          ChainEndpoint(profile.host, profile.port).label,
+        ),
         ReadoutRow(
           label: s.chain('transport'),
           value: Text(

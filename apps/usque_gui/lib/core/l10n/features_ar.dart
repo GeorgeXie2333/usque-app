@@ -31,6 +31,8 @@ const Map<String, String> kUiWorkflowAr = <String, String>{
   'discard_changes_body': 'ستُفقد التعديلات غير المطبَّقة.',
   'keep_editing': 'مواصلة التحرير',
   'discard_changes': 'تجاهل التغييرات',
+  'listener_port_conflict':
+      'يستخدم {protocol} المنفذ {port} على هذا العنوان بالفعل.',
   'invalid_port': 'أدخل منفذًا من 1 إلى 65535.',
   'listener_exposure': 'عناوين المستمع تسمح بالوصول من الشبكة المحلية',
   'invalid_ipv4': 'أدخل عنوان IPv4 صالحًا، مثل 127.0.0.1.',

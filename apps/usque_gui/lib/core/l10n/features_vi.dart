@@ -33,6 +33,7 @@ const Map<String, String> kUiWorkflowVi = <String, String>{
   'discard_changes_body': 'Các chỉnh sửa chưa áp dụng sẽ bị mất.',
   'keep_editing': 'Tiếp tục chỉnh sửa',
   'discard_changes': 'Bỏ thay đổi',
+  'listener_port_conflict': '{protocol} đang dùng cổng {port} ở địa chỉ này.',
   'invalid_port': 'Nhập cổng từ 1 đến 65535.',
   'listener_exposure': 'Địa chỉ trình lắng nghe cho phép truy cập LAN',
   'invalid_ipv4': 'Nhập địa chỉ IPv4 hợp lệ, ví dụ 127.0.0.1.',

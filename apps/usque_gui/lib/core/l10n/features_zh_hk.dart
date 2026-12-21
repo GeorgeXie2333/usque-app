@@ -30,6 +30,7 @@ const Map<String, String> kUiWorkflowZhHk = <String, String>{
   'discard_changes_body': '未套用的修改將會遺失。',
   'keep_editing': '繼續編輯',
   'discard_changes': '放棄修改',
+  'listener_port_conflict': '{protocol} 已在此位址使用連接埠 {port}。',
   'invalid_port': '請輸入 1–65535 之間的連接埠。',
   'listener_exposure': '監聽地址允許區域網絡存取',
   'invalid_ipv4': '請輸入有效的 IPv4 地址，例如 127.0.0.1。',

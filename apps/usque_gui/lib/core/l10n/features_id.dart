@@ -34,6 +34,8 @@ const Map<String, String> kUiWorkflowId = <String, String>{
   'discard_changes_body': 'Suntingan yang belum diterapkan akan hilang.',
   'keep_editing': 'Lanjutkan mengedit',
   'discard_changes': 'Buang perubahan',
+  'listener_port_conflict':
+      '{protocol} sudah menggunakan port {port} di alamat ini.',
   'invalid_port': 'Masukkan port dari 1 sampai 65535.',
   'listener_exposure': 'Alamat pendengar mengizinkan akses LAN',
   'invalid_ipv4': 'Masukkan alamat IPv4 yang valid, misalnya 127.0.0.1.',

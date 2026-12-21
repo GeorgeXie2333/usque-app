@@ -35,6 +35,7 @@ const Map<String, String> kUiWorkflowNl = <String, String>{
   'discard_changes_body': 'Niet-toegepaste bewerkingen gaan verloren.',
   'keep_editing': 'Blijven bewerken',
   'discard_changes': 'Wijzigingen verwerpen',
+  'listener_port_conflict': '{protocol} gebruikt al poort {port} op dit adres.',
   'invalid_port': 'Voer een poort van 1 tot 65535 in.',
   'listener_exposure':
       'Listeneradressen staan toegang vanaf het lokale netwerk toe',

@@ -54,7 +54,7 @@ class ProxyScreen extends StatefulWidget {
 class _ProxyScreenState extends State<ProxyScreen> {
   final _formKey = GlobalKey<FormState>();
   final _fields = List.generate(6, (_) => TextEditingController());
-  final _focus = List.generate(6, (_) => FocusNode());
+  final _focus = List.generate(8, (_) => FocusNode());
   final _listeners = List.generate(2, (_) => TextEditingController());
   bool _customSocks = false, _customHttp = false;
   late List<Object> _baseline;
@@ -149,7 +149,7 @@ class _ProxyScreenState extends State<ProxyScreen> {
       final port = int.tryParse(text);
       return port == null || port < 1 || port > 65535
           ? strings.get('invalid_port')
-          : null;
+          : _conflictMessage(index == 2 ? 0 : 1);
     }
     final ipv4 = index == 0 || index == 3;
     final expected = ipv4 ? InternetAddressType.IPv4 : InternetAddressType.IPv6;
@@ -173,13 +173,28 @@ class _ProxyScreenState extends State<ProxyScreen> {
       setState(
         () => _validationError = widget.controller.strings.get('form_errors'),
       );
-      for (var i = 0; i < _fields.length; i++) {
-        if (_validate(i, _fields[i].text) != null) {
+      final values = _values;
+      final visible = [
+        if (_customSocks) 6 else ...[0, 1, 2],
+        if (_customHttp) 7 else ...[3, 4, 5],
+      ];
+      // Both listeners can be invalid together. Prefer the edited control.
+      for (final i in [
+        ...visible.where((i) => values[i] != _baseline[i]),
+        ...visible.where((i) => values[i] == _baseline[i]),
+      ]) {
+        final error = i < 6
+            ? _validate(i, _fields[i].text)
+            : _validateListeners(i - 6);
+        if (error != null) {
           _focus[i].requestFocus();
-          final fieldContext = _focus[i].context;
-          if (fieldContext != null) {
-            unawaited(Scrollable.ensureVisible(fieldContext));
-          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            final fieldContext = _focus[i].context;
+            if (fieldContext != null) {
+              unawaited(Scrollable.ensureVisible(fieldContext, alignment: 0.4));
+            }
+          });
           break;
         }
       }
@@ -398,6 +413,7 @@ class _ProxyScreenState extends State<ProxyScreen> {
     return tvTextFormField(
       key: key,
       controller: _fields[index],
+      textDirection: TextDirection.ltr,
       focusNode: _focus[index],
       onChanged: (_) => _edited(),
       enabled: !_saving,
@@ -508,6 +524,8 @@ class _ProxyScreenState extends State<ProxyScreen> {
               socks5 ? 'socks-listener-addresses' : 'http-listener-addresses',
             ),
             controller: _listeners[socks5 ? 0 : 1],
+            focusNode: _focus[socks5 ? 6 : 7],
+            textDirection: TextDirection.ltr,
             enabled: !_saving,
             minLines: 2,
             maxLines: 8,
@@ -517,6 +535,7 @@ class _ProxyScreenState extends State<ProxyScreen> {
             onChanged: (_) => _edited(),
             decoration: InputDecoration(
               labelText: strings.get('listener_addresses'),
+              errorMaxLines: 3,
               hintText: socks5
                   ? '127.0.0.1:1080\n[::1]:1081'
                   : '127.0.0.1:8080\n[::1]:8081',
@@ -547,15 +566,47 @@ class _ProxyScreenState extends State<ProxyScreen> {
       .where((line) => line.isNotEmpty)
       .toList(growable: false);
 
-  String? _validateListeners(int index) {
-    final values = _listenerValues(index);
-    final parsed = values.map(ProxySettings.parseListener).toList();
-    if (values.length > 16 ||
-        parsed.contains(null) ||
-        parsed.toSet().length != parsed.length) {
-      return widget.controller.strings.get('invalid_address');
+  Iterable<({InternetAddress address, int port})> _draftListeners(
+    int index,
+  ) sync* {
+    final start = index * 3;
+    final port = _fields[start + 2].text.trim();
+    final values = (index == 0 ? _customSocks : _customHttp)
+        ? _listenerValues(index)
+        : [
+            '${_fields[start].text.trim()}:$port',
+            '[${_fields[start + 1].text.trim()}]:$port',
+          ];
+    if (values.length > 16) return;
+    for (final value in values) {
+      final parsed = ProxySettings.parseListener(value);
+      if (parsed != null) {
+        yield (address: InternetAddress(parsed.host), port: parsed.port);
+      }
+    }
+  }
+
+  String? _conflictMessage(int index) {
+    // The Engine validates both stored lists even for disabled outputs.
+    final other = _draftListeners(1 - index).toSet();
+    for (final listener in _draftListeners(index)) {
+      if (other.contains(listener)) {
+        return widget.controller.strings
+            .get('listener_port_conflict')
+            .replaceAll('{port}', listener.port.toString())
+            .replaceAll('{protocol}', index == 0 ? 'HTTP' : 'SOCKS5');
+      }
     }
     return null;
+  }
+
+  String? _validateListeners(int index) {
+    final values = _listenerValues(index);
+    if (values.length > 16 ||
+        _draftListeners(index).toSet().length != values.length) {
+      return widget.controller.strings.get('invalid_address');
+    }
+    return _conflictMessage(index);
   }
 }
 

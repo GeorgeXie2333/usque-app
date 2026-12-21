@@ -35,6 +35,7 @@ const Map<String, String> kUiWorkflowPt = <String, String>{
   'discard_changes_body': 'As edições não aplicadas serão perdidas.',
   'keep_editing': 'Continuar editando',
   'discard_changes': 'Descartar alterações',
+  'listener_port_conflict': '{protocol} já usa a porta {port} neste endereço.',
   'invalid_port': 'Insira uma porta de 1 a 65535.',
   'listener_exposure':
       'Os endereços do ouvinte permitem acesso pela rede local',

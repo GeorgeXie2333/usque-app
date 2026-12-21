@@ -34,6 +34,8 @@ const Map<String, String> kUiWorkflowIt = <String, String>{
   'discard_changes_body': 'Le modifiche non applicate andranno perse.',
   'keep_editing': 'Continua a modificare',
   'discard_changes': 'Ignora le modifiche',
+  'listener_port_conflict':
+      '{protocol} usa già la porta {port} su questo indirizzo.',
   'invalid_port': 'Inserisci una porta da 1 a 65535.',
   'listener_exposure':
       'Gli indirizzi dei listener consentono l’accesso dalla rete locale',

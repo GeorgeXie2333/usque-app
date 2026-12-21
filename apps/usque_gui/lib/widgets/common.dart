@@ -1400,7 +1400,10 @@ class _MonoValueState extends State<MonoValue> {
       bucket: _textStorage,
       child: SelectableText(
         widget.value,
-        textAlign: TextAlign.end,
+        textDirection: TextDirection.ltr,
+        textAlign: Directionality.of(context) == TextDirection.rtl
+            ? TextAlign.left
+            : TextAlign.right,
         style: UsqueTheme.address(
           context,
           size: widget.size,

@@ -35,6 +35,8 @@ const Map<String, String> kUiWorkflowRu = <String, String>{
   'discard_changes_body': 'Неприменённые правки будут потеряны.',
   'keep_editing': 'Продолжить редактирование',
   'discard_changes': 'Отменить изменения',
+  'listener_port_conflict':
+      '{protocol} уже использует порт {port} на этом адресе.',
   'invalid_port': 'Введите порт от 1 до 65535.',
   'listener_exposure':
       'Адреса прослушивателя открывают доступ из локальной сети',

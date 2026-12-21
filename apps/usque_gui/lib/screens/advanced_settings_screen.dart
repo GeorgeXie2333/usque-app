@@ -761,6 +761,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
                 focusNode: _focus[4],
                 enabled: !_saving,
                 controller: _dnsV4,
+                textDirection: TextDirection.ltr,
                 onChanged: (_) => _edited(),
                 decoration: InputDecoration(labelText: strings.get('dns_ipv4')),
                 validator: (value) =>
@@ -771,6 +772,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
                 focusNode: _focus[5],
                 enabled: !_saving,
                 controller: _dnsV6,
+                textDirection: TextDirection.ltr,
                 onChanged: (_) => _edited(),
                 decoration: InputDecoration(labelText: strings.get('dns_ipv6')),
                 validator: (value) =>
@@ -865,6 +867,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
               focusNode: _focus[0],
               enabled: !_saving,
               controller: _endpointV4,
+              textDirection: TextDirection.ltr,
               onChanged: (_) => _edited(),
               readOnly: managed && !_ztEndpointsUnlocked,
               decoration: InputDecoration(
@@ -879,6 +882,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
               focusNode: _focus[1],
               enabled: !_saving,
               controller: _endpointV6,
+              textDirection: TextDirection.ltr,
               onChanged: (_) => _edited(),
               readOnly: managed && !_ztEndpointsUnlocked,
               decoration: InputDecoration(
@@ -902,6 +906,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
               focusNode: _focus[2],
               enabled: !_saving,
               controller: _port,
+              textDirection: TextDirection.ltr,
               onChanged: (_) => _edited(),
               keyboardType: TextInputType.number,
               inputFormatters: <TextInputFormatter>[
@@ -929,6 +934,7 @@ class _AdvancedSettingsScreenState extends State<AdvancedSettingsScreen> {
               focusNode: _focus[3],
               enabled: !_saving,
               controller: _sni,
+              textDirection: TextDirection.ltr,
               onChanged: (_) => _edited(),
               keyboardType: TextInputType.url,
               decoration: InputDecoration(labelText: strings.get('sni')),

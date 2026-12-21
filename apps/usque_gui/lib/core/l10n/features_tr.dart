@@ -35,6 +35,8 @@ const Map<String, String> kUiWorkflowTr = <String, String>{
   'discard_changes_body': 'Uygulanmamış düzenlemeler kaybolacak.',
   'keep_editing': 'Düzenlemeye devam et',
   'discard_changes': 'Değişiklikleri at',
+  'listener_port_conflict':
+      'Bu adreste {port} bağlantı noktasını zaten {protocol} kullanıyor.',
   'invalid_port': '1 ile 65535 arasında bir port girin.',
   'listener_exposure': 'Dinleyici adresleri yerel ağ erişimine izin verir',
   'invalid_ipv4': 'Geçerli bir IPv4 adresi girin, örneğin 127.0.0.1.',

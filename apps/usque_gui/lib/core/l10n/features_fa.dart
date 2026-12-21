@@ -32,6 +32,8 @@ const Map<String, String> kUiWorkflowFa = <String, String>{
   'discard_changes_body': 'ویرایش‌هایی که اعمال نشده‌اند از بین می‌روند.',
   'keep_editing': 'ادامهٔ ویرایش',
   'discard_changes': 'کنار گذاشتن تغییرات',
+  'listener_port_conflict':
+      '{protocol} از قبل از درگاه {port} در این نشانی استفاده می‌کند.',
   'invalid_port': 'یک پورت از 1 تا 65535 وارد کنید.',
   'listener_exposure': 'نشانی‌های شنونده اجازهٔ دسترسی از شبکهٔ محلی می‌دهند',
   'invalid_ipv4': 'یک نشانی IPv4 معتبر وارد کنید، مثلاً 127.0.0.1.',

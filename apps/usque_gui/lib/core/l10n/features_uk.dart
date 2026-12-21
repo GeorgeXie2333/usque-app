@@ -35,6 +35,8 @@ const Map<String, String> kUiWorkflowUk = <String, String>{
   'discard_changes_body': 'Незастосовані правки буде втрачено.',
   'keep_editing': 'Лишатися в редакторі',
   'discard_changes': 'Відкинути зміни',
+  'listener_port_conflict':
+      '{protocol} уже використовує порт {port} на цій адресі.',
   'invalid_port': 'Укажіть порт у межах від 1 до 65535.',
   'listener_exposure': 'Адреси слухача відкривають доступ із локальної мережі',
   'invalid_ipv4': 'Укажіть чинну адресу IPv4, наприклад 127.0.0.1.',

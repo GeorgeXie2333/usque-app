@@ -51,6 +51,8 @@ const Map<String, String> kUiWorkflowEn = <String, String>{
   'discard_changes_body': 'Edits that have not been applied will be lost.',
   'keep_editing': 'Keep editing',
   'discard_changes': 'Discard changes',
+  'listener_port_conflict':
+      '{protocol} already uses port {port} on this address.',
   'invalid_port': 'Enter a port from 1 to 65535.',
   'listener_exposure': 'Listener addresses allow LAN access',
   'invalid_ipv4': 'Enter a valid IPv4 address, for example 127.0.0.1.',
@@ -115,6 +117,7 @@ const Map<String, String> kUiWorkflowZhCn = <String, String>{
   'discard_changes_body': '离开后，未应用的修改将丢失。',
   'keep_editing': '继续编辑',
   'discard_changes': '放弃修改',
+  'listener_port_conflict': '{protocol} 已在此地址使用端口 {port}。',
   'invalid_port': '请输入 1–65535 之间的端口。',
   'listener_exposure': '监听地址允许局域网访问',
   'invalid_ipv4': '请输入有效的 IPv4 地址，例如 127.0.0.1。',

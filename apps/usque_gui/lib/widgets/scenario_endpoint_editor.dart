@@ -324,6 +324,7 @@ class ScenarioEndpointEditorState extends State<ScenarioEndpointEditor> {
     ) => tvTextFormField(
       key: ValueKey('scenario-$key'),
       controller: controller,
+      textDirection: TextDirection.ltr,
       focusNode: type == InternetAddressType.IPv4 ? _v4Focus : null,
       enabled: widget.enabled,
       readOnly: _managed && !_unlocked,
@@ -394,6 +395,7 @@ class ScenarioEndpointEditorState extends State<ScenarioEndpointEditor> {
             tvTextFormField(
               key: const ValueKey('scenario-endpoint-port'),
               controller: _port,
+              textDirection: TextDirection.ltr,
               enabled: widget.enabled,
               onChanged: (_) => _emit(),
               keyboardType: TextInputType.number,
@@ -423,6 +425,7 @@ class ScenarioEndpointEditorState extends State<ScenarioEndpointEditor> {
             tvTextFormField(
               key: const ValueKey('scenario-endpoint-sni'),
               controller: _sni,
+              textDirection: TextDirection.ltr,
               enabled: widget.enabled,
               onChanged: (_) => _emit(),
               keyboardType: TextInputType.url,

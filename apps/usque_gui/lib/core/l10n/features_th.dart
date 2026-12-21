@@ -30,6 +30,7 @@ const Map<String, String> kUiWorkflowTh = <String, String>{
   'discard_changes_body': 'การแก้ไขที่ยังไม่ได้ใช้จะหายไป',
   'keep_editing': 'แก้ไขต่อ',
   'discard_changes': 'ละทิ้งการเปลี่ยนแปลง',
+  'listener_port_conflict': '{protocol} ใช้พอร์ต {port} ในที่อยู่นี้อยู่แล้ว',
   'invalid_port': 'กรอกพอร์ตระหว่าง 1 ถึง 65535',
   'listener_exposure': 'ที่อยู่ตัวรับฟังอนุญาตให้เข้าถึงจากเครือข่ายภายใน',
   'invalid_ipv4': 'กรอกที่อยู่ IPv4 ที่ถูกต้อง เช่น 127.0.0.1',

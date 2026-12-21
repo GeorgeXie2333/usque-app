@@ -30,6 +30,7 @@ const Map<String, String> kUiWorkflowJa = <String, String>{
   'discard_changes_body': '適用していない編集内容は失われます。',
   'keep_editing': '編集を続ける',
   'discard_changes': '変更を破棄',
+  'listener_port_conflict': 'このアドレスのポート {port} は {protocol} で使用中です。',
   'invalid_port': '1～65535 のポートを入力してください。',
   'listener_exposure': 'リスナーアドレスは LAN からのアクセスを許可します',
   'invalid_ipv4': '有効な IPv4 アドレスを入力してください。例: 127.0.0.1',

@@ -30,6 +30,7 @@ const Map<String, String> kUiWorkflowKo = <String, String>{
   'discard_changes_body': '적용하지 않은 편집 내용은 사라집니다.',
   'keep_editing': '계속 편집',
   'discard_changes': '변경 취소',
+  'listener_port_conflict': '이 주소에서 {protocol}가 이미 포트 {port}을 사용 중입니다.',
   'invalid_port': '1–65535 범위의 포트를 입력하세요.',
   'listener_exposure': '리스너 주소가 LAN 접근을 허용함',
   'invalid_ipv4': '유효한 IPv4 주소를 입력하세요. 예: 127.0.0.1',

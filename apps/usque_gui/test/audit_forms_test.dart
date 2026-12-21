@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/models/app_models.dart';
@@ -13,6 +14,7 @@ import 'package:usque/screens/settings_screen.dart';
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
+import 'package:usque/widgets/home/home_local_proxies.dart';
 import 'package:usque/widgets/save_changes_bar.dart';
 import 'app_test.dart' show FakeEngineClient;
 import 'ui_workflow_test.dart' show workflowHost;
@@ -261,6 +263,150 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+  testWidgets(
+    'listener conflicts name the other protocol and focus the edited port',
+    (tester) async {
+      final engine = FormEngine();
+      final app = appFor(engine);
+      await tester.pumpWidget(
+        workflowHost(app, home: ProxyScreen(controller: app)),
+      );
+      final http = find
+          .byWidgetPredicate(
+            (w) => w is TextField && w.decoration?.labelText == 'Port',
+          )
+          .last;
+      await tester.enterText(http, '1080');
+      await tester.pump();
+      apply(tester);
+      await tester.pumpAndSettle();
+      expect(engine.saves, 0);
+      expect(
+        find.text('SOCKS5 already uses port 1080 on this address.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('HTTP already uses port 1080 on this address.'),
+        findsOneWidget,
+      );
+      expect(tester.widget<TextField>(http).focusNode!.hasFocus, isTrue);
+      expect(http.hitTestable(), findsOneWidget);
+      await tester.enterText(http, '18080');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('already uses port'), findsNothing);
+      apply(tester);
+      await tester.pumpAndSettle();
+      expect(engine.savedValues!.proxy.httpPort, 18080);
+    },
+  );
+
+  testWidgets(
+    'custom and simple listeners compare parsed addresses as well as ports',
+    (tester) async {
+      final engine = FormEngine();
+      final app = appFor(engine);
+      app.sharedNetwork = app.sharedNetwork.copyWith(
+        proxy: const ProxySettings(socksListeners: listeners),
+      );
+      await tester.pumpWidget(
+        workflowHost(app, home: ProxyScreen(controller: app)),
+      );
+      final custom = find.byKey(const ValueKey('socks-listener-addresses'));
+      await tester.enterText(custom, '[0:0:0:0:0:0:0:1]:8080');
+      await tester.pump();
+      apply(tester);
+      await tester.pumpAndSettle();
+      expect(engine.saves, 0);
+      expect(
+        find.text('HTTP already uses port 8080 on this address.'),
+        findsOneWidget,
+      );
+      await tester.enterText(custom, '[::2]:8080');
+      await tester.pumpAndSettle();
+      apply(tester);
+      await tester.pumpAndSettle();
+      expect(engine.saves, 1);
+    },
+  );
+
+  for (final locale in [LocalePreference.arabic, LocalePreference.persian]) {
+    testWidgets(
+      'RTL ${locale.name} keeps the listener list, selection and editable IPv6 in LTR',
+      (tester) async {
+        final app = appFor(FormEngine())..localePreference = locale;
+        app.sharedNetwork = app.sharedNetwork.copyWith(
+          frontends: const FrontendSettings(
+            socks5: true,
+            http: true,
+            tunnel: false,
+          ),
+          proxy: const ProxySettings(socksListeners: listeners),
+        );
+        await tester.pumpWidget(
+          workflowHost(
+            app,
+            home: Scaffold(body: HomeLocalProxies(controller: app)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          Directionality.of(tester.element(find.byType(HomeLocalProxies))),
+          TextDirection.rtl,
+        );
+        String? copied;
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData')
+            copied = (call.arguments as Map)['text'] as String;
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        final fields = tester
+            .stateList<EditableTextState>(find.byType(EditableText))
+            .toList();
+        expect(fields, hasLength(2));
+        for (final editable in fields) {
+          expect(editable.widget.textDirection, TextDirection.ltr);
+          final expected =
+              editable.widget.controller.text.contains('[::1]:8080')
+              ? '127.0.0.1:8080, [::1]:8080'
+              : listeners.join(', ');
+          editable.selectAll(SelectionChangedCause.toolbar);
+          editable.copySelection(SelectionChangedCause.toolbar);
+          await tester.pump();
+          expect(copied, expected);
+        }
+        app.selectSection(AppSection.proxy);
+        await tester.pumpWidget(
+          workflowHost(app, home: ProxyScreen(controller: app)),
+        );
+        await tester.pumpAndSettle();
+        for (final text in ['::1', listeners.join('\n')]) {
+          final field = find.byWidgetPredicate(
+            (w) => w is TextField && w.controller?.text == text,
+          );
+          await tester.ensureVisible(field);
+          await tester.showKeyboard(field);
+          await tester.pump();
+          final editable = tester.state<EditableTextState>(
+            find.descendant(of: field, matching: find.byType(EditableText)),
+          );
+          expect(editable.widget.textDirection, TextDirection.ltr);
+          editable.selectAll(SelectionChangedCause.keyboard);
+          editable.copySelection(SelectionChangedCause.keyboard);
+          await tester.pump();
+          expect(copied, text);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('custom listeners retain saved DNS when updating ports', (
     tester,
   ) async {

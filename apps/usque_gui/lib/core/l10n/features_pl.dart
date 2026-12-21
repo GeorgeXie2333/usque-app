@@ -34,6 +34,8 @@ const Map<String, String> kUiWorkflowPl = <String, String>{
   'discard_changes_body': 'Niezastosowane zmiany zostaną utracone.',
   'keep_editing': 'Kontynuuj edycję',
   'discard_changes': 'Odrzuć zmiany',
+  'listener_port_conflict':
+      '{protocol} używa już portu {port} pod tym adresem.',
   'invalid_port': 'Wpisz port z zakresu 1–65535.',
   'listener_exposure': 'Adresy nasłuchu zezwalają na dostęp z sieci lokalnej',
   'invalid_ipv4': 'Wpisz prawidłowy adres IPv4, na przykład 127.0.0.1.',
