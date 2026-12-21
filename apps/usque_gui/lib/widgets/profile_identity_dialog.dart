@@ -421,8 +421,9 @@ class _ProfileIdentityDialogState extends State<_ProfileIdentityDialog> {
                   ),
                 ),
                 onChanged: (_) {
-                  if (_licenseError != null)
+                  if (_licenseError != null) {
                     setState(() => _licenseError = null);
+                  }
                 },
                 onSubmitted: (_) => _submit(),
               ),
