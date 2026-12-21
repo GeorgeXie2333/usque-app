@@ -9,12 +9,28 @@ use usque_transport::TunPacketIo;
 
 use crate::unix_tun_pump::{DarwinFraming, PumpTransport, run_pump};
 
-pub async fn spawn(
+/// Capture routes can queue traffic before Direct sockets are authorized.
+/// Register and attach first, but wait for the Agent's Commit acknowledgement
+/// before forwarding any packet from this session.
+pub(super) struct PendingPump {
+    start: oneshot::Sender<()>,
+    task: AbortOnDropHandle<()>,
+}
+impl PendingPump {
+    pub(super) fn activate(self) -> io::Result<AbortOnDropHandle<()>> {
+        self.start
+            .send(())
+            .map_err(|_| io::ErrorKind::Interrupted)?;
+        Ok(self.task)
+    }
+}
+
+pub(super) async fn spawn(
     transport: TunPacketIo,
     descriptor: OwnedFd,
     cancel: CancellationToken,
     failure: watch::Sender<Option<String>>,
-) -> io::Result<AbortOnDropHandle<()>> {
+) -> io::Result<PendingPump> {
     spawn_with(transport, descriptor, cancel, failure).await
 }
 async fn spawn_with(
@@ -22,14 +38,20 @@ async fn spawn_with(
     descriptor: OwnedFd,
     cancel: CancellationToken,
     failure: watch::Sender<Option<String>>,
-) -> io::Result<AbortOnDropHandle<()>> {
+) -> io::Result<PendingPump> {
     // SAFETY: the registration owns this nonblocking FD until deregistration;
     // the pump never replaces or closes it while AsyncFd is alive.
     let device = unsafe { AsyncFd::register(descriptor) }.map_err(io::Error::from)?;
     let (ready_tx, ready_rx) = oneshot::channel();
+    let (start, committed) = oneshot::channel();
     let task = AbortOnDropHandle::new(tokio::spawn(async move {
         if ready_tx.send(()).is_err() {
             return;
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            result = committed => if result.is_err() { return; },
         }
         let result = run_pump(transport, &device, DarwinFraming, &cancel).await;
         if let Err(error) = result
@@ -43,7 +65,7 @@ async fn spawn_with(
         }
     }));
     ready_rx.await.map_err(io::Error::other)?;
-    Ok(task)
+    Ok(PendingPump { start, task })
 }
 
 #[cfg(test)]
@@ -100,7 +122,7 @@ mod tests {
         let (sender, download) = tokio::sync::mpsc::channel(1);
         let cancel = CancellationToken::new();
         let (failure, observed) = watch::channel(None);
-        let pump = spawn_with(
+        let pending = spawn_with(
             Queue { upload, download },
             fd.into(),
             cancel.clone(),
@@ -108,7 +130,20 @@ mod tests {
         )
         .await
         .unwrap();
+        let mut queued = [0; 20];
+        queued[0] = 0x45;
+        queued[3] = 20;
+        peer.send(&darwin_packet::encode(&queued).unwrap())
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), received.recv())
+                .await
+                .is_err()
+        );
+        let pump = pending.activate().unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
+            assert_eq!(received.recv().await.unwrap().as_ref(), queued);
             for (family, size) in [(2u32, 20usize), (30, 40)] {
                 let mut packet = vec![0u8; size];
                 if family == 2 {
@@ -133,6 +168,44 @@ mod tests {
         assert!(observed.borrow().is_none());
     }
     #[tokio::test]
+    async fn unconfirmed_commit_never_forwards_the_queued_packet() {
+        for cancelled in [false, true] {
+            let (fd, peer) = UnixDatagram::pair().unwrap();
+            fd.set_nonblocking(true).unwrap();
+            peer.set_nonblocking(true).unwrap();
+            let (upload, mut received) = tokio::sync::mpsc::channel(1);
+            let (_sender, download) = tokio::sync::mpsc::channel(1);
+            let cancel = CancellationToken::new();
+            let (failure, observed) = watch::channel(None);
+            let pending = spawn_with(
+                Queue { upload, download },
+                fd.into(),
+                cancel.clone(),
+                failure,
+            )
+            .await
+            .unwrap();
+            let mut packet = [0; 20];
+            packet[0] = 0x45;
+            packet[3] = 20;
+            peer.send(&darwin_packet::encode(&packet).unwrap()).unwrap();
+            if cancelled {
+                cancel.cancel();
+                pending.activate().unwrap().await.unwrap();
+            } else {
+                drop(pending);
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), received.recv())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(observed.borrow().is_none());
+            assert!(peer.send(&[0]).is_err());
+        }
+    }
+    #[tokio::test]
     async fn invalid_frame_revokes_pump_and_reports_failure_without_forwarding() {
         let (fd, peer) = UnixDatagram::pair().unwrap();
         fd.set_nonblocking(true).unwrap();
@@ -148,6 +221,8 @@ mod tests {
             failure,
         )
         .await
+        .unwrap()
+        .activate()
         .unwrap();
         peer.send(&[0, 0, 0, 2, 0]).unwrap();
         tokio::time::timeout(Duration::from_secs(1), observed.changed())
@@ -180,6 +255,8 @@ mod tests {
             failure,
         )
         .await
+        .unwrap()
+        .activate()
         .unwrap();
         let mut packet = vec![0; 20];
         packet[0] = 0x45;

@@ -44,7 +44,9 @@ preserved and is not built or installed by the default Agent package.
 The Agent durably records each intent before changing the system and reads back
 actual state before acknowledging it. Startup establishes protection before
 physical egress, remote connection, utun configuration, DNS and routes. The
-packet pump is attached before Commit and final frontend admission.
+packet pump is attached before Commit. It only processes queued packets after
+the Agent confirms Commit, so initial traffic cannot race authorization for
+direct sockets. A cancelled or failed handoff discards the pending pump.
 
 Physical sockets are created by root, bound to the selected interface/source,
 and connected to the exact authorized peer before descriptor handoff. PF permits
