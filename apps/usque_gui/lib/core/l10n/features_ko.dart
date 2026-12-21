@@ -461,6 +461,7 @@ const Map<String, String> kChainKo = <String, String>{
   'profile_in_use': '이 구성을 삭제하기 전에 다른 구성을 선택하거나 저장된 선택을 지우세요.',
   'stale_revision': '구성이 변경되었습니다. 목록을 새로 고친 뒤 다시 시도하세요.',
   'secure_storage_failed': '암호화된 구성을 읽거나 저장할 수 없습니다.',
+  'invalid_syntax': '섹션 제목을 확인하거나 ‘키 = 값’ 형식을 사용하세요.',
   'invalid_configuration': '구성이 잘못되었거나 지원하지 않는 항목이 있습니다.',
   'looks_like_wireguard': 'WireGuard 구성으로 보입니다. 출구 소스를 WireGuard로 전환하세요.',
   'looks_like_openvpn': 'OpenVPN 구성으로 보입니다. 출구 소스를 OpenVPN으로 전환하세요.',

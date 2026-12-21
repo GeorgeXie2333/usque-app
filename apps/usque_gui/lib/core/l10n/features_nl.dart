@@ -543,6 +543,7 @@ const Map<String, String> kChainNl = <String, String>{
       'De configuratie is gewijzigd. Vernieuw de lijst en probeer het opnieuw.',
   'secure_storage_failed':
       'De versleutelde configuratie kon niet worden gelezen of opgeslagen.',
+  'invalid_syntax': 'Controleer de sectiekop of gebruik ‘sleutel = waarde’.',
   'invalid_configuration':
       'De configuratie is ongeldig of bevat niet-ondersteunde opties.',
   'looks_like_wireguard':

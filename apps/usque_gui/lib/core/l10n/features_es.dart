@@ -539,6 +539,7 @@ const Map<String, String> kChainEs = <String, String>{
       'La configuración cambió. Actualiza la lista e inténtalo de nuevo.',
   'secure_storage_failed':
       'No se pudo leer ni guardar la configuración cifrada.',
+  'invalid_syntax': 'Comprueba el encabezado de sección o usa «clave = valor».',
   'invalid_configuration':
       'La configuración no es válida o contiene opciones no admitidas.',
   'looks_like_wireguard':

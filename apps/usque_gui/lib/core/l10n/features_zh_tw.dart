@@ -431,6 +431,7 @@ const Map<String, String> kChainZhTw = <String, String>{
   'profile_in_use': '請先選擇其他設定或清除已儲存的選擇，再刪除此設定。',
   'stale_revision': '設定已變更，請重新整理清單後再試。',
   'secure_storage_failed': '無法讀取或寫入已儲存的設定。',
+  'invalid_syntax': '請檢查區段標題，或使用「欄位名稱 = 值」格式。',
   'invalid_configuration': '設定無效或包含不支援的選項。',
   'looks_like_wireguard': '這看起來是 WireGuard 設定，請將出口來源切換為 WireGuard。',
   'looks_like_openvpn': '這看起來是 OpenVPN 設定，請將出口來源切換為 OpenVPN。',

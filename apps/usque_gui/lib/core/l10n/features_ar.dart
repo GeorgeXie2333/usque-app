@@ -495,6 +495,7 @@ const Map<String, String> kChainAr = <String, String>{
       'اختر إعدادًا آخر أو امسح الاختيار المحفوظ قبل حذف هذا الإعداد.',
   'stale_revision': 'تغيّر الإعداد. حدّث القائمة ثم أعد المحاولة.',
   'secure_storage_failed': 'تعذّرت قراءة الإعدادات المحفوظة أو كتابتها.',
+  'invalid_syntax': 'تحقق من عنوان القسم أو استخدم الصيغة «المفتاح = القيمة».',
   'invalid_configuration': 'الإعداد غير صالح أو يتضمن خيارات غير مدعومة.',
   'looks_like_wireguard':
       'يبدو هذا إعداد WireGuard. بدّل مصدر المخرج إلى WireGuard.',

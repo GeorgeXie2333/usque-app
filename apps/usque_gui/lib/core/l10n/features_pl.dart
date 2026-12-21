@@ -541,6 +541,8 @@ const Map<String, String> kChainPl = <String, String>{
       'Konfiguracja się zmieniła. Odśwież listę i spróbuj ponownie.',
   'secure_storage_failed':
       'Nie udało się odczytać ani zapisać zaszyfrowanej konfiguracji.',
+  'invalid_syntax':
+      'Sprawdź nagłówek sekcji lub użyj formatu „klucz = wartość”.',
   'invalid_configuration':
       'Konfiguracja jest nieprawidłowa albo zawiera nieobsługiwane opcje.',
   'looks_like_wireguard':

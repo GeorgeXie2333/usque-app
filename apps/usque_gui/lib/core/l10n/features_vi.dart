@@ -507,6 +507,8 @@ const Map<String, String> kChainVi = <String, String>{
       'Hãy chọn cấu hình khác hoặc xóa lựa chọn đã lưu trước khi xóa cấu hình này.',
   'stale_revision': 'Cấu hình đã thay đổi. Hãy làm mới danh sách rồi thử lại.',
   'secure_storage_failed': 'Không đọc hoặc ghi được các cấu hình đã lưu.',
+  'invalid_syntax':
+      'Kiểm tra tiêu đề phần hoặc dùng định dạng “khóa = giá trị”.',
   'invalid_configuration':
       'Cấu hình không hợp lệ hoặc chứa tùy chọn không được hỗ trợ.',
   'looks_like_wireguard':

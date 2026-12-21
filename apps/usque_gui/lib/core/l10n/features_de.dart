@@ -546,6 +546,8 @@ const Map<String, String> kChainDe = <String, String>{
       'Die Konfiguration hat sich geändert. Aktualisiere die Liste und versuche es erneut.',
   'secure_storage_failed':
       'Die verschlüsselte Konfiguration konnte nicht gelesen oder gespeichert werden.',
+  'invalid_syntax':
+      'Prüfe die Abschnittsüberschrift oder verwende „Schlüssel = Wert“.',
   'invalid_configuration':
       'Die Konfiguration ist ungültig oder enthält nicht unterstützte Optionen.',
   'looks_like_wireguard':

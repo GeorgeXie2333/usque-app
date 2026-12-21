@@ -539,6 +539,7 @@ const Map<String, String> kChainIt = <String, String>{
       'La configurazione è cambiata. Aggiorna l’elenco e riprova.',
   'secure_storage_failed':
       'Impossibile leggere o scrivere le configurazioni salvate.',
+  'invalid_syntax': 'Controlla la sezione o usa «chiave = valore».',
   'invalid_configuration':
       'La configurazione non è valida o contiene opzioni non supportate.',
   'looks_like_wireguard':

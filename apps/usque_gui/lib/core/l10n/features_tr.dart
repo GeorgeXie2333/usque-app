@@ -515,6 +515,8 @@ const Map<String, String> kChainTr = <String, String>{
       'Bu yapılandırmayı silmeden önce başka bir yapılandırma seçin veya kayıtlı seçimi temizleyin.',
   'stale_revision': 'Yapılandırma değişti. Listeyi yenileyip yeniden deneyin.',
   'secure_storage_failed': 'Şifreli yapılandırma okunamadı veya kaydedilemedi.',
+  'invalid_syntax':
+      'Bölüm başlığını kontrol edin veya “anahtar = değer” biçimini kullanın.',
   'invalid_configuration':
       'Yapılandırma geçersiz veya desteklenmeyen seçenekler içeriyor.',
   'looks_like_wireguard':

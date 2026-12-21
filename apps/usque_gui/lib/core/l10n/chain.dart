@@ -189,6 +189,7 @@ const kChainEn = <String, String>{
       'The configuration changed. Refresh the list and try again.',
   'secure_storage_failed':
       'The saved configurations could not be read or written.',
+  'invalid_syntax': 'Check the section header or use “key = value”.',
   'invalid_configuration':
       'The configuration is invalid or contains unsupported options.',
   'looks_like_wireguard':
@@ -363,6 +364,7 @@ const kChainZhCn = <String, String>{
   'profile_in_use': '请先选择其他配置或清除已保存的选择，再删除此配置。',
   'stale_revision': '配置已发生变化，请刷新列表后重试。',
   'secure_storage_failed': '无法读取或写入已保存的配置。',
+  'invalid_syntax': '请检查小节标题，或使用“字段名 = 值”的格式。',
   'invalid_configuration': '配置无效或包含不支持的选项。',
   'looks_like_wireguard': '这看起来是 WireGuard 配置，请将出口来源切换为 WireGuard。',
   'looks_like_openvpn': '这看起来是 OpenVPN 配置，请将出口来源切换为 OpenVPN。',

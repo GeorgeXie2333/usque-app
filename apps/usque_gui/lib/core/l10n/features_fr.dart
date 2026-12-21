@@ -552,6 +552,8 @@ const Map<String, String> kChainFr = <String, String>{
       'La configuration a changé. Actualisez la liste et réessayez.',
   'secure_storage_failed':
       'Les configurations enregistrées n’ont pas pu être lues ni écrites.',
+  'invalid_syntax':
+      'Vérifiez le nom de la section ou utilisez « clé = valeur ».',
   'invalid_configuration':
       'La configuration est invalide ou contient des options non prises en charge.',
   'looks_like_wireguard':

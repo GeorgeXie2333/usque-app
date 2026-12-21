@@ -11,7 +11,7 @@ extension ChainStrings on AppStrings {
 
   String chain(String key) {
     final table = kChainCatalogs[catalogId] ?? kChainEn;
-    return table[key] ?? kChainEn[key] ?? kChainEn['invalid_configuration']!;
+    return table[key] ?? kChainEn[key] ?? table['invalid_configuration']!;
   }
 
   /// Human-readable location for a validation error reported by the engine.
@@ -19,10 +19,17 @@ extension ChainStrings on AppStrings {
   /// Field and line come from the validator; configuration values are never
   /// reproduced. Missing parts are omitted rather than shown as blanks.
   String chainError(Map<String, Object?> error) {
+    final reason = error['reason'] as String? ?? 'invalid_configuration';
+    // OpenVPN directives and WireGuard assignments use different grammars.
+    final directive = error['field'] == 'directive';
     final message = chain(
-      error['reason'] as String? ?? 'invalid_configuration',
+      reason == 'invalid_syntax' && directive
+          ? 'invalid_configuration'
+          : reason,
     );
     final field = switch (error['field']) {
+      'field' when reason == 'invalid_syntax' => 'WireGuard',
+      'directive' when reason == 'invalid_syntax' => 'OpenVPN',
       final String value when value.trim().isNotEmpty => value.trim(),
       _ => null,
     };

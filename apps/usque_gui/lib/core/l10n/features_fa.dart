@@ -506,6 +506,8 @@ const Map<String, String> kChainFa = <String, String>{
   'stale_revision':
       'پیکربندی تغییر کرده است. فهرست را تازه کنید و دوباره تلاش کنید.',
   'secure_storage_failed': 'پیکربندی‌های ذخیره‌شده خوانده یا نوشته نشدند.',
+  'invalid_syntax':
+      'عنوان بخش را بررسی کنید یا از قالب «کلید = مقدار» استفاده کنید.',
   'invalid_configuration':
       'پیکربندی نامعتبر است یا گزینه‌های پشتیبانی‌نشده دارد.',
   'looks_like_wireguard':

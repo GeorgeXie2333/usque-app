@@ -1701,6 +1701,25 @@ void main() {
     );
 
     testWidgets(
+      'the empty picker distinguishes Proton sign-in from managing sources',
+      (tester) async {
+        final engine = _Engine()..cold = true;
+        final app = await home(tester, engine);
+        await _tap(tester, 'home-exit-location');
+        expect(
+          find.descendant(
+            of: _key('region-picker-proton'),
+            matching: find.textContaining(app.strings.proton('login')),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text(app.strings.get('region_more_hint')), findsOneWidget);
+        expect(engine.refreshes, 0);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+
+    testWidgets(
       'verified Smart exits become recent choices and Ctrl+L opens the picker',
       (tester) async {
         final engine = _Engine()..countries = countries;

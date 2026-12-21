@@ -537,6 +537,8 @@ const Map<String, String> kChainUk = <String, String>{
   'stale_revision': 'Конфігурація змінилася. Оновіть список і спробуйте знову.',
   'secure_storage_failed':
       'Не вдалося прочитати або зберегти зашифровану конфігурацію.',
+  'invalid_syntax':
+      'Перевірте заголовок розділу або вкажіть «ключ = значення».',
   'invalid_configuration':
       'Конфігурація недійсна або містить непідтримувані параметри.',
   'looks_like_wireguard':

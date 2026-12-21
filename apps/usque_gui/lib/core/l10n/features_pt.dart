@@ -539,6 +539,7 @@ const Map<String, String> kChainPt = <String, String>{
   'stale_revision': 'A configuração mudou. Atualize a lista e tente de novo.',
   'secure_storage_failed':
       'Não foi possível ler nem salvar a configuração criptografada.',
+  'invalid_syntax': 'Verifique o cabeçalho da seção ou use “chave = valor”.',
   'invalid_configuration':
       'A configuração é inválida ou contém opções não aceitas.',
   'looks_like_wireguard':

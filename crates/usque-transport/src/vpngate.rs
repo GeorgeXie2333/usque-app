@@ -663,7 +663,7 @@ impl GateDriver {
         let result = tokio::select! {
             biased;
             _ = startup_cancel.cancelled() => {
-                tracing::info!(gate_event = "STARTUP_CANCELLED", "VPN Gate startup cancelled");
+                tracing::info!(gate_event = "STARTUP_CANCELLED", "Chain startup cancelled");
                 if !driver.shutdown().await {
                     return Err(TransportError::VpnGate(GateFailure::Cleanup));
                 }
@@ -678,7 +678,7 @@ impl GateDriver {
             }
             other => {
                 if other.is_err() {
-                    tracing::warn!(gate_event = "STARTUP_TIMEOUT", "VPN Gate startup failed");
+                    tracing::warn!(gate_event = "STARTUP_TIMEOUT", "Chain startup timed out");
                 }
                 let reason = match other {
                     Ok(Ok(Err(reason))) => reason,

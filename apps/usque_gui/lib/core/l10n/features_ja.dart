@@ -462,6 +462,7 @@ const Map<String, String> kChainJa = <String, String>{
   'profile_in_use': 'この設定を削除する前に、別の設定を選ぶか、保存した選択をクリアしてください。',
   'stale_revision': '設定が変更されています。一覧を更新してから、もう一度試してください。',
   'secure_storage_failed': '暗号化された設定を読み取れないか、保存できませんでした。',
+  'invalid_syntax': 'セクション見出しを確認するか、「キー = 値」の形式を使用してください。',
   'invalid_configuration': '設定が無効か、対応していない項目が含まれています。',
   'looks_like_wireguard': 'これは WireGuard の設定のようです。出口の種類を WireGuard に切り替えてください。',
   'looks_like_openvpn': 'これは OpenVPN の設定のようです。出口の種類を OpenVPN に切り替えてください。',

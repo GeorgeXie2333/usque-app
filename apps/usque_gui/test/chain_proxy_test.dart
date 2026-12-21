@@ -910,6 +910,26 @@ void main() {
       final strings = AppStrings(preference, systemLocale: const Locale('en'));
       expect(strings.chain('title'), '鏈式代理');
       expect(
+        strings.chainError({
+          'reason': 'invalid_syntax',
+          'field': 'field',
+          'line': 1,
+        }),
+        allOf(contains('欄位名稱 = 值'), contains('WireGuard'), contains('第 1 行')),
+      );
+      expect(
+        strings.chainError({'reason': 'unrecognized_import_failure'}),
+        strings.chain('invalid_configuration'),
+      );
+      expect(
+        strings.chainError({
+          'reason': 'invalid_syntax',
+          'field': 'directive',
+          'line': 2,
+        }),
+        allOf(contains('OpenVPN'), isNot(contains('欄位名稱 = 值'))),
+      );
+      expect(
         strings.chainError({'reason': 'invalid_key', 'field': 'PublicKey'}),
         '金鑰必須是有效的 32 位元組 Base64 金鑰。（PublicKey）',
       );

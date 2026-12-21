@@ -523,6 +523,7 @@ const Map<String, String> kChainId = <String, String>{
   'stale_revision': 'Konfigurasi berubah. Segarkan daftar, lalu coba lagi.',
   'secure_storage_failed':
       'Konfigurasi tersimpan tidak dapat dibaca atau ditulis.',
+  'invalid_syntax': 'Periksa judul bagian atau gunakan “kunci = nilai”.',
   'invalid_configuration':
       'Konfigurasi tidak valid atau berisi opsi yang tidak didukung.',
   'looks_like_wireguard':

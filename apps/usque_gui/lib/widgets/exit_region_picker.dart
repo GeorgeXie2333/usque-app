@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/chain_strings.dart';
 import '../core/country_strings.dart';
+import '../core/proton_strings.dart';
 import '../core/usque_motion.dart';
 import '../models/app_models.dart';
 import '../screens/chain_proxy_screen.dart';
@@ -247,7 +248,12 @@ class _RegionPickerState extends State<_RegionPicker> {
               key: const ValueKey('region-picker-proton'),
               icon: LucideIcons.userRound,
               title: 'Proton VPN',
-              subtitle: s.get('region_more_hint'),
+              subtitle: _sources.protonFailed
+                  ? s.proton('failed')
+                  : [
+                      if (app.protonGuestLoginSupported) s.proton('guest'),
+                      s.proton('login'),
+                    ].join(' · '),
               onTap: () => _pick(_PickKind.settings),
             ),
         ],
