@@ -779,10 +779,12 @@ class AppController extends ChangeNotifier {
     final state = await (_engine as MacosServiceClient).getMacosServiceState();
     if (state.cleanupConfirmed &&
         !state.protectionRetained &&
-        !state.recoveryPending &&
-        observed == snapshot.connectionErrorKey &&
-        lastError == strings.get('macos_agent_quit_failed')) {
-      clearError();
+        !state.recoveryPending) {
+      if (state.tunAvailable) _recheckIdleTunnelSupport();
+      if (observed == snapshot.connectionErrorKey &&
+          lastError == strings.get('macos_agent_quit_failed')) {
+        clearError();
+      }
     }
     return state;
   }
@@ -919,6 +921,10 @@ class AppController extends ChangeNotifier {
     }
     _lostObservationIntent = null;
     _snapshot = value;
+    if (previous.phase != ConnectionPhase.disconnected ||
+        previous.pendingCleanup) {
+      _recheckIdleTunnelSupport();
+    }
     if (!previous.isConnected || previous.region != value.region) {
       _observeRegion(value);
     }
@@ -1664,8 +1670,36 @@ class AppController extends ChangeNotifier {
     _notifyListeners();
   }
 
-  Future<void> _refreshCapabilities() async {
+  // An event stream reopened during recovery starts with VPN unavailable.
+  // It does not publish a second capability set when cleanup finishes.
+  bool _checkingIdleTunnel = false;
+  bool get _idleForTunnelCheck =>
+      !_disposed &&
+      !_clearing &&
+      !_macosServiceBusy &&
+      _exitCleanup == null &&
+      snapshot.phase == ConnectionPhase.disconnected &&
+      !snapshot.pendingCleanup;
+
+  void _recheckIdleTunnelSupport() {
+    if (_checkingIdleTunnel ||
+        !_idleForTunnelCheck ||
+        engineCapabilities?.vpn != false ||
+        (defaultTargetPlatform != TargetPlatform.macOS &&
+            defaultTargetPlatform != TargetPlatform.linux)) {
+      return;
+    }
+    _checkingIdleTunnel = true;
+    unawaited(
+      _refreshCapabilities(idleOnly: true).whenComplete(() {
+        _checkingIdleTunnel = false;
+      }),
+    );
+  }
+
+  Future<void> _refreshCapabilities({bool idleOnly = false}) async {
     final generation = _dataGeneration;
+    final observed = engineCapabilities;
     EngineCapabilities? value;
     try {
       value = await _engine.getCapabilities();
@@ -1673,6 +1707,9 @@ class AppController extends ChangeNotifier {
       // Older engines have no optional quality surface.
     }
     if (_disposed || generation != _dataGeneration || _clearing) return;
+    if (idleOnly &&
+        (!_idleForTunnelCheck || !identical(observed, engineCapabilities)))
+      return;
     if (value != null) {
       engineCapabilities = value;
       _notifyListeners();

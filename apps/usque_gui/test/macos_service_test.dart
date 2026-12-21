@@ -28,6 +28,14 @@ class ServiceEngine extends FakeEngineClient implements MacosServiceClient {
   Completer<void>? authorization;
   Completer<void>? statusGate;
   int statusReads = 0;
+  int capabilityReads = 0;
+  Completer<EngineCapabilities?>? capabilities;
+
+  @override
+  Future<EngineCapabilities?> getCapabilities() {
+    capabilityReads++;
+    return capabilities?.future ?? super.getCapabilities();
+  }
 
   @override
   Future<void> relaunchMacosAppAfterCleanup() async {
@@ -467,6 +475,42 @@ void main() {
       expect(tester.widget<FilledButton>(install).onPressed, isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'a stream reopened under protection rechecks VPN support after cleanup only',
+    (tester) async {
+      final engine = ServiceEngine();
+      final app = AppController(engine)
+        ..engineCapabilities = const EngineCapabilities();
+      addTearDown(app.dispose);
+      const recovery = EngineSnapshot(
+        phase: ConnectionPhase.error,
+        pendingCleanup: true,
+      );
+      app.snapshot = recovery;
+      app.snapshot = const EngineSnapshot(pendingCleanup: true);
+      expect(engine.capabilityReads, 0);
+      final first = engine.capabilities = Completer<EngineCapabilities?>();
+      app.snapshot = const EngineSnapshot();
+      app.snapshot = const EngineSnapshot();
+      expect(engine.capabilityReads, 1);
+      app.snapshot = recovery;
+      first.complete(const EngineCapabilities(vpn: true));
+      await tester.pump();
+      expect(app.tunnelOutputSupported, isFalse);
+      final second = engine.capabilities = Completer<EngineCapabilities?>();
+      app.snapshot = const EngineSnapshot();
+      second.complete(const EngineCapabilities(vpn: true));
+      await tester.pump();
+      expect(engine.capabilityReads, 2);
+      expect(app.tunnelOutputSupported, isTrue);
+      expect(engine.actions, isEmpty);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+    }),
   );
 
   testWidgets(
