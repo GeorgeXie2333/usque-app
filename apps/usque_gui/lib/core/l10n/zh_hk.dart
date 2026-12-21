@@ -51,6 +51,7 @@ const Map<String, String> kZhHkCatalog = <String, String>{
   'tray_connect_profile': '連線目前帳戶',
   'tray_disconnect_profile': '中斷目前帳戶',
   'tray_disconnect_exit': '中斷並結束',
+  'notice_session_ended': 'Usque 與背景程序失去聯絡，連線已中斷。請按「連線」重試。',
   'notice_connection_interrupted': '連線已中斷，Usque 正在嘗試恢復。',
   'notice_connection_failed': 'Usque 無法保持連線。開啟 Usque 查看詳情。',
   'notice_connection_restored': '連線已恢復。',

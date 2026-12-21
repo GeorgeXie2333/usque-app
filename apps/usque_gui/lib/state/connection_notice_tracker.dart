@@ -36,7 +36,11 @@ class ConnectionNoticeTracker {
 
   /// [killSwitchArmed] is the saved preference for a tunnel session that
   /// blocks traffic while it is down.
-  void update(EngineSnapshot snapshot, {required bool killSwitchArmed}) {
+  void update(
+    EngineSnapshot snapshot, {
+    required bool killSwitchArmed,
+    bool unexpectedDisconnect = false,
+  }) {
     final previous = _phase;
     final phase = snapshot.phase;
     _killSwitchBlocking = snapshot.killSwitchState == 'active';
@@ -77,6 +81,12 @@ class ConnectionNoticeTracker {
         }
       case ConnectionPhase.disconnecting || ConnectionPhase.disconnected:
         _cancelPending();
+        if (phase == ConnectionPhase.disconnected &&
+            unexpectedDisconnect &&
+            _established(previous) &&
+            !_interruptionReported) {
+          onNotice(const ConnectionNotice(ConnectionNoticeKind.failed));
+        }
         _interruptionReported = false;
       case ConnectionPhase.preparing ||
           ConnectionPhase.connectingH3 ||

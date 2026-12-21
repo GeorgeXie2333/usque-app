@@ -145,10 +145,13 @@ class PlatformShellBridge {
     final snapshot = _controller.snapshot;
     final strings = _controller.strings;
     final profile = _controller.activeProfile;
-    _notices?.update(
-      snapshot,
-      killSwitchArmed: profile.frontends.tunnel && profile.killSwitch,
-    );
+    if (!_controller.verifyingMacosCleanup) {
+      _notices?.update(
+        snapshot,
+        killSwitchArmed: profile.frontends.tunnel && profile.killSwitch,
+        unexpectedDisconnect: _controller.unexpectedDisconnect,
+      );
+    }
     final connected = _controller.connectionActionDisconnects;
     final status = strings.get(
       ConnectionPresentation.of(snapshot.phase).labelKey,

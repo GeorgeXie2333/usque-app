@@ -54,6 +54,7 @@ const Map<String, String> kJaCatalog = <String, String>{
   'tray_connect_profile': '現在のアカウントに接続',
   'tray_disconnect_profile': '現在のアカウントを切断',
   'tray_disconnect_exit': '切断して終了',
+  'notice_session_ended': 'バックグラウンドプロセスとの通信が途絶え、接続が切れました。「接続」を選んでもう一度お試しください。',
   'notice_connection_interrupted': '接続が中断されました。Usque が復旧を試みています。',
   'notice_connection_failed': 'Usque は接続を維持できませんでした。詳細は Usque を開いて確認してください。',
   'notice_connection_restored': '接続が復旧しました。',

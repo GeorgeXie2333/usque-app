@@ -58,6 +58,8 @@ const Map<String, String> kNlCatalog = <String, String>{
   'tray_connect_profile': 'Huidig account verbinden',
   'tray_disconnect_profile': 'Huidig account verbreken',
   'tray_disconnect_exit': 'Verbreken en afsluiten',
+  'notice_session_ended':
+      'Usque heeft het contact met het achtergrondproces verloren. De verbinding is verbroken. Kies Verbinden om het opnieuw te proberen.',
   'notice_connection_interrupted':
       'De verbinding is onderbroken. Usque probeert deze te herstellen.',
   'notice_connection_failed':

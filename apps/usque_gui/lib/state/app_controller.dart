@@ -644,6 +644,20 @@ class AppController extends ChangeNotifier {
   bool _startupUpdateCheckStarted = false;
   bool _disposed = false;
   int _connectionIntent = 0;
+  int? _lostObservationIntent;
+  bool _unexpectedDisconnect = false;
+  bool get unexpectedDisconnect => _unexpectedDisconnect;
+
+  void _noteObservationGap() {
+    if (snapshot.isConnected &&
+        !_clearing &&
+        _exitCleanup == null &&
+        _pendingConnection?.stopping != true &&
+        !_macosServiceBusy) {
+      _lostObservationIntent = _connectionIntent;
+    }
+  }
+
   _ConnectionCommand? _pendingConnection;
   bool _verifyConnectionErrorsAfterCancel = false;
   int? _proxyCleanupIntent;
@@ -891,6 +905,19 @@ class AppController extends ChangeNotifier {
     }
     final banner = _connectionBanner(value);
     final previous = _snapshot;
+    // A broken event stream alone is not a dropped session. Wait for an
+    // authoritative readback, even if a heartbeat arrived before it.
+    if (value.phase != ConnectionPhase.disconnected) {
+      _unexpectedDisconnect = false;
+    } else if (_lostObservationIntent == _connectionIntent &&
+        previous.isConnected &&
+        !_clearing &&
+        _exitCleanup == null &&
+        _pendingConnection == null &&
+        !value.pendingCleanup) {
+      _unexpectedDisconnect = true;
+    }
+    _lostObservationIntent = null;
     _snapshot = value;
     if (!previous.isConnected || previous.region != value.region) {
       _observeRegion(value);
@@ -959,12 +986,15 @@ class AppController extends ChangeNotifier {
   bool _lastErrorFromConnection = false;
   String? _dismissedConnectionErrorKey;
   bool _verifyingMacosReplacement = false;
-  String? get lastError =>
+  bool get verifyingMacosCleanup =>
       _verifyingMacosReplacement &&
-          _lastErrorFromConnection &&
-          snapshot.errorCode == 'MACOS_AGENT_RECOVERY_UNCONFIRMED'
-      ? null
-      : _lastError;
+      snapshot.errorCode == 'MACOS_AGENT_RECOVERY_UNCONFIRMED';
+  String? get lastError {
+    if (verifyingMacosCleanup && _lastErrorFromConnection) return null;
+    return _lastError ??
+        (_unexpectedDisconnect ? strings.get('notice_session_ended') : null);
+  }
+
   set lastError(String? value) {
     _lastError = value;
     _lastErrorFromConnection = false;
@@ -1230,6 +1260,13 @@ class AppController extends ChangeNotifier {
     if (identical(state, _acceptedSettings)) {
       _notifyListeners();
       return;
+    }
+    if (_acceptedSettings?.runtimeObserved == true &&
+        state?.runtimeObserved == true &&
+        _acceptedSettings!.sourceEpoch.isNotEmpty &&
+        state!.sourceEpoch.isNotEmpty &&
+        _acceptedSettings!.sourceEpoch != state.sourceEpoch) {
+      _noteObservationGap();
     }
     final appliedRegionChanged =
         _acceptedSettings?.appliedProfile?.exitRegion !=
@@ -3205,6 +3242,8 @@ class AppController extends ChangeNotifier {
   Future<bool> clearAllData() async {
     if (_clearing || _disposed) return false;
     _clearing = true;
+    _unexpectedDisconnect = false;
+    _lostObservationIntent = null;
     _pendingConnection = null;
     _verifyConnectionErrorsAfterCancel = false;
     _adsTimer?.cancel();
@@ -3618,6 +3657,7 @@ class AppController extends ChangeNotifier {
   }
 
   void clearError() {
+    _unexpectedDisconnect = false;
     if (_lastErrorFromConnection) {
       _dismissedConnectionErrorKey = snapshot.connectionErrorKey;
     }
@@ -4674,6 +4714,7 @@ class AppController extends ChangeNotifier {
       return;
     }
     final established = _snapshotStreamEstablished;
+    _noteObservationGap();
     if (established) {
       snapshotStreamDegraded = true;
       quality.markStreamUnavailable(true);

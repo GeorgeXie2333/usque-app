@@ -54,6 +54,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'tray_connect_profile': '현재 계정 연결',
   'tray_disconnect_profile': '현재 계정 연결 해제',
   'tray_disconnect_exit': '연결 해제 후 종료',
+  'notice_session_ended': '백그라운드 프로세스와 통신할 수 없어 연결이 끊겼습니다. 연결을 눌러 다시 시도하세요.',
   'notice_connection_interrupted': '연결이 끊겼습니다. Usque가 복구를 시도하고 있습니다.',
   'notice_connection_failed': 'Usque가 연결을 유지하지 못했습니다. 자세한 내용은 Usque를 여세요.',
   'notice_connection_restored': '연결이 복구되었습니다.',

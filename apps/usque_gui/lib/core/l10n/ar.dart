@@ -57,6 +57,8 @@ const Map<String, String> kArCatalog = <String, String>{
   'tray_connect_profile': 'توصيل الحساب الحالي',
   'tray_disconnect_profile': 'قطع اتصال الحساب الحالي',
   'tray_disconnect_exit': 'قطع الاتصال والخروج',
+  'notice_session_ended':
+      'انقطع الاتصال بعد أن فقد Usque الاتصال بالعملية الخلفية. اضغط على «اتصال» للمحاولة مجددًا.',
   'notice_connection_interrupted': 'انقطع الاتصال. يحاول Usque استعادته.',
   'notice_connection_failed':
       'تعذّر على Usque الحفاظ على الاتصال. افتح Usque لمعرفة التفاصيل.',

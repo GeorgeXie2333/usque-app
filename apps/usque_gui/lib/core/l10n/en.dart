@@ -55,6 +55,8 @@ const Map<String, String> kEnCatalog = <String, String>{
   'tray_connect_profile': 'Connect current account',
   'tray_disconnect_profile': 'Disconnect current account',
   'tray_disconnect_exit': 'Disconnect and Exit',
+  'notice_session_ended':
+      'Usque lost contact with its background process and the connection ended. Select Connect to try again.',
   'notice_connection_interrupted':
       'The connection was interrupted. Usque is trying to restore it.',
   'notice_connection_failed':

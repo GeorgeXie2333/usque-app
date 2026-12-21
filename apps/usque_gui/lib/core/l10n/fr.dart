@@ -59,6 +59,8 @@ const Map<String, String> kFrCatalog = <String, String>{
   'tray_connect_profile': 'Connecter le compte actuel',
   'tray_disconnect_profile': 'Déconnecter le compte actuel',
   'tray_disconnect_exit': 'Déconnecter et quitter',
+  'notice_session_ended':
+      'Usque a perdu le contact avec le processus en arrière-plan. La connexion a été interrompue. Sélectionnez « Se connecter » pour réessayer.',
   'notice_connection_interrupted':
       'La connexion a été interrompue. Usque tente de la rétablir.',
   'notice_connection_failed':

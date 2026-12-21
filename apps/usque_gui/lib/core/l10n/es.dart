@@ -59,6 +59,8 @@ const Map<String, String> kEsCatalog = <String, String>{
   'tray_connect_profile': 'Conectar la cuenta actual',
   'tray_disconnect_profile': 'Desconectar la cuenta actual',
   'tray_disconnect_exit': 'Desconectar y salir',
+  'notice_session_ended':
+      'Usque perdió el contacto con el proceso en segundo plano y se interrumpió la conexión. Pulsa Conectar para volver a intentarlo.',
   'notice_connection_interrupted':
       'La conexión se interrumpió. Usque está intentando restablecerla.',
   'notice_connection_failed':

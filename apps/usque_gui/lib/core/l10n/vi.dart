@@ -56,6 +56,8 @@ const Map<String, String> kViCatalog = <String, String>{
   'tray_connect_profile': 'Kết nối tài khoản hiện tại',
   'tray_disconnect_profile': 'Ngắt kết nối tài khoản hiện tại',
   'tray_disconnect_exit': 'Ngắt kết nối và thoát',
+  'notice_session_ended':
+      'Usque mất liên lạc với tiến trình nền và kết nối đã bị ngắt. Chọn Kết nối để thử lại.',
   'notice_connection_interrupted':
       'Kết nối bị gián đoạn. Usque đang cố khôi phục kết nối.',
   'notice_connection_failed':

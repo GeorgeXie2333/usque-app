@@ -57,6 +57,8 @@ const Map<String, String> kTrCatalog = <String, String>{
   'tray_connect_profile': 'Geçerli hesabı bağla',
   'tray_disconnect_profile': 'Geçerli hesabın bağlantısını kes',
   'tray_disconnect_exit': 'Bağlantıyı kes ve çık',
+  'notice_session_ended':
+      'Usque arka plan işlemiyle iletişimi kaybetti ve bağlantı kesildi. Tekrar denemek için Bağlan’ı seçin.',
   'notice_connection_interrupted':
       'Bağlantı kesildi. Usque bağlantıyı geri yüklemeye çalışıyor.',
   'notice_connection_failed':

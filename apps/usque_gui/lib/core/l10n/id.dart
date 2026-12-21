@@ -56,6 +56,8 @@ const Map<String, String> kIdCatalog = <String, String>{
   'tray_connect_profile': 'Sambungkan akun saat ini',
   'tray_disconnect_profile': 'Putuskan akun saat ini',
   'tray_disconnect_exit': 'Putuskan dan keluar',
+  'notice_session_ended':
+      'Kontak Usque dengan proses latar belakang terputus dan koneksi berakhir. Pilih Hubungkan untuk mencoba lagi.',
   'notice_connection_interrupted':
       'Koneksi terputus. Usque sedang mencoba memulihkannya.',
   'notice_connection_failed':

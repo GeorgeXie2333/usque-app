@@ -57,6 +57,8 @@ const Map<String, String> kThCatalog = <String, String>{
   'tray_connect_profile': 'เชื่อมต่อบัญชีปัจจุบัน',
   'tray_disconnect_profile': 'ตัดการเชื่อมต่อบัญชีปัจจุบัน',
   'tray_disconnect_exit': 'ตัดการเชื่อมต่อแล้วออก',
+  'notice_session_ended':
+      'Usque ติดต่อกระบวนการเบื้องหลังไม่ได้และการเชื่อมต่อสิ้นสุดลง เลือกเชื่อมต่อเพื่อลองอีกครั้ง',
   'notice_connection_interrupted':
       'การเชื่อมต่อถูกขัดจังหวะ Usque กำลังพยายามกู้คืน',
   'notice_connection_failed':

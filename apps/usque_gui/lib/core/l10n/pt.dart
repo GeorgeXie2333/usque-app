@@ -58,6 +58,8 @@ const Map<String, String> kPtCatalog = <String, String>{
   'tray_connect_profile': 'Conectar a conta atual',
   'tray_disconnect_profile': 'Desconectar a conta atual',
   'tray_disconnect_exit': 'Desconectar e sair',
+  'notice_session_ended':
+      'O Usque perdeu contato com o processo em segundo plano e a conexão foi interrompida. Selecione Conectar para tentar de novo.',
   'notice_connection_interrupted':
       'A conexão foi interrompida. O Usque está tentando restaurá-la.',
   'notice_connection_failed':

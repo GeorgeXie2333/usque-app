@@ -58,6 +58,8 @@ const Map<String, String> kDeCatalog = <String, String>{
   'tray_connect_profile': 'Aktuelles Konto verbinden',
   'tray_disconnect_profile': 'Aktuelles Konto trennen',
   'tray_disconnect_exit': 'Trennen und beenden',
+  'notice_session_ended':
+      'Usque hat den Kontakt zum Hintergrundprozess verloren. Die Verbindung wurde unterbrochen. Wähle „Verbinden“, um es erneut zu versuchen.',
   'notice_connection_interrupted':
       'Die Verbindung wurde unterbrochen. Usque versucht, sie wiederherzustellen.',
   'notice_connection_failed':

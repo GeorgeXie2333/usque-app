@@ -51,6 +51,7 @@ const Map<String, String> kZhCnCatalog = <String, String>{
   'tray_connect_profile': '连接当前账号',
   'tray_disconnect_profile': '断开当前账号',
   'tray_disconnect_exit': '断开并退出',
+  'notice_session_ended': 'Usque 与后台进程失去联系，连接已中断。请点击“连接”重试。',
   'notice_connection_interrupted': '连接已中断，Usque 正在尝试恢复。',
   'notice_connection_failed': 'Usque 无法保持连接。打开 Usque 查看详情。',
   'notice_connection_restored': '连接已恢复。',

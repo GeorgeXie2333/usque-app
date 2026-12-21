@@ -57,6 +57,8 @@ const Map<String, String> kPlCatalog = <String, String>{
   'tray_connect_profile': 'Połącz bieżące konto',
   'tray_disconnect_profile': 'Rozłącz bieżące konto',
   'tray_disconnect_exit': 'Rozłącz i zakończ',
+  'notice_session_ended':
+      'Usque utracił kontakt z procesem w tle i połączenie zostało przerwane. Wybierz Połącz, aby spróbować ponownie.',
   'notice_connection_interrupted':
       'Połączenie zostało przerwane. Usque próbuje je przywrócić.',
   'notice_connection_failed':

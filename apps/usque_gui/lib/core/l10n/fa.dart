@@ -57,6 +57,8 @@ const Map<String, String> kFaCatalog = <String, String>{
   'tray_connect_profile': 'اتصال حساب فعلی',
   'tray_disconnect_profile': 'قطع اتصال حساب فعلی',
   'tray_disconnect_exit': 'قطع اتصال و خروج',
+  'notice_session_ended':
+      'ارتباط Usque با پردازش پس‌زمینه قطع شد و اتصال پایان یافت. برای تلاش دوباره «اتصال» را انتخاب کنید.',
   'notice_connection_interrupted':
       'اتصال قطع شد. Usque در حال تلاش برای بازیابی آن است.',
   'notice_connection_failed':

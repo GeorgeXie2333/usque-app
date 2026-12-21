@@ -57,6 +57,8 @@ const Map<String, String> kRuCatalog = <String, String>{
   'tray_connect_profile': 'Подключить текущий аккаунт',
   'tray_disconnect_profile': 'Отключить текущий аккаунт',
   'tray_disconnect_exit': 'Отключить и выйти',
+  'notice_session_ended':
+      'Usque потерял связь с фоновым процессом. Соединение прервано. Нажмите «Подключиться», чтобы повторить попытку.',
   'notice_connection_interrupted':
       'Подключение прервано. Usque пытается его восстановить.',
   'notice_connection_failed':

@@ -60,6 +60,8 @@ const Map<String, String> kItCatalog = <String, String>{
   'tray_connect_profile': 'Connetti l’account attuale',
   'tray_disconnect_profile': 'Disconnetti l’account attuale',
   'tray_disconnect_exit': 'Disconnetti e chiudi',
+  'notice_session_ended':
+      'Usque ha perso il contatto con il processo in background e la connessione si è interrotta. Seleziona Connetti per riprovare.',
   'notice_connection_interrupted':
       'La connessione si è interrotta. Usque sta tentando di ripristinarla.',
   'notice_connection_failed':
