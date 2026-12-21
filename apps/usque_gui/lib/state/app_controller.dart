@@ -990,6 +990,12 @@ class AppController extends ChangeNotifier {
   bool snapshotStreamDegraded = false;
   bool _userDisconnectedThisSession = false;
   UpdateCheckResult? updateResult;
+  bool _manualCheckCompleted = false;
+  bool get showCurrentVersion =>
+      _manualCheckCompleted &&
+      updateResult?.available == false &&
+      updatePhase == UpdateOperationPhase.idle &&
+      updateError == null;
   UpdateOperationPhase updatePhase = UpdateOperationPhase.idle;
   int updateDownloadedBytes = 0;
   int updateTotalBytes = 0;
@@ -3387,6 +3393,7 @@ class AppController extends ChangeNotifier {
     if (updateOperationActive || _clearing) return;
     final generation = ++_updateOperationGeneration;
     updatePhase = UpdateOperationPhase.checking;
+    _manualCheckCompleted = false;
     updateError = null;
     _notifyListeners();
     if (silent) {
@@ -3419,17 +3426,20 @@ class AppController extends ChangeNotifier {
 
     UpdateCheckResult? checked;
     final success = await _run(() async {
-      checked = await _engine.checkForUpdates(manual: manual);
+      try {
+        checked = await _engine.checkForUpdates(manual: manual);
+      } on Object catch (error) {
+        if (!_disposed && generation == _updateOperationGeneration) {
+          updateError = userFacingError(strings, error);
+        }
+      }
     }, affectsConnection: false);
     if (success &&
         checked != null &&
         generation == _updateOperationGeneration) {
       await _applyUpdateResult(checked!, generation);
       if (_disposed || generation != _updateOperationGeneration) return;
-      lastNotice = checked!.available
-          ? '${strings.get('update_available')} ${checked!.version ?? ''}'
-                .trim()
-          : strings.get('already_latest');
+      _manualCheckCompleted = true;
       _notifyListeners();
     } else if (!_disposed &&
         generation == _updateOperationGeneration &&

@@ -20,6 +20,38 @@ import 'ui_workflow_test.dart'
     show WorkflowEngine, fieldWithLabel, pumpWorkflow, workflowHost;
 
 void main() {
+  for (final size in [const Size(640, 480), const Size(1040, 760)]) {
+    testWidgets('manual update success stays with the version at $size', (
+      tester,
+    ) async {
+      final engine = WorkflowEngine();
+      final app = await pumpWorkflow(
+        tester,
+        engine,
+        section: AppSection.settings,
+        size: size,
+      );
+      final check = find.text(app.strings.get('check_now'));
+      await tester.ensureVisible(check);
+      await tester.pumpAndSettle();
+      await tester.tap(check);
+      await tester.pumpAndSettle();
+      final result = find.text(app.strings.get('already_latest'));
+      expect(result.hitTestable(), findsOneWidget);
+      expect(check.hitTestable(), findsOneWidget);
+      expect(
+        tester
+            .widget<InlineStatus>(
+              find.ancestor(of: result, matching: find.byType(InlineStatus)),
+            )
+            .tone,
+        StatusTone.success,
+      );
+      expect(app.lastNotice, isNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('Settings groups tools apart and leaves outputs to Proxy', (
     tester,
   ) async {

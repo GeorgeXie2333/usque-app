@@ -929,10 +929,11 @@ void main() {
 
       await controller.checkForUpdates();
       expect(
-        controller.lastError,
+        controller.updateError,
         controller.strings.get('update_check_failed'),
       );
-      expect(controller.lastError, isNot(contains('release endpoint')));
+      expect(controller.lastError, isNull);
+      expect(controller.updateError, isNot(contains('release endpoint')));
       controller.dispose();
     },
   );
