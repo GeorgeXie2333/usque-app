@@ -38,8 +38,9 @@ BACKGROUND = ".background.tiff"
 VOLUME_ICON = ".VolumeIcon.icns"
 FILESYSTEM = "HFS+"
 
-# Finder geometry is in points. Icon locations are icon centres.
-WINDOW_ORIGIN = (200, 120)
+# Finder stores a fixed offset from the lower left, in points. Balance
+# 1168- and 1552-point desktops while keeping both targets on a 1024x640 screen.
+WINDOW_ORIGIN = (350, 210)
 WINDOW_SIZE = (660, 380)
 ICON_SIZE = 128
 TEXT_SIZE = 13

@@ -52,6 +52,27 @@ class MainFlutterWindow: NSWindow {
       window: self, messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
+    centerWindowButtons()
+    // AppKit lays the title bar out again on zoom, resize and style changes.
+    frameObservers.append(NotificationCenter.default.addObserver(
+      forName: NSWindow.didUpdateNotification, object: self, queue: .main
+    ) { [weak self] _ in self?.centerWindowButtons() })
+  }
+
+  private func centerWindowButtons() {
+    guard !styleMask.contains(.fullScreen), let contentView else { return }
+    let bounds = contentView.bounds
+    let middle = contentView.isFlipped
+      ? bounds.minY + captionHeight / 2 : bounds.maxY - captionHeight / 2
+    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      guard let button = standardWindowButton(kind), let parent = button.superview else { continue }
+      let target = parent.convert(NSPoint(x: 0, y: middle), from: contentView).y
+      let frame = button.frame
+      // Move the actual control, including its native hit and accessibility area.
+      if abs(target - frame.midY) >= 0.5 {
+        button.setFrameOrigin(NSPoint(x: frame.minX, y: target - frame.height / 2))
+      }
+    }
   }
 
   private var captionState: [String: Any] {

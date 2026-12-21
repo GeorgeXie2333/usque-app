@@ -100,7 +100,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(window["icvp"]["backgroundType"], 2)
         self.assertEqual(window["icvp"]["backgroundImageAlias"], b"alias")
         self.assertEqual(window["icvp"]["iconSize"], 128.0)
-        self.assertEqual(window["bwsp"]["WindowBounds"], "{{200, 120}, {660, 380}}")
+        self.assertEqual(window["bwsp"]["WindowBounds"], "{{350, 210}, {660, 380}}")
         self.assertFalse(
             [key for key, value in window["bwsp"].items() if key.startswith("Show") and value]
         )
@@ -108,6 +108,15 @@ class LayoutTests(unittest.TestCase):
         locations = {name: value for name, code, value in records if code == "Iloc"}
         for name, location in macos_dmg.ICON_LOCATIONS.items():
             self.assertEqual(locations[name], location)
+
+    def test_finder_window_fits_compact_and_balances_common_desktops(self) -> None:
+        left, bottom = macos_dmg.WINDOW_ORIGIN
+        width, height = macos_dmg.WINDOW_SIZE
+        self.assertLessEqual(left + width, 1024)
+        self.assertLessEqual(bottom + height + 40, 640)
+        for w, h in ((1168, 660), (1552, 876)):
+            self.assertLessEqual(abs(left + width / 2 - w / 2), 100)
+            self.assertLessEqual(abs(bottom + height / 2 - h / 2), 75)
 
     def test_missing_layout_libraries_name_the_locked_install(self) -> None:
         with (
