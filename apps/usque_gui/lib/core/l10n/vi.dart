@@ -35,6 +35,8 @@ const Map<String, String> kViCatalog = <String, String>{
   'disable_quic_unsupported':
       'Hiện không thể chặn QUIC. Hãy khởi động lại Usque; nếu vẫn không được, hãy kiểm tra bản cập nhật trong Cài đặt.',
   'technical_details': 'Chi tiết kỹ thuật',
+  'diag_skip_unobserved':
+      'Phiên này không cung cấp đủ dữ liệu để thực hiện bước kiểm tra này.',
   'diag_skip_disconnected': 'Kết nối để chạy kiểm tra này.',
   'diag_skip_disabled': 'Tính năng này đã tắt.',
   'diag_skip_unsupported': 'Không thể chạy kiểm tra này trên thiết bị này.',

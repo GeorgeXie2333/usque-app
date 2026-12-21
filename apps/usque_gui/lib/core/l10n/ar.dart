@@ -36,6 +36,8 @@ const Map<String, String> kArCatalog = <String, String>{
   'disable_quic_unsupported':
       'حظر QUIC غير متاح حاليًا. أعد تشغيل Usque؛ وإذا ظل غير متاح، فتحقق من وجود تحديثات في الإعدادات.',
   'technical_details': 'التفاصيل التقنية',
+  'diag_skip_unobserved':
+      'لم تتوفر البيانات اللازمة لهذا الفحص في الجلسة الحالية.',
   'diag_skip_disconnected': 'اتصل لتشغيل هذا الفحص.',
   'diag_skip_disabled': 'هذه الميزة متوقفة.',
   'diag_skip_unsupported': 'هذا الفحص غير متاح على هذا الجهاز.',

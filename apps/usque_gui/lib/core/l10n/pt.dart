@@ -36,6 +36,8 @@ const Map<String, String> kPtCatalog = <String, String>{
   'disable_quic_unsupported':
       'O bloqueio de QUIC não está disponível no momento. Reinicie o Usque; se continuar indisponível, procure atualizações em Configurações.',
   'technical_details': 'Detalhes técnicos',
+  'diag_skip_unobserved':
+      'Os dados necessários para esta verificação não estavam disponíveis nesta sessão.',
   'diag_skip_disconnected': 'Conecte-se para executar esta verificação.',
   'diag_skip_disabled': 'Este recurso está desativado.',
   'diag_skip_unsupported':

@@ -35,6 +35,7 @@ const Map<String, String> kTrCatalog = <String, String>{
   'disable_quic_unsupported':
       'QUIC engelleme şu anda kullanılamıyor. Usque’yi yeniden başlatın; hâlâ kullanılamıyorsa Ayarlar’dan güncellemeleri denetleyin.',
   'technical_details': 'Teknik ayrıntılar',
+  'diag_skip_unobserved': 'Bu oturumda denetim için gereken veriler alınamadı.',
   'diag_skip_disconnected': 'Bu kontrolü çalıştırmak için bağlanın.',
   'diag_skip_disabled': 'Bu özellik kapalı.',
   'diag_skip_unsupported': 'Bu kontrol bu cihazda kullanılamıyor.',

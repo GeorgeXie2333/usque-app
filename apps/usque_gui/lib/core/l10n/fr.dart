@@ -35,6 +35,8 @@ const Map<String, String> kFrCatalog = <String, String>{
   'disable_quic_unsupported':
       'Le blocage de QUIC est indisponible pour le moment. Redémarrez Usque ; s’il reste indisponible, recherchez une mise à jour dans Paramètres.',
   'technical_details': 'Détails techniques',
+  'diag_skip_unobserved':
+      'Les données nécessaires à cette vérification étaient indisponibles pour cette session.',
   'diag_skip_disconnected': 'Connectez-vous pour effectuer cette vérification.',
   'diag_skip_disabled': 'Cette fonction est désactivée.',
   'diag_skip_unsupported':

@@ -35,6 +35,8 @@ const Map<String, String> kFaCatalog = <String, String>{
   'disable_quic_unsupported':
       'مسدودسازی QUIC در حال حاضر در دسترس نیست. Usque را دوباره راه‌اندازی کنید؛ اگر همچنان در دسترس نبود، در تنظیمات به‌روزرسانی‌ها را بررسی کنید.',
   'technical_details': 'جزئیات فنی',
+  'diag_skip_unobserved':
+      'داده‌های لازم برای این بررسی در نشست فعلی در دسترس نبود.',
   'diag_skip_disconnected': 'برای اجرای این بررسی متصل شوید.',
   'diag_skip_disabled': 'این قابلیت خاموش است.',
   'diag_skip_unsupported': 'این بررسی در این دستگاه در دسترس نیست.',

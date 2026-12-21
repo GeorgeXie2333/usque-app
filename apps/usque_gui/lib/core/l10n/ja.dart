@@ -33,6 +33,7 @@ const Map<String, String> kJaCatalog = <String, String>{
   'disable_quic_unsupported':
       '現在 QUIC をブロックできません。Usque を再起動し、それでも使えない場合は「設定」で更新を確認してください。',
   'technical_details': '技術情報',
+  'diag_skip_unobserved': 'このセッションでは、確認に必要なデータを取得できませんでした。',
   'diag_skip_disconnected': '接続してからこのチェックを実行してください。',
   'diag_skip_disabled': 'この機能はオフになっています。',
   'diag_skip_unsupported': 'このデバイスではこのチェックを利用できません。',

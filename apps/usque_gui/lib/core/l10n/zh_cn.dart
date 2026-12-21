@@ -30,6 +30,7 @@ const Map<String, String> kZhCnCatalog = <String, String>{
       "阻止经 Usque 转发的 UDP 443 流量（主要是 QUIC），让应用改用 TCP。直连流量和 Usque 自身的连接不受影响，立即生效。",
   'disable_quic_unsupported': '当前无法禁用 QUIC。请重启 Usque；若仍无法使用，请在“设置”中检查更新。',
   'technical_details': '技术详情',
+  'diag_skip_unobserved': '本次检查未获取到所需的运行数据。',
   'diag_skip_disconnected': '请先连接，再运行此检查。',
   'diag_skip_disabled': '此功能已关闭。',
   'diag_skip_unsupported': '此设备无法执行这项检查。',

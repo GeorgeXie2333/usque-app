@@ -126,6 +126,18 @@ String diagnosticObservationAvailabilityLabel(
 });
 
 String diagnosticSkipReason(AppStrings strings, DiagnosticFinding finding) {
+  // Proxy sessions can be online without an Agent observation of the
+  // physical or tunnel routes. Connecting again cannot supply that evidence.
+  if ((finding.dependencyReason == 'no_active_runtime' ||
+          finding.dependencyReason == 'no_active_tunnel') &&
+      const {
+        'diagnostic_ipv4_route_unknown',
+        'diagnostic_ipv6_route_unknown',
+        'diagnostic_physical_dns_unknown',
+        'diagnostic_tunnel_routes_unknown',
+      }.contains(finding.summaryKey)) {
+    return strings.get('diag_skip_unobserved');
+  }
   final key = switch (finding.dependencyReason) {
     'no_active_runtime' ||
     'no_active_tunnel' ||

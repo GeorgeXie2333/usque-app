@@ -30,6 +30,7 @@ const Map<String, String> kZhHkCatalog = <String, String>{
       "封鎖經 Usque 轉發的 UDP 443 流量（主要是 QUIC），讓應用程式改用 TCP。直連流量及 Usque 本身的連線不受影響，即時生效。",
   'disable_quic_unsupported': '目前無法停用 QUIC。請重新啟動 Usque；若仍無法使用，請在「設定」中檢查更新。',
   'technical_details': '技術詳情',
+  'diag_skip_unobserved': '本次檢查未取得所需的執行資料。',
   'diag_skip_disconnected': '請先連線，再執行此檢查。',
   'diag_skip_disabled': '此功能已關閉。',
   'diag_skip_unsupported': '此裝置無法執行這項檢查。',

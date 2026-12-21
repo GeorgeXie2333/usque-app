@@ -36,6 +36,8 @@ const Map<String, String> kRuCatalog = <String, String>{
   'disable_quic_unsupported':
       'Блокировка QUIC сейчас недоступна. Перезапустите Usque; если она всё ещё недоступна, проверьте обновления в Настройках.',
   'technical_details': 'Технические сведения',
+  'diag_skip_unobserved':
+      'В этом сеансе не удалось получить данные для проверки.',
   'diag_skip_disconnected': 'Подключитесь, чтобы выполнить эту проверку.',
   'diag_skip_disabled': 'Эта функция отключена.',
   'diag_skip_unsupported': 'Эта проверка недоступна на данном устройстве.',

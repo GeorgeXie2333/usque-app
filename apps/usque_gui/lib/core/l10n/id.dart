@@ -35,6 +35,8 @@ const Map<String, String> kIdCatalog = <String, String>{
   'disable_quic_unsupported':
       'Pemblokiran QUIC saat ini tidak tersedia. Mulai ulang Usque; jika masih tidak tersedia, periksa pembaruan di Pengaturan.',
   'technical_details': 'Detail teknis',
+  'diag_skip_unobserved':
+      'Data yang diperlukan untuk pemeriksaan ini tidak tersedia dalam sesi ini.',
   'diag_skip_disconnected': 'Hubungkan untuk menjalankan pemeriksaan ini.',
   'diag_skip_disabled': 'Fitur ini dinonaktifkan.',
   'diag_skip_unsupported': 'Pemeriksaan ini tidak tersedia di perangkat ini.',

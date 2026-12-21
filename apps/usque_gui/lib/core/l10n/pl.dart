@@ -36,6 +36,8 @@ const Map<String, String> kPlCatalog = <String, String>{
   'disable_quic_unsupported':
       'Blokowanie QUIC jest teraz niedostępne. Uruchom ponownie Usque; jeśli nadal jest niedostępne, sprawdź aktualizacje w Ustawieniach.',
   'technical_details': 'Szczegóły techniczne',
+  'diag_skip_unobserved':
+      'W tej sesji brakowało danych wymaganych do tego sprawdzenia.',
   'diag_skip_disconnected': 'Połącz się, aby uruchomić ten test.',
   'diag_skip_disabled': 'Ta funkcja jest wyłączona.',
   'diag_skip_unsupported': 'Ten test nie jest dostępny na tym urządzeniu.',

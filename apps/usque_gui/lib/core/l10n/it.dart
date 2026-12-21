@@ -36,6 +36,8 @@ const Map<String, String> kItCatalog = <String, String>{
   'disable_quic_unsupported':
       'Il blocco di QUIC non è disponibile al momento. Riavvia Usque; se resta indisponibile, cerca aggiornamenti in Impostazioni.',
   'technical_details': 'Dettagli tecnici',
+  'diag_skip_unobserved':
+      'In questa sessione mancavano i dati necessari per il controllo.',
   'diag_skip_disconnected': 'Connettiti per eseguire questo controllo.',
   'diag_skip_disabled': 'Questa funzione è disattivata.',
   'diag_skip_unsupported':

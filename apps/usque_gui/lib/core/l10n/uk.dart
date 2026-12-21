@@ -36,6 +36,8 @@ const Map<String, String> kUkCatalog = <String, String>{
   'disable_quic_unsupported':
       'Блокування QUIC зараз недоступне. Перезапустіть Usque; якщо воно й далі недоступне, перевірте оновлення в Налаштуваннях.',
   'technical_details': 'Технічні відомості',
+  'diag_skip_unobserved':
+      'У цьому сеансі не вдалося отримати потрібні для перевірки дані.',
   'diag_skip_disconnected': 'Підключіться, щоб виконати цю перевірку.',
   'diag_skip_disabled': 'Цю функцію вимкнено.',
   'diag_skip_unsupported': 'Ця перевірка недоступна на цьому пристрої.',

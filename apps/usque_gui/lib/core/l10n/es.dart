@@ -36,6 +36,8 @@ const Map<String, String> kEsCatalog = <String, String>{
   'disable_quic_unsupported':
       'El bloqueo de QUIC no está disponible ahora. Reinicia Usque; si sigue sin estar disponible, busca actualizaciones en Ajustes.',
   'technical_details': 'Detalles técnicos',
+  'diag_skip_unobserved':
+      'Los datos necesarios para esta comprobación no estaban disponibles en esta sesión.',
   'diag_skip_disconnected': 'Conéctate para ejecutar esta comprobación.',
   'diag_skip_disabled': 'Esta función está desactivada.',
   'diag_skip_unsupported':

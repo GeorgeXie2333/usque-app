@@ -33,6 +33,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'disable_quic_unsupported':
       '지금은 QUIC을 차단할 수 없습니다. Usque를 다시 시작하고, 그래도 안 되면 설정에서 업데이트를 확인하세요.',
   'technical_details': '기술 세부 정보',
+  'diag_skip_unobserved': '현재 세션에서 이 검사에 필요한 데이터를 가져올 수 없습니다.',
   'diag_skip_disconnected': '먼저 연결한 후 이 검사를 실행하세요.',
   'diag_skip_disabled': '이 기능은 꺼져 있습니다.',
   'diag_skip_unsupported': '이 기기에서는 이 검사를 사용할 수 없습니다.',

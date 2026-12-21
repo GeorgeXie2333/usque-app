@@ -36,6 +36,7 @@ const Map<String, String> kThCatalog = <String, String>{
   'disable_quic_unsupported':
       'ขณะนี้บล็อก QUIC ไม่ได้ ให้เริ่ม Usque ใหม่ หากยังใช้ไม่ได้ ให้ตรวจหาอัปเดตในการตั้งค่า',
   'technical_details': 'รายละเอียดทางเทคนิค',
+  'diag_skip_unobserved': 'เซสชันนี้ไม่มีข้อมูลที่จำเป็นสำหรับการตรวจสอบนี้',
   'diag_skip_disconnected': 'เชื่อมต่อก่อนเริ่มการตรวจสอบนี้',
   'diag_skip_disabled': 'ฟีเจอร์นี้ปิดอยู่',
   'diag_skip_unsupported': 'อุปกรณ์นี้ไม่รองรับการตรวจสอบนี้',

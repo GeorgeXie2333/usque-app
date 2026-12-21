@@ -34,6 +34,8 @@ const Map<String, String> kEnCatalog = <String, String>{
   'disable_quic_unsupported':
       'QUIC blocking is unavailable right now. Restart Usque; if it is still unavailable, check for updates in Settings.',
   'technical_details': 'Technical details',
+  'diag_skip_unobserved':
+      'This check needs data the current session did not provide.',
   'diag_skip_disconnected': 'Connect to run this check.',
   'diag_skip_disabled': 'This feature is turned off.',
   'diag_skip_unsupported': 'This check is unavailable on this device.',

@@ -36,6 +36,8 @@ const Map<String, String> kNlCatalog = <String, String>{
   'disable_quic_unsupported':
       'QUIC blokkeren is nu niet beschikbaar. Start Usque opnieuw; blijft het onbeschikbaar, controleer dan op updates bij Instellingen.',
   'technical_details': 'Technische details',
+  'diag_skip_unobserved':
+      'In deze sessie ontbraken de gegevens voor deze controle.',
   'diag_skip_disconnected': 'Maak verbinding om deze controle uit te voeren.',
   'diag_skip_disabled': 'Deze functie is uitgeschakeld.',
   'diag_skip_unsupported': 'Deze controle is niet beschikbaar op dit apparaat.',

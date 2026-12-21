@@ -35,6 +35,8 @@ const Map<String, String> kDeCatalog = <String, String>{
   'disable_quic_unsupported':
       'QUIC-Blockierung ist derzeit nicht verfügbar. Starte Usque neu; falls sie weiterhin nicht verfügbar ist, suche unter Einstellungen nach Updates.',
   'technical_details': 'Technische Details',
+  'diag_skip_unobserved':
+      'In dieser Sitzung fehlten die für diese Prüfung benötigten Daten.',
   'diag_skip_disconnected': 'Verbinde dich, um diese Prüfung auszuführen.',
   'diag_skip_disabled': 'Diese Funktion ist ausgeschaltet.',
   'diag_skip_unsupported':
