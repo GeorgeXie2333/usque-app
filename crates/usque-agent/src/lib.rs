@@ -6,6 +6,8 @@
 
 pub mod coordinator;
 pub mod journal;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod panic_record;
 pub mod plan;
 pub mod recovery_diagnostics;
 

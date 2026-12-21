@@ -12,6 +12,7 @@ pub mod identity;
 pub mod l4;
 pub mod linux_release;
 pub mod network_settings;
+pub mod panic_location;
 pub mod per_app;
 pub mod proton_vpn;
 pub mod reconfigure;

@@ -247,6 +247,9 @@ a `Linux Agent connection rejected` warning. It contains the stage, a fixed
 paths, process identifiers, environment values or mapping names.
 
 Linux network recovery has its own protected journal under `/var/lib/usque`.
+The service also appends `agent-panic-v1.jsonl` there when it panics: the Agent
+version, thread label and sanitized source location only (at most 16 KiB, never
+the panic message). journald keeps the full standard-error report.
 It records only Linux resources and ownership, independent of Windows
 HANDLE/SID/WFP state. Recovery attempts only owned changes. A failed restore
 retains the journal and necessary protection; do not delete the journal,

@@ -113,6 +113,7 @@ fn remove_recovery_evidence(agent_directory: &Path) -> Result<(), StateSecurityE
     for name in [
         crate::recovery_diagnostics::RECOVERY_LOG_NAME,
         "recovery-trace-v1.jsonl",
+        crate::panic_record::PANIC_RECORD_NAME,
     ] {
         let evidence = agent_directory.join(name);
         match fs::symlink_metadata(&evidence) {
@@ -276,11 +277,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn evidence_cleanup_removes_only_the_two_allowlisted_files() {
+    fn evidence_cleanup_removes_only_the_allowlisted_files() {
         let directory = tempfile::tempdir().unwrap();
         for name in [
             "recovery-trace-v1.jsonl",
             crate::recovery_diagnostics::RECOVERY_LOG_NAME,
+            crate::panic_record::PANIC_RECORD_NAME,
             "unrelated.json",
         ] {
             fs::write(directory.path().join(name), "fixture").unwrap();
@@ -288,6 +290,12 @@ mod tests {
         remove_recovery_evidence(directory.path()).unwrap();
         assert!(directory.path().join("unrelated.json").exists());
         assert!(!directory.path().join("recovery-trace-v1.jsonl").exists());
+        assert!(
+            !directory
+                .path()
+                .join(crate::panic_record::PANIC_RECORD_NAME)
+                .exists()
+        );
         fs::create_dir(directory.path().join("recovery-trace-v1.jsonl")).unwrap();
         assert!(remove_recovery_evidence(directory.path()).is_err());
         assert!(directory.path().join("recovery-trace-v1.jsonl").is_dir());

@@ -42,6 +42,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if arguments.initialize_state {
         return Ok(usque_agent::macos::server::initialize_state()?);
     }
+    // launchd discards the daemon's standard error. Record panic locations
+    // beside the root-only recovery journal instead.
+    if let Some(directory) = std::path::Path::new(usque_agent::macos::JOURNAL_PATH).parent() {
+        usque_agent::panic_record::install(directory.to_path_buf());
+    }
     let stopping = Arc::new(AtomicBool::new(false));
     let signal = stopping.clone();
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -93,6 +98,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if arguments.recover_state {
         return Ok(usque_agent::linux::server::recover_for_maintenance()?);
+    }
+    // journald keeps standard error, but its retention is independent of the
+    // recovery journal. Keep a bounded location record beside the journal.
+    if let Some(directory) = std::path::Path::new(usque_agent::linux::JOURNAL_PATH).parent() {
+        usque_agent::panic_record::install(directory.to_path_buf());
     }
     let stopping = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stopping);
@@ -360,6 +370,11 @@ mod windows_main {
             return Ok(());
         }
         secure_agent_state_path(journal_path)?;
+        // A service has no usable standard error. Record panic locations in
+        // the directory that was just secured for SYSTEM and Administrators.
+        if let Some(directory) = journal_path.parent() {
+            usque_agent::panic_record::install(directory.to_path_buf());
+        }
         let backend = Arc::new(WindowsBackend::open(wintun_path)?);
         let capabilities = backend.capabilities();
         // Unknown/corrupt journal state never authorizes opening egress. An

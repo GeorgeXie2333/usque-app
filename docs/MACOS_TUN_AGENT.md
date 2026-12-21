@@ -232,7 +232,10 @@ state enables both system-wide TUN and system proxy.
 Root-owned locations:
 
 - `/Library/PrivilegedHelperTools/com.usque.agent/`: Agent, pinned Engine, install manifest and control socket.
-- `/Library/Application Support/Usque/Agent/`: recovery and maintenance records, locks.
+- `/Library/Application Support/Usque/Agent/`: recovery and maintenance records, locks, and
+  `agent-panic-v1.jsonl`. launchd discards the daemon's standard error, so each panic appends
+  only the Agent version, thread label and sanitized source location (at most 16 KiB, never
+  the panic message). Uninstall retains it with the other recovery evidence.
 - `/Library/LaunchDaemons/com.usque.agent.plist`: LaunchDaemon definition.
 
 A GUI-independent recovery entry point is included in the installed app:

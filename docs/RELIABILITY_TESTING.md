@@ -216,9 +216,13 @@ The Agent writes bounded, non-authoritative `recovery-events-v1.jsonl` beside
 its protected journal (at most 1 MiB). It records step results, durations,
 allowlisted API names, numeric errors and optional device/interface observations,
 not raw messages, receipts, addresses or identities. Logging failure never
-prevents cleanup. True uninstall removes the fixed `Usque\agent` directory,
-including both evidence files (`recovery-events-v1.jsonl` and
-`recovery-trace-v1.jsonl`), only after the authoritative journal is clean. An
+prevents cleanup. Release builds abort on panic and a Windows service has no
+standard error, so the Agent also appends `agent-panic-v1.jsonl` (at most
+16 KiB). Each line holds only the Agent version, thread label and a
+repository- or crate-relative source location, never the panic message.
+True uninstall removes the fixed `Usque\agent` directory, including all
+evidence files (`recovery-events-v1.jsonl`, `recovery-trace-v1.jsonl` and
+`agent-panic-v1.jsonl`), only after the authoritative journal is clean. An
 unfinished or unreadable journal is retained together with its evidence. Engine logs mirror allowlisted adapter
 failure details, while the UI shows localized cleanup context without raw data.
 
