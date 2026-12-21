@@ -172,6 +172,8 @@ async fn direct_dials_are_local_until_the_agent_commits_the_current_session() {
         );
         assert!(matches!(op, Operation::CreateSocket(dial)
             if dial.purpose == p::MacosSocketPurpose::Direct as i32));
+        // Darwin checks the live peer's audit token when receiving the reply.
+        socket
     });
     let remote = "192.0.2.53:53".parse().unwrap();
     let dial = |purpose| protector.prepare_udp(remote, purpose, 3);
@@ -182,7 +184,7 @@ async fn direct_dials_are_local_until_the_agent_commits_the_current_session() {
     protector.mark_committed();
     assert!(dial(PhysicalSocketPurpose::Direct).await.is_err());
     assert_eq!(sequence(), 1);
-    server.join().unwrap();
+    let _peer = server.join().unwrap();
     protector.invalidate();
     assert!(dial(PhysicalSocketPurpose::Direct).await.is_err());
     assert_eq!(sequence(), 1);
