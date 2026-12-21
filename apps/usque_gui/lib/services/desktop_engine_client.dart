@@ -69,6 +69,10 @@ class DesktopEngineClient
   }
 
   @override
+  Future<void> restartMacosEngineAfterCleanup() =>
+      _serialized(_transport.restartMacosEngineAfterCleanup);
+
+  @override
   Future<void> relaunchMacosAppAfterCleanup() =>
       _transport.relaunchMacosAppAfterCleanup();
 

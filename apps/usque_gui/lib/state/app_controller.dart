@@ -673,9 +673,12 @@ class AppController extends ChangeNotifier {
   Future<void>? _exitCleanup;
   final Set<Completer<void>> _pendingOperations = {};
 
-  /// Close write admission before Quit drains work, including open dialogs.
+  /// Keep writes closed while Quit or an idle service repair drains work.
   bool get profileWritesAllowed =>
-      !_disposed && !_clearing && _exitCleanup == null;
+      !_disposed &&
+      !_clearing &&
+      _exitCleanup == null &&
+      !_verifyingMacosReplacement;
   int _updateOperationGeneration = 0;
   UpdateDownloadCancellation? _updateCancellation;
 
@@ -725,6 +728,10 @@ class AppController extends ChangeNotifier {
     if (!supportsTunnelHosting || _disposed || _clearing) {
       throw const EngineException('TUNNEL_UNAVAILABLE', 'Cloudflare Tunnel');
     }
+    if (_verifyingMacosReplacement &&
+        !const {'list', 'stop', 'stop_all'}.contains(command['action'])) {
+      throw const EngineException('MACOS_AGENT_BUSY', 'Service maintenance.');
+    }
     final generation = _dataGeneration;
     final observation = ++_tunnelObservation;
     final response = await (_engine as TunnelHostClient).tunnelHostCommand(
@@ -773,6 +780,8 @@ class AppController extends ChangeNotifier {
       _engine is MacosServiceClient;
   bool _macosServiceBusy = false;
   bool get macosServiceBusy => _macosServiceBusy;
+  bool _macosServiceRestartNeeded = false;
+  bool get macosServiceRestartNeeded => _macosServiceRestartNeeded;
 
   Future<MacosServiceState> getMacosServiceState() async {
     final observed = snapshot.connectionErrorKey;
@@ -787,6 +796,54 @@ class AppController extends ChangeNotifier {
       }
     }
     return state;
+  }
+
+  bool get _canReplaceIdleEngine =>
+      !_disposed &&
+      !_clearing &&
+      _exitCleanup == null &&
+      _pendingConnection == null &&
+      activeTunnelHosts == 0 &&
+      !snapshot.pendingCleanup &&
+      (snapshot.phase == ConnectionPhase.disconnected || verifyingMacosCleanup);
+
+  Future<void> _adoptMacosRepair(MacosServiceClient service) async {
+    // Repair atomically replaces even an identical executable. The previous
+    // child can no longer authenticate to its successor's service.
+    if (!_verifyingMacosReplacement || !_canReplaceIdleEngine) return;
+    final current = await service.getMacosServiceState();
+    if (!current.installed ||
+        !current.compatible ||
+        !current.cleanupConfirmed ||
+        current.protectionRetained ||
+        current.recoveryPending) {
+      return;
+    }
+    if (supportsTunnelHosting &&
+        (await tunnelHostCommand({'action': 'list'}))['active'] != 0) {
+      return;
+    }
+    if (!_canReplaceIdleEngine) return;
+    // A final frame from the retired event socket must not overwrite the
+    // new child's snapshot or advertise a spurious background interruption.
+    _snapshotSubscriptionGeneration++;
+    _snapshotReconnectTimer?.cancel();
+    _snapshotReconnectTimer = null;
+    _stopPolling();
+    try {
+      await _cancelSnapshotSubscription();
+      _snapshotRevision++;
+      if (!_canReplaceIdleEngine) return;
+      await disconnectForExit();
+      if (!_canReplaceIdleEngine ||
+          snapshot.phase != ConnectionPhase.disconnected) {
+        return;
+      }
+      await service.restartMacosEngineAfterCleanup();
+      _macosServiceRestartNeeded = false;
+    } finally {
+      await _subscribeToSnapshotEvents();
+    }
   }
 
   Future<void> maintainMacosService(MacosServiceAction action) async {
@@ -841,6 +898,17 @@ class AppController extends ChangeNotifier {
           );
         }
       } else {
+        if (action == MacosServiceAction.repair) {
+          _macosServiceRestartNeeded = true;
+          try {
+            await _adoptMacosRepair(service);
+          } on Object {
+            // The replacement succeeded. Keep the manual restart advice
+            // and let the final readback report any actual cleanup fault.
+          }
+        } else if (action == MacosServiceAction.uninstall) {
+          _macosServiceRestartNeeded = true;
+        }
         await _refreshCapabilities();
       }
     } finally {

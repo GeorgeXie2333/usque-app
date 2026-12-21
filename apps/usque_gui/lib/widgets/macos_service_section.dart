@@ -23,7 +23,6 @@ class _MacosServiceSectionState extends State<MacosServiceSection> {
   bool _reading = true;
   bool _working = false;
   String? _notice;
-  bool _restartNeeded = false;
 
   int _readGeneration = 0;
   late Object _observation;
@@ -118,10 +117,6 @@ class _MacosServiceSectionState extends State<MacosServiceSection> {
       // Launch Services now owns the handoff. Leave the old window busy until
       // it exits instead of probing the service or accepting another install.
       if (action == MacosServiceAction.install) return;
-      if (action == MacosServiceAction.repair ||
-          action == MacosServiceAction.uninstall) {
-        _restartNeeded = true;
-      }
     } on Object catch (error) {
       notice =
           error is EngineException &&
@@ -308,7 +303,8 @@ class _MacosServiceSectionState extends State<MacosServiceSection> {
                 ],
                 for (final message in [
                   if (!busy) ?_notice,
-                  if (_restartNeeded) 'macos_service_restart',
+                  if (!busy && controller.macosServiceRestartNeeded)
+                    'macos_service_restart',
                   if (connected) 'macos_service_disconnect',
                 ]) ...[
                   const SizedBox(height: 8),

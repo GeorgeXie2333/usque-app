@@ -264,6 +264,7 @@ class MacosServiceState {
 abstract interface class MacosServiceClient {
   Future<MacosServiceState> getMacosServiceState();
   Future<void> maintainMacosService(MacosServiceAction action);
+  Future<void> restartMacosEngineAfterCleanup();
   Future<void> relaunchMacosAppAfterCleanup();
 }
 

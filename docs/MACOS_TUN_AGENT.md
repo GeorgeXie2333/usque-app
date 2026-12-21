@@ -11,9 +11,9 @@ under a key in the user's login Keychain.
 both Engine and Agent) after automated macOS 15 arm64/x86_64 runner acceptance
 and maintainer live testing across macOS hardware. Install the background
 service on the setup wizard's permissions page or later in **Settings**. Usque
-reopens automatically after the first installation; reopen it manually after a
-service update. A matching Engine and Agent, network preflight and clean
-recovery state enable the TUN switch in Home and Proxy.
+reopens automatically after the first installation. An idle repair can restart
+the Engine without closing the window. A matching Engine and Agent, network
+preflight and clean recovery state enable the TUN switch in Home and Proxy.
 
 Manual hosted tests exercise selected network failures on disposable Macs.
 Opt-in TUN test DMGs (`python3 tool/macos_package.py build --arch arm64 --test-tun`
@@ -209,7 +209,9 @@ names `osascript`, which Usque uses to launch the maintenance tool.
 You can cancel and retry on that page, or continue setup and install later in
 **Settings → macOS background service**. Installing the service reopens Usque
 with the pinned Engine after cleanup. Setup resumes at the saved step.
-After a repair or replacement, reopen Usque to use the updated service.
+After repair, Usque restarts its Engine in place only when the new service
+confirms cleanup, no tunnels are hosted and Disconnect succeeds. If a restart
+notice remains, finish any pending recovery and reopen Usque manually.
 Daily connections use the installed service without another authorization prompt.
 Service mutations are disabled while the GUI owns an active connection.
 

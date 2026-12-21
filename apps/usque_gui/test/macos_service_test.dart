@@ -25,6 +25,9 @@ class ServiceEngine extends FakeEngineClient implements MacosServiceClient {
   bool cancelFirst = false;
   bool cleanupFails = false;
   bool relaunchFails = false;
+  MacosServiceState? repaired;
+  Completer<void>? restartGate;
+  bool restartFails = false;
   Completer<void>? authorization;
   Completer<void>? statusGate;
   int statusReads = 0;
@@ -35,6 +38,13 @@ class ServiceEngine extends FakeEngineClient implements MacosServiceClient {
   Future<EngineCapabilities?> getCapabilities() {
     capabilityReads++;
     return capabilities?.future ?? super.getCapabilities();
+  }
+
+  @override
+  Future<void> restartMacosEngineAfterCleanup() async {
+    calls.add('restart-engine');
+    await restartGate?.future;
+    if (restartFails) throw StateError('Engine restart failed');
   }
 
   @override
@@ -70,12 +80,14 @@ class ServiceEngine extends FakeEngineClient implements MacosServiceClient {
         'cancelled',
       );
     }
-    state = const MacosServiceState(
-      installed: true,
-      compatible: true,
-      canMaintain: true,
-      version: '0.3.5',
-    );
+    state =
+        repaired ??
+        const MacosServiceState(
+          installed: true,
+          compatible: true,
+          canMaintain: true,
+          version: '0.3.5',
+        );
   }
 }
 
@@ -290,6 +302,10 @@ void main() {
       );
       await expectLater(
         transport.relaunchMacosAppAfterCleanup(),
+        throwsA(isA<EngineException>()),
+      );
+      await expectLater(
+        transport.restartMacosEngineAfterCleanup(),
         throwsA(isA<EngineException>()),
       );
       expect(transport.startCount, 0);
@@ -586,6 +602,82 @@ void main() {
       await tester.pumpAndSettle();
       expect(protected, findsNothing);
       expect(healthy, findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'an idle repair replaces just the old child after both clean checks',
+    (tester) async {
+      final engine = ServiceEngine()
+        ..repaired = const MacosServiceState(
+          installed: true,
+          compatible: true,
+          cleanupConfirmed: true,
+          tunAvailable: true,
+        )
+        ..restartGate = Completer<void>()
+        ..authorization = Completer<void>();
+      final app = AppController(engine);
+      addTearDown(app.dispose);
+      final errors = <String>[];
+      app.addListener(() {
+        if (app.lastError case final message?) errors.add(message);
+      });
+      final work = app.maintainMacosService(MacosServiceAction.repair);
+      engine.current = app.snapshot = const EngineSnapshot(
+        phase: ConnectionPhase.error,
+        errorCode: 'MACOS_AGENT_RECOVERY_UNCONFIRMED',
+      );
+      engine.authorization!.complete();
+      await tester.pump();
+      expect(engine.calls, ['service:repair', 'disconnect', 'restart-engine']);
+      expect(app.macosServiceBusy, isTrue);
+      expect(app.connectionActionEnabled, isFalse);
+      expect(app.profileWritesAllowed, isFalse);
+      engine.restartGate!.complete();
+      await work;
+      expect(errors, isEmpty);
+      expect(app.snapshot.phase, ConnectionPhase.disconnected);
+      expect(app.macosServiceRestartNeeded, isFalse);
+      expect(app.macosServiceBusy, isFalse);
+      expect(app.profileWritesAllowed, isTrue);
+      expect(engine.actions, [MacosServiceAction.repair]);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'repair keeps manual restart advice when the running Engine cannot be replaced safely',
+    (tester) async {
+      for (final reason in [
+        'active',
+        'retained',
+        'unverified',
+        'disconnect',
+        'restart',
+      ]) {
+        final engine = ServiceEngine()
+          ..repaired = MacosServiceState(
+            installed: true,
+            compatible: true,
+            cleanupConfirmed: reason != 'unverified',
+            protectionRetained: reason == 'retained',
+          )
+          ..cleanupFails = reason == 'disconnect'
+          ..restartFails = reason == 'restart';
+        final app = AppController(engine)
+          ..activeTunnelHosts = reason == 'active' ? 1 : 0;
+        addTearDown(app.dispose);
+        await app.maintainMacosService(MacosServiceAction.repair);
+        expect(engine.calls, [
+          'service:repair',
+          if (reason == 'disconnect' || reason == 'restart') 'disconnect',
+          if (reason == 'restart') 'restart-engine',
+        ], reason: reason);
+        expect(app.macosServiceRestartNeeded, isTrue, reason: reason);
+        expect(app.macosServiceBusy, isFalse);
+      }
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
