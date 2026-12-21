@@ -23,6 +23,7 @@ pub(crate) struct ActiveDataPlane {
     pub(crate) profile_id: uuid::Uuid,
     pub(crate) profile: Profile,
     pub(crate) session_generation: u64,
+    pub(crate) startup_exit: Option<(u64, Box<usque_core::ExitInfo>)>,
     pub(crate) frontends: FrontendSettings,
     pub(crate) connected_at: Instant,
     pub(crate) last_sample_at: Instant,

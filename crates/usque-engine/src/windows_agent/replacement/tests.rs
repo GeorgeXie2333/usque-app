@@ -678,6 +678,7 @@ async fn http_chain_to_direct_retry_get_state_failure_preserves_old_profile_and_
         profile_id: http_profile.id,
         profile: http_profile.clone(),
         session_generation: 1,
+        startup_exit: None,
         frontends: http_profile.frontends,
         connected_at: now,
         last_sample_at: now,

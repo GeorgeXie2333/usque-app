@@ -1121,6 +1121,7 @@ impl ControlService {
             profile_id: applied.id,
             profile: applied.clone(),
             session_generation: self.next_session_generation(),
+            startup_exit: None,
             frontends,
             connected_at: Instant::now(),
             last_sample_at: Instant::now(),
@@ -1930,6 +1931,16 @@ impl ControlService {
                     }
                     _ => {}
                 }
+            }
+            if let Some((generation, exit)) = active.startup_exit.take()
+                && generation == active.session_generation
+                && generation != self.superseded_session_generation.load(Ordering::Acquire)
+                && matches!(
+                    state.snapshot().phase,
+                    ConnectionPhase::Connected | ConnectionPhase::Degraded
+                )
+            {
+                state.set_exit_info(*exit);
             }
             state.update_region_helper_country(active.runtime.region_helper_country());
             state.update_reconnect_count(active.runtime.health().reconnect_count());
@@ -3641,6 +3652,7 @@ impl ControlService {
             profile_id,
             profile: profile.clone(),
             session_generation,
+            startup_exit: None,
             frontends: profile.frontends,
             connected_at: Instant::now(),
             last_sample_at: Instant::now(),
@@ -7669,20 +7681,32 @@ async fn apply_exit_info(
     session_generation: u64,
     exit: ExitInfo,
 ) {
-    let data_plane = data_plane.lock().await;
-    let Some(active) = data_plane.as_ref() else {
+    let mut data_plane = data_plane.lock().await;
+    let Some(active) = data_plane.as_mut() else {
         return;
     };
     if active.profile_id != profile_id || active.session_generation != session_generation {
         return;
     }
     let mut state = state.lock().await;
+    // A continuous proxy may already be serving the probe before the next
+    // status tick observes its carrier. Keep that result with this session
+    // only. The status path still owns the transition to Connected.
+    if matches!(
+        state.snapshot().phase,
+        ConnectionPhase::ConnectingHttp3 | ConnectionPhase::ConnectingHttp2
+    ) && matches!(active.runtime.health(), RuntimeHealth::Connected { .. })
+    {
+        active.startup_exit = Some((session_generation, Box::new(exit)));
+        return;
+    }
     if !matches!(
         state.snapshot().phase,
         ConnectionPhase::Connected | ConnectionPhase::Degraded | ConnectionPhase::Reconnecting
     ) {
         return;
     }
+    active.startup_exit = None;
     state.set_exit_info(exit);
 }
 
@@ -8495,6 +8519,68 @@ mod tests {
                 service.status_snapshot().await.changed_at,
                 snapshot.changed_at
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn early_exit_probe_waits_for_the_same_proxy_session_to_be_reported_connected() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(dir.path().join("config.json")),
+            Arc::new(MemoryVault::default()),
+        )
+        .unwrap();
+        let mut profile = service.config_snapshot().await.active_profile().unwrap();
+        profile.frontends.tunnel = false;
+        profile.frontends.socks5 = true;
+        profile.canonicalize_mode();
+        service
+            .install_test_session(profile.clone(), false, 0)
+            .await
+            .unwrap();
+        let exit = ExitInfo {
+            ipv4: Some("192.0.2.10".parse().unwrap()),
+            ipv6: None,
+            ipv4_location: None,
+            ipv6_location: None,
+            checked_at: usque_core::UtcTimestamp::now(),
+        };
+        for superseded in [true, false] {
+            // The continuous proxy is ready before the next status tick.
+            {
+                let mut state = service.state.lock().await;
+                *state = StateMachine::default();
+                state.transition(ConnectionPhase::Preparing).unwrap();
+                state.transition(ConnectionPhase::ConnectingHttp3).unwrap();
+            }
+            let generation = service
+                .data_plane
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .session_generation;
+            apply_exit_info(
+                &service.state,
+                &service.data_plane,
+                profile.id,
+                generation,
+                exit.clone(),
+            )
+            .await;
+            assert!(service.state.lock().await.snapshot().exit.is_none());
+            if superseded {
+                service
+                    .data_plane
+                    .lock()
+                    .await
+                    .as_mut()
+                    .unwrap()
+                    .session_generation = service.next_session_generation();
+            }
+            let snapshot = service.status_snapshot().await;
+            assert_eq!(snapshot.phase, ConnectionPhase::Connected);
+            assert_eq!(snapshot.exit.as_ref(), (!superseded).then_some(&exit));
         }
     }
 

@@ -472,6 +472,7 @@ impl ControlService {
             profile_id: profile.id,
             profile: profile.clone(),
             session_generation: generation,
+            startup_exit: None,
             frontends: profile.frontends,
             connected_at: now,
             last_sample_at: now,
