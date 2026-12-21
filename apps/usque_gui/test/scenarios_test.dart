@@ -1886,6 +1886,36 @@ void main() {
     },
   );
 
+  testWidgets(
+    'scene notification is dismissible without undo and never covers another page',
+    (tester) async {
+      final engine = SceneEngine()
+        ..previewExtra = {'apply_kind': 'select'}
+        ..extraState = {'can_restore': true};
+      final app = await pumpWorkflow(
+        tester,
+        engine,
+        section: AppSection.profiles,
+      );
+      app.engineCapabilities = await engine.getCapabilities();
+      await app.scenarios.refresh();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Daily'));
+      await tester.pumpAndSettle();
+      final notice = tester.widget<SnackBar>(find.byType(SnackBar));
+      expect(notice.showCloseIcon, isTrue);
+      expect(notice.persist, isFalse);
+      app.selectSection(AppSection.proxy);
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      expect(
+        engine.sceneCalls.where((r) => r['action'] == 'preview_restore'),
+        isEmpty,
+      );
+      expect(app.scenarios.catalog!.selectedId, 'scene-a');
+    },
+  );
+
   for (final review in <Map<String, Object?>>[
     {'account_changed': true},
     {'kill_switch_output_removed': true},

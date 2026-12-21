@@ -1356,27 +1356,41 @@ Future<bool> _previewAndUseScenario(
     final applied = await app.scenarios.activate(preview);
     if (applied && scene != null && context.mounted && canPresent()) {
       final strings = app.strings;
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            key: const ValueKey('scenario-switched'),
-            content: Text(
-              strings.get('scenario_switched').replaceAll('{name}', scene.name),
-            ),
-            action: app.scenarios.catalog?.canRestore == true
-                ? SnackBarAction(
-                    label: strings.get('undo'),
-                    onPressed: () {
-                      if (!context.mounted) return;
-                      unawaited(
-                        previewAndUseScenario(context, app, null, direct: true),
-                      );
-                    },
-                  )
-                : null,
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (messenger == null) return applied;
+      messenger.removeCurrentSnackBar();
+      final notice = messenger.showSnackBar(
+        SnackBar(
+          key: const ValueKey('scenario-switched'),
+          showCloseIcon: true,
+          persist: MediaQuery.accessibleNavigationOf(context),
+          duration: const Duration(seconds: 8),
+          content: Text(
+            strings.get('scenario_switched').replaceAll('{name}', scene.name),
           ),
-        );
+          action: app.scenarios.catalog?.canRestore == true
+              ? SnackBarAction(
+                  label: strings.get('undo'),
+                  onPressed: () {
+                    if (!context.mounted || !canPresent()) return;
+                    unawaited(
+                      previewAndUseScenario(context, app, null, direct: true),
+                    );
+                  },
+                )
+              : null,
+        ),
+      );
+      void dismissOnLeave() {
+        if (app.section == section && route?.isCurrent != false) return;
+        app.removeListener(dismissOnLeave);
+        if (messenger.mounted) notice.close();
+      }
+
+      app.addListener(dismissOnLeave);
+      unawaited(
+        notice.closed.whenComplete(() => app.removeListener(dismissOnLeave)),
+      );
     }
     return applied;
   }
