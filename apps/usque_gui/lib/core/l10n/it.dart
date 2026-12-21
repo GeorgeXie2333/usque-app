@@ -495,6 +495,8 @@ const Map<String, String> kItCatalog = <String, String>{
   'diag_summary_passed': 'Superati {count}',
   'diag_summary_warnings': 'Avvisi {count}',
   'diag_summary_failed': 'Non riusciti {count}',
+  'diag_physical_inferred':
+      'Usque ha dedotto il percorso di rete dalla connessione senza verificare direttamente l’interfaccia fisica. Se la connessione funziona, non devi fare nulla.',
   'diag_summary_skipped': 'Saltati {count}',
   'diag_check_results': 'Risultati dei controlli',
   'diag_check_results_empty':

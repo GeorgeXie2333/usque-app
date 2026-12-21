@@ -444,6 +444,8 @@ const Map<String, String> kKoCatalog = <String, String>{
   'diag_summary_passed': '통과 {count}',
   'diag_summary_warnings': '경고 {count}',
   'diag_summary_failed': '실패 {count}',
+  'diag_physical_inferred':
+      '현재 연결을 바탕으로 네트워크 경로를 추정했습니다. 물리 네트워크 인터페이스를 직접 확인하지는 않았습니다. 연결이 정상이라면 조치가 필요 없습니다.',
   'diag_summary_skipped': '건너뜀 {count}',
   'diag_check_results': '검사 결과',
   'diag_check_results_empty': '진단을 시작하여 연결 문제를 확인하세요.',

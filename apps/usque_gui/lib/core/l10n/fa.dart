@@ -481,6 +481,8 @@ const Map<String, String> kFaCatalog = <String, String>{
   'diag_summary_passed': 'موفق {count}',
   'diag_summary_warnings': 'هشدار {count}',
   'diag_summary_failed': 'ناموفق {count}',
+  'diag_physical_inferred':
+      'Usque وجود مسیر شبکه را از اتصال فعلی استنباط کرد. رابط فیزیکی شبکه مستقیماً بررسی نشد. اگر اتصال کار می‌کند، نیازی به اقدامی نیست.',
   'diag_summary_skipped': 'اجرانشده: {count}',
   'diag_check_results': 'نتایج بررسی',
   'diag_check_results_empty': 'برای بررسی اتصال، عیب‌یابی را شروع کنید.',

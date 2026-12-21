@@ -419,6 +419,7 @@ const Map<String, String> kZhCnCatalog = <String, String>{
   'diag_summary_passed': '通过 {count}',
   'diag_summary_warnings': '警告 {count}',
   'diag_summary_failed': '失败 {count}',
+  'diag_physical_inferred': 'Usque 根据当前连接推断存在网络路径，未直接检查物理网卡。若能正常上网，无需操作。',
   'diag_summary_skipped': '跳过 {count}',
   'diag_check_results': '检查结果',
   'diag_check_results_empty': '开始诊断以检查连接问题。',

@@ -479,6 +479,8 @@ const Map<String, String> kViCatalog = <String, String>{
   'diag_summary_passed': 'Đạt {count}',
   'diag_summary_warnings': 'Cảnh báo {count}',
   'diag_summary_failed': 'Thất bại {count}',
+  'diag_physical_inferred':
+      'Usque suy ra đường dẫn mạng từ kết nối hiện tại mà không kiểm tra trực tiếp giao diện mạng vật lý. Nếu kết nối hoạt động, bạn không cần làm gì.',
   'diag_summary_skipped': 'Đã bỏ qua {count}',
   'diag_check_results': 'Kết quả kiểm tra',
   'diag_check_results_empty': 'Bắt đầu chẩn đoán để kiểm tra kết nối.',

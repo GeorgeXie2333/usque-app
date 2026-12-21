@@ -488,6 +488,8 @@ const Map<String, String> kPlCatalog = <String, String>{
   'diag_summary_passed': 'Zaliczone {count}',
   'diag_summary_warnings': 'Ostrzeżenia {count}',
   'diag_summary_failed': 'Niepowodzenia {count}',
+  'diag_physical_inferred':
+      'Usque wykrył ścieżkę sieciową na podstawie połączenia. Nie sprawdził bezpośrednio interfejsu fizycznego. Jeśli połączenie działa, nie trzeba nic robić.',
   'diag_summary_skipped': 'Pominięte {count}',
   'diag_check_results': 'Wyniki sprawdzeń',
   'diag_check_results_empty': 'Uruchom diagnostykę, aby sprawdzić połączenie.',

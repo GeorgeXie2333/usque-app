@@ -446,6 +446,8 @@ const Map<String, String> kJaCatalog = <String, String>{
   'diag_summary_passed': '成功 {count}',
   'diag_summary_warnings': '警告 {count}',
   'diag_summary_failed': '失敗 {count}',
+  'diag_physical_inferred':
+      '現在の接続からネットワーク経路を推定しました。物理インターフェイスは直接確認していません。通信できている場合は対応不要です。',
   'diag_summary_skipped': 'スキップ {count}',
   'diag_check_results': '検査結果',
   'diag_check_results_empty': '診断を開始して接続の問題を確認してください。',

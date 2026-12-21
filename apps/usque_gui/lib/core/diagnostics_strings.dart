@@ -75,6 +75,14 @@ String diagnosticRemediation(AppStrings strings, String key) {
 }
 
 String diagnosticFindingSummary(AppStrings strings, DiagnosticFinding finding) {
+  if (finding.checkId == 'physical.network_present' &&
+      finding.status == DiagnosticCheckStatus.warning &&
+      finding.summaryKey == 'diagnostic_physical_network_present' &&
+      finding.failure == null &&
+      (finding.remediationKey.isEmpty || finding.remediationKey == 'none') &&
+      finding.publicEvidence.contains('runtime_path')) {
+    return strings.get('diag_physical_inferred');
+  }
   if (DiagnosticsContract.summaryKeys.contains(finding.summaryKey) &&
       finding.summaryKey.startsWith('nq_finding_')) {
     final localized = strings.get(finding.summaryKey);
@@ -119,7 +127,9 @@ String diagnosticObservationAvailabilityLabel(
 
 String diagnosticSkipReason(AppStrings strings, DiagnosticFinding finding) {
   final key = switch (finding.dependencyReason) {
-    'no_active_tunnel' || 'no_transport_handshake' => 'diag_skip_disconnected',
+    'no_active_runtime' ||
+    'no_active_tunnel' ||
+    'no_transport_handshake' => 'diag_skip_disconnected',
     'not_configured' => 'diag_skip_disabled',
     'platform_capability_unavailable' => 'diag_skip_unsupported',
     'no_application_traffic' => 'diag_skip_traffic',

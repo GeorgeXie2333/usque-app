@@ -487,6 +487,8 @@ const Map<String, String> kNlCatalog = <String, String>{
   'diag_summary_passed': 'Geslaagd {count}',
   'diag_summary_warnings': 'Waarschuwingen {count}',
   'diag_summary_failed': 'Mislukt {count}',
+  'diag_physical_inferred':
+      'Usque heeft het netwerkpad afgeleid uit de verbinding. De fysieke interface is niet rechtstreeks gecontroleerd. Als de verbinding werkt, hoef je niets te doen.',
   'diag_summary_skipped': 'Overgeslagen {count}',
   'diag_check_results': 'Controleresultaten',
   'diag_check_results_empty':

@@ -477,6 +477,8 @@ const Map<String, String> kThCatalog = <String, String>{
   'diag_summary_passed': 'ผ่าน {count}',
   'diag_summary_warnings': 'คำเตือน {count}',
   'diag_summary_failed': 'ล้มเหลว {count}',
+  'diag_physical_inferred':
+      'Usque อนุมานเส้นทางเครือข่ายจากการเชื่อมต่อปัจจุบัน โดยไม่ได้ตรวจสอบอินเทอร์เฟซจริงโดยตรง หากเชื่อมต่อได้ตามปกติ ไม่ต้องดำเนินการใด ๆ',
   'diag_summary_skipped': 'ข้าม {count}',
   'diag_check_results': 'ผลการตรวจ',
   'diag_check_results_empty': 'เริ่มการวินิจฉัยเพื่อตรวจสอบปัญหาการเชื่อมต่อ',

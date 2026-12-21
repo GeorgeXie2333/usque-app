@@ -473,6 +473,8 @@ const Map<String, String> kArCatalog = <String, String>{
   'diag_summary_passed': 'الفحوصات الناجحة: {count}',
   'diag_summary_warnings': 'التحذيرات: {count}',
   'diag_summary_failed': 'الفحوصات الفاشلة: {count}',
+  'diag_physical_inferred':
+      'استنتج Usque وجود مسار للشبكة من الاتصال الحالي. لم يفحص واجهة الشبكة الفعلية مباشرة. لا يلزم اتخاذ إجراء إذا كان الاتصال يعمل.',
   'diag_summary_skipped': 'الفحوصات المتخطاة: {count}',
   'diag_check_results': 'نتائج الفحص',
   'diag_check_results_empty': 'ابدأ التشخيص لفحص اتصالك.',

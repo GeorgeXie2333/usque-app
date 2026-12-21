@@ -420,6 +420,7 @@ const Map<String, String> kZhHkCatalog = <String, String>{
   'diag_summary_passed': '通過 {count}',
   'diag_summary_warnings': '警告 {count}',
   'diag_summary_failed': '失敗 {count}',
+  'diag_physical_inferred': 'Usque 根據目前連線推斷有可用的網路路徑，未直接檢查實體網路介面。如能正常上網，無需操作。',
   'diag_summary_skipped': '略過 {count}',
   'diag_check_results': '檢查結果',
   'diag_check_results_empty': '開始診斷以檢查連線問題。',

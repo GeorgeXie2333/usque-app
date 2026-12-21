@@ -478,6 +478,8 @@ const Map<String, String> kEnCatalog = <String, String>{
   'diag_summary_passed': 'Passed {count}',
   'diag_summary_warnings': 'Warnings {count}',
   'diag_summary_failed': 'Failed {count}',
+  'diag_physical_inferred':
+      'Usque inferred a network path from the connection. It could not check the physical interface directly. If the connection works, no action is needed.',
   'diag_summary_skipped': 'Skipped {count}',
   'diag_check_results': 'Check results',
   'diag_check_results_empty': 'Start diagnostics to check your connection.',

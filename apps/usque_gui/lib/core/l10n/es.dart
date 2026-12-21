@@ -491,6 +491,8 @@ const Map<String, String> kEsCatalog = <String, String>{
   'diag_summary_passed': 'Correctas {count}',
   'diag_summary_warnings': 'Advertencias {count}',
   'diag_summary_failed': 'Fallidas {count}',
+  'diag_physical_inferred':
+      'Usque dedujo la ruta de red a partir de la conexión. No comprobó directamente la interfaz física. Si la conexión funciona, no tienes que hacer nada.',
   'diag_summary_skipped': 'Omitidas {count}',
   'diag_check_results': 'Resultados de las comprobaciones',
   'diag_check_results_empty':

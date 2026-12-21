@@ -492,6 +492,8 @@ const Map<String, String> kDeCatalog = <String, String>{
   'diag_summary_passed': 'Bestanden {count}',
   'diag_summary_warnings': 'Warnungen {count}',
   'diag_summary_failed': 'Fehlgeschlagen {count}',
+  'diag_physical_inferred':
+      'Usque hat aus der Verbindung einen Netzwerkpfad abgeleitet. Die physische Netzwerkschnittstelle wurde nicht direkt geprüft. Wenn die Verbindung funktioniert, musst du nichts tun.',
   'diag_summary_skipped': 'Übersprungen {count}',
   'diag_check_results': 'Prüfergebnisse',
   'diag_check_results_empty':

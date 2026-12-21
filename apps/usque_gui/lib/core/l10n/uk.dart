@@ -483,6 +483,8 @@ const Map<String, String> kUkCatalog = <String, String>{
   'diag_summary_passed': 'Успішно {count}',
   'diag_summary_warnings': 'Попередження {count}',
   'diag_summary_failed': 'Збої {count}',
+  'diag_physical_inferred':
+      'Usque визначив наявність мережевого шляху за поточним з’єднанням. Фізичний інтерфейс безпосередньо не перевірявся. Якщо зв’язок працює, нічого робити не потрібно.',
   'diag_summary_skipped': 'Пропущено {count}',
   'diag_check_results': 'Результати перевірок',
   'diag_check_results_empty':

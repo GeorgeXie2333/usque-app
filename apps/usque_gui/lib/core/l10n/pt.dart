@@ -488,6 +488,8 @@ const Map<String, String> kPtCatalog = <String, String>{
   'diag_summary_passed': 'Aprovadas {count}',
   'diag_summary_warnings': 'Avisos {count}',
   'diag_summary_failed': 'Com falha {count}',
+  'diag_physical_inferred':
+      'O Usque deduziu a rota de rede pela conexão atual sem verificar diretamente a interface física. Se a conexão funciona, nenhuma ação é necessária.',
   'diag_summary_skipped': 'Ignoradas {count}',
   'diag_check_results': 'Resultados das verificações',
   'diag_check_results_empty':

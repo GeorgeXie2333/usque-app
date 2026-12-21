@@ -497,6 +497,8 @@ const Map<String, String> kFrCatalog = <String, String>{
   'diag_summary_passed': 'Réussis {count}',
   'diag_summary_warnings': 'Avertissements {count}',
   'diag_summary_failed': 'Échecs {count}',
+  'diag_physical_inferred':
+      'Usque a déduit le chemin réseau de la connexion sans vérifier directement l’interface physique. Si la connexion fonctionne, aucune action n’est nécessaire.',
   'diag_summary_skipped': 'Ignorés {count}',
   'diag_check_results': 'Résultats des contrôles',
   'diag_check_results_empty':

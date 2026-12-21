@@ -481,6 +481,8 @@ const Map<String, String> kIdCatalog = <String, String>{
   'diag_summary_passed': 'Lulus {count}',
   'diag_summary_warnings': 'Peringatan {count}',
   'diag_summary_failed': 'Gagal {count}',
+  'diag_physical_inferred':
+      'Usque menyimpulkan adanya jalur jaringan dari koneksi saat ini. Antarmuka fisik tidak diperiksa langsung. Jika koneksi berfungsi, tidak perlu tindakan.',
   'diag_summary_skipped': 'Dilewati {count}',
   'diag_check_results': 'Hasil pemeriksaan',
   'diag_check_results_empty': 'Mulai diagnostik untuk memeriksa koneksi Anda.',

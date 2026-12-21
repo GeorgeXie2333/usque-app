@@ -485,6 +485,8 @@ const Map<String, String> kRuCatalog = <String, String>{
   'diag_summary_passed': 'Успешно {count}',
   'diag_summary_warnings': 'Предупреждения {count}',
   'diag_summary_failed': 'Сбои {count}',
+  'diag_physical_inferred':
+      'Usque определил наличие сетевого пути по текущему подключению. Физический интерфейс напрямую не проверялся. Если связь работает, ничего делать не нужно.',
   'diag_summary_skipped': 'Пропущено {count}',
   'diag_check_results': 'Результаты проверок',
   'diag_check_results_empty': 'Запустите диагностику для проверки подключения.',

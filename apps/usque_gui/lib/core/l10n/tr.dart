@@ -485,6 +485,8 @@ const Map<String, String> kTrCatalog = <String, String>{
   'diag_summary_passed': 'Geçti {count}',
   'diag_summary_warnings': 'Uyarılar {count}',
   'diag_summary_failed': 'Başarısız {count}',
+  'diag_physical_inferred':
+      'Usque ağ yolunu mevcut bağlantıdan çıkardı. Fiziksel ağ arayüzü doğrudan denetlenmedi. Bağlantı çalışıyorsa işlem yapmanız gerekmez.',
   'diag_summary_skipped': 'Atlandı {count}',
   'diag_check_results': 'Denetim sonuçları',
   'diag_check_results_empty':
