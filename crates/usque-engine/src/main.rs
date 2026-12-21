@@ -246,18 +246,19 @@ async fn run(
         let service = Arc::new(service);
         service.start_endpoint_subscription_scheduler();
         let recovery_monitor = tokio::spawn(Arc::clone(&service).run_windows_recovery_monitor());
-        tokio::select! {
-            result = usque_engine::windows_ipc::serve(Arc::clone(&service), pipe_name) => result?,
+        let result = tokio::select! {
+            result = usque_engine::windows_ipc::serve(Arc::clone(&service), pipe_name) => result,
             result = usque_engine::windows_ipc::serve_events(
                 Arc::clone(&service),
                 event_pipe_name,
-            ) => result?,
-            result = tokio::signal::ctrl_c() => result?,
-            result = wait_for_parent_exit(parent_pid) => {
-                result?;
+            ) => result,
+            result = tokio::signal::ctrl_c() => result,
+            result = wait_for_parent_exit(parent_pid) => result.inspect(|_| {
                 info!("desktop UI process exited");
-            },
-        }
+            }),
+        };
+        // A failed listener or parent monitor must still finish frontend and
+        // platform cleanup before propagating its error to the launcher.
         if let Err(error) = service.shutdown().await {
             warn!(%error, "engine shutdown could not fully restore platform state");
         }
@@ -265,6 +266,7 @@ async fn run(
         if let Err(error) = recovery_monitor.await {
             warn!(%error, "Windows recovery monitor stopped unexpectedly");
         }
+        result?;
     }
 
     #[cfg(target_os = "macos")]
