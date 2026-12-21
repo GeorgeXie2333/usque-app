@@ -617,7 +617,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
               : checking
               ? () => widget.controller.resumeInitialIdentityState()
               : _continue,
-          icon: primaryBlocked
+          // The service card already describes the pending system dialog.
+          // Keep Continue disabled without repainting the window underneath.
+          icon: primaryBlocked && !widget.controller.macosServiceBusy
               ? SizedBox(
                   width: 18,
                   height: 18,

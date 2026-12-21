@@ -153,7 +153,7 @@ const kMacDesktopZhHant = <String, String>{
       'macOS 需要你授權後，Usque 才能開啟已儲存的帳戶。請輸入登入密碼並選擇「永遠允許」。一次授權即可開啟所有帳戶，直到下次更新 Usque。',
   'macos_keychain_unlock': '允許存取',
   'macos_service_title': 'macOS 背景服務',
-  'macos_service_admin_hint': '修復服務、還原網路或解除安裝服務時需要管理員授權。',
+  'macos_service_admin_hint': '修復服務、恢復網路或解除安裝服務時需要管理員授權。',
   'macos_service_missing': '未安裝',
   'macos_service_incompatible': '服務無法使用或版本不相容',
   'macos_service_installed': '已安裝',

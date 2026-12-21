@@ -93,7 +93,17 @@ void main() {
       expect(app.onboardingStep, 1);
       expect(engine.actions, isEmpty);
       expect(find.textContaining('osascript'), findsOneWidget);
+      final authorization = engine.authorization = Completer<void>();
       await tester.tap(find.byKey(const ValueKey('macos-service-install')));
+      await tester.pumpAndSettle();
+      expect(app.macosServiceBusy, isTrue);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      final next = find.widgetWithText(
+        FilledButton,
+        app.strings.get('continue'),
+      );
+      expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      authorization.complete();
       await tester.pumpAndSettle();
       expect(engine.actions, [MacosServiceAction.install]);
       expect(
