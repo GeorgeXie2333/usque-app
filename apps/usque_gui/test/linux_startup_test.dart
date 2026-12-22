@@ -13,6 +13,7 @@ import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
 
 import 'app_test.dart' show FakeEngineClient;
+import 'ui_workflow_test.dart' show workflowHost;
 
 class _LockedStartupEngine extends FakeEngineClient
     implements StartupProfileClient {
@@ -111,6 +112,31 @@ void main() {
     });
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+  testWidgets('Linux explains a locked account without offering a new one', (
+    tester,
+  ) async {
+    final app = AppController(FakeEngineClient())
+      ..localePreference = LocalePreference.english;
+    addTearDown(app.dispose);
+    app.profileIdentityStates = {
+      app.activeProfileId: ProfileIdentityState.locked,
+    };
+    await tester.pumpWidget(workflowHost(app));
+    await tester.pumpAndSettle();
+    final hint = app.strings.get('linux_keyring_unavailable');
+    expect(find.text(hint), findsWidgets);
+    expect(
+      find.byKey(const ValueKey('home-macos-keychain-access')),
+      findsNothing,
+    );
+    app.selectSection(AppSection.profiles);
+    await tester.pumpAndSettle();
+    expect(find.text(hint).hitTestable(), findsWidgets);
+    expect(find.text(app.strings.get('identity_invalid')), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    debugDefaultTargetPlatformOverride = null;
+  });
 
   testWidgets('preference failure leaves a retryable loading window', (
     tester,

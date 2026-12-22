@@ -4818,11 +4818,17 @@ impl ControlService {
             || !config.pending_identity_deletions.is_empty()
             || !config.pending_identity_local_deletions.is_empty()
             || !config.pending_identity_replacements.is_empty();
+        // Accounts can share one Secret Service collection. After a cancelled
+        // unlock, wait for a new request before reading any more of its items.
+        let mut keyring_unavailable = false;
         for account in &config.profiles {
             let binding = config.identity_bindings.get(&account.id).cloned();
-            let metadata = self
-                .load_identity_metadata_for_profile(account.id, binding.as_ref())
-                .await;
+            let metadata = if keyring_unavailable {
+                Err(ControlServiceError::Vault(VaultError::InteractionRequired))
+            } else {
+                self.load_identity_metadata_for_profile(account.id, binding.as_ref())
+                    .await
+            };
             let boundary_provider = metadata
                 .as_ref()
                 .ok()
@@ -4836,6 +4842,10 @@ impl ControlService {
                 Err(error @ ControlServiceError::Vault(VaultError::InteractionRequired)) => {
                     Err(error)
                 }
+                // A dismissed Secret Service prompt is not evidence of a
+                // broken credential. A fallback read would prompt again.
+                #[cfg(target_os = "linux")]
+                Err(error @ ControlServiceError::Vault(VaultError::Unavailable(_))) => Err(error),
                 Err(_) => self.load_warp_identity(account.id).await,
             };
             let mut assigned_ipv4 = String::new();
@@ -4877,6 +4887,17 @@ impl ControlService {
                     String::new(),
                     boundary_provider.clone().unwrap_or_default(),
                 ),
+                Err(ControlServiceError::Vault(VaultError::Unavailable(_)))
+                    if cfg!(target_os = "linux") =>
+                {
+                    keyring_unavailable = true;
+                    (
+                        v1::ProfileIdentityState::Locked,
+                        v1::LicenseState::Unknown,
+                        String::new(),
+                        boundary_provider.clone().unwrap_or_default(),
+                    )
+                }
                 Err(_) => (
                     v1::ProfileIdentityState::Invalid,
                     v1::LicenseState::Unknown,
@@ -6384,6 +6405,7 @@ fn connection_error_wire_code(code: ErrorCode) -> String {
     match code {
         ErrorCode::AuthenticationFailed => "AUTHENTICATION_FAILED".to_owned(),
         ErrorCode::MissingCredential => "MISSING_CREDENTIAL".to_owned(),
+        ErrorCode::SecureStorageFailed => "SECURE_STORAGE_FAILED".to_owned(),
         ErrorCode::WindowsRecoveryFailed => "WINDOWS_RECOVERY_FAILED".to_owned(),
         ErrorCode::WindowsRecoveryExhausted => "WINDOWS_RECOVERY_EXHAUSTED".to_owned(),
         ErrorCode::WindowsRecoveryBlocked => "WINDOWS_RECOVERY_BLOCKED".to_owned(),
@@ -6474,6 +6496,8 @@ fn connection_error_for(error: &ControlServiceError) -> ConnectionError {
         ControlServiceError::Vault(VaultError::InteractionRequired) => {
             ErrorCode::MacosKeychainAccessRequired
         }
+        #[cfg(target_os = "linux")]
+        ControlServiceError::Vault(VaultError::Unavailable(_)) => ErrorCode::SecureStorageFailed,
         ControlServiceError::Vault(_) => ErrorCode::MissingCredential,
         _ => ErrorCode::Internal,
     };
@@ -8721,6 +8745,8 @@ mod tests {
         pub(crate) put_started: tokio::sync::Notify,
         pub(crate) finish_put: tokio::sync::Notify,
         records: Mutex<HashMap<(Uuid, SecretRecord), Vec<u8>>>,
+        #[cfg(target_os = "linux")]
+        unavailable_reads: std::sync::atomic::AtomicUsize,
         #[cfg(target_os = "macos")]
         requires_approval: bool,
     }
@@ -8749,6 +8775,14 @@ mod tests {
             profile_id: Uuid,
             record: SecretRecord,
         ) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
+            #[cfg(target_os = "linux")]
+            if self
+                .unavailable_reads
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(VaultError::Unavailable("cancelled".into()));
+            }
             #[cfg(target_os = "macos")]
             if self.requires_approval && !usque_platform::macos_keychain::interaction_allowed() {
                 return Err(VaultError::InteractionRequired);
@@ -8807,6 +8841,62 @@ mod tests {
             consumer_license_presentation(ConsumerEntitlement::Free),
             (v1::LicenseState::Free, "Free".to_owned())
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_keyring_failure_keeps_the_request_error_in_connection_snapshots() {
+        let unavailable = ControlServiceError::Vault(VaultError::Unavailable("cancelled".into()));
+        let missing = ControlServiceError::MissingCredential("identity");
+        for (error, expected, retryable) in [
+            (unavailable, "SECURE_STORAGE_FAILED", true),
+            (missing, "MISSING_CREDENTIAL", false),
+        ] {
+            let connection = connection_error_for(&error);
+            assert_eq!(error.as_structured_error().code, expected);
+            assert_eq!(connection_error_wire_code(connection.code), expected);
+            assert_eq!(connection.retryable, retryable);
+            assert!(!continuous_connection::retry_network_error(&error));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelled_linux_keyring_read_waits_for_a_new_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::default());
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(dir.path().join("config.json")),
+            vault.clone(),
+        )
+        .unwrap();
+        let id = service.config_snapshot().await.profiles[0].id;
+        let identity = test_identity(IdentityProvider::Consumer, None);
+        service.persist_identity(id, &identity, None).await.unwrap();
+        let second = Uuid::new_v4();
+        service
+            .config
+            .write()
+            .await
+            .insert_account(second, "Second".into(), None)
+            .unwrap();
+        service
+            .persist_identity(second, &identity, None)
+            .await
+            .unwrap();
+        vault.unavailable_reads.store(1, Ordering::SeqCst);
+        // Only the first read fails. A second lookup during this same request
+        // would turn a cancelled unlock into a ready, auto-connecting account.
+        for expected in [
+            v1::ProfileIdentityState::Locked,
+            v1::ProfileIdentityState::Ready,
+        ] {
+            let catalog = service.profile_catalog().await;
+            assert_eq!(catalog.identity_statuses.len(), 2);
+            for status in catalog.identity_statuses {
+                assert_eq!(status.state, expected as i32);
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]

@@ -284,8 +284,10 @@ class _HomeAdvisoryNotices extends StatelessWidget {
       app.hasCustomZeroTrustEndpointRisk,
       app.snapshot.isConnected &&
           app.snapshot.endpointSource == 'manual_ipv4_fallback',
-      // Explain the Keychain dialog before Connect would raise it.
-      app.keychainAccessPending &&
+      (app.keychainAccessPending ||
+              (defaultTargetPlatform == TargetPlatform.linux &&
+                  !app.profileIdentitiesLoading &&
+                  app.lastError == null)) &&
           app.identityState(app.activeProfileId) == ProfileIdentityState.locked,
       app.busy,
     ),
@@ -300,7 +302,14 @@ class _HomeAdvisoryNotices extends StatelessWidget {
               key: const ValueKey('home-endpoint-preset-fallback'),
             ),
           ),
-        if (state.$3)
+        if (state.$3 && defaultTargetPlatform == TargetPlatform.linux)
+          Padding(
+            padding: const EdgeInsets.only(bottom: UsqueSpace.m),
+            child: HintText(
+              controller.strings.get('linux_keyring_unavailable'),
+            ),
+          )
+        else if (state.$3)
           Padding(
             padding: const EdgeInsets.only(bottom: UsqueSpace.m),
             child: WarningBanner(
