@@ -1191,7 +1191,7 @@ void main() {
           );
           expect(inLocation('Finding'), findsNothing);
 
-          // Cloudflare verified Japan; a GeoIP database disagrees.
+          // Cloudflare verified Japan; another lookup's answer is not shown.
           await show(
             tester,
             app,
@@ -1220,12 +1220,8 @@ void main() {
                 .countryCode,
             'JP',
           );
-          expect(
-            tester.widget<Text>(_key('home-exit-detail')).data,
-            app.strings
-                .get('region_geoip')
-                .replaceAll('{country}', 'United States'),
-          );
+          expect(_key('home-exit-detail'), findsNothing);
+          expect(find.textContaining('United States'), findsNothing);
 
           // A GeoIP match alone cannot verify the requested exit.
           await show(

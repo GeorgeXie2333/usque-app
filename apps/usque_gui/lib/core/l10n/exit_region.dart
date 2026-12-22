@@ -49,7 +49,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "{time} left",
     'region_verified': "Verified",
     'region_badge_manual': "Manual",
-    'region_geoip': "IP databases may list {country}. Some sites use that.",
     'region_clear_retry': "Use default exit and reconnect",
     'region_privacy':
         "Choosing a country may contact Proton VPN and volunteer VPN Gate servers at the same time, even when another source is used.",
@@ -124,7 +123,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "剩余 {time}",
     'region_verified': "已核验",
     'region_badge_manual': "手动",
-    'region_geoip': "IP 库可能显示为{country}，部分网站会按此识别。",
     'region_clear_retry': "改用默认出口并重连",
     'region_privacy': "按国家选择时，可能同时联系 Proton VPN 和 VPN Gate 志愿者节点，即使最终使用的是其他来源。",
     'region_explain_title': "直连 Cloudflare WARP，出口位于所选国家",
@@ -191,7 +189,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "剩餘 {time}",
     'region_verified': "已驗證",
     'region_badge_manual': "手動",
-    'region_geoip': "IP 資料庫可能顯示為{country}，部分網站會依此判斷。",
     'region_clear_retry': "改用預設出口並重新連線",
     'region_privacy': "按國家選擇時，可能同時聯絡 Proton VPN 和 VPN Gate 志願者節點，即使最後使用的是其他來源。",
     'region_explain_title': "直連 Cloudflare WARP，出口位於所選國家",
@@ -258,7 +255,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "剩餘 {time}",
     'region_verified': "已驗證",
     'region_badge_manual': "手動",
-    'region_geoip': "IP 資料庫可能顯示為{country}，部分網站會據此判斷。",
     'region_clear_retry': "改用預設出口並重新連線",
     'region_privacy': "按國家選擇時，可能同時聯絡 Proton VPN 及 VPN Gate 義工節點，即使最後使用的是其他來源。",
     'region_explain_title': "直連 Cloudflare WARP，出口位於所選國家",
@@ -327,7 +323,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "残り {time}",
     'region_verified': "確認済み",
     'region_badge_manual': "手動",
-    'region_geoip': "IP データベースでは {country} と表示される場合があり、一部のサイトはそれを使います。",
     'region_clear_retry': "既定の出口で再接続",
     'region_privacy':
         "国で指定すると、最終的に別の提供元が使われる場合でも、Proton VPN と VPN Gate のボランティアサーバーに同時に接続することがあります。",
@@ -398,7 +393,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "{time} 남음",
     'region_verified': "확인됨",
     'region_badge_manual': "수동",
-    'region_geoip': "IP 데이터베이스에는 {country}(으)로 표시될 수 있으며 일부 사이트는 이를 사용합니다.",
     'region_clear_retry': "기본 출구로 다시 연결",
     'region_privacy':
         "국가를 지정하면 최종적으로 다른 출처가 사용되더라도 Proton VPN과 VPN Gate 자원봉사 서버에 동시에 연결할 수 있습니다.",
@@ -475,8 +469,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Quedan {time}",
     'region_verified': "Verificada",
     'region_badge_manual': "Manual",
-    'region_geoip':
-        "Las bases de datos de IP pueden indicar {country}. Algunos sitios usan ese dato.",
     'region_clear_retry': "Usar la salida predeterminada y reconectar",
     'region_privacy':
         "Al elegir un país, se puede contactar a la vez con Proton VPN y con servidores voluntarios de VPN Gate, aunque al final se use otra fuente.",
@@ -559,8 +551,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Restam {time}",
     'region_verified': "Verificada",
     'region_badge_manual': "Manual",
-    'region_geoip':
-        "Bancos de dados de IP podem indicar {country}. Alguns sites usam essa informação.",
     'region_clear_retry': "Usar a saída padrão e reconectar",
     'region_privacy':
         "Ao escolher um país, o app pode contatar ao mesmo tempo o Proton VPN e servidores voluntários do VPN Gate, mesmo que outra fonte seja usada no fim.",
@@ -643,8 +633,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "{time} restantes",
     'region_verified': "Vérifiée",
     'region_badge_manual': "Manuel",
-    'region_geoip':
-        "Les bases de données IP peuvent indiquer {country}. Certains sites s’en servent.",
     'region_clear_retry': "Utiliser la sortie par défaut et se reconnecter",
     'region_privacy':
         "Choisir un pays peut contacter simultanément Proton VPN et des serveurs bénévoles VPN Gate, même si une autre source est finalement utilisée.",
@@ -729,8 +717,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Nog {time}",
     'region_verified': "Gecontroleerd",
     'region_badge_manual': "Handmatig",
-    'region_geoip':
-        "IP-databases kunnen {country} vermelden. Sommige sites gebruiken dat.",
     'region_clear_retry': "Standaarduitgang gebruiken en opnieuw verbinden",
     'region_privacy':
         "Bij het kiezen van een land kunnen Proton VPN en vrijwillige VPN Gate-servers tegelijk worden benaderd, ook als uiteindelijk een andere bron wordt gebruikt.",
@@ -813,8 +799,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "{time} kaldı",
     'region_verified': "Doğrulandı",
     'region_badge_manual': "Elle",
-    'region_geoip':
-        "IP veritabanları {country} gösterebilir. Bazı siteler bunu kullanır.",
     'region_clear_retry': "Varsayılan çıkışla yeniden bağlan",
     'region_privacy':
         "Ülke seçildiğinde, sonunda başka bir kaynak kullanılsa bile Proton VPN ve gönüllü VPN Gate sunucularıyla aynı anda iletişim kurulabilir.",
@@ -897,8 +881,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Осталось {time}",
     'region_verified': "Подтверждено",
     'region_badge_manual': "Вручную",
-    'region_geoip':
-        "Базы IP могут указывать {country}. Некоторые сайты используют эти данные.",
     'region_clear_retry': "Выход по умолчанию и переподключение",
     'region_privacy':
         "При выборе страны приложение может одновременно связываться с Proton VPN и волонтёрскими серверами VPN Gate, даже если в итоге используется другой источник.",
@@ -982,8 +964,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Noch {time}",
     'region_verified': "Bestätigt",
     'region_badge_manual': "Manuell",
-    'region_geoip':
-        "IP-Datenbanken können {country} anzeigen. Manche Websites verwenden das.",
     'region_clear_retry': "Standardausgang verwenden und neu verbinden",
     'region_privacy':
         "Bei der Länderwahl können Proton VPN und ehrenamtliche VPN-Gate-Server gleichzeitig kontaktiert werden, auch wenn am Ende eine andere Quelle genutzt wird.",
@@ -1065,8 +1045,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "{time} باقی مانده",
     'region_verified': "تأییدشده",
     'region_badge_manual': "دستی",
-    'region_geoip':
-        "پایگاه‌های داده IP ممکن است {country} را نشان دهند. برخی سایت‌ها از آن استفاده می‌کنند.",
     'region_clear_retry': "استفاده از خروجی پیش‌فرض و اتصال دوباره",
     'region_privacy':
         "با انتخاب کشور، ممکن است هم‌زمان با Proton VPN و سرورهای داوطلب VPN Gate تماس گرفته شود، حتی اگر در نهایت منبع دیگری استفاده شود.",
@@ -1146,8 +1124,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "متبقٍ {time}",
     'region_verified': "تم التحقق",
     'region_badge_manual': "يدوي",
-    'region_geoip':
-        "قد تُظهر قواعد بيانات IP ‏{country}، وتعتمد بعض المواقع على ذلك.",
     'region_clear_retry': "استخدام المخرج الافتراضي وإعادة الاتصال",
     'region_privacy':
         "عند اختيار دولة، قد يتم الاتصال بخوادم Proton VPN وخوادم VPN Gate التطوعية في الوقت نفسه، حتى لو استُخدم مصدر آخر في النهاية.",
@@ -1231,8 +1207,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Sisa {time}",
     'region_verified': "Terverifikasi",
     'region_badge_manual': "Manual",
-    'region_geoip':
-        "Basis data IP mungkin mencantumkan {country}. Beberapa situs menggunakannya.",
     'region_clear_retry': "Gunakan titik keluar default dan sambungkan ulang",
     'region_privacy':
         "Saat memilih negara, aplikasi dapat menghubungi Proton VPN dan server sukarelawan VPN Gate secara bersamaan, meskipun sumber lain yang akhirnya dipakai.",
@@ -1317,8 +1291,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Rimangono {time}",
     'region_verified': "Verificata",
     'region_badge_manual': "Manuale",
-    'region_geoip':
-        "I database IP potrebbero indicare {country}. Alcuni siti usano questo dato.",
     'region_clear_retry': "Usa l’uscita predefinita e riconnetti",
     'region_privacy':
         "Scegliendo un paese, si possono contattare contemporaneamente Proton VPN e server volontari di VPN Gate, anche se alla fine viene usata un’altra fonte.",
@@ -1401,8 +1373,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Zostało {time}",
     'region_verified': "Potwierdzone",
     'region_badge_manual': "Ręcznie",
-    'region_geoip':
-        "Bazy danych IP mogą wskazywać {country}. Niektóre witryny z tego korzystają.",
     'region_clear_retry': "Użyj domyślnego wyjścia i połącz ponownie",
     'region_privacy':
         "Przy wyborze kraju aplikacja może jednocześnie łączyć się z Proton VPN i wolontariackimi serwerami VPN Gate, nawet jeśli ostatecznie zostanie użyte inne źródło.",
@@ -1484,8 +1454,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "เหลือ {time}",
     'region_verified': "ยืนยันแล้ว",
     'region_badge_manual': "ด้วยตนเอง",
-    'region_geoip':
-        "ฐานข้อมูล IP อาจแสดงเป็น {country} และบางเว็บไซต์ใช้ข้อมูลนี้",
     'region_clear_retry': "ใช้จุดขาออกเริ่มต้นแล้วเชื่อมต่อใหม่",
     'region_privacy':
         "เมื่อเลือกประเทศ แอปอาจติดต่อ Proton VPN และเซิร์ฟเวอร์อาสาสมัครของ VPN Gate พร้อมกัน แม้สุดท้ายจะใช้แหล่งอื่น",
@@ -1568,8 +1536,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Залишилося {time}",
     'region_verified': "Підтверджено",
     'region_badge_manual': "Вручну",
-    'region_geoip':
-        "Бази IP можуть вказувати {country}. Деякі сайти використовують ці дані.",
     'region_clear_retry': "Типовий вихід і повторне підключення",
     'region_privacy':
         "Під час вибору країни застосунок може одночасно звертатися до Proton VPN і волонтерських серверів VPN Gate, навіть якщо зрештою використано інше джерело.",
@@ -1651,8 +1617,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_remaining': "Còn {time}",
     'region_verified': "Đã xác minh",
     'region_badge_manual': "Thủ công",
-    'region_geoip':
-        "Cơ sở dữ liệu IP có thể ghi {country}. Một số trang web dùng thông tin này.",
     'region_clear_retry': "Dùng đầu ra mặc định và kết nối lại",
     'region_privacy':
         "Khi chọn quốc gia, ứng dụng có thể liên hệ đồng thời Proton VPN và các máy chủ tình nguyện của VPN Gate, kể cả khi cuối cùng dùng nguồn khác.",

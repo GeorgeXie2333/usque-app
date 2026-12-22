@@ -60,7 +60,7 @@ change the exit. It reads:
 | --- | --- |
 | Disconnected | **Next connection** and the requested country, the selected server, the chain proxy, or **Default exit**. |
 | Connecting or reconnecting to a country | **Finding an exit in** the country, the server number out of the round's limit and the time left. After a change while connected, it names the newly chosen country, not the session being replaced. |
-| Connected to a country | **Verified** appears only when the current connection reports a verified match for the requested country. A second line notes any GeoIP disagreement. A GeoIP lookup alone does not verify the exit. |
+| Connected to a country | **Verified** appears only when the current connection reports a verified match for the requested country. A GeoIP lookup alone does not verify the exit. |
 | Connected through a chosen server or chain | The detected exit, marked **Manual** or **Chain**. |
 
 Select it, or press Ctrl+L (⌘L on macOS) on desktop, to open the picker: a sheet
@@ -115,8 +115,8 @@ migrated WARP session with WARP active, a public IP and `loc=JP`. The check
 uses IPv4 if available, otherwise IPv6. Usque closes each helper before checking
 its target, cancels the other attempts on the first match and waits for cleanup
 before forwarding WARP traffic. If no candidate passes, the connection stops.
-The public IP can change on reconnection. Websites may locate that IP differently:
-Home shows the verified country and notes when a GeoIP database disagrees.
+The public IP can change on reconnection. Websites may locate that IP differently;
+Home shows the verified country.
 
 ### Server
 
@@ -213,7 +213,7 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
 | --- | --- |
 | 未连接 | **下次连接**及目标国家、指定的辅助节点、链式代理，或**默认出口**。 |
 | 正在连接或重连到某国家 | **正在寻找**某国家**出口**、第几个节点（共几个）以及剩余时间。已连接时换国家，重连期间显示新选的国家，而非被替换的会话。 |
-| 已连接到指定国家 | 只有当前连接的核验结果与目标国家一致时，才会显示**已核验**。若 IP 库的结果与核验结果不同，会在第二行说明。仅凭 IP 库定位无法核验出口。 |
+| 已连接到指定国家 | 只有当前连接的核验结果与目标国家一致时，才会显示**已核验**。仅凭 IP 库定位无法核验出口。 |
 | 已通过指定辅助节点或链式代理连接 | 实测出口，并标记**手动**或**链式**。 |
 
 点这一行，或在桌面端按 Ctrl+L（macOS 为 ⌘L），即可打开选择面板：手机上为底部面板，其他设备为对话框。
@@ -247,7 +247,7 @@ Smart 同时启动所有可用来源。即使最后由其他来源胜出，也�
 
 以日本为例，断开辅助线路后，经迁移后的目标会话发起新的 HTTPS 请求。必须确认 WARP 已启用、返回有效公网地址且地区码为 `JP`。
 优先使用 IPv4 核验，不可用时使用 IPv6，只核验一次。首条符合条件的会话胜出，等其余尝试取消并清理完成后再放行。
-全部失败时停止连接。重连后公网 IP 可能变化，不同网站对地区的判断也可能不同：首页显示核验的国家，并在 IP 库定位不一致时提示。
+全部失败时停止连接。重连后公网 IP 可能变化，不同网站对地区的判断也可能不同：首页始终显示核验的国家。
 
 ### 指定节点
 

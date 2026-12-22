@@ -54,8 +54,7 @@ class ExitLocationView {
   /// The badge confirms a verified Smart exit.
   final bool verified;
 
-  /// A second, quieter line: round progress, the chain node, or a GeoIP
-  /// disagreement.
+  /// A second, quieter line: round progress or the chain node.
   final String? detail;
   final bool muted;
   final ExitMode mode;
@@ -118,8 +117,6 @@ class ExitLocationView {
           : geoName == null
           ? s.get('home_exit_unknown')
           : s.countryName(exitCode, fallback: geoName);
-      final disagrees =
-          verifiedCode != null && exitCode != null && exitCode != verifiedCode;
       return ExitLocationView(
         interactive: interactive,
         connected: true,
@@ -133,15 +130,6 @@ class ExitLocationView {
           ExitMode.manual => s.get('region_badge_manual'),
           _ => null,
         },
-        // The engine's GeoIP name may not follow the UI language.
-        detail: disagrees
-            ? s
-                  .get('region_geoip')
-                  .replaceAll(
-                    '{country}',
-                    s.countryName(exitCode, fallback: geoName),
-                  )
-            : null,
       );
     }
 
