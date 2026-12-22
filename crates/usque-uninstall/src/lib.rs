@@ -48,13 +48,15 @@ pub enum UninstallError {
     Detail(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Interactive,
+    DesktopConfirmation,
     Quiet,
     DryRun,
     StageQuiet(u32),
     VerifyQuiet(u32),
+    MsiUserAction { owner: String, purge: bool },
     Preview(state::Preview),
 }
 
@@ -89,7 +91,7 @@ impl Cli {
         let mut waiting_for_product_code = false;
         let mut wait_for_pid = None;
         let mut waiting_for_pid = false;
-        let mut quiet_copy_mode = None;
+        let mut exclusive_mode = None;
         let mut preview = None;
         let mut preview_locale = None;
         let mut preview_theme = None;
@@ -143,8 +145,32 @@ impl Cli {
                 "--remove-user-data" => remove_user_data = true,
                 "--product-code" => waiting_for_product_code = true,
                 "--wait-for-pid" => waiting_for_pid = true,
+                "--desktop-confirmation" => {
+                    if exclusive_mode.replace(Mode::DesktopConfirmation).is_some() {
+                        return Err(UninstallError::ConflictingArguments);
+                    }
+                }
+                value
+                    if value.starts_with("--msi-purge-user-data=")
+                        || value.starts_with("--msi-remove-startup=") =>
+                {
+                    let (operation, owner) = value.split_once('=').expect("checked prefix");
+                    if owner.len() > 184
+                        || !owner.starts_with("S-1-")
+                        || !owner[4..].bytes().all(|b| b == b'-' || b.is_ascii_digit())
+                        || owner.ends_with('-')
+                        || exclusive_mode
+                            .replace(Mode::MsiUserAction {
+                                owner: owner.to_owned(),
+                                purge: operation == "--msi-purge-user-data",
+                            })
+                            .is_some()
+                    {
+                        return Err(UninstallError::ConflictingArguments);
+                    }
+                }
                 value if let Some(pid) = value.strip_prefix("--stage-quiet=") => {
-                    if quiet_copy_mode
+                    if exclusive_mode
                         .replace(Mode::StageQuiet(normalize_process_id(pid)?))
                         .is_some()
                     {
@@ -152,7 +178,7 @@ impl Cli {
                     }
                 }
                 value if let Some(pid) = value.strip_prefix("--verify-quiet=") => {
-                    if quiet_copy_mode
+                    if exclusive_mode
                         .replace(Mode::VerifyQuiet(normalize_process_id(pid)?))
                         .is_some()
                     {
@@ -183,7 +209,7 @@ impl Cli {
                 || product_code.is_some()
                 || remove_user_data
                 || wait_for_pid.is_some()
-                || quiet_copy_mode.is_some())
+                || exclusive_mode.is_some())
         {
             return Err(UninstallError::ConflictingArguments);
         }
@@ -191,10 +217,10 @@ impl Cli {
             return Err(UninstallError::ConflictingArguments);
         }
         // Only a visible window can open at the setup window's position.
-        if window_origin.is_some() && (dry_run || quiet || quiet_copy_mode.is_some()) {
+        if window_origin.is_some() && (dry_run || quiet || exclusive_mode.is_some()) {
             return Err(UninstallError::ConflictingArguments);
         }
-        if quiet_copy_mode.is_some()
+        if exclusive_mode.is_some()
             && (dry_run
                 || quiet
                 || product_code.is_some()
@@ -206,7 +232,7 @@ impl Cli {
         let mode =
             preview
                 .map(Mode::Preview)
-                .or(quiet_copy_mode)
+                .or(exclusive_mode)
                 .unwrap_or(match (dry_run, quiet) {
                     (true, _) => Mode::DryRun,
                     (false, true) => Mode::Quiet,
@@ -439,10 +465,22 @@ where
             println!("{}", request.command_line());
             Ok(0)
         }
-        Mode::Interactive => run_interactive(cli.product_code, cli.wait_for_pid, cli.window_origin),
+        Mode::Interactive => {
+            run_interactive(cli.product_code, cli.wait_for_pid, cli.window_origin, false)
+        }
+        Mode::DesktopConfirmation => run_interactive(None, None, None, true),
         Mode::Quiet => run_quiet(cli.product_code, cli.remove_user_data, cli.wait_for_pid),
         Mode::StageQuiet(pid) => prepare_quiet_copy(pid, false),
         Mode::VerifyQuiet(pid) => prepare_quiet_copy(pid, true),
+        Mode::MsiUserAction { owner, purge } => {
+            #[cfg(windows)]
+            return windows::run_user_action(&owner, purge);
+            #[cfg(not(windows))]
+            {
+                let _ = (owner, purge);
+                Err(UninstallError::WindowsOnly)
+            }
+        }
         Mode::Preview(scenario) => run_preview(
             scenario,
             cli.preview_locale.as_deref(),
@@ -486,14 +524,15 @@ fn run_interactive(
     product_code: Option<String>,
     wait_for_pid: Option<u32>,
     origin: Option<(i32, i32)>,
+    desktop_confirmation: bool,
 ) -> Result<i32, UninstallError> {
     #[cfg(windows)]
     {
-        windows::run_interactive(product_code, wait_for_pid, origin)
+        windows::run_interactive(product_code, wait_for_pid, origin, desktop_confirmation)
     }
     #[cfg(not(windows))]
     {
-        let _ = (product_code, wait_for_pid, origin);
+        let _ = (product_code, wait_for_pid, origin, desktop_confirmation);
         Err(UninstallError::WindowsOnly)
     }
 }
@@ -570,6 +609,62 @@ mod tests {
         assert_eq!(close_prompt_response(MB_ABORTRETRYIGNORE, false), IDABORT);
         assert_eq!(close_prompt_response(MB_OKCANCEL, false), IDCANCEL);
         assert_eq!(close_prompt_response(MB_RETRYCANCEL, false), IDCANCEL);
+    }
+
+    #[test]
+    fn desktop_handoff_cannot_forward_a_deletion_or_an_uninstall_target() {
+        let desktop = "--desktop-confirmation";
+        assert_eq!(
+            Cli::parse([desktop]).unwrap().mode,
+            Mode::DesktopConfirmation
+        );
+        for other in [
+            desktop,
+            "--quiet",
+            "--remove-user-data",
+            "--dry-run",
+            "--preview",
+            "--stage-quiet=1",
+            "--msi-remove-startup=S-1-5-21-1-2-3-1000",
+            "--product-code={076CF387-E447-4666-9153-2DA16049A390}",
+        ] {
+            assert!(Cli::parse([desktop, other]).is_err());
+        }
+    }
+
+    #[test]
+    fn maintenance_actions_accept_only_a_single_owner_and_no_paths_or_other_modes() {
+        let startup = "--msi-remove-startup=S-1-5-21-1-2-3-1000";
+        let purge = "--msi-purge-user-data=S-1-5-21-1-2-3-1000";
+        for (argument, delete) in [(startup, false), (purge, true)] {
+            assert_eq!(
+                Cli::parse([argument]).unwrap().mode,
+                Mode::MsiUserAction {
+                    owner: "S-1-5-21-1-2-3-1000".into(),
+                    purge: delete
+                }
+            );
+            for other in [
+                startup,
+                purge,
+                "--quiet",
+                "--remove-user-data",
+                "--dry-run",
+                "--preview",
+                "--stage-quiet=7",
+                "--wait-for-pid=8",
+                "--window-origin=0,0",
+            ] {
+                assert!(Cli::parse([argument, other]).is_err());
+            }
+        }
+        for invalid in [
+            "--msi-purge-user-data=",
+            "--msi-purge-user-data=C:\\data",
+            "--msi-remove-startup=S-1-5-21 extra",
+        ] {
+            assert!(Cli::parse([invalid]).is_err());
+        }
     }
 
     #[test]

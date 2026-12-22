@@ -342,15 +342,15 @@
       Impersonate="no"
       Return="check" />
     <!--
-      This action deliberately impersonates the uninstalling user: Usque's
-      Credential Manager entries and application-data directories are
-      current-user resources. It runs only after explicit opt-in and never
-      during a major upgrade.
+      Both user actions stay impersonated. The installed helper checks the
+      requester's SID, derives folders from that token and runs only the
+      signed sibling for this action. No property supplies a deletion path.
+      Purging requires explicit opt-in and is never part of a major upgrade.
     -->
     <CustomAction
       Id="PurgeUserData"
-      FileRef="UsqueEngineExecutable"
-      ExeCommand='--config &quot;[LocalAppDataFolder]Usque\config.json&quot; --purge-user-data --preferences-directory &quot;[AppDataFolder]io.github.georgexie2333\Usque&quot;'
+      FileRef="UsqueUninstallExecutable"
+      ExeCommand="--msi-purge-user-data=[UserSID]"
       Execute="deferred"
       Impersonate="yes"
       Return="check" />
@@ -360,8 +360,8 @@
     -->
     <CustomAction
       Id="RemoveUserStartupRegistration"
-      FileRef="UsqueGuiExecutable"
-      ExeCommand="--remove-startup"
+      FileRef="UsqueUninstallExecutable"
+      ExeCommand="--msi-remove-startup=[UserSID]"
       Execute="deferred"
       Impersonate="yes"
       Return="ignore" />

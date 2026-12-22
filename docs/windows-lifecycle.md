@@ -518,7 +518,16 @@ failed or cancelled restart request remains visible and does not change the
 uninstall transaction result.
 
 The data-deletion option cannot be undone and does not affect other Windows
-users. Folder deletion retries briefly while an antivirus scanner or the search
+users. Both deferred user actions run through the installed helper with MSI
+impersonation enabled. The helper compares the MSI user SID with the process
+token and refuses service accounts. It resolves the registered installation,
+locks and checks the sibling signer, and waits for that program to finish.
+Opted-in deletion uses the token's local and roaming known folders. No public
+MSI property supplies a filesystem target. The Engine retains its exact-path
+and credential namespace checks. Startup removal uses the runner's existing
+owned-command and shortcut checks.
+
+Folder deletion retries briefly while an antivirus scanner or the search
 indexer holds a file; a credential or folder that still cannot be deleted
 stops the uninstall as before. Leave it unchecked to keep local data for a later reinstall. The
 registered `QuietUninstallString` uses a hidden system PowerShell host to stage
@@ -546,6 +555,13 @@ interface explains this if Repair is selected, and command-line maintenance is
 rejected before `StopServices`. Use the supported
 major-upgrade path, or uninstall and reinstall while leaving the data-deletion
 checkbox off.
+
+If Windows Settings started the interactive helper under another administrator's
+credentials, it asks the current desktop's Explorer to open the verified
+installed helper for that desktop user. Only a new confirmation is requested.
+No removal choice, target, path argument or credentials cross the handoff.
+A second identity mismatch stops the operation. MSI and Burn still request
+their own Windows approvals.
 
 The interactive helper pins the process handles from a Restart Manager
 files-in-use prompt. After the user accepts automatic closure, if MSI reports

@@ -31,6 +31,15 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    println!("cargo:rerun-if-changed=src/windows/desktop.cpp");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .file("src/windows/desktop.cpp")
+        .compile("usque_desktop");
+    for lib in ["shell32", "ole32", "oleaut32", "uuid"] {
+        println!("cargo:rustc-link-lib={lib}");
+    }
     winresource::WindowsResource::new()
         .set("ProductName", "Usque")
         .set("FileDescription", "Usque uninstall")

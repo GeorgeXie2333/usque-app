@@ -29,6 +29,8 @@ mod accessibility;
 mod msi;
 mod restart;
 mod ui;
+mod user_action;
+pub(crate) use user_action::run_user_action;
 const PRODUCT_KEY: &str = r"Software\Usque";
 const PRODUCT_VALUE: &str = "ProductCode";
 const BUNDLE_PROVIDER_KEYS: [&str; 2] = ["Usque.Windows.x64-v2", "Usque.Windows.arm64"];
@@ -109,7 +111,11 @@ pub(crate) fn run_interactive(
     product_code: Option<String>,
     wait_for_pid: Option<u32>,
     origin: Option<(i32, i32)>,
+    desktop_confirmation: bool,
 ) -> Result<i32, UninstallError> {
+    if user_action::hand_off_if_needed(desktop_confirmation)? {
+        return Ok(0);
+    }
     if let Some(parent_pid) = wait_for_pid {
         wait_for_process(parent_pid)?;
     }
