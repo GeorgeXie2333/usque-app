@@ -762,6 +762,15 @@ impl NativeBackend {
         if !matches!(protocol, 6 | 17) {
             return Err(denied("invalid Linux egress protocol"));
         }
+        // An internal resolver may look like a LAN destination to the TUN
+        // gateway. An exact socket lease would otherwise precede the output
+        // guard's DNS drops and turn its virtual address into a physical one.
+        if plan.split_dns
+            && matches!(remote.port(), 53 | 853)
+            && plan.dns_servers.contains(&remote.ip())
+        {
+            return Err(denied("internal Linux resolver cannot use physical DNS"));
+        }
         if matches!(purpose, 9 | 10)
             && (!matches!(
                 phase,
@@ -1957,6 +1966,51 @@ mod tests {
             dns_servers: vec!["9.9.9.9".parse().unwrap()],
         }];
         resources
+    }
+
+    #[test]
+    fn split_resolvers_cannot_obtain_physical_dns_leases_even_on_lan() {
+        use super::super::journal::Phase;
+        let mut plan = hostname_plan();
+        plan.allow_lan = true;
+        plan.split_dns = true;
+        plan.dns_servers = vec!["198.18.0.1".parse().unwrap(), "fd00::1".parse().unwrap()];
+        let mut resources = active_resources(7);
+        resources.physical_interfaces[0]
+            .dns_servers
+            .extend(&plan.dns_servers);
+        let backend = NativeBackend::default();
+        for address in &plan.dns_servers {
+            for port in [53, 853] {
+                for protocol in [6, 17] {
+                    let remote = SocketAddr::new(*address, port);
+                    assert!(
+                        backend
+                            .validate_egress_purpose(
+                                &plan,
+                                &resources,
+                                Phase::Active,
+                                remote,
+                                protocol,
+                                0,
+                            )
+                            .is_err()
+                    );
+                }
+            }
+        }
+        for remote in ["9.9.9.9:53", "9.9.9.9:853"] {
+            backend
+                .validate_egress_purpose(
+                    &plan,
+                    &resources,
+                    Phase::Active,
+                    remote.parse().unwrap(),
+                    6,
+                    0,
+                )
+                .unwrap();
+        }
     }
 
     #[test]

@@ -200,6 +200,11 @@ DHCP renewal (UDP 68 to 67 and 546 to 547) is allowed for root and for the
 `systemd-network`, `dhcpcd` and `_dhcpcd` system users that exist when the
 session starts. Other users cannot use this exception.
 
+LAN and split exclusions do not allow unmarked UDP or TCP traffic to ports
+53 and 853 through the physical interface. This also protects a private
+tunnel resolver while routes are being replaced or recovered. DIRECT DNS
+uses the Agent's scoped socket permissions.
+
 The guard also drops all forwarded IPv4 and IPv6 traffic for the whole
 session, independent of the Kill Switch setting, so routed or bridged guests
 cannot bypass it. Docker, Podman, libvirt and similar container or VM networks
