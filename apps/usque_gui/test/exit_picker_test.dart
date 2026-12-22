@@ -43,6 +43,15 @@ const _proton = ChainProfileSummary(
   port: 443,
 );
 
+const _udpServer = VpnGateServer(
+  id: 'v1:node',
+  ip: '203.0.113.7',
+  hostname: 'node',
+  configSha256: 'sha',
+  countryCode: 'JP',
+  protocol: 'udp',
+);
+
 class _Engine extends WorkflowEngine
     implements VpnGateClient, ChainProfileClient, ProtonVpnClient {
   List<ChainProfileSummary> library = const [_proton, _wireguard];
@@ -52,6 +61,23 @@ class _Engine extends WorkflowEngine
   VpnGateServer? saved;
   int refreshes = 0;
   final nodeRequests = <VpnGateNodeRequest>[];
+  String? rejection;
+
+  @override
+  Future<NetworkSettingsState> saveNetworkSettings(
+    String operationId,
+    String accountId,
+    UsqueProfile values,
+    List<String> changedFields,
+  ) async {
+    if (rejection case final code?) throw EngineException(code, '');
+    return super.saveNetworkSettings(
+      operationId,
+      accountId,
+      values,
+      changedFields,
+    );
+  }
 
   @override
   Future<VpnGateDirectory> listVpnGate({
@@ -291,6 +317,44 @@ void main() {
       );
     }
     expect(_tile(tester, 'exit-gate-JP').enabled, isTrue);
+  });
+
+  testWidgets('a pinned UDP server is blocked with the L4 data plane', (
+    tester,
+  ) async {
+    final engine = _Engine()..saved = _udpServer;
+    final (app, _) = await _open(
+      tester,
+      engine,
+      profile: (profile) => profile.copyWith(
+        dataPlane: DataPlaneMode.l4Proxy,
+        vpnGate: const VpnGateSettings().copyWith(server: _udpServer),
+        chainExit: const ChainExitSettings(source: ChainSource.vpnGate),
+      ),
+    );
+    await _tap(tester, 'exit-side-chain');
+    expect(_tile(tester, 'exit-gate-node').enabled, isFalse);
+    expect(
+      find.descendant(
+        of: _key('exit-gate-node'),
+        matching: find.textContaining(app.strings.chain('requires_connect_ip')),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a rejected choice says so where it was made', (tester) async {
+    final engine = _Engine()..rejection = 'VPN_GATE_SELECTION_STALE';
+    final (app, _) = await _open(
+      tester,
+      engine,
+      profile: _gateCountry,
+      size: const Size(390, 844),
+    );
+    await _tap(tester, 'exit-gate-KR');
+    expect(app.activeProfile.vpnGate.country, 'JP');
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.text(app.strings.get('settings_save_failed')), findsOneWidget);
   });
 
   testWidgets('missing sources offer the one step that adds them', (

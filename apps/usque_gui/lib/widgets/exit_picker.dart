@@ -570,15 +570,20 @@ class _ExitPickerState extends State<_ExitPicker> {
         _ChoiceTile(
           key: const ValueKey('exit-gate-node'),
           leading: CountryFlag(
+    final blocked =
+        node?.requiresUdp == true && profile.dataPlane == DataPlaneMode.l4Proxy;
             countryCode: node?.countryCode,
-            enabled: !locked || active,
+            enabled: !locked && !blocked || active,
           ),
           title: node == null
               ? s.get('gate_saved_server')
               : '${node.countryCode ?? '—'} · ${node.ip}',
-          subtitle: s.get('region_mode_manual'),
+          subtitle: [
+            s.get('region_mode_manual'),
+            if (blocked) s.chain('requires_connect_ip'),
+          ].join(' · '),
           selected: active,
-          onTap: locked || active
+          onTap: locked || blocked || active
               ? null
               : () => _pick(ChainExit.gate(gate.copyWith(enabled: true))),
         ),

@@ -179,7 +179,19 @@ Future<bool> applyExitChoice(
     return false;
   }
   acknowledgeExitChoice(app, base, next);
-  return app.saveNetwork(change.profile, changedFields: change.fields);
+  final previousError = app.lastError;
+  final saved = await app.saveNetwork(
+    change.profile,
+    changedFields: change.fields,
+  );
+  // Home shows a new general error itself. A rejected save has no other
+  // place on phones, where the old exit would just stay selected.
+  if (!saved &&
+      context.mounted &&
+      (app.lastError == null || app.lastError == previousError)) {
+    tell(app.networkSettingsMessage ?? s.get('settings_save_failed'));
+  }
+  return saved;
 }
 
 /// [explainSmart] adds the full explanation of how a region stays on WARP,
