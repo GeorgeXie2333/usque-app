@@ -461,14 +461,21 @@ class _ProxyScreenState extends State<ProxyScreen> {
     final start = socks5 ? 0 : 3;
     final snapshot = widget.controller.snapshot;
     final kind = socks5 ? FrontendKind.socks5 : FrontendKind.http;
-    final runtime = snapshot.frontends
-        .where((item) => item.kind == kind)
-        .firstOrNull
-        ?.phase;
+    final runtime = snapshot.frontendStatus(kind)?.phase;
+    final bound = snapshot.boundListeners(kind);
+    final configured = socks5
+        ? profile.proxy.socksListeners
+        : profile.proxy.httpListeners;
+    final showBound =
+        bound != null &&
+        bound.isNotEmpty &&
+        (_dirty || !enabled || !listEquals(bound, configured));
     final state = FrontendPresentation.of(
       configured: enabled,
       connection: snapshot.phase,
-      runtime: runtime,
+      runtime: runtime == FrontendPhase.active && bound != null && bound.isEmpty
+          ? null
+          : runtime,
     );
     final pill = InlineStatus(
       label: strings.get(state.labelKey),
@@ -514,7 +521,24 @@ class _ProxyScreenState extends State<ProxyScreen> {
           ),
           child: Align(
             alignment: AlignmentDirectional.centerStart,
-            child: pill,
+            child: showBound
+                ? Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      pill,
+                      MonoValue(
+                        key: ValueKey(
+                          socks5
+                              ? 'socks-bound-addresses'
+                              : 'http-bound-addresses',
+                        ),
+                        value: bound.join(', '),
+                      ),
+                    ],
+                  )
+                : pill,
           ),
         ),
         const SizedBox(height: 16),

@@ -1,13 +1,111 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:usque/core/frontend_presentation.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/screens/proxy_screen.dart';
 import 'package:usque/screens/settings_screen.dart';
+import 'package:usque/widgets/common.dart';
+import 'package:usque/widgets/home/home_local_proxies.dart';
 
 import 'ui_workflow_test.dart';
 
 void main() {
+  test('inactive and missing listener observations are distinct', () {
+    const disconnected = EngineSnapshot();
+    expect(disconnected.boundListeners(FrontendKind.http), isNull);
+    const observed = EngineSnapshot(
+      phase: ConnectionPhase.connected,
+      frontends: [
+        FrontendRuntimeStatus(
+          kind: FrontendKind.http,
+          phase: FrontendPhase.error,
+          listeners: ['127.0.0.1:9999'],
+        ),
+        FrontendRuntimeStatus(
+          kind: FrontendKind.socks5,
+          phase: FrontendPhase.degraded,
+          listeners: ['[::1]:1080'],
+        ),
+      ],
+    );
+    expect(observed.boundListeners(FrontendKind.http), isEmpty);
+    expect(observed.boundListeners(FrontendKind.socks5), ['[::1]:1080']);
+  });
+
+  testWidgets(
+    'failed port change shows the bound endpoints and preserves edits',
+    (tester) async {
+      final app = await pumpWorkflow(
+        tester,
+        WorkflowEngine(),
+        section: AppSection.home,
+      );
+      app.sharedNetwork = app.sharedNetwork.copyWith(
+        frontends: app.sharedNetwork.frontends.copyWith(
+          http: true,
+          socks5: true,
+        ),
+        proxy: app.sharedNetwork.proxy.copyWith(
+          httpPort: 8081,
+          socksPort: 1090,
+        ),
+      );
+      app.snapshot = const EngineSnapshot(
+        phase: ConnectionPhase.connected,
+        frontends: [
+          FrontendRuntimeStatus(
+            kind: FrontendKind.http,
+            phase: FrontendPhase.active,
+            listeners: ['127.0.0.1:8080', '[::1]:8080'],
+          ),
+          FrontendRuntimeStatus(
+            kind: FrontendKind.socks5,
+            phase: FrontendPhase.active,
+            listeners: ['127.0.0.1:1080'],
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: Scaffold(body: HomeLocalProxies(controller: app)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final home = tester
+          .widgetList<SelectableText>(find.byType(SelectableText))
+          .map((w) => w.textSpan?.toPlainText() ?? w.data)
+          .toList();
+      expect(home, ['127.0.0.1:8080, [::1]:8080', '127.0.0.1:1080']);
+      app.selectSection(AppSection.proxy);
+      await tester.pumpWidget(
+        workflowHost(app, home: ProxyScreen(controller: app)),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<MonoValue>(
+              find.byKey(const ValueKey('http-bound-addresses')),
+            )
+            .value,
+        '127.0.0.1:8080, [::1]:8080',
+      );
+      expect(
+        tester
+            .widget<MonoValue>(
+              find.byKey(const ValueKey('socks-bound-addresses')),
+            )
+            .value,
+        '127.0.0.1:1080',
+      );
+      expect(find.widgetWithText(TextField, '8081'), findsOneWidget);
+      expect(find.widgetWithText(TextField, '1090'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   for (final platform in [TargetPlatform.windows, TargetPlatform.android]) {
     testWidgets(
       'proxy entry groups switches and preserves unapplied listener edits: ${platform.name}',

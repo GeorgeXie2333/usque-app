@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/frontend_presentation.dart';
 import '../../core/usque_theme.dart';
 import '../../models/app_models.dart';
 import '../../state/app_controller.dart';
@@ -25,12 +26,14 @@ class HomeLocalProxies extends StatelessWidget {
     active: (app) => app.section == AppSection.home,
     selector: (app) {
       final profile = app.activeProfile;
+      final http = app.snapshot.boundListeners(FrontendKind.http);
+      final socks = app.snapshot.boundListeners(FrontendKind.socks5);
       return (
         catalogId: app.strings.catalogId,
-        http: profile.frontends.http,
-        socks: profile.frontends.socks5,
-        httpAddress: profile.proxy.httpListeners.join(', '),
-        socksAddress: profile.proxy.socksListeners.join(', '),
+        http: http?.isNotEmpty ?? profile.frontends.http,
+        socks: socks?.isNotEmpty ?? profile.frontends.socks5,
+        httpAddress: (http ?? profile.proxy.httpListeners).join(', '),
+        socksAddress: (socks ?? profile.proxy.socksListeners).join(', '),
       );
     },
     builder: (context, view) {
