@@ -60,8 +60,14 @@ class ExitRegionSources extends ChangeNotifier {
 
   /// Countries with at least one eligible server, most servers first, then
   /// by local name. [query] matches the local or English name or the code.
-  List<String> rankedCountries(AppStrings strings, {String query = ''}) {
-    final counts = totals();
+  List<String> rankedCountries(AppStrings strings, {String query = ''}) =>
+      rankCountries(strings, totals(), query: query);
+
+  static List<String> rankCountries(
+    AppStrings strings,
+    Map<String, int> counts, {
+    String query = '',
+  }) {
     final q = query.trim().toLowerCase();
     final codes = kIsoCountries
         .where((c) => counts.containsKey(c.code))
@@ -156,14 +162,17 @@ class ExitRegionSources extends ChangeNotifier {
   void _show(VpnGateDirectory directory) {
     _ipv6 = directory.regionIpv6Available;
     gateDownloaded = directory.fetchedAt != null;
-    _gate = {
-      for (final c in directory.countries)
-        if (_countries.contains(c.code) &&
-            c.verifiedCount > 0 &&
-            c.verifiedCount <= c.count)
-          c.code!: c.verifiedCount,
-    };
+    _gate = verifiedGateCountries(directory);
   }
+
+  /// VPN Gate nodes per country that passed a recent test.
+  static Map<String, int> verifiedGateCountries(VpnGateDirectory directory) => {
+    for (final c in directory.countries)
+      if (_countries.contains(c.code) &&
+          c.verifiedCount > 0 &&
+          c.verifiedCount <= c.count)
+        c.code!: c.verifiedCount,
+  };
 
   Future<void> readGate({bool refresh = false}) async {
     if (refreshing || _closed) return;

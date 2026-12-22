@@ -3,6 +3,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/app_strings.dart';
 import '../core/chain_strings.dart';
+import '../core/country_strings.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import 'country_flag.dart';
@@ -30,6 +31,31 @@ class VpnGateNodeIdentity extends StatelessWidget {
   );
 }
 
+/// Any working node of a country.
+class VpnGateCountryIdentity extends StatelessWidget {
+  const VpnGateCountryIdentity({
+    required this.country,
+    required this.strings,
+    super.key,
+  });
+  final String country;
+  final AppStrings strings;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      CountryFlag(countryCode: country),
+      const SizedBox(width: 8),
+      Expanded(
+        child: Text(
+          strings.countryName(country),
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+      ),
+    ],
+  );
+}
+
 class VpnGateSelectionBar extends StatelessWidget {
   const VpnGateSelectionBar({
     required this.strings,
@@ -47,6 +73,7 @@ class VpnGateSelectionBar extends StatelessWidget {
     this.statusLabel,
     this.saveLabel,
     this.blockedReason,
+    this.byCountry = false,
     this.onRefresh,
     this.refreshing = false,
     super.key,
@@ -61,6 +88,9 @@ class VpnGateSelectionBar extends StatelessWidget {
 
   /// Why the enabled draft cannot be applied in the current mode.
   final String? blockedReason;
+
+  /// The page currently offers countries, so an empty draft asks for one.
+  final bool byCountry;
   final VoidCallback? onApply;
   final VoidCallback? onRefresh;
   final bool refreshing;
@@ -90,7 +120,7 @@ class VpnGateSelectionBar extends StatelessWidget {
       validationError: !dirty || !draft.enabled
           ? null
           : !draft.configured
-          ? strings.get('gate_not_selected')
+          ? strings.get(byCountry ? 'region_choose' : 'gate_not_selected')
           : blockedReason,
       statusLabel: error == null && !preparing ? statusLabel : null,
       saveLabel:
@@ -105,7 +135,7 @@ class VpnGateSelectionBar extends StatelessWidget {
               strings.chain('pending_disable'),
               style: theme.textTheme.labelLarge,
             )
-          : draft.enabled && draft.hasSelection
+          : draft.enabled && draft.configured
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -115,7 +145,12 @@ class VpnGateSelectionBar extends StatelessWidget {
                   style: theme.textTheme.labelLarge,
                 ),
                 const SizedBox(height: 2),
-                if (server != null && server!.matches(draft))
+                if (draft.country.isNotEmpty)
+                  VpnGateCountryIdentity(
+                    country: draft.country,
+                    strings: strings,
+                  )
+                else if (server != null && server!.matches(draft))
                   VpnGateNodeIdentity(server: server!)
                 else
                   Text(draft.serverId, style: UsqueTheme.mono(context)),

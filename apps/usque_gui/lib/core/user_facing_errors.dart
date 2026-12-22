@@ -29,6 +29,15 @@ String userFacingError(AppStrings strings, Object error) {
   };
 }
 
+/// A VPN Gate country can run out of nodes, or its list can be unreachable,
+/// before any node is contacted.
+String? gateDirectoryFailure(AppStrings strings, String? failure) =>
+    switch (failure) {
+      'no_nodes' => strings.get('exit_gate_no_nodes'),
+      'directory_unavailable' => strings.get('gate_fetch_error'),
+      _ => null,
+    };
+
 /// A node and WARP can report the same transport code. Only the attempt's
 /// structured evidence can justify recommending changes to either one.
 String userFacingConnectionFailure(
@@ -55,11 +64,7 @@ String userFacingConnectionFailure(
     final reason = chain.failure ?? snapshot.vpnGate.failure;
     final proton = protonGateFailure(strings, reason);
     if (proton != null) return proton;
-    final directory = switch (reason) {
-      'no_nodes' => strings.get('exit_gate_no_nodes'),
-      'directory_unavailable' => strings.get('gate_fetch_error'),
-      _ => null,
-    };
+    final directory = gateDirectoryFailure(strings, reason);
     if (directory != null) return directory;
     if (chain.failureSource == 'proxy_node') {
       return strings.chain(switch (reason) {

@@ -238,6 +238,8 @@ class _ChainProxyScreenState extends State<ChainProxyScreen> {
       return VpnGateChainEditor(
         controller: _app,
         downloadOnFirstVisit: !widget.regionHelper,
+        // A region helper is always one known server.
+        allowCountry: !widget.regionHelper,
         active: widget.active,
         now: widget.now,
         leaveGuardKey: _guard,

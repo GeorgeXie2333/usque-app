@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/chain_scope_presentation.dart';
 import '../core/chain_strings.dart';
 import '../core/proton_strings.dart';
+import '../core/user_facing_errors.dart';
 import '../core/vpn_gate_presentation.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
@@ -254,6 +255,7 @@ class ChainCurrentConnection extends StatelessWidget {
                 title: strings.chain('error'),
                 message:
                     protonGateFailure(strings, failure) ??
+                    gateDirectoryFailure(strings, failure) ??
                     (failure == 'authentication'
                         ? strings.chain('authentication_failed')
                         : strings

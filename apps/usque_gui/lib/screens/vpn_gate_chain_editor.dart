@@ -4,16 +4,20 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/app_strings.dart';
 import '../core/chain_strings.dart';
+import '../core/country_strings.dart';
 import '../core/user_facing_errors.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
 import '../state/exit_choice.dart';
+import '../state/exit_region_sources.dart';
 import '../state/scenario_gate_leases.dart';
 import '../widgets/chain_editor_layout.dart';
 import '../widgets/common.dart';
 import '../widgets/controller_selector.dart';
+import '../widgets/country_flag.dart';
 import '../widgets/desktop_shortcuts.dart';
 import '../widgets/exit_region.dart';
+import '../widgets/tv_text_input.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import '../widgets/vpn_gate_filters.dart';
 import '../widgets/vpn_gate_server_row.dart';
@@ -26,6 +30,7 @@ typedef _GateView = ({
   ChainExitStatus chain,
   bool tcpSupported,
   bool favoritesSupported,
+  bool countrySupported,
   String? networkMessage,
   bool refreshingNetworkSettings,
 });
@@ -43,6 +48,7 @@ class VpnGateChainEditor extends StatefulWidget {
     this.initialEnabled,
     this.onDraftChanged,
     this.downloadOnFirstVisit = true,
+    this.allowCountry = true,
     this.otherPending = false,
     this.draftProfile,
     this.onDraftSelected,
@@ -58,6 +64,9 @@ class VpnGateChainEditor extends StatefulWidget {
   /// The exit-region picker requires an explicit first download. Its parent
   /// can already have been set up using only a Proton account.
   final bool downloadOnFirstVisit;
+
+  /// Offers any working node of a country beside one pinned node.
+  final bool allowCountry;
   final GlobalKey<UnsavedChangesGuardState>? leaveGuardKey;
   final DateTime Function() now;
 
@@ -117,6 +126,16 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
   String _country = 'ALL';
   bool _favoritesOnly = false;
   VpnGateSort _sort = VpnGateSort.status;
+  final _search = TextEditingController();
+
+  /// The view the user opened. Null follows the draft, and offers countries
+  /// before anything is chosen.
+  bool? _countryView;
+  bool get _countrySupported =>
+      widget.allowCountry &&
+      _controller.engineCapabilities?.vpnGateCountry == true;
+  bool get _byCountry =>
+      _countrySupported && (_countryView ?? !_draft.hasSelection);
   String? _nodeOperation, _nodeError;
   String _nodeEpoch = '';
   int _offset = 0, _query = 0;
@@ -260,6 +279,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
     _hourly?.cancel();
     _poll?.cancel();
     _ageTick?.cancel();
+    _search.dispose();
     if (_nodeOperation != null) unawaited(_cancelNode(rebuild: false));
     if (_scenePreparedDraft case final prepared?
         when widget.onRetainPreparedGate != null) {
@@ -460,7 +480,9 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
     final target = _draft;
     final account = _controller.activeProfile.id;
     final intent = _controller.connectionIntent;
-    if ((target.enabled || _sceneDraft && target.hasSelection) &&
+    // A country has no fixed configuration to prepare.
+    if (target.hasSelection &&
+        (target.enabled || _sceneDraft) &&
         !await (_sceneDraft
             ? _prepareSceneSelection(target)
             : _runNode('prepare', target.serverId, target.configSha256))) {
@@ -490,7 +512,9 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       // The parent scene now owns this prepared reference until it is saved or
       // discarded. Releasing it while popping this subpage could collect the
       // chosen configuration before the scene transaction retains it.
-      final lease = _scenePreparedDraft ?? _borrowedReference(target);
+      final lease = target.hasSelection
+          ? _scenePreparedDraft ?? _borrowedReference(target)
+          : null;
       widget.onDraftGateLease?.call(lease);
       _scenePreparedDraft = null;
       widget.onDraftSelected!(
@@ -752,6 +776,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       tcpSupported: controller.engineCapabilities?.vpnGateTcp ?? false,
       favoritesSupported:
           controller.engineCapabilities?.vpnGatePoolFavorites ?? false,
+      countrySupported: _countrySupported,
       networkMessage: controller.networkSettingsMessage,
       refreshingNetworkSettings: controller.networkSettings.refreshing,
     ),
@@ -804,13 +829,14 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
         nodeError: _nodeError,
         saveLabel: _sceneDraft ? strings.get('scenario_choose_exit') : null,
         blockedReason: _modeConflict ? strings.chain('l4') : null,
+        byCountry: _byCountry,
         onCancel: _cancelNode,
         onApply:
             _saving ||
                 _nodeOperation != null ||
                 !_sceneDraft && !_dirty ||
                 !_sceneDraft && snapshot.isTransitional ||
-                _draft.enabled && (!_draft.hasSelection || !supported) ||
+                _draft.enabled && (!_draft.configured || !supported) ||
                 _modeConflict
             ? null
             : _save,
@@ -824,15 +850,18 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       final fetchedAt = _directory.sourceFetchedAt;
       final age = fetchedAt == null ? null : now.difference(fetchedAt);
       final theme = Theme.of(context);
+      final byCountry = _byCountry;
       final slivers = <Widget>[
+        if (_countrySupported) SliverToBoxAdapter(child: _modeSwitch(strings)),
         SliverToBoxAdapter(
           child: FocusTraversalGroup(
             child: ContentSection(
               key: const ValueKey('chain-gate-directory'),
               title: strings.get('gate_servers'),
               gap: 12,
-              subtitle:
-                  '${strings.get('gate_source_metrics')} ${strings.get('gate_tcp_scope')}',
+              subtitle: byCountry
+                  ? strings.get('exit_gate_country_hint')
+                  : '${strings.get('gate_source_metrics')} ${strings.get('gate_tcp_scope')}',
               // Refresh belongs to the list it updates, beside its heading.
               trailing: TextButton.icon(
                 key: const ValueKey('vpn-gate-refresh'),
@@ -875,43 +904,46 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
                       danger: true,
                     ),
                   ),
-                VpnGateFilters(
-                  strings: strings,
-                  favoritesOnly: _favoritesOnly,
-                  favoriteCount: _directory.favoriteCount,
-                  country: _country,
-                  countries: _directory.countries,
-                  onScopeChanged: (favorites) {
-                    setState(() {
-                      _favoritesOnly = favorites;
-                      _country = 'ALL';
-                      _offset = 0;
-                    });
-                    unawaited(_load());
-                  },
-                  onCountryChanged: _saving
-                      ? null
-                      : (country) {
-                          setState(() {
-                            _country = country;
-                            _offset = 0;
-                          });
-                          unawaited(_load());
-                        },
-                  sort: _sort,
-                  onSortChanged: _saving
-                      ? null
-                      : (sort) {
-                          setState(() {
-                            _sort = sort;
-                            _offset = 0;
-                          });
-                          unawaited(_load());
-                        },
-                ),
+                if (byCountry)
+                  ..._countryHeader(strings)
+                else
+                  VpnGateFilters(
+                    strings: strings,
+                    favoritesOnly: _favoritesOnly,
+                    favoriteCount: _directory.favoriteCount,
+                    country: _country,
+                    countries: _directory.countries,
+                    onScopeChanged: (favorites) {
+                      setState(() {
+                        _favoritesOnly = favorites;
+                        _country = 'ALL';
+                        _offset = 0;
+                      });
+                      unawaited(_load());
+                    },
+                    onCountryChanged: _saving
+                        ? null
+                        : (country) {
+                            setState(() {
+                              _country = country;
+                              _offset = 0;
+                            });
+                            unawaited(_load());
+                          },
+                    sort: _sort,
+                    onSortChanged: _saving
+                        ? null
+                        : (sort) {
+                            setState(() {
+                              _sort = sort;
+                              _offset = 0;
+                            });
+                            unawaited(_load());
+                          },
+                  ),
                 if (_loading || refreshing)
                   const LinearProgressIndicator(minHeight: 2),
-                if (_directory.servers.isEmpty && !_loading)
+                if (!byCountry && _directory.servers.isEmpty && !_loading)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 24),
                     child: Text(
@@ -924,70 +956,74 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
             ),
           ),
         ),
-        SliverList.builder(
-          itemCount: _directory.servers.length,
-          findChildIndexCallback: (key) {
-            if (key is! ValueKey<(String, String)>) return null;
-            final index = _directory.servers.indexWhere(
-              (server) => (server.id, server.configSha256) == key.value,
-            );
-            return index < 0 ? null : index;
-          },
-          itemBuilder: (context, index) =>
-              _serverRow(_directory.servers[index], strings),
-        ),
+        if (byCountry)
+          SliverList.list(children: _countryRows(strings))
+        else
+          SliverList.builder(
+            itemCount: _directory.servers.length,
+            findChildIndexCallback: (key) {
+              if (key is! ValueKey<(String, String)>) return null;
+              final index = _directory.servers.indexWhere(
+                (server) => (server.id, server.configSha256) == key.value,
+              );
+              return index < 0 ? null : index;
+            },
+            itemBuilder: (context, index) =>
+                _serverRow(_directory.servers[index], strings),
+          ),
         SliverToBoxAdapter(
           child: PanelStack(
             spacing: 28,
             children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    strings
-                        .get('gate_paging')
-                        .replaceAll(
-                          '{current}',
-                          '${_directory.total == 0 ? 0 : _offset + 1}–${_offset + _directory.servers.length}',
-                        )
-                        .replaceAll('{total}', '${_directory.total}'),
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: strings.get('gate_previous'),
-                        onPressed: _offset == 0 || _loading
-                            ? null
-                            : () {
-                                setState(
-                                  () => _offset = (_offset - 50).clamp(
-                                    0,
-                                    _directory.total,
-                                  ),
-                                );
-                                unawaited(_load());
-                              },
-                        icon: const Icon(LucideIcons.chevronLeft),
-                      ),
-                      IconButton(
-                        tooltip: strings.get('gate_next'),
-                        onPressed:
-                            _offset + _directory.servers.length >=
-                                    _directory.total ||
-                                _loading
-                            ? null
-                            : () {
-                                setState(() => _offset += 50);
-                                unawaited(_load());
-                              },
-                        icon: const Icon(LucideIcons.chevronRight),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+              if (!byCountry)
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      strings
+                          .get('gate_paging')
+                          .replaceAll(
+                            '{current}',
+                            '${_directory.total == 0 ? 0 : _offset + 1}–${_offset + _directory.servers.length}',
+                          )
+                          .replaceAll('{total}', '${_directory.total}'),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: strings.get('gate_previous'),
+                          onPressed: _offset == 0 || _loading
+                              ? null
+                              : () {
+                                  setState(
+                                    () => _offset = (_offset - 50).clamp(
+                                      0,
+                                      _directory.total,
+                                    ),
+                                  );
+                                  unawaited(_load());
+                                },
+                          icon: const Icon(LucideIcons.chevronLeft),
+                        ),
+                        IconButton(
+                          tooltip: strings.get('gate_next'),
+                          onPressed:
+                              _offset + _directory.servers.length >=
+                                      _directory.total ||
+                                  _loading
+                              ? null
+                              : () {
+                                  setState(() => _offset += 50);
+                                  unawaited(_load());
+                                },
+                          icon: const Icon(LucideIcons.chevronRight),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               // Provenance and licensing stay one tap away instead of
               // trailing the list as a second section.
               ContentSection(
@@ -1085,9 +1121,15 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
         dirty: !_accepted && (_dirty || widget.otherPending),
         saving: _saving,
         child: RadioGroup<(String, String)>(
-          groupValue: (_draft.serverId, _draft.configSha256),
+          groupValue: _draft.country.isNotEmpty
+              ? (_countryRow, _draft.country)
+              : (_draft.serverId, _draft.configSha256),
           onChanged: (value) {
             if (value == null || _saving || _nodeOperation != null) {
+              return;
+            }
+            if (value.$1 == _countryRow) {
+              _selectCountry(value.$2);
               return;
             }
             final server = _directory.servers
@@ -1100,6 +1142,111 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       );
     },
   );
+
+  /// Country rows share the page's radio group with the server rows.
+  static const _countryRow = 'country';
+
+  Widget _modeSwitch(AppStrings strings) => Padding(
+    padding: const EdgeInsets.only(bottom: 20),
+    child: LayoutBuilder(
+      builder: (context, constraints) => SegmentedButton<bool>(
+        key: const ValueKey('vpn-gate-mode'),
+        direction:
+            constraints.maxWidth < 320 ||
+                MediaQuery.textScalerOf(context).scale(1) > 1.3
+            ? Axis.vertical
+            : Axis.horizontal,
+        showSelectedIcon: false,
+        segments: [
+          ButtonSegment(
+            value: true,
+            icon: const Icon(LucideIcons.mapPin, size: 18),
+            label: Text(strings.get('region_mode_smart')),
+          ),
+          ButtonSegment(
+            value: false,
+            icon: const Icon(LucideIcons.server, size: 18),
+            label: Text(strings.get('region_mode_manual')),
+          ),
+        ],
+        selected: {_byCountry},
+        onSelectionChanged: _saving
+            ? null
+            : (selection) => setState(() => _countryView = selection.first),
+      ),
+    ),
+  );
+
+  Map<String, int> get _countryCounts =>
+      ExitRegionSources.verifiedGateCountries(_directory);
+
+  List<Widget> _countryHeader(AppStrings strings) => [
+    if (_profile.dataPlane == DataPlaneMode.l4Proxy)
+      HintText(strings.get('gate_udp_l4')),
+    if (_countryCounts.length > 8)
+      Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: tvTextField(
+          key: const ValueKey('vpn-gate-country-search'),
+          controller: _search,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            isDense: true,
+            prefixIcon: const Icon(LucideIcons.search, size: 18),
+            hintText: strings.get('geo_search'),
+          ),
+        ),
+      ),
+  ];
+
+  List<Widget> _countryRows(AppStrings strings) {
+    final counts = _countryCounts;
+    final chosen = _draft.country;
+    final listed = ExitRegionSources.rankCountries(
+      strings,
+      counts,
+      query: _search.text,
+    );
+    if (listed.isEmpty && chosen.isEmpty) {
+      return [
+        if (!_loading && !_ownsRefresh && !_directory.refreshing)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Text(strings.get('gate_empty')),
+          ),
+      ];
+    }
+    return [
+      // A saved country stays visible after its nodes drop off the list.
+      if (chosen.isNotEmpty && !counts.containsKey(chosen))
+        _countryTile(strings, chosen, null),
+      for (final code in listed) _countryTile(strings, code, counts[code]),
+    ];
+  }
+
+  Widget _countryTile(AppStrings strings, String code, int? count) =>
+      RadioListTile<(String, String)>(
+        key: ValueKey('vpn-gate-country-$code'),
+        contentPadding: EdgeInsets.zero,
+        value: (_countryRow, code),
+        enabled: !_saving && _nodeOperation == null,
+        secondary: CountryFlag(countryCode: code),
+        title: Text(strings.countryName(code)),
+        subtitle: Text(
+          count == null
+              ? strings.get('region_none_now')
+              : strings.get('exit_nodes_count').replaceAll('{n}', '$count'),
+        ),
+      );
+
+  void _selectCountry(String code) {
+    if (_draft.country != code) unawaited(_releaseDraft());
+    setState(() {
+      _updateDraft(_draft.copyWith(enabled: true, country: code), null);
+      _saveError = null;
+    });
+  }
+
   Widget _serverRow(VpnGateServer server, AppStrings strings) {
     final selected = server.matches(_draft);
     final enabled = !_saving && _nodeOperation == null;
