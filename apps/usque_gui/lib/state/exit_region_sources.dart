@@ -8,6 +8,9 @@ import '../core/iso_countries.dart';
 import '../models/app_models.dart';
 import 'app_controller.dart';
 
+/// The server a Proton account is set to, by the ID of its library entry.
+typedef ProtonAccount = ({String? serverId, String serverName, int servers});
+
 /// One inventory per editor, shared with its country picker. No individual
 /// server, credential, or previous connection result is needed for the list.
 class ExitRegionSources extends ChangeNotifier {
@@ -34,6 +37,9 @@ class ExitRegionSources extends ChangeNotifier {
 
   /// Library entries of Proton accounts that must sign in again.
   Set<String> protonNeedsLogin = const {};
+
+  /// Proton accounts, also under the IDs of their legacy duplicates.
+  Map<String, ProtonAccount> protonAccounts = const {};
 
   /// Recently tested VPN Gate nodes per country.
   Map<String, int> get gateCountries => _gate;
@@ -152,6 +158,20 @@ class ExitRegionSources extends ChangeNotifier {
             for (final account in accounts.whereType<Map<Object?, Object?>>())
               if (account['needs_login'] == true && account['id'] is String)
                 account['id'] as String,
+        };
+        protonAccounts = {
+          if (accounts is List)
+            for (final account in accounts.whereType<Map<Object?, Object?>>())
+              for (final id in {
+                account['id'],
+                if (account['related_ids'] case final List<Object?> related)
+                  ...related,
+              }.whereType<String>())
+                id: (
+                  serverId: account['server_id'] as String?,
+                  serverName: account['node_name'] as String? ?? '',
+                  servers: account['server_count'] as int? ?? 0,
+                ),
         };
         // The chain summary intentionally prefers a selected account that
         // needs login. Another record for the same user may still be ready.

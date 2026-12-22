@@ -68,6 +68,14 @@ class _Engine extends WorkflowEngine
   Map<String, Object?>? libraryError;
   bool downloaded = true;
   bool protonNeedsLogin = false;
+  bool protonListFails = false;
+
+  /// Servers of the Proton account as (ID, name, country, city).
+  List<(String, String, String, String)> protonServers = const [
+    ('us1', 'US-FREE#1', 'US', 'New York'),
+    ('jp1', 'JP-FREE#1', 'JP', 'Tokyo'),
+    ('jp2', 'JP-FREE#2', 'JP', 'Osaka'),
+  ];
   VpnGateServer? saved;
   int refreshes = 0;
   final nodeRequests = <VpnGateNodeRequest>[];
@@ -134,9 +142,27 @@ class _Engine extends WorkflowEngine
     Uint8List? sensitiveInput,
   }) async => ProtonVpnResult(
     metadata: {
+      if (command['action'] == 'servers') ...{
+        if (protonListFails) 'error': 'invalid_request',
+        'server_total': protonServers.length,
+        'server_revision': 'r1',
+        'server_offset': 0,
+        'servers': [
+          for (final (id, name, country, city) in protonServers)
+            {'id': id, 'name': name, 'country': country, 'city': city},
+        ],
+      },
       'region_counts': <String, Object?>{},
       'profiles': [
-        {'id': 'proton', 'name': 'Account', 'needs_login': protonNeedsLogin},
+        {
+          'id': 'proton',
+          'name': 'Account',
+          'needs_login': protonNeedsLogin,
+          'server_id': null,
+          'node_name': '',
+          'server_count': protonServers.length,
+          'related_ids': ['proton'],
+        },
       ],
     },
   );
@@ -155,6 +181,7 @@ EngineCapabilities _capabilities({bool region = true, bool chain = true}) =>
       chainWireguard: chain,
       chainWarpWireguard: chain,
       chainProtonVpn: chain,
+      protonServerSwitching: chain,
     );
 
 Finder _key(String key) => find.byKey(ValueKey(key));
@@ -281,6 +308,101 @@ void main() {
     expect(_tile(tester, 'exit-chain-wg').selected, isTrue);
     expect(_tile(tester, 'exit-gate-JP').selected, isFalse);
     expect(app.activeProfile.chainSource, ChainSource.wireguardCustom);
+  });
+
+  for (final size in const [Size(1280, 900), Size(390, 844)]) {
+    testWidgets('a Proton server is one search or country away ($size)', (
+      tester,
+    ) async {
+      final engine = _Engine();
+      final (app, open) = await _open(
+        tester,
+        engine,
+        profile: _gateCountry,
+        size: size,
+      );
+      final automatic = app.strings.proton('automatic_server');
+      Finder row(String text) => find.descendant(
+        of: _key('exit-proton-servers-proton'),
+        matching: find.text(text),
+      );
+      expect(row(automatic), findsOneWidget);
+      await _tap(tester, 'exit-proton-servers-proton');
+      expect(_key('exit-chain-wg'), findsNothing);
+      expect(_tile(tester, 'exit-proton-automatic').selected, isTrue);
+      expect(_key('exit-proton-server-jp2'), findsNothing);
+      await _tap(tester, 'exit-proton-country-JP');
+      expect(_key('exit-proton-server-us1'), findsNothing);
+      await _tap(tester, 'exit-proton-server-jp2');
+      ChainExitSettings saved() => engine.storedProfiles.first.chainExit!;
+      expect(
+        (saved().source, saved().profileId, saved().protonServerId),
+        (ChainSource.protonVpn, 'proton', 'jp2'),
+      );
+      expect(app.activeProfile.chainEnabled, isTrue);
+
+      // The row names the choice, and its country is open on return.
+      await open();
+      expect(_tile(tester, 'exit-chain-proton').selected, isTrue);
+      expect(row('JP-FREE#2'), findsOneWidget);
+      await _tap(tester, 'exit-proton-servers-proton');
+      expect(_tile(tester, 'exit-proton-server-jp2').selected, isTrue);
+      await tester.enterText(_key('exit-proton-search'), 'york');
+      await tester.pumpAndSettle();
+      expect(_key('exit-proton-server-jp2'), findsNothing);
+      await _tap(tester, 'exit-proton-server-us1');
+      expect(saved().protonServerId, 'us1');
+
+      // Automatic replaces a server instead of restoring an older one.
+      await open();
+      await _tap(tester, 'exit-proton-servers-proton');
+      await _tap(tester, 'exit-proton-automatic');
+      expect(saved().protonServerId, '');
+      await open();
+      expect(row(automatic), findsOneWidget);
+    });
+  }
+
+  testWidgets('back leaves the Proton servers before the picker', (
+    tester,
+  ) async {
+    final engine = _Engine();
+    await _open(tester, engine, profile: _gateCountry);
+    for (final back in [
+      () => _tap(tester, 'exit-proton-back'),
+      () async {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      },
+    ]) {
+      await _tap(tester, 'exit-proton-servers-proton');
+      expect(_key('exit-proton-automatic'), findsOneWidget);
+      await back();
+      expect(_key('exit-chain-proton'), findsOneWidget);
+    }
+    expect(engine.writes, 0);
+  });
+
+  testWidgets('Proton servers that cannot be offered say why', (tester) async {
+    final engine = _Engine()..protonListFails = true;
+    final (app, open) = await _open(tester, engine, profile: _gateCountry);
+    await _tap(tester, 'exit-proton-servers-proton');
+    expect(find.text(app.strings.proton('invalid_directory')), findsOneWidget);
+    expect(_tile(tester, 'exit-proton-automatic').enabled, isTrue);
+
+    // Without a saved list the editor loads it first.
+    engine.protonServers = const [];
+    await open();
+    await _tap(tester, 'exit-proton-servers-proton');
+    expect(find.byType(ChainProxyScreen), findsOneWidget);
+
+    engine.protonNeedsLogin = true;
+    await open();
+    expect(_tile(tester, 'exit-chain-proton').enabled, isFalse);
+    await tester.tap(_key('exit-proton-servers-proton'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(_key('exit-proton-automatic'), findsNothing);
+    expect(engine.writes, 0);
   });
 
   testWidgets('a pinned node keeps its own row until a country replaces it', (

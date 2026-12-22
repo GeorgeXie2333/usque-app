@@ -1,5 +1,6 @@
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -28,6 +29,7 @@ const _capabilities = EngineCapabilities(
   chainProfileImport: true,
   chainWireguard: true,
   chainProtonVpn: true,
+  protonServerSwitching: true,
 );
 const _node = VpnGateServer(
   id: 'v1:node',
@@ -41,7 +43,43 @@ const _node = VpnGateServer(
 
 /// A fixed public inventory. No helper is contacted and nothing is refreshed.
 class _RegionGoldenEngine extends WorkflowEngine
-    implements VpnGateClient, ChainProfileClient {
+    implements VpnGateClient, ChainProfileClient, ProtonVpnClient {
+  static const _servers = [
+    ('us1', 'US-FREE#12', 'US', 'New York'),
+    ('us2', 'US-FREE#31', 'US', 'Los Angeles'),
+    ('jp1', 'JP-FREE#3', 'JP', 'Tokyo'),
+    ('jp2', 'JP-FREE#8', 'JP', 'Osaka'),
+    ('jp3', 'JP-FREE#21', 'JP', 'Tokyo'),
+    ('de1', 'DE-FREE#5', 'DE', 'Frankfurt'),
+  ];
+
+  @override
+  Future<ProtonVpnResult> protonVpn(
+    Map<String, Object?> command, {
+    Uint8List? sensitiveInput,
+  }) async => ProtonVpnResult(
+    metadata: {
+      if (command['action'] == 'servers') ...{
+        'server_total': _servers.length,
+        'server_revision': 'r1',
+        'server_offset': 0,
+        'servers': [
+          for (final (id, name, country, city) in _servers)
+            {'id': id, 'name': name, 'country': country, 'city': city},
+        ],
+      } else
+        'profiles': [
+          {
+            'id': 'proton',
+            'name': 'Personal',
+            'server_id': 'jp2',
+            'node_name': 'JP-FREE#8',
+            'server_count': _servers.length,
+          },
+        ],
+    },
+  );
+
   @override
   Future<VpnGateDirectory> listVpnGate({
     String? countryCode,
@@ -121,13 +159,16 @@ enum _Scene {
   chainFailedPhone,
   chainPicker,
   chainPickerPhone,
-  chainCountries;
+  chainCountries,
+  protonServers,
+  protonServersPhone;
 
   /// Uses a VPN Gate country instead of a WARP exit region.
   bool get chain => index >= chainHome.index;
 
   /// The first country choice, which starts from the default exit.
   bool get confirms => this == confirm || this == confirmPhone;
+  bool get proton => this == protonServers || this == protonServersPhone;
 }
 
 typedef _Fixture = ({
@@ -243,6 +284,22 @@ const List<_Fixture> _fixtures = [
     dark: true,
     locale: LocalePreference.simplifiedChinese,
     platform: TargetPlatform.linux,
+  ),
+  (
+    name: 'exit_chain_proton_servers_en_light',
+    scene: _Scene.protonServers,
+    size: Size(1100, 900),
+    dark: false,
+    locale: LocalePreference.english,
+    platform: TargetPlatform.linux,
+  ),
+  (
+    name: 'exit_chain_proton_servers_zh_phone',
+    scene: _Scene.protonServersPhone,
+    size: Size(390, 844),
+    dark: true,
+    locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.android,
   ),
 ];
 
@@ -383,7 +440,9 @@ void main() {
               ),
               _Scene.chainHome ||
               _Scene.chainPicker ||
-              _Scene.chainPickerPhone => _chainConnected,
+              _Scene.chainPickerPhone ||
+              _Scene.protonServers ||
+              _Scene.protonServersPhone => _chainConnected,
               _Scene.chainConnectingPhone => const EngineSnapshot(
                 phase: ConnectionPhase.connectingH3,
                 vpnGate: VpnGateStatus(
@@ -453,7 +512,8 @@ void main() {
               );
             }
             if (fixture.scene == _Scene.chainPicker ||
-                fixture.scene == _Scene.chainPickerPhone) {
+                fixture.scene == _Scene.chainPickerPhone ||
+                fixture.scene.proton) {
               await tester.tap(
                 find.byKey(const ValueKey('home-exit-location')),
               );
@@ -461,6 +521,16 @@ void main() {
               // The picker opens on the side in use.
               expect(
                 find.byKey(const ValueKey('exit-chain-wireguard')),
+                findsOneWidget,
+              );
+            }
+            if (fixture.scene.proton) {
+              await tester.tap(
+                find.byKey(const ValueKey('exit-proton-servers-proton')),
+              );
+              await tester.pumpAndSettle();
+              expect(
+                find.byKey(const ValueKey('exit-proton-server-jp2')),
                 findsOneWidget,
               );
             }

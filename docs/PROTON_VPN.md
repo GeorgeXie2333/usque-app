@@ -92,6 +92,9 @@ Android、Windows 和 Linux。
    the requested choice visible for correction or retry and uses the existing
    connection protection/recovery behavior. Refresh, sign-in and account removal
    still require the account to be disconnected.
+   On **Home**, select the exit under the connection status, choose **Chain
+   proxy**, and open the **Server** row under the account to pick from the same
+   list by country or search. One tap applies it, and reconnects while connected.
 7. To connect, select a configured WARP account and a MASQUE mode that supports
    the WireGuard UDP exit; L4 TCP proxy mode cannot provide this exit. Select the
    Proton account, which also turns on chain proxy in the draft, and use **Apply

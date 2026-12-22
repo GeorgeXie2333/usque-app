@@ -8,7 +8,6 @@ import '../core/chain_strings.dart';
 import '../core/country_strings.dart';
 import '../core/proton_strings.dart';
 import '../core/usque_motion.dart';
-import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../screens/chain_proxy_screen.dart';
 import '../screens/exit_region_screen.dart';
@@ -19,8 +18,11 @@ import 'chain_source_icon.dart';
 import 'chain_source_picker.dart';
 import 'common.dart';
 import 'country_flag.dart';
+import 'exit_choice_tile.dart';
+import 'exit_proton_servers.dart';
 import 'exit_region.dart';
 import 'exit_region_explainer.dart';
+import 'proton_vpn_panel.dart' show loadCachedProtonServers;
 import 'tv_text_input.dart';
 import 'usque_dialog.dart';
 
@@ -118,6 +120,13 @@ class _ExitPickerState extends State<_ExitPicker> {
   List<ChainProfileSummary>? _library;
   bool _libraryFailed = false;
 
+  /// The Proton account whose servers are open instead of the exits.
+  ChainProfileSummary? _proton;
+
+  /// Saved server lists by account. Null marks one that cannot be read.
+  final _servers = <String, List<ProtonServer>?>{};
+  final _serverLoads = <String>{};
+
   bool get _regionSupported => app.engineCapabilities?.exitRegion == true;
   bool _available(ChainSource source) =>
       ChainSourcePicker.available(app.engineCapabilities, source);
@@ -125,12 +134,10 @@ class _ExitPickerState extends State<_ExitPicker> {
   @override
   void initState() {
     super.initState();
-    _sources.addListener(_changed);
+    _sources.addListener(_sourcesChanged);
     unawaited(_sources.load());
     unawaited(_loadLibrary());
   }
-
-  void _changed() => setState(() {});
 
   Future<void> _loadLibrary() async {
     if (app.engineCapabilities?.chainProfileImport != true) {
@@ -149,11 +156,84 @@ class _ExitPickerState extends State<_ExitPicker> {
       _library = profiles ?? const [];
       _libraryFailed = profiles == null;
     });
+    _nameServers();
+  }
+
+  void _sourcesChanged() {
+    setState(() {});
+    _nameServers();
+  }
+
+  /// The account names only the server of its last connection. Another choice
+  /// needs the saved list before its row can say which one it is.
+  void _nameServers() {
+    for (final item in _library ?? const <ChainProfileSummary>[]) {
+      final account = _sources.protonAccounts[item.id];
+      final choice = _protonChoice(item);
+      if (account != null &&
+          account.servers > 0 &&
+          choice.isNotEmpty &&
+          choice != account.serverId) {
+        unawaited(_loadServers(item.id));
+      }
+    }
+  }
+
+  Future<void> _loadServers(String id) async {
+    if (_servers[id] != null || !_serverLoads.add(id)) return;
+    List<ProtonServer>? servers;
+    try {
+      final nodes = await loadCachedProtonServers(
+        app,
+        id,
+        isCurrent: () => mounted,
+      );
+      servers = [
+        for (final node in nodes)
+          (
+            id: node['id'] as String,
+            name: node['name'] as String? ?? '',
+            // Proton names the United Kingdom by its reserved code.
+            country: switch ((node['country'] as String? ?? '').toUpperCase()) {
+              'UK' => 'GB',
+              final code => code,
+            },
+            city: node['city'] as String? ?? '',
+          ),
+      ];
+    } on Object {
+      // The list stays unavailable; every other exit still works.
+    }
+    _serverLoads.remove(id);
+    if (mounted) setState(() => _servers[id] = servers);
+  }
+
+  /// The server ID an account connects to; empty for Automatic.
+  String _protonChoice(ChainProfileSummary item) =>
+      ChainExit.savedChain(
+        app.activeProfile,
+        item,
+        app.rememberedChain(item.id),
+      )?.protonServerId ??
+      _sources.protonAccounts[item.id]?.serverId ??
+      '';
+
+  String _protonServerName(AppStrings s, ChainProfileSummary item) {
+    final choice = _protonChoice(item);
+    if (choice.isEmpty) return s.proton('automatic_server');
+    final account = _sources.protonAccounts[item.id];
+    final name = choice == account?.serverId
+        ? account!.serverName
+        : _servers[item.id]
+              ?.where((server) => server.id == choice)
+              .firstOrNull
+              ?.name;
+    return name == null || name.isEmpty ? s.get('gate_saved_server') : name;
   }
 
   @override
   void dispose() {
-    _sources.removeListener(_changed);
+    _sources.removeListener(_sourcesChanged);
     _sources.dispose();
     _search.dispose();
     super.dispose();
@@ -162,18 +242,48 @@ class _ExitPickerState extends State<_ExitPicker> {
   void _pick(Object choice) => Navigator.of(context).pop<Object>(choice);
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: app,
-    builder: (context, _) => _build(context),
+  Widget build(BuildContext context) => PopScope<Object>(
+    // Back leaves the server list first.
+    canPop: _proton == null,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) setState(() => _proton = null);
+    },
+    child: ListenableBuilder(
+      listenable: app,
+      builder: (context, _) => _sized(switch (_proton) {
+        final account? => _protonServers(account),
+        null => _exits(context),
+      }),
+    ),
   );
 
-  Widget _build(BuildContext context) {
+  Widget _protonServers(ChainProfileSummary item) => ExitProtonServers(
+    strings: app.strings,
+    account: item.name,
+    servers: _servers[item.id],
+    failed: _servers.containsKey(item.id) && _servers[item.id] == null,
+    choice: _protonChoice(item),
+    inUse: _inUse(item),
+    onBack: () => setState(() => _proton = null),
+    onChoose: app.networkShortcutsLocked || _blocked(item) != null
+        ? null
+        : (server) => _pick(
+            ChainExit.profile(
+              app.activeProfile,
+              item,
+              remembered: app.rememberedChain(item.id),
+              protonServer: server,
+            ),
+          ),
+  );
+
+  Widget _exits(BuildContext context) {
     final s = app.strings;
     final theme = Theme.of(context);
     final locked = app.networkShortcutsLocked;
     final warp = _side == _Side.warp;
     final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.3;
-    final body = Column(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (widget.inSheet)
@@ -261,7 +371,10 @@ class _ExitPickerState extends State<_ExitPicker> {
           ),
       ],
     );
-    // A fixed height keeps both sides in place under the finger.
+  }
+
+  /// A fixed height keeps both sides in place under the finger.
+  Widget _sized(Widget body) {
     final height = MediaQuery.sizeOf(context).height;
     if (widget.inSheet) {
       return SafeArea(
@@ -375,7 +488,7 @@ class _ExitPickerState extends State<_ExitPicker> {
 
     Widget country(String code, {required String keyPrefix}) {
       final available = (counts[code] ?? 0) > 0;
-      return _ChoiceTile(
+      return ExitChoiceTile(
         key: ValueKey('$keyPrefix-$code'),
         leading: CountryFlag(
           countryCode: code,
@@ -393,7 +506,7 @@ class _ExitPickerState extends State<_ExitPicker> {
     }
 
     final rows = <Widget>[
-      _ChoiceTile(
+      ExitChoiceTile(
         key: const ValueKey('exit-default'),
         leading: const Icon(LucideIcons.globe, size: 20),
         title: s.get('region_mode_off'),
@@ -406,7 +519,7 @@ class _ExitPickerState extends State<_ExitPicker> {
     if (!_regionSupported) return rows;
     if (mode == ExitMode.manual) {
       rows.add(
-        _ChoiceTile(
+        ExitChoiceTile(
           key: const ValueKey('exit-region-manual'),
           leading: const Icon(LucideIcons.server, size: 20),
           title: regionLabel(s, profile.exitRegion),
@@ -499,7 +612,12 @@ class _ExitPickerState extends State<_ExitPicker> {
         else if (_libraryFailed)
           _nothing(s.chain('secure_storage_failed'))
         else ...[
-          for (final item in saved) _savedTile(s, item, chained, locked),
+          for (final item in saved) ...[
+            _savedTile(s, item, locked),
+            if (_sources.protonAccounts[item.id] case final account?
+                when app.engineCapabilities?.protonServerSwitching == true)
+              _protonServerRow(s, item, account, locked),
+          ],
           if (saved.isEmpty)
             LinkRow(
               key: const ValueKey('exit-chain-add'),
@@ -514,27 +632,31 @@ class _ExitPickerState extends State<_ExitPicker> {
     ];
   }
 
-  Widget _savedTile(
-    AppStrings s,
-    ChainProfileSummary item,
-    bool chained,
-    bool locked,
-  ) {
+  bool _inUse(ChainProfileSummary item) {
     final profile = app.activeProfile;
     final exit = profile.chainExit;
-    final selected =
-        chained && exit?.source == item.source && exit?.profileId == item.id;
-    // The same limits as the full editor, named where they apply.
-    final blocked = _sources.protonNeedsLogin.contains(item.id)
-        ? s.proton('needs_login')
-        : item.requiresUdp && profile.dataPlane == DataPlaneMode.l4Proxy
-        ? s.chain('requires_connect_ip')
-        : item.candidates.length > 1 &&
-              app.engineCapabilities?.chainOpenvpnMultiEndpoint != true
-        ? s.chain('multi_endpoint_unavailable')
-        : null;
+    return exitMode(profile) == ExitMode.chain &&
+        exit?.source == item.source &&
+        exit?.profileId == item.id;
+  }
+
+  /// The same limits as the full editor, named where they apply.
+  String? _blocked(ChainProfileSummary item) =>
+      _sources.protonNeedsLogin.contains(item.id)
+      ? app.strings.proton('needs_login')
+      : item.requiresUdp && app.activeProfile.dataPlane == DataPlaneMode.l4Proxy
+      ? app.strings.chain('requires_connect_ip')
+      : item.candidates.length > 1 &&
+            app.engineCapabilities?.chainOpenvpnMultiEndpoint != true
+      ? app.strings.chain('multi_endpoint_unavailable')
+      : null;
+
+  Widget _savedTile(AppStrings s, ChainProfileSummary item, bool locked) {
+    final profile = app.activeProfile;
+    final selected = _inUse(item);
+    final blocked = _blocked(item);
     final enabled = !locked && blocked == null;
-    return _ChoiceTile(
+    return ExitChoiceTile(
       key: ValueKey('exit-chain-${item.id}'),
       leading: ChainSourceIcon(
         source: item.source,
@@ -547,7 +669,8 @@ class _ExitPickerState extends State<_ExitPicker> {
       subtitle: [s.chainSourceLabel(item.source), ?blocked].join(' · '),
       selected: selected,
       // An edited configuration can be applied again.
-      onTap: !enabled || selected && exit?.revision == item.revision
+      onTap:
+          !enabled || selected && profile.chainExit?.revision == item.revision
           ? null
           : () => _pick(
               ChainExit.profile(
@@ -558,6 +681,28 @@ class _ExitPickerState extends State<_ExitPicker> {
             ),
     );
   }
+
+  /// The server of a Proton account, with the way to another one. Without a
+  /// saved list the full editor has to load it first.
+  Widget _protonServerRow(
+    AppStrings s,
+    ChainProfileSummary item,
+    ProtonAccount account,
+    bool locked,
+  ) => ExitLinkTile(
+    key: ValueKey('exit-proton-servers-${item.id}'),
+    title: s.proton(account.servers == 0 ? 'load_servers' : 'selected_server'),
+    value: account.servers == 0 ? null : _protonServerName(s, item),
+    icon: LucideIcons.chevronRightDir,
+    onTap: locked || _blocked(item) != null
+        ? null
+        : account.servers == 0
+        ? () => _pick(_Page.chain)
+        : () {
+            setState(() => _proton = item);
+            unawaited(_loadServers(item.id));
+          },
+  );
 
   List<Widget> _gateRows(AppStrings s, bool chained, bool locked) {
     final profile = app.activeProfile;
@@ -575,7 +720,7 @@ class _ExitPickerState extends State<_ExitPicker> {
     return [
       _heading('VPN Gate', trailing: downloaded ? _refresh(s) : null),
       if (gate.hasSelection)
-        _ChoiceTile(
+        ExitChoiceTile(
           key: const ValueKey('exit-gate-node'),
           leading: CountryFlag(
             countryCode: node?.countryCode,
@@ -601,7 +746,7 @@ class _ExitPickerState extends State<_ExitPicker> {
         if (_sources.gateFailed) _nothing(s.get('gate_fetch_error')),
         if (counts.length > 8) _searchField(s),
         for (final code in _listed(s, counts, inUse))
-          _ChoiceTile(
+          ExitChoiceTile(
             key: ValueKey('exit-gate-$code'),
             leading: CountryFlag(
               countryCode: code,
@@ -624,75 +769,5 @@ class _ExitPickerState extends State<_ExitPicker> {
           ),
       ],
     ];
-  }
-}
-
-/// One mutually exclusive choice with a radio glyph that never relies on
-/// colour alone. A short [value] shares the line with the title, so a long
-/// list of countries stays easy to scan, and wraps below it without room.
-class _ChoiceTile extends StatelessWidget {
-  const _ChoiceTile({
-    required this.leading,
-    required this.title,
-    required this.selected,
-    required this.onTap,
-    this.subtitle,
-    this.value,
-    super.key,
-  });
-
-  final Widget leading;
-  final String title;
-  final String? subtitle;
-  final String? value;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final enabled = onTap != null || selected;
-    return Semantics(
-      inMutuallyExclusiveGroup: true,
-      checked: selected,
-      child: ListTile(
-        selected: selected,
-        enabled: enabled,
-        visualDensity: VisualDensity.compact,
-        contentPadding: const EdgeInsetsDirectional.only(start: 8, end: 8),
-        leading: SizedBox(width: 24, child: Center(child: leading)),
-        title: value == null
-            ? Text(title)
-            : SizedBox(
-                width: double.infinity,
-                child: Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  children: [
-                    Text(title),
-                    Text(
-                      value!,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: enabled
-                            ? theme.colorScheme.onSurfaceVariant
-                            : theme.disabledColor,
-                        fontFeatures: UsqueTheme.tabularFigures,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-        subtitle: subtitle == null ? null : Text(subtitle!),
-        trailing: Icon(
-          selected ? LucideIcons.circleDot : LucideIcons.circle,
-          size: 18,
-          color: selected
-              ? theme.colorScheme.primary
-              : theme.colorScheme.onSurfaceVariant,
-        ),
-        onTap: onTap,
-      ),
-    );
   }
 }

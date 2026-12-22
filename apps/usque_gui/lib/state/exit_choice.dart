@@ -44,30 +44,37 @@ class ChainExit extends ExitChoice {
       );
 
   /// A saved configuration. Choosing it again keeps its endpoint override and
-  /// Proton server: from the settings while it is still the retained one, else
-  /// as [remembered] when another chain replaced it.
+  /// Proton server, unless [protonServer] names another one.
   factory ChainExit.profile(
     UsqueProfile base,
     ChainProfileSummary profile, {
     ChainExitSettings? remembered,
+    String? protonServer,
   }) {
-    final saved = [base.chainExit, remembered].nonNulls
-        .where(
-          (chain) =>
-              chain.source == profile.source && chain.profileId == profile.id,
-        )
-        .firstOrNull;
+    final chain =
+        savedChain(base, profile, remembered) ??
+        ChainExitSettings(source: profile.source, profileId: profile.id);
     return ChainExit(
-      saved != null
-          ? saved.copyWith(enabled: true, revision: profile.revision)
-          : ChainExitSettings(
-              enabled: true,
-              source: profile.source,
-              profileId: profile.id,
-              revision: profile.revision,
-            ),
+      chain.copyWith(
+        enabled: true,
+        revision: profile.revision,
+        protonServerId: protonServer,
+      ),
     );
   }
+
+  /// How [profile] was set last: in the settings while it is still the
+  /// retained chain, else as [remembered] when another chain replaced it.
+  static ChainExitSettings? savedChain(
+    UsqueProfile base,
+    ChainProfileSummary profile,
+    ChainExitSettings? remembered,
+  ) => [base.chainExit, remembered].nonNulls
+      .where(
+        (chain) =>
+            chain.source == profile.source && chain.profileId == profile.id,
+      )
+      .firstOrNull;
 
   final ChainExitSettings chain;
   final VpnGateSettings? gate;
