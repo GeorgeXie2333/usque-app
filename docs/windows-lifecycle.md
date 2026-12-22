@@ -524,7 +524,10 @@ stops the uninstall as before. Leave it unchecked to keep local data for a later
 registered `QuietUninstallString` uses a hidden system PowerShell host to stage
 and verify the helper, then runs its temporary copy with `--quiet`. It keeps
 user data and waits for both Windows Installer and hidden Burn cleanup before
-returning the final failure or reboot-required exit code. Use this registered
+returning the final failure or reboot-required exit code. Interactive and
+quiet copies require a fresh staging directory. The worker resolves both
+the image and the temporary root to account for DOS short names and rejects
+redirected copies and nested staging directories. Use this registered
 command for automation, not `usque-uninstall.exe --quiet` in the install folder.
 Because Windows Installer and Burn retain separate per-machine trust
 boundaries, Windows may request administrator approval for each phase.

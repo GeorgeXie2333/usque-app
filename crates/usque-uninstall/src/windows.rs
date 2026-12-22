@@ -1,6 +1,6 @@
 use crate::{BundleCleanup, BundleSkipReason, UninstallError, UninstallRequest};
 use std::{
-    os::windows::fs::OpenOptionsExt,
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
     ptr,
@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{
     HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
-use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_SZ, RegCloseKey,
@@ -145,7 +145,7 @@ pub(crate) fn run_quiet(
     let current = std::env::current_exe().map_err(|error| {
         UninstallError::Detail(format!("failed to locate this helper: {error}"))
     })?;
-    if !crate::is_temp_relaunch_path(&current, &std::env::temp_dir()) {
+    if !is_staged_helper(&current, &std::env::temp_dir()) {
         return Err(UninstallError::InvalidExecutionContext);
     }
     if let Some(parent_pid) = wait_for_pid {
@@ -177,44 +177,12 @@ pub(crate) fn prepare_quiet_copy(pid: u32, verify_only: bool) -> Result<i32, Uni
         })?;
         return Ok(0);
     }
-    let directory = destination
-        .parent()
-        .ok_or(UninstallError::InvalidExecutionContext)?;
-    // Refuse an existing directory rather than trusting a stale or precreated
-    // PID path. Only remove files that this staging operation created.
-    std::fs::create_dir(directory).map_err(|error| {
-        UninstallError::Detail(format!(
-            "failed to create the quiet helper directory: {error}"
-        ))
-    })?;
-    let mut target = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&destination)
-    {
-        Ok(target) => target,
-        Err(error) => {
-            let _ = std::fs::remove_dir(directory);
-            return Err(UninstallError::Detail(format!(
-                "failed to create the quiet helper: {error}"
-            )));
-        }
-    };
-    let result = std::fs::File::open(&current)
-        .and_then(|mut source| std::io::copy(&mut source, &mut target));
-    drop(target);
-    if let Err(error) = result {
-        // A partially copied helper is never executed. Do not recursively
-        // remove a directory that could contain a file we did not create.
-        let _ = std::fs::remove_file(&destination);
-        let _ = std::fs::remove_dir(directory);
-        return Err(UninstallError::Detail(format!(
-            "failed to stage the quiet helper: {error}"
-        )));
-    }
+    copy_to_new_directory(&current, &destination)?;
     if let Err(error) = verify_same_signer(&current, &destination) {
         let _ = std::fs::remove_file(&destination);
-        let _ = std::fs::remove_dir(directory);
+        if let Some(directory) = destination.parent() {
+            let _ = std::fs::remove_dir(directory);
+        }
         return Err(UninstallError::Detail(format!(
             "quiet uninstall helper verification failed: {error}"
         )));
@@ -222,11 +190,50 @@ pub(crate) fn prepare_quiet_copy(pid: u32, verify_only: bool) -> Result<i32, Uni
     Ok(0)
 }
 
+fn copy_to_new_directory(current: &Path, destination: &Path) -> Result<(), UninstallError> {
+    let directory = destination
+        .parent()
+        .ok_or(UninstallError::InvalidExecutionContext)?;
+    // Refuse an existing directory rather than trusting a stale or precreated
+    // PID path. Only remove files that this staging operation created.
+    std::fs::create_dir(directory).map_err(|error| {
+        UninstallError::Detail(format!(
+            "failed to create the temporary helper directory: {error}"
+        ))
+    })?;
+    let mut target = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+    {
+        Ok(target) => target,
+        Err(error) => {
+            let _ = std::fs::remove_dir(directory);
+            return Err(UninstallError::Detail(format!(
+                "failed to create the temporary helper: {error}"
+            )));
+        }
+    };
+    let result =
+        std::fs::File::open(current).and_then(|mut source| std::io::copy(&mut source, &mut target));
+    drop(target);
+    if let Err(error) = result {
+        // A partially copied helper is never executed. Do not recursively
+        // remove a directory that could contain a file we did not create.
+        let _ = std::fs::remove_file(destination);
+        let _ = std::fs::remove_dir(directory);
+        return Err(UninstallError::Detail(format!(
+            "failed to stage the temporary helper: {error}"
+        )));
+    }
+    Ok(())
+}
+
 fn execute_uninstall(request: UninstallRequest, quiet: bool) -> Result<i32, UninstallError> {
     let current = std::env::current_exe().map_err(|error| {
         UninstallError::Detail(format!("failed to locate this helper: {error}"))
     })?;
-    if !crate::is_temp_relaunch_path(&current, &std::env::temp_dir()) {
+    if !is_staged_helper(&current, &std::env::temp_dir()) {
         return Err(UninstallError::InvalidExecutionContext);
     }
     let bundle = resolve_registered_bundle(&current);
@@ -344,6 +351,27 @@ fn read_registry_string(
     Ok(Some(text))
 }
 
+// Windows PowerShell can expand an 8.3 TEMP alias before starting the
+// worker. Resolve both existing objects through the filesystem. Only the
+// immediate, non-redirected staging directory and exact image are valid.
+fn is_staged_helper(current: &Path, temp: &Path) -> bool {
+    let Some(directory) = current.parent() else {
+        return false;
+    };
+    for path in [directory, current] {
+        let Ok(metadata) = path.symlink_metadata() else {
+            return false;
+        };
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    let (Ok(root), Ok(image)) = (temp.canonicalize(), current.canonicalize()) else {
+        return false;
+    };
+    image.is_file() && crate::is_temp_relaunch_path(&image, &root)
+}
+
 fn relaunch_from_temp_if_needed(
     product_code: Option<&str>,
     origin: Option<(i32, i32)>,
@@ -352,22 +380,11 @@ fn relaunch_from_temp_if_needed(
         UninstallError::Detail(format!("failed to locate this helper: {error}"))
     })?;
     let temp = std::env::temp_dir();
-    if crate::is_temp_relaunch_path(&current, &temp) {
+    if is_staged_helper(&current, &temp) {
         return Ok(None);
     }
     let destination = crate::temp_relaunch_path(&temp, std::process::id());
-    if let Some(parent) = destination.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            UninstallError::Detail(format!(
-                "failed to create a temporary helper directory: {error}"
-            ))
-        })?;
-    }
-    std::fs::copy(&current, &destination).map_err(|error| {
-        UninstallError::Detail(format!(
-            "failed to copy the helper to a temporary directory: {error}"
-        ))
-    })?;
+    copy_to_new_directory(&current, &destination)?;
     let executable_lock = lock_executable(&destination)?;
     verify_same_signer(&current, &destination).map_err(|error| {
         UninstallError::Detail(format!(
@@ -663,11 +680,11 @@ fn sweep_stale_temp_copies(current: &Path) {
         {
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
+        let Ok(metadata) = directory.symlink_metadata() else {
             continue;
         };
         if !metadata.is_dir()
-            || metadata.file_type().is_symlink()
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
             || !metadata
                 .created()
                 .ok()
@@ -758,6 +775,40 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn staged_worker_accepts_equivalent_temp_roots_but_not_nested_or_missing_images() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!("Usque temporary path test {unique}"));
+        let worker = crate::temp_relaunch_path(&temp, std::process::id());
+        let dir = worker.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        assert!(!is_staged_helper(&worker, &temp));
+        std::fs::write(&worker, b"inert").unwrap();
+        assert!(copy_to_new_directory(&std::env::current_exe().unwrap(), &worker).is_err());
+        assert_eq!(std::fs::read(&worker).unwrap(), b"inert");
+        let canonical = worker.canonicalize().unwrap();
+        assert!(is_staged_helper(&canonical, &temp));
+        assert!(!is_staged_helper(&canonical, temp.parent().unwrap()));
+        let long: Vec<_> = temp.as_os_str().encode_wide().chain([0]).collect();
+        let mut short = vec![0u16; 32_768];
+        // SAFETY: the input is nul terminated and the output length is in WCHARs.
+        let count =
+            unsafe { GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) }
+                as usize;
+        if count > 0 && count < short.len() {
+            let alias = PathBuf::from(std::ffi::OsString::from_wide(&short[..count]));
+            assert!(is_staged_helper(&worker, &alias));
+        }
+        std::fs::remove_file(worker.as_path()).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        std::fs::remove_dir(temp).unwrap();
+    }
 
     #[test]
     fn quiet_mode_refuses_to_detach_from_an_installed_path() {

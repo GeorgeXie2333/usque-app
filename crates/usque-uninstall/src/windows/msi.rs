@@ -143,7 +143,7 @@ fn execute(request: UninstallRequest, owner: HWND, shared: &Arc<Shared>) -> Comp
     let Ok(current) = std::env::current_exe() else {
         return failed(2);
     };
-    if !crate::is_temp_relaunch_path(&current, &std::env::temp_dir()) {
+    if !super::is_staged_helper(&current, &std::env::temp_dir()) {
         return failed(5);
     }
     // Resolve and verify Burn before any mutation, because MSI removes its own

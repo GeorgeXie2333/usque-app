@@ -293,8 +293,7 @@ pub fn is_temp_relaunch_path(current_exe: &std::path::Path, temp_root: &std::pat
     };
     file_name == Some(HELPER_FILE_NAME)
         && folder.is_some_and(is_temp_copy_directory_name)
-        && current_exe.starts_with(temp_root)
-        && parent.starts_with(temp_root)
+        && parent.parent() == Some(temp_root)
 }
 
 pub fn temp_relaunch_path(temp_root: &std::path::Path, pid: u32) -> std::path::PathBuf {
@@ -812,6 +811,14 @@ mod tests {
         let temp = Path::new(r"C:\Users\Public\AppData\Local\Temp");
         let copy = temp.join("UsqueUninstall-4242").join("usque-uninstall.exe");
         assert!(is_temp_relaunch_path(&copy, temp));
+        assert!(!is_temp_relaunch_path(
+            &temp_relaunch_path(&temp.join("nested"), 1),
+            temp
+        ));
+        assert!(!is_temp_relaunch_path(
+            &temp_relaunch_path(&temp.with_file_name("TempMore"), 1),
+            temp
+        ));
         assert!(!is_temp_relaunch_path(
             Path::new(r"C:\Program Files\Usque\usque-uninstall.exe"),
             temp
