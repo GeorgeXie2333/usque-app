@@ -232,7 +232,7 @@ async fn provider_handoff_rejects_unapproved_or_malformed_endpoint_changes() {
         let imported = ChainProfileStore::new(&service.profile_dir, service.chain_cipher.as_ref().unwrap().as_ref())
             .import(source, "Synthetic peer", ImportSecrets::new("[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAddress = 10.8.0.2/32\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nEndpoint = 192.0.2.7:51820\nAllowedIPs = 0.0.0.0/0\n".into())).unwrap();
         let (server, prepared) = service
-            .prepare_gate_selection(&Profile {
+            .prepare_gate_node(&Profile {
                 chain_exit: Some(imported.selection()),
                 ..Profile::default()
             })

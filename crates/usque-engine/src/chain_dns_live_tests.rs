@@ -330,7 +330,7 @@ async fn live_wireguard_dns_through_loopback_socks_without_tun() {
         Arc::new(GeoDirectPolicy::disabled()),
         usque_transport::VpnGateStart {
             continuous: false,
-            selected,
+            selected: selected.map(Into::into),
             status: Some(status),
             cancellation: cancel.clone(),
             deadline: Some(tokio::time::Instant::now() + Duration::from_secs(120)),

@@ -443,6 +443,7 @@ impl ControlService {
                 }
                 crate::active_runtime::ActiveRuntime::Proxy(runtime) => {
                     runtime
+                    let selected = crate::macos_runtime::provider_node(selected)?;
                         .runtime
                         .replace_gate(
                             profile,
