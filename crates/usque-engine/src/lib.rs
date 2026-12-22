@@ -1853,6 +1853,15 @@ impl ControlService {
         let mut state = self.state.lock().await;
         if let Some(active) = data_plane.as_mut() {
             let gate = active.runtime.gate_status();
+            #[cfg(windows)]
+            if active.runtime.agent_disconnected()
+                && state.snapshot().kill_switch_state == KillSwitchState::Active
+            {
+                // The configured preference is not evidence of live WFP
+                // protection after losing the Agent. A committed successor
+                // will republish the verified state.
+                state.update_safety_state(KillSwitchState::Error, LockdownState::NotSupported);
+            }
             state.update_endpoint_source(usque_core::EndpointSource::for_profile(
                 &active.profile,
                 active.runtime.health().path().endpoint_family,

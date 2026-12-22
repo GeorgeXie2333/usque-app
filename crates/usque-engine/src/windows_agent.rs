@@ -2818,8 +2818,12 @@ impl WindowsVpnRuntime {
         self.system_proxy.is_some()
     }
 
-    pub(crate) fn requires_agent_reattach(&self) -> bool {
+    pub(crate) fn agent_disconnected(&self) -> bool {
         self.monitor.agent_disconnected()
+    }
+
+    pub(crate) fn requires_agent_reattach(&self) -> bool {
+        self.agent_disconnected()
             && self
                 .system_proxy
                 .as_ref()

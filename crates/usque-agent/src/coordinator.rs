@@ -1153,6 +1153,12 @@ where
                 actual: profile_id,
             });
         }
+        // A retained protected transaction is not proof that a new service
+        // still owns a usable adapter, the original routes or an intact WFP
+        // policy. Check before publishing a new owner or any packet handles.
+        if self.backend.inspect_tunnel(&journal).await? != TunnelInspection::Reattachable {
+            return Err(CoordinatorError::DeviceRecoveryRequired);
+        }
         let adapter =
             journal
                 .adapter_receipt()
@@ -4011,6 +4017,14 @@ mod tests {
             restarted.inspect_startup_tunnel().await.unwrap(),
             TunnelInspection::NeedsRecovery
         );
+        let retained = restarted.state().await;
+        let profile = retained.plan.as_ref().unwrap().profile_id;
+        assert!(matches!(
+            restarted.resume_tunnel(operation, profile, &owner).await,
+            Err(CoordinatorError::DeviceRecoveryRequired)
+        ));
+        assert_eq!(restarted.state().await, retained);
+        assert!(!restarted.packet_session_attached());
         assert!(backend.restored.lock().await.is_empty());
         backend.inspection_fails.store(true, Ordering::Release);
         assert!(restarted.inspect_startup_tunnel().await.is_err());

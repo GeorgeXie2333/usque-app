@@ -167,8 +167,16 @@ the operation and lease epoch. If the pump could not be stopped, a retry on
 an attached pump also requires the exact journal generation at failure.
 Opening or resuming a pump advances that generation.
 
-At startup, missing resources require recovery before reattachment. If no
-Engine returns, the Agent restores Usque network state, changes back to
+When the Agent itself restarts, loss of its adapter is insufficient evidence
+that a protected session ended. The Agent checks the recorded Engine PID,
+process creation time against the pre-reconciliation journal timestamp, user
+SID, installed image path and exit state. A live or unreadable owner delays
+orphan cleanup and is checked again after each grace interval. This grants no
+access. The authenticated pipe still enforces signer and ownership checks.
+The Engine reports protection as unverified on pipe loss. Resume checks the
+native adapter, network configuration and policy before exporting new handles.
+Missing resources require protected replacement or explicit disconnect. When
+no Engine remains, normal recovery restores network state, changes back to
 demand start and exits.
 
 The ordinary and replacement WFP providers identify the same Windows

@@ -685,6 +685,11 @@ impl ActiveRuntime {
         statuses
     }
 
+    #[cfg(windows)]
+    pub(crate) fn agent_disconnected(&self) -> bool {
+        matches!(self, Self::Vpn(runtime) if runtime.agent_disconnected())
+    }
+
     pub(crate) fn requires_agent_reattach(&self) -> bool {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if let Self::Vpn(runtime) = self {
