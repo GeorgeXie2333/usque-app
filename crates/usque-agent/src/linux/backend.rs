@@ -141,12 +141,7 @@ impl Backend for NativeBackend {
                 self.observation.invalidated = false;
                 network::assert_route_ids_available(resources)?;
                 firewall::install(resources, &exclusions(plan))?;
-                self.leases.clear();
-                self.egress_cleanup_uncertain = false;
-                self.reusable_marks.clear();
-                // Each session starts at network generation 1 again; nothing
-                // authorized for a previous session may carry over.
-                self.clear_volatile_authorizations();
+                self.reset_guard_authorizations();
             }
             Step::Tun => {
                 network::assert_route_ids_available(resources)?;
@@ -225,9 +220,7 @@ impl Backend for NativeBackend {
                 firewall::remove(resources)?;
                 self.sockets.clear();
                 self.binding_indices.clear();
-                self.leases.clear();
-                self.clear_volatile_authorizations();
-                self.egress_cleanup_uncertain = false;
+                self.reset_guard_authorizations();
                 self.owned_resources
                     .retain(|r| r.route_table != resources.route_table);
             }
@@ -514,6 +507,16 @@ impl NativeBackend {
         }
         self.clear_volatile_authorizations();
         Ok(())
+    }
+
+    fn reset_guard_authorizations(&mut self) {
+        // Replacement installs the target guard before removing the source,
+        // skipping the usual Protection apply step. Recycled slots belong to
+        // the source's durable watermark and must end with its guard.
+        self.reusable_marks.clear();
+        self.leases.clear();
+        self.egress_cleanup_uncertain = false;
+        self.clear_volatile_authorizations();
     }
 
     fn clear_volatile_authorizations(&mut self) {
@@ -1704,6 +1707,18 @@ mod tests {
         );
         assert_eq!(detail.dns_probe_failures[1].os_errno, Some(2));
         assert!(!serde_json::to_string(&detail).unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn replacement_guard_cannot_inherit_source_mark_slots() {
+        let mut backend = NativeBackend::default();
+        let mut source = Resources::for_operation(uuid::Uuid::new_v4());
+        source.egress_mark_highwater = 2;
+        backend.recycle_mark(&source, source.socket_mark | 2);
+        backend.recycle_mark(&source, source.socket_mark | 1);
+        assert_eq!(backend.take_reusable_egress_mark(), Some(1));
+        backend.reset_guard_authorizations();
+        assert_eq!(backend.take_reusable_egress_mark(), None);
     }
 
     #[test]
