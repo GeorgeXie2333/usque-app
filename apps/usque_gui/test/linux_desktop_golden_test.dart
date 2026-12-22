@@ -909,10 +909,12 @@ void main() {
                     FrontendRuntimeStatus(
                       kind: FrontendKind.socks5,
                       phase: FrontendPhase.active,
+                      listeners: ['127.0.0.1:1080', '[::1]:1080'],
                     ),
                     FrontendRuntimeStatus(
                       kind: FrontendKind.http,
                       phase: FrontendPhase.active,
+                      listeners: ['127.0.0.1:8080', '[::1]:8080'],
                     ),
                   ],
                   exit: const ExitInfo(
