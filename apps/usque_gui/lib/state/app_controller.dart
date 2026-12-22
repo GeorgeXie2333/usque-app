@@ -607,6 +607,58 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  static const _chainChoicesKey = 'exit_chain_choices';
+
+  /// The endpoint and Proton server a configuration had when another chain
+  /// replaced it. The engine stores one chain, so they would be lost. Kept on
+  /// this device and cleared with app data.
+  ChainExitSettings? rememberedChain(String profileId) =>
+      _chainChoices()[profileId];
+
+  Map<String, ChainExitSettings> _chainChoices() {
+    try {
+      final stored = _preferences?.getString(_chainChoicesKey);
+      if (stored == null) return {};
+      return {
+        for (final MapEntry(:key, :value)
+            in (jsonDecode(stored) as Map<String, Object?>).entries)
+          key: ChainExitSettings.fromMap(value! as Map<String, Object?>),
+      };
+    } on Object {
+      return {};
+    }
+  }
+
+  Future<void> _rememberChain(
+    ChainExitSettings? before,
+    ChainExitSettings? after,
+  ) async {
+    final previous = before?.profileId;
+    final current = after?.profileId;
+    if (previous == current) return;
+    final choices = _chainChoices();
+    // The settings hold the current one again.
+    var changed = choices.remove(current) != null;
+    if (previous != null &&
+        (before!.endpointOverride != null || before.protonServerId != null)) {
+      choices.remove(previous);
+      choices[previous] = before.copyWith(enabled: false);
+      if (choices.length > 16) choices.remove(choices.keys.first);
+      changed = true;
+    }
+    if (!changed) return;
+    final encoded = jsonEncode({
+      for (final MapEntry(:key, :value) in choices.entries) key: value.toMap(),
+    });
+    try {
+      await _writePreference(
+        (preferences) => preferences.setString(_chainChoicesKey, encoded),
+      );
+    } on Object {
+      // The chain itself is saved; only this convenience is lost.
+    }
+  }
+
   Future<void> _rememberRegion(String code) async {
     final recent = recentRegions;
     if (recent.isNotEmpty && recent.first == code) return;
@@ -4528,8 +4580,12 @@ class AppController extends ChangeNotifier {
     // Capability checks and rule preparation may have awaited while Quit
     // closed admission. No prepared save may enter the queue after its drain.
     if (!profileWritesAllowed) return false;
+    final replacedChain = activeProfile.chainExit;
     final saved = await networkSettings.save(updated, fields);
     if (saved && !_disposed && generation == _dataGeneration) {
+      if (fields.contains('chain_exit')) {
+        unawaited(_rememberChain(replacedChain, updated.chainExit));
+      }
       if (activeProfile.routing.adsEnabled) {
         unawaited(maintainAdsRules());
       } else {

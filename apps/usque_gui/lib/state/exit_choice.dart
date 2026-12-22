@@ -43,14 +43,22 @@ class ChainExit extends ExitChoice {
         gate: gate,
       );
 
-  /// A saved configuration. Choosing the retained one again keeps its
-  /// endpoint override and Proton server.
-  factory ChainExit.profile(UsqueProfile base, ChainProfileSummary profile) {
-    final saved = base.chainExit;
+  /// A saved configuration. Choosing it again keeps its endpoint override and
+  /// Proton server: from the settings while it is still the retained one, else
+  /// as [remembered] when another chain replaced it.
+  factory ChainExit.profile(
+    UsqueProfile base,
+    ChainProfileSummary profile, {
+    ChainExitSettings? remembered,
+  }) {
+    final saved = [base.chainExit, remembered].nonNulls
+        .where(
+          (chain) =>
+              chain.source == profile.source && chain.profileId == profile.id,
+        )
+        .firstOrNull;
     return ChainExit(
-      saved != null &&
-              saved.source == profile.source &&
-              saved.profileId == profile.id
+      saved != null
           ? saved.copyWith(enabled: true, revision: profile.revision)
           : ChainExitSettings(
               enabled: true,

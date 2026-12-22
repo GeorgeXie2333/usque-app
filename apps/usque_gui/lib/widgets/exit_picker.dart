@@ -549,7 +549,13 @@ class _ExitPickerState extends State<_ExitPicker> {
       // An edited configuration can be applied again.
       onTap: !enabled || selected && exit?.revision == item.revision
           ? null
-          : () => _pick(ChainExit.profile(profile, item)),
+          : () => _pick(
+              ChainExit.profile(
+                profile,
+                item,
+                remembered: app.rememberedChain(item.id),
+              ),
+            ),
     );
   }
 
@@ -564,14 +570,14 @@ class _ExitPickerState extends State<_ExitPicker> {
         ? _sources.savedServer
         : null;
     final downloaded = _sources.gateDownloaded;
+    final blocked =
+        node?.requiresUdp == true && profile.dataPlane == DataPlaneMode.l4Proxy;
     return [
       _heading('VPN Gate', trailing: downloaded ? _refresh(s) : null),
       if (gate.hasSelection)
         _ChoiceTile(
           key: const ValueKey('exit-gate-node'),
           leading: CountryFlag(
-    final blocked =
-        node?.requiresUdp == true && profile.dataPlane == DataPlaneMode.l4Proxy;
             countryCode: node?.countryCode,
             enabled: !locked && !blocked || active,
           ),

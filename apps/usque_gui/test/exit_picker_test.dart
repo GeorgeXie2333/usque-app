@@ -51,6 +51,16 @@ const _udpServer = VpnGateServer(
   countryCode: 'JP',
   protocol: 'udp',
 );
+const _warp = ChainProfileSummary(
+  id: 'warp',
+  revision: 'r1',
+  editRevision: 'e1',
+  name: 'Second WARP',
+  source: ChainSource.warpWireguard,
+  protocol: 'wireguard',
+  host: '192.0.2.3',
+  port: 2408,
+);
 
 class _Engine extends WorkflowEngine
     implements VpnGateClient, ChainProfileClient, ProtonVpnClient {
@@ -143,6 +153,7 @@ EngineCapabilities _capabilities({bool region = true, bool chain = true}) =>
       vpnGateCountry: chain,
       chainProfileImport: chain,
       chainWireguard: chain,
+      chainWarpWireguard: chain,
       chainProtonVpn: chain,
     );
 
@@ -355,6 +366,36 @@ void main() {
     expect(app.activeProfile.vpnGate.country, 'JP');
     expect(find.byType(SnackBar), findsOneWidget);
     expect(find.text(app.strings.get('settings_save_failed')), findsOneWidget);
+  });
+
+  testWidgets('another chain in between keeps a configuration as it was set', (
+    tester,
+  ) async {
+    const customized = ChainExitSettings(
+      enabled: true,
+      source: ChainSource.warpWireguard,
+      profileId: 'warp',
+      revision: 'r0',
+      endpointOverride: ChainEndpoint('198.51.100.9', 500),
+    );
+    final engine = _Engine()..library = const [_warp, _wireguard];
+    final (app, open) = await _open(
+      tester,
+      engine,
+      profile: (profile) => profile.copyWith(chainExit: customized),
+    );
+    await _tap(tester, 'exit-gate-JP');
+    await open();
+    await _tap(tester, 'exit-chain-wg');
+    expect(app.rememberedChain('wg'), isNull);
+    await open();
+    await _tap(tester, 'exit-chain-warp');
+    expect(
+      engine.storedProfiles.first.chainExit,
+      customized.copyWith(revision: 'r1'),
+    );
+    // The settings hold it again; removing the endpoint there is final.
+    expect(app.rememberedChain('warp'), isNull);
   });
 
   testWidgets('missing sources offer the one step that adds them', (

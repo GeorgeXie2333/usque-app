@@ -81,7 +81,8 @@ starting or reconnecting, and the picker then says so.
   countries. **Manage chain proxy** opens the full editor.
 
 Exactly one exit is in effect. Choosing one switches the others off and keeps
-their settings; **Default** never turns a retained chain proxy back on. If the
+their settings, including a configuration's own endpoint or Proton VPN server;
+**Default** never turns a retained chain proxy back on. If the
 saved proxy DNS mode works only with a chain proxy, choosing **Default** changes it to
 DNS through WARP, which the confirmation states. When an exit cannot be reached
 or verified, the Home error offers **Choose another exit** next to **Start
@@ -230,7 +231,7 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
   （按节点数排序，列表较长时可搜索）。需要指定辅助节点或管理来源时，选择**更多选项**。
 - **链式代理**列出已保存的配置和 [VPN Gate](VPN_GATE.md) 国家。**管理链式代理**可打开完整设置页。
 
-同一时间只有一个出口生效。选择一个出口会关闭其他出口，并保留它们的设置；选择**默认**不会重新启用保留的链式代理。
+同一时间只有一个出口生效。选择一个出口会关闭其他出口，并保留它们的设置，包括配置各自的端点或 Proton VPN 服务器；选择**默认**不会重新启用保留的链式代理。
 如果已保存的代理 DNS 方式只适用于链式代理，选择**默认**会改为通过 WARP 解析，确认框会说明这一点。
 出口无法连接或核验失败时，首页错误提示在**开始诊断**旁提供**更换出口**，地区失败时还提供**改用默认出口并重连**。
 Usque 不会自行改用其他国家。
