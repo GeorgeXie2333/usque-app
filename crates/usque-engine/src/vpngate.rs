@@ -17,6 +17,39 @@ pub(crate) struct FetchTask {
     cancellation: CancellationToken,
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn linux_gate_error(reason: GateFailure, underlay: RuntimeHealth) -> ControlServiceError {
+    use usque_transport::TransportError;
+    // A closed OpenVPN transport may be the consequence of a terminal WARP
+    // failure. Preserve it before stopping the chain discards its monitor.
+    if reason.retryable()
+        && let RuntimeHealth::Failed { failure, .. } = underlay
+    {
+        let error =
+            ControlServiceError::Transport(TransportError::UnderlayFailure(Box::new(failure)));
+        if !crate::continuous_connection::retry_network_error(&error) {
+            return error;
+        }
+    }
+    ControlServiceError::Transport(TransportError::VpnGate(reason))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_gate_recovery_allowed(
+    profile: &usque_core::Profile,
+    state: &usque_core::ConnectionSnapshot,
+    failure: Option<GateFailure>,
+) -> bool {
+    profile.frontends.tunnel
+        && profile.kill_switch
+        && profile.vpn_gate.enabled
+        && profile.chain_enabled()
+        && profile.custom_chain().is_none()
+        && state.phase == usque_core::ConnectionPhase::Reconnecting
+        && state.kill_switch_state == usque_core::KillSwitchState::Active
+        && failure.is_some_and(GateFailure::retryable)
+}
+
 impl ControlService {
     pub(crate) fn reset_proton_selection(&self) {
         // Replace the shared handle: an old cancelled worker cannot overwrite
@@ -46,6 +79,8 @@ impl ControlService {
             async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                #[cfg(target_os = "linux")]
+                let mut retained_generation = None;
                 loop {
                     tick.tick().await;
                     let Some(inner) = weak.upgrade() else {
@@ -55,6 +90,13 @@ impl ControlService {
                     let Ok(_mutation) = service.mutation_lock.clone().try_lock_owned() else {
                         continue;
                     };
+                    #[cfg(target_os = "linux")]
+                    if let Ok(failed) = service.stop_failed_gate_locked().await
+                        && let Some(generation) = failed.or(retained_generation.take())
+                    {
+                        retained_generation = service.resume_linux_gate(generation).await;
+                    }
+                    #[cfg(not(target_os = "linux"))]
                     let _ = service.stop_failed_gate_locked().await;
                     #[cfg(target_os = "macos")]
                     service.resume_lost_macos_network().await;
@@ -122,22 +164,84 @@ impl ControlService {
         Ok(())
     }
 
-    pub(crate) async fn stop_failed_gate_locked(&self) -> Result<(), ControlServiceError> {
-        let status = self
+    pub(crate) async fn stop_failed_gate_locked(&self) -> Result<Option<u64>, ControlServiceError> {
+        let failed = self
             .data_plane
             .lock()
             .await
             .as_ref()
             .filter(|active| !active.runtime.failure_retained())
-            .map(|active| active.runtime.gate_status())
-            .filter(|status| status.stage == GateStage::Error);
-        if let Some(status) = status {
-            let error = ControlServiceError::Transport(usque_transport::TransportError::VpnGate(
-                status.failure.unwrap_or(GateFailure::Transport),
-            ));
+            .and_then(|active| {
+                let status = active.runtime.gate_status();
+                if status.stage != GateStage::Error {
+                    return None;
+                }
+                let reason = status.failure.unwrap_or(GateFailure::Transport);
+                #[cfg(target_os = "linux")]
+                if active.profile.vpn_gate.enabled
+                    && let crate::ActiveRuntime::Vpn(vpn) = &active.runtime
+                {
+                    let cause = linux_gate_error(reason, vpn.underlay_monitor().health());
+                    return Some((active.session_generation, status, cause));
+                }
+                let cause = ControlServiceError::Transport(
+                    usque_transport::TransportError::VpnGate(reason),
+                );
+                Some((active.session_generation, status, cause))
+            });
+        if let Some((generation, status, error)) = failed {
             self.stop_gate_connection_locked(status, &error).await?;
+            return Ok(
+                crate::continuous_connection::retry_network_error(&error).then_some(generation)
+            );
         }
-        Ok(())
+        Ok(None)
+    }
+
+    // The initial continuous worker has finished and the failed chain has
+    // stopped both hops. Only its still-owned guard can start a new attempt.
+    // Reuse the applied profile, never a newer draft or a different account.
+    #[cfg(target_os = "linux")]
+    async fn resume_linux_gate(&self, generation: u64) -> Option<u64> {
+        let target = {
+            let active = self.data_plane.lock().await;
+            let active = active.as_ref()?;
+            if active.session_generation != generation
+                || !matches!(active.runtime, crate::ActiveRuntime::Vpn(_))
+                || !active.runtime.failure_retained()
+            {
+                return None;
+            }
+            active.profile.clone()
+        };
+        let cancel = self
+            .continuous_connection
+            .lock()
+            .await
+            .as_ref()?
+            .established_for(target.id)?;
+        {
+            let state = self.state.lock().await;
+            let failure = self.gate_status.borrow().failure;
+            if !linux_gate_recovery_allowed(&target, state.snapshot(), failure) {
+                return None;
+            }
+        }
+        if let Err(error) = self.reconnect_protected_chain(&target, &cancel).await {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            self.mark_connection_error(&error).await;
+            if crate::continuous_connection::retry_network_error(&error) {
+                return self
+                    .data_plane
+                    .lock()
+                    .await
+                    .as_ref()
+                    .map(|active| active.session_generation);
+            }
+        }
+        None
     }
 
     pub(crate) async fn accept_gate_runtime(

@@ -2,6 +2,84 @@
 use super::*;
 use usque_core::storage::ConfigStore;
 
+#[test]
+fn linux_gate_retry_respects_the_original_warp_failure() {
+    use usque_core::{
+        AddressFamily, Transport, TransportFailure, TransportFailureCode as Code, TransportStage,
+    };
+    use usque_transport::{RuntimePath, TransportError};
+    let failed = |failure| RuntimeHealth::Failed {
+        last_path: RuntimePath {
+            transport: Transport::Http3,
+            endpoint_family: AddressFamily::Ipv4,
+            ipv4_available: true,
+            ipv6_available: false,
+        },
+        reconnect_count: 0,
+        message: String::new(),
+        failure,
+    };
+    for code in [
+        Code::AuthenticationFailed,
+        Code::EndpointPinMismatch,
+        Code::SocketProtectionFailed,
+    ] {
+        let cause = TransportFailure::new(code, TransportStage::TlsHandshake);
+        let error = linux_gate_error(GateFailure::Transport, failed(cause.clone()));
+        assert!(!crate::continuous_connection::retry_network_error(&error));
+        assert!(
+            matches!(error, ControlServiceError::Transport(TransportError::UnderlayFailure(f)) if *f == cause)
+        );
+        assert!(matches!(
+            linux_gate_error(GateFailure::Configuration, failed(cause)),
+            ControlServiceError::Transport(TransportError::VpnGate(GateFailure::Configuration))
+        ));
+    }
+    let transient = TransportError::VpnGate(GateFailure::Transport).failure(None, None);
+    let error = linux_gate_error(GateFailure::Transport, failed(transient));
+    assert!(crate::continuous_connection::retry_network_error(&error));
+}
+
+#[test]
+fn linux_gate_recovery_requires_a_retryable_failure_and_active_guard() {
+    use usque_core::{ConnectionPhase, ConnectionSnapshot, KillSwitchState, Profile};
+    let mut profile = Profile {
+        kill_switch: true,
+        ..Profile::default()
+    };
+    profile.frontends.tunnel = true;
+    profile.vpn_gate.enabled = true;
+    let mut state = ConnectionSnapshot {
+        phase: ConnectionPhase::Reconnecting,
+        kill_switch_state: KillSwitchState::Active,
+        ..ConnectionSnapshot::default()
+    };
+    let allowed = |p: &Profile, s: &ConnectionSnapshot| {
+        linux_gate_recovery_allowed(p, s, Some(GateFailure::Transport))
+    };
+    assert!(allowed(&profile, &state));
+    for failure in [
+        None,
+        Some(GateFailure::Certificate),
+        Some(GateFailure::Configuration),
+        Some(GateFailure::Authentication),
+        Some(GateFailure::Cleanup),
+    ] {
+        assert!(!linux_gate_recovery_allowed(&profile, &state, failure));
+    }
+    state.phase = ConnectionPhase::Disconnecting;
+    assert!(!allowed(&profile, &state));
+    state.phase = ConnectionPhase::Reconnecting;
+    state.kill_switch_state = KillSwitchState::Error;
+    assert!(!allowed(&profile, &state));
+    state.kill_switch_state = KillSwitchState::Active;
+    profile.frontends.tunnel = false;
+    assert!(!allowed(&profile, &state));
+    profile.frontends.tunnel = true;
+    profile.disable_chain();
+    assert!(!allowed(&profile, &state));
+}
+
 fn fixture() -> (tempfile::TempDir, ControlService) {
     let directory = tempfile::tempdir().unwrap();
     let service = ControlService::open_with_vault(

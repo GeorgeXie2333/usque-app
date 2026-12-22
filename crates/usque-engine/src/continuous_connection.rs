@@ -16,6 +16,12 @@ impl ConnectionIntent {
     pub(super) fn is_active(&self) -> bool {
         self.enabled && !self.cancellation.is_cancelled()
     }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn established_for(&self, id: Uuid) -> Option<CancellationToken> {
+        (self.is_active() && self.task.is_finished() && self.profile_id == id)
+            .then(|| self.cancellation.clone())
+    }
 }
 
 impl ControlService {
@@ -25,10 +31,7 @@ impl ControlService {
             .lock()
             .await
             .as_ref()
-            .filter(|intent| {
-                intent.is_active() && intent.task.is_finished() && intent.profile_id == id
-            })
-            .map(|intent| intent.cancellation.clone())
+            .and_then(|intent| intent.established_for(id))
     }
 
     #[cfg(target_os = "macos")]
@@ -298,7 +301,7 @@ impl ControlService {
                         let restart_exhausted = std::mem::take(&mut restart_exhausted_recovery);
                         let force_retry = std::mem::take(&mut force_retry_once);
                         match service.stop_failed_gate_locked().await {
-                            Ok(()) => {
+                            Ok(_) => {
                                 let should_retry_session = {
                                     let data_plane = service.data_plane.lock().await;
                                     data_plane.as_ref().is_some_and(|active| {
@@ -438,6 +441,17 @@ mod tests {
         let second = Uuid::new_v4();
         let pending = service.mutation_lock.lock().await;
         service.connect_continuously(first).await.unwrap();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(
+            service
+                .continuous_connection
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .established_for(first)
+                .is_none()
+        );
         service.transfer_continuous_account(first, second).await;
         assert!(service.continuous_requested(first).await);
         drop(pending);
@@ -452,7 +466,16 @@ mod tests {
         service.transfer_continuous_account(first, second).await;
         assert!(service.continuous_requested(second).await);
         assert!(!service.continuous_requested(first).await);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let established = {
+            let owner = service.continuous_connection.lock().await;
+            let intent = owner.as_ref().unwrap();
+            assert!(intent.established_for(first).is_none());
+            intent.established_for(second).unwrap()
+        };
         service.disable_continuous().await;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(established.is_cancelled());
         service.transfer_continuous_account(second, first).await;
         assert!(!service.continuous_enabled().await);
     }
