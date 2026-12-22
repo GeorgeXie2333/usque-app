@@ -8,6 +8,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 struct Transfer {
     skip_raw: bool,
+    /// The saved pool. Files its index already verified are not fetched again.
+    previous: Option<PoolCatalogue>,
     index: Option<(PoolIndex, String)>,
     servers: Option<Vec<u8>>,
     countries: Option<Vec<u8>>,
@@ -219,7 +221,10 @@ impl DirectoryDownloader {
         warp: &dyn WarpCatalogueSource,
         cancel: &CancellationToken,
     ) -> Result<(), DirectoryError> {
-        let mut transfer = Transfer::default();
+        let mut transfer = Transfer {
+            previous: self.store.load_pool().ok().flatten().map(|(p, ..)| p),
+            ..Default::default()
+        };
         let mut complete = self
             .pool_round(primary.as_ref(), false, &mut transfer, cancel)
             .await?;
@@ -260,11 +265,11 @@ impl DirectoryDownloader {
         cancel: &CancellationToken,
     ) -> Result<bool, DirectoryError> {
         if transfer.index.is_none() {
-            let previous = self.store.load_pool().ok().flatten().map(|(p, ..)| p.index);
+            let previous = transfer.previous.as_ref();
             let validate = |bytes: &[u8]| {
                 let index = PoolIndex::parse(bytes)?;
-                if let Some(previous) = &previous {
-                    index.not_older_than(previous)?;
+                if let Some(previous) = previous {
+                    index.not_older_than(&previous.index)?;
                 }
                 Ok(index)
             };
@@ -287,6 +292,14 @@ impl DirectoryDownloader {
         ] {
             if target.is_none() {
                 let descriptor = &index.files[path];
+                if let Some(bytes) = transfer
+                    .previous
+                    .as_ref()
+                    .and_then(|pool| pool.file(path, descriptor))
+                {
+                    *target = Some(bytes.to_vec());
+                    continue;
+                }
                 *target = self
                     .resource(
                         http,

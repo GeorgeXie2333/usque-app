@@ -431,6 +431,58 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_unchanged_pool_only_fetches_its_index_and_renews_the_check_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = CatalogueStore::new(directory.path());
+        store
+            .save_pool(&Fixture::new().pool(), 42, RAW_URL, false)
+            .unwrap();
+        let downloader = DirectoryDownloader::new(store.clone());
+        let http = Arc::new(MockHttp {
+            replies: [(RAW_URL.into(), reply(1, Ok(fixture())))].into(),
+            ..Default::default()
+        });
+        let warp = warp();
+        downloader
+            .refresh(http.clone(), &warp, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(*http.calls.lock().unwrap(), [RAW_URL]);
+        assert_eq!(warp.opens.load(Ordering::SeqCst), 0);
+        let list = store.list(&Default::default()).unwrap();
+        assert_eq!(list.source_server_count, 3);
+        assert!(list.fetched_at_unix_ms.unwrap() > 42);
+
+        // One changed file is fetched; the unchanged one still comes from disk.
+        let mut changed = Fixture::new();
+        changed.edit_servers(|d| d["servers"][0]["score"] = serde_json::json!(8));
+        let servers = format!(
+            "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/{COMMIT}/pool/servers.json"
+        );
+        let http = Arc::new(MockHttp {
+            replies: [
+                (RAW_URL.into(), reply(1, Ok(changed.index))),
+                (servers.clone(), reply(1, Ok(changed.servers))),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        downloader
+            .refresh(http.clone(), &warp, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(*http.calls.lock().unwrap(), [RAW_URL.to_owned(), servers]);
+        assert!(
+            store
+                .list(&Default::default())
+                .unwrap()
+                .servers
+                .iter()
+                .any(|s| s.score == Some(8))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn raw_timeout_then_first_complete_valid_cdn_wins_and_losers_drop() {
         let directory = tempfile::tempdir().unwrap();
         let downloader = DirectoryDownloader::new(CatalogueStore::new(directory.path()));

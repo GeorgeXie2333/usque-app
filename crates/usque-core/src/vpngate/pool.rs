@@ -33,7 +33,7 @@ pub struct PoolMetadata {
     pub in_pool: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct FileDescriptor {
     pub bytes: usize,
     pub sha256: String,
@@ -348,6 +348,16 @@ impl PoolCatalogue {
             countries_json: String::from_utf8(countries.to_vec())
                 .map_err(|_| DirectoryError::InvalidDirectory)?,
         })
+    }
+    /// A refresh often finds the same pool files behind the index. An equal
+    /// descriptor names exactly the bytes that are already saved.
+    pub(super) fn file(&self, path: &str, wanted: &FileDescriptor) -> Option<&[u8]> {
+        let bytes = match path {
+            SERVERS_PATH => self.servers_json.as_bytes(),
+            COUNTRIES_PATH => self.countries_json.as_bytes(),
+            _ => return None,
+        };
+        (self.index.files.get(path) == Some(wanted)).then_some(bytes)
     }
     pub(super) fn selected(&self, selection: &Selection) -> Result<&PoolServer, DirectoryError> {
         self.nodes
