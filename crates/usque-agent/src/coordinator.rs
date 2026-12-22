@@ -247,6 +247,16 @@ pub trait PrivilegedBackend: Send + Sync {
         false
     }
 
+    #[cfg(windows)]
+    async fn set_lan_blocks(
+        &self,
+        _receipt: MutationReceipt,
+        _revision: u64,
+        _networks: Vec<String>,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::Unavailable("Windows LAN blocks".into()))
+    }
+
     /// Read-only verification of the durable resources needed for reattachment.
     async fn inspect_tunnel(
         &self,
@@ -1463,6 +1473,44 @@ where
         Ok(())
     }
 
+    #[cfg(windows)]
+    pub(crate) async fn set_lan_blocks(
+        &self,
+        operation_id: Uuid,
+        generation: u64,
+        revision: u64,
+        networks: Vec<String>,
+        caller: &AuthenticatedCaller,
+    ) -> Result<(), CoordinatorError> {
+        let journal = self.journal.lock().await;
+        ensure_owner(&journal, operation_id, caller)?;
+        ensure_operation_kind(&journal, OperationKind::Tunnel)?;
+        if journal.device.is_some() {
+            self.require_device_owner(caller, None)?;
+        }
+        if journal.generation != generation
+            || !matches!(
+                journal.phase,
+                RecoveryPhase::Prepared | RecoveryPhase::Active
+            )
+            || revision == 0
+            || networks.len() > usque_core::config::MAX_LAN_BLOCKS
+            || !journal.plan.as_ref().is_some_and(|plan| plan.allow_lan)
+        {
+            return Err(CoordinatorError::RecoveryConflict);
+        }
+        self.require_live_packet_session(&journal)?;
+        let step = journal
+            .steps
+            .iter()
+            .find(|s| s.kind == MutationKind::PacketSession && s.state == MutationState::Applied)
+            .ok_or(CoordinatorError::PacketSessionRequired)?;
+        self.backend
+            .set_lan_blocks(step.receipt.clone(), revision, networks)
+            .await?;
+        Ok(())
+    }
+
     pub async fn commit(
         &self,
         operation_id: Uuid,
@@ -2584,6 +2632,8 @@ mod tests {
     #[derive(Default)]
     struct MockBackend {
         pump_exited: AtomicBool,
+        #[cfg(windows)]
+        lan_revisions: Mutex<Vec<u64>>,
         restricted: restricted_tests::DeviceProbe,
         replacement_guard: AtomicBool,
         fail_replacement_apply: AtomicBool,
@@ -2614,6 +2664,18 @@ mod tests {
     impl PrivilegedBackend for MockBackend {
         fn packet_session_live(&self, _: &MutationReceipt) -> bool {
             !self.pump_exited.load(Ordering::Acquire)
+        }
+
+        #[cfg(windows)]
+        async fn set_lan_blocks(
+            &self,
+            receipt: MutationReceipt,
+            revision: u64,
+            _: Vec<String>,
+        ) -> Result<(), BackendError> {
+            assert_eq!(receipt.kind(), MutationKind::PacketSession);
+            self.lan_revisions.lock().await.push(revision);
+            Ok(())
         }
 
         async fn create_restricted_device(
@@ -4298,6 +4360,69 @@ mod tests {
 
     #[tokio::test]
     #[cfg(windows)]
+    async fn lan_blocks_require_the_exact_live_tunnel_generation_and_owner() {
+        let backend = Arc::new(MockBackend::default());
+        let (_directory, agent) = coordinator(Arc::clone(&backend));
+        let operation = Uuid::new_v4();
+        let owner = caller();
+        let mut other = owner.clone();
+        other.process_id += 1;
+        let before = agent
+            .prepare_legacy_fixture(operation, plan(), owner.clone())
+            .await
+            .unwrap();
+        assert!(
+            agent
+                .set_lan_blocks(operation, before.generation, 1, vec![], &owner)
+                .await
+                .is_err()
+        );
+        agent
+            .open_packet_session(operation, MIN_PACKET_RING_CAPACITY, &owner)
+            .await
+            .unwrap();
+        let prepared = agent.state().await;
+        agent
+            .set_lan_blocks(
+                operation,
+                prepared.generation,
+                2,
+                vec!["10.0.0.8/32".into()],
+                &owner,
+            )
+            .await
+            .unwrap();
+        let active = agent.commit(operation, &owner).await.unwrap();
+        for (op, generation, revision, caller) in [
+            (operation, prepared.generation, 3, &owner),
+            (operation, active.generation, 4, &other),
+            (Uuid::new_v4(), active.generation, 5, &owner),
+            (operation, active.generation, 0, &owner),
+        ] {
+            assert!(
+                agent
+                    .set_lan_blocks(op, generation, revision, vec![], caller)
+                    .await
+                    .is_err()
+            );
+        }
+        agent
+            .set_lan_blocks(operation, active.generation, 6, vec![], &owner)
+            .await
+            .unwrap();
+        assert_eq!(agent.state().await, active);
+        backend.pump_exited.store(true, Ordering::Release);
+        assert!(
+            agent
+                .set_lan_blocks(operation, active.generation, 7, vec![], &owner)
+                .await
+                .is_err()
+        );
+        assert_eq!(backend.lan_revisions.lock().await.as_slice(), &[2, 6]);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn numeric_tunnel_without_kill_switch_still_owns_packet_policy_metadata() {
         let backend = Arc::new(MockBackend::default());
         let (_directory, coordinator) = coordinator(Arc::clone(&backend));

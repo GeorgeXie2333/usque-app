@@ -857,9 +857,11 @@ impl ActiveRuntime {
         }
     }
 
-    pub(crate) fn publish_routing_update(
+    pub(crate) async fn publish_routing_update(
         &mut self,
         prepared: PreparedRoutingUpdate,
+        #[cfg(windows)] previous: &Profile,
+        #[cfg(windows)] target: &Profile,
     ) -> Result<(), ControlServiceError> {
         match (self, prepared) {
             #[cfg(target_os = "macos")]
@@ -870,7 +872,12 @@ impl ActiveRuntime {
                 .runtime
                 .publish_routing_update(prepared)
                 .map_err(ControlServiceError::Transport),
-            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            #[cfg(windows)]
+            (Self::Vpn(runtime), PreparedRoutingUpdate::Runtime(prepared)) => runtime
+                .publish_windows_routing(previous, target, prepared)
+                .await
+                .map_err(map_platform_vpn_error),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             (Self::Vpn(runtime), PreparedRoutingUpdate::Runtime(prepared)) => runtime
                 .publish_routing_update(prepared)
                 .map_err(map_platform_vpn_error),

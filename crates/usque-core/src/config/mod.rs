@@ -1105,6 +1105,20 @@ fn invalid_direct_dns_bootstrap(address: IpAddr) -> bool {
     }
 }
 
+/// The OS policy compiler and its privileged validator share these exact
+/// boundaries. Keep the hot address predicate below allocation-free.
+pub const LAN_BYPASS_NETWORKS: [&str; 6] = [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "fc00::/7",
+    "fe80::/10",
+];
+
+/// Cap expansion when a broad block has many narrow direct exceptions.
+pub const MAX_LAN_BLOCKS: usize = 2 * MAX_ROUTING_RULES_PER_KIND;
+
 /// The private and link-local ranges excluded by the Allow LAN setting.
 /// IPv4-mapped IPv6 addresses follow the corresponding IPv4 policy.
 pub fn is_lan_bypass_address(address: IpAddr) -> bool {

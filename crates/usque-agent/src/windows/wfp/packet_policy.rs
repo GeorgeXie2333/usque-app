@@ -35,9 +35,91 @@ fn dns_rules(interface_luid: u64) -> Result<Vec<FilterRule>, WfpError> {
     Ok(rules)
 }
 
+pub(in crate::windows) struct PacketPolicy {
+    session: SessionGuard,
+    revision: u64,
+    lan_keys: Vec<Uuid>,
+}
+
+fn lan_rules(networks: &[String]) -> Result<Vec<FilterRule>, WfpError> {
+    if networks.len() > usque_core::config::MAX_LAN_BLOCKS {
+        return Err(WfpError::RuleCount(networks.len()));
+    }
+    let lan = usque_core::config::LAN_BYPASS_NETWORKS
+        .map(|net| net.parse::<IpNet>().expect("static LAN prefix"));
+    let mut seen = BTreeSet::new();
+    networks
+        .iter()
+        .map(|value| {
+            let net = value
+                .parse::<IpNet>()
+                .map_err(|_| WfpError::UnsafeDynamicTarget)?;
+            if net.to_string() != *value
+                || net.trunc() != net
+                || !lan.iter().any(|root| root.contains(&net))
+                || !seen.insert(net)
+            {
+                return Err(WfpError::UnsafeDynamicTarget);
+            }
+            Ok(FilterRule {
+                name: "Explicit LAN rejection".into(),
+                family: if net.addr().is_ipv4() {
+                    AddressFamily::V4
+                } else {
+                    AddressFamily::V6
+                },
+                action: RuleAction::Block,
+                weight: PACKET_BLOCK_WEIGHT,
+                conditions: vec![ConditionSpec::RemoteNetwork(net)],
+            })
+        })
+        .collect()
+}
+
+impl PacketPolicy {
+    pub(in crate::windows) fn set_lan_blocks(
+        &mut self,
+        revision: u64,
+        networks: &[String],
+    ) -> Result<(), WfpError> {
+        if revision <= self.revision {
+            return Err(WfpError::UnsafeDynamicTarget);
+        }
+        let rules = lan_rules(networks)?;
+        // Fence a delayed request even when the newer transaction aborts.
+        self.revision = revision;
+        let engine = &self.session._engine;
+        let transaction = WfpTransaction::begin(engine)?;
+        for key in &self.lan_keys {
+            // SAFETY: this live dynamic session created exactly these keys.
+            check("FwpmFilterDeleteByKey0", unsafe {
+                FwpmFilterDeleteByKey0(engine.0, &guid_from_uuid(*key))
+            })?;
+        }
+        let mut keys = Vec::with_capacity(rules.len());
+        for (index, rule) in rules.iter().enumerate() {
+            let key = Uuid::new_v4();
+            add_filter(
+                engine,
+                PROVIDER_KEY,
+                SUBLAYER_KEY,
+                key,
+                index,
+                rule,
+                ptr::null_mut(),
+                0,
+            )?;
+            keys.push(key);
+        }
+        transaction.commit()?;
+        self.lan_keys = keys;
+        Ok(())
+    }
+}
+
 pub(in crate::windows) fn apply_packet_policy(
     interface_luid: u64,
-) -> Result<SessionGuard, WfpError> {
+) -> Result<PacketPolicy, WfpError> {
     let rules = dns_rules(interface_luid)?;
     let engine = WfpEngine::open_dynamic()?;
     let transaction = WfpTransaction::begin(&engine)?;
@@ -54,12 +136,41 @@ pub(in crate::windows) fn apply_packet_policy(
         )?;
     }
     transaction.commit()?;
-    Ok(SessionGuard { _engine: engine })
+    Ok(PacketPolicy {
+        session: SessionGuard { _engine: engine },
+        revision: 0,
+        lan_keys: Vec::new(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_policy_only_accepts_canonical_private_denials() {
+        assert!(lan_rules(&[]).unwrap().is_empty());
+        let rules = lan_rules(&["10.1.2.3/32".into(), "fd10::/64".into()]).unwrap();
+        assert_eq!(rules.len(), 2);
+        assert!(rules.iter().all(|r| r.action == RuleAction::Block
+            && r.weight > BYPASS_WEIGHT
+            && r.weight < ALLOW_WEIGHT
+            && matches!(r.conditions.as_slice(), [ConditionSpec::RemoteNetwork(_)])));
+        for invalid in [
+            "0.0.0.0/0",
+            "10.0.0.0/7",
+            "10.0.0.1/24",
+            "127.0.0.1/32",
+            "1.1.1.1/32",
+            "fe00::/8",
+            "::1/128",
+            "10.0.0.1",
+        ] {
+            assert!(lan_rules(&[invalid.into()]).is_err(), "{invalid}");
+        }
+        assert!(lan_rules(&["192.168.1.1/32".into(), "192.168.1.1/32".into()]).is_err());
+        assert!(lan_rules(&vec![String::new(); usque_core::config::MAX_LAN_BLOCKS + 1]).is_err());
+    }
 
     #[test]
     fn plain_dns_is_confined_even_on_a_bypassed_lan_without_blocking_other_ports() {

@@ -57,7 +57,7 @@ mod guard;
 mod packet_policy;
 mod replacement;
 pub use guard::policy_present;
-pub(super) use packet_policy::apply_packet_policy;
+pub(super) use packet_policy::{PacketPolicy, apply_packet_policy};
 pub use replacement::{
     acquire_replacement_control_permit, apply_replacement_guard, plan_replacement_guard,
     replacement_guard_present, restore_replacement_guard,
@@ -507,14 +507,7 @@ fn effective_exclusions(plan: &ValidatedTunnelPlan) -> Result<BTreeSet<IpNet>, W
         .copied()
         .collect::<BTreeSet<_>>();
     if plan.allow_lan {
-        for network in [
-            "10.0.0.0/8",
-            "172.16.0.0/12",
-            "192.168.0.0/16",
-            "169.254.0.0/16",
-            "fc00::/7",
-            "fe80::/10",
-        ] {
+        for network in usque_core::config::LAN_BYPASS_NETWORKS {
             output.insert(
                 network
                     .parse()

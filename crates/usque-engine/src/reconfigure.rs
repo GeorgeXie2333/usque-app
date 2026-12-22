@@ -315,7 +315,17 @@ impl ControlService {
                 ControlServiceError::InvalidRequest("a connected session is required".into())
             })?;
         active.runtime.update_traffic_policy(profile.disable_quic)?;
-        if let Err(error) = active.runtime.publish_routing_update(prepared) {
+        if let Err(error) = active
+            .runtime
+            .publish_routing_update(
+                prepared,
+                #[cfg(windows)]
+                &active.profile,
+                #[cfg(windows)]
+                profile,
+            )
+            .await
+        {
             let _ = active
                 .runtime
                 .update_traffic_policy(active.profile.disable_quic);

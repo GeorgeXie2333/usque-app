@@ -35,12 +35,12 @@ struct BackendInner {
     restricted_removal: Mutex<Option<(Uuid, wintun::AdapterRemovalState)>>,
 }
 
-struct OwnedPump<T, Policy = wfp::SessionGuard> {
+struct OwnedPump<T, Policy = wfp::PacketPolicy> {
     session_id: Uuid,
     ring_capacity: u32,
     pump: T,
     // Drop after the worker joins. A failed stop keeps both resources.
-    _packet_policy: Policy,
+    packet_policy: Policy,
 }
 
 impl<T, Policy> OwnedPump<T, Policy> {
@@ -105,6 +105,7 @@ impl WindowsBackend {
             dynamic_hostname_endpoint_leases: true,
             connected_endpoint_probe_leases: true,
             windows_application_ingress: wfp::connection_policy::exports_available(),
+            windows_lan_blocks: true,
             linux_tun: false,
             nftables_kill_switch: false,
             unix_fd_transfer: false,
@@ -121,6 +122,29 @@ impl PrivilegedBackend for WindowsBackend {
                 .as_ref()
                 .is_some_and(|owned| owned.matches(receipt) && owned.pump.is_live())
         })
+    }
+
+    async fn set_lan_blocks(
+        &self,
+        receipt: MutationReceipt,
+        revision: u64,
+        networks: Vec<String>,
+    ) -> Result<(), BackendError> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut resources = lock_resources(&inner)?;
+            let active = resources
+                .pump
+                .as_mut()
+                .filter(|pump| pump.matches(&receipt) && pump.pump.is_live())
+                .ok_or(BackendError::AdapterIdentity)?;
+            active
+                .packet_policy
+                .set_lan_blocks(revision, &networks)
+                .map_err(wfp_backend_error)
+        })
+        .await
+        .map_err(|_| backend_error("LAN block publication failed"))?
     }
 
     async fn plan_replacement_guard(
@@ -920,7 +944,7 @@ fn start_packet_session(
         session_id,
         ring_capacity,
         pump,
-        _packet_policy: packet_policy,
+        packet_policy,
     });
     Ok(handles)
 }
@@ -1239,7 +1263,7 @@ mod tests {
             session_id: id,
             ring_capacity: 131072,
             pump: 42,
-            _packet_policy: (),
+            packet_policy: (),
         });
         let receipt = |session_id, ring_capacity| MutationReceipt::PacketSession {
             session_id,

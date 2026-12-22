@@ -1914,6 +1914,7 @@ where
                     | agent_request::Payload::AcquireDeviceLease(_)
                     | agent_request::Payload::ReleaseDeviceLease(_)
                     | agent_request::Payload::SetHostnameEndpointCandidates(_)
+                    | agent_request::Payload::SetWindowsLanBlocks(_)
                     | agent_request::Payload::AcquireEndpointProbeLease(_)
                     | agent_request::Payload::ReleaseEndpointProbeLease(_)
             )
@@ -2004,6 +2005,25 @@ where
                         .await
                         .map_err(|error| (request_id.clone(), error))?,
                 )
+            }
+            agent_request::Payload::SetWindowsLanBlocks(request) => {
+                let operation = parse_operation_id(&request.operation_id)
+                    .map_err(|error| (request_id.clone(), error))?;
+                let caller = caller.clone();
+                self.mutate(MutationPolicy::Forward, move |coordinator| async move {
+                    coordinator
+                        .set_lan_blocks(
+                            operation,
+                            request.expected_journal_generation,
+                            request.revision,
+                            request.networks,
+                            &caller,
+                        )
+                        .await
+                })
+                .await
+                .map_err(|error| (request_id.clone(), ServiceError::Lifecycle(error)))?;
+                agent_response::Payload::Empty(agent_v1::Empty {})
             }
             agent_request::Payload::SetPresetEndpointCandidates(request) => {
                 self.set_preset_endpoint_candidates(request, caller)
@@ -5596,6 +5616,7 @@ mod tests {
                 dynamic_hostname_endpoint_leases: false,
                 connected_endpoint_probe_leases: false,
                 windows_application_ingress: false,
+                windows_lan_blocks: false,
             },
         ));
         let pipe_name = format!("{AGENT_PIPE_NAME}.test-{}", Uuid::new_v4());

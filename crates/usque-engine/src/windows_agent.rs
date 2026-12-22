@@ -99,6 +99,7 @@ const AUTOMATIC_RECOVERY_ATTEMPT_LIMIT: u32 = 3;
 mod admission;
 mod application;
 mod device_owner;
+mod lan_blocks;
 mod packet_pump;
 mod replacement;
 use packet_pump::start_packet_pumps;
@@ -2511,6 +2512,9 @@ impl WindowsVpnRuntime {
                 .await?;
             let mapping = Arc::new(PacketSessionMapping::attach(handles)?);
             self.mapping = Some(mapping.clone());
+            self.agent
+                .install_lan_blocks(self.operation_id, profile)
+                .await?;
             self.cancellation = self.lifetime.child_token();
             self.pump_failure_tx.send_replace(None);
             self.monitor.tunnel = tunnel.monitor();
@@ -3247,6 +3251,15 @@ async fn bind_agent_session(
         }
     };
 
+    if let Err(error) = agent.install_lan_blocks(operation_id, profile).await {
+        mapping.signal_shutdown();
+        tunnel.detach_tun();
+        if resuming {
+            let _ = agent.close_packet_session(operation_id).await;
+        }
+        let error = fail_startup(&agent, operation_id, resuming, "LAN_POLICY_FAILED", error).await;
+        return Err((tunnel, error));
+    }
     let lifetime = CancellationToken::new();
     let cancellation = lifetime.child_token();
     let (pump_failure_tx, pump_failure) = watch::channel(None);
@@ -5367,6 +5380,8 @@ fn platform_state_clean(state: &AgentState) -> bool {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WindowsVpnError {
+    #[error("Windows LAN rejection rules could not be installed for this session")]
+    LanPolicy,
     #[error("Windows application routing could not be confirmed for this session")]
     ApplicationIngress,
     #[error(
