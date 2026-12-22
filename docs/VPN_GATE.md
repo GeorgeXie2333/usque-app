@@ -85,11 +85,18 @@ If a round finds no server, a continuous connection starts another one at least
 When an established server drops while WARP still works, Usque switches to the
 next server inside the running session. Proxied traffic stays blocked in the
 meantime. A full round of servers that fail, or drop again right away, ends the
-connection as a terminal failure. Two platforms keep their own recovery instead
-of switching in place: the macOS system VPN, whose packet session ends together
-with the server, and Android, where session recovery reconnects and then chooses
-the next server. On Linux, a system VPN protected by the Kill Switch retries
-under that protection. A selected server is never replaced by another one.
+connection as a terminal failure. A selected server is never replaced by
+another one.
+
+A system VPN does not switch in place on every platform:
+
+- macOS: its packet session ends together with the server, so the existing
+  recovery applies.
+- Android: session recovery reconnects and then chooses the next server.
+- Linux with the Kill Switch: the connection keeps retrying behind that
+  protection. Without it, the connection ends and ordinary networking returns,
+  because switching would block the whole device until a server connects.
+  Connecting again skips the server that was lost.
 
 A terminal VPN Gate failure disconnects the whole chain. On Android, ordinary
 network access resumes after the VPN ends unless system blocking is enabled.

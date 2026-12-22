@@ -427,6 +427,48 @@ async fn only_a_lost_country_node_is_replaced() {
     );
 }
 
+/// Replacing the node of a Linux system VPN blocks the whole device until one
+/// connects, which only the Kill Switch allows.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_system_vpn_without_the_kill_switch_ends_instead_of_staying_blocked() {
+    use usque_core::vpngate::GateFailureSource;
+    for kill_switch in [false, true] {
+        let (_directory, service, _) = country_session().await;
+        with_harness(&service, |runtime| runtime.vpn = true).await;
+        {
+            let mut active = service.data_plane.lock().await;
+            let profile = &mut active.as_mut().unwrap().profile;
+            profile.frontends.tunnel = true;
+            profile.kill_switch = kill_switch;
+        }
+        lose_node(&service, GateFailureSource::ProxyNode).await;
+        let lost = service
+            .data_plane
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .lost_country_node();
+        assert_eq!(lost, kill_switch);
+        if !kill_switch {
+            service
+                .replace_lost_country_node(&mut Default::default())
+                .await;
+            assert_eq!(
+                with_harness(&service, |runtime| runtime.gate_replace_count).await,
+                0
+            );
+            service.stop_failed_gate_locked().await.unwrap();
+            assert!(service.data_plane.lock().await.is_none());
+            assert_eq!(
+                service.status_snapshot().await.phase,
+                ConnectionPhase::Error
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_country_without_a_working_replacement_ends_like_any_failed_chain() {
     use usque_core::vpngate::GateFailureSource;

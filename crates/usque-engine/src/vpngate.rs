@@ -75,7 +75,14 @@ impl crate::ActiveDataPlane {
     /// The node of a VPN Gate country is gone while WARP still works, so
     /// another node can take over inside this session. macOS abandons its
     /// packet session together with the node and keeps its own recovery.
+    /// Linux can only replace a system VPN behind a guard that blocks the
+    /// whole device until a node connects. Without the Kill Switch nobody asked
+    /// for that, so the session ends and ordinary networking returns.
     pub(crate) fn lost_country_node(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.runtime.is_vpn() && !self.profile.kill_switch {
+            return false;
+        }
         #[cfg(target_os = "macos")]
         if self.runtime.is_vpn() {
             return false;
