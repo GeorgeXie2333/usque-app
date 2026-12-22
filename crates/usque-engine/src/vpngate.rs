@@ -50,6 +50,50 @@ fn linux_gate_recovery_allowed(
         && failure.is_some_and(GateFailure::retryable)
 }
 
+/// Nodes that connect and drop again belong to one round. A full round of them
+/// ends the connection exactly like a round in which no node connected.
+#[derive(Default)]
+pub(crate) struct NodeSwitches {
+    last: Option<std::time::Instant>,
+    count: usize,
+}
+impl NodeSwitches {
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .last
+            .is_none_or(|last| now.duration_since(last) >= country::ROUND_INTERVAL)
+        {
+            self.count = 0;
+        }
+        self.last = Some(now);
+        self.count += 1;
+        self.count <= country::MAX_ATTEMPTS
+    }
+}
+
+impl crate::ActiveDataPlane {
+    /// The node of a VPN Gate country is gone while WARP still works, so
+    /// another node can take over inside this session. macOS abandons its
+    /// packet session together with the node and keeps its own recovery.
+    pub(crate) fn lost_country_node(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.runtime.is_vpn() {
+            return false;
+        }
+        if self.profile.vpn_gate.country.is_none()
+            || !self.profile.chain_enabled()
+            || self.profile.custom_chain().is_some()
+            || self.runtime.failure_retained()
+        {
+            return false;
+        }
+        let status = self.runtime.gate_status();
+        status.stage == GateStage::Error
+            && status.failure == Some(GateFailure::Transport)
+            && status.failure_source == Some(GateFailureSource::ProxyNode)
+    }
+}
+
 impl ControlService {
     /// A new user connection picks its exit again instead of returning to the
     /// node or server its predecessor used.
@@ -82,6 +126,7 @@ impl ControlService {
             async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut switches = NodeSwitches::default();
                 #[cfg(target_os = "linux")]
                 let mut retained_generation = None;
                 loop {
@@ -93,6 +138,7 @@ impl ControlService {
                     let Ok(_mutation) = service.mutation_lock.clone().try_lock_owned() else {
                         continue;
                     };
+                    service.replace_lost_country_node(&mut switches).await;
                     #[cfg(target_os = "linux")]
                     if let Ok(failed) = service.stop_failed_gate_locked().await
                         && let Some(generation) = failed.or(retained_generation.take())
@@ -107,6 +153,62 @@ impl ControlService {
             },
         )));
     }
+    /// Called with lifecycle ownership. Switch an established session to the
+    /// next node of its country the way a user would switch nodes: the final
+    /// exit stays blocked until a node is admitted, and a failed replacement
+    /// has already stopped the chain when this returns. Everything that is not
+    /// eligible is left to the caller's normal failure path.
+    pub(crate) async fn replace_lost_country_node(&self, switches: &mut NodeSwitches) {
+        let cancel = self.gate_startup_cancel.lock().await.clone();
+        // A user stop cancels this signal before it waits for the lifecycle.
+        if cancel.is_cancelled() {
+            return;
+        }
+        let Some(profile) = self
+            .data_plane
+            .lock()
+            .await
+            .as_ref()
+            .filter(|active| active.lost_country_node())
+            .map(|active| active.profile.clone())
+        else {
+            return;
+        };
+        // The Linux guard has an owner that keeps retrying until it succeeds.
+        // It selects the next node itself through the shared node history.
+        #[cfg(target_os = "linux")]
+        if profile.frontends.tunnel
+            && profile.kill_switch
+            && self
+                .continuous_connection
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|session| session.established_for(profile.id).is_some())
+        {
+            return;
+        }
+        if !switches.admit(std::time::Instant::now()) {
+            return;
+        }
+        if self
+            .hot_replace_gate_with_cancellation(&profile, &cancel)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        self.apply_hot_profile_state(&profile).await;
+        let generation = self
+            .data_plane
+            .lock()
+            .await
+            .as_ref()
+            .map(|active| active.session_generation);
+        self.publish_settings_runtime(Some(profile), generation)
+            .await;
+    }
+
     /// Called with lifecycle ownership. Preserve the selected target and error,
     /// but release the entire failed session through the usual disconnect path.
     pub(crate) async fn stop_gate_connection_locked(
@@ -411,6 +513,17 @@ impl ControlService {
                     .map_err(crate::macos_agent_runtime::map_error),
                 #[cfg(test)]
                 crate::active_runtime::ActiveRuntime::Harness(runtime) => {
+                    if runtime.hold_gate_replace {
+                        startup_cancel.cancelled().await;
+                        return Err(ControlServiceError::Transport(
+                            usque_transport::TransportError::TunnelClosed,
+                        ));
+                    }
+                    if let Some(reason) = runtime.fail_gate_replace {
+                        return Err(ControlServiceError::Transport(
+                            usque_transport::TransportError::VpnGate(reason),
+                        ));
+                    }
                     runtime.replace_gate(profile);
                     self.gate_status.send_replace(runtime.gate_status.clone());
                     Ok(())

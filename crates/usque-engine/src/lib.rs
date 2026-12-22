@@ -1854,7 +1854,15 @@ impl ControlService {
         let mut data_plane = self.data_plane.lock().await;
         let mut state = self.state.lock().await;
         if let Some(active) = data_plane.as_mut() {
-            let gate = active.runtime.gate_status();
+            let mut gate = active.runtime.gate_status();
+            // The gate supervisor replaces this node; the chain has not failed.
+            let switching_node = active.lost_country_node();
+            if switching_node {
+                gate.stage = usque_core::vpngate::GateStage::Reconnecting;
+                gate.failure = None;
+                gate.failure_source = None;
+                gate.network = None;
+            }
             #[cfg(windows)]
             if active.runtime.agent_disconnected()
                 && state.snapshot().kill_switch_state == KillSwitchState::Active
@@ -1881,7 +1889,22 @@ impl ControlService {
                 && active.session_generation
                     != self.superseded_session_generation.load(Ordering::Acquire)
             {
-                match active.runtime.health() {
+                let health = match active.runtime.health() {
+                    RuntimeHealth::Failed {
+                        last_path,
+                        reconnect_count,
+                        message,
+                        failure,
+                    } if switching_node => RuntimeHealth::Reconnecting {
+                        last_path,
+                        attempt: 1,
+                        reconnect_count,
+                        reason: message,
+                        failure,
+                    },
+                    health => health,
+                };
+                match health {
                     RuntimeHealth::Connected { path, .. }
                         if matches!(
                             state.snapshot().phase,
