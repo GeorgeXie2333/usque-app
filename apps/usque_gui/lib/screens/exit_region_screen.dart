@@ -9,6 +9,7 @@ import '../core/country_strings.dart';
 import '../core/proton_strings.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import '../state/exit_region_sources.dart';
 import '../state/scenario_gate_leases.dart';
 import '../widgets/common.dart';
@@ -381,33 +382,18 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
   bool _current(Object? intent) =>
       mounted &&
       (_scene ||
-          (app.activeProfile.id == _base.id &&
-              app.connectionIntent == intent &&
-              app.activeProfile.exitRegion == _saved &&
-              app.activeProfile.chainExit == _base.chainExit &&
-              app.activeProfile.vpnGate == _base.vpnGate &&
-              app.activeProfile.dataPlane == _base.dataPlane &&
-              app.activeProfile.transport == _base.transport &&
-              app.activeProfile.masqueConnections == _base.masqueConnections &&
-              app.activeProfile.proxy.dnsMode == _base.proxy.dnsMode));
+          app.connectionIntent == intent &&
+              sameExitInputs(app.activeProfile, _base));
 
   Future<void> _apply() async {
     if (_busy || _validation != null || !_dirty) return;
     final strings = app.strings;
     final intent = app.connectionIntent;
     final region = _value;
-    // Edge DNS on CONNECT-IP needs the retained proxy. Offer an explicit
-    // return to that proxy instead of silently overwriting the DNS preference.
-    // Changing only the country keeps the temporary transport in effect.
-    final explainSmart = !_scene && needsSmartRegionNotice(app, region);
-    final warnings = regionChangeNotices(app, _base, region, scene: _scene);
-    if ((warnings.isNotEmpty || explainSmart) &&
-        !await confirmExitChange(
-          context,
-          strings,
-          warnings.join('\n\n'),
-          explainSmart: explainSmart,
-        )) {
+    final choice = region != null && region.enabled
+        ? RegionExit(region)
+        : const DefaultExit();
+    if (!await confirmExitChoice(context, app, _base, choice, scene: _scene)) {
       return;
     }
     if (!mounted || _busy || _value != region || _validation != null) return;
@@ -420,7 +406,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
         _error = strings.get('region_changed');
         return;
       }
-      final change = regionChange(_base, region);
+      final change = exitChange(_base, choice);
       final next = change.profile;
       if (_scene) {
         final lease = region?.node == null ? null : _lease;
@@ -453,7 +439,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
           unawaited(ScenarioGateLeases.of(app).release(previous));
         }
       }
-      if (explainSmart) unawaited(app.acknowledgeRegionNotice());
+      acknowledgeExitChoice(app, _base, choice);
       final saved = await app.saveNetwork(next, changedFields: change.fields);
       if (!mounted) return;
       if (!saved) {

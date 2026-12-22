@@ -55,6 +55,12 @@ String userFacingConnectionFailure(
     final reason = chain.failure ?? snapshot.vpnGate.failure;
     final proton = protonGateFailure(strings, reason);
     if (proton != null) return proton;
+    final directory = switch (reason) {
+      'no_nodes' => strings.get('exit_gate_no_nodes'),
+      'directory_unavailable' => strings.get('gate_fetch_error'),
+      _ => null,
+    };
+    if (directory != null) return directory;
     if (chain.failureSource == 'proxy_node') {
       return strings.chain(switch (reason) {
         'authentication' => 'node_auth_error',
@@ -91,6 +97,8 @@ String userFacingFailure(
     'exit_region_warp_unavailable' => strings.chain('warp_failed'),
     'exit_region_timeout' => strings.get('operation_timeout'),
     'exit_region_cleanup' => strings.get('disconnect_cleanup_failed'),
+    'vpn_gate_no_nodes' => strings.get('exit_gate_no_nodes'),
+    'vpn_gate_directory_unavailable' => strings.get('gate_fetch_error'),
     _ => null,
   };
   if (regionError != null) return regionError;

@@ -88,7 +88,10 @@ Future<AppController> _app(
   LocalePreference locale = LocalePreference.english,
   Brightness brightness = Brightness.light,
 }) async {
-  SharedPreferences.setMockInitialValues({'update_checks_enabled': false});
+  SharedPreferences.setMockInitialValues({
+    'update_checks_enabled': false,
+    'exit_chain_notice_seen': true,
+  });
   engine.legacyProfilesImported = true;
   engine.storedProfiles = [profile ?? UsqueProfile.defaultProfile()];
   final app = AppController(engine);
@@ -235,13 +238,13 @@ void main() {
         );
         await tester.tap(_toggle('chain-proxy'));
         await tester.pumpAndSettle();
-        expect(engine.edits.single.$2, ['chain_exit']);
+        expect(engine.edits.single.$2, ['vpn_gate', 'chain_exit']);
         expect(app.activeProfile.chainExit, selection.copyWith(enabled: true));
         expect(app.activeProfile.vpnGate, gate);
         await tester.tap(_toggle('chain-proxy'));
         await tester.pumpAndSettle();
         expect(app.activeProfile.chainExit, selection);
-        expect(engine.edits.last.$2, ['chain_exit']);
+        expect(engine.edits.last.$2, ['vpn_gate', 'chain_exit']);
         expect(engine.calls, isNot(contains('connect')));
       },
       variant: TargetPlatformVariant.only(TargetPlatform.windows),
@@ -249,7 +252,7 @@ void main() {
   }
 
   testWidgets(
-    'chain shortcut asks before replacing an active WARP exit region',
+    'chain shortcut replaces an active WARP exit region',
     (tester) async {
       final engine = _ControlsEngine()..exitRegion = true;
       const selection = ChainExitSettings(
@@ -274,17 +277,9 @@ void main() {
       );
       await tester.tap(_toggle('chain-proxy'));
       await tester.pumpAndSettle();
-      expect(find.text(app.strings.get('region_disable')), findsOneWidget);
-      await tester.tap(find.text(app.strings.get('cancel')));
-      await tester.pumpAndSettle();
-      expect(engine.edits, isEmpty);
-      expect(app.activeProfile.regionEnabled, isTrue);
-
-      await tester.tap(_toggle('chain-proxy'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('region-confirm')));
-      await tester.pumpAndSettle();
-      expect(engine.edits.single.$2, ['exit_region', 'chain_exit']);
+      // One exit plainly replaces another, so nothing asks again.
+      expect(find.byKey(const ValueKey('region-confirm')), findsNothing);
+      expect(engine.edits.single.$2, ['exit_region', 'vpn_gate', 'chain_exit']);
       expect(app.activeProfile.exitRegion, region.withEnabled(false));
       expect(app.activeProfile.chainExit, selection.copyWith(enabled: true));
       expect(hint, findsNothing);
@@ -314,13 +309,11 @@ void main() {
         );
         await tester.tap(_toggle('chain-proxy'));
         await tester.pumpAndSettle();
-        expect(engine.edits.single.$2, ['vpn_gate', if (!legacy) 'chain_exit']);
+        // Older settings gain the matching chain entry with this save.
+        expect(engine.edits.single.$2, ['vpn_gate', 'chain_exit']);
         expect(app.activeProfile.vpnGate, selection.copyWith(enabled: true));
         expect(app.activeProfile.chainEnabled, isTrue);
-        expect(
-          app.activeProfile.chainExit?.source,
-          legacy ? null : ChainSource.vpnGate,
-        );
+        expect(app.activeProfile.chainExit?.source, ChainSource.vpnGate);
         await tester.tap(_toggle('chain-proxy'));
         await tester.pumpAndSettle();
         expect(app.activeProfile.vpnGate, selection);

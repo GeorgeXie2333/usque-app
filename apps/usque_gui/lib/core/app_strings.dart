@@ -10,6 +10,7 @@ import 'l10n/config_transfer.dart';
 import 'l10n/diagnostics.dart';
 import 'l10n/endpoint_presets.dart';
 import 'l10n/endpoint_subscriptions.dart';
+import 'l10n/exit_choice.dart';
 import 'l10n/exit_region.dart';
 import 'l10n/l4.dart';
 import 'l10n/linux_desktop.dart';
@@ -81,6 +82,8 @@ class AppStrings {
   String _raw(String key) {
     final region = kExitRegionCatalogs[catalogId] ?? kExitRegionCatalogs['en']!;
     if (region.containsKey(key)) return region[key]!;
+    final exit = kExitChoiceCatalogs[catalogId] ?? kExitChoiceCatalogs['en']!;
+    if (exit.containsKey(key)) return exit[key]!;
     final mac = kMacDesktopCatalogs[catalogId] ?? kMacDesktopEn;
     if (mac.containsKey(key)) return mac[key]!;
     final scenes = kScenarioCatalogs[catalogId] ?? kScenarioEn;

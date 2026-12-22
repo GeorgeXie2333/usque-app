@@ -181,7 +181,7 @@ Future<AppController> host(
   Size size = const Size(980, 1000),
   DataPlaneMode dataPlane = DataPlaneMode.connectIp,
 }) async {
-  SharedPreferences.setMockInitialValues({});
+  SharedPreferences.setMockInitialValues({'exit_chain_notice_seen': true});
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
   addTearDown(tester.view.resetDevicePixelRatio);

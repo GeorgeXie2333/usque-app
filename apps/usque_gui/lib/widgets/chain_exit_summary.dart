@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../core/app_strings.dart';
 import '../core/chain_exit_presentation.dart';
 import '../core/chain_strings.dart';
+import '../core/country_strings.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
@@ -231,7 +232,9 @@ class ChainSelectionText extends StatelessWidget {
     ];
     if (selection != null) {
       if (spans.isNotEmpty) spans.add(const TextSpan(text: ' · '));
-      if (selection.server case final server?) {
+      final server = selection.server;
+      final code = server?.countryCode ?? selection.country;
+      if (server != null || code != null) {
         spans
           ..add(
             WidgetSpan(
@@ -239,14 +242,17 @@ class ChainSelectionText extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsetsDirectional.only(end: 6),
                 // Sized to the text line so the flag never changes its height.
-                child: CountryFlag(
-                  countryCode: server.countryCode,
-                  size: const Size(20, 15),
-                ),
+                child: CountryFlag(countryCode: code, size: const Size(20, 15)),
               ),
             ),
           )
-          ..add(TextSpan(text: '${server.countryCode ?? '—'} · ${server.ip}'));
+          ..add(
+            TextSpan(
+              text: server == null
+                  ? strings.countryName(code)
+                  : '${code ?? '—'} · ${server.ip}',
+            ),
+          );
       } else {
         spans.add(TextSpan(text: selection.name ?? selection.id ?? ''));
       }

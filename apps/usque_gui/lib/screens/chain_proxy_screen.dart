@@ -12,6 +12,7 @@ import '../core/warp_strings.dart';
 import '../models/app_models.dart';
 import '../services/engine_client.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import '../state/scenario_gate_leases.dart';
 import '../widgets/chain_current_connection.dart';
 import '../widgets/chain_editor_layout.dart';
@@ -673,33 +674,22 @@ class _CustomChainEditorState extends State<_CustomChainEditor> {
       setState(() => _saving = false);
       return;
     }
-    final switching = target.enabled && latest.regionEnabled;
-    if (switching &&
-        (!await confirmExitChange(
-              context,
-              _app.strings,
-              _app.strings.get('region_disable'),
-            ) ||
-            !mounted ||
-            _app.activeProfile.id != account ||
-            _app.connectionIntent != intent ||
-            latest.exitRegion != _app.activeProfile.exitRegion)) {
+    final choice = ChainExit(
+      target,
+      dataPlane: switchMode ? DataPlaneMode.connectIp : null,
+    );
+    if (!await confirmExitChoice(context, _app, latest, choice) ||
+        !mounted ||
+        _app.connectionIntent != intent ||
+        !sameExitInputs(_app.activeProfile, latest)) {
       if (mounted) setState(() => _saving = false);
       return;
     }
+    acknowledgeExitChoice(_app, latest, choice);
+    final change = exitChange(latest, choice);
     final saved = await _app.saveNetwork(
-      latest.copyWith(
-        exitRegion: switching ? latest.exitRegion?.withEnabled(false) : null,
-        chainExit: target,
-        vpnGate: latest.vpnGate.copyWith(enabled: false),
-        dataPlane: switchMode ? DataPlaneMode.connectIp : latest.dataPlane,
-      ),
-      changedFields: [
-        'chain_exit',
-        'vpn_gate',
-        if (switching) 'exit_region',
-        if (switchMode) 'data_plane',
-      ],
+      change.profile,
+      changedFields: change.fields,
     );
     if (!mounted) return;
     setState(() {

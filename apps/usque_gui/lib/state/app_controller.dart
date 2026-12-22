@@ -591,6 +591,22 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  static const _chainNoticeKey = 'exit_chain_notice_seen';
+
+  /// The one-time explanation of what a chain node's operator can see.
+  bool get chainNoticeSeen => _preferences?.getBool(_chainNoticeKey) ?? false;
+
+  Future<void> acknowledgeChainNotice() async {
+    if (chainNoticeSeen) return;
+    try {
+      await _writePreference(
+        (preferences) => preferences.setBool(_chainNoticeKey, true),
+      );
+    } on Object {
+      // Explaining again next time is harmless.
+    }
+  }
+
   Future<void> _rememberRegion(String code) async {
     final recent = recentRegions;
     if (recent.isNotEmpty && recent.first == code) return;
@@ -4465,7 +4481,10 @@ class AppController extends ChangeNotifier {
         return false;
       }
     }
-    if (updated.vpnGate.enabled && !(engineCapabilities?.vpnGateTcp ?? false)) {
+    if (updated.vpnGate.enabled &&
+        (!(engineCapabilities?.vpnGateTcp ?? false) ||
+            updated.vpnGate.country.isNotEmpty &&
+                engineCapabilities?.vpnGateCountry != true)) {
       lastError = strings.vpnGateUnsupported;
       _notifyListeners();
       return Future.value(false);

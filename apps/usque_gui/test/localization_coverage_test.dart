@@ -13,6 +13,7 @@ import 'package:usque/core/l10n/countries.dart';
 import 'package:usque/core/l10n/diagnostics.dart';
 import 'package:usque/core/l10n/endpoint_presets.dart';
 import 'package:usque/core/l10n/endpoint_subscriptions.dart';
+import 'package:usque/core/l10n/exit_choice.dart';
 import 'package:usque/core/l10n/exit_region.dart';
 import 'package:usque/core/l10n/l4.dart';
 import 'package:usque/core/l10n/linux_desktop.dart';
@@ -40,6 +41,7 @@ const _tables = {
   'diagnostics': kDiagnosticsCatalogs,
   'endpoint presets': kEndpointPresetCatalogs,
   'endpoint subscriptions': kEndpointSubscriptionCatalogs,
+  'exit choice': kExitChoiceCatalogs,
   'exit region': kExitRegionCatalogs,
   'L4': kL4Catalogs,
   'Linux': kLinuxDesktopCatalogs,

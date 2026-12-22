@@ -7,6 +7,7 @@ import '../core/app_strings.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import '../widgets/common.dart';
 import '../widgets/controller_selector.dart';
 import '../widgets/desktop_shortcuts.dart';
@@ -395,7 +396,11 @@ class _ErrorSlot extends StatelessWidget {
                   TextButton.icon(
                     key: const ValueKey('home-error-region-default'),
                     onPressed: () async {
-                      if (await applyQuickRegion(context, controller, null) &&
+                      if (await applyExitChoice(
+                            context,
+                            controller,
+                            const DefaultExit(),
+                          ) &&
                           context.mounted) {
                         await controller.retry();
                       }

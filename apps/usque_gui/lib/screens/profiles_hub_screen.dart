@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/app_strings.dart';
 import '../core/chain_strings.dart';
+import '../core/country_strings.dart';
 import '../core/proton_strings.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
@@ -1346,8 +1347,18 @@ Future<bool> _previewAndUseScenario(
   final explainSmart =
       enablingRegion &&
       needsSmartRegionNotice(app, ExitRegionSettings.fromMap(region));
+  final targetSettings = preview.targetSettings;
+  final targetChain = switch (targetSettings['chain_exit']) {
+    final Map<Object?, Object?> chain => ChainExitSettings.fromMap(chain),
+    _ => ChainExitSettings(
+      enabled: scenarioMap(targetSettings['vpn_gate'])['enabled'] == true,
+      source: ChainSource.vpnGate,
+    ),
+  };
+  final explainChain = needsChainNotice(app, app.activeProfile, targetChain);
   if (direct &&
       !enablingRegion &&
+      !explainChain &&
       !leavingRegion &&
       preview.applyKind == 'select' &&
       !preview.accountChanged &&
@@ -1498,6 +1509,13 @@ Future<bool> _previewAndUseScenario(
               const SizedBox(height: 12),
               RegionExplainer(strings: strings, collapsible: false),
             ],
+            if (explainChain) ...[
+              const SizedBox(height: 12),
+              HintText(
+                strings.get('exit_chain_notice'),
+                key: const ValueKey('scenario-chain-notice'),
+              ),
+            ],
             if (preview.killSwitchOutputRemoved) ...[
               const SizedBox(height: 12),
               WarningBanner(
@@ -1598,6 +1616,7 @@ Future<bool> _previewAndUseScenario(
   );
   if (confirmed != true) return false;
   if (explainSmart) unawaited(app.acknowledgeRegionNotice());
+  if (explainChain) unawaited(app.acknowledgeChainNotice());
   return app.scenarios.activate(preview);
 }
 
@@ -1926,7 +1945,12 @@ String scenarioValueLabel(
   if (value is Map) {
     if (field == 'chain_exit' || field == 'vpn_gate') {
       if (value['enabled'] != true) return strings.get('off');
-      if (field == 'vpn_gate') return 'VPN Gate';
+      if (field == 'vpn_gate') {
+        final country = VpnGateSettings.fromMap(value).country;
+        return country.isEmpty
+            ? 'VPN Gate'
+            : 'VPN Gate · ${strings.countryName(country)}';
+      }
       final source = value['source'] as String?;
       final label =
           ChainSource.values

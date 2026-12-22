@@ -704,7 +704,7 @@ void main() {
   );
 
   testWidgets(
-    'turning off region with proxy-only edge DNS offers an explicit return to the retained proxy',
+    'turning off a region never restores the retained proxy and drops edge DNS',
     (tester) async {
       final engine = _Engine();
       final app = AppController(engine)..engineCapabilities = _capabilities;
@@ -743,16 +743,14 @@ void main() {
       await tester.pumpAndSettle();
       await _tap(tester, 'region-off');
       await _tap(tester, 'region-apply');
-      expect(find.text(app.strings.get('region_disable')), findsOneWidget);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      expect(result, isNull);
-      await _tap(tester, 'region-apply');
-      await _tap(tester, 'region-confirm');
+      expect(_key('region-confirm'), findsNothing);
       expect(result!.profile.regionEnabled, isFalse);
-      expect(result!.profile.chainEnabled, isTrue);
-      expect(result!.profile.chainExit, _custom.custom);
-      expect(result!.profile.proxy.dnsMode, ProxyDnsMode.edgeResolved);
+      expect(result!.profile.chainEnabled, isFalse);
+      expect(
+        result!.profile.chainExit,
+        _custom.custom!.copyWith(enabled: false),
+      );
+      expect(result!.profile.proxy.dnsMode, ProxyDnsMode.remote);
       expect(engine.writes, 0);
     },
   );
@@ -1085,7 +1083,7 @@ void main() {
       await tester.pumpAndSettle();
       await _tap(tester, 'region-auto');
       await _tap(tester, 'region-apply');
-      await _tap(tester, 'region-confirm');
+      expect(_key('region-confirm'), findsNothing);
       expect(choice!.profile.exitRegion, _auto);
       expect(choice!.profile.chainEnabled, isFalse);
       expect(choice!.profile.vpnGate.serverId, _gate.node!.serverId);
@@ -1521,7 +1519,7 @@ void main() {
     );
 
     testWidgets(
-      'picker replaces a chain only after confirmation and stays read-only while connecting',
+      'picker replaces a chain and stays read-only while connecting',
       (tester) async {
         final engine = _Engine()..countries = countries;
         final app = await home(tester, engine);
@@ -1532,18 +1530,14 @@ void main() {
         await show(tester, app, const EngineSnapshot());
         expect(inLocation('Next connection'), findsOneWidget);
         await _tap(tester, 'home-exit-location');
-        expect(
-          find.text(app.strings.get('region_switch_chain'), findRichText: true),
-          findsNothing,
-        );
-        expect(
-          tester.widget<Text>(_key('region-picker-note')).data,
-          contains(app.strings.get('region_switch_chain')),
-        );
         expect(_key('region-picker-current'), findsOneWidget);
         await _pickRow(tester, 'region-pick-DE');
-        expect(find.textContaining(replaceChainHint(app.strings)), findsOne);
+        // The first country is explained, replacing the chain is not, and
         // HTTP/3 needs no temporary transport explanation.
+        expect(
+          find.textContaining(replaceChainHint(app.strings)),
+          findsNothing,
+        );
         expect(
           find.textContaining(app.strings.get('region_transport')),
           findsNothing,

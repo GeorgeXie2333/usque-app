@@ -11,6 +11,7 @@ import '../models/app_models.dart';
 import '../screens/chain_proxy_screen.dart';
 import '../screens/exit_region_screen.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import '../state/exit_region_sources.dart';
 import 'common.dart';
 import 'country_flag.dart';
@@ -23,20 +24,9 @@ enum _PickKind { country, off, settings, chain }
 
 typedef _Pick = ({_PickKind kind, String? country});
 
-/// The exit the active settings ask for, in the picker's own terms.
-enum RegionExitMode { automatic, smart, manual, chain }
-
-RegionExitMode regionExitMode(UsqueProfile profile) {
-  final region = profile.exitRegion;
-  if (region != null && region.enabled) {
-    return region.automatic ? RegionExitMode.smart : RegionExitMode.manual;
-  }
-  return profile.chainEnabled ? RegionExitMode.chain : RegionExitMode.automatic;
-}
-
 /// Opens the quick WARP exit region picker: a sheet on phones, a dialog
 /// elsewhere. Smart countries and the default exit apply through
-/// [applyQuickRegion]; manual helpers and sources stay on the full editor.
+/// [applyExitChoice]; manual helpers and sources stay on the full editor.
 Future<void> showExitRegionPicker(
   BuildContext context,
   AppController app,
@@ -78,9 +68,13 @@ Future<void> showExitRegionPicker(
   if (pick == null || !context.mounted) return;
   switch (pick.kind) {
     case _PickKind.country:
-      await applyQuickRegion(context, app, pick.country);
+      await applyExitChoice(
+        context,
+        app,
+        RegionExit(ExitRegionSettings(country: pick.country!)),
+      );
     case _PickKind.off:
-      await applyQuickRegion(context, app, null);
+      await applyExitChoice(context, app, const DefaultExit());
     case _PickKind.settings:
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => ExitRegionScreen(controller: app)),
@@ -138,11 +132,9 @@ class _RegionPickerState extends State<_RegionPicker> {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurfaceVariant;
     final profile = app.activeProfile;
-    final mode = regionExitMode(profile);
+    final mode = exitMode(profile);
     final locked = app.networkShortcutsLocked;
-    final target = mode == RegionExitMode.smart
-        ? profile.exitRegion!.country
-        : null;
+    final target = mode == ExitMode.smart ? profile.exitRegion!.country : null;
     final counts = _sources.totals();
     final setup = profile.exitRegion == null && !_sources.setupComplete;
 
@@ -156,7 +148,6 @@ class _RegionPickerState extends State<_RegionPicker> {
                   ? 'region_switch_connected'
                   : 'region_switch_idle',
             ),
-            if (mode == RegionExitMode.chain) s.get('region_switch_chain'),
           ];
 
     Widget heading(String text, {Widget? trailing}) => Padding(
@@ -259,8 +250,8 @@ class _RegionPickerState extends State<_RegionPicker> {
         ],
       ]);
     } else {
-      if (mode == RegionExitMode.manual || mode == RegionExitMode.chain) {
-        final manual = mode == RegionExitMode.manual;
+      if (mode == ExitMode.manual || mode == ExitMode.chain) {
+        final manual = mode == ExitMode.manual;
         children.add(
           ListTile(
             key: const ValueKey('region-picker-current'),
@@ -288,12 +279,8 @@ class _RegionPickerState extends State<_RegionPicker> {
           leading: Icon(LucideIcons.globe, size: 20, color: muted),
           title: s.get('region_default'),
           subtitle: s.get('region_default_hint'),
-          selected: mode == RegionExitMode.automatic,
-          // A chain proxy is switched off from its own editor.
-          onTap:
-              locked ||
-                  mode == RegionExitMode.automatic ||
-                  mode == RegionExitMode.chain
+          selected: mode == ExitMode.automatic,
+          onTap: locked || mode == ExitMode.automatic
               ? null
               : () => _pick(_PickKind.off),
         ),

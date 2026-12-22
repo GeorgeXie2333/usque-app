@@ -902,7 +902,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(app.activeProfile.chainExit!.protonServerId, 'logical-300');
-        expect(engine.fields, ['chain_exit', 'vpn_gate']);
+        expect(engine.fields, ['vpn_gate', 'chain_exit']);
         await _changeServer(tester);
         await tester.tap(find.text('Automatic'));
         await tester.pumpAndSettle();

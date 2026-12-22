@@ -7,6 +7,7 @@ import '../core/chain_strings.dart';
 import '../core/user_facing_errors.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import '../state/scenario_gate_leases.dart';
 import '../widgets/chain_editor_layout.dart';
 import '../widgets/common.dart';
@@ -473,15 +474,11 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       if (mounted) setState(() => _saving = false);
       return;
     }
-    final stored = _profile.vpnGate;
-    final selected = _profile.copyWith(
-      vpnGate: target.hasSelection
+    final base = _profile;
+    final choice = ChainExit.gate(
+      target.configured
           ? target
-          : stored.copyWith(enabled: target.enabled),
-      chainExit: ChainExitSettings(
-        enabled: target.enabled,
-        source: ChainSource.vpnGate,
-      ),
+          : base.vpnGate.copyWith(enabled: target.enabled),
     );
     if (_sceneDraft) {
       setState(() {
@@ -496,30 +493,23 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       final lease = _scenePreparedDraft ?? _borrowedReference(target);
       widget.onDraftGateLease?.call(lease);
       _scenePreparedDraft = null;
-      widget.onDraftSelected!(selected);
+      widget.onDraftSelected!(
+        base.copyWith(vpnGate: choice.gate, chainExit: choice.chain),
+      );
       return;
     }
-    final switching = selected.chainEnabled && selected.regionEnabled;
-    if (switching &&
-        (!await confirmExitChange(
-              context,
-              _controller.strings,
-              _controller.strings.get('region_disable'),
-            ) ||
-            !mounted ||
-            account != _controller.activeProfile.id ||
-            intent != _controller.connectionIntent ||
-            _controller.activeProfile.exitRegion != selected.exitRegion)) {
+    if (!await confirmExitChoice(context, _controller, base, choice) ||
+        !mounted ||
+        intent != _controller.connectionIntent ||
+        !sameExitInputs(_controller.activeProfile, base)) {
       if (mounted) setState(() => _saving = false);
       return;
     }
+    acknowledgeExitChoice(_controller, base, choice);
+    final change = exitChange(base, choice);
     final saved = await _controller.saveNetwork(
-      switching
-          ? selected.copyWith(
-              exitRegion: selected.exitRegion?.withEnabled(false),
-            )
-          : selected,
-      changedFields: ['vpn_gate', 'chain_exit', if (switching) 'exit_region'],
+      change.profile,
+      changedFields: change.fields,
     );
     if (!mounted) return;
     setState(() {

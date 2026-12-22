@@ -191,27 +191,17 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
     _edit(choice.profile);
   }
 
-  Future<void> _toggleChain(bool enabled) async {
-    final switchExit = enabled && _draft.regionEnabled;
-    if (switchExit &&
-        (!await confirmExitChange(
-              context,
-              app.strings,
-              app.strings.get('region_disable'),
-            ) ||
-            !mounted)) {
-      return;
-    }
+  void _toggleChain(bool enabled) {
     final chain =
         _draft.chainExit ??
         ChainExitSettings(
-          source: _draft.vpnGate.hasSelection
+          source: _draft.vpnGate.configured
               ? ChainSource.vpnGate
               : ChainSource.openvpnCustom,
         );
     _edit(
       _draft.copyWith(
-        exitRegion: switchExit ? _draft.exitRegion?.withEnabled(false) : null,
+        exitRegion: enabled ? _draft.exitRegion?.withEnabled(false) : null,
         chainExit: chain.copyWith(enabled: enabled),
         vpnGate: _draft.vpnGate.copyWith(
           enabled: enabled && chain.source == ChainSource.vpnGate,

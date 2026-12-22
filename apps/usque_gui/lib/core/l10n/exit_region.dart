@@ -18,8 +18,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 requires UDP. Use localhost for a local proxy. SOCKS5 passwords are sent without encryption.",
     'region_changed': "Settings changed. Reopen this page and try again.",
-    'region_disable':
-        "Turn off the WARP region requirement to use the chain proxy?",
     'region_no_nodes': "No servers are currently available for this region.",
     'region_failed': "Could not connect through the selected server.",
     'region_unverified':
@@ -45,8 +43,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "Choosing reconnects right away. For a country, finding and verifying the exit takes up to 2 minutes and pauses WARP traffic. If it cannot be verified, the connection stops.",
     'region_switch_idle': "Your choice is saved now and used when you connect.",
-    'region_switch_chain':
-        "Choosing a region turns off the chain proxy. Its settings are kept.",
     'region_more': "More options",
     'region_more_hint': "Choose a specific server or manage server sources",
     'region_locked':
@@ -107,7 +103,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_direct_warning': "直连时节点能看到本机网络地址。关闭此项可通过 MASQUE 连接。",
     'region_socks': "SOCKS5 需要支持 UDP。本机代理可填写 localhost。SOCKS5 密码以明文发送。",
     'region_changed': "设置已变化，请重新打开此页再试。",
-    'region_disable': "关闭 WARP 地区限制并切换到链式代理？",
     'region_no_nodes': "该地区当前没有可用的辅助节点。",
     'region_failed': "无法通过指定的辅助节点连接。",
     'region_unverified': "未能确认 WARP 出口位于目标地区，已停止连接。",
@@ -130,7 +125,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "选择后会立即重新连接。指定国家时，寻找并核验出口最长约 2 分钟，期间暂停 WARP 流量；无法核验时断开连接。",
     'region_switch_idle': "选择后立即保存，连接时使用。",
-    'region_switch_chain': "选择地区会关闭链式代理，其设置会保留。",
     'region_more': "更多选项",
     'region_more_hint': "手动指定辅助节点或管理辅助节点来源",
     'region_locked': "请等待当前连接变化完成，或先断开连接。",
@@ -182,7 +176,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_direct_warning': "直接連線時，節點能看到您的網路位址。關閉此選項可透過 MASQUE 連線。",
     'region_socks': "SOCKS5 需支援 UDP。本機代理可填寫 localhost。SOCKS5 密碼以明文傳送。",
     'region_changed': "設定已變更，請重新開啟此頁再試。",
-    'region_disable': "關閉 WARP 地區限制並切換到鏈式代理？",
     'region_no_nodes': "此地區目前沒有可用的輔助節點。",
     'region_failed': "無法透過指定的輔助節點連線。",
     'region_unverified': "未能確認 WARP 出口位於目標地區，已停止連線。",
@@ -205,7 +198,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "選擇後會立即重新連線。指定國家時，尋找並驗證出口最長約 2 分鐘，期間暫停 WARP 流量；無法驗證時中斷連線。",
     'region_switch_idle': "選擇後立即儲存，連線時使用。",
-    'region_switch_chain': "選擇地區會關閉鏈式代理，其設定會保留。",
     'region_more': "更多選項",
     'region_more_hint': "手動指定輔助節點或管理輔助節點來源",
     'region_locked': "請等待目前的連線變更完成，或先中斷連線。",
@@ -257,7 +249,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_direct_warning': "直接連線時節點可看到你的網絡位址。關閉此選項可經 MASQUE 連線。",
     'region_socks': "SOCKS5 須支援 UDP。本機代理可填寫 localhost。SOCKS5 密碼以明文傳送。",
     'region_changed': "設定已更改，請重新開啟此頁再試。",
-    'region_disable': "關閉 WARP 地區限制並轉用鏈式代理？",
     'region_no_nodes': "此地區暫時沒有可用的輔助節點。",
     'region_failed': "無法經指定的輔助節點連線。",
     'region_unverified': "未能確認 WARP 出口位於目標地區，已停止連線。",
@@ -280,7 +271,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "選擇後會立即重新連線。指定國家時，尋找及驗證出口最長約 2 分鐘，期間暫停 WARP 流量；未能驗證時中斷連線。",
     'region_switch_idle': "選擇後立即儲存，連線時使用。",
-    'region_switch_chain': "選擇地區會關閉鏈式代理，其設定會保留。",
     'region_more': "更多選項",
     'region_more_hint': "手動指定輔助節點或管理輔助節點來源",
     'region_locked': "請等待目前的連線變更完成，或先中斷連線。",
@@ -334,7 +324,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 は UDP 対応が必要です。ローカルの場合は localhost を指定します。SOCKS5 のパスワードは平文で送信されます。",
     'region_changed': "設定が変わりました。ページを開き直してください。",
-    'region_disable': "WARP の地域指定を解除してチェーンプロキシに切り替えますか？",
     'region_no_nodes': "この地域で現在利用できるサーバーはありません。",
     'region_failed': "指定のサーバー経由で接続できませんでした。",
     'region_unverified': "WARP の出口地域を確認できないため接続を停止しました。",
@@ -358,7 +347,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "選ぶとすぐに再接続します。国を指定した場合、出口の検索と確認に最大約 2 分かかり、その間 WARP の通信は止まります。確認できない場合は接続を停止します。",
     'region_switch_idle': "選択はすぐに保存され、接続時に使われます。",
-    'region_switch_chain': "地域を選ぶとチェーンプロキシはオフになります。その設定は保持されます。",
     'region_more': "その他のオプション",
     'region_more_hint': "サーバーを指定するか、サーバーの提供元を管理します",
     'region_locked': "接続の変更が終わるまで待つか、先に切断してください。",
@@ -414,7 +402,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5는 UDP를 지원해야 합니다. 로컬 프록시는 localhost를 입력하세요. SOCKS5 암호는 평문으로 전송됩니다.",
     'region_changed': "설정이 변경되었습니다. 페이지를 다시 여세요.",
-    'region_disable': "WARP 지역 제한을 해제하고 체인 프록시로 전환할까요?",
     'region_no_nodes': "현재 이 지역에 사용 가능한 서버가 없습니다.",
     'region_failed': "지정한 서버를 통해 연결할 수 없습니다.",
     'region_unverified': "WARP 출구 지역을 확인할 수 없어 연결을 중지했습니다.",
@@ -438,7 +425,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "선택하면 바로 다시 연결합니다. 국가를 지정하면 출구를 찾고 확인하는 데 최대 약 2분이 걸리며 그동안 WARP 트래픽이 멈춥니다. 확인할 수 없으면 연결이 중지됩니다.",
     'region_switch_idle': "선택은 바로 저장되며 연결할 때 사용됩니다.",
-    'region_switch_chain': "지역을 선택하면 체인 프록시가 꺼집니다. 설정은 유지됩니다.",
     'region_more': "추가 옵션",
     'region_more_hint': "특정 서버를 지정하거나 서버 출처를 관리합니다",
     'region_locked': "연결 변경이 끝날 때까지 기다리거나 먼저 연결을 끊으세요.",
@@ -497,8 +483,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 requiere UDP. Usa localhost para el proxy local. Las contraseñas SOCKS5 se envían sin cifrar.",
     'region_changed': "Los ajustes cambiaron. Vuelve a abrir esta página.",
-    'region_disable':
-        "¿Desactivar la restricción regional de WARP para usar el proxy en cadena?",
     'region_no_nodes': "No hay servidores disponibles en esta región.",
     'region_failed': "No se pudo conectar a través del servidor elegido.",
     'region_unverified':
@@ -524,8 +508,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "Al elegir se vuelve a conectar de inmediato. Para un país, buscar y verificar la salida tarda hasta 2 minutos y pausa el tráfico de WARP. Si no se puede verificar, la conexión se detiene.",
     'region_switch_idle': "Tu elección se guarda ahora y se usa al conectarte.",
-    'region_switch_chain':
-        "Elegir una región desactiva el proxy en cadena. Su configuración se conserva.",
     'region_more': "Más opciones",
     'region_more_hint':
         "Elegir un servidor específico o administrar las fuentes de servidores",
@@ -593,8 +575,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 requer UDP. Use localhost para o proxy local. As senhas SOCKS5 são enviadas sem criptografia.",
     'region_changed': "As configurações mudaram. Reabra esta página.",
-    'region_disable':
-        "Desativar a restrição regional do WARP para usar o proxy em cadeia?",
     'region_no_nodes': "Não há servidores disponíveis nesta região.",
     'region_failed': "Não foi possível conectar pelo servidor escolhido.",
     'region_unverified':
@@ -621,8 +601,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Ao escolher, a conexão é refeita na hora. Para um país, encontrar e verificar a saída leva até 2 minutos e pausa o tráfego do WARP. Se não puder ser verificada, a conexão é encerrada.",
     'region_switch_idle':
         "Sua escolha é salva agora e usada quando você se conectar.",
-    'region_switch_chain':
-        "Escolher uma região desativa o proxy em cadeia. As configurações dele são mantidas.",
     'region_more': "Mais opções",
     'region_more_hint':
         "Escolher um servidor específico ou gerenciar as fontes de servidores",
@@ -689,8 +667,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 nécessite UDP. Utilisez localhost pour un proxy local. Les mots de passe SOCKS5 sont envoyés en clair.",
     'region_changed': "Les paramètres ont changé. Rouvrez cette page.",
-    'region_disable':
-        "Désactiver la restriction de région WARP et utiliser le proxy en chaîne ?",
     'region_no_nodes': "Aucun serveur disponible dans cette région.",
     'region_failed': "Connexion impossible via le serveur choisi.",
     'region_unverified':
@@ -717,8 +693,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Choisir reconnecte immédiatement. Pour un pays, trouver et vérifier la sortie prend jusqu’à 2 minutes et suspend le trafic WARP. Si elle ne peut pas être vérifiée, la connexion s’arrête.",
     'region_switch_idle':
         "Votre choix est enregistré maintenant et utilisé à la connexion.",
-    'region_switch_chain':
-        "Choisir une région désactive le proxy en chaîne. Ses réglages sont conservés.",
     'region_more': "Plus d’options",
     'region_more_hint':
         "Choisir un serveur précis ou gérer les sources des serveurs",
@@ -786,8 +760,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "SOCKS5 vereist UDP. Gebruik localhost voor een lokale proxy. SOCKS5-wachtwoorden worden onversleuteld verzonden.",
     'region_changed':
         "De instellingen zijn gewijzigd. Open deze pagina opnieuw.",
-    'region_disable':
-        "WARP-regiobeperking uitschakelen en de proxyketen gebruiken?",
     'region_no_nodes':
         "Er zijn momenteel geen servers beschikbaar in deze regio.",
     'region_failed': "Verbinding via de gekozen server is mislukt.",
@@ -815,8 +787,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Kiezen verbindt meteen opnieuw. Voor een land duurt het vinden en controleren van de uitgang tot 2 minuten en pauzeert het WARP-verkeer. Als dat niet lukt, stopt de verbinding.",
     'region_switch_idle':
         "Je keuze wordt nu opgeslagen en gebruikt wanneer je verbinding maakt.",
-    'region_switch_chain':
-        "Een regio kiezen schakelt de ketenproxy uit. De instellingen blijven bewaard.",
     'region_more': "Meer opties",
     'region_more_hint': "Een specifieke server kiezen of serverbronnen beheren",
     'region_locked':
@@ -882,8 +852,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 için UDP gerekir. Yerel vekil için localhost kullanın. SOCKS5 parolaları şifrelenmeden gönderilir.",
     'region_changed': "Ayarlar değişti. Bu sayfayı yeniden açın.",
-    'region_disable':
-        "WARP bölge kısıtlaması kapatılıp zincir vekile geçilsin mi?",
     'region_no_nodes': "Bu bölgede şu anda kullanılabilir sunucu yok.",
     'region_failed': "Seçilen sunucu üzerinden bağlanılamadı.",
     'region_unverified':
@@ -910,8 +878,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Seçim hemen yeniden bağlanır. Bir ülke için çıkışı bulup doğrulamak 2 dakikaya kadar sürer ve bu sırada WARP trafiği durur. Doğrulanamazsa bağlantı kesilir.",
     'region_switch_idle':
         "Seçiminiz hemen kaydedilir ve bağlandığınızda kullanılır.",
-    'region_switch_chain':
-        "Bölge seçmek zincir proxy'yi kapatır. Ayarları korunur.",
     'region_more': "Diğer seçenekler",
     'region_more_hint':
         "Belirli bir sunucu seçin veya sunucu kaynaklarını yönetin",
@@ -978,8 +944,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "Для SOCKS5 нужен UDP. Для локального прокси укажите localhost. Пароли SOCKS5 передаются без шифрования.",
     'region_changed': "Настройки изменились. Откройте страницу заново.",
-    'region_disable':
-        "Отключить ограничение региона WARP и перейти к цепочке прокси?",
     'region_no_nodes': "В этом регионе сейчас нет доступных серверов.",
     'region_failed': "Не удалось подключиться через выбранный сервер.",
     'region_unverified':
@@ -1006,8 +970,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Выбор сразу переподключает. Для страны поиск и проверка выхода занимают до 2 минут, трафик WARP на это время приостанавливается. Если выход не подтверждён, подключение останавливается.",
     'region_switch_idle':
         "Выбор сохраняется сразу и используется при подключении.",
-    'region_switch_chain':
-        "Выбор региона отключает цепной прокси. Его настройки сохраняются.",
     'region_more': "Другие параметры",
     'region_more_hint':
         "Выбрать конкретный сервер или управлять источниками серверов",
@@ -1075,8 +1037,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "SOCKS5 benötigt UDP. Für lokale Proxys localhost angeben. SOCKS5-Passwörter werden unverschlüsselt gesendet.",
     'region_changed':
         "Die Einstellungen wurden geändert. Öffnen Sie die Seite erneut.",
-    'region_disable':
-        "WARP-Regionsbeschränkung deaktivieren und zur Proxy-Kette wechseln?",
     'region_no_nodes': "Derzeit sind in dieser Region keine Server verfügbar.",
     'region_failed': "Verbindung über den gewählten Server fehlgeschlagen.",
     'region_unverified':
@@ -1103,8 +1063,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Die Auswahl verbindet sofort neu. Für ein Land dauert das Finden und Prüfen des Ausgangs bis zu 2 Minuten, währenddessen pausiert der WARP-Verkehr. Kann er nicht bestätigt werden, endet die Verbindung.",
     'region_switch_idle':
         "Deine Auswahl wird sofort gespeichert und beim Verbinden verwendet.",
-    'region_switch_chain':
-        "Eine Region zu wählen schaltet den Kettenproxy aus. Seine Einstellungen bleiben erhalten.",
     'region_more': "Weitere Optionen",
     'region_more_hint':
         "Einen bestimmten Server wählen oder Serverquellen verwalten",
@@ -1171,8 +1129,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 به UDP نیاز دارد. برای پراکسی محلی از localhost استفاده کنید. گذرواژه SOCKS5 بدون رمزگذاری فرستاده می‌شود.",
     'region_changed': "تنظیمات تغییر کرد. صفحه را دوباره باز کنید.",
-    'region_disable':
-        "محدودیت منطقه WARP برداشته و از پراکسی زنجیره‌ای استفاده شود؟",
     'region_no_nodes': "در حال حاضر سروری در این منطقه در دسترس نیست.",
     'region_failed': "اتصال از طریق سرور انتخابی انجام نشد.",
     'region_unverified': "منطقه خروجی WARP تأیید نشد. اتصال متوقف شد.",
@@ -1198,8 +1154,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "انتخاب، بلافاصله دوباره متصل می‌شود. برای یک کشور، یافتن و تأیید خروجی تا ۲ دقیقه طول می‌کشد و ترافیک WARP در این مدت متوقف است. اگر تأیید نشود، اتصال متوقف می‌شود.",
     'region_switch_idle':
         "انتخاب شما همین حالا ذخیره می‌شود و هنگام اتصال به کار می‌رود.",
-    'region_switch_chain':
-        "انتخاب منطقه پروکسی زنجیره‌ای را خاموش می‌کند. تنظیمات آن حفظ می‌شود.",
     'region_more': "گزینه‌های بیشتر",
     'region_more_hint': "انتخاب سرور مشخص یا مدیریت منابع سرور",
     'region_locked':
@@ -1265,7 +1219,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "يتطلب SOCKS5 بروتوكول UDP. استخدم localhost للوكيل المحلي. تُرسل كلمات مرور SOCKS5 دون تشفير.",
     'region_changed': "تغيّرت الإعدادات. افتح الصفحة مجددًا.",
-    'region_disable': "إلغاء تقييد منطقة WARP والتبديل إلى سلسلة الوكلاء؟",
     'region_no_nodes': "لا توجد خوادم متاحة حاليًا في هذه المنطقة.",
     'region_failed': "تعذر الاتصال عبر الخادم المحدد.",
     'region_unverified': "تعذر التحقق من منطقة خروج WARP. توقف الاتصال.",
@@ -1290,8 +1243,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "يعيد الاختيار الاتصال فورًا. في حالة الدولة، يستغرق العثور على المخرج والتحقق منه حتى دقيقتين مع إيقاف حركة WARP مؤقتًا. إذا تعذّر التحقق، يتوقف الاتصال.",
     'region_switch_idle': "يُحفظ اختيارك الآن ويُستخدم عند الاتصال.",
-    'region_switch_chain':
-        "اختيار منطقة يوقف الوكيل المتسلسل. تبقى إعداداته محفوظة.",
     'region_more': "خيارات إضافية",
     'region_more_hint': "اختيار خادم محدد أو إدارة مصادر الخوادم",
     'region_locked': "انتظر حتى ينتهي تغيير الاتصال أو افصل الاتصال أولًا.",
@@ -1356,8 +1307,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 memerlukan UDP. Gunakan localhost untuk proksi lokal. Kata sandi SOCKS5 dikirim tanpa enkripsi.",
     'region_changed': "Setelan berubah. Buka kembali halaman ini.",
-    'region_disable':
-        "Nonaktifkan pembatasan wilayah WARP dan gunakan rantai proksi?",
     'region_no_nodes':
         "Saat ini tidak ada server yang tersedia di wilayah ini.",
     'region_failed': "Tidak dapat terhubung melalui server pilihan.",
@@ -1385,8 +1334,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Memilih akan langsung menyambung ulang. Untuk negara, mencari dan memverifikasi titik keluar memerlukan hingga 2 menit dan menjeda lalu lintas WARP. Jika tidak dapat diverifikasi, koneksi dihentikan.",
     'region_switch_idle':
         "Pilihan Anda langsung disimpan dan dipakai saat Anda terhubung.",
-    'region_switch_chain':
-        "Memilih wilayah akan menonaktifkan proksi berantai. Pengaturannya tetap disimpan.",
     'region_more': "Opsi lainnya",
     'region_more_hint': "Pilih server tertentu atau kelola sumber server",
     'region_locked':
@@ -1454,8 +1401,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 richiede UDP. Per un proxy locale usa localhost. Le password SOCKS5 vengono inviate in chiaro.",
     'region_changed': "Le impostazioni sono cambiate. Riapri questa pagina.",
-    'region_disable':
-        "Disattivare il vincolo di area WARP e passare alla catena di proxy?",
     'region_no_nodes':
         "Nessun server attualmente disponibile in questa regione.",
     'region_failed': "Connessione tramite il server scelto non riuscita.",
@@ -1483,8 +1428,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "La scelta riconnette subito. Per un paese, trovare e verificare l’uscita richiede fino a 2 minuti e mette in pausa il traffico WARP. Se non può essere verificata, la connessione si interrompe.",
     'region_switch_idle':
         "La scelta viene salvata subito e usata quando ti connetti.",
-    'region_switch_chain':
-        "Scegliere una regione disattiva il proxy a catena. Le sue impostazioni vengono mantenute.",
     'region_more': "Altre opzioni",
     'region_more_hint':
         "Scegli un server specifico o gestisci le origini dei server",
@@ -1551,8 +1494,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 wymaga UDP. Dla lokalnego proxy wpisz localhost. Hasła SOCKS5 są przesyłane bez szyfrowania.",
     'region_changed': "Ustawienia uległy zmianie. Otwórz stronę ponownie.",
-    'region_disable':
-        "Wyłączyć ograniczenie regionu WARP i przejść na łańcuch proxy?",
     'region_no_nodes': "Obecnie w tym regionie nie ma dostępnych serwerów.",
     'region_failed': "Połączenie przez wybrany serwer nie powiodło się.",
     'region_unverified':
@@ -1579,8 +1520,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Wybór od razu ponownie łączy. Dla kraju znalezienie i potwierdzenie wyjścia trwa do 2 minut, a ruch WARP jest w tym czasie wstrzymany. Jeśli nie da się go potwierdzić, połączenie zostaje przerwane.",
     'region_switch_idle':
         "Wybór zostaje zapisany od razu i użyty przy łączeniu.",
-    'region_switch_chain':
-        "Wybranie regionu wyłącza proxy łańcuchowe. Jego ustawienia zostają zachowane.",
     'region_more': "Więcej opcji",
     'region_more_hint':
         "Wybierz określony serwer lub zarządzaj źródłami serwerów",
@@ -1647,8 +1586,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 ต้องรองรับ UDP ใช้ localhost สำหรับพร็อกซีในเครื่อง รหัสผ่าน SOCKS5 จะถูกส่งโดยไม่เข้ารหัส",
     'region_changed': "การตั้งค่าเปลี่ยนไป โปรดเปิดหน้านี้อีกครั้ง",
-    'region_disable':
-        "ปิดข้อจำกัดภูมิภาคของ WARP แล้วสลับไปใช้พร็อกซีแบบลูกโซ่หรือไม่",
     'region_no_nodes': "ไม่มีเซิร์ฟเวอร์ที่ใช้ได้ในภูมิภาคนี้ในขณะนี้",
     'region_failed': "เชื่อมต่อผ่านเซิร์ฟเวอร์ที่เลือกไม่ได้",
     'region_unverified':
@@ -1674,8 +1611,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "การเลือกจะเชื่อมต่อใหม่ทันที สำหรับประเทศ การค้นหาและยืนยันจุดขาออกใช้เวลาสูงสุด 2 นาที และระหว่างนั้นข้อมูล WARP จะหยุดชั่วคราว หากยืนยันไม่ได้ การเชื่อมต่อจะหยุด",
     'region_switch_idle': "บันทึกตัวเลือกทันทีและใช้เมื่อคุณเชื่อมต่อ",
-    'region_switch_chain':
-        "การเลือกภูมิภาคจะปิดพร็อกซีแบบลูกโซ่ โดยยังเก็บการตั้งค่าไว้",
     'region_more': "ตัวเลือกเพิ่มเติม",
     'region_more_hint': "ระบุเซิร์ฟเวอร์หรือจัดการแหล่งเซิร์ฟเวอร์",
     'region_locked':
@@ -1741,8 +1676,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "Для SOCKS5 потрібен UDP. Для локального проксі вкажіть localhost. Паролі SOCKS5 передаються без шифрування.",
     'region_changed': "Налаштування змінилися. Відкрийте сторінку знову.",
-    'region_disable':
-        "Вимкнути обмеження регіону WARP і перейти на ланцюжок проксі?",
     'region_no_nodes': "Зараз у цьому регіоні немає доступних серверів.",
     'region_failed': "Не вдалося підключитися через вибраний сервер.",
     'region_unverified':
@@ -1769,8 +1702,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Вибір одразу перепідключає. Для країни пошук і перевірка виходу триває до 2 хвилин, трафік WARP на цей час призупиняється. Якщо вихід не підтверджено, підключення зупиняється.",
     'region_switch_idle':
         "Вибір зберігається одразу й використовується під час підключення.",
-    'region_switch_chain':
-        "Вибір регіону вимикає ланцюговий проксі. Його налаштування зберігаються.",
     'region_more': "Інші параметри",
     'region_more_hint':
         "Вибрати конкретний сервер або керувати джерелами серверів",
@@ -1837,7 +1768,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_socks':
         "SOCKS5 cần hỗ trợ UDP. Dùng localhost cho proxy cục bộ. Mật khẩu SOCKS5 được gửi không mã hóa.",
     'region_changed': "Cài đặt đã thay đổi. Hãy mở lại trang này.",
-    'region_disable': "Tắt giới hạn khu vực WARP và dùng chuỗi proxy?",
     'region_no_nodes': "Hiện không có máy chủ nào ở khu vực này.",
     'region_failed': "Không thể kết nối qua máy chủ đã chọn.",
     'region_unverified':
@@ -1863,8 +1793,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_connected':
         "Chọn sẽ kết nối lại ngay. Với một quốc gia, việc tìm và xác minh đầu ra mất tới 2 phút và tạm dừng lưu lượng WARP. Nếu không xác minh được, kết nối sẽ dừng.",
     'region_switch_idle': "Lựa chọn được lưu ngay và dùng khi bạn kết nối.",
-    'region_switch_chain':
-        "Chọn khu vực sẽ tắt proxy chuỗi. Cài đặt của proxy vẫn được giữ.",
     'region_more': "Tùy chọn khác",
     'region_more_hint': "Chọn máy chủ cụ thể hoặc quản lý nguồn máy chủ",
     'region_locked':

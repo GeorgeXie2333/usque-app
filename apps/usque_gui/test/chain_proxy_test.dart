@@ -144,7 +144,7 @@ Future<AppController> hostChain(
   ChainSource source = ChainSource.wireguardCustom,
   bool chainEnabled = false,
 }) async {
-  SharedPreferences.setMockInitialValues({});
+  SharedPreferences.setMockInitialValues({'exit_chain_notice_seen': true});
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, 1100);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -1317,7 +1317,7 @@ void main() {
         expect(engine.saves, 1);
         expect(app.activeProfile.dataPlane, DataPlaneMode.connectIp);
         expect(app.activeProfile.chainExit!.profileId, imported.id);
-        expect(engine.fields, ['chain_exit', 'vpn_gate', 'data_plane']);
+        expect(engine.fields, ['vpn_gate', 'chain_exit', 'data_plane']);
       },
     );
   }

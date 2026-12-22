@@ -125,7 +125,10 @@ Future<AppController> _host(
   Widget Function(AppController) page, {
   LocalePreference locale = LocalePreference.english,
 }) async {
-  SharedPreferences.setMockInitialValues({'update_checks_enabled': false});
+  SharedPreferences.setMockInitialValues({
+    'update_checks_enabled': false,
+    'exit_chain_notice_seen': true,
+  });
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(980, 1100);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -362,60 +365,63 @@ void main() {
     LocalePreference.simplifiedChinese,
   ]) {
     for (final entry in ['chain', 'gate', 'home']) {
-      testWidgets(
-        '$entry applies inherited DNS without another prompt ($locale)',
-        (tester) async {
-          final initial = _initial();
-          final engine = _TransitionEngine();
-          final app = await _host(
-            tester,
-            engine,
-            initial,
-            (app) => entry == 'home'
-                ? Scaffold(
-                    body: HomeDesktopControls(
-                      controller: app,
-                      onOpenChainProxy: () {},
-                    ),
-                  )
-                : ChainProxyScreen(controller: app),
-            locale: locale,
+      testWidgets('$entry applies inherited DNS in the same save ($locale)', (
+        tester,
+      ) async {
+        final initial = _initial();
+        final engine = _TransitionEngine();
+        final app = await _host(
+          tester,
+          engine,
+          initial,
+          (app) => entry == 'home'
+              ? Scaffold(
+                  body: HomeDesktopControls(
+                    controller: app,
+                    onOpenChainProxy: () {},
+                  ),
+                )
+              : ChainProxyScreen(controller: app),
+          locale: locale,
+        );
+        if (entry == 'home') {
+          await tester.tap(
+            find.byKey(const ValueKey('home-chain-proxy-switch')),
           );
-          if (entry == 'home') {
-            await tester.tap(
-              find.byKey(const ValueKey('home-chain-proxy-switch')),
-            );
+        } else {
+          if (entry == 'gate') {
+            await chooseSource(tester, ChainSource.vpnGate);
+            final node = find.byKey(ValueKey('vpn-gate-node-${server.id}'));
+            await tester.ensureVisible(node);
+            await tester.tap(node);
           } else {
-            if (entry == 'gate') {
-              await chooseSource(tester, ChainSource.vpnGate);
-              final node = find.byKey(ValueKey('vpn-gate-node-${server.id}'));
-              await tester.ensureVisible(node);
-              await tester.tap(node);
-            } else {
-              await tester.tap(
-                find.byKey(const ValueKey('chain-proxy-toggle')),
-              );
-            }
-            await tester.pumpAndSettle();
-            tester
-                .widget<SaveChangesBar>(find.byType(SaveChangesBar))
-                .onSave!();
+            await tester.tap(find.byKey(const ValueKey('chain-proxy-toggle')));
           }
           await tester.pumpAndSettle();
-          expect(find.byType(AlertDialog), findsNothing);
-          expect(engine.edits, hasLength(1));
-          expect(engine.edits.single.$2, [
-            if (entry == 'gate') 'vpn_gate',
-            'chain_exit',
-            if (entry == 'chain') 'vpn_gate',
-            'proxy.dns_mode',
-          ]);
-          expect(app.activeProfile.proxy.dnsMode, ProxyDnsMode.remote);
-          expect(app.activeProfile.chainEnabled, entry == 'gate');
-          _expectDnsAddresses(app.activeProfile, initial);
-          expect(tester.takeException(), isNull);
-        },
-      );
+          tester.widget<SaveChangesBar>(find.byType(SaveChangesBar)).onSave!();
+        }
+        await tester.pumpAndSettle();
+        if (entry == 'home') {
+          // One tap back to the default exit names the DNS change.
+          expect(
+            find.textContaining(app.strings.get('proxy_dns_remote')),
+            findsOneWidget,
+          );
+          await tester.tap(find.byKey(const ValueKey('region-confirm')));
+          await tester.pumpAndSettle();
+        }
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(engine.edits, hasLength(1));
+        expect(engine.edits.single.$2, [
+          'vpn_gate',
+          'chain_exit',
+          'proxy.dns_mode',
+        ]);
+        expect(app.activeProfile.proxy.dnsMode, ProxyDnsMode.remote);
+        expect(app.activeProfile.chainEnabled, entry == 'gate');
+        _expectDnsAddresses(app.activeProfile, initial);
+        expect(tester.takeException(), isNull);
+      });
     }
   }
 

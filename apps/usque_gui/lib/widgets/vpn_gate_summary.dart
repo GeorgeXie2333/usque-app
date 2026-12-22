@@ -89,7 +89,7 @@ class VpnGateSelectionBar extends StatelessWidget {
       error: error,
       validationError: !dirty || !draft.enabled
           ? null
-          : !draft.hasSelection
+          : !draft.configured
           ? strings.get('gate_not_selected')
           : blockedReason,
       statusLabel: error == null && !preparing ? statusLabel : null,

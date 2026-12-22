@@ -10,6 +10,7 @@ import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../models/network_settings.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import 'chain_exit_summary.dart';
 import 'chain_source_picker.dart';
 import 'common.dart';
@@ -202,7 +203,7 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
     final source = profile.chainSource;
     final exit = profile.chainExit;
     final selected = source == ChainSource.vpnGate
-        ? profile.vpnGate.hasSelection
+        ? profile.vpnGate.configured
         : exit?.profileId?.isNotEmpty == true &&
               exit?.revision?.isNotEmpty == true;
     if (enabled &&
@@ -211,68 +212,38 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
       widget.onOpenChainProxy();
       return;
     }
-    if (enabled && profile.regionEnabled) {
-      // The engine rejects a chain beside an active WARP exit region. Offer
-      // the same explicit switch as the chain editor; the region is kept.
-      unawaited(_chainReplacingRegion(profile));
-      return;
-    }
-    if (source == ChainSource.vpnGate) {
-      // Keep both the legacy selection and a modern VPN Gate chain in sync.
-      // No new node is selected or prepared by this shortcut.
-      unawaited(
-        _save(
-          profile.copyWith(
-            vpnGate: profile.vpnGate.copyWith(enabled: enabled),
-            chainExit: exit?.copyWith(enabled: enabled),
-          ),
-          ['vpn_gate', if (exit != null) 'chain_exit'],
-        ),
-      );
-    } else if (exit != null) {
-      unawaited(
-        _save(
-          profile.copyWith(chainExit: exit.copyWith(enabled: enabled)),
-          const ['chain_exit'],
-        ),
-      );
-    }
+    final gate = source == ChainSource.vpnGate;
+    // Only the switch changes: the retained node or configuration is used
+    // as it was saved, and an active WARP exit region is switched off.
+    unawaited(
+      _apply(
+        profile,
+        !enabled
+            ? const DefaultExit()
+            : gate
+            ? ChainExit(
+                (exit ?? const ChainExitSettings(source: ChainSource.vpnGate))
+                    .copyWith(enabled: true),
+                gate: profile.vpnGate.copyWith(enabled: true),
+              )
+            : ChainExit(exit!.copyWith(enabled: true)),
+      ),
+    );
   }
 
-  Future<void> _chainReplacingRegion(UsqueProfile profile) async {
+  Future<void> _apply(UsqueProfile profile, ExitChoice next) async {
     final app = widget.controller;
     final intent = app.connectionIntent;
-    if (!await confirmExitChange(
-          context,
-          app.strings,
-          app.strings.get('region_disable'),
-        ) ||
+    if (!await confirmExitChoice(context, app, profile, next) ||
         !mounted ||
         !sameExitInputs(app.activeProfile, profile) ||
         app.connectionIntent != intent ||
         _locked(app)) {
       return;
     }
-    final region = profile.exitRegion!.withEnabled(false);
-    final exit = profile.chainExit;
-    if (profile.chainSource == ChainSource.vpnGate) {
-      await _save(
-        profile.copyWith(
-          exitRegion: region,
-          vpnGate: profile.vpnGate.copyWith(enabled: true),
-          chainExit: exit?.copyWith(enabled: true),
-        ),
-        ['exit_region', 'vpn_gate', if (exit != null) 'chain_exit'],
-      );
-    } else if (exit != null) {
-      await _save(
-        profile.copyWith(
-          exitRegion: region,
-          chainExit: exit.copyWith(enabled: true),
-        ),
-        const ['exit_region', 'chain_exit'],
-      );
-    }
+    acknowledgeExitChoice(app, profile, next);
+    final change = exitChange(profile, next);
+    await _save(change.profile, change.fields);
   }
 
   Future<void> _refresh() async {

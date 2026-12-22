@@ -7,6 +7,7 @@ import '../../core/country_strings.dart';
 import '../../core/usque_theme.dart';
 import '../../models/app_models.dart';
 import '../../state/app_controller.dart';
+import '../../state/exit_choice.dart';
 import '../common.dart';
 import '../controller_selector.dart';
 import '../country_flag.dart';
@@ -31,7 +32,7 @@ class ExitLocationView {
     this.verified = false,
     this.detail,
     this.muted = false,
-    this.mode = RegionExitMode.automatic,
+    this.mode = ExitMode.automatic,
   });
 
   /// The engine supports WARP exit regions, so the row opens the picker.
@@ -51,7 +52,7 @@ class ExitLocationView {
   /// A second, quieter line: round progress or a GeoIP disagreement.
   final String? detail;
   final bool muted;
-  final RegionExitMode mode;
+  final ExitMode mode;
 
   static ExitLocationView of(AppController app, {DateTime? now}) {
     final s = app.strings;
@@ -64,13 +65,9 @@ class ExitLocationView {
     final profile = snapshot.isConnected
         ? app.networkSettings.state?.appliedProfile ?? app.activeProfile
         : app.activeProfile;
-    final mode = interactive
-        ? regionExitMode(profile)
-        : RegionExitMode.automatic;
+    final mode = interactive ? exitMode(profile) : ExitMode.automatic;
     final region = snapshot.region;
-    final target = mode == RegionExitMode.smart
-        ? profile.exitRegion!.country
-        : null;
+    final target = mode == ExitMode.smart ? profile.exitRegion!.country : null;
 
     if (snapshot.isConnected) {
       final exitCode = _code(snapshot.exit.countryCode);
@@ -78,8 +75,7 @@ class ExitLocationView {
       // Without the lookup's own name the exit is not yet detected, as
       // before regions existed.
       final geoName = exitName != null && exitName.isNotEmpty ? exitName : null;
-      final regional =
-          mode == RegionExitMode.smart || mode == RegionExitMode.manual;
+      final regional = mode == ExitMode.smart || mode == ExitMode.manual;
       final verifiedCode = regional
           ? region?.countryFor(profile.exitRegion)
           : null;
@@ -96,13 +92,11 @@ class ExitLocationView {
         countryCode: code,
         showFlag: true,
         mode: mode,
-        verified: mode == RegionExitMode.smart && verifiedCode != null,
+        verified: mode == ExitMode.smart && verifiedCode != null,
         badge: switch (mode) {
-          RegionExitMode.smart when verifiedCode != null => s.get(
-            'region_verified',
-          ),
-          RegionExitMode.manual => s.get('region_badge_manual'),
-          RegionExitMode.chain => s.get('region_badge_chain'),
+          ExitMode.smart when verifiedCode != null => s.get('region_verified'),
+          ExitMode.manual => s.get('region_badge_manual'),
+          ExitMode.chain => s.get('region_badge_chain'),
           _ => null,
         },
         // The engine's GeoIP name may not follow the UI language.
@@ -123,11 +117,11 @@ class ExitLocationView {
     if (snapshot.isTransitional &&
         snapshot.phase != ConnectionPhase.disconnecting &&
         interactive &&
-        (mode == RegionExitMode.smart || mode == RegionExitMode.manual)) {
+        (mode == ExitMode.smart || mode == ExitMode.manual)) {
       final progress = region != null && region.searching
           ? progressLabel(s, region, now: now)
           : null;
-      if (mode == RegionExitMode.smart && searchingCountry != null) {
+      if (mode == ExitMode.smart && searchingCountry != null) {
         return ExitLocationView(
           interactive: interactive,
           connected: false,
@@ -158,7 +152,7 @@ class ExitLocationView {
       );
     }
     return switch (mode) {
-      RegionExitMode.smart => ExitLocationView(
+      ExitMode.smart => ExitLocationView(
         interactive: true,
         connected: false,
         prefix: s.get('region_next'),
@@ -167,21 +161,21 @@ class ExitLocationView {
         showFlag: true,
         mode: mode,
       ),
-      RegionExitMode.manual => ExitLocationView(
+      ExitMode.manual => ExitLocationView(
         interactive: true,
         connected: false,
         prefix: s.get('region_next'),
         label: regionLabel(s, profile.exitRegion),
         mode: mode,
       ),
-      RegionExitMode.chain => ExitLocationView(
+      ExitMode.chain => ExitLocationView(
         interactive: true,
         connected: false,
         prefix: s.get('region_next'),
         label: s.chain('title'),
         mode: mode,
       ),
-      RegionExitMode.automatic => ExitLocationView(
+      ExitMode.automatic => ExitLocationView(
         interactive: true,
         connected: false,
         label: s.get('region_home_default'),
