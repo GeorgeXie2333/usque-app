@@ -67,6 +67,7 @@ pub(crate) enum PreparedRoutingUpdate {
 
 #[cfg(test)]
 pub(crate) struct HarnessRuntime {
+    pub(crate) connecting: bool,
     pub(crate) timeline: usque_transport::ConnectionTelemetry,
     pub(crate) disable_quic: bool,
     pub(crate) traffic_policy_updates: u32,
@@ -118,6 +119,7 @@ impl HarnessRuntime {
         let mut listeners = socks5_listeners.clone();
         listeners.extend(http_listeners.iter().copied());
         Self {
+            connecting: false,
             timeline: usque_transport::ConnectionTelemetry::default(),
             path: RuntimePath {
                 transport: usque_core::Transport::Http3,
@@ -162,6 +164,12 @@ impl HarnessRuntime {
     }
 
     fn health(&self) -> RuntimeHealth {
+        if self.connecting {
+            return RuntimeHealth::Connecting {
+                requested: self.path(),
+                attempt: 1,
+            };
+        }
         if let Some(reason) = self.gate_status.failure {
             let error = usque_transport::TransportError::VpnGate(reason);
             return RuntimeHealth::Failed {

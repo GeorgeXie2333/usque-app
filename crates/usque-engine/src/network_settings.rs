@@ -11,6 +11,8 @@ use crate::{
 };
 
 const SYSTEM_PROXY_EXECUTOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const RUNTIME_CONFIRMATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const RUNTIME_PENDING: &str = "NETWORK_SETTINGS_RUNTIME_PENDING";
 
 /// One bounded executor and one latest, session-scoped system-proxy intent.
 /// Other saved settings never enter this queue.
@@ -397,30 +399,53 @@ impl ControlService {
                             }
                             return;
                         }
-                        let generation = {
+                        let (generation, waiting) = {
                             let mut active = service.data_plane.lock().await;
-                            active
-                                .as_mut()
-                                .filter(|active| {
-                                    matches!(
+                            match active.as_mut() {
+                                Some(active)
+                                    if matches!(
                                         active.runtime.health(),
                                         usque_transport::RuntimeHealth::Connected { .. }
-                                    )
-                                })
-                                .map(|active| {
+                                    ) =>
+                                {
                                     active.profile = target.clone();
-                                    active.session_generation
-                                })
+                                    (Some(active.session_generation), None)
+                                }
+                                // A replacement can install the new L4 runtime
+                                // before its first handshake finishes.
+                                Some(active)
+                                    if plan.class == ReconfigureClass::ColdReconnect
+                                        && active.profile_id == target.id
+                                        && active.profile == target =>
+                                {
+                                    (None, Some(active.session_generation))
+                                }
+                                _ => (None, None),
+                            }
                         };
                         if generation.is_none() {
                             service
                                 .finish_settings_error(
                                     patch.operation_id,
-                                    "NETWORK_SETTINGS_RUNTIME_PENDING",
+                                    RUNTIME_PENDING,
                                     ApplyStatus::Applying,
                                     true,
                                 )
                                 .await;
+                            // A continuous startup without an installed session
+                            // owns its own publication. Never wait for health
+                            // while holding the lifecycle lock.
+                            drop(_lifecycle);
+                            if let Some(generation) = waiting {
+                                service
+                                    .confirm_installed_runtime(
+                                        patch.operation_id,
+                                        intent,
+                                        generation,
+                                        target,
+                                    )
+                                    .await;
+                            }
                             return;
                         }
                         *service.session_profile.lock().await = Some(target.clone());
@@ -675,6 +700,66 @@ impl ControlService {
         self.settings_tx.send_replace(state.sequence);
     }
 
+    /// Observe the exact runtime that accepted a cold replacement. Never
+    /// reconnect or promote a subsequently saved draft here.
+    async fn confirm_installed_runtime(
+        &self,
+        operation: uuid::Uuid,
+        intent: u64,
+        generation: u64,
+        target: Profile,
+    ) {
+        use usque_transport::RuntimeHealth;
+        let session = generation.to_string();
+        let pending = |state: &NetworkSettingsState| {
+            self.settings_intent.load(Ordering::SeqCst) == intent
+                && state.operation_id == Some(operation)
+                && state.session_id.as_ref() == Some(&session)
+                && state.apply_status == ApplyStatus::Applying
+                && state.error_code.as_deref() == Some(RUNTIME_PENDING)
+        };
+        let observe = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let _lifecycle = self.mutation_lock.lock().await;
+                let plane = self.data_plane.lock().await;
+                let mut state = self.settings.lock().await;
+                if !pending(&state) {
+                    return;
+                }
+                let Some(active) = plane.as_ref().filter(|active| {
+                    active.session_generation == generation
+                        && active.profile_id == target.id
+                        && active.profile == target
+                        && !active.runtime.failure_retained()
+                }) else {
+                    break;
+                };
+                match active.runtime.health() {
+                    RuntimeHealth::Connected { .. } => {
+                        state.applied_profile = Some(active.profile.clone());
+                        state.apply_status = ApplyStatus::Applied;
+                        state.error_code = None;
+                        state.advance();
+                        self.settings_tx.send_replace(state.sequence);
+                        return;
+                    }
+                    RuntimeHealth::Failed { .. } => break,
+                    RuntimeHealth::Connecting { .. } | RuntimeHealth::Reconnecting { .. } => {}
+                }
+            }
+        };
+        let _ = tokio::time::timeout(RUNTIME_CONFIRMATION_TIMEOUT, observe).await;
+        // Failure and timeout are terminal only for this pending receipt.
+        let mut state = self.settings.lock().await;
+        if pending(&state) {
+            state.apply_status = ApplyStatus::Failed;
+            state.error_code = Some("NETWORK_SETTINGS_APPLY_FAILED".into());
+            state.advance();
+            self.settings_tx.send_replace(state.sequence);
+        }
+    }
+
     pub(crate) async fn execute_settings_plan(
         &self,
         target: &Profile,
@@ -917,6 +1002,101 @@ mod tests {
             account_id: profile.id.to_string(),
             values: Some(profile_to_proto(profile)),
             changed_fields: fields.iter().map(|field| (*field).into()).collect(),
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    async fn delayed_activation_is_bounded_and_never_confirms_a_different_session_or_edit() {
+        tokio::time::pause();
+        for change in [
+            "connected",
+            "generation",
+            "operation",
+            "intent",
+            "profile",
+            "timeout",
+            "failure",
+        ] {
+            let (_dir, service) = service();
+            let mut target = service.config_snapshot().await.active_profile().unwrap();
+            target.data_plane = usque_core::DataPlaneMode::L4Proxy;
+            service
+                .install_test_session(target.clone(), true, 0)
+                .await
+                .unwrap();
+            let operation = uuid::Uuid::new_v4();
+            let intent = service.settings_intent.load(Ordering::SeqCst);
+            let generation = {
+                let mut plane = service.data_plane.lock().await;
+                let active = plane.as_mut().unwrap();
+                let crate::active_runtime::ActiveRuntime::Harness(runtime) = &mut active.runtime
+                else {
+                    panic!("harness")
+                };
+                runtime.connecting = true;
+                active.session_generation
+            };
+            {
+                let mut state = service.settings.lock().await;
+                state.stored_profile = Some(target.clone());
+                state.operation_id = Some(operation);
+            }
+            service
+                .finish_settings_error(operation, RUNTIME_PENDING, ApplyStatus::Applying, true)
+                .await;
+            let worker = tokio::spawn({
+                let service = service.clone();
+                let target = target.clone();
+                async move {
+                    service
+                        .confirm_installed_runtime(operation, intent, generation, target)
+                        .await
+                }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(service.settings.lock().await.applied_profile.is_none());
+            {
+                let mut plane = service.data_plane.lock().await;
+                let active = plane.as_mut().unwrap();
+                let crate::active_runtime::ActiveRuntime::Harness(runtime) = &mut active.runtime
+                else {
+                    panic!("harness")
+                };
+                runtime.connecting = change == "timeout";
+                match change {
+                    "generation" => active.session_generation += 1,
+                    "operation" => {
+                        service.settings.lock().await.operation_id = Some(uuid::Uuid::new_v4())
+                    }
+                    "intent" => {
+                        service.settings_intent.fetch_add(1, Ordering::SeqCst);
+                    }
+                    "profile" => active.profile.data_plane = usque_core::DataPlaneMode::ConnectIp,
+                    "failure" => {
+                        runtime.gate_status.failure =
+                            Some(usque_core::vpngate::GateFailure::Transport)
+                    }
+                    _ => {}
+                }
+            }
+            worker.await.unwrap();
+            let state = service.settings.lock().await;
+            match change {
+                "connected" => {
+                    assert_eq!(state.apply_status, ApplyStatus::Applied);
+                    assert!(state.error_code.is_none() && state.deferred_fields.is_empty());
+                    assert_eq!(
+                        state.applied_profile.as_ref().unwrap().data_plane,
+                        target.data_plane
+                    );
+                }
+                "intent" | "operation" => assert_eq!(state.apply_status, ApplyStatus::Applying),
+                _ => assert_eq!(state.apply_status, ApplyStatus::Failed),
+            }
+            if change != "connected" {
+                assert!(state.applied_profile.is_none());
+            }
         }
     }
 
