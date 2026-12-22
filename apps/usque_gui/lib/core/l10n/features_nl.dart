@@ -506,9 +506,6 @@ const Map<String, String> kChainNl = <String, String>{
   'reconnecting_node': 'Opnieuw verbinden met proxyserver',
   'warp_failed': 'Verbinding met WARP mislukt',
   'node_failed': 'Verbinding met proxyserver mislukt',
-  'node_progress': 'WARP verbonden · Verbinden met proxyserver',
-  'node_retry': 'WARP verbonden · Opnieuw verbinden met proxyserver',
-  'node_failure_summary': 'WARP-verbinding gelukt · Proxyverbinding mislukt',
   'node_error':
       'De verbinding met WARP is gelukt, maar die met de proxyserver is mislukt. Controleer de instellingen of kies een andere server.',
   'node_auth_error':

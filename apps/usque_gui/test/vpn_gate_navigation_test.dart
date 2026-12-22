@@ -50,7 +50,7 @@ Finder railItem(AppController app, String key) => find.descendant(
 
 void main() {
   testWidgets(
-    'desktop and mobile Home chain shortcuts open the shared subpage by pointer and D-pad',
+    'the exit picker on Home opens the shared subpage by pointer and D-pad',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       tester.view.devicePixelRatio = 1;
@@ -85,23 +85,11 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          // A Home shortcut must also work before Proxy has ever mounted.
+          // The picker must also work before Proxy has ever mounted.
           expect(find.byType(ProxySection, skipOffstage: false), findsNothing);
-          expect(
-            find.byKey(const ValueKey('home-vpn-gate-settings')),
-            width < 760 ? findsOneWidget : findsNothing,
-          );
-          expect(
-            find.textContaining('WARP →'),
-            width < 760 ? findsOneWidget : findsNothing,
-          );
-          final entry = find.byKey(
-            ValueKey(
-              width >= 760
-                  ? 'home-chain-proxy-settings'
-                  : 'home-vpn-gate-settings',
-            ),
-          );
+          await tester.tap(find.byKey(const ValueKey('home-exit-location')));
+          await tester.pumpAndSettle();
+          final entry = find.byKey(const ValueKey('exit-chain-manage'));
           expect(entry, findsOneWidget);
           await tester.ensureVisible(entry);
           await tester.pumpAndSettle();
@@ -119,8 +107,6 @@ void main() {
             await tester.sendKeyEvent(LogicalKeyboardKey.select);
           } else {
             await tester.tap(entry);
-            // A second activation before the section paints cannot stack routes.
-            if (width >= 760) await tester.tap(entry);
           }
           await tester.pumpAndSettle();
           expect(find.byType(VpnGateChainEditor), findsOneWidget);

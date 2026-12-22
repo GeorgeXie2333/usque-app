@@ -501,9 +501,6 @@ const Map<String, String> kChainRu = <String, String>{
   'reconnecting_node': 'Переподключение к прокси-узлу',
   'warp_failed': 'Не удалось подключиться к WARP',
   'node_failed': 'Не удалось подключиться к прокси-узлу',
-  'node_progress': 'WARP подключён · Подключение к прокси-узлу',
-  'node_retry': 'WARP подключён · Переподключение к прокси-узлу',
-  'node_failure_summary': 'Подключение к WARP удалось · Ошибка прокси-узла',
   'node_error':
       'Удалось подключиться к WARP, но не к прокси-узлу. Проверьте настройки узла или выберите другой.',
   'node_auth_error':

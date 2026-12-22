@@ -71,6 +71,7 @@ class HomeConnectionHero extends StatelessWidget {
     required this.controller,
     required this.strings,
     this.compact = false,
+    this.onOpenChainProxy,
     this.ringSize,
     this.fill = false,
     this.banner,
@@ -81,6 +82,9 @@ class HomeConnectionHero extends StatelessWidget {
   final AppController controller;
   final AppStrings strings;
   final bool compact;
+
+  /// Opens the chain editor from the exit picker.
+  final VoidCallback? onOpenChainProxy;
 
   /// Desktop ring diameter beside the readouts; null stacks them.
   final double? ringSize;
@@ -204,11 +208,11 @@ class HomeConnectionHero extends StatelessWidget {
               Center(child: ring(size)),
               const SizedBox(height: UsqueSpace.m),
               headline,
-              // A failure is explained by the banner below, not a location.
-              if (!error) ...[
-                const SizedBox(height: UsqueSpace.xs - 2),
-                _CompactSessionLine(controller: controller),
-              ],
+              const SizedBox(height: UsqueSpace.xs - 2),
+              _CompactSessionLine(
+                controller: controller,
+                onOpenChainProxy: onOpenChainProxy,
+              ),
               const SizedBox(height: UsqueSpace.m),
               ?banner,
               if (retry != null) ...[
@@ -233,7 +237,10 @@ class HomeConnectionHero extends StatelessWidget {
         const SizedBox(height: UsqueSpace.xs),
         headline,
         const SizedBox(height: UsqueSpace.s),
-        _DesktopSessionReadout(controller: controller),
+        _DesktopSessionReadout(
+          controller: controller,
+          onOpenChainProxy: onOpenChainProxy,
+        ),
         if (retry != null) ...[
           const SizedBox(height: UsqueSpace.m),
           Align(alignment: AlignmentDirectional.centerStart, child: retry),
@@ -458,8 +465,12 @@ _SessionView _sessionView(AppController app) {
 
 /// Exit location, session metrics and protection under the desktop status.
 class _DesktopSessionReadout extends StatelessWidget {
-  const _DesktopSessionReadout({required this.controller});
+  const _DesktopSessionReadout({
+    required this.controller,
+    this.onOpenChainProxy,
+  });
   final AppController controller;
+  final VoidCallback? onOpenChainProxy;
 
   @override
   Widget build(BuildContext context) => ControllerSelector<_SessionView>(
@@ -486,7 +497,10 @@ class _DesktopSessionReadout extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          HomeExitLocation(controller: controller),
+          HomeExitLocation(
+            controller: controller,
+            onOpenChainProxy: onOpenChainProxy,
+          ),
           const SizedBox(height: UsqueSpace.l - 4),
           Wrap(
             spacing: UsqueSpace.l,
@@ -604,11 +618,11 @@ class HomeProtectionLine extends StatelessWidget {
   }
 }
 
-/// The exit and session clock under the phone status, or a quiet waiting
-/// line that holds the same place while disconnected.
+/// The exit and session clock under the phone status.
 class _CompactSessionLine extends StatelessWidget {
-  const _CompactSessionLine({required this.controller});
+  const _CompactSessionLine({required this.controller, this.onOpenChainProxy});
   final AppController controller;
+  final VoidCallback? onOpenChainProxy;
 
   @override
   Widget build(BuildContext context) => ControllerSelector<_SessionView>(
@@ -622,6 +636,7 @@ class _CompactSessionLine extends StatelessWidget {
       return HomeExitLocation(
         controller: controller,
         compact: true,
+        onOpenChainProxy: onOpenChainProxy,
         // A session without a reported start shows no clock rather than a
         // dangling dash.
         trailing: view.connected && view.since != null

@@ -4,18 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../core/chain_strings.dart';
 import '../core/usque_motion.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../models/network_settings.dart';
 import '../state/app_controller.dart';
-import '../state/exit_choice.dart';
-import 'chain_exit_summary.dart';
-import 'chain_source_picker.dart';
 import 'common.dart';
 import 'controller_selector.dart';
-import 'exit_region.dart';
 
 /// Desktop shortcuts to the confirmed network configuration.
 ///
@@ -25,12 +20,14 @@ import 'exit_region.dart';
 class HomeDesktopControls extends StatefulWidget {
   const HomeDesktopControls({
     required this.controller,
-    required this.onOpenChainProxy,
+    this.fill = false,
     super.key,
   });
 
   final AppController controller;
-  final VoidCallback onOpenChainProxy;
+
+  /// The rows share a bounded height, as in the card beside the ring.
+  final bool fill;
 
   @override
   State<HomeDesktopControls> createState() => _HomeDesktopControlsState();
@@ -44,8 +41,6 @@ typedef _ControlsView = ({
   bool systemProxySupported,
   bool http,
   bool systemProxy,
-  bool chainEnabled,
-  bool regionEnabled,
   String? failure,
   bool unconfirmed,
   bool reconnect,
@@ -120,8 +115,6 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
       systemProxySupported: app.systemProxyOutputSupported,
       http: profile.frontends.http,
       systemProxy: profile.proxy.systemProxy,
-      chainEnabled: profile.chainEnabled,
-      regionEnabled: profile.regionEnabled,
       failure:
           failed || unknown || deferredFailure || settings.saveError != null
           ? app.networkSettingsMessage
@@ -195,57 +188,6 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
     );
   }
 
-  void _chain(bool enabled) {
-    final app = widget.controller;
-    if (_saving || _locked(app)) return;
-    final profile = app.activeProfile;
-    if (profile.chainEnabled == enabled) return;
-    final source = profile.chainSource;
-    final exit = profile.chainExit;
-    final selected = source == ChainSource.vpnGate
-        ? profile.vpnGate.configured
-        : exit?.profileId?.isNotEmpty == true &&
-              exit?.revision?.isNotEmpty == true;
-    if (enabled &&
-        (!selected ||
-            !ChainSourcePicker.available(app.engineCapabilities, source))) {
-      widget.onOpenChainProxy();
-      return;
-    }
-    final gate = source == ChainSource.vpnGate;
-    // Only the switch changes: the retained node or configuration is used
-    // as it was saved, and an active WARP exit region is switched off.
-    unawaited(
-      _apply(
-        profile,
-        !enabled
-            ? const DefaultExit()
-            : gate
-            ? ChainExit(
-                (exit ?? const ChainExitSettings(source: ChainSource.vpnGate))
-                    .copyWith(enabled: true),
-                gate: profile.vpnGate.copyWith(enabled: true),
-              )
-            : ChainExit(exit!.copyWith(enabled: true)),
-      ),
-    );
-  }
-
-  Future<void> _apply(UsqueProfile profile, ExitChoice next) async {
-    final app = widget.controller;
-    final intent = app.connectionIntent;
-    if (!await confirmExitChoice(context, app, profile, next) ||
-        !mounted ||
-        !sameExitInputs(app.activeProfile, profile) ||
-        app.connectionIntent != intent ||
-        _locked(app)) {
-      return;
-    }
-    acknowledgeExitChoice(app, profile, next);
-    final change = exitChange(profile, next);
-    await _save(change.profile, change.fields);
-  }
-
   Future<void> _refresh() async {
     if (_saving) return;
     setState(() {
@@ -271,71 +213,63 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
           defaultTargetPlatform == TargetPlatform.windows ||
           defaultTargetPlatform == TargetPlatform.linux ||
           defaultTargetPlatform == TargetPlatform.macOS;
+      final fill = widget.fill;
+      final rows = <Widget>[
+        _OutputControl(
+          title: strings.tunnelOutputLabel(Theme.of(context).platform),
+          icon: LucideIcons.ethernetPort,
+          details: Text(
+            strings.get(
+              view.tunnelSupported
+                  ? 'home_tun_hint'
+                  : defaultTargetPlatform == TargetPlatform.macOS
+                  ? 'macos_output_unavailable'
+                  : 'linux_output_unavailable',
+            ),
+          ),
+          switchKey: const ValueKey('home-tun-switch'),
+          value: view.tunnel,
+          onChanged: enabled && (view.tunnelSupported || view.tunnel)
+              ? _tunnel
+              : null,
+        ),
+        if (desktop)
+          _OutputControl(
+            title: strings.get('home_system_proxy'),
+            icon: LucideIcons.monitorCog,
+            details: Text(
+              strings.get(
+                !view.systemProxySupported
+                    ? defaultTargetPlatform == TargetPlatform.macOS
+                          ? 'macos_proxy_unavailable'
+                          : 'linux_proxy_unavailable'
+                    : !view.http && !view.systemProxy
+                    ? 'home_system_proxy_requires_http'
+                    : 'home_system_proxy_hint',
+              ),
+            ),
+            switchKey: const ValueKey('home-system-proxy-switch'),
+            value: view.systemProxy,
+            onChanged:
+                enabled &&
+                    (view.systemProxySupported || view.systemProxy) &&
+                    (view.http || view.systemProxy)
+                ? _systemProxy
+                : null,
+          ),
+      ];
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: fill ? MainAxisSize.max : MainAxisSize.min,
         children: [
-          ContentList(
-            children: [
-              _OutputControl(
-                title: strings.tunnelOutputLabel(Theme.of(context).platform),
-                icon: LucideIcons.ethernetPort,
-                details: Text(
-                  strings.get(
-                    view.tunnelSupported
-                        ? 'home_tun_hint'
-                        : defaultTargetPlatform == TargetPlatform.macOS
-                        ? 'macos_output_unavailable'
-                        : 'linux_output_unavailable',
-                  ),
-                ),
-                switchKey: const ValueKey('home-tun-switch'),
-                value: view.tunnel,
-                onChanged: enabled && (view.tunnelSupported || view.tunnel)
-                    ? _tunnel
-                    : null,
-              ),
-              if (desktop)
-                _OutputControl(
-                  title: strings.get('home_system_proxy'),
-                  icon: LucideIcons.monitorCog,
-                  details: Text(
-                    strings.get(
-                      !view.systemProxySupported
-                          ? defaultTargetPlatform == TargetPlatform.macOS
-                                ? 'macos_proxy_unavailable'
-                                : 'linux_proxy_unavailable'
-                          : !view.http && !view.systemProxy
-                          ? 'home_system_proxy_requires_http'
-                          : 'home_system_proxy_hint',
-                    ),
-                  ),
-                  switchKey: const ValueKey('home-system-proxy-switch'),
-                  value: view.systemProxy,
-                  onChanged:
-                      enabled &&
-                          (view.systemProxySupported || view.systemProxy) &&
-                          (view.http || view.systemProxy)
-                      ? _systemProxy
-                      : null,
-                ),
-              _OutputControl(
-                title: strings.chain('title'),
-                icon: LucideIcons.link,
-                openKey: const ValueKey('home-chain-proxy-settings'),
-                onOpen: _saving ? null : widget.onOpenChainProxy,
-                details: view.regionEnabled && !view.chainEnabled
-                    ? Text(
-                        strings.get('region_chain_hint'),
-                        key: const ValueKey('home-chain-region-hint'),
-                      )
-                    : _ChainDetails(controller: widget.controller),
-                switchKey: const ValueKey('home-chain-proxy-switch'),
-                value: view.chainEnabled,
-                onChanged: enabled ? _chain : null,
-              ),
-            ],
-          ),
+          if (fill)
+            for (final (index, row) in rows.indexed) ...[
+              if (index > 0)
+                Divider(height: 1, color: UsqueTokens.of(context).hairline),
+              Expanded(child: row),
+            ]
+          else
+            ContentList(children: rows),
           if (failure != null)
             Padding(
               padding: const EdgeInsetsDirectional.only(
@@ -379,53 +313,6 @@ class _HomeDesktopControlsState extends State<HomeDesktopControls> {
   );
 }
 
-/// The chain proxy's source and choice under its title, with its status when
-/// a session can report one. A switched-off chain lets the switch speak.
-class _ChainDetails extends StatelessWidget {
-  const _ChainDetails({required this.controller});
-  final AppController controller;
-
-  @override
-  Widget build(BuildContext context) => ChainExitSummaryBuilder(
-    controller: controller,
-    section: AppSection.home,
-    builder: (context, view) {
-      final strings = controller.strings;
-      final theme = Theme.of(context);
-      if (!view.enabled && !view.live && view.selection == null) {
-        return Text(strings.chain('subtitle'));
-      }
-      final label = view.enabled || view.live
-          ? view.homeStatusLabel(strings)
-          : null;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ChainSelectionText(
-            view,
-            strings: strings,
-            key: const ValueKey('home-chain-selection'),
-          ),
-          if (label != null) ...[
-            const SizedBox(height: 2),
-            Semantics(
-              liveRegion: true,
-              child: Text(
-                label,
-                key: const ValueKey('home-chain-status'),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: statusToneColor(context, view.tone),
-                ),
-              ),
-            ),
-          ],
-        ],
-      );
-    },
-  );
-}
-
 /// One output row: an icon tile that lights with the switch, the title and a
 /// muted line in one text column, and the switch centred on the whole row.
 class _OutputControl extends StatelessWidget {
@@ -436,8 +323,6 @@ class _OutputControl extends StatelessWidget {
     required this.switchKey,
     required this.value,
     required this.onChanged,
-    this.onOpen,
-    this.openKey,
   });
 
   /// Icon tile (36) plus its gap (14): where titles and their details start.
@@ -449,8 +334,6 @@ class _OutputControl extends StatelessWidget {
   final Key switchKey;
   final bool value;
   final ValueChanged<bool>? onChanged;
-  final VoidCallback? onOpen;
-  final Key? openKey;
 
   @override
   Widget build(BuildContext context) {
@@ -486,25 +369,11 @@ class _OutputControl extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      title,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: theme.colorScheme.onSurface,
-                      ),
-                    ),
-                  ),
-                  if (onOpen != null) ...[
-                    const SizedBox(width: 2),
-                    Icon(
-                      LucideIcons.chevronRightDir,
-                      size: 16,
-                      color: theme.colorScheme.onSurface,
-                    ),
-                  ],
-                ],
+              Text(
+                title,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: theme.colorScheme.onSurface,
+                ),
               ),
               const SizedBox(height: 2),
               DefaultTextStyle.merge(
@@ -520,23 +389,7 @@ class _OutputControl extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(
         children: [
-          Expanded(
-            child: onOpen == null
-                ? label
-                : TextButton(
-                    key: openKey,
-                    onPressed: onOpen,
-                    style: TextButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      alignment: AlignmentDirectional.centerStart,
-                      foregroundColor: theme.colorScheme.onSurface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(UsqueRadii.chip),
-                      ),
-                    ),
-                    child: label,
-                  ),
-          ),
+          Expanded(child: label),
           const SizedBox(width: UsqueSpace.s),
           Semantics(
             label: title,

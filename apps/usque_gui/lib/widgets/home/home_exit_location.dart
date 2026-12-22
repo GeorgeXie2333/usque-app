@@ -2,23 +2,26 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/app_strings.dart';
+import '../../core/chain_exit_presentation.dart';
 import '../../core/chain_strings.dart';
 import '../../core/country_strings.dart';
 import '../../core/usque_theme.dart';
 import '../../models/app_models.dart';
 import '../../state/app_controller.dart';
 import '../../state/exit_choice.dart';
+import '../chain_exit_summary.dart';
 import '../common.dart';
 import '../controller_selector.dart';
 import '../country_flag.dart';
 import '../exit_picker.dart';
 import '../exit_region.dart';
 
-/// What Home says about the exit, and whether it opens the region picker.
+/// What Home says about the exit, and whether it opens the exit picker.
 ///
 /// A connected session shows what was measured: the country Cloudflare
-/// verified for a regional session, otherwise the GeoIP lookup. Without a
-/// session it shows what the next connection asks for.
+/// verified for a regional session, otherwise the GeoIP lookup. A chain whose
+/// exit was not measured shows where its node says it is, and says so. Without
+/// a session it shows what the next connection asks for.
 @immutable
 class ExitLocationView {
   const ExitLocationView({
@@ -35,7 +38,7 @@ class ExitLocationView {
     this.mode = ExitMode.automatic,
   });
 
-  /// The engine supports WARP exit regions, so the row opens the picker.
+  /// The engine offers other exits, so the row opens the picker.
   final bool interactive;
   final bool connected;
   final String label;
@@ -44,27 +47,57 @@ class ExitLocationView {
   final String? prefix;
   final String? countryCode;
   final bool showFlag;
+
+  /// "Verified", "Manual", or the source of a chain node.
   final String? badge;
 
   /// The badge confirms a verified Smart exit.
   final bool verified;
 
-  /// A second, quieter line: round progress or a GeoIP disagreement.
+  /// A second, quieter line: round progress, the chain node, or a GeoIP
+  /// disagreement.
   final String? detail;
   final bool muted;
   final ExitMode mode;
 
-  static ExitLocationView of(AppController app, {DateTime? now}) {
+  /// An established session is described by what it applied. A connection
+  /// being built, including the reconnect an exit change triggers, follows
+  /// what is saved: the applied profile still names the previous exit until
+  /// the new session is up.
+  static UsqueProfile _profile(AppController app) => app.snapshot.isConnected
+      ? app.networkSettings.state?.appliedProfile ?? app.activeProfile
+      : app.activeProfile;
+
+  /// A connected chain is one the engine reports, even while the applied
+  /// settings are not known.
+  static bool isChain(AppController app) =>
+      exitMode(_profile(app)) == ExitMode.chain ||
+      app.snapshot.isConnected &&
+          (app.snapshot.chainExit.stage == 'connected' ||
+              app.snapshot.vpnGate.connected);
+
+  /// [chain] carries the resolved name of a saved chain node.
+  static ExitLocationView of(
+    AppController app, {
+    ChainExitPresentation? chain,
+    DateTime? now,
+  }) {
     final s = app.strings;
     final snapshot = app.snapshot;
-    final interactive = app.engineCapabilities?.exitRegion == true;
-    // An established session is described by what it applied. A connection
-    // being built, including the reconnect a region change triggers, follows
-    // what is saved: the applied profile still names the previous exit until
-    // the new session is up.
-    final profile = snapshot.isConnected
-        ? app.networkSettings.state?.appliedProfile ?? app.activeProfile
-        : app.activeProfile;
+    final interactive = exitPickerAvailable(app.engineCapabilities);
+    final profile = _profile(app);
+    if (isChain(app)) {
+      return _ofChain(
+        app,
+        chain ??
+            ChainExitPresentation.of(
+              profile: profile,
+              snapshot: snapshot,
+              planned: true,
+            ),
+        interactive: interactive,
+      );
+    }
     final mode = interactive ? exitMode(profile) : ExitMode.automatic;
     final region = snapshot.region;
     final target = mode == ExitMode.smart ? profile.exitRegion!.country : null;
@@ -82,7 +115,9 @@ class ExitLocationView {
       final code = verifiedCode ?? exitCode;
       final label = verifiedCode != null
           ? s.countryName(verifiedCode)
-          : geoName ?? s.get('home_exit_unknown');
+          : geoName == null
+          ? s.get('home_exit_unknown')
+          : s.countryName(exitCode, fallback: geoName);
       final disagrees =
           verifiedCode != null && exitCode != null && exitCode != verifiedCode;
       return ExitLocationView(
@@ -96,7 +131,6 @@ class ExitLocationView {
         badge: switch (mode) {
           ExitMode.smart when verifiedCode != null => s.get('region_verified'),
           ExitMode.manual => s.get('region_badge_manual'),
-          ExitMode.chain => s.get('region_badge_chain'),
           _ => null,
         },
         // The engine's GeoIP name may not follow the UI language.
@@ -116,8 +150,7 @@ class ExitLocationView {
         : target;
     if (snapshot.isTransitional &&
         snapshot.phase != ConnectionPhase.disconnecting &&
-        interactive &&
-        (mode == ExitMode.smart || mode == ExitMode.manual)) {
+        mode != ExitMode.automatic) {
       final progress = region != null && region.searching
           ? progressLabel(s, region, now: now)
           : null;
@@ -168,20 +201,80 @@ class ExitLocationView {
         label: regionLabel(s, profile.exitRegion),
         mode: mode,
       ),
-      ExitMode.chain => ExitLocationView(
-        interactive: true,
-        connected: false,
-        prefix: s.get('region_next'),
-        label: s.chain('title'),
-        mode: mode,
-      ),
-      ExitMode.automatic => ExitLocationView(
+      _ => ExitLocationView(
         interactive: true,
         connected: false,
         label: s.get('region_home_default'),
         muted: true,
       ),
     };
+  }
+
+  static ExitLocationView _ofChain(
+    AppController app,
+    ChainExitPresentation chain, {
+    required bool interactive,
+  }) {
+    final s = app.strings;
+    final snapshot = app.snapshot;
+    final connected = snapshot.isConnected;
+    final building =
+        snapshot.isTransitional &&
+        snapshot.phase != ConnectionPhase.disconnecting;
+    final source = s.chainSourceLabel(chain.source);
+    final server = chain.selection?.server;
+    final name = _text(chain.selection?.name);
+    final nodeCode = _code(server?.countryCode ?? chain.selection?.country);
+    final exitName = connected ? _text(snapshot.exit.country) : null;
+    final exitCode = connected ? _code(snapshot.exit.countryCode) : null;
+    final measured = exitName != null || exitCode != null;
+    final code = measured ? exitCode : nodeCode;
+    final label = measured
+        ? s.countryName(exitCode, fallback: exitName)
+        : nodeCode != null
+        ? s.countryName(nodeCode)
+        : name ?? server?.ip ?? source;
+    final status = snapshot.chainExit;
+    // The headline already names the step. This adds which node of a country
+    // is being tried, or which node was chosen.
+    final detail = building && status.candidateCount > 1
+        ? s
+              .get('region_attempt')
+              .replaceAll(
+                '{n}',
+                '${status.attemptCount.clamp(1, status.candidateCount)}',
+              )
+              .replaceAll('{max}', '${status.candidateCount}')
+        : connected && !measured
+        ? s.get('exit_unconfirmed')
+        : connected
+        ? [
+            ?name,
+            ?_text(snapshot.exit.ipv4) ??
+                _text(snapshot.exit.ipv6) ??
+                server?.ip,
+          ].join(' · ')
+        : app.activeProfile.vpnGate.hasSelection
+        ? server?.ip
+        : null;
+    return ExitLocationView(
+      interactive: interactive,
+      connected: connected,
+      prefix: connected || building ? null : s.get('region_next'),
+      label: label,
+      countryCode: code,
+      showFlag: code != null || measured,
+      badge: label == source ? null : source,
+      detail: detail == null || detail.isEmpty || detail == label
+          ? null
+          : detail,
+      mode: ExitMode.chain,
+    );
+  }
+
+  static String? _text(String? value) {
+    final text = value?.trim();
+    return text == null || text.isEmpty ? null : text;
   }
 
   static String? _code(String? value) {
@@ -246,13 +339,13 @@ class ExitLocationView {
   );
 }
 
-/// The exit location under the Home status. With WARP exit region support it
-/// is also the quickest way to change the exit: desktop keeps a readout row,
-/// phones a centred chip beside the session clock.
+/// The exit under the Home status, and the one place on Home that changes it:
+/// desktop keeps a readout row, phones a centred chip beside the session clock.
 class HomeExitLocation extends StatelessWidget {
   const HomeExitLocation({
     required this.controller,
     this.compact = false,
+    this.onOpenChainProxy,
     this.trailing,
     super.key,
   });
@@ -260,69 +353,76 @@ class HomeExitLocation extends StatelessWidget {
   final AppController controller;
   final bool compact;
 
+  /// Opens the chain editor from the exit picker.
+  final VoidCallback? onOpenChainProxy;
+
   /// Phone only: the session clock after the chip.
   final Widget? trailing;
 
+  void _open(BuildContext context) =>
+      showExitPicker(context, controller, onOpenChainProxy: onOpenChainProxy);
+
   @override
-  Widget build(BuildContext context) =>
+  Widget build(BuildContext context) => ControllerSelector<bool>(
+    controller: controller,
+    active: (app) => app.section == AppSection.home,
+    selector: ExitLocationView.isChain,
+    // Only a chain looks up the name of its saved node.
+    builder: (context, chain) => chain
+        ? ChainExitSummaryBuilder(
+            controller: controller,
+            section: AppSection.home,
+            planned: true,
+            builder: (context, view) => _location(view),
+          )
+        : _location(null),
+  );
+
+  Widget _location(ChainExitPresentation? chain) =>
       ControllerSelector<(String, ExitLocationView)>(
         controller: controller,
         active: (app) => app.section == AppSection.home,
-        selector: (app) => (app.strings.catalogId, ExitLocationView.of(app)),
+        selector: (app) =>
+            (app.strings.catalogId, ExitLocationView.of(app, chain: chain)),
         builder: (context, state) => compact
             ? _CompactLocation(
                 view: state.$2,
-                controller: controller,
+                strings: controller.strings,
+                onOpen: () => _open(context),
                 trailing: trailing,
               )
-            : _DesktopLocation(view: state.$2, controller: controller),
+            : _DesktopLocation(
+                view: state.$2,
+                strings: controller.strings,
+                onOpen: () => _open(context),
+              ),
       );
 }
 
-void _open(BuildContext context, AppController controller) =>
-    showExitPicker(context, controller);
-
 class _DesktopLocation extends StatelessWidget {
-  const _DesktopLocation({required this.view, required this.controller});
+  const _DesktopLocation({
+    required this.view,
+    required this.strings,
+    required this.onOpen,
+  });
 
   final ExitLocationView view;
-  final AppController controller;
+  final AppStrings strings;
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurfaceVariant;
-    final strings = controller.strings;
     final line = Row(
       children: [
         ExcludeSemantics(
           child: Icon(LucideIcons.mapPin, size: 16, color: muted),
         ),
         const SizedBox(width: UsqueSpace.xs),
-        if (view.prefix != null)
-          Flexible(
-            child: _PlannedExit(view: view, style: theme.textTheme.titleSmall),
-          )
-        else ...[
-          if (view.showFlag) ...[
-            CountryFlag(countryCode: view.countryCode),
-            const SizedBox(width: UsqueSpace.xs),
-          ],
-          Flexible(
-            child: Text(
-              view.label,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: view.muted
-                  ? theme.textTheme.bodyMedium?.copyWith(color: muted)
-                  : theme.textTheme.titleSmall,
-            ),
-          ),
-        ],
-        if (view.badge case final badge?) ...[
-          const SizedBox(width: UsqueSpace.xs),
-          _ExitBadge(label: badge, verified: view.verified),
-        ],
+        Flexible(
+          child: _ExitText(view: view, muted: view.muted),
+        ),
         if (view.interactive) ...[
           const SizedBox(width: UsqueSpace.xxs),
           ExcludeSemantics(
@@ -358,10 +458,10 @@ class _DesktopLocation extends StatelessWidget {
       );
     }
     return Tooltip(
-      message: strings.get('region_title'),
+      message: strings.get('exit_change'),
       child: ActionRow(
         key: const ValueKey('home-exit-location'),
-        onTap: () => _open(context, controller),
+        onTap: onOpen,
         padding: const EdgeInsets.symmetric(vertical: 4),
         minHeight: 32,
         child: Align(
@@ -376,47 +476,32 @@ class _DesktopLocation extends StatelessWidget {
 class _CompactLocation extends StatelessWidget {
   const _CompactLocation({
     required this.view,
-    required this.controller,
+    required this.strings,
+    required this.onOpen,
     this.trailing,
   });
 
   final ExitLocationView view;
-  final AppController controller;
+  final AppStrings strings;
+  final VoidCallback onOpen;
   final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurfaceVariant;
-    final strings = controller.strings;
-    final label = Text(
-      view.label,
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
+    Widget chip = _ExitText(
+      view: view,
+      muted: view.muted || !view.connected && view.prefix == null,
       textAlign: TextAlign.center,
-      style: view.muted || !view.connected && view.prefix == null
-          ? theme.textTheme.bodyMedium?.copyWith(color: muted)
-          : theme.textTheme.titleSmall,
     );
-    Widget chip;
-    if (!view.interactive) {
-      chip = view.connected
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CountryFlag(countryCode: view.countryCode),
-                const SizedBox(width: UsqueSpace.xs),
-                Flexible(child: label),
-              ],
-            )
-          : label;
-    } else {
+    if (view.interactive) {
       chip = Material(
         color: theme.colorScheme.surfaceContainerHigh,
         shape: const StadiumBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: () => _open(context, controller),
+          onTap: onOpen,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 40),
             child: Padding(
@@ -424,28 +509,13 @@ class _CompactLocation extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (view.prefix != null)
-                    Flexible(
-                      child: _PlannedExit(
-                        view: view,
-                        style: theme.textTheme.titleSmall,
-                        textAlign: TextAlign.center,
-                      ),
-                    )
-                  else ...[
-                    if (view.showFlag)
-                      CountryFlag(countryCode: view.countryCode)
-                    else
-                      ExcludeSemantics(
-                        child: Icon(LucideIcons.mapPin, size: 16, color: muted),
-                      ),
+                  if (view.prefix == null && !view.showFlag) ...[
+                    ExcludeSemantics(
+                      child: Icon(LucideIcons.mapPin, size: 16, color: muted),
+                    ),
                     const SizedBox(width: UsqueSpace.xs),
-                    Flexible(child: label),
                   ],
-                  if (view.badge case final badge?) ...[
-                    const SizedBox(width: UsqueSpace.xs),
-                    _ExitBadge(label: badge, verified: view.verified),
-                  ],
+                  Flexible(child: chip),
                   const SizedBox(width: UsqueSpace.xxs),
                   ExcludeSemantics(
                     child: Icon(
@@ -492,54 +562,63 @@ class _CompactLocation extends StatelessWidget {
   }
 }
 
-/// "Next connection 🇯🇵 Japan" as one run of text, so the quiet prefix and
-/// the destination share the line and wrap together instead of splitting
-/// the width between them.
-class _PlannedExit extends StatelessWidget {
-  const _PlannedExit({
+/// "Next connection 🇯🇵 Japan [VPN Gate]" as one run of text, so the quiet
+/// prefix, the destination and its badge share the line and wrap together
+/// instead of splitting the width between them.
+class _ExitText extends StatelessWidget {
+  const _ExitText({
     required this.view,
-    required this.style,
+    required this.muted,
     this.textAlign = TextAlign.start,
   });
 
   final ExitLocationView view;
-  final TextStyle? style;
+  final bool muted;
   final TextAlign textAlign;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final quiet = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     return Text.rich(
       TextSpan(
+        style: muted ? quiet : theme.textTheme.titleSmall,
         children: [
-          TextSpan(
-            text: '${view.prefix} ',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
+          if (view.prefix case final prefix?)
+            TextSpan(text: '$prefix ', style: quiet),
           if (view.showFlag)
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
               child: Padding(
-                padding: const EdgeInsetsDirectional.only(
-                  start: 2,
+                padding: EdgeInsetsDirectional.only(
+                  start: view.prefix == null ? 0 : 2,
                   end: UsqueSpace.xs,
                 ),
                 child: CountryFlag(countryCode: view.countryCode),
               ),
             ),
-          TextSpan(text: view.label, style: style),
+          TextSpan(text: view.label),
+          if (view.badge case final badge?)
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsetsDirectional.only(start: UsqueSpace.xs),
+                child: _ExitBadge(label: badge, verified: view.verified),
+              ),
+            ),
         ],
       ),
-      maxLines: 2,
+      // Enlarged text needs the room for its badge.
+      maxLines: MediaQuery.textScalerOf(context).scale(14) > 21 ? 4 : 2,
       overflow: TextOverflow.ellipsis,
       textAlign: textAlign,
     );
   }
 }
 
-/// A short qualifier such as "Verified" or "Manual". Verification adds a
+/// A short qualifier such as "Verified" or "VPN Gate". Verification adds a
 /// check glyph so the state is never carried by colour alone.
 class _ExitBadge extends StatelessWidget {
   const _ExitBadge({required this.label, required this.verified});
@@ -572,11 +651,13 @@ class _ExitBadge extends StatelessWidget {
               ),
               const SizedBox(width: 3),
             ],
-            Text(
-              label,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: color,
-                fontWeight: FontWeight.w600,
+            Flexible(
+              child: Text(
+                label,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: color,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ],

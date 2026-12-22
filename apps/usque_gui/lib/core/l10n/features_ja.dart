@@ -434,9 +434,6 @@ const Map<String, String> kChainJa = <String, String>{
   'reconnecting_node': 'プロキシノードに再接続中',
   'warp_failed': 'WARP への接続に失敗',
   'node_failed': 'プロキシノードへの接続に失敗',
-  'node_progress': 'WARP 接続済み · プロキシノードに接続中',
-  'node_retry': 'WARP 接続済み · プロキシノードに再接続中',
-  'node_failure_summary': 'WARP 接続成功 · プロキシノード接続失敗',
   'node_error':
       'WARP には接続できましたが、プロキシノードに接続できませんでした。ノードの設定を確認するか、別のノードを選んでください。',
   'node_auth_error': 'WARP には接続できましたが、プロキシノードの認証に失敗しました。ノードのログイン情報を確認してください。',

@@ -508,10 +508,6 @@ const Map<String, String> kChainDe = <String, String>{
   'reconnecting_node': 'Verbinde erneut mit Proxy-Knoten',
   'warp_failed': 'WARP-Verbindung fehlgeschlagen',
   'node_failed': 'Verbindung zum Proxy-Knoten fehlgeschlagen',
-  'node_progress': 'WARP verbunden · Verbinde mit Proxy-Knoten',
-  'node_retry': 'WARP verbunden · Verbinde erneut mit Proxy-Knoten',
-  'node_failure_summary':
-      'WARP-Verbindung erfolgreich · Proxy-Verbindung fehlgeschlagen',
   'node_error':
       'Die Verbindung zu WARP war erfolgreich, die zum Proxy-Knoten ist fehlgeschlagen. Prüfe die Einstellungen oder wähle einen anderen Knoten.',
   'node_auth_error':

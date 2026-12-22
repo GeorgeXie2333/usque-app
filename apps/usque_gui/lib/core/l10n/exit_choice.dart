@@ -10,7 +10,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Add a configuration",
     'exit_gate_country_hint':
         "Starts with the nodes that passed a test most recently. If one cannot connect, the next is used.",
-    'exit_connecting_node': "Connecting to node {n} of {max}",
     'exit_unconfirmed': "Exit location not confirmed",
     'exit_change': "Choose another exit",
     'exit_gate_no_nodes':
@@ -23,7 +22,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_manage_chain': "管理链式代理",
     'exit_add_profile': "添加配置",
     'exit_gate_country_hint': "优先使用最近实测成功的节点，连接失败时自动切换到下一个。",
-    'exit_connecting_node': "正在连接节点 {n}/{max}",
     'exit_unconfirmed': "出口位置未确认",
     'exit_change': "更换出口",
     'exit_gate_no_nodes': "该国家暂无可用的 VPN Gate 节点，请选择其他国家或出口。",
@@ -35,7 +33,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_manage_chain': "管理鏈式代理",
     'exit_add_profile': "新增設定",
     'exit_gate_country_hint': "優先使用最近實測成功的節點，連線失敗時自動切換到下一個。",
-    'exit_connecting_node': "正在連線節點 {n}/{max}",
     'exit_unconfirmed': "出口位置未確認",
     'exit_change': "更換出口",
     'exit_gate_no_nodes': "此國家目前沒有可用的 VPN Gate 節點，請選擇其他國家或出口。",
@@ -47,7 +44,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_manage_chain': "管理鏈式代理",
     'exit_add_profile': "新增設定",
     'exit_gate_country_hint': "優先使用最近實測成功的節點，連線失敗時自動切換到下一個。",
-    'exit_connecting_node': "正在連線節點 {n}/{max}",
     'exit_unconfirmed': "出口位置未確認",
     'exit_change': "更換出口",
     'exit_gate_no_nodes': "此國家暫時沒有可用的 VPN Gate 節點，請選擇其他國家或出口。",
@@ -60,7 +56,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_manage_chain': "チェーンプロキシを管理",
     'exit_add_profile': "設定を追加",
     'exit_gate_country_hint': "直近のテストに成功したノードから使用し、接続できない場合は次のノードに切り替えます。",
-    'exit_connecting_node': "ノードに接続中 {n}/{max}",
     'exit_unconfirmed': "出口の場所は未確認",
     'exit_change': "別の出口を選択",
     'exit_gate_no_nodes': "この国で利用できる VPN Gate ノードがありません。別の国または出口を選択してください。",
@@ -74,7 +69,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "구성 추가",
     'exit_gate_country_hint':
         "가장 최근 테스트에 성공한 노드부터 사용하고, 연결할 수 없으면 다음 노드로 바꿉니다.",
-    'exit_connecting_node': "노드 연결 중 {n}/{max}",
     'exit_unconfirmed': "출구 위치 미확인",
     'exit_change': "다른 출구 선택",
     'exit_gate_no_nodes':
@@ -89,7 +83,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Añadir configuración",
     'exit_gate_country_hint':
         "Empieza por los nodos que superaron una prueba más recientemente. Si uno no conecta, se usa el siguiente.",
-    'exit_connecting_node': "Conectando al nodo {n} de {max}",
     'exit_unconfirmed': "Ubicación de salida sin confirmar",
     'exit_change': "Elegir otra salida",
     'exit_gate_no_nodes':
@@ -104,7 +97,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Adicionar configuração",
     'exit_gate_country_hint':
         "Começa pelos nós aprovados em teste mais recentemente. Se um não conectar, o próximo é usado.",
-    'exit_connecting_node': "Conectando ao nó {n} de {max}",
     'exit_unconfirmed': "Local da saída não confirmado",
     'exit_change': "Escolher outra saída",
     'exit_gate_no_nodes':
@@ -119,7 +111,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Ajouter une configuration",
     'exit_gate_country_hint':
         "Commence par les nœuds testés avec succès le plus récemment. Si l’un ne se connecte pas, le suivant est utilisé.",
-    'exit_connecting_node': "Connexion au nœud {n} sur {max}",
     'exit_unconfirmed': "Emplacement de sortie non confirmé",
     'exit_change': "Choisir une autre sortie",
     'exit_gate_no_nodes':
@@ -134,7 +125,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Configuratie toevoegen",
     'exit_gate_country_hint':
         "Begint met de knooppunten die het laatst een test doorstonden. Lukt verbinden niet, dan volgt het volgende.",
-    'exit_connecting_node': "Verbinden met knooppunt {n} van {max}",
     'exit_unconfirmed': "Uitgangslocatie niet bevestigd",
     'exit_change': "Andere uitgang kiezen",
     'exit_gate_no_nodes':
@@ -149,7 +139,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Yapılandırma ekle",
     'exit_gate_country_hint':
         "Testi en son geçen düğümlerden başlar. Biri bağlanamazsa sıradaki kullanılır.",
-    'exit_connecting_node': "Düğüme bağlanılıyor: {n}/{max}",
     'exit_unconfirmed': "Çıkış konumu doğrulanmadı",
     'exit_change': "Başka bir çıkış seç",
     'exit_gate_no_nodes':
@@ -164,7 +153,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Добавить конфигурацию",
     'exit_gate_country_hint':
         "Сначала используются узлы, недавно прошедшие проверку. Если узел не подключается, берётся следующий.",
-    'exit_connecting_node': "Подключение к узлу {n} из {max}",
     'exit_unconfirmed': "Местоположение выхода не подтверждено",
     'exit_change': "Выбрать другой выход",
     'exit_gate_no_nodes':
@@ -179,7 +167,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Konfiguration hinzufügen",
     'exit_gate_country_hint':
         "Beginnt mit den zuletzt erfolgreich getesteten Knoten. Lässt sich einer nicht verbinden, folgt der nächste.",
-    'exit_connecting_node': "Verbindung zu Knoten {n} von {max}",
     'exit_unconfirmed': "Ausgangsstandort nicht bestätigt",
     'exit_change': "Anderen Ausgang wählen",
     'exit_gate_no_nodes':
@@ -194,7 +181,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "افزودن پیکربندی",
     'exit_gate_country_hint':
         "از گره‌هایی شروع می‌کند که تازه‌ترین آزمون موفق را داشته‌اند. اگر یکی وصل نشود، بعدی استفاده می‌شود.",
-    'exit_connecting_node': "در حال اتصال به گره {n} از {max}",
     'exit_unconfirmed': "مکان خروجی تأیید نشده است",
     'exit_change': "انتخاب خروجی دیگر",
     'exit_gate_no_nodes':
@@ -209,7 +195,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "إضافة إعداد",
     'exit_gate_country_hint':
         "يبدأ بالعقد التي اجتازت أحدث اختبار. إذا تعذر الاتصال بإحداها، تُستخدم التالية.",
-    'exit_connecting_node': "جارٍ الاتصال بالعقدة {n} من {max}",
     'exit_unconfirmed': "موقع المخرج غير مؤكد",
     'exit_change': "اختيار مخرج آخر",
     'exit_gate_no_nodes':
@@ -225,7 +210,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Tambah konfigurasi",
     'exit_gate_country_hint':
         "Dimulai dari simpul yang terakhir lulus pengujian. Jika satu gagal terhubung, simpul berikutnya digunakan.",
-    'exit_connecting_node': "Menghubungkan ke simpul {n} dari {max}",
     'exit_unconfirmed': "Lokasi titik keluar belum dikonfirmasi",
     'exit_change': "Pilih titik keluar lain",
     'exit_gate_no_nodes':
@@ -240,7 +224,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Aggiungi configurazione",
     'exit_gate_country_hint':
         "Inizia dai nodi che hanno superato un test più di recente. Se uno non si connette, si passa al successivo.",
-    'exit_connecting_node': "Connessione al nodo {n} di {max}",
     'exit_unconfirmed': "Posizione di uscita non confermata",
     'exit_change': "Scegli un'altra uscita",
     'exit_gate_no_nodes':
@@ -256,7 +239,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Dodaj konfigurację",
     'exit_gate_country_hint':
         "Zaczyna od węzłów, które ostatnio przeszły test. Jeśli któryś się nie połączy, używany jest następny.",
-    'exit_connecting_node': "Łączenie z węzłem {n} z {max}",
     'exit_unconfirmed': "Lokalizacja wyjścia niepotwierdzona",
     'exit_change': "Wybierz inne wyjście",
     'exit_gate_no_nodes':
@@ -271,7 +253,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "เพิ่มการกำหนดค่า",
     'exit_gate_country_hint':
         "เริ่มจากโหนดที่ผ่านการทดสอบล่าสุด หากเชื่อมต่อไม่ได้จะใช้โหนดถัดไป",
-    'exit_connecting_node': "กำลังเชื่อมต่อโหนด {n} จาก {max}",
     'exit_unconfirmed': "ยังไม่ยืนยันตำแหน่งจุดขาออก",
     'exit_change': "เลือกจุดขาออกอื่น",
     'exit_gate_no_nodes':
@@ -286,7 +267,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Додати конфігурацію",
     'exit_gate_country_hint':
         "Спершу використовуються вузли, що нещодавно пройшли перевірку. Якщо вузол не під’єднується, береться наступний.",
-    'exit_connecting_node': "Під’єднання до вузла {n} з {max}",
     'exit_unconfirmed': "Розташування виходу не підтверджено",
     'exit_change': "Вибрати інший вихід",
     'exit_gate_no_nodes':
@@ -301,7 +281,6 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Thêm cấu hình",
     'exit_gate_country_hint':
         "Bắt đầu từ các nút vượt qua bài kiểm tra gần đây nhất. Nếu một nút không kết nối được, nút tiếp theo sẽ được dùng.",
-    'exit_connecting_node': "Đang kết nối nút {n}/{max}",
     'exit_unconfirmed': "Chưa xác nhận vị trí đầu ra",
     'exit_change': "Chọn đầu ra khác",
     'exit_gate_no_nodes':

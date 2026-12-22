@@ -11,7 +11,7 @@ import 'package:usque/screens/proxy_screen.dart';
 import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
 import 'package:usque/state/network_settings_controller.dart';
-import 'package:usque/widgets/home_desktop_controls.dart';
+import 'package:usque/widgets/home/home_exit_location.dart';
 import 'package:usque/widgets/save_changes_bar.dart';
 
 import 'chain_proxy_test.dart' show ChainEngine, chooseSource;
@@ -364,7 +364,7 @@ void main() {
     LocalePreference.english,
     LocalePreference.simplifiedChinese,
   ]) {
-    for (final entry in ['chain', 'gate', 'home']) {
+    for (final entry in ['chain', 'gate', 'default']) {
       testWidgets('$entry applies inherited DNS in the same save ($locale)', (
         tester,
       ) async {
@@ -374,20 +374,20 @@ void main() {
           tester,
           engine,
           initial,
-          (app) => entry == 'home'
-              ? Scaffold(
-                  body: HomeDesktopControls(
-                    controller: app,
-                    onOpenChainProxy: () {},
-                  ),
-                )
+          (app) => entry == 'default'
+              ? Scaffold(body: HomeExitLocation(controller: app))
               : ChainProxyScreen(controller: app),
           locale: locale,
         );
-        if (entry == 'home') {
-          await tester.tap(
-            find.byKey(const ValueKey('home-chain-proxy-switch')),
-          );
+        if (entry == 'default') {
+          for (final key in [
+            'home-exit-location',
+            'exit-side-warp',
+            'exit-default',
+          ]) {
+            await tester.tap(find.byKey(ValueKey(key)));
+            await tester.pumpAndSettle();
+          }
         } else {
           if (entry == 'gate') {
             await chooseSource(tester, ChainSource.vpnGate);
@@ -401,7 +401,7 @@ void main() {
           tester.widget<SaveChangesBar>(find.byType(SaveChangesBar)).onSave!();
         }
         await tester.pumpAndSettle();
-        if (entry == 'home') {
+        if (entry == 'default') {
           // One tap back to the default exit names the DNS change.
           expect(
             find.textContaining(app.strings.get('proxy_dns_remote')),

@@ -474,10 +474,6 @@ const Map<String, String> kChainVi = <String, String>{
   'reconnecting_node': 'Đang kết nối lại với nút proxy',
   'warp_failed': 'Không thể kết nối với WARP',
   'node_failed': 'Không thể kết nối với nút proxy',
-  'node_progress': 'Đã kết nối WARP · Đang kết nối với nút proxy',
-  'node_retry': 'Đã kết nối WARP · Đang kết nối lại với nút proxy',
-  'node_failure_summary':
-      'Kết nối WARP thành công · Kết nối nút proxy thất bại',
   'node_error':
       'Đã kết nối được với WARP nhưng không thể kết nối với nút proxy. Hãy kiểm tra cấu hình nút hoặc chọn nút khác.',
   'node_auth_error':

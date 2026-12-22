@@ -31,7 +31,7 @@ class ChainSelection {
 
 /// One reading of the chain proxy shared by Home and the Proxy page.
 ///
-/// The status comes from [ChainHomeStatus], so the text beside the switch
+/// The status comes from [ChainHomeStatus], so the text on the Proxy page
 /// always agrees with the connection ring. An enabled chain whose session
 /// reports no chain stage makes no claim, as on Home.
 @immutable
@@ -43,15 +43,17 @@ class ChainExitPresentation {
     required this.live,
     required this.savedKey,
     required this.statusKey,
-    required this.homeStepKey,
     required this.chainCatalog,
     required this.tone,
   });
 
+  /// With [planned], a saved choice that differs from the exit the engine
+  /// still reports takes its place until the new session is up.
   factory ChainExitPresentation.of({
     required UsqueProfile profile,
     required EngineSnapshot snapshot,
     ChainSelection? saved,
+    bool planned = false,
   }) {
     final chain = snapshot.chainExit;
     final gate = snapshot.vpnGate;
@@ -67,8 +69,13 @@ class ChainExitPresentation {
     );
     final session =
         home.showChainRow && snapshot.phase != ConnectionPhase.disconnected;
-    final current = session ? chain.currentProfile : null;
-    final server = session && current == null ? gate.server : null;
+    final reported =
+        session &&
+        (!planned ||
+            snapshot.isConnected ||
+            !_replaced(profile, chain.currentProfile, gate.server));
+    final current = reported ? chain.currentProfile : null;
+    final server = reported && current == null ? gate.server : null;
     final source =
         current?.source ??
         (server != null ? ChainSource.vpnGate : profile.chainSource);
@@ -101,10 +108,26 @@ class ChainExitPresentation {
       live: live,
       savedKey: savedKey,
       statusKey: key,
-      homeStepKey: home.stepKey,
       chainCatalog: catalog,
       tone: tone,
     );
+  }
+
+  static bool _replaced(
+    UsqueProfile profile,
+    ChainProfileSummary? current,
+    VpnGateServer? server,
+  ) {
+    if (current != null) {
+      final saved = profile.chainExit?.profileId;
+      return current.source != profile.chainSource ||
+          saved != null && saved != current.id;
+    }
+    if (server == null) return false;
+    final gate = profile.vpnGate;
+    return profile.chainSource != ChainSource.vpnGate ||
+        gate.country.isNotEmpty && gate.country != server.countryCode ||
+        gate.hasSelection && !server.matches(gate);
   }
 
   /// Identifies the stored choice for a one-time lookup, or null when the
@@ -133,7 +156,6 @@ class ChainExitPresentation {
 
   /// Null when the session cannot say what the chain is doing.
   final String? statusKey;
-  final String? homeStepKey;
   final bool chainCatalog;
   final StatusTone tone;
 
@@ -148,7 +170,6 @@ class ChainExitPresentation {
           live: live,
           savedKey: savedKey,
           statusKey: statusKey,
-          homeStepKey: homeStepKey,
           chainCatalog: chainCatalog,
           tone: tone,
         );
@@ -159,19 +180,6 @@ class ChainExitPresentation {
       ? strings.chain(statusKey!)
       : strings.get(statusKey!);
 
-  /// Use the existing Home status line to explain the second step. A failed
-  /// attempt is described in the past tense even after WARP is torn down.
-  String? nodeSummary(AppStrings strings) => switch (homeStepKey) {
-    'connecting_node' => strings.chain('node_progress'),
-    'reconnecting_node' => strings.chain('node_retry'),
-    'node_failed' => strings.chain('node_failure_summary'),
-    _ => null,
-  };
-
-  String? homeStatusLabel(AppStrings strings) => homeStepKey == null
-      ? statusLabel(strings)
-      : nodeSummary(strings) ?? strings.chain(homeStepKey!);
-
   @override
   bool operator ==(Object other) =>
       other is ChainExitPresentation &&
@@ -181,7 +189,6 @@ class ChainExitPresentation {
       live == other.live &&
       savedKey == other.savedKey &&
       statusKey == other.statusKey &&
-      homeStepKey == other.homeStepKey &&
       chainCatalog == other.chainCatalog &&
       tone == other.tone;
 
@@ -193,7 +200,6 @@ class ChainExitPresentation {
     live,
     savedKey,
     statusKey,
-    homeStepKey,
     chainCatalog,
     tone,
   );

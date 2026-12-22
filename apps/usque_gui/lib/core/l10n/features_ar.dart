@@ -462,9 +462,6 @@ const Map<String, String> kChainAr = <String, String>{
   'reconnecting_node': 'جارٍ إعادة الاتصال بعقدة الوكيل',
   'warp_failed': 'تعذّر الاتصال بـ WARP',
   'node_failed': 'تعذّر الاتصال بعقدة الوكيل',
-  'node_progress': 'متصل بـ WARP · جارٍ الاتصال بعقدة الوكيل',
-  'node_retry': 'متصل بـ WARP · جارٍ إعادة الاتصال بعقدة الوكيل',
-  'node_failure_summary': 'نجح الاتصال بـ WARP · فشل الاتصال بعقدة الوكيل',
   'node_error':
       'نجح الاتصال بـ WARP، لكن تعذّر الاتصال بعقدة الوكيل. تحقّق من إعدادات العقدة أو اختر عقدة أخرى.',
   'node_auth_error':

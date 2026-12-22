@@ -29,11 +29,15 @@ class ChainExitSummaryBuilder extends StatelessWidget {
     required this.controller,
     required this.section,
     required this.builder,
+    this.planned = false,
     super.key,
   });
 
   final AppController controller;
   final AppSection section;
+
+  /// See [ChainExitPresentation.of].
+  final bool planned;
   final Widget Function(BuildContext context, ChainExitPresentation view)
   builder;
 
@@ -56,6 +60,7 @@ class ChainExitSummaryBuilder extends StatelessWidget {
         view: ChainExitPresentation.of(
           profile: profile,
           snapshot: app.snapshot,
+          planned: planned,
         ),
       );
     },

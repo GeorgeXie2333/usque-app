@@ -487,10 +487,6 @@ const Map<String, String> kChainId = <String, String>{
   'reconnecting_node': 'Menghubungkan ulang ke simpul proksi',
   'warp_failed': 'Gagal terhubung ke WARP',
   'node_failed': 'Gagal terhubung ke simpul proksi',
-  'node_progress': 'WARP terhubung · Menghubungkan ke simpul proksi',
-  'node_retry': 'WARP terhubung · Menghubungkan ulang ke simpul proksi',
-  'node_failure_summary':
-      'Koneksi WARP berhasil · Koneksi ke simpul proksi gagal',
   'node_error':
       'Koneksi ke WARP berhasil, tetapi koneksi ke simpul proksi gagal. Periksa pengaturan simpul atau pilih simpul lain.',
   'node_auth_error':

@@ -975,8 +975,7 @@ void main() {
                 for (final key in [
                   'home-tun-switch',
                   'home-system-proxy-switch',
-                  'home-chain-proxy-switch',
-                  'home-chain-proxy-settings',
+                  'home-exit-location',
                   'home-local-proxies',
                 ]) {
                   expect(find.byKey(ValueKey(key)), findsOneWidget);

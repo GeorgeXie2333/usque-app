@@ -868,24 +868,7 @@ void main() {
           findsNothing,
         );
         expect(find.byKey(const ValueKey('home-diagnostics')), findsNothing);
-        expect(
-          find.byKey(const ValueKey('home-vpn-gate-settings')),
-          phone ? findsOneWidget : findsNothing,
-        );
-        expect(
-          find.textContaining('WARP →'),
-          phone ? findsOneWidget : findsNothing,
-        );
-        if (!phone) {
-          expect(
-            find.byKey(const ValueKey('home-chain-proxy-settings')),
-            findsOneWidget,
-          );
-          expect(
-            find.byKey(const ValueKey('home-chain-proxy-switch')),
-            findsOneWidget,
-          );
-        }
+        expect(find.byKey(const ValueKey('home-exit-badge')), findsOneWidget);
         expect(tester.takeException(), isNull);
         await expectLater(
           find.byKey(boundary),
@@ -1207,8 +1190,7 @@ void main() {
                 for (final key in [
                   'home-tun-switch',
                   'home-system-proxy-switch',
-                  'home-chain-proxy-switch',
-                  'home-chain-proxy-settings',
+                  'home-exit-location',
                 ])
                   find.byKey(ValueKey(key)),
               ]) {
@@ -1812,8 +1794,7 @@ void main() {
             for (final key in [
               'home-tun-switch',
               'home-system-proxy-switch',
-              'home-chain-proxy-switch',
-              'home-chain-proxy-settings',
+              'home-exit-location',
               'home-local-proxies',
             ]) {
               expect(find.byKey(ValueKey(key)), findsOneWidget);
@@ -1836,11 +1817,6 @@ void main() {
             find.widgetWithText(SelectableText, '2001:db8::10'),
             findsOneWidget,
           );
-          expect(
-            find.byKey(const ValueKey('home-vpn-gate-settings')),
-            findsNothing,
-          );
-          expect(find.textContaining('WARP →'), findsNothing);
           expect(find.byType(ErrorWidget), findsNothing);
         }
         if (scene.section == AppSection.proxy) {

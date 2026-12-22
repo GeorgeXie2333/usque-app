@@ -503,9 +503,6 @@ const Map<String, String> kChainPt = <String, String>{
   'reconnecting_node': 'Reconectando ao nó proxy',
   'warp_failed': 'Falha ao conectar ao WARP',
   'node_failed': 'Falha ao conectar ao nó proxy',
-  'node_progress': 'WARP conectado · Conectando ao nó proxy',
-  'node_retry': 'WARP conectado · Reconectando ao nó proxy',
-  'node_failure_summary': 'Conexão ao WARP bem-sucedida · Falha no nó proxy',
   'node_error':
       'A conexão ao WARP foi bem-sucedida, mas não foi possível conectar ao nó proxy. Verifique as configurações do nó ou escolha outro.',
   'node_auth_error':

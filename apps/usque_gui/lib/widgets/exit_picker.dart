@@ -41,7 +41,12 @@ bool exitPickerAvailable(EngineCapabilities? capabilities) =>
 /// Opens the exit picker: a sheet on phones, a dialog elsewhere. One tap
 /// applies a choice through [applyExitChoice]; adding configurations,
 /// pinning servers and managing sources stay on the full editors.
-Future<void> showExitPicker(BuildContext context, AppController app) async {
+/// [onOpenChainProxy] lets the shell open the chain editor in its own section.
+Future<void> showExitPicker(
+  BuildContext context,
+  AppController app, {
+  VoidCallback? onOpenChainProxy,
+}) async {
   if (!exitPickerAvailable(app.engineCapabilities)) return;
   final strings = app.strings;
   final useSheet = MediaQuery.sizeOf(context).width < 600;
@@ -84,6 +89,8 @@ Future<void> showExitPicker(BuildContext context, AppController app) async {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => ExitRegionScreen(controller: app)),
       );
+    case _Page.chain when onOpenChainProxy != null:
+      onOpenChainProxy();
     case _Page.chain:
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => ChainProxyScreen(controller: app)),

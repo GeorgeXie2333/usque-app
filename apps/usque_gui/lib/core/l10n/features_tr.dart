@@ -480,10 +480,6 @@ const Map<String, String> kChainTr = <String, String>{
   'reconnecting_node': 'Proxy düğümüne yeniden bağlanılıyor',
   'warp_failed': 'WARP bağlantısı başarısız',
   'node_failed': 'Proxy düğümü bağlantısı başarısız',
-  'node_progress': 'WARP bağlı · Proxy düğümüne bağlanılıyor',
-  'node_retry': 'WARP bağlı · Proxy düğümüne yeniden bağlanılıyor',
-  'node_failure_summary':
-      'WARP bağlantısı başarılı · Proxy düğümü bağlantısı başarısız',
   'node_error':
       'WARP bağlantısı kuruldu ancak proxy düğümüne bağlanılamadı. Düğüm ayarlarını kontrol edin veya başka bir düğüm seçin.',
   'node_auth_error':

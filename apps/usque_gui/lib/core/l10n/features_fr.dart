@@ -515,9 +515,6 @@ const Map<String, String> kChainFr = <String, String>{
   'reconnecting_node': 'Reconnexion au nœud proxy',
   'warp_failed': 'Échec de la connexion à WARP',
   'node_failed': 'Échec de la connexion au nœud proxy',
-  'node_progress': 'WARP connecté · Connexion au nœud proxy',
-  'node_retry': 'WARP connecté · Reconnexion au nœud proxy',
-  'node_failure_summary': 'Connexion à WARP réussie · Échec côté proxy',
   'node_error':
       'La connexion à WARP a réussi, mais celle au nœud proxy a échoué. Vérifiez les paramètres du nœud ou choisissez-en un autre.',
   'node_auth_error':

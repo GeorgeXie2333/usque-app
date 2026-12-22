@@ -504,9 +504,6 @@ const Map<String, String> kChainPl = <String, String>{
   'reconnecting_node': 'Ponowne łączenie z węzłem proxy',
   'warp_failed': 'Błąd połączenia z WARP',
   'node_failed': 'Błąd połączenia z węzłem proxy',
-  'node_progress': 'Połączono z WARP · Łączenie z węzłem proxy',
-  'node_retry': 'Połączono z WARP · Ponowne łączenie z węzłem proxy',
-  'node_failure_summary': 'Połączono z WARP · Błąd połączenia z węzłem proxy',
   'node_error':
       'Udało się połączyć z WARP, ale nie z węzłem proxy. Sprawdź ustawienia węzła lub wybierz inny.',
   'node_auth_error':

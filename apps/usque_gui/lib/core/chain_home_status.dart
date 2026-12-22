@@ -4,7 +4,7 @@ import 'app_strings.dart';
 import 'chain_strings.dart';
 import 'connection_presentation.dart';
 
-/// Home headline, ring, and mobile chain row for an enabled chain.
+/// Home headline and ring, and the Proxy page status, for an enabled chain.
 ///
 /// Desktop publishes `connectingH3` before the handshake and Android stays on
 /// `preparing` until that handshake returns. The chain stage is the status
@@ -26,8 +26,9 @@ class ChainHomeStatus {
   /// whose chain payload is gone.
   final bool drivesHome;
 
-  /// The mobile chain row is omitted when the chain is off and idle, and when
-  /// a live session has no chain payload (so it cannot say "disconnected").
+  /// The chain has a status to show. It has none when it is off and idle, or
+  /// when a live session has no chain payload (so it cannot say
+  /// "disconnected").
   final bool showChainRow;
 
   /// The Proxy page keeps the overall state. Home names the observed step.
@@ -60,47 +61,6 @@ class ChainHomeStatus {
     required String chainStage,
     required String gateStage,
   }) => chainStage != 'disabled' ? chainStage : gateStage;
-
-  /// Sparse status refreshes can omit the separate WARP observation. Later
-  /// chain setup stages require WARP to be up; failure alone says nothing
-  /// about which hop failed. Unknown observations remain unknown.
-  static String? warpLabelKey({
-    required ConnectionPhase phase,
-    required String chainStage,
-    required String gateStage,
-    String? reportedStage,
-  }) {
-    if (phase == ConnectionPhase.disconnected) return 'disconnected';
-    if (phase == ConnectionPhase.disconnecting) return 'disconnecting';
-    final observed = switch (reportedStage) {
-      'connected' ||
-      'connecting' ||
-      'reconnecting' ||
-      'disconnected' ||
-      'error' => reportedStage,
-      _ => null,
-    };
-    if (observed != null) return observed;
-    final resolved = stage(chainStage: chainStage, gateStage: gateStage);
-    if (phase == ConnectionPhase.error || resolved == 'error') return null;
-    if (resolved == 'reconnecting') return null;
-    if (const {
-      'connecting_server',
-      'negotiating',
-      'configuring_network',
-      'connected',
-    }.contains(resolved)) {
-      return 'connected';
-    }
-    return switch (phase) {
-      ConnectionPhase.connected || ConnectionPhase.degraded => 'connected',
-      ConnectionPhase.preparing ||
-      ConnectionPhase.connectingH3 ||
-      ConnectionPhase.connectingH2 => 'connecting',
-      ConnectionPhase.reconnecting => 'reconnecting',
-      _ => null,
-    };
-  }
 
   static ChainHomeStatus of({
     required ConnectionPhase phase,

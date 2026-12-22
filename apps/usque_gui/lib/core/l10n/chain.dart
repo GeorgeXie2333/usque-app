@@ -152,9 +152,6 @@ const kChainEn = <String, String>{
   'reconnecting_node': 'Reconnecting to proxy node',
   'warp_failed': 'WARP connection failed',
   'node_failed': 'Proxy node connection failed',
-  'node_progress': 'WARP connected · Connecting to proxy node',
-  'node_retry': 'WARP connected · Reconnecting to proxy node',
-  'node_failure_summary': 'WARP connected successfully · Proxy node failed',
   'node_error':
       'The connection to WARP succeeded, but the connection to the proxy node failed. Check the node settings or choose another node.',
   'node_auth_error':
@@ -339,9 +336,6 @@ const kChainZhCn = <String, String>{
   'reconnecting_node': '正在重连代理节点',
   'warp_failed': 'WARP 连接失败',
   'node_failed': '代理节点连接失败',
-  'node_progress': 'WARP 已连接 · 节点连接中',
-  'node_retry': 'WARP 已连接 · 节点重连中',
-  'node_failure_summary': 'WARP 成功 · 代理节点失败',
   'node_error': '本次 WARP 连接成功，但未能连接代理节点。请检查节点配置或更换节点。',
   'node_auth_error': '本次 WARP 连接成功，但代理节点认证失败。请检查节点的登录信息。',
   'node_certificate_error': '本次 WARP 连接成功，但代理节点证书验证失败。请检查节点配置。',

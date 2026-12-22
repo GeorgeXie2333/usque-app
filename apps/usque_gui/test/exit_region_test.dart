@@ -395,7 +395,10 @@ void main() {
             exit.countryCode,
           );
           expect(
-            find.descendant(of: location, matching: find.text(country)),
+            find.descendant(
+              of: location,
+              matching: find.textContaining(country),
+            ),
             findsOneWidget,
           );
           expect(
@@ -1783,9 +1786,9 @@ void main() {
           ),
         ),
       );
-      expect(_key('home-error-region-change'), findsOneWidget);
+      expect(_key('home-error-exit-change'), findsOneWidget);
       expect(_key('home-error-diagnostics'), findsOneWidget);
-      await _tap(tester, 'home-error-region-change');
+      await _tap(tester, 'home-error-exit-change');
       expect(_key('exit-region-JP'), findsOneWidget);
       await tester.tap(_key('exit-picker-close'));
       await tester.pumpAndSettle();

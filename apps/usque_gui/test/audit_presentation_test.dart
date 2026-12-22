@@ -329,7 +329,7 @@ void main() {
       );
       final value = find.descendant(
         of: location,
-        matching: find.text(
+        matching: find.textContaining(
           country?.trim().isNotEmpty == true
               ? country!
               : app.strings.get('home_exit_unknown'),
@@ -340,7 +340,11 @@ void main() {
       expect(value, findsOneWidget);
       expect(find.textContaining('New York'), findsNothing);
       expect(tester.getRect(icon).right, lessThan(tester.getRect(flag).left));
-      expect(tester.getRect(flag).right, lessThan(tester.getRect(value).left));
+      // The flag leads the line that names the country.
+      expect(
+        tester.getRect(flag).left,
+        closeTo(tester.getRect(value).left, 0.5),
+      );
       expect(
         tester.getTopLeft(find.text('Duration')).dy,
         tester.getTopLeft(find.text('IP version')).dy,

@@ -470,10 +470,6 @@ const Map<String, String> kChainFa = <String, String>{
   'reconnecting_node': 'در حال اتصال دوباره به گره پراکسی',
   'warp_failed': 'اتصال به WARP ناموفق بود',
   'node_failed': 'اتصال به گره پراکسی ناموفق بود',
-  'node_progress': 'متصل به WARP · در حال اتصال به گره پراکسی',
-  'node_retry': 'متصل به WARP · در حال اتصال دوباره به گره پراکسی',
-  'node_failure_summary':
-      'اتصال به WARP موفق بود · اتصال به گره پراکسی ناموفق بود',
   'node_error':
       'اتصال به WARP برقرار شد، اما اتصال به گره پراکسی ناموفق بود. تنظیمات گره را بررسی کنید یا گره دیگری انتخاب کنید.',
   'node_auth_error':
