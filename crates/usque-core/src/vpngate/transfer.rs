@@ -184,36 +184,73 @@ impl DirectoryDownloader {
             .store
             .load_pool()?
             .ok_or(DirectoryError::StaleSelection)?;
-        let node = pool.selected(selection)?.clone();
-        if node.summary()?.unsupported_reason.is_some() {
-            return Err(DirectoryError::UnsupportedProfile);
-        }
-        let validate = |bytes: &[u8]| node.configuration(bytes);
         let mut result = self
-            .resource(
+            .fetch_configuration(
+                &pool,
+                selection,
                 primary.as_ref(),
-                Some((&pool.index.data_commit, node.config_path())),
                 (false, &mut skip_raw),
                 cancel,
-                &validate,
             )
             .await?;
         if result.is_none() {
             let source = self.open_warp(warp, cancel).await?;
             let retry = self
-                .resource(
+                .fetch_configuration(
+                    &pool,
+                    selection,
                     source.as_ref(),
-                    Some((&pool.index.data_commit, node.config_path())),
                     (true, &mut skip_raw),
                     cancel,
-                    &validate,
                 )
                 .await;
             source.close().await;
             result = retry?;
         }
-        let ((summary, wire), _) = result.ok_or(DirectoryError::Unavailable)?;
+        let (summary, wire) = result.ok_or(DirectoryError::Unavailable)?;
         preparation.stage_configuration(summary, wire, cancel)
+    }
+    async fn fetch_configuration(
+        &self,
+        pool: &PoolCatalogue,
+        selection: &Selection,
+        http: &dyn CatalogueHttp,
+        route: (bool, &mut bool),
+        cancel: &CancellationToken,
+    ) -> Result<Option<(ServerSummary, WireServer)>, DirectoryError> {
+        let node = pool.selected(selection)?;
+        if node.summary()?.unsupported_reason.is_some() {
+            return Err(DirectoryError::UnsupportedProfile);
+        }
+        let found = self
+            .resource(
+                http,
+                Some((&pool.index.data_commit, node.config_path())),
+                route,
+                cancel,
+                &|bytes: &[u8]| node.configuration(bytes),
+            )
+            .await?;
+        Ok(found.map(|(node, _)| node))
+    }
+    /// Reads one node of an already loaded pool into memory. A country picks
+    /// a different node each time, so nothing is staged or pinned on disk.
+    pub(super) async fn pool_configuration(
+        &self,
+        pool: &PoolCatalogue,
+        selection: &Selection,
+        http: &dyn CatalogueHttp,
+        mut skip_raw: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(ServerSummary, PreparedProfile), DirectoryError> {
+        let (summary, wire) = self
+            .fetch_configuration(pool, selection, http, (true, &mut skip_raw), cancel)
+            .await?
+            .ok_or(DirectoryError::Unavailable)?;
+        let (_, content) = validate_server(&wire)?;
+        let prepared = prepare_profile(&content, summary.ip)
+            .map_err(|_| DirectoryError::UnsupportedProfile)?;
+        Ok((summary, prepared))
     }
     pub(super) async fn run_pool(
         &self,

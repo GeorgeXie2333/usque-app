@@ -209,6 +209,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "vpn_gate_tcp": engine_ready(),
             "vpn_gate_pool_favorites": engine_ready(),
             "vpn_gate_epoch_requests": engine_ready(),
+            "vpn_gate_country": engine_ready(),
             "chain_profile_import": engine_ready(),
             "warp_config_import": engine_ready(),
             "p384_device_keys": engine_ready(),

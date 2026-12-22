@@ -295,7 +295,7 @@ impl ControlService {
                     }
                     let attempt = async {
                         if new_connection {
-                            service.reset_proton_selection();
+                            service.reset_exit_affinity();
                             new_connection = false;
                         }
                         let restart_exhausted = std::mem::take(&mut restart_exhausted_recovery);

@@ -73,6 +73,9 @@ pub(crate) fn node_progress(status: &mut GateStatus, health: &RuntimeHealth, sta
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartupAttempt {
     Once,
+    /// One of several nodes. Its failure belongs to the caller's round and is
+    /// never published as an error of the chain.
+    Node,
     Authentication(u8),
     WarpWireguard(usize),
 }
@@ -96,6 +99,7 @@ impl StartupAttempt {
     fn timeout(self) -> Duration {
         Duration::from_secs(match self {
             Self::WarpWireguard(attempt) => WARP_WIREGUARD_TIMEOUTS[attempt],
+            Self::Node => return usque_core::vpngate::country::NODE_TIMEOUT,
             _ => 35,
         })
     }
@@ -386,6 +390,7 @@ impl GateDriver {
             StartupAttempt::Once,
             None,
             deadline,
+            None,
             Some(lease),
         )
         .await;
@@ -451,6 +456,7 @@ impl GateDriver {
                             StartupAttempt::Once,
                             Some((candidate, attempt_deadline)),
                             connection_deadline,
+                            None,
                             #[cfg(feature = "wireguard")]
                             None,
                         )
@@ -487,6 +493,7 @@ impl GateDriver {
                     attempt,
                     None,
                     connection_deadline,
+                    None,
                     #[cfg(feature = "wireguard")]
                     None,
                 )
@@ -497,6 +504,37 @@ impl GateDriver {
             publish_failure(&status, *reason, None, &warp.health_snapshot());
         }
         result
+    }
+
+    /// Dials one node of a country round exactly once. The round's deadline
+    /// also bounds the platform setup that follows a successful handshake.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an attempt owns the node, underlay, telemetry, status, cancellation and deadline"
+    )]
+    pub(crate) async fn start_node(
+        profile: &PreparedProfile,
+        node: CountryNode,
+        warp: InternalNetwork,
+        telemetry: crate::NetworkQualityTelemetry,
+        status: watch::Sender<GateStatus>,
+        cancel: &CancellationToken,
+        round_deadline: Instant,
+    ) -> Result<(Self, ManagedTunnelRuntime, FinalNetworkParameters), TransportError> {
+        Self::start_attempt(
+            profile,
+            warp,
+            telemetry,
+            status,
+            cancel,
+            StartupAttempt::Node,
+            None,
+            round_deadline,
+            Some(node),
+            #[cfg(feature = "wireguard")]
+            None,
+        )
+        .await
     }
 
     #[expect(
@@ -512,6 +550,7 @@ impl GateDriver {
         startup_attempt: StartupAttempt,
         candidate: Option<(usque_core::chain_exit::OpenVpnEndpoint, Instant)>,
         connection_deadline: Instant,
+        node: Option<CountryNode>,
         #[cfg(feature = "wireguard")] proton_lease: Option<crate::proton_vpn::renew::Lease>,
     ) -> Result<(Self, ManagedTunnelRuntime, FinalNetworkParameters), TransportError> {
         if startup_cancel.is_cancelled() {
@@ -602,6 +641,7 @@ impl GateDriver {
             diagnostic_id,
             connection_deadline,
             startup_attempt,
+            node,
             native,
             transport_output,
             ip_output,
@@ -820,11 +860,26 @@ impl Drop for GateDriver {
     }
 }
 
+/// The node behind an established country exit. Losing it while WARP is still
+/// connected sends the next round to a different node.
+pub(crate) struct CountryNode {
+    pub(crate) server: usque_core::vpngate::ServerSummary,
+    pub(crate) history: usque_core::vpngate::country::NodeHistory,
+}
+impl CountryNode {
+    fn lost(&self, status: &GateStatus) {
+        if status.failure_source == Some(GateFailureSource::ProxyNode) {
+            self.history.failed(&self.server);
+        }
+    }
+}
+
 type Startup = Result<(ManagedTunnelRuntime, FinalNetworkParameters), GateFailure>;
 struct Actor {
     diagnostic_id: u64,
     connection_deadline: Instant,
     startup_attempt: StartupAttempt,
+    node: Option<CountryNode>,
     native: Session,
     transport_output: EventStream,
     ip_output: EventStream,
@@ -878,6 +933,23 @@ impl Actor {
             result
         };
         self.connected = false;
+        // However an established node of a country ends, another one can take
+        // over, so the chain reports a retryable loss.
+        let result = match result {
+            Err(reason)
+                if self.node.is_some()
+                    && self.ready.is_none()
+                    && reason != GateFailure::Cleanup =>
+            {
+                tracing::info!(
+                    gate_event = "COUNTRY_NODE_LOST",
+                    ?reason,
+                    "VPN Gate node was lost"
+                );
+                Err(GateFailure::Transport)
+            }
+            result => result,
+        };
         if let Err(reason) = result {
             publish_failure(
                 &self.status,
@@ -887,6 +959,8 @@ impl Actor {
             );
             if let Some(ready) = self.ready.take() {
                 let _ = ready.send(Err(reason));
+            } else if let Some(node) = &self.node {
+                node.lost(&self.status.borrow());
             }
             if let Some(channels) = &self.channels {
                 let error = TransportError::VpnGate(reason);
@@ -1454,9 +1528,11 @@ fn publish_failure(
     startup_attempt: Option<StartupAttempt>,
     health: &RuntimeHealth,
 ) {
-    // Only failures eligible for another startup attempt are hidden. Established
-    // failures and the last failed attempt still reach normal chain cleanup.
-    if startup_attempt.is_some_and(|attempt| attempt.next(reason).is_some()) {
+    // Failures eligible for another startup attempt or another node are hidden.
+    // Established failures and the last failed attempt still reach cleanup.
+    if startup_attempt
+        .is_some_and(|attempt| attempt == StartupAttempt::Node || attempt.next(reason).is_some())
+    {
         return;
     }
     status.send_modify(|s| {
@@ -1770,6 +1846,59 @@ mod tests {
         write_frames(writer, [packet]).await
     }
 
+    #[test]
+    fn country_nodes_hide_startup_failures_and_are_blamed_only_for_their_own_loss() {
+        let status = watch::channel(GateStatus {
+            stage: GateStage::Negotiating,
+            warp_stage: Some("connected".into()),
+            ..Default::default()
+        })
+        .0;
+        for reason in [
+            GateFailure::Transport,
+            GateFailure::Authentication,
+            GateFailure::Certificate,
+        ] {
+            assert_eq!(StartupAttempt::Node.next(reason), None);
+            let attempt = Some(StartupAttempt::Node);
+            publish_failure(&status, reason, attempt, &connected_warp());
+            assert_eq!(status.borrow().stage, GateStage::Negotiating);
+            assert_eq!(status.borrow().failure, None);
+        }
+        // Once established, the loss is a chain failure like any other.
+        for (warp, blamed) in [("connected", true), ("reconnecting", false)] {
+            let ip = "8.8.8.8".parse().unwrap();
+            let node = CountryNode {
+                server: usque_core::vpngate::ServerSummary {
+                    id: String::new(),
+                    hostname: String::new(),
+                    ip,
+                    country_code: Some("JP".into()),
+                    country_name: None,
+                    score: None,
+                    ping_ms: None,
+                    speed_bps: None,
+                    num_vpn_sessions: None,
+                    config_sha256: String::new(),
+                    unsupported_reason: None,
+                    protocol: None,
+                    pool: None,
+                    favorite: None,
+                },
+                history: Default::default(),
+            };
+            status.send_replace(GateStatus {
+                stage: GateStage::Reconnecting,
+                warp_stage: Some(warp.into()),
+                ..Default::default()
+            });
+            let source = status.borrow().failure_source_for_attempt();
+            status.send_modify(|s| s.mark_error(GateFailure::Transport, source));
+            node.lost(&status.borrow());
+            assert_eq!(node.history.recently_failed(ip), blamed, "{warp}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn candidates_only_continue_after_completed_retriable_failures() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1998,6 +2127,7 @@ mod tests {
                             attempt,
                             None,
                             Instant::now() + Duration::from_secs(180),
+                            None,
                             #[cfg(feature = "wireguard")]
                             None,
                         )

@@ -831,6 +831,7 @@ fn udp_selections_are_rejected_in_l4_proxy_mode() {
                 vpn_gate: VpnGateSettings {
                     enabled: true,
                     selection: Some(selection.clone()),
+                    country: None,
                 },
                 ..Default::default()
             };

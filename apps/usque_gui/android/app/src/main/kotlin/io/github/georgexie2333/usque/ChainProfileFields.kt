@@ -63,6 +63,9 @@ internal object ChainProfileFields {
                 "vpn_gate",
                 selected?.optString("server_id"),
                 selected?.optString("config_sha256"),
+                // Recovery inside one country may use another node, but a
+                // different country is a different exit.
+                gate.optString("country"),
             ).joinToString("|")
         }
     }

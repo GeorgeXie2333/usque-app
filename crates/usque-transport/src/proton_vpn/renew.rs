@@ -118,9 +118,11 @@ pub(crate) fn scoped(reason: GateFailure) -> GateFailure {
         GateFailure::Authentication => FailureKind::Authentication,
         GateFailure::Certificate => FailureKind::Certificate,
         GateFailure::Transport | GateFailure::AddressChanged => FailureKind::Transport,
-        GateFailure::Configuration | GateFailure::Protocol | GateFailure::Cleanup => {
-            FailureKind::Protocol
-        }
+        GateFailure::Configuration
+        | GateFailure::Protocol
+        | GateFailure::Cleanup
+        | GateFailure::NoNodes
+        | GateFailure::DirectoryUnavailable => FailureKind::Protocol,
     };
     GateFailure::Proton(ConnectionFailure::new(kind))
 }

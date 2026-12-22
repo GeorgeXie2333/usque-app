@@ -617,10 +617,7 @@ impl LinuxVpnRuntime {
     pub(crate) async fn replace_gate(
         &mut self,
         profile: &Profile,
-        selected: Option<(
-            usque_core::vpngate::ServerSummary,
-            usque_core::vpngate::PreparedProfile,
-        )>,
+        selected: Option<usque_transport::GateSelection>,
         policy: Arc<GeoDirectPolicy>,
         status: watch::Sender<usque_core::vpngate::GateStatus>,
         cancellation: &CancellationToken,
@@ -639,10 +636,7 @@ impl LinuxVpnRuntime {
     async fn replace_gate_inner(
         &mut self,
         profile: &Profile,
-        selected: Option<(
-            usque_core::vpngate::ServerSummary,
-            usque_core::vpngate::PreparedProfile,
-        )>,
+        selected: Option<usque_transport::GateSelection>,
         policy: Arc<GeoDirectPolicy>,
         status: watch::Sender<usque_core::vpngate::GateStatus>,
         cancellation: &CancellationToken,

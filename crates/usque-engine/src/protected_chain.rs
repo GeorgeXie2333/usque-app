@@ -242,13 +242,10 @@ impl ControlService {
         drop(slot);
         // A failed handoff can leave the old runtime owning protection. Its
         // status describes the previous attempt, not the new target.
-        self.gate_status.send_replace(GateStatus {
-            current_server: selected.as_ref().map(|(server, _)| server.clone()),
-            current_profile: selected
-                .as_ref()
-                .and_then(|(_, profile)| profile.summary.clone()),
-            ..Default::default()
-        });
+        self.gate_status
+            .send_replace(usque_transport::GateSelection::pending_status(
+                selected.as_ref(),
+            ));
         #[cfg(target_os = "linux")]
         {
             active.session_generation = self.next_session_generation();

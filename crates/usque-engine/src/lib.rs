@@ -240,6 +240,7 @@ pub struct ControlServiceState {
     gate_startup_cancel: Mutex<tokio_util::sync::CancellationToken>,
     continuous_connection: Mutex<Option<continuous_connection::ConnectionIntent>>,
     proton_selection: std::sync::Mutex<usque_core::proton_vpn::ConnectionSelection>,
+    gate_history: usque_core::vpngate::country::NodeHistory,
     network_quality_tx: watch::Sender<usque_transport::NetworkQualitySnapshot>,
     network_quality_relay: Mutex<Option<AbortOnDropHandle<()>>>,
     session_generation: AtomicU64,
@@ -781,6 +782,7 @@ impl ControlService {
                 gate_startup_cancel: Mutex::new(tokio_util::sync::CancellationToken::new()),
                 continuous_connection: Mutex::new(None),
                 proton_selection: Default::default(),
+                gate_history: Default::default(),
                 cache_dir,
                 profile_dir: profile_dir.clone(),
                 per_app_store: usque_core::PerAppProxyStore::in_directory(&profile_dir),
@@ -2761,7 +2763,7 @@ impl ControlService {
                 || active.runtime.failure_retained()
                 || matches!(active.runtime.health(), RuntimeHealth::Failed { .. })
         }) {
-            self.reset_proton_selection();
+            self.reset_exit_affinity();
         }
         #[cfg(target_os = "macos")]
         if let Some(snapshot) = self
@@ -3353,7 +3355,7 @@ impl ControlService {
                         },
                         &profile,
                         &identity,
-                        selected_gate,
+                        macos_runtime::provider_node(selected_gate)?,
                         &startup_cancel,
                     )
                     .await
@@ -3957,7 +3959,7 @@ impl ControlService {
         if startup_cancel.is_cancelled() {
             return Ok(self.state.lock().await.snapshot().clone());
         }
-        self.reset_proton_selection();
+        self.reset_exit_affinity();
         let connected_profile = self
             .data_plane
             .lock()
@@ -5537,6 +5539,7 @@ impl ControlService {
             self.pin_gate_settings(&usque_core::vpngate::VpnGateSettings {
                 enabled: true,
                 selection: Some(node),
+                country: None,
             })
             .await?;
         }
@@ -5634,6 +5637,7 @@ impl ControlService {
                     self.pin_gate_settings(&usque_core::vpngate::VpnGateSettings {
                         enabled: true,
                         selection: Some(node),
+                        country: None,
                     })
                     .await?;
                 }
@@ -7139,6 +7143,7 @@ pub(crate) fn profile_to_proto(profile: &Profile) -> v1::Profile {
                     enabled: true,
                     server_id: s.server_id.clone(),
                     config_sha256: s.config_sha256.clone(),
+                    ..Default::default()
                 }),
                 custom: r.custom.as_ref().map(chain_exit::settings_to_proto),
                 direct: r.direct,
@@ -7449,6 +7454,7 @@ fn current_capabilities() -> v1::Capabilities {
         vpn_gate_tcp: true,
         vpn_gate_pool_favorites: true,
         vpn_gate_epoch_requests: true,
+        vpn_gate_country: true,
         max_masque_connections: u32::from(usque_core::MAX_MASQUE_CONNECTIONS),
         l4_masque_connections: true,
         max_routing_rules_per_kind: if cfg!(any(windows, target_os = "macos", target_os = "linux"))
@@ -9220,6 +9226,7 @@ mod tests {
                 server_id: format!("v1:{}", "0".repeat(64)),
                 config_sha256: "1".repeat(64),
             }),
+            country: None,
         };
         assert!(matches!(
             service.upsert_profile(profile).await,

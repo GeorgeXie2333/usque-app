@@ -93,6 +93,7 @@ async fn udp_gate_nodes_are_listed_and_rejected_only_in_l4_proxy_mode() {
                 vpn_gate: usque_core::vpngate::VpnGateSettings {
                     enabled: true,
                     selection: Some(selection.clone()),
+                    country: None,
                 },
                 ..Default::default()
             };
@@ -104,7 +105,7 @@ async fn udp_gate_nodes_are_listed_and_rejected_only_in_l4_proxy_mode() {
                 None,
             );
             assert_eq!(saved.is_err(), rejected, "{udp} {data_plane:?}");
-            match service.prepare_gate_selection(&profile) {
+            match service.prepare_gate_node(&profile) {
                 Ok(Some((_, prepared))) => {
                     assert!(!rejected);
                     assert_eq!(prepared.protocol.requires_udp(), udp);
@@ -117,6 +118,59 @@ async fn udp_gate_nodes_are_listed_and_rejected_only_in_l4_proxy_mode() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_country_is_saved_and_prepared_without_a_downloaded_list_or_a_pinned_node() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = ControlService::open_with_vault(
+        ConfigStore::new(directory.path().join("config.json")),
+        Arc::new(crate::tests::MemoryVault::default()),
+    )
+    .unwrap();
+    let mut profile = service.config_snapshot().await.active_profile().unwrap();
+    profile.vpn_gate = usque_core::vpngate::VpnGateSettings {
+        enabled: true,
+        selection: None,
+        country: Some("JP".into()),
+    };
+    profile.chain_exit = Some(usque_core::chain_exit::ChainExitSettings {
+        enabled: true,
+        source: usque_core::chain_exit::ChainSource::VpnGate,
+        ..Default::default()
+    });
+    let wire = crate::vpngate::settings_to_proto(&profile.vpn_gate);
+    assert_eq!(wire.country_code, "JP");
+    assert_eq!(
+        crate::vpngate::settings_from_proto(Some(wire.clone())).unwrap(),
+        profile.vpn_gate
+    );
+    // An ambiguous request is rejected instead of silently preferring one.
+    assert!(
+        crate::vpngate::settings_from_proto(Some(usque_ipc::v1::VpnGateSettings {
+            server_id: format!("v1:{}", "0".repeat(64)),
+            config_sha256: "1".repeat(64),
+            ..wire
+        }))
+        .is_err()
+    );
+    service.upsert_profile(profile.clone()).await.unwrap();
+    assert_eq!(
+        service.config_snapshot().await.network.vpn_gate,
+        profile.vpn_gate
+    );
+    assert!(!service.cache_dir.join("vpngate").exists());
+    let Some(usque_transport::GateSelection::Country(country)) =
+        service.prepare_gate_selection(&profile).unwrap()
+    else {
+        panic!("a country has no fixed node")
+    };
+    assert_eq!(country.target.country, "JP");
+    assert_eq!(country.target.data_plane, profile.data_plane);
+    // A custom exit ignores the remembered country.
+    profile.chain_exit = None;
+    profile.vpn_gate.enabled = false;
+    assert!(service.prepare_gate_selection(&profile).unwrap().is_none());
 }
 
 async fn failed_gate_session() -> (tempfile::TempDir, ControlService, Profile, Vec<Selection>) {

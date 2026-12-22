@@ -8,8 +8,8 @@ use usque_core::vpngate::*;
 mod epoch_tests;
 use usque_ipc::v1;
 use usque_transport::{
-    DataPlaneRuntime, GeoDirectPolicy, InternalNetwork, MasqueTlsIdentity, NoopSocketProtector,
-    RuntimeHealth,
+    CountrySelection, DataPlaneRuntime, GateSelection, GeoDirectPolicy, InternalNetwork,
+    MasqueTlsIdentity, NoopSocketProtector, RuntimeHealth,
 };
 
 pub(crate) struct FetchTask {
@@ -51,7 +51,10 @@ fn linux_gate_recovery_allowed(
 }
 
 impl ControlService {
-    pub(crate) fn reset_proton_selection(&self) {
+    /// A new user connection picks its exit again instead of returning to the
+    /// node or server its predecessor used.
+    pub(crate) fn reset_exit_affinity(&self) {
+        self.gate_history.begin_connection();
         // Replace the shared handle: an old cancelled worker cannot overwrite
         // affinity belonging to the next user connection.
         *self
@@ -783,7 +786,7 @@ impl ControlService {
     ) -> Result<MasqueTlsIdentity, ControlServiceError> {
         let manual = profile
             .manual_region_helper()
-            .map(|helper| self.prepare_gate_selection(&helper))
+            .map(|helper| self.prepare_gate_node(&helper))
             .transpose()?
             .flatten();
         identity
@@ -799,7 +802,30 @@ impl ControlService {
         Ok(identity)
     }
 
+    /// A country resolves to a node only after WARP is up, so it is prepared
+    /// without reading the directory.
     pub(crate) fn prepare_gate_selection(
+        &self,
+        profile: &usque_core::Profile,
+    ) -> Result<Option<GateSelection>, ControlServiceError> {
+        if profile.chain_enabled()
+            && profile.custom_chain().is_none()
+            && let Some(country) = &profile.vpn_gate.country
+        {
+            return Ok(Some(GateSelection::Country(Box::new(CountrySelection {
+                target: country::CountryTarget {
+                    country: country.clone(),
+                    data_plane: profile.data_plane,
+                    history: self.gate_history.clone(),
+                },
+                store: CatalogueStore::new(&self.cache_dir),
+            }))));
+        }
+        Ok(self.prepare_gate_node(profile)?.map(Into::into))
+    }
+
+    /// One exit with its configuration and credentials.
+    pub(crate) fn prepare_gate_node(
         &self,
         profile: &usque_core::Profile,
     ) -> Result<Option<(ServerSummary, PreparedProfile)>, ControlServiceError> {
@@ -1033,6 +1059,7 @@ pub(crate) fn settings_from_proto(
                 config_sha256: value.config_sha256,
             })
         },
+        country: (!value.country_code.is_empty()).then_some(value.country_code),
     };
     settings.validate().map_err(error)?;
     Ok(settings)
@@ -1050,6 +1077,7 @@ pub(crate) fn settings_to_proto(value: &VpnGateSettings) -> v1::VpnGateSettings 
             .as_ref()
             .map(|s| s.config_sha256.clone())
             .unwrap_or_default(),
+        country_code: value.country.clone().unwrap_or_default(),
     }
 }
 fn probe_to_proto(probe: &VpnProbeResult) -> v1::VpnGateProbeResult {

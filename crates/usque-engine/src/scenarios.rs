@@ -101,6 +101,11 @@ impl ControlService {
                 })?;
                 revisions.push(format!("{}:{}", summary.revision, summary.edit_revision));
             }
+        } else if exit.chain_enabled()
+            && let Some(country) = &exit.vpn_gate.country
+        {
+            // Nodes are chosen after WARP connects; nothing local is pinned.
+            revisions.push(format!("country:{country}"));
         } else if exit.chain_enabled() {
             let selection = exit.vpn_gate.selection.as_ref().ok_or(
                 ControlServiceError::ScenarioUnavailable("SCENARIO_DEPENDENCY_UNAVAILABLE"),

@@ -585,7 +585,7 @@ internal class ServiceSnapshotState {
             )
         }
 
-        private val regionDetails =
+        private val exitDetails =
             setOf(
                 "exit_region_no_verified_nodes",
                 "exit_region_directory_unavailable",
@@ -596,10 +596,12 @@ internal class ServiceSnapshotState {
                 "exit_region_wrong_country",
                 "exit_region_timeout",
                 "exit_region_cleanup",
+                "vpn_gate_no_nodes",
+                "vpn_gate_directory_unavailable",
             )
 
         private fun safeFailureDetail(value: String): Boolean =
-            value in regionDetails ||
+            value in exitDetails ||
                 ProtonFailureDetail.isSafe(value) ||
                 (
                     value.length <= 64 &&

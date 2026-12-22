@@ -323,7 +323,7 @@ mod windows_probe {
             Arc::new(GeoDirectPolicy::disabled()),
             VpnGateStart {
                 continuous: false,
-                selected,
+                selected: selected.map(Into::into),
                 status: None,
                 cancellation: cancel.clone(),
                 deadline: Some(tokio::time::Instant::now() + Duration::from_secs(120)),

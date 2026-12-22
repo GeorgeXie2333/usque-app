@@ -521,6 +521,8 @@ impl TransportFailure {
                 | "exit_region_wrong_country"
                 | "exit_region_timeout"
                 | "exit_region_cleanup"
+                | "vpn_gate_no_nodes"
+                | "vpn_gate_directory_unavailable"
                 | "LINUX_OSTREE_MANAGED"
                 | "LINUX_SERVICE_NOT_INSTALLED"
                 | "LINUX_SERVICE_INCOMPATIBLE"

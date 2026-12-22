@@ -26,6 +26,7 @@ mod exit_region;
 mod feature_flags;
 mod final_dns;
 pub use exit_region::RegionError;
+mod gate_selection;
 mod geo_direct;
 mod h2;
 mod h3;
@@ -118,6 +119,7 @@ pub use endpoint_subscription::{
 pub use feature_flags::{
     ENCRYPTED_DIRECT_DNS_ENABLED, NetworkFeatureFlags, PRODUCTION_NETWORK_FEATURES,
 };
+pub use gate_selection::{CountrySelection, GateSelection};
 pub use geo_direct::{
     GeoDirectClassifier, GeoDirectPolicy, GeoRoute, PreparedRoutingUpdate, RoutingUpdateError,
 };

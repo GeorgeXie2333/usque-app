@@ -213,7 +213,7 @@ fn spawn_runtime(
     if profile.active_region().is_some() {
         let manual = match profile.manual_region_helper() {
             None => None,
-            Some(helper) => match super::chain_exit::prepare(&geo_cache_dir, &helper) {
+            Some(helper) => match super::chain_exit::prepare_node(&geo_cache_dir, &helper) {
                 Ok(selected) => selected,
                 Err(_) => return START_INVALID_PROFILE,
             },
@@ -595,10 +595,7 @@ async fn run(
     identity: MasqueTlsIdentity,
     protector: Arc<dyn SocketProtector>,
     geo_policy: Arc<GeoDirectPolicy>,
-    selected_gate: Option<(
-        usque_core::vpngate::ServerSummary,
-        usque_core::vpngate::PreparedProfile,
-    )>,
+    selected_gate: Option<usque_transport::GateSelection>,
     cache_dir: PathBuf,
     pin_refresher: Arc<dyn EndpointPinRefresher>,
     cancellation: CancellationToken,

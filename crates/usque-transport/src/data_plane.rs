@@ -1,5 +1,6 @@
 //! Backend-neutral runtime and TUN I/O. Platform lifecycle code owns this
 //! boundary without learning CONNECT-IP or L4 implementation details.
+use crate::gate_selection::{CountrySelection, GateSelection};
 use crate::geo_direct::GeoDirectPolicy;
 use crate::h2::{MasqueTlsIdentity, TransportError};
 use crate::l4::{L4Runtime, L4TunIo};
@@ -48,7 +49,7 @@ pub struct PreparedTrafficPolicyUpdate {
 #[derive(Default)]
 pub struct VpnGateStart {
     pub continuous: bool,
-    pub selected: Option<(ServerSummary, PreparedProfile)>,
+    pub selected: Option<GateSelection>,
     pub status: Option<watch::Sender<GateStatus>>,
     /// Cancels startup only; the established OpenVPN worker owns its lifetime.
     pub cancellation: CancellationToken,
@@ -64,6 +65,11 @@ struct StartupContext {
     deadline: Option<Instant>,
 }
 
+type DialedGate = (
+    crate::vpngate::GateDriver,
+    crate::netstack::ManagedTunnelRuntime,
+    FinalNetworkParameters,
+);
 struct GateRuntime {
     frontend: GateFrontend,
     driver: ExitDriver,
@@ -549,9 +555,7 @@ impl DataPlaneRuntime {
             status.send_replace(GateStatus {
                 stage: GateStage::ConnectingWarp,
                 warp_stage: Some("connecting".into()),
-                current_server: Some(selected.0.clone()),
-                current_profile: selected.1.summary.clone(),
-                ..Default::default()
+                ..GateSelection::pending_status(Some(&selected))
             });
         }
         let mut underlay_profile = profile.clone();
@@ -600,14 +604,10 @@ impl DataPlaneRuntime {
         if let RuntimeInner::L4(underlay) = &mut runtime.inner {
             underlay.suspend_frontends().await;
         }
-        runtime.transition_status.current_server = Some(selected.0.clone());
-        runtime.transition_status.current_profile = selected.1.summary.clone();
-        if continuous
-            && !matches!(
-                selected.1.custom.as_deref(),
-                Some(usque_core::chain_exit::ValidatedProfile::Proxy(_))
-            )
-        {
+        let pending = GateSelection::pending_status(Some(&selected));
+        runtime.transition_status.current_server = pending.current_server;
+        runtime.transition_status.current_profile = pending.current_profile;
+        if continuous && !selected.is_proxy() {
             let pending_profile = final_profile(
                 profile,
                 &FinalNetworkParameters {
@@ -630,10 +630,7 @@ impl DataPlaneRuntime {
         }
         loop {
             if continuous
-                && !matches!(
-                    selected.1.custom.as_deref(),
-                    Some(usque_core::chain_exit::ValidatedProfile::Proxy(_))
-                )
+                && !selected.is_proxy()
                 && let Err(error) = runtime
                     .underlay_monitor()
                     .wait_until_ready(&cancellation)
@@ -653,6 +650,7 @@ impl DataPlaneRuntime {
                 overall_deadline
             };
             runtime.activation_deadline = Some(deadline);
+            let round_started = Instant::now();
             match runtime
                 .install_gate(
                     profile,
@@ -688,7 +686,10 @@ impl DataPlaneRuntime {
                         tokio::select! {
                             biased;
                             _ = cancellation.cancelled() => { runtime.shutdown().await; return Err(TransportError::TunnelClosed); },
-                            _ = tokio::time::sleep(usque_core::recovery::RETRY_INTERVAL) => {},
+                            _ = tokio::time::sleep_until(
+                                (round_started + selected.retry_interval())
+                                    .max(Instant::now() + usque_core::recovery::RETRY_INTERVAL),
+                            ) => {},
                         }
                         continue;
                     }
@@ -748,8 +749,35 @@ impl DataPlaneRuntime {
             deadline,
             region: _,
         } = gate;
-        let selected = selected.ok_or(TransportError::VpnGate(GateFailure::Configuration))?;
-        let (server, prepared) = selected;
+        let connection_deadline =
+            deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(180));
+        let (server, prepared) = match selected {
+            Some(GateSelection::Fixed(node)) => *node,
+            Some(GateSelection::Country(country)) => {
+                if profile.custom_chain().is_some()
+                    || profile.vpn_gate.country.as_ref() != Some(&country.target.country)
+                    || profile.data_plane != country.target.data_plane
+                {
+                    return Err(TransportError::VpnGate(GateFailure::Configuration));
+                }
+                let status = status.unwrap_or_else(|| watch::channel(GateStatus::default()).0);
+                let (server, prepared, (driver, tunnel, network)) = self
+                    .dial_country_node(&country, &status, &cancellation, connection_deadline)
+                    .await?;
+                return self
+                    .admit_gate(
+                        profile,
+                        protector,
+                        policy,
+                        Some(status),
+                        &cancellation,
+                        (server, prepared),
+                        (driver, tunnel, network),
+                    )
+                    .await;
+            }
+            None => return Err(TransportError::VpnGate(GateFailure::Configuration)),
+        };
         let matches = if let Some(chain) = profile.custom_chain() {
             prepared.summary.as_ref().is_some_and(|summary| {
                 Some(summary.id) == chain.profile_id
@@ -794,7 +822,7 @@ impl DataPlaneRuntime {
                 policy,
                 status,
                 &cancellation,
-                deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(180)),
+                connection_deadline,
                 continuous,
             )
             .await?;
@@ -820,10 +848,8 @@ impl DataPlaneRuntime {
             self.final_blocked = false;
             return Ok(());
         }
-        let connection_deadline =
-            deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(180));
         let mut prepared = prepared;
-        let (mut driver, tunnel, mut network) = crate::vpngate::GateDriver::start(
+        let dialed = crate::vpngate::GateDriver::start(
             &mut prepared,
             self.warp_internal_network(),
             self.underlay_monitor().network_quality_telemetry(),
@@ -832,6 +858,80 @@ impl DataPlaneRuntime {
             connection_deadline,
         )
         .await?;
+        self.admit_gate(
+            profile,
+            protector,
+            policy,
+            status,
+            &cancellation,
+            (server, prepared),
+            dialed,
+        )
+        .await
+    }
+
+    async fn dial_country_node(
+        &self,
+        country: &CountrySelection,
+        status: &watch::Sender<GateStatus>,
+        cancellation: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<(ServerSummary, PreparedProfile, DialedGate), TransportError> {
+        let warp = self.warp_internal_network();
+        let telemetry = self.underlay_monitor().network_quality_telemetry();
+        // Every directory request stays inside WARP, like the nodes.
+        let mut round = usque_core::vpngate::country::CountryRound::new(
+            country.target.clone(),
+            country.store.clone(),
+            Arc::new(warp.clone()),
+        );
+        crate::gate_selection::dial_country(
+            &mut round,
+            &country.target,
+            status,
+            warp.health(),
+            cancellation,
+            deadline,
+            |server, prepared| {
+                let warp = warp.clone();
+                let telemetry = telemetry.clone();
+                let node = crate::vpngate::CountryNode {
+                    server,
+                    history: country.target.history.clone(),
+                };
+                async move {
+                    crate::vpngate::GateDriver::start_node(
+                        &prepared,
+                        node,
+                        warp,
+                        telemetry,
+                        status.clone(),
+                        cancellation,
+                        deadline,
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+    }
+
+    /// Builds the final session on a connected exit. The caller has already
+    /// checked that the exit is the one the profile asks for.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one handoff owns the exit, its status and both platform policies"
+    )]
+    async fn admit_gate(
+        &mut self,
+        profile: &Profile,
+        protector: Arc<dyn SocketProtector>,
+        policy: Arc<GeoDirectPolicy>,
+        status: Option<watch::Sender<GateStatus>>,
+        cancellation: &CancellationToken,
+        (server, prepared): (ServerSummary, PreparedProfile),
+        (mut driver, tunnel, mut network): DialedGate,
+    ) -> Result<(), TransportError> {
         network.mtu = final_mtu(profile, network.mtu);
         filter_final_dns(
             &mut network,
@@ -893,7 +993,7 @@ impl DataPlaneRuntime {
     pub async fn replace_gate(
         &mut self,
         profile: &Profile,
-        selected: Option<(ServerSummary, PreparedProfile)>,
+        selected: Option<GateSelection>,
         policy: Arc<GeoDirectPolicy>,
         status: watch::Sender<GateStatus>,
         cancellation: &CancellationToken,
@@ -915,7 +1015,7 @@ impl DataPlaneRuntime {
     pub async fn replace_gate_before(
         &mut self,
         profile: &Profile,
-        selected: Option<(ServerSummary, PreparedProfile)>,
+        selected: Option<GateSelection>,
         policy: Arc<GeoDirectPolicy>,
         status: watch::Sender<GateStatus>,
         cancellation: &CancellationToken,
@@ -940,13 +1040,7 @@ impl DataPlaneRuntime {
             RuntimeInner::ConnectIp(runtime) => runtime.suspend_frontends().await,
             RuntimeInner::L4(runtime) => runtime.suspend_frontends().await,
         }
-        self.transition_status = GateStatus {
-            current_server: selected.as_ref().map(|(server, _)| server.clone()),
-            current_profile: selected
-                .as_ref()
-                .and_then(|(_, prepared)| prepared.summary.clone()),
-            ..Default::default()
-        };
+        self.transition_status = GateSelection::pending_status(selected.as_ref());
         let health = self.underlay_monitor().health();
         crate::vpngate::node_progress(
             &mut self.transition_status,
@@ -1915,7 +2009,7 @@ mod tests {
                 Arc::new(GeoDirectPolicy::disabled()),
                 VpnGateStart {
                     continuous: true,
-                    selected: Some((server, prepared)),
+                    selected: Some((server, prepared).into()),
                     ..Default::default()
                 },
             )

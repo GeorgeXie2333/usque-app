@@ -486,6 +486,25 @@ async fn stop_confirmed(
     }
     Ok(snapshot)
 }
+/// The provider process receives one exit with its credentials. It has no
+/// directory, so it cannot choose a node inside a country.
+pub(crate) fn provider_node(
+    selected: Option<usque_transport::GateSelection>,
+) -> Result<
+    Option<(
+        usque_core::vpngate::ServerSummary,
+        usque_core::vpngate::PreparedProfile,
+    )>,
+    ControlServiceError,
+> {
+    match selected {
+        None => Ok(None),
+        Some(usque_transport::GateSelection::Fixed(node)) => Ok(Some(*node)),
+        Some(usque_transport::GateSelection::Country(_)) => Err(
+            ControlServiceError::FeatureUnavailable("VPN Gate country selection is unavailable"),
+        ),
+    }
+}
 impl MacVpnRuntime {
     pub(crate) async fn start(
         context: ProviderStart,
@@ -1076,7 +1095,7 @@ impl ControlService {
             match &mut active.runtime {
                 crate::ActiveRuntime::MacVpn(runtime) => {
                     runtime
-                        .replace(target, &identity, selected, cancellation)
+                        .replace(target, &identity, provider_node(selected)?, cancellation)
                         .await?;
                 }
                 crate::ActiveRuntime::Vpn(runtime) => {

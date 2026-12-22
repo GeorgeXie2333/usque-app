@@ -271,6 +271,7 @@ async fn native_ready_queued_before_warp_loss_keeps_the_final_packet_runtime_ali
         dns_servers: vec![],
     };
     let mut actor = Actor {
+        node: None,
         diagnostic_id: 0,
         connection_deadline: Instant::now() + Duration::from_secs(35),
         startup_attempt: StartupAttempt::Once,
@@ -388,6 +389,7 @@ async fn admitted_chain_reconnect_stays_reconnecting_without_reentering_configur
         label: None,
     }));
     let mut actor = Actor {
+        node: None,
         diagnostic_id: 0,
         connection_deadline: Instant::now() + Duration::from_secs(35),
         startup_attempt: StartupAttempt::Once,

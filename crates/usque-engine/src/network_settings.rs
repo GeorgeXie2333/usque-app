@@ -155,6 +155,7 @@ impl ControlService {
             self.pin_gate_settings(&usque_core::vpngate::VpnGateSettings {
                 enabled: true,
                 selection: Some(node),
+                country: None,
             })
             .await?;
         }

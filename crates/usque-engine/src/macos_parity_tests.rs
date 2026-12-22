@@ -99,7 +99,7 @@ async fn advertised_chain_import_reaches_encrypted_storage_and_connection_prepar
             chain_exit: Some(imported.selection()),
             ..Profile::default()
         };
-        let prepared = service.prepare_gate_selection(&profile).unwrap().unwrap();
+        let prepared = service.prepare_gate_node(&profile).unwrap().unwrap();
         assert_eq!(prepared.1.summary.as_ref().unwrap().id, imported.id);
         assert_eq!(prepared.1.summary.as_ref().unwrap().source, imported.source);
         let dto = usque_macos_runtime::credentials::ChainCredentials::from_prepared(
@@ -162,7 +162,7 @@ async fn warp_wireguard_effective_endpoint_survives_provider_secret_handoff() {
             chain_exit: Some(selection),
             ..Profile::default()
         };
-        let (server, prepared) = service.prepare_gate_selection(&profile).unwrap().unwrap();
+        let (server, prepared) = service.prepare_gate_node(&profile).unwrap().unwrap();
         let encoded = zeroize::Zeroizing::new(
             serde_json::to_vec(&ChainCredentials::from_prepared(&server, &prepared).unwrap())
                 .unwrap(),
@@ -495,10 +495,11 @@ async fn cached_vpn_gate_profile_prepares_and_handoffs_without_a_download() {
         vpn_gate: usque_core::vpngate::VpnGateSettings {
             enabled: true,
             selection: Some(selection),
+            country: None,
         },
         ..Default::default()
     };
-    let (server, prepared) = service.prepare_gate_selection(&profile).unwrap().unwrap();
+    let (server, prepared) = service.prepare_gate_node(&profile).unwrap().unwrap();
     let encoded = zeroize::Zeroizing::new(
         serde_json::to_vec(&ChainCredentials::from_prepared(&server, &prepared).unwrap()).unwrap(),
     );
@@ -653,7 +654,7 @@ async fn managed_proton_profile_uses_encrypted_account_and_dedicated_provider_cr
         chain_exit: Some(selection),
         ..Profile::default()
     };
-    let (server, prepared) = service.prepare_gate_selection(&profile).unwrap().unwrap();
+    let (server, prepared) = service.prepare_gate_node(&profile).unwrap().unwrap();
     assert!(prepared.proton.is_some());
     let encoded = zeroize::Zeroizing::new(
         serde_json::to_vec(&ChainCredentials::from_prepared(&server, &prepared).unwrap()).unwrap(),

@@ -383,6 +383,8 @@ message VpnGateSettings {
   bool enabled = 1;
   string server_id = 2;
   string config_sha256 = 3;
+  // ISO 3166-1 alpha-2. Any working node in this country; excludes a server.
+  string country_code = 4;
 }
 
 message VpnGateServer {
@@ -656,6 +658,8 @@ message Capabilities {
   bool exit_region = 71;
   bool p384_device_keys = 72;
   bool warp_ipv4_only = 73;
+  // VpnGateSettings.country_code selects a country instead of one server.
+  bool vpn_gate_country = 74;
 }
 
 message FrontendStatus {

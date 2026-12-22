@@ -1689,16 +1689,11 @@ struct WarpBootstrap {
 /// A platform setup failure can happen before either hop is attempted.
 /// Do not reuse the previous session's transport error during a replacement.
 fn pending_chain_status(
-    selected: Option<&(
-        usque_core::vpngate::ServerSummary,
-        usque_core::vpngate::PreparedProfile,
-    )>,
+    selected: Option<&usque_transport::GateSelection>,
 ) -> usque_core::vpngate::GateStatus {
     usque_core::vpngate::GateStatus {
-        current_server: selected.map(|(server, _)| server.clone()),
-        current_profile: selected.and_then(|(_, profile)| profile.summary.clone()),
         failure_source: Some(usque_core::vpngate::GateFailureSource::Local),
-        ..Default::default()
+        ..usque_transport::GateSelection::pending_status(selected)
     }
 }
 
