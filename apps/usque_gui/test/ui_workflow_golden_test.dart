@@ -797,9 +797,7 @@ void main() {
     }
   }, tags: 'golden');
 
-  testWidgets('Home desktop chain controls and mobile top block', (
-    tester,
-  ) async {
+  testWidgets('Home names the VPN Gate exit in one row', (tester) async {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
@@ -816,8 +814,13 @@ void main() {
           : TargetPlatform.windows;
       final app = AppController(GateEngine())
         ..localePreference = LocalePreference.simplifiedChinese
+        ..engineCapabilities = const EngineCapabilities(
+          exitRegion: true,
+          vpnGateTcp: true,
+          vpnGateCountry: true,
+        )
         ..sharedNetwork = UsqueProfile.defaultProfile().copyWith(
-          vpnGate: const VpnGateSettings(enabled: true),
+          vpnGate: const VpnGateSettings(enabled: true, country: 'JP'),
         )
         ..snapshot = phone
             ? const EngineSnapshot(
@@ -855,11 +858,7 @@ void main() {
               ),
               context,
             ),
-            if (phone)
-              precacheImage(
-                const AssetImage('assets/flags/w80/jp.png'),
-                context,
-              ),
+            precacheImage(const AssetImage('assets/flags/w80/jp.png'), context),
           ]);
         });
         await tester.pumpAndSettle();
@@ -1131,6 +1130,7 @@ void main() {
               ..engineCapabilities = const EngineCapabilities(
                 automaticEndpoints: true,
                 networkQuality: true,
+                exitRegion: true,
               );
             if (connected) {
               app.snapshot = const EngineSnapshot(
