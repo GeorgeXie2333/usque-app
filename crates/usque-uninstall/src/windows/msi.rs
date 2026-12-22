@@ -1,6 +1,7 @@
 //! Interactive MSI adapter. Quiet uninstall continues to use the original launcher.
 use std::{
     ffi::c_void,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr,
     sync::{
         Arc, Mutex,
@@ -11,8 +12,9 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HWND},
+    Foundation::{ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HWND, WAIT_OBJECT_0},
     System::ApplicationInstallationAndServicing::*,
+    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForMultipleObjects},
     UI::WindowsAndMessaging::{IDCANCEL, IDOK, IDRETRY},
 };
 
@@ -302,6 +304,7 @@ impl Drop for RestoreMsiUi {
 struct CallbackContext {
     shared: Arc<Shared>,
     service_stop_retries: AtomicU8,
+    closing: Mutex<Option<Vec<OwnedHandle>>>,
 }
 
 impl CallbackContext {
@@ -309,8 +312,50 @@ impl CallbackContext {
         Self {
             shared,
             service_stop_retries: AtomicU8::new(0),
+            closing: Mutex::new(None),
         }
     }
+}
+
+// Restart Manager supplies PID/name pairs, sometimes with unused trailing
+// fields. Pin the listed processes *before* authorizing automatic shutdown.
+// A partial list, inaccessible process or unknown layout cannot prove exit.
+fn close_targets(record: MSIHANDLE, count: u32) -> Option<Vec<OwnedHandle>> {
+    if count > 32 || !count.is_multiple_of(2) {
+        return None;
+    }
+    let mut targets = Vec::new();
+    for field in (1..=count).step_by(2) {
+        // SAFETY: these fields belong to the current callback record.
+        if unsafe { MsiRecordIsNull(record, field) != 0 && MsiRecordIsNull(record, field + 1) != 0 }
+        {
+            continue;
+        }
+        let pid = u32::try_from(integer_field(record, field)).ok()?;
+        if pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        // SAFETY: non-inheritable synchronization access only. No termination
+        // or mutation rights are requested.
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        // SAFETY: OpenProcess returned a new owned kernel handle.
+        targets.push(unsafe { OwnedHandle::from_raw_handle(process) });
+    }
+    (!targets.is_empty()).then_some(targets)
+}
+
+fn wait_for_close(targets: &[OwnedHandle]) -> bool {
+    let handles: Vec<_> = targets.iter().map(AsRawHandle::as_raw_handle).collect();
+    // SAFETY: all handles are pinned until this bounded wait completes. One
+    // shared timeout covers the whole set, including a slow network teardown.
+    !handles.is_empty()
+        && unsafe {
+            WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 1, 15_000)
+                == WAIT_OBJECT_0
+        }
 }
 
 unsafe extern "system" fn callback(context: *mut c_void, kind: u32, record: MSIHANDLE) -> i32 {
@@ -372,12 +417,15 @@ fn handle_record(context: &CallbackContext, kind: u32, record: MSIHANDLE) -> i32
             // MSI owns the record. Keep a bounded local copy, not raw INFO logs
             // or arbitrary property data; it is shown only in the current UI.
             // SAFETY: record is a live borrowed callback record.
-            let count = unsafe { MsiRecordGetFieldCount(record) }.min(32);
-            let items = (1..=count)
+            let count = unsafe { MsiRecordGetFieldCount(record) };
+            let targets = (message == INSTALLMESSAGE_RMFILESINUSE)
+                .then(|| close_targets(record, count))
+                .flatten();
+            let items = (1..=count.min(32))
                 .filter_map(|field| string_field(record, field))
                 .filter(|item| !item.is_empty() && !item.bytes().all(|byte| byte.is_ascii_digit()))
                 .collect();
-            return ask(
+            let response = ask(
                 shared,
                 items,
                 if message == INSTALLMESSAGE_RMFILESINUSE {
@@ -388,6 +436,9 @@ fn handle_record(context: &CallbackContext, kind: u32, record: MSIHANDLE) -> i32
                 IDCANCEL,
                 true,
             );
+            *context.closing.lock().unwrap_or_else(|e| e.into_inner()) =
+                targets.filter(|_| response == IDOK);
+            return response;
         }
         INSTALLMESSAGE_ERROR
         | INSTALLMESSAGE_FATALEXIT
@@ -395,6 +446,25 @@ fn handle_record(context: &CallbackContext, kind: u32, record: MSIHANDLE) -> i32
         | INSTALLMESSAGE_USER
         | INSTALLMESSAGE_WARNING => {
             let error = integer_field(record, 1);
+            if error == 1611 {
+                let targets = context
+                    .closing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                let released = !shared.cancel.load(Ordering::Acquire)
+                    && targets.as_deref().is_some_and(wait_for_close)
+                    && !shared.cancel.load(Ordering::Acquire);
+                if !released {
+                    shared
+                        .lifecycle
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .application_close_failed = true;
+                    *shared.error_code.lock().unwrap_or_else(|e| e.into_inner()) = Some(1611);
+                }
+                return crate::close_prompt_response(kind, released);
+            }
             if error > 0 {
                 *shared.error_code.lock().unwrap_or_else(|e| e.into_inner()) = Some(error as u32);
             }
@@ -697,6 +767,28 @@ mod tests {
         assert!(shared.snapshot().cancel_requested);
         assert!(shared.prompt.lock().unwrap().is_none());
         assert!(shared.error_code.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn close_failure_without_a_confirmed_process_set_stops_the_transaction() {
+        let shared = Arc::new(Shared::default());
+        let mut context = CallbackContext::new(shared.clone());
+        let error = Record::new(1);
+        error.integer(1, 1611);
+        for buttons in [MB_OKCANCEL, MB_RETRYCANCEL] {
+            assert_eq!(
+                error.send(&mut context, INSTALLMESSAGE_ERROR as u32 | buttons),
+                IDCANCEL
+            );
+        }
+        assert_eq!(*shared.error_code.lock().unwrap(), Some(1611));
+        assert_eq!(shared.snapshot().finish(1602), Outcome::MsiFailed);
+        let malformed = Record::new(4);
+        assert!(close_targets(malformed.0, 4).is_none());
+        malformed.string(2, "missing PID");
+        assert!(close_targets(malformed.0, 4).is_none());
+        assert!(close_targets(malformed.0, 3).is_none());
+        assert!(close_targets(malformed.0, 34).is_none());
     }
 
     #[test]

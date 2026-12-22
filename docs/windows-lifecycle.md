@@ -544,6 +544,12 @@ rejected before `StopServices`. Use the supported
 major-upgrade path, or uninstall and reinstall while leaving the data-deletion
 checkbox off.
 
+The interactive helper pins the process handles from a Restart Manager
+files-in-use prompt. After the user accepts automatic closure, if MSI reports
+1611 it waits once for up to 15 seconds for those exact processes to exit.
+Only confirmed closure allows the operation to continue. An unverified
+holder is reported as a file-in-use failure, distinct from a UAC refusal.
+
 During uninstall the helper answers Windows Installer prompts itself. A
 service that cannot be stopped (error 1921) is retried three times and then
 aborted, because the recovery actions must not run beside a live Agent. Any

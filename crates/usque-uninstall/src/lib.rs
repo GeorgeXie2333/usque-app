@@ -368,6 +368,18 @@ const IDRETRY: i32 = 4;
 const IDIGNORE: i32 = 5;
 const IDNO: i32 = 7;
 
+/// MSI 1611 follows Restart Manager's automatic close request. Acknowledge
+/// only a confirmed exit and only with a button offered by this prompt.
+#[cfg(any(windows, test))]
+fn close_prompt_response(style: u32, released: bool) -> i32 {
+    match (style & MB_TYPEMASK, released) {
+        (MB_OKCANCEL, true) => IDOK,
+        (MB_RETRYCANCEL | MB_ABORTRETRYIGNORE, true) => IDRETRY,
+        (MB_ABORTRETRYIGNORE, false) => IDABORT,
+        _ => IDCANCEL,
+    }
+}
+
 /// MSI error 1921: a service could not be stopped.
 const MSI_ERROR_SERVICE_STOP: i32 = 1921;
 /// Each retry lets Windows Installer wait for the Agent again.
@@ -550,6 +562,16 @@ fn is_guid_body(value: &str) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn automatic_close_never_ignores_an_unconfirmed_holder() {
+        assert_eq!(close_prompt_response(MB_OKCANCEL | 0x30, true), IDOK);
+        assert_eq!(close_prompt_response(MB_RETRYCANCEL, true), IDRETRY);
+        assert_eq!(close_prompt_response(MB_ABORTRETRYIGNORE, true), IDRETRY);
+        assert_eq!(close_prompt_response(MB_ABORTRETRYIGNORE, false), IDABORT);
+        assert_eq!(close_prompt_response(MB_OKCANCEL, false), IDCANCEL);
+        assert_eq!(close_prompt_response(MB_RETRYCANCEL, false), IDCANCEL);
+    }
 
     #[test]
     fn stopped_service_is_retried_then_aborted_never_ignored() {
