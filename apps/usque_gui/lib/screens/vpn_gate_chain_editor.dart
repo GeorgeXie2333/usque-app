@@ -1172,10 +1172,23 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
         selected: {_byCountry},
         onSelectionChanged: _saving
             ? null
-            : (selection) => setState(() => _countryView = selection.first),
+            : (selection) => _showCountries(selection.first),
       ),
     ),
   );
+
+  void _showCountries(bool countries) {
+    // Favorites carry no current test results to count.
+    final reload = countries && _favoritesOnly;
+    setState(() {
+      _countryView = countries;
+      if (reload) {
+        _favoritesOnly = false;
+        _offset = 0;
+      }
+    });
+    if (reload) unawaited(_load());
+  }
 
   Map<String, int> get _countryCounts =>
       ExitRegionSources.verifiedGateCountries(_directory);

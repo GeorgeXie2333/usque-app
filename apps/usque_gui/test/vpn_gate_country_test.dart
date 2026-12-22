@@ -38,7 +38,15 @@ class _CountryEngine extends GateEngine {
     VpnGateSort sort = VpnGateSort.status,
   }) async => VpnGateDirectory(
     servers: statusOnly ? const [] : const [server],
-    countries: countries,
+    // As the engine reports them: favorites carry no current results.
+    countries: [
+      for (final country in countries)
+        VpnGateCountry(
+          code: country.code,
+          count: country.count,
+          verifiedCount: favoritesOnly ? 0 : country.verifiedCount,
+        ),
+    ],
     total: 1,
     fetchedAt: DateTime.now(),
     refreshStage: 'complete',
@@ -123,6 +131,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(_key('vpn-gate-country-JP'), findsNothing);
     expect(_key('vpn-gate-node-${server.id}'), findsOneWidget);
+  });
+
+  testWidgets('countries return after looking at favorites', (tester) async {
+    final app = await host(tester, _CountryEngine());
+    Future<void> show(String mode) async {
+      await tester.tap(
+        find.descendant(
+          of: _key('vpn-gate-mode'),
+          matching: find.text(app.strings.get(mode)),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show('region_mode_manual');
+    final favorites = find.textContaining(app.strings.get('gate_favorites'));
+    await tester.ensureVisible(favorites.first);
+    await tester.tap(favorites.first);
+    await tester.pumpAndSettle();
+    await show('region_mode_smart');
+    await showGateControl(tester, _key('vpn-gate-country-JP'));
+    expect(_key('vpn-gate-country-KR'), findsOneWidget);
   });
 
   testWidgets('a saved country stays selectable after leaving the list', (
