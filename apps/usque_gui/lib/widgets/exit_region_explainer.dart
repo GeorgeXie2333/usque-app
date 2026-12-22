@@ -10,7 +10,8 @@ import '../core/usque_theme.dart';
 ///
 /// The summary is always visible. The steps and the comparison fold under
 /// **How it works** unless [collapsible] is false, as in the first
-/// confirmation of a country exit, which always shows everything.
+/// confirmation of a country exit. That one always shows everything, and
+/// without a card of its own, because a dialog already frames it.
 class RegionExplainer extends StatefulWidget {
   const RegionExplainer({
     required this.strings,
@@ -33,7 +34,7 @@ class RegionExplainer extends StatefulWidget {
 }
 
 class _RegionExplainerState extends State<RegionExplainer> {
-  late bool _expanded = widget.initiallyExpanded || !widget.collapsible;
+  late bool _expanded = widget.initiallyExpanded;
 
   @override
   Widget build(BuildContext context) {
@@ -86,6 +87,25 @@ class _RegionExplainerState extends State<RegionExplainer> {
         ],
       ),
     );
+    if (!widget.collapsible) {
+      return Column(
+        key: const ValueKey('region-explainer'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            s.get('region_explain_title'),
+            style: theme.textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            s.get('region_explain_summary'),
+            style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+          ),
+          const SizedBox(height: UsqueSpace.xs),
+          details,
+        ],
+      );
+    }
     final folded = _expanded ? details : const SizedBox(width: double.infinity);
     final body = UsqueMotion.reduced(context)
         ? folded
@@ -196,7 +216,7 @@ class _RegionExplainerState extends State<RegionExplainer> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (widget.collapsible && !widget.dense)
+                if (!widget.dense)
                   Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: TextButton.icon(
@@ -214,9 +234,7 @@ class _RegionExplainerState extends State<RegionExplainer> {
                       ),
                       label: Text(s.get('region_explain_more')),
                     ),
-                  )
-                else if (!widget.collapsible)
-                  const SizedBox(height: UsqueSpace.xxs),
+                  ),
                 body,
               ],
             ),

@@ -5,6 +5,7 @@ import 'package:usque/core/app_strings.dart';
 import 'package:usque/core/chain_exit_presentation.dart';
 import 'package:usque/core/chain_strings.dart';
 import 'package:usque/core/user_facing_errors.dart';
+import 'package:usque/core/usque_theme.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/state/app_controller.dart';
@@ -225,6 +226,61 @@ void main() {
       s.chain('node_error'),
     );
   });
+
+  for (final (size, sheet) in const [
+    (Size(390, 844), true),
+    (Size(320, 480), true),
+    (Size(1280, 900), false),
+  ]) {
+    testWidgets('the first country exit is explained in full at $size', (
+      tester,
+    ) async {
+      final s = AppStrings(LocalePreference.english);
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = size;
+      addTearDown(tester.view.reset);
+      late BuildContext page;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: UsqueTheme.light(),
+          home: Builder(
+            builder: (context) {
+              page = context;
+              return const Scaffold();
+            },
+          ),
+        ),
+      );
+      Future<bool> ask() => confirmExitChange(page, s, '', explainSmart: true);
+      final confirm = find.byKey(const ValueKey('region-confirm'));
+
+      final accepted = ask();
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), sheet ? findsOneWidget : findsNothing);
+      expect(
+        find.byKey(const ValueKey('region-explainer-details')),
+        findsOneWidget,
+      );
+      // Both answers stay in reach while a small screen scrolls the text.
+      await tester.scrollUntilVisible(
+        find.text(s.get('region_privacy')),
+        80,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(tester.getRect(confirm).bottom, lessThanOrEqualTo(size.height));
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(await accepted, isTrue);
+
+      final cancelled = ask();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(s.get('cancel')));
+      await tester.pumpAndSettle();
+      expect(await cancelled, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('the first chain exit explains the node operator once', (
     tester,

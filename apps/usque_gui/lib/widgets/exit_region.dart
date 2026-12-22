@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/app_strings.dart';
 import '../core/chain_strings.dart';
 import '../core/country_strings.dart';
+import '../core/usque_motion.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
 import '../state/exit_choice.dart';
@@ -204,36 +205,104 @@ Future<bool> confirmExitChange(
   String? title,
   IconData icon = LucideIcons.mapPin,
 }) async {
-  final result = await showDialog<bool>(
-    context: context,
-    builder: (context) => UsqueDialog(
-      title: title ?? strings.get('region_title'),
-      icon: icon,
-      width: explainSmart ? 560 : 480,
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (explainSmart)
-            RegionExplainer(strings: strings, collapsible: false),
-          if (explainSmart && message.isNotEmpty) const SizedBox(height: 16),
-          if (message.isNotEmpty) Text(message),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: Text(strings.get('cancel')),
+  title ??= strings.get('region_title');
+  final content = Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (explainSmart) RegionExplainer(strings: strings, collapsible: false),
+      if (explainSmart && message.isNotEmpty) const SizedBox(height: 16),
+      if (message.isNotEmpty) Text(message),
+    ],
+  );
+  Widget cancel(BuildContext context) => TextButton(
+    onPressed: () => Navigator.pop(context, false),
+    child: Text(strings.get('cancel')),
+  );
+  Widget proceed(BuildContext context) => FilledButton(
+    key: const ValueKey('region-confirm'),
+    onPressed: () => Navigator.pop(context, true),
+    child: Text(strings.get('continue')),
+  );
+  // The full explanation needs the whole width of a phone. It follows the
+  // picker, which is a sheet there as well.
+  final result = explainSmart && MediaQuery.sizeOf(context).width < 600
+      ? await showModalBottomSheet<bool>(
+          context: context,
+          useSafeArea: true,
+          isScrollControlled: true,
+          showDragHandle: true,
+          sheetAnimationStyle: UsqueMotion.reduced(context)
+              ? AnimationStyle.noAnimation
+              : null,
+          builder: (context) => _ConfirmSheet(
+            title: title!,
+            content: content,
+            cancel: cancel(context),
+            proceed: proceed(context),
+          ),
+        )
+      : await showDialog<bool>(
+          context: context,
+          builder: (context) => UsqueDialog(
+            title: title!,
+            icon: icon,
+            width: explainSmart ? 560 : 480,
+            content: content,
+            actions: [cancel(context), proceed(context)],
+          ),
+        );
+  return result == true;
+}
+
+/// A long confirmation on a phone. The text scrolls when it has to, and the
+/// two answers always stay in reach below it.
+class _ConfirmSheet extends StatelessWidget {
+  const _ConfirmSheet({
+    required this.title,
+    required this.content,
+    required this.cancel,
+    required this.proceed,
+  });
+
+  final String title;
+  final Widget content;
+  final Widget cancel;
+  final Widget proceed;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+          child: Semantics(
+            header: true,
+            child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+          ),
         ),
-        FilledButton(
-          key: const ValueKey('region-confirm'),
-          onPressed: () => Navigator.pop(context, true),
-          child: Text(strings.get('continue')),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: content,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
+          child: Row(
+            children: [
+              Expanded(child: cancel),
+              const SizedBox(width: 12),
+              Expanded(child: proceed),
+            ],
+          ),
         ),
       ],
     ),
   );
-  return result == true;
 }
 
 class ExitRegionEntry extends StatelessWidget {

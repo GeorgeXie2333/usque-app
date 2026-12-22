@@ -114,6 +114,7 @@ enum _Scene {
   picker,
   pickerPhone,
   confirm,
+  confirmPhone,
   editor,
   chainHome,
   chainConnectingPhone,
@@ -124,6 +125,9 @@ enum _Scene {
 
   /// Uses a VPN Gate country instead of a WARP exit region.
   bool get chain => index >= chainHome.index;
+
+  /// The first country choice, which starts from the default exit.
+  bool get confirms => this == confirm || this == confirmPhone;
 }
 
 typedef _Fixture = ({
@@ -175,6 +179,14 @@ const List<_Fixture> _fixtures = [
     dark: true,
     locale: LocalePreference.english,
     platform: TargetPlatform.linux,
+  ),
+  (
+    name: 'exit_region_confirm_zh_phone',
+    scene: _Scene.confirmPhone,
+    size: Size(390, 844),
+    dark: false,
+    locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.android,
   ),
   (
     name: 'exit_region_editor_en_light',
@@ -399,10 +411,10 @@ void main() {
               ),
               _Scene.picker ||
               _Scene.confirm ||
+              _Scene.confirmPhone ||
               _Scene.chainCountries => const EngineSnapshot(),
             };
-            if (fixture.scene == _Scene.confirm) {
-              // The first country choice starts from the default exit.
+            if (fixture.scene.confirms) {
               app.sharedNetwork = app.sharedNetwork.copyWith(
                 exitRegion: const ExitRegionSettings(
                   country: 'JP',
@@ -464,7 +476,7 @@ void main() {
                 findsOneWidget,
               );
             }
-            if (fixture.scene == _Scene.confirm) {
+            if (fixture.scene.confirms) {
               await tester.tap(
                 find.byKey(const ValueKey('home-exit-location')),
               );
