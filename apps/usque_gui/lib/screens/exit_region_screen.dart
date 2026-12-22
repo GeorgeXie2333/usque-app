@@ -414,7 +414,12 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
         setState(() => _accepted = true);
         await WidgetsBinding.instance.endOfFrame;
         if (mounted) {
-          Navigator.pop<RegionChoice>(context, (profile: next, lease: lease));
+          // A scene never stores the shared DNS choice; its editor names the
+          // conflict instead.
+          Navigator.pop<RegionChoice>(context, (
+            profile: next.copyWith(proxy: _base.proxy),
+            lease: lease,
+          ));
         } else if (!identical(lease, widget.lease)) {
           await ScenarioGateLeases.of(app).release(lease);
         }

@@ -116,6 +116,9 @@ endpoints within the bound subscription does not mark the scene **Modified**, wh
 deleting the referenced subscription or mismatched account tiers fail closed with
 `SCENARIO_DEPENDENCY_UNAVAILABLE`. See [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md).
 The selected chain exit retains its own final DNS configuration.
+Because local-proxy DNS stays a device setting, a scene whose exit cannot
+resolve at the proxy server is refused while that mode is set. The scene editor
+names this conflict; change the DNS mode under **Proxy** first.
 
 场景保存可选账号绑定、WARP 出口地区、链式代理开关及出口引用、Proton 节点偏好、传输协议、IP 策略
 和端点。VPN/TUN、SOCKS5、HTTP、系统代理开关，局域网访问、广告拦截、自定义分流、
@@ -128,6 +131,8 @@ Zero Trust 注册端点由账号管理，手动场景只更新目标
 `SCENARIO_DEPENDENCY_UNAVAILABLE` 拒绝应用。参见[端点订阅](ENDPOINT_SUBSCRIPTIONS.md)。
 链式出口的最终
 DNS 沿用所选出口配置；保存场景本身不会修改出口库中的凭据或配置。
+本地代理 DNS 属于全局设置：如果当前为**由代理服务器解析**，而场景的出口不支持这种方式，该场景无法使用。
+场景编辑页会提示这一冲突，请先在**代理**页更改 DNS 方式。
 
 The **Endpoint** group uses the same controls as **Advanced network settings**:
 Automatic or Custom, manual IPv4/IPv6 or a built-in IPv6 preset, port, SNI and

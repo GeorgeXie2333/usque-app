@@ -704,7 +704,7 @@ void main() {
   );
 
   testWidgets(
-    'turning off a region never restores the retained proxy and drops edge DNS',
+    'turning off a region in a scene never restores the retained proxy',
     (tester) async {
       final engine = _Engine();
       final app = AppController(engine)..engineCapabilities = _capabilities;
@@ -750,7 +750,9 @@ void main() {
         result!.profile.chainExit,
         _custom.custom!.copyWith(enabled: false),
       );
-      expect(result!.profile.proxy.dnsMode, ProxyDnsMode.remote);
+      // Scenes do not store the shared DNS choice, so they never pretend to
+      // change it. Their editor names the conflict.
+      expect(result!.profile.proxy.dnsMode, ProxyDnsMode.edgeResolved);
       expect(engine.writes, 0);
     },
   );

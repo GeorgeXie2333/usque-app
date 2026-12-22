@@ -8,6 +8,7 @@ import '../models/app_models.dart';
 import '../models/endpoint_subscriptions.dart';
 import '../models/scenarios.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import '../state/scenario_gate_leases.dart';
 import '../widgets/common.dart';
 import '../widgets/exit_region.dart';
@@ -456,6 +457,18 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
                         child: HintText(s.get('scenario_library_hint')),
                       ),
                     ],
+                    // Scenes leave the shared DNS choice alone, so using this
+                    // one would be refused.
+                    if (_draft.proxy.dnsMode == ProxyDnsMode.edgeResolved &&
+                        !supportsEdgeDns(_draft))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: WarningBanner(
+                          key: const ValueKey('scenario-exit-dns'),
+                          title: s.get('proxy_dns_edge_resolved'),
+                          message: s.get('l4_edge_requires_l4'),
+                        ),
+                      ),
                     const SizedBox(height: 28),
                     ScenarioEndpointEditor(
                       key: _endpointKey,
