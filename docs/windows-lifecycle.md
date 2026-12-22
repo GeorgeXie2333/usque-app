@@ -234,6 +234,15 @@ path. Do not delete the recovery journal to bypass an error.
 
 ### Wintun retirement after a long session
 
+One worker owns the Wintun session. It validates the IP version and declared
+length before allocating a send record, checks for shutdown within a batch
+and stops the application return queue before closing the session. If a
+packet was just injected, the worker holds the inactive session for the
+remainder of a 100 ms quiet interval. The Agent joins it before reusing the
+device or dropping the packet policy. This short interval limits overlap
+with asynchronous network buffer returns. Wintun exposes no completion
+barrier for those returns, so elapsed time cannot establish driver health.
+
 Windows can finish removing the Wintun PnP instance while the exact
 interface remains in `GetIfTable2`. On Windows 11 build 26300.9457 this
 also occurred with a bare adapter after the Windows Network Setup Service
