@@ -90,6 +90,15 @@ session starts a complete round using the original selection. The ordinary
 one-second retry loop and H2 fallback do not extend a regional round. Exhaustion
 produces a terminal error. An explicit connection request can start again.
 
+## VPN Gate country recovery
+
+A chain that names a [VPN Gate country](VPN_GATE.md#country-instead-of-a-server)
+dials each server once. A round of failed servers is not a terminal failure: the
+next round starts at least 30 seconds after the previous one began, until a
+server connects or the user stops. A WARP interruption during a round uses the
+ordinary recovery and does not consume servers. A refreshed list without any
+server in the country is terminal, because repeating the round cannot help.
+
 ## Control protocol
 
 `Capabilities.continuous_connection` uses field 51. A capable client sends

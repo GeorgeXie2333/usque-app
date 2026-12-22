@@ -21,8 +21,8 @@ country it exits in. It is not a chain proxy:
 | Who handles your traffic | Cloudflare, as with ordinary WARP | Cloudflare and the third-party server |
 | Exit IP | Cloudflare WARP, in the verified country | The third-party server |
 
-The Home picker opens with a one-line summary that expands to the steps and
-this comparison under **How it works**. The editor shows the same explanation,
+The **WARP** side of the Home picker opens with a one-line summary that expands
+to the steps and this comparison under **How it works**. The editor shows the same explanation,
 expanded until a region is saved. The first confirmation of a country exit,
 including through a scene, always shows all of it. Server counts and source
 names in the country lists describe the temporary servers available for setup,
@@ -48,7 +48,7 @@ not where traffic goes.
    After confirmation, changing only the country skips this prompt. Cancel
    keeps the current settings and connection. If connected, changing the
    active selection rebuilds WARP. Otherwise, choose **Connect** when ready.
-4. To restore saved transport settings, choose **Default (no region)**. You can
+4. To restore saved transport settings, choose **Default**. You can
    then enable a long-lived [chain proxy](CHAIN_PROXY.md).
 
 ### Home
@@ -58,30 +58,34 @@ change the exit. It reads:
 
 | State | Home shows |
 | --- | --- |
-| Disconnected | **Next connection** and the requested country, the selected server, the chain proxy, or **Default exit**. |
+| Disconnected | **Next connection** and the requested country, the selected server or the chain exit with its source, or **Default exit**. |
 | Connecting or reconnecting to a country | **Finding an exit in** the country, the server number out of the round's limit and the time left. After a change while connected, it names the newly chosen country, not the session being replaced. |
 | Connected to a country | **Verified** appears only when the current connection reports a verified match for the requested country. A GeoIP lookup alone does not verify the exit. |
-| Connected through a chosen server or chain | The detected exit, marked **Manual** or **Chain**. |
+| Connected through a chosen server | The detected exit, marked **Manual**. |
+| Chain proxy | The exit's country or configuration name, marked with its source, such as **VPN Gate**. Connected, the measured exit IP follows, or **Exit location not confirmed** if it could not be measured. |
 
 Select it, or press Ctrl+L (⌘L on macOS) on desktop, to open the picker: a sheet
-on phones and a dialog elsewhere. It starts with the one-line summary from
-[How it works](#how-it-works) and a note on what a choice does now. While
+on phones and a dialog elsewhere. It has two sides, **WARP** and **Chain proxy**,
+opens on the one in use, and starts with a note on what a choice does now. While
 disconnected, the choice is saved at once and used when you connect. While
 connected, choosing reconnects right away: for a country, WARP traffic pauses
 for up to 2 minutes while the exit is found and verified, and the connection
-stops if it cannot be verified. The picker lists **Default (no region)**, up to
-five **Recent** countries whose exit was verified, and every country with
-eligible servers, most servers first, with a search field for long lists. Each
-country reads, for example, **Temporary servers: 32 · Built-in IPv6 · Proton
-VPN · VPN Gate**. Changes are unavailable while a connection is starting or
-reconnecting, and the picker then shows only that. To choose a specific server
-or manage sources, select **More options**.
+stops if it cannot be verified. Changes are unavailable while a connection is
+starting or reconnecting, and the picker then says so.
 
-Choosing a country while the chain proxy is on asks before turning the chain off;
-its settings are kept. The chain proxy switch on desktop Home does the same for an
-active region. When a region cannot be reached or verified, the Home error offers
-**Choose another region** and **Use default exit and reconnect** next to
-**Start diagnostics**. Usque never falls back to another country on its own.
+- **WARP** lists **Default**, the summary from [How it works](#how-it-works), up
+  to five **Recent** countries whose exit was verified, and every country with
+  eligible servers, most servers first, with a search field for long lists. To
+  choose a specific server or manage sources, select **More options**.
+- **Chain proxy** lists saved configurations and the [VPN Gate](VPN_GATE.md)
+  countries. **Manage chain proxy** opens the full editor.
+
+Exactly one exit is in effect. Choosing one switches the others off and keeps
+their settings; **Default** never turns a retained chain proxy back on. If the
+saved proxy DNS mode works only with a chain proxy, choosing **Default** changes it to
+DNS through WARP, which the confirmation states. When an exit cannot be reached
+or verified, the Home error offers **Choose another exit** next to **Start
+diagnostics**, and for a region also **Use default exit and reconnect**. Usque never falls back to another country on its own.
 The recent list stays on the device, is cleared with app data and is not exported.
 
 ### Country
@@ -188,7 +192,7 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
 | 谁经手你的流量 | Cloudflare，与普通 WARP 相同 | Cloudflare 和第三方节点 |
 | 出口 IP | Cloudflare WARP，位于已核验的国家 | 第三方节点 |
 
-首页选择面板顶部有一行摘要，展开**工作原理**可查看上述步骤和对比。设置页显示同样的说明，保存地区前默认展开。
+首页选择面板的 **WARP** 一侧有一行摘要，展开**工作原理**可查看上述步骤和对比。设置页显示同样的说明，保存地区前默认展开。
 第一次选择国家出口（包括通过场景）时，确认框始终完整显示这些内容。国家列表中的节点数量和来源名称指可用于建连的辅助节点，
 并非流量去向。
 
@@ -203,7 +207,7 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
    确认框还会说明工作原理以及可能联系的辅助节点来源。先用手动节点不会跳过这条提示。从共用确认记录的旧版本
    升级后，可能会再次看到这条说明。确认后只换国家不再询问。
    取消会保留原设置和连接。已连接时，更改生效中的选项会重建会话。未连接时，按需点击**连接**。
-4. 选择**默认（不指定地区）**即可恢复已保存的传输偏好。需要长期使用其他出口时，可另行启用[链式代理](CHAIN_PROXY.md)。
+4. 选择**默认**即可恢复已保存的传输偏好。需要长期使用其他出口时，可另行启用[链式代理](CHAIN_PROXY.md)。
 
 ### 首页
 
@@ -211,20 +215,25 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
 
 | 状态 | 首页显示 |
 | --- | --- |
-| 未连接 | **下次连接**及目标国家、指定的辅助节点、链式代理，或**默认出口**。 |
+| 未连接 | **下次连接**及目标国家、指定的辅助节点，或链式出口及其来源；未指定时为**默认出口**。 |
 | 正在连接或重连到某国家 | **正在寻找**某国家**出口**、第几个节点（共几个）以及剩余时间。已连接时换国家，重连期间显示新选的国家，而非被替换的会话。 |
 | 已连接到指定国家 | 只有当前连接的核验结果与目标国家一致时，才会显示**已核验**。仅凭 IP 库定位无法核验出口。 |
-| 已通过指定辅助节点或链式代理连接 | 实测出口，并标记**手动**或**链式**。 |
+| 已通过指定辅助节点连接 | 实测出口，并标记**手动**。 |
+| 链式代理 | 出口国家或配置名称，并标记来源，例如 **VPN Gate**。连接后显示实测出口 IP，无法测得时显示**出口位置未确认**。 |
 
 点这一行，或在桌面端按 Ctrl+L（macOS 为 ⌘L），即可打开选择面板：手机上为底部面板，其他设备为对话框。
-面板顶部是[工作原理](#工作原理)的一行摘要，以及选择后会发生什么：未连接时立即保存，连接时使用；已连接时立即重新连接，
-指定国家时寻找并核验出口最长约 2 分钟，期间暂停 WARP 流量，无法核验时断开连接。
-面板列出**默认（不指定地区）**、最多 5 个曾核验通过的**最近使用**国家，以及所有有合格节点的国家（按节点数排序，列表较长时可搜索），
-每个国家显示如**辅助节点 32 个 · 内置 IPv6 · Proton VPN · VPN Gate**。
-连接建立或重连期间不能更改，面板只说明这一点。需要指定辅助节点或管理来源时，选择**更多选项**。
+面板分为 **WARP** 和**链式代理**两侧，打开时停在当前使用的一侧，并说明选择后会发生什么：未连接时立即保存，连接时使用；
+已连接时立即重新连接，指定国家时寻找并核验出口最长约 2 分钟，期间暂停 WARP 流量，无法核验时断开连接。
+连接建立或重连期间不能更改，面板会说明原因。
 
-链式代理开启时选择国家，会先确认再关闭链式代理，其设置保留。桌面首页的链式代理开关在地区开启时同样会先确认。
-地区无法连接或核验失败时，首页错误提示在**开始诊断**旁提供**换个地区**和**改用默认出口并重连**。Usque 不会自行改用其他国家。
+- **WARP** 列出**默认**、[工作原理](#工作原理)的摘要、最多 5 个曾核验通过的**最近使用**国家，以及所有有合格节点的国家
+  （按节点数排序，列表较长时可搜索）。需要指定辅助节点或管理来源时，选择**更多选项**。
+- **链式代理**列出已保存的配置和 [VPN Gate](VPN_GATE.md) 国家。**管理链式代理**可打开完整设置页。
+
+同一时间只有一个出口生效。选择一个出口会关闭其他出口，并保留它们的设置；选择**默认**不会重新启用保留的链式代理。
+如果已保存的代理 DNS 方式只适用于链式代理，选择**默认**会改为通过 WARP 解析，确认框会说明这一点。
+出口无法连接或核验失败时，首页错误提示在**开始诊断**旁提供**更换出口**，地区失败时还提供**改用默认出口并重连**。
+Usque 不会自行改用其他国家。
 最近使用记录只保存在本机，清除应用数据时一并清除，也不会导出。
 
 ### 按国家
@@ -277,7 +286,7 @@ Smart 同时启动所有可用来源。即使最后由其他来源胜出，也�
 - WARP Free、WARP+ 和 Zero Trust 均沿用当前账号及其端点。组织策略可能限制出口或阻止核验。
   组织私网、私有 DNS 和 Mesh 入站仅交给目标会话。
 - 运行时临时使用单条 MASQUE HTTP/3 CONNECT-IP。若已保存的代理端解析仅适用于 L4，确认页会同时提示临时改用隧道内远程解析。
-  若原来的 CONNECT-IP 设置依赖链式代理提供解析，关闭地区模式时会询问是否恢复该代理。
+  若原来的 CONNECT-IP 设置依赖链式代理提供解析，关闭地区模式时会改为通过 WARP 解析，不会恢复该代理。
 - 在**配置**中编辑[场景](SCENARIOS.md)，可保存 Smart 的目标地区，或手动辅助节点引用和适用的直连选项。
   场景不保存实测地区或 Smart 自动选中的节点，应用场景保留全局入口开关。
 - 换网时暂停 WARP 转发。如果 Wi-Fi 已断开而蜂窝网络尚未就绪，Usque 会等待网络恢复，期间不消耗辅助节点尝试次数。

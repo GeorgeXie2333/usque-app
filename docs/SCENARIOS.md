@@ -312,6 +312,8 @@ and cannot read schema 27.
 Version v0.3.5 migrates settings to schema 28, which v0.3.4 and older cannot read.
 Version v0.3.6-beta.1 and v0.4.0 migrate settings through schema 29 to schema 30 (adding endpoint
 subscription binding for scenes), which v0.3.5 and older cannot read.
+Later versions use schema 31, which lets a scene name a VPN Gate country; v0.4.0
+and older cannot read it.
 Schema 27 introduces the scene library, selection and latest-switch record.
 Upgrading a configuration without scenes starts with an empty library and no
 selection, preserving existing accounts and device settings. Scenes and their
@@ -331,6 +333,7 @@ account without the scene.
 场景功能在 v0.3.4 中引入；已发布的 v0.3.3 不包含该功能，也无法读取 schema 27。
 v0.3.5 将设置迁移至 schema 28，v0.3.4 及更早版本无法读取；v0.3.6-beta.1 与 v0.4.0 经 schema 29
 迁移至 schema 30（新增场景与端点订阅绑定），v0.3.5 及更早版本无法读取。
+之后的版本使用 schema 31，场景可以指定 VPN Gate 国家，v0.4.0 及更早版本无法读取。
 Schema 27 一次引入场景库、当前选择和最近切换记录。从没有场景的配置升级时，
 场景库为空且没有选择，原账号与全局设置保持不变。场景及其快照必须包含端点和
 当前受管字段；开发期旧场景格式不提供迁移或回退。尚不支持场景的引擎仍可管理账号。

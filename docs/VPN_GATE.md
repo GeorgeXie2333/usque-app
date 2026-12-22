@@ -6,8 +6,9 @@ current interface uses this source inside the shared chain-proxy editor; there
 is no separate VPN Gate settings page. Refresh, filters and favorites remain
 available in that editor.
 
-VPN Gate lets you choose a volunteer server as the final Internet exit on
-Windows, Linux, macOS, Android and Android TV. Usque reaches that server through the WARP tunnel.
+VPN Gate lets you use a volunteer server as the final Internet exit on
+Windows, Linux, macOS, Android and Android TV. Choose a country and let Usque
+find a working server, or pick one server yourself. Usque reaches that server through the WARP tunnel.
 
 On macOS, release DMGs support VPN Gate in both local proxy mode and (starting
 in v0.4.0, after installing the bundled background service) system-wide TUN
@@ -39,12 +40,56 @@ The long-lived chain behavior described below applies when **Chain proxy** is on
 
 1. Open **Proxy → Chain proxy**, select **VPN Gate**, and turn on the shared **Enable chain proxy**
    switch. It is off by default.
-2. Use **Refresh list** beside the available-server heading, filter by country and select a server.
-   Each row names its OpenVPN transport, TCP or UDP. With the L4 data plane, UDP
-   nodes remain listed but cannot be selected, and their rows say why.
+2. Use **Refresh list** beside the available-server heading. **Country** lists the
+   countries that have servers with a passing test and selects one of them;
+   **Server** filters the list and selects one server. Server rows name the
+   OpenVPN transport, TCP or UDP. With the L4 data plane, UDP servers remain
+   listed but cannot be selected, and their rows say why.
 3. Use **Apply changes** or **Apply and reconnect** in the shared bottom bar. Selecting a row alone only
    edits a draft; it does not reconnect.
 4. Check the live connection status to see which server is actually in use.
+
+On **Home**, select the exit under the connection status and choose **Chain
+proxy** to switch between VPN Gate countries and saved configurations directly.
+The first time you choose a chain exit there, Usque explains that the server's
+operator can see the addresses you visit and any unencrypted content.
+
+## Country instead of a server
+
+Volunteer servers disappear without notice, so a server that worked yesterday
+may be gone today. With a country selected, every connection chooses from the
+current list:
+
+- Servers that passed a tunnel test within 24 hours come first, newest success
+  first. Tests run in half-hourly batches; order inside a batch is random, so
+  users spread over its servers. Servers without a usable result follow.
+  Servers whose latest test failed are not used.
+- Each public IP is used once. The L4 data plane skips UDP servers.
+- A server gets one attempt of up to 15 seconds. If it cannot connect, or
+  rejects authentication, the next server is tried without repeating the first.
+  A round tries up to eight servers.
+- Once WARP is connected, a list older than three hours, or one without a usable
+  server, is refreshed through WARP first, for up to 20 seconds. If that fails,
+  the saved list is used. When every server of a round failed, the list is
+  refreshed once more and only newly listed servers are tried.
+- Servers that failed are skipped for 30 minutes unless the list reports a newer
+  success. Usque keeps this in memory only and never writes the addresses to logs.
+- Reconnecting within the same connection returns to the server that worked, so
+  the exit IP stays stable. A new connection chooses again.
+- Usque never switches to another country. When a refreshed list has no server
+  left in the country, the connection stops and asks for another exit.
+
+If a round finds no server, a continuous connection starts another one at least
+30 seconds after the last. A WARP failure never counts against a server.
+
+When an established server drops while WARP still works, Usque switches to the
+next server inside the running session. Proxied traffic stays blocked in the
+meantime. A full round of servers that fail, or drop again right away, ends the
+connection as a terminal failure. Two platforms keep their own recovery instead
+of switching in place: the macOS system VPN, whose packet session ends together
+with the server, and Android, where session recovery reconnects and then chooses
+the next server. On Linux, a system VPN protected by the Kill Switch retries
+under that protection. A selected server is never replaced by another one.
 
 A terminal VPN Gate failure disconnects the whole chain. On Android, ordinary
 network access resumes after the VPN ends unless system blocking is enabled.
@@ -78,10 +123,12 @@ preserves the subpage, draft, filters and scroll position. Connection status
 describes the live session; the bottom bar, shown while a selection is pending,
 being prepared or saved, or a result needs reporting, describes the saved or
 pending selection and provides apply and configuration-preparation controls.
-On compact Android layouts, Home's **WARP → VPN Gate** title and connection
-phase open this same settings subpage with Proxy selected. Desktop Home uses
-the chain-proxy settings shortcut instead of that summary above the connection
-control. Opening either shortcut does not save a selection or change the connection.
+Home names the exit in one row under the connection status: the country and
+**VPN Gate**, with the server's position in the round while connecting and the
+measured exit IP afterwards. If the exit was not measured, the row shows the
+country the directory lists and **Exit location not confirmed**. The row opens
+the exit picker, whose **Manage chain proxy** opens this settings subpage with
+Proxy selected. Opening them does not save a selection or change the connection.
 
 ## Connection behavior
 
@@ -155,7 +202,8 @@ at `cdn`, `fastly`, `gcore`, `testingcf` and `quantil.jsdelivr.net`, using
 The chosen index pins the complete data commit. Both `pool/servers.json` and
 `pool/countries.json` must match their byte lengths, SHA-256 and schema, and
 agree on countries, counts and source acquisition time before an atomic cache
-switch. Compact and indented JSON parse identically; only the verified bytes
+switch. A refresh whose index describes the saved files downloads nothing else,
+and only a changed file is fetched otherwise. Compact and indented JSON parse identically; only the verified bytes
 matter. Country filters derive from that node snapshot. Older indexes cannot
 replace a newer valid cache. A corrupt downloadable cache can be repaired by
 a completely validated refresh without deleting favorites.
@@ -178,8 +226,8 @@ are disabled. Identity encoding is required. Limits are 64 KiB per index,
 16 MiB per directory, 5,000 nodes, 256 KiB per configuration JSON and 128 KiB
 per decoded OpenVPN configuration.
 
-Configuration is fetched only for explicit save, favorite or favorite-update
-operations. The configuration JSON and its decoded original Base64 content
+Configuration is fetched for explicit save, favorite or favorite-update
+operations, and for the servers a country connection is about to try. The configuration JSON and its decoded original Base64 content
 have separate byte lengths and hashes. Both are checked before applying the
 existing OpenVPN profile allowlist. The pool's TCP or UDP classification only
 labels the list; the fetched configuration's `proto` decides the transport, and
@@ -308,13 +356,16 @@ Switching closes old final flows, retains a usable WARP session, builds a new
 OpenVPN session and applies its final assignment. No failure path intentionally
 selects WARP or physical egress as the final fallback. A terminal VPN Gate
 failure (during startup, a node switch, or an established session) disconnects
-the whole chain, including WARP. The error and saved selection remain visible;
+the whole chain, including WARP. With a country selected, a lost server leads to
+the next one [as described above](#country-instead-of-a-server) before the
+failure becomes terminal. The error and saved selection remain visible;
 the next explicit connection starts a new WARP session. Protocol negotiation
 may retry before reporting failure, but a failed session is never kept alive
 for an in-place retry.
 
-During connection setup, OpenVPN `AUTH_FAILED` gets one immediate internal
-retry (two attempts total) against the same saved node and configuration.
+During connection setup to a selected server, OpenVPN `AUTH_FAILED` gets one
+immediate internal retry (two attempts total) against the same saved node and
+configuration. A country connection moves on to the next server instead.
 The existing WARP session is reused. Each rejected OpenVPN worker and its WARP
 stream or socket must finish stopping before the next attempt starts; a pending worker
 prevents a retry. The UI keeps showing connection setup without an intermediate
