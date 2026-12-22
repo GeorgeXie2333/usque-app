@@ -56,7 +56,11 @@ pub enum Mode {
     DryRun,
     StageQuiet(u32),
     VerifyQuiet(u32),
-    MsiUserAction { owner: String, purge: bool },
+    MsiUserAction {
+        owner: String,
+        purge: bool,
+        transaction: Option<String>,
+    },
     Preview(state::Preview),
 }
 
@@ -76,6 +80,10 @@ pub struct Cli {
 pub struct UninstallRequest {
     pub product_code: String,
     pub remove_user_data: bool,
+}
+
+pub(crate) fn valid_transaction_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl Cli {
@@ -154,7 +162,13 @@ impl Cli {
                     if value.starts_with("--msi-purge-user-data=")
                         || value.starts_with("--msi-remove-startup=") =>
                 {
-                    let (operation, owner) = value.split_once('=').expect("checked prefix");
+                    let (operation, target) = value.split_once('=').expect("checked prefix");
+                    // MSI leaves the optional property empty for a standalone
+                    // maintenance operation. Only the staged UI creates it.
+                    let (owner, id) = target.split_once(':').unwrap_or((target, ""));
+                    if !id.is_empty() && !valid_transaction_id(id) {
+                        return Err(UninstallError::ConflictingArguments);
+                    }
                     if owner.len() > 184
                         || !owner.starts_with("S-1-")
                         || !owner[4..].bytes().all(|b| b == b'-' || b.is_ascii_digit())
@@ -162,6 +176,7 @@ impl Cli {
                         || exclusive_mode
                             .replace(Mode::MsiUserAction {
                                 owner: owner.to_owned(),
+                                transaction: (!id.is_empty()).then(|| id.to_owned()),
                                 purge: operation == "--msi-purge-user-data",
                             })
                             .is_some()
@@ -472,12 +487,16 @@ where
         Mode::Quiet => run_quiet(cli.product_code, cli.remove_user_data, cli.wait_for_pid),
         Mode::StageQuiet(pid) => prepare_quiet_copy(pid, false),
         Mode::VerifyQuiet(pid) => prepare_quiet_copy(pid, true),
-        Mode::MsiUserAction { owner, purge } => {
+        Mode::MsiUserAction {
+            owner,
+            purge,
+            transaction,
+        } => {
             #[cfg(windows)]
-            return windows::run_user_action(&owner, purge);
+            return windows::run_user_action(&owner, purge, transaction.as_deref());
             #[cfg(not(windows))]
             {
-                let _ = (owner, purge);
+                let _ = (owner, purge, transaction);
                 Err(UninstallError::WindowsOnly)
             }
         }
@@ -637,10 +656,20 @@ mod tests {
         let startup = "--msi-remove-startup=S-1-5-21-1-2-3-1000";
         let purge = "--msi-purge-user-data=S-1-5-21-1-2-3-1000";
         for (argument, delete) in [(startup, false), (purge, true)] {
+            let id = "a10c5d0f513146a78037475061144200";
+            assert_eq!(
+                Cli::parse([format!("{argument}:")]).unwrap(),
+                Cli::parse([argument]).unwrap()
+            );
+            assert!(
+                matches!(Cli::parse([format!("{argument}:{id}")]).unwrap().mode,
+                Mode::MsiUserAction {transaction:Some(ref transaction),purge,..} if transaction==id && purge==delete)
+            );
             assert_eq!(
                 Cli::parse([argument]).unwrap().mode,
                 Mode::MsiUserAction {
                     owner: "S-1-5-21-1-2-3-1000".into(),
+                    transaction: None,
                     purge: delete
                 }
             );
@@ -662,6 +691,8 @@ mod tests {
             "--msi-purge-user-data=",
             "--msi-purge-user-data=C:\\data",
             "--msi-remove-startup=S-1-5-21 extra",
+            "--msi-remove-startup=S-1-5-21-1:hello",
+            "--msi-purge-user-data=S-1-5-21-1:abcdefabcdefabcdefabcdefabcdefab:other",
         ] {
             assert!(Cli::parse([invalid]).is_err());
         }

@@ -156,10 +156,6 @@ fn execute(request: UninstallRequest, owner: HWND, shared: &Arc<Shared>) -> Comp
     if installed != INSTALLSTATE_DEFAULT {
         return failed(1605);
     }
-    let properties = wide(&format!(
-        "USQUE_REMOVE_USER_DATA={} REBOOT=ReallySuppress",
-        if request.remove_user_data { "1" } else { "0" }
-    ));
     let mut context = CallbackContext::new(shared.clone());
     let _restore = match configure_msi_ui(owner) {
         Ok(restore) => restore,
@@ -191,6 +187,14 @@ fn execute(request: UninstallRequest, owner: HWND, shared: &Arc<Shared>) -> Comp
     if registered != ERROR_SUCCESS {
         return failed(registered);
     }
+    let Ok(client) = super::user_relay::Client::start(&request, shared.clone()) else {
+        return failed(5);
+    };
+    let properties = wide(&format!(
+        "USQUE_REMOVE_USER_DATA={} USQUE_USER_ACTION_ID={} REBOOT=ReallySuppress",
+        if request.remove_user_data { "1" } else { "0" },
+        client.id()
+    ));
     // SAFETY: both strings outlive the synchronous MSI call. ABSENT invokes the
     // authored uninstall sequence; this does not implement a separate cleanup.
     let code = unsafe {
@@ -201,6 +205,7 @@ fn execute(request: UninstallRequest, owner: HWND, shared: &Arc<Shared>) -> Comp
             properties.as_ptr(),
         )
     };
+    drop(client);
     let state = shared.snapshot();
     let completion = Completion {
         outcome: state.finish(code),
@@ -265,8 +270,8 @@ fn configure_msi_ui(owner: HWND) -> Result<RestoreMsiUi, u32> {
     configure_msi_ui_with(owner, |level, previous_owner| {
         // SAFETY: the UI keeps the borrowed owner window alive until this
         // synchronous operation and its callbacks return. The owner slot is
-        // writable. No token change or runas is performed: MSI retains its
-        // original-user impersonation contract for PurgeUserData.
+        // writable. The user-action helper checks the actual primary token
+        // separately after Windows approval.
         unsafe { MsiSetInternalUI(level, previous_owner) }
     })
 }

@@ -519,9 +519,24 @@ uninstall transaction result.
 
 The data-deletion option cannot be undone and does not affect other Windows
 users. Both deferred user actions run through the installed helper with MSI
-impersonation enabled. The helper compares the MSI user SID with the process
-token and refuses service accounts. It resolves the registered installation,
-locks and checks the sibling signer, and waits for that program to finish.
+impersonation enabled. The helper compares the MSI user SID with the actual
+process token before touching user state. Windows can supply another
+administrator's primary token after a credential prompt. In this case the
+confirmed interactive client performs the user action in its original session.
+The deferred program never selects another user's directory or registry hive.
+
+The staged client makes a fresh transaction ID and separate one-use events
+for each permitted operation. The deletion channel exists only after explicit
+opt-in. The deferred helper verifies the kernel owner of the session-local
+events against the MSI user SID. The client checks the live MSI stage, the
+cancellation state and the registered product before running a signed sibling.
+The events carry no paths, credentials or commands. Missing acknowledgement
+fails the checked deletion action. Closing the transaction retires the events
+before registration cleanup. Direct MSI invocations without a matching user
+token or interactive client cannot delete another user's data.
+
+Both paths resolve the registered installation, lock and check the sibling
+signer, and wait for that program to finish.
 Opted-in deletion uses the token's local and roaming known folders. No public
 MSI property supplies a filesystem target. The Engine retains its exact-path
 and credential namespace checks. Startup removal uses the runner's existing

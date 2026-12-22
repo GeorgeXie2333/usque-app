@@ -59,7 +59,7 @@ pub(super) fn hand_off_if_needed(already_delegated: bool) -> Result<bool, Uninst
     Ok(true)
 }
 
-fn user_token(owner: &str) -> Result<ProcessHandle, UninstallError> {
+fn matches_user_token(owner: &str) -> Result<bool, UninstallError> {
     // Local/domain accounts and Microsoft Entra users only. Never operate on
     // a system/service profile, even if an MSI property names that account.
     if !(owner.starts_with("S-1-5-21-") || owner.starts_with("S-1-12-1-")) {
@@ -100,7 +100,7 @@ fn user_token(owner: &str) -> Result<ProcessHandle, UninstallError> {
         LocalFree(expected);
         matched != 0
     };
-    matched.then_some(token).ok_or_else(refused)
+    Ok(matched)
 }
 
 fn known_folder(folder: &GUID) -> Result<PathBuf, UninstallError> {
@@ -134,12 +134,16 @@ fn known_folder(folder: &GUID) -> Result<PathBuf, UninstallError> {
     path.filter(|p| p.is_absolute()).ok_or_else(refused)
 }
 
-fn installed_location() -> Result<(PathBuf, PathBuf), UninstallError> {
+fn registered_root() -> Result<PathBuf, UninstallError> {
     let key = open_machine_key(PRODUCT_KEY)?.ok_or_else(refused)?;
-    let root = read_registry_string(&key, Some("InstallLocation"))?
+    read_registry_string(&key, Some("InstallLocation"))?
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .ok_or_else(refused)?;
+        .ok_or_else(refused)
+}
+
+fn installed_location() -> Result<(PathBuf, PathBuf), UninstallError> {
+    let root = registered_root()?;
     let current = std::env::current_exe().map_err(|_| refused())?;
     let installed = root.join(crate::HELPER_FILE_NAME);
     if current.canonicalize().map_err(|_| refused())?
@@ -150,9 +154,31 @@ fn installed_location() -> Result<(PathBuf, PathBuf), UninstallError> {
     Ok((root, current))
 }
 
-pub(crate) fn run_user_action(owner: &str, purge: bool) -> Result<i32, UninstallError> {
-    let _token = user_token(owner)?;
+pub(crate) fn run_user_action(
+    owner: &str,
+    purge: bool,
+    transaction: Option<&str>,
+) -> Result<i32, UninstallError> {
     let (root, current) = installed_location()?;
+    if !matches_user_token(owner)? {
+        // An approval token must never perform another user's work. An
+        // absent or unverified client fails the action instead.
+        return super::user_relay::request(owner, transaction.ok_or_else(refused)?, purge);
+    }
+    run_sibling(root, current, purge)
+}
+
+pub(super) fn run_staged_action(product: &str, purge: bool) -> Result<i32, UninstallError> {
+    let current = std::env::current_exe().map_err(|_| refused())?;
+    if !super::is_staged_helper(&current, &std::env::temp_dir())
+        || super::read_installed_product_code()? != product
+    {
+        return Err(refused());
+    }
+    run_sibling(registered_root()?, current, purge)
+}
+
+fn run_sibling(root: PathBuf, current: PathBuf, purge: bool) -> Result<i32, UninstallError> {
     let child = root.join(if purge {
         "usque-engine.exe"
     } else {
@@ -208,7 +234,7 @@ mod tests {
             "S-1-5-21-0-0-0-0",
             "S-1-12-1-0-0-0-0",
         ] {
-            assert!(user_token(owner).is_err());
+            assert!(!matches_user_token(owner).unwrap_or(false));
         }
     }
 }

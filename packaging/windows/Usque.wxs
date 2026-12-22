@@ -72,6 +72,7 @@
       after the user confirms.
     -->
     <Property Id="USQUE_REMOVE_USER_DATA" Secure="yes" />
+    <Property Id="USQUE_USER_ACTION_ID" Secure="yes" Hidden="yes" />
     <!-- Read by the signed in-app update helper before Windows Installer runs. -->
     <Property Id="USQUE_UPDATE_VARIANT" Value="$(Variant)" />
     <Icon Id="UsqueProductIcon.ico" SourceFile="$(IconPath)" />
@@ -342,15 +343,15 @@
       Impersonate="no"
       Return="check" />
     <!--
-      Both user actions stay impersonated. The installed helper checks the
-      requester's SID, derives folders from that token and runs only the
-      signed sibling for this action. No property supplies a deletion path.
+      Verify the actual process SID before accessing user state. If Windows
+      supplies an approval token, the staged client must perform the action.
+      The optional transaction ID selects no path, command or account.
       Purging requires explicit opt-in and is never part of a major upgrade.
     -->
     <CustomAction
       Id="PurgeUserData"
       FileRef="UsqueUninstallExecutable"
-      ExeCommand="--msi-purge-user-data=[UserSID]"
+      ExeCommand="--msi-purge-user-data=[UserSID]:[USQUE_USER_ACTION_ID]"
       Execute="deferred"
       Impersonate="yes"
       Return="check" />
@@ -361,7 +362,7 @@
     <CustomAction
       Id="RemoveUserStartupRegistration"
       FileRef="UsqueUninstallExecutable"
-      ExeCommand="--msi-remove-startup=[UserSID]"
+      ExeCommand="--msi-remove-startup=[UserSID]:[USQUE_USER_ACTION_ID]"
       Execute="deferred"
       Impersonate="yes"
       Return="ignore" />

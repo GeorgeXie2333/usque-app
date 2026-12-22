@@ -30,6 +30,7 @@ mod msi;
 mod restart;
 mod ui;
 mod user_action;
+mod user_relay;
 pub(crate) use user_action::run_user_action;
 const PRODUCT_KEY: &str = r"Software\Usque";
 const PRODUCT_VALUE: &str = "ProductCode";
