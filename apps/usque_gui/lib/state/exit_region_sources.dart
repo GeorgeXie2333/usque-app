@@ -29,6 +29,15 @@ class ExitRegionSources extends ChangeNotifier {
   bool gateDownloaded = false;
   bool _admitted = false;
 
+  /// The pinned VPN Gate node of the active settings, when the list has it.
+  VpnGateServer? savedServer;
+
+  /// Library entries of Proton accounts that must sign in again.
+  Set<String> protonNeedsLogin = const {};
+
+  /// Recently tested VPN Gate nodes per country.
+  Map<String, int> get gateCountries => _gate;
+
   bool get ready => _gate.isNotEmpty || _proton.isNotEmpty;
   bool get setupComplete => _admitted || app.regionSetupComplete;
   int get gateTotal => _gate.values.fold(0, (a, b) => a + b);
@@ -137,6 +146,13 @@ class ExitRegionSources extends ChangeNotifier {
         final metadata = result.metadata;
         final counts = metadata['region_counts'];
         protonFailed = metadata['error'] != null;
+        final accounts = metadata['profiles'];
+        protonNeedsLogin = {
+          if (accounts is List)
+            for (final account in accounts.whereType<Map<Object?, Object?>>())
+              if (account['needs_login'] == true && account['id'] is String)
+                account['id'] as String,
+        };
         // The chain summary intentionally prefers a selected account that
         // needs login. Another record for the same user may still be ready.
         // The engine filters and deduplicates the underlying records first.
@@ -162,6 +178,7 @@ class ExitRegionSources extends ChangeNotifier {
   void _show(VpnGateDirectory directory) {
     _ipv6 = directory.regionIpv6Available;
     gateDownloaded = directory.fetchedAt != null;
+    savedServer = directory.savedServer;
     _gate = verifiedGateCountries(directory);
   }
 

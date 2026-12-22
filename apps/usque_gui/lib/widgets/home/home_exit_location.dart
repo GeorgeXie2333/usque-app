@@ -11,8 +11,8 @@ import '../../state/exit_choice.dart';
 import '../common.dart';
 import '../controller_selector.dart';
 import '../country_flag.dart';
+import '../exit_picker.dart';
 import '../exit_region.dart';
-import '../exit_region_picker.dart';
 
 /// What Home says about the exit, and whether it opens the region picker.
 ///
@@ -280,7 +280,7 @@ class HomeExitLocation extends StatelessWidget {
 }
 
 void _open(BuildContext context, AppController controller) =>
-    showExitRegionPicker(context, controller);
+    showExitPicker(context, controller);
 
 class _DesktopLocation extends StatelessWidget {
   const _DesktopLocation({required this.view, required this.controller});

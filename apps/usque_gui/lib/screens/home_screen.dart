@@ -11,8 +11,8 @@ import '../state/exit_choice.dart';
 import '../widgets/common.dart';
 import '../widgets/controller_selector.dart';
 import '../widgets/desktop_shortcuts.dart';
+import '../widgets/exit_picker.dart';
 import '../widgets/exit_region.dart';
-import '../widgets/exit_region_picker.dart';
 import '../widgets/home/home_details.dart';
 import '../widgets/home/home_hero.dart';
 import '../widgets/home/home_local_proxies.dart';
@@ -110,7 +110,7 @@ class HomeScreen extends StatelessWidget {
     return PageShortcut(
       activator: primaryDesktopShortcut(LogicalKeyboardKey.keyL),
       // The picker itself does nothing for engines without exit regions.
-      onInvoke: () => showExitRegionPicker(context, controller),
+      onInvoke: () => showExitPicker(context, controller),
       child: PageFrame(
         title: strings.get('home'),
         showHeading:
@@ -389,7 +389,7 @@ class _ErrorSlot extends StatelessWidget {
                 children: [
                   TextButton.icon(
                     key: const ValueKey('home-error-region-change'),
-                    onPressed: () => showExitRegionPicker(context, controller),
+                    onPressed: () => showExitPicker(context, controller),
                     icon: const Icon(LucideIcons.mapPin),
                     label: Text(strings.get('region_change')),
                   ),

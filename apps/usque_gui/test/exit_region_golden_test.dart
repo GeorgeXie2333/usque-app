@@ -275,7 +275,7 @@ void main() {
               );
               await tester.pumpAndSettle();
               expect(
-                find.byKey(const ValueKey('region-recent-US')),
+                find.byKey(const ValueKey('exit-recent-US')),
                 findsOneWidget,
               );
             }
@@ -287,7 +287,7 @@ void main() {
               await tester.pumpAndSettle();
               expect(find.byType(BottomSheet), findsOneWidget);
               expect(
-                find.byKey(const ValueKey('region-picker-note')),
+                find.byKey(const ValueKey('exit-picker-note')),
                 findsOneWidget,
               );
             }
@@ -296,7 +296,7 @@ void main() {
                 find.byKey(const ValueKey('home-exit-location')),
               );
               await tester.pumpAndSettle();
-              await tester.tap(find.byKey(const ValueKey('region-pick-US')));
+              await tester.tap(find.byKey(const ValueKey('exit-region-US')));
               await tester.pumpAndSettle();
               expect(
                 find.byKey(const ValueKey('region-explainer-details')),

@@ -1230,8 +1230,13 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
         contentPadding: EdgeInsets.zero,
         value: (_countryRow, code),
         enabled: !_saving && _nodeOperation == null,
-        secondary: CountryFlag(countryCode: code),
-        title: Text(strings.countryName(code)),
+        title: Row(
+          children: [
+            CountryFlag(countryCode: code),
+            const SizedBox(width: 10),
+            Expanded(child: Text(strings.countryName(code))),
+          ],
+        ),
         subtitle: Text(
           count == null
               ? strings.get('region_none_now')

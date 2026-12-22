@@ -196,10 +196,7 @@ Future<void> _pickRow(WidgetTester tester, String key) async {
     _key(key),
     120,
     scrollable: find
-        .ancestor(
-          of: _key('region-picker-default'),
-          matching: find.byType(Scrollable),
-        )
+        .ancestor(of: _key('exit-default'), matching: find.byType(Scrollable))
         .first,
   );
   await _tap(tester, key);
@@ -1266,7 +1263,7 @@ void main() {
           expect(inLocation('Waiting to connect'), findsOneWidget);
           await tester.tap(_key('home-exit-location'));
           await tester.pumpAndSettle();
-          expect(_key('region-picker-default'), findsNothing);
+          expect(_key('exit-default'), findsNothing);
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
         }
@@ -1291,24 +1288,24 @@ void main() {
                   matching: find.byWidgetPredicate((widget) {
                     final key = widget.key;
                     return key is ValueKey<String> &&
-                        (key.value.startsWith('region-pick-') ||
-                            key.value == 'region-picker-default');
+                        (key.value.startsWith('exit-region-') ||
+                            key.value == 'exit-default');
                   }),
                 ),
               )
               .map((row) => (row.key! as ValueKey<String>).value)
               .toList();
           expect(rows, [
-            'region-picker-default',
-            'region-pick-US',
-            'region-pick-JP',
-            'region-pick-DE',
+            'exit-default',
+            'exit-region-US',
+            'exit-region-JP',
+            'exit-region-DE',
           ]);
           expect(
             tester
                 .widget<ListTile>(
                   find.descendant(
-                    of: _key('region-picker-default'),
+                    of: _key('exit-default'),
                     matching: find.byType(ListTile),
                   ),
                 )
@@ -1319,7 +1316,7 @@ void main() {
             find.text(app.strings.get('region_switch_idle')),
             findsOneWidget,
           );
-          await _tap(tester, 'region-pick-JP');
+          await _tap(tester, 'exit-region-JP');
           // Enabling from the default exit explains the temporary transport
           // and, once, the helper sources Smart may contact.
           expect(_key('region-confirm'), findsOneWidget);
@@ -1336,7 +1333,7 @@ void main() {
           expect(engine.writes, 0);
 
           await _tap(tester, 'home-exit-location');
-          await _tap(tester, 'region-pick-JP');
+          await _tap(tester, 'exit-region-JP');
           await _tap(tester, 'region-confirm');
           expect(engine.writes, 1);
           expect(engine.storedProfiles.first.exitRegion, _auto);
@@ -1349,14 +1346,14 @@ void main() {
             tester
                 .widget<ListTile>(
                   find.descendant(
-                    of: _key('region-pick-JP'),
+                    of: _key('exit-region-JP'),
                     matching: find.byType(ListTile),
                   ),
                 )
                 .selected,
             isTrue,
           );
-          await _tap(tester, 'region-pick-US');
+          await _tap(tester, 'exit-region-US');
           expect(_key('region-confirm'), findsNothing);
           expect(engine.writes, 2);
           expect(
@@ -1365,7 +1362,7 @@ void main() {
           );
 
           await _tap(tester, 'home-exit-location');
-          await _tap(tester, 'region-picker-default');
+          await _tap(tester, 'exit-default');
           expect(_key('region-confirm'), findsNothing);
           expect(engine.writes, 3);
           expect(
@@ -1416,7 +1413,7 @@ void main() {
         await _tap(tester, 'home-exit-location');
         // The note says what happens now, not "on the next connection".
         expect(
-          tester.widget<Text>(_key('region-picker-note')).data,
+          tester.widget<Text>(_key('exit-picker-note')).data,
           app.strings.get('region_switch_connected'),
         );
         // How the exit works folds under one link in the picker.
@@ -1433,7 +1430,7 @@ void main() {
         expect(_key('region-explainer-details'), findsNothing);
 
         // The first Smart choice shows the whole explanation, unfolded.
-        await _tap(tester, 'region-pick-US');
+        await _tap(tester, 'exit-region-US');
         expect(_key('region-confirm'), findsOneWidget);
         final dialog = find.ancestor(
           of: _key('region-confirm'),
@@ -1530,8 +1527,10 @@ void main() {
         await show(tester, app, const EngineSnapshot());
         expect(inLocation('Next connection'), findsOneWidget);
         await _tap(tester, 'home-exit-location');
-        expect(_key('region-picker-current'), findsOneWidget);
-        await _pickRow(tester, 'region-pick-DE');
+        // The picker opens where the exit in use is.
+        expect(_key('exit-default'), findsNothing);
+        await _tap(tester, 'exit-side-warp');
+        await _pickRow(tester, 'exit-region-DE');
         // The first country is explained, replacing the chain is not, and
         // HTTP/3 needs no temporary transport explanation.
         expect(
@@ -1560,10 +1559,10 @@ void main() {
           const EngineSnapshot(phase: ConnectionPhase.reconnecting),
         );
         await _tap(tester, 'home-exit-location');
-        expect(_key('region-picker-locked'), findsOneWidget);
+        expect(_key('exit-picker-locked'), findsOneWidget);
         // Nothing can be chosen, so no note describes what a choice does.
-        expect(_key('region-picker-note'), findsNothing);
-        await tester.tap(_key('region-pick-JP'));
+        expect(_key('exit-picker-note'), findsNothing);
+        await tester.tap(_key('exit-region-JP'));
         await tester.pumpAndSettle();
         expect(engine.writes, writes);
         expect(tester.takeException(), isNull);
@@ -1683,7 +1682,7 @@ void main() {
         await tester.pumpWidget(workflowHost(app));
         await tester.pumpAndSettle();
         await _tap(tester, 'home-exit-location');
-        await _pickRow(tester, 'region-pick-JP');
+        await _pickRow(tester, 'exit-region-JP');
         expect(
           find.textContaining(app.strings.get('region_privacy')),
           findsOneWidget,
@@ -1702,12 +1701,12 @@ void main() {
         await _tap(tester, 'home-exit-location');
         expect(
           find.descendant(
-            of: _key('region-picker-proton'),
+            of: _key('exit-region-proton'),
             matching: find.textContaining(app.strings.proton('login')),
           ),
           findsOneWidget,
         );
-        expect(find.text(app.strings.get('region_more_hint')), findsOneWidget);
+        expect(find.text(app.strings.get('region_more')), findsOneWidget);
         expect(engine.refreshes, 0);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.macOS),
@@ -1756,9 +1755,9 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         await tester.pumpAndSettle();
-        expect(_key('region-recent-JP'), findsOneWidget);
+        expect(_key('exit-recent-JP'), findsOneWidget);
         expect(find.text(app.strings.get('region_recent')), findsOneWidget);
-        await _tap(tester, 'region-picker-more');
+        await _tap(tester, 'exit-warp-more');
         expect(find.byType(ExitRegionScreen), findsOneWidget);
         expect(_key('region-current-exit'), findsNothing);
         expect(tester.takeException(), isNull);
@@ -1787,8 +1786,8 @@ void main() {
       expect(_key('home-error-region-change'), findsOneWidget);
       expect(_key('home-error-diagnostics'), findsOneWidget);
       await _tap(tester, 'home-error-region-change');
-      expect(_key('region-pick-JP'), findsOneWidget);
-      await tester.tap(_key('region-picker-close'));
+      expect(_key('exit-region-JP'), findsOneWidget);
+      await tester.tap(_key('exit-picker-close'));
       await tester.pumpAndSettle();
       await _tap(tester, 'home-error-region-default');
       // Saved before reconnecting; the requested country is kept for later.
