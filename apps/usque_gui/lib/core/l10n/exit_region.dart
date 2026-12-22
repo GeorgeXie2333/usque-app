@@ -141,7 +141,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_privacy': "按国家选择时，可能同时联系 Proton VPN 和 VPN Gate 志愿者节点，即使最终使用的是其他来源。",
     'region_chain_hint': "开启后将关闭 WARP 出口地区",
     'region_explain_title': "直连 Cloudflare WARP，出口位于所选国家",
-    'region_explain_summary': "辅助节点只帮忙建立连接，随后断开，不转发你的流量。",
+    'region_explain_summary': "辅助节点仅用于建立连接，随后断开，不转发你的流量。",
     'region_explain_more': "工作原理",
     'region_step_setup':
         "先借助辅助节点（内置 IPv6、Proton VPN 或 VPN Gate）建立 WARP 连接，使 Cloudflare 分配该国家的出口。",
@@ -151,7 +151,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_vs_speed': "更快、延迟更低：没有第三方节点转发你的流量。",
     'region_vs_privacy': "更私密：辅助节点默认经 WARP 访问，看不到你的真实 IP，也接触不到之后的流量。",
     'region_vs_security': "更安全：流量从 Cloudflare WARP 出口离开，而不是第三方节点。",
-    'region_servers_count': "辅助节点 {n} 个",
+    'region_servers_count': "{n} 个辅助节点",
     'region_ipv6': "内置 IPv6",
     'region_entry_hint': "仍走 WARP，只更换出口国家",
     'region_mode_off': "默认",
@@ -160,7 +160,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_mode_smart_hint':
         "借助辅助节点在所选国家建立 WARP 连接，核验出口后直连。无法核验时停止连接，现有分流规则继续生效。",
     'region_mode_manual_hint':
-        "高级：固定用一个辅助节点建立 WARP 连接，不指定国家。只显示建连时节点的实测地区，最终出口可能在别处。",
+        "高级：固定用一个辅助节点建立 WARP 连接，不指定国家。只显示建连时节点的实测地区，最终出口可能位于其他地区。",
   },
   'zh_TW': {
     'region_title': "WARP 出口地區",
@@ -214,7 +214,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_privacy': "按國家選擇時，可能同時聯絡 Proton VPN 和 VPN Gate 志願者節點，即使最後使用的是其他來源。",
     'region_chain_hint': "開啟後將關閉 WARP 出口地區",
     'region_explain_title': "直連 Cloudflare WARP，出口位於所選國家",
-    'region_explain_summary': "輔助節點只協助建立連線，隨後中斷，不轉送你的流量。",
+    'region_explain_summary': "輔助節點僅用於建立連線，隨後中斷，不轉送你的流量。",
     'region_explain_more': "運作方式",
     'region_step_setup':
         "先透過輔助節點（內建 IPv6、Proton VPN 或 VPN Gate）建立 WARP 連線，讓 Cloudflare 分配該國家的出口。",
@@ -224,7 +224,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_vs_speed': "更快、延遲更低：沒有第三方節點轉送你的流量。",
     'region_vs_privacy': "更私密：輔助節點預設透過 WARP 存取，看不到你的真實 IP，也接觸不到之後的流量。",
     'region_vs_security': "更安全：流量從 Cloudflare WARP 出口離開，而不是第三方節點。",
-    'region_servers_count': "輔助節點 {n} 個",
+    'region_servers_count': "{n} 個輔助節點",
     'region_ipv6': "內建 IPv6",
     'region_entry_hint': "仍走 WARP，只更換出口國家",
     'region_mode_off': "預設",
@@ -233,7 +233,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_mode_smart_hint':
         "透過輔助節點在所選國家建立 WARP 連線，驗證出口後直連。無法驗證時停止連線，現有分流規則繼續生效。",
     'region_mode_manual_hint':
-        "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能在別處。",
+        "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
   },
   'zh_HK': {
     'region_title': "WARP 出口地區",
@@ -287,7 +287,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_privacy': "按國家選擇時，可能同時聯絡 Proton VPN 及 VPN Gate 義工節點，即使最後使用的是其他來源。",
     'region_chain_hint': "開啟後將關閉 WARP 出口地區",
     'region_explain_title': "直連 Cloudflare WARP，出口位於所選國家",
-    'region_explain_summary': "輔助節點只協助建立連線，隨後中斷，不會轉送你的流量。",
+    'region_explain_summary': "輔助節點僅用於建立連線，隨後中斷，不會轉送你的流量。",
     'region_explain_more': "運作方式",
     'region_step_setup':
         "先經輔助節點（內置 IPv6、Proton VPN 或 VPN Gate）建立 WARP 連線，令 Cloudflare 分配該國家的出口。",
@@ -297,7 +297,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_vs_speed': "更快、延遲更低：沒有第三方節點轉送你的流量。",
     'region_vs_privacy': "更私密：輔助節點預設經 WARP 連接，看不到你的真實 IP，亦接觸不到之後的流量。",
     'region_vs_security': "更安全：流量經 Cloudflare WARP 出口離開，而非第三方節點。",
-    'region_servers_count': "輔助節點 {n} 個",
+    'region_servers_count': "{n} 個輔助節點",
     'region_ipv6': "內置 IPv6",
     'region_entry_hint': "仍經 WARP，只更換出口國家",
     'region_mode_off': "預設",
@@ -306,7 +306,7 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_mode_smart_hint':
         "經輔助節點在所選國家建立 WARP 連線，驗證出口後直連。未能驗證時停止連線，現有分流規則繼續生效。",
     'region_mode_manual_hint':
-        "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能在別處。",
+        "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
   },
   'ja': {
     'region_title': "WARP の出口地域",
