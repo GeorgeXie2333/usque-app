@@ -370,6 +370,104 @@ async fn a_slow_mirror_falls_back_to_the_saved_list() {
     assert!(started.elapsed() <= REFRESH_TIMEOUT + Duration::from_secs(1));
 }
 
+/// The primary source accepts connections but never answers.
+struct StalledRaw {
+    mirror: BTreeMap<String, Vec<u8>>,
+    raw_requests: AtomicUsize,
+}
+#[async_trait::async_trait]
+impl CatalogueHttp for StalledRaw {
+    async fn get(&self, url: &str, _: &CancellationToken) -> Result<Vec<u8>, DirectoryError> {
+        if url.starts_with("https://raw.") {
+            self.raw_requests.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
+        let path = url.split_once(&format!("@{COMMIT}/")).map(|(_, path)| path);
+        self.mirror
+            .get(path.unwrap_or("latest"))
+            .cloned()
+            .ok_or(DirectoryError::Request)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_primary_source_leaves_time_for_the_mirrors_and_is_asked_once() {
+    let now = now_ms();
+    let assets = assets(&THREE, now);
+    for fetched_at in [now, now - 30 * HOUR] {
+        let (_directory, store) = saved(&assets, fetched_at);
+        let mut mirror = assets.configs.clone();
+        mirror.insert("latest".into(), assets.index.clone());
+        mirror.insert("pool/servers.json".into(), assets.servers.clone());
+        mirror.insert("pool/countries.json".into(), assets.countries.clone());
+        let http = Arc::new(StalledRaw {
+            mirror,
+            raw_requests: AtomicUsize::new(0),
+        });
+        let mut round = CountryRound::new(target("JP", ConnectIp), store, http.clone());
+        let started = tokio::time::Instant::now();
+        for ip in ["8.8.0.1", "8.8.0.2", "8.8.0.3"] {
+            let (server, _) = round.next(&CancellationToken::new()).await.unwrap();
+            assert_eq!(server.ip.to_string(), ip);
+        }
+        assert_eq!(http.raw_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(started.elapsed(), RAW_TIMEOUT);
+    }
+}
+
+/// A tunnel that drops during the first request and returns a minute later.
+struct Interrupted {
+    http: Arc<Http>,
+    session: tokio::sync::watch::Sender<Option<u32>>,
+    requests: AtomicUsize,
+}
+#[async_trait::async_trait]
+impl CatalogueHttp for Interrupted {
+    async fn get(&self, url: &str, cancel: &CancellationToken) -> Result<Vec<u8>, DirectoryError> {
+        if self.requests.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.session.send_replace(None);
+        }
+        if self.session.borrow().is_none() {
+            return Err(DirectoryError::Request);
+        }
+        self.http.get(url, cancel).await
+    }
+    async fn session(&self) -> Option<u32> {
+        let mut session = self.session.subscribe();
+        *session.wait_for(Option::is_some).await.unwrap()
+    }
+    fn interrupted(&self, session: u32) -> bool {
+        *self.session.borrow() != Some(session)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tunnel_interruption_neither_skips_a_node_nor_gives_up_on_the_list() {
+    let now = now_ms();
+    let assets = assets(&THREE, now);
+    for fetched_at in [now, now - 30 * HOUR] {
+        let (_directory, store) = saved(&assets, fetched_at);
+        let http = Arc::new(Interrupted {
+            http: assets.http(),
+            session: tokio::sync::watch::channel(Some(0)).0,
+            requests: AtomicUsize::new(0),
+        });
+        let recovery = tokio::spawn({
+            let http = http.clone();
+            async move {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                http.session.send_replace(Some(1));
+            }
+        });
+        let mut round = CountryRound::new(target("JP", ConnectIp), store, http);
+        let (server, _) = round.next(&CancellationToken::new()).await.unwrap();
+        assert_eq!(server.ip.to_string(), "8.8.0.1");
+        assert_eq!(round.progress(), (1, 3));
+        assert!(!round.refresh_failed);
+        recovery.await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn an_empty_country_differs_from_an_unreachable_directory() {
     let now = now_ms();

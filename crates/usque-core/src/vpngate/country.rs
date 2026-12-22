@@ -16,6 +16,9 @@ pub const NODE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const ROUND_INTERVAL: Duration = Duration::from_secs(30);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
+/// A primary source that accepts connections but stalls must leave time for
+/// the mirrors within both limits above.
+const RAW_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_UNREADABLE: usize = 3;
 const STALE_AFTER_MS: u64 = 3 * 60 * 60 * 1000;
 /// The mirror tests nodes in half-hourly batches. Order inside a batch says
@@ -362,54 +365,83 @@ impl CountryRound {
         Some(fetched_at)
     }
 
+    fn downloader(&self) -> DirectoryDownloader {
+        DirectoryDownloader::new(self.store.clone()).with_raw_timeout(RAW_TIMEOUT)
+    }
+
+    /// The tunnel session the next request belongs to. A request that is cut
+    /// off together with it is repeated; the caller's deadline bounds the wait.
+    async fn online(&self, cancel: &CancellationToken) -> Result<u32, DirectoryError> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(DirectoryError::Cancelled),
+            session = self.http.session() => session.ok_or(DirectoryError::Unavailable),
+        }
+    }
+
     /// A failed or slow download keeps the saved list usable.
     async fn refresh(&mut self, cancel: &CancellationToken) -> Result<(), CountryError> {
-        let downloader = DirectoryDownloader::new(self.store.clone());
-        let source = SameNetwork(self.http.clone());
-        let child = cancel.child_token();
-        let _stop = child.clone().drop_guard();
-        let result = tokio::time::timeout(
-            REFRESH_TIMEOUT,
-            downloader.refresh(self.http.clone(), &source, &child),
-        )
-        .await;
-        if cancel.is_cancelled() {
-            return Err(CountryError::Cancelled);
-        }
-        match result {
-            Ok(Ok(_)) => {
+        loop {
+            let session = match self.online(cancel).await {
+                Ok(session) => session,
+                Err(DirectoryError::Cancelled) => return Err(CountryError::Cancelled),
+                Err(_) => break,
+            };
+            let downloader = self.downloader();
+            let source = SameNetwork(self.http.clone());
+            let child = cancel.child_token();
+            let _stop = child.clone().drop_guard();
+            let result = tokio::time::timeout(
+                REFRESH_TIMEOUT,
+                downloader.refresh(self.http.clone(), &source, &child),
+            )
+            .await;
+            if cancel.is_cancelled() {
+                return Err(CountryError::Cancelled);
+            }
+            if matches!(result, Ok(Ok(_))) {
                 self.refreshed = true;
                 self.read().await;
+                return Ok(());
             }
-            _ => {
-                self.refresh_failed = true;
+            if !self.http.interrupted(session) {
+                break;
             }
         }
+        self.refresh_failed = true;
         Ok(())
     }
 
     async fn prepare(
-        &self,
+        &mut self,
         server: &ServerSummary,
         cancel: &CancellationToken,
     ) -> Result<(ServerSummary, PreparedProfile), DirectoryError> {
-        let (pool, skip_raw) = self.pool.as_ref().ok_or(DirectoryError::StaleSelection)?;
         let selection = Selection {
             server_id: server.id.clone(),
             config_sha256: server.config_sha256.clone(),
         };
-        tokio::time::timeout(
-            CONFIG_TIMEOUT,
-            DirectoryDownloader::new(self.store.clone()).pool_configuration(
-                pool,
-                &selection,
-                self.http.as_ref(),
-                *skip_raw,
-                cancel,
-            ),
-        )
-        .await
-        .map_err(|_| DirectoryError::Timeout)?
+        let downloader = self.downloader();
+        loop {
+            let session = self.online(cancel).await?;
+            let (pool, skip_raw) = self.pool.as_mut().ok_or(DirectoryError::StaleSelection)?;
+            let result = tokio::time::timeout(
+                CONFIG_TIMEOUT,
+                downloader.pool_configuration(
+                    pool,
+                    &selection,
+                    self.http.as_ref(),
+                    skip_raw,
+                    cancel,
+                ),
+            )
+            .await
+            .unwrap_or(Err(DirectoryError::Timeout));
+            if result.is_err() && !cancel.is_cancelled() && self.http.interrupted(session) {
+                continue;
+            }
+            return result;
+        }
     }
 }
 

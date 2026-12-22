@@ -1354,6 +1354,17 @@ impl CatalogueHttp for InternalNetwork {
         self.get_https(url, usque_core::vpngate::response_limit(url), cancellation)
             .await
     }
+    async fn session(&self) -> Option<u32> {
+        loop {
+            self.wait_until_ready().await.ok()?;
+            if let Some(session) = crate::gate_selection::warp_session(&self.health.borrow()) {
+                return Some(session);
+            }
+        }
+    }
+    fn interrupted(&self, session: u32) -> bool {
+        crate::gate_selection::warp_session(&self.health.borrow()) != Some(session)
+    }
 }
 
 #[cfg(test)]

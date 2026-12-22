@@ -81,7 +81,7 @@ impl Nodes for CountryRound {
     }
 }
 
-fn warp_session(health: &RuntimeHealth) -> Option<u32> {
+pub(crate) fn warp_session(health: &RuntimeHealth) -> Option<u32> {
     match health {
         RuntimeHealth::Connected {
             reconnect_count, ..
@@ -120,17 +120,38 @@ where
     });
     loop {
         wait_for_warp(&mut health, cancel, deadline).await?;
-        let (server, prepared) = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(TransportError::TunnelClosed),
-            _ = tokio::time::sleep_until(deadline) => return Err(failed(GateFailure::Transport)),
-            node = nodes.next(cancel) => node.map_err(|error| match error {
-                CountryError::NoNodes => failed(GateFailure::NoNodes),
-                CountryError::Directory => failed(GateFailure::DirectoryUnavailable),
-                CountryError::Exhausted => failed(GateFailure::Transport),
-                CountryError::Cancelled => TransportError::TunnelClosed,
-            })?,
+        // Reading the list and a configuration takes time of its own. Report
+        // it as work on the node, and WARP only while it is interrupted.
+        let progress = |health: &RuntimeHealth| {
+            status.send_modify(|s| {
+                crate::vpngate::node_progress(s, health, GateStage::ConnectingServer);
+            });
         };
+        progress(&health.borrow());
+        let node = {
+            let mut next = nodes.next(cancel);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(TransportError::TunnelClosed),
+                    _ = tokio::time::sleep_until(deadline) => return Err(failed(GateFailure::Transport)),
+                    node = &mut next => break node,
+                    changed = health.changed() => {
+                        let current = health.borrow_and_update();
+                        if changed.is_err() || matches!(*current, RuntimeHealth::Failed { .. }) {
+                            return Err(failed(GateFailure::Transport));
+                        }
+                        progress(&current);
+                    },
+                }
+            }
+        };
+        let (server, prepared) = node.map_err(|error| match error {
+            CountryError::NoNodes => failed(GateFailure::NoNodes),
+            CountryError::Directory => failed(GateFailure::DirectoryUnavailable),
+            CountryError::Exhausted => failed(GateFailure::Transport),
+            CountryError::Cancelled => TransportError::TunnelClosed,
+        })?;
         let (attempt, total) = nodes.progress();
         loop {
             let session = wait_for_warp(&mut health, cancel, deadline).await?;

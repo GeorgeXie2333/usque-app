@@ -62,6 +62,16 @@ pub trait CatalogueHttp: Send + Sync {
         url: &str,
         cancellation: &CancellationToken,
     ) -> Result<Vec<u8>, DirectoryError>;
+    /// Waits until the tunnel that carries requests is up and names its
+    /// session, or returns `None` once it is gone. Other networks are always up.
+    async fn session(&self) -> Option<u32> {
+        Some(0)
+    }
+    /// The tunnel left `session`, so a request that failed meanwhile says
+    /// nothing about its server.
+    fn interrupted(&self, _session: u32) -> bool {
+        false
+    }
     /// Close an owned temporary WARP session; borrowed active sessions do nothing.
     async fn close(&self) {}
 }
@@ -222,6 +232,8 @@ pub struct DirectoryDownloader {
     pub(super) node_progress: watch::Sender<NodeProgress>,
     pub(super) node_cancel: std::sync::Mutex<CancellationToken>,
     pub(super) prepared_operation: std::sync::Mutex<Option<(String, super::Selection)>>,
+    /// How long the primary source may hold a small file before the mirrors.
+    pub(super) raw_timeout: Duration,
 }
 impl DirectoryDownloader {
     pub fn new(store: CatalogueStore) -> Self {
@@ -238,7 +250,12 @@ impl DirectoryDownloader {
             node_progress: watch::channel(NodeProgress::default()).0,
             node_cancel: std::sync::Mutex::new(CancellationToken::new()),
             prepared_operation: std::sync::Mutex::new(None),
+            raw_timeout: RESPONSE_TIMEOUT,
         }
+    }
+    pub(super) fn with_raw_timeout(mut self, limit: Duration) -> Self {
+        self.raw_timeout = limit;
+        self
     }
     /// Called after joining the last job, while new starts are excluded.
     pub async fn reset_after_clear(&self) {

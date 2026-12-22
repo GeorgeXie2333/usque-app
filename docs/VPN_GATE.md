@@ -80,7 +80,10 @@ current list:
   left in the country, the connection stops and asks for another exit.
 
 If a round finds no server, a continuous connection starts another one at least
-30 seconds after the last. A WARP failure never counts against a server.
+30 seconds after the last. A WARP failure never counts against a server: a list
+or configuration download that was cut off with WARP is repeated once WARP is
+back. If the primary source stalls, the mirrors take over after four seconds and
+stay in use for the rest of the round.
 
 When an established server drops while WARP still works, Usque switches to the
 next server inside the running session. Proxied traffic stays blocked in the

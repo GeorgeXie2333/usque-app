@@ -99,7 +99,7 @@ impl Round {
     }
     async fn run<Fut>(
         &self,
-        mut nodes: Listed,
+        mut nodes: impl Nodes,
         mut attempt: impl FnMut(u8, usize) -> Fut,
     ) -> Result<u8, TransportError>
     where
@@ -231,6 +231,59 @@ async fn losing_warp_dials_the_same_node_again_without_blaming_it() {
     let status = round.status.borrow();
     assert_eq!(status.attempt_count, 1);
     assert!(status.attempt_failures.is_empty());
+}
+
+/// Takes a while to find each node, as downloading the list does.
+struct Slow(Listed);
+#[async_trait::async_trait]
+impl Nodes for Slow {
+    async fn next(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(ServerSummary, PreparedProfile), CountryError> {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        self.0.next(cancel).await
+    }
+    fn progress(&self) -> (u32, u32) {
+        self.0.progress()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn looking_for_a_node_is_not_reported_as_connecting_to_warp() {
+    let round = Round::new();
+    round.status.send_replace(GateStatus {
+        stage: GateStage::ConnectingWarp,
+        warp_stage: Some("connecting".into()),
+        ..Default::default()
+    });
+    let run = round.run(Slow(Listed::new(&[1])), async |_, _| Ok(()));
+    tokio::pin!(run);
+    let stage = || {
+        let status = round.status.borrow();
+        (status.stage, status.warp_stage.clone().unwrap())
+    };
+    let wait = Duration::from_secs(5);
+    assert!(tokio::time::timeout(wait, &mut run).await.is_err());
+    assert_eq!(stage(), (GateStage::ConnectingServer, "connected".into()));
+    // An interruption meanwhile is WARP's, and ends without a trace.
+    round.health.send_replace(RuntimeHealth::Reconnecting {
+        last_path: path(),
+        attempt: 1,
+        reconnect_count: 0,
+        reason: String::new(),
+        failure: usque_core::TransportFailure::new(
+            usque_core::TransportFailureCode::PacketReceiveFailed,
+            usque_core::TransportStage::PacketReceive,
+        ),
+    });
+    assert!(tokio::time::timeout(wait, &mut run).await.is_err());
+    assert_eq!(stage(), (GateStage::Reconnecting, "reconnecting".into()));
+    round.health.send_replace(connected(1));
+    assert!(tokio::time::timeout(wait, &mut run).await.is_err());
+    assert_eq!(stage(), (GateStage::ConnectingServer, "connected".into()));
+    assert_eq!(run.await.unwrap(), 1);
+    assert_eq!(round.status.borrow().attempt_count, 1);
 }
 
 #[tokio::test(start_paused = true)]

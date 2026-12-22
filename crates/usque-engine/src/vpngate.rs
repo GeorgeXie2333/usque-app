@@ -443,6 +443,7 @@ impl ControlService {
             match &mut active.runtime {
                 #[cfg(target_os = "macos")]
                 crate::active_runtime::ActiveRuntime::MacVpn(runtime) => {
+                    let selected = crate::macos_runtime::provider_node(selected)?;
                     let identity = self.load_warp_identity(profile.id).await?;
                     runtime
                         .replace(profile, &identity, selected, startup_cancel)
@@ -450,7 +451,6 @@ impl ControlService {
                 }
                 crate::active_runtime::ActiveRuntime::Proxy(runtime) => {
                     runtime
-                    let selected = crate::macos_runtime::provider_node(selected)?;
                         .runtime
                         .replace_gate(
                             profile,

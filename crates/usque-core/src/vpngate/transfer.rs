@@ -240,11 +240,11 @@ impl DirectoryDownloader {
         pool: &PoolCatalogue,
         selection: &Selection,
         http: &dyn CatalogueHttp,
-        mut skip_raw: bool,
+        skip_raw: &mut bool,
         cancel: &CancellationToken,
     ) -> Result<(ServerSummary, PreparedProfile), DirectoryError> {
         let (summary, wire) = self
-            .fetch_configuration(pool, selection, http, (true, &mut skip_raw), cancel)
+            .fetch_configuration(pool, selection, http, (true, skip_raw), cancel)
             .await?
             .ok_or(DirectoryError::Unavailable)?;
         let (_, content) = validate_server(&wire)?;
@@ -387,7 +387,12 @@ impl DirectoryDownloader {
         };
         if !*skip_raw {
             self.set_stage(raw_stage);
-            match fetch(http, &raw, cancel, validate).await {
+            let limit = if response_limit(&raw) <= MAX_CONFIG_JSON_BYTES {
+                self.raw_timeout
+            } else {
+                RESPONSE_TIMEOUT
+            };
+            match fetch(http, &raw, limit, cancel, validate).await {
                 Ok(data) => return Ok(Some((data, raw))),
                 Err(DirectoryError::Cancelled) => return Err(DirectoryError::Cancelled),
                 Err(error) => {
@@ -414,7 +419,7 @@ impl DirectoryDownloader {
                 })
                 .unwrap_or_else(|| format!("https://{host}{CDN_PATH}"));
             pending.push(async move {
-                let result = fetch(http, &url, &race, validate).await;
+                let result = fetch(http, &url, RESPONSE_TIMEOUT, &race, validate).await;
                 (url, result)
             });
         }
@@ -434,13 +439,14 @@ impl DirectoryDownloader {
 async fn fetch<T, F: Fn(&[u8]) -> Result<T, DirectoryError>>(
     http: &dyn CatalogueHttp,
     url: &str,
+    limit: Duration,
     cancel: &CancellationToken,
     validate: &F,
 ) -> Result<T, DirectoryError> {
     let bytes = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(DirectoryError::Cancelled),
-        result = tokio::time::timeout(RESPONSE_TIMEOUT, http.get(url, cancel)) => result.map_err(|_| DirectoryError::Timeout)??,
+        result = tokio::time::timeout(limit, http.get(url, cancel)) => result.map_err(|_| DirectoryError::Timeout)??,
     };
     if bytes.len() > response_limit(url) {
         return Err(DirectoryError::SizeLimit);
