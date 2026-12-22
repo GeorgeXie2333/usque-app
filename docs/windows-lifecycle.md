@@ -179,6 +179,14 @@ Missing resources require protected replacement or explicit disconnect. When
 no Engine remains, normal recovery restores network state, changes back to
 demand start and exits.
 
+Each packet session also owns dynamic WFP filters for TCP and UDP port 53,
+including when Kill Switch is off. Loopback, the exact Wintun interface
+and validated per-socket Engine grants take priority over the physical DNS
+block. LAN exclusions cannot override it. Both physical families are covered
+even with a single-family exit. Startup requires the Base Filtering Engine.
+The dynamic session closes after packet shutdown or on Agent process death.
+It does not turn on a persistent Kill Switch or classify encrypted web traffic.
+
 The ordinary and replacement WFP providers identify the same Windows
 service that owns the recovery journal. A provider or sublayer already
 using a reserved key must match the expected ownership and attributes.

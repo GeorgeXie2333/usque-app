@@ -3344,6 +3344,8 @@ mod tests {
             *backend.applied.lock().await,
             [
                 MutationKind::WintunAdapter,
+                #[cfg(windows)]
+                MutationKind::WfpMetadata,
                 MutationKind::EndpointBypass,
                 MutationKind::KillSwitch
             ]
@@ -4292,6 +4294,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn numeric_tunnel_without_kill_switch_still_owns_packet_policy_metadata() {
+        let backend = Arc::new(MockBackend::default());
+        let (_directory, coordinator) = coordinator(Arc::clone(&backend));
+        let operation = Uuid::new_v4();
+        let owner = caller();
+        let mut requested = plan();
+        requested.kill_switch = false;
+        coordinator
+            .prepare_legacy_fixture(operation, requested, owner.clone())
+            .await
+            .unwrap();
+        coordinator
+            .open_packet_session(operation, MIN_PACKET_RING_CAPACITY, &owner)
+            .await
+            .unwrap();
+        let active = coordinator.commit(operation, &owner).await.unwrap();
+        assert!(
+            active
+                .steps
+                .iter()
+                .any(|s| s.kind == MutationKind::WfpMetadata && s.state == MutationState::Applied)
+        );
+        assert!(
+            active
+                .steps
+                .iter()
+                .all(|s| s.kind != MutationKind::KillSwitch)
+        );
+        coordinator.rollback(operation, &owner).await.unwrap();
+        let restored = backend.restored.lock().await;
+        assert_eq!(restored.first(), Some(&MutationKind::PacketSession));
+        assert!(restored.contains(&MutationKind::WfpMetadata));
     }
 
     #[tokio::test]

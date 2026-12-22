@@ -35,13 +35,15 @@ struct BackendInner {
     restricted_removal: Mutex<Option<(Uuid, wintun::AdapterRemovalState)>>,
 }
 
-struct OwnedPump<T> {
+struct OwnedPump<T, Policy = wfp::SessionGuard> {
     session_id: Uuid,
     ring_capacity: u32,
     pump: T,
+    // Drop after the worker joins. A failed stop keeps both resources.
+    _packet_policy: Policy,
 }
 
-impl<T> OwnedPump<T> {
+impl<T, Policy> OwnedPump<T, Policy> {
     fn matches(&self, receipt: &MutationReceipt) -> bool {
         matches!(receipt, MutationReceipt::PacketSession { session_id, ring_capacity }
             if !session_id.is_nil() && *session_id == self.session_id && *ring_capacity == self.ring_capacity)
@@ -899,6 +901,9 @@ fn start_packet_session(
         .as_ref()
         .cloned()
         .ok_or_else(|| backend_error("Wintun adapter is not prepared"))?;
+    let packet_policy =
+        wfp::apply_packet_policy(adapter.verified_luid().map_err(wintun_backend_error)?)
+            .map_err(wfp_backend_error)?;
     let session = adapter
         .start_session(ring_capacity)
         .map_err(|error| backend_error(error.to_string()))?;
@@ -915,6 +920,7 @@ fn start_packet_session(
         session_id,
         ring_capacity,
         pump,
+        _packet_policy: packet_policy,
     });
     Ok(handles)
 }
@@ -1025,8 +1031,8 @@ fn restore_adapter_settings_required(
     )
 }
 
-fn stop_matching_pump<T>(
-    slot: &mut Option<OwnedPump<T>>,
+fn stop_matching_pump<T, Policy>(
+    slot: &mut Option<OwnedPump<T, Policy>>,
     receipt: &MutationReceipt,
     adapter_matches: bool,
     stop: impl FnOnce(&mut T) -> Result<(), BackendError>,
@@ -1233,6 +1239,7 @@ mod tests {
             session_id: id,
             ring_capacity: 131072,
             pump: 42,
+            _packet_policy: (),
         });
         let receipt = |session_id, ring_capacity| MutationReceipt::PacketSession {
             session_id,

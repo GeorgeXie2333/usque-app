@@ -3134,7 +3134,7 @@ fn acquire_egress_permit_for_purpose<Permit>(
         }
         // A chain session guard blocks unpermitted physical traffic even
         // without the persistent Kill Switch.
-        return if plan.kill_switch || plan.vpn_chain {
+        return if plan.kill_switch || plan.vpn_chain || remote.port() == 53 {
             install().map(Some)
         } else {
             Ok(None)
@@ -3164,7 +3164,9 @@ fn acquire_egress_permit_for_purpose<Permit>(
     if phase == RecoveryPhase::Prepared {
         return Err(ServiceError::DirectEgressNotReady);
     }
-    if plan.kill_switch {
+    // An explicit, validated DIRECT DNS request needs its exact Engine and
+    // interface grant even when other physical traffic is unrestricted.
+    if plan.kill_switch || remote.port() == 53 {
         install().map(Some)
     } else {
         Ok(None)
@@ -4559,6 +4561,30 @@ mod tests {
                 )
                 .unwrap(),
                 Some(3)
+            );
+        }
+    }
+
+    #[test]
+    fn direct_dns_needs_an_exact_permit_even_when_the_kill_switch_is_off() {
+        let mut plan = egress_plan();
+        plan.kill_switch = false;
+        for protocol in [6, 17] {
+            let remote = "192.0.2.53:53".parse().unwrap();
+            assert_eq!(
+                acquire_egress_permit(&plan, RecoveryPhase::Active, remote, protocol, || Ok(1))
+                    .unwrap(),
+                Some(1)
+            );
+            assert!(
+                acquire_egress_permit::<()>(
+                    &plan,
+                    RecoveryPhase::Prepared,
+                    remote,
+                    protocol,
+                    || panic!("not connected")
+                )
+                .is_err()
             );
         }
     }

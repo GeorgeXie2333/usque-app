@@ -903,7 +903,7 @@ impl JournalStore {
             if journal
                 .plan
                 .as_ref()
-                .is_some_and(ValidatedTunnelPlan::needs_wfp_metadata)
+                .is_some_and(ValidatedTunnelPlan::needs_endpoint_metadata)
                 || journal
                     .steps
                     .iter()
@@ -1399,6 +1399,10 @@ mod tests {
             sublayer_key: WFP_SUBLAYER_KEY,
         };
         journal.plan.as_mut().unwrap().automatic_endpoint_policy = None;
+        // Numeric Windows sessions require the same owned metadata to
+        // enforce DNS even without an automatic endpoint.
+        assert_eq!(journal.validate().is_ok(), cfg!(windows));
+        journal.plan.as_mut().unwrap().dns_servers.clear();
         assert!(journal.validate().is_err());
     }
 

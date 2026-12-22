@@ -54,8 +54,10 @@ use crate::{journal::MutationReceipt, plan::ValidatedTunnelPlan};
 
 pub mod connection_policy;
 mod guard;
+mod packet_policy;
 mod replacement;
 pub use guard::policy_present;
+pub(super) use packet_policy::apply_packet_policy;
 pub use replacement::{
     acquire_replacement_control_permit, apply_replacement_guard, plan_replacement_guard,
     replacement_guard_present, restore_replacement_guard,
@@ -65,6 +67,10 @@ const PROVIDER_NAME: &str = "Usque Kill Switch";
 const PROVIDER_DESCRIPTION: &str =
     "Persistent fail-closed policy for the active Usque VPN operation";
 const ALLOW_WEIGHT: u8 = 15;
+// Exact interface/application permits precede DNS confinement, which in
+// turn precedes broad physical network exclusions.
+const PACKET_BLOCK_WEIGHT: u8 = 14;
+const BYPASS_WEIGHT: u8 = 13;
 const BLOCK_WEIGHT: u8 = 0;
 const MAX_FILTERS: usize = 256;
 // Stable identities make it possible for an elevated recovery executable to
@@ -428,11 +434,13 @@ fn add_family_rules(
         .copied()
         .filter(|network| family_matches(family, network.addr()))
     {
-        rules.push(permit(
+        let mut bypass = permit(
             family,
             &format!("Bypass {exclusion}"),
             vec![ConditionSpec::RemoteNetwork(exclusion)],
-        ));
+        );
+        bypass.weight = BYPASS_WEIGHT;
+        rules.push(bypass);
     }
 
     add_link_control_rules(rules, family);
