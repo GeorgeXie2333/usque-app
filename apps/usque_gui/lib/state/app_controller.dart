@@ -583,7 +583,7 @@ class AppController extends ChangeNotifier {
   Future<void> acknowledgeRegionNotice() async {
     if (regionNoticeSeen) return;
     try {
-      await _writeOnboardingPreference(
+      await _writePreference(
         (preferences) => preferences.setBool(_regionNoticeKey, true),
       );
     } on Object {
@@ -596,7 +596,7 @@ class AppController extends ChangeNotifier {
     if (recent.isNotEmpty && recent.first == code) return;
     final next = [code, ...recent.where((c) => c != code)].take(5).toList();
     try {
-      await _writeOnboardingPreference(
+      await _writePreference(
         (preferences) => preferences.setStringList(_recentRegionsKey, next),
       );
     } on Object {
@@ -617,7 +617,7 @@ class AppController extends ChangeNotifier {
   Future<void> rememberRegionSetup() async {
     if (regionSetupComplete) return;
     try {
-      await _writeOnboardingPreference(
+      await _writePreference(
         (preferences) =>
             preferences.setBool('exit_region_setup_complete', true),
       );
@@ -696,7 +696,7 @@ class AppController extends ChangeNotifier {
   Future<bool>? _initialIdentityRefresh;
   bool _onboardingSubmitting = false;
   Object? _onboardingSubmissionToken;
-  Future<void> _onboardingPreferenceWrites = Future<void>.value();
+  Future<void> _preferenceWrites = Future<void>.value();
 
   bool get requiresOnboardingPermissions =>
       defaultTargetPlatform == TargetPlatform.android;
@@ -1868,7 +1868,7 @@ class AppController extends ChangeNotifier {
               final profile = profiles.firstWhere(
                 (profile) => profile.id == profileId,
               );
-              final savedProfile = await _writeOnboardingPreference(
+              final savedProfile = await _writePreference(
                 (preferences) =>
                     preferences.setString('onboarding_profile_id', profileId),
               );
@@ -1949,7 +1949,7 @@ class AppController extends ChangeNotifier {
             }
             await _refreshProfileCatalog();
             if (_disposed || generation != _dataGeneration || _clearing) return;
-            final saved = await _writeOnboardingPreference(
+            final saved = await _writePreference(
               (preferences) =>
                   onboardingCompletionWriter?.call() ??
                   preferences.setBool('onboarding_complete', true),
@@ -1975,18 +1975,26 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<bool> _writeOnboardingPreference(
+  Future<bool> _writePreference(
     Future<bool> Function(SharedPreferences preferences) write,
   ) {
     final generation = _dataGeneration;
-    final work = _onboardingPreferenceWrites.then((_) async {
+    final work = _preferenceWrites.then((_) async {
       if (_disposed || generation != _dataGeneration || _clearing) return false;
       final preferences = _preferences ??=
           await SharedPreferences.getInstance();
       if (_disposed || generation != _dataGeneration || _clearing) return false;
-      return write(preferences);
+      // SharedPreferences mutates its cache before the platform confirms the
+      // write. Restore it before another queued operation can read a refusal.
+      var saved = false;
+      try {
+        saved = await write(preferences);
+        return saved;
+      } finally {
+        if (!saved) await preferences.reload();
+      }
     });
-    _onboardingPreferenceWrites = work.then<void>(
+    _preferenceWrites = work.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},
     );
@@ -1997,7 +2005,7 @@ class AppController extends ChangeNotifier {
     if (_disposed || _clearing) return false;
     final generation = _dataGeneration;
     try {
-      final saved = await _writeOnboardingPreference(
+      final saved = await _writePreference(
         (preferences) =>
             preferences.setBool('onboarding_terms_accepted', accepted),
       );
@@ -2023,7 +2031,7 @@ class AppController extends ChangeNotifier {
     onboardingStep = step.clamp(0, 3);
     final savedStep = onboardingStep;
     try {
-      final saved = await _writeOnboardingPreference(
+      final saved = await _writePreference(
         (preferences) => preferences.setInt('onboarding_step', savedStep),
       );
       if (_disposed || generation != _dataGeneration || _clearing) return;
@@ -2182,9 +2190,7 @@ class AppController extends ChangeNotifier {
             return false;
           }
           if (!profiles.any((profile) => profile.id == profileId)) {
-            final removed = await _writeOnboardingPreference((
-              preferences,
-            ) async {
+            final removed = await _writePreference((preferences) async {
               return await preferences.remove('onboarding_profile_id') &&
                   await preferences.setInt('onboarding_step', 0);
             });
@@ -2540,7 +2546,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> _disconnectForExit() async {
     _connectionIntent++;
-    await _onboardingPreferenceWrites;
+    await _preferenceWrites;
     await LinuxPreferencesStore.flushPending();
     // Some accepted account writes (for example identity changes) run outside
     // the settings queue. New operations are fenced while these settle.
@@ -3405,7 +3411,7 @@ class AppController extends ChangeNotifier {
       await flushProfileWrites();
       success = await _run(
         () async {
-          await _onboardingPreferenceWrites;
+          await _preferenceWrites;
           await _recentsWork;
           await _engine.clearAllData(confirmed: true);
           activeTunnelHosts = 0;
@@ -3783,23 +3789,37 @@ class AppController extends ChangeNotifier {
     _notifyListeners();
   }
 
-  Future<void> setTheme(ThemePreference value) async {
-    themePreference = value;
+  Future<bool> _saveAppPreference(
+    Future<bool> Function(SharedPreferences preferences) write,
+    VoidCallback apply,
+  ) async {
+    if (_disposed || _clearing || _exitCleanup != null) return false;
+    final generation = _dataGeneration;
+    try {
+      if (!await _writePreference(write)) return false;
+    } on Object {
+      return false;
+    }
+    if (_disposed || generation != _dataGeneration || _clearing) return false;
+    apply();
     _notifyListeners();
-    await _preferences?.setString('theme', value.name);
+    return true;
   }
 
-  Future<void> setLocale(LocalePreference value) async {
-    localePreference = value;
-    _notifyListeners();
-    await _preferences?.setString('locale', value.name);
-  }
+  Future<bool> setTheme(ThemePreference value) => _saveAppPreference(
+    (preferences) => preferences.setString('theme', value.name),
+    () => themePreference = value,
+  );
 
-  Future<void> setUpdateChecks(bool value) async {
-    updateChecksEnabled = value;
-    _notifyListeners();
-    await _preferences?.setBool('update_checks_enabled', value);
-  }
+  Future<bool> setLocale(LocalePreference value) => _saveAppPreference(
+    (preferences) => preferences.setString('locale', value.name),
+    () => localePreference = value,
+  );
+
+  Future<bool> setUpdateChecks(bool value) => _saveAppPreference(
+    (preferences) => preferences.setBool('update_checks_enabled', value),
+    () => updateChecksEnabled = value,
+  );
 
   Object? _perAppSaveToken;
   String? _desktopPerAppRevision;

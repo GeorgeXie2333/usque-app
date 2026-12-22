@@ -62,6 +62,17 @@ class _RetryablePreferences extends InMemorySharedPreferencesStore {
         'flutter.locale': 'english',
       });
   bool fail = true;
+  bool rejectWrites = false;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (rejectWrites) {
+      if (key == 'flutter.theme') throw StateError('Write failed');
+      return false;
+    }
+    return super.setValue(valueType, key, value);
+  }
+
   @override
   Future<Map<String, Object>> getAll() {
     if (fail) return Future.error(const FormatException('Invalid preferences'));
@@ -137,6 +148,49 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     debugDefaultTargetPlatformOverride = null;
   });
+
+  test(
+    'failed app preferences keep the saved values and allow retry',
+    () async {
+      SharedPreferences.resetStatic();
+      final store = _RetryablePreferences()..fail = false;
+      SharedPreferencesStorePlatform.instance = store;
+      final controller = AppController(FakeEngineClient());
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      final preferences = await SharedPreferences.getInstance();
+      store.rejectWrites = true;
+      expect(
+        await Future.wait([
+          controller.setTheme(ThemePreference.dark),
+          controller.setLocale(LocalePreference.simplifiedChinese),
+          controller.setUpdateChecks(true),
+        ]),
+        everyElement(isFalse),
+      );
+      expect(controller.themePreference, ThemePreference.system);
+      expect(controller.localePreference, LocalePreference.english);
+      expect(controller.updateChecksEnabled, isFalse);
+      expect(preferences.getString('theme'), isNull);
+      expect(preferences.getString('locale'), 'english');
+      expect(preferences.getBool('update_checks_enabled'), isFalse);
+
+      store.rejectWrites = false;
+      expect(await controller.setTheme(ThemePreference.dark), isTrue);
+      expect(
+        await controller.setLocale(LocalePreference.simplifiedChinese),
+        isTrue,
+      );
+      expect(await controller.setUpdateChecks(true), isTrue);
+      await preferences.reload();
+      expect(preferences.getString('theme'), 'dark');
+      expect(preferences.getString('locale'), 'simplifiedChinese');
+      expect(preferences.getBool('update_checks_enabled'), isTrue);
+      expect(controller.themePreference, ThemePreference.dark);
+      expect(controller.localePreference, LocalePreference.simplifiedChinese);
+      expect(controller.updateChecksEnabled, isTrue);
+    },
+  );
 
   testWidgets('preference failure leaves a retryable loading window', (
     tester,

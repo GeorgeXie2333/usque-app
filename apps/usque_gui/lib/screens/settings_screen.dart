@@ -32,6 +32,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _savingKillSwitch = false;
   AppController get controller => widget.controller;
 
+  Future<void> _savePreference(Future<bool> result) async {
+    if (await result || !mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(controller.strings.get('operation_failed'))),
+      );
+  }
+
   Future<void> _setKillSwitch(bool value) async {
     if (_savingKillSwitch || controller.networkShortcutsLocked) return;
     setState(() => _savingKillSwitch = true);
@@ -240,7 +249,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           semanticLabel: strings.get('theme'),
                           value: controller.themePreference,
                           values: ThemePreference.values,
-                          onChanged: controller.setTheme,
+                          onChanged: (value) =>
+                              _savePreference(controller.setTheme(value)),
                           labelOf: (value) => strings.get(switch (value) {
                             ThemePreference.system => 'theme_system',
                             ThemePreference.light => 'theme_light',
@@ -258,7 +268,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           semanticLabel: strings.get('language'),
                           value: controller.localePreference,
                           values: LocalePreference.pickerOrder,
-                          onChanged: controller.setLocale,
+                          onChanged: (value) =>
+                              _savePreference(controller.setLocale(value)),
                           labelOf: (value) =>
                               strings.get(value.languageLabelKey),
                         ),
@@ -345,7 +356,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             strings.get('update_startup_description'),
                           ),
                           value: controller.updateChecksEnabled,
-                          onChanged: controller.setUpdateChecks,
+                          onChanged: (value) => _savePreference(
+                            controller.setUpdateChecks(value),
+                          ),
                         ),
                         const SizedBox(height: 6),
                         _UpdateActions(controller: controller),
