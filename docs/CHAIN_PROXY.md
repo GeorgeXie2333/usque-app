@@ -467,7 +467,9 @@ Only DNS, dial, transport-close and connection-timeout failures can advance to
 the next candidate. Authentication, certificate, configuration and unknown fatal
 protocol errors stop immediately. Failed cleanup also stops further attempts.
 The candidate phase has a 120-second budget; each attempt gets at most 35 seconds
-and no more than its share of the remaining budget. Connection and final platform
+and no more than its share of the remaining budget. An endpoint that sends
+nothing back within 10 seconds is given up at once. A new connection reports a
+node it cannot reach [instead of retrying it forever](CONTINUOUS_CONNECTION.md#chosen-chain-node). Connection and final platform
 admission share a 180-second absolute deadline. An established connection never
 switches endpoints automatically after a terminal failure.
 

@@ -339,7 +339,7 @@ impl ControlService {
                 return None;
             }
         }
-        if let Err(error) = self.reconnect_protected_chain(&target, &cancel).await {
+        if let Err(error) = self.reconnect_protected_chain(&target, &cancel, true).await {
             if cancel.is_cancelled() {
                 return None;
             }
@@ -412,7 +412,7 @@ impl ControlService {
             // Linux keeps the immutable bootstrap policy through chain changes.
             // Its durable replacement guard also covers enabling/disabling a
             // chain or changing the final DNS mode without an unprotected gap.
-            if Box::pin(self.reconnect_protected_chain(profile, startup_cancel))
+            if Box::pin(self.reconnect_protected_chain(profile, startup_cancel, false))
                 .await?
                 .is_some()
             {

@@ -3,6 +3,7 @@ use crate::netstack::RuntimePath;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
+use usque_core::vpngate::GateFailureSource;
 use usque_core::vpngate::country::NodeHistory;
 
 fn path() -> RuntimePath {
@@ -315,4 +316,154 @@ async fn cancellation_and_failed_cleanup_never_start_another_node() {
         TransportError::VpnGate(GateFailure::Cleanup)
     ));
     assert_eq!(round.dialed(), [1]);
+}
+
+/// Dials one chosen exit whose attempts take the given time and then fail.
+async fn dial_silent(
+    recovering: bool,
+    round: &Round,
+    attempt: Duration,
+    reason: GateFailure,
+) -> (TransportError, usize, Duration) {
+    let started = Instant::now();
+    let dials = std::cell::Cell::new(0);
+    let error = dial_fixed(
+        recovering,
+        Some(&round.status),
+        round.health.subscribe(),
+        &round.cancel,
+        started + Duration::from_secs(180),
+        || {
+            dials.set(dials.get() + 1);
+            assert_ne!(round.status.borrow().stage, GateStage::Error);
+            async {
+                tokio::time::sleep(attempt).await;
+                round
+                    .status
+                    .send_modify(|s| s.mark_error(reason, Some(GateFailureSource::ProxyNode)));
+                gate(reason)
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+    (error, dials.get(), started.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_connection_reports_an_unreachable_exit_within_its_retry_window() {
+    // Silent, refused at once, and answering without ever finishing.
+    for (attempt, dials, elapsed) in [(10, 2, 21), (0, 16, 15), (35, 1, 35)] {
+        let (error, actual, took) = dial_silent(
+            false,
+            &Round::new(),
+            Duration::from_secs(attempt),
+            GateFailure::Transport,
+        )
+        .await;
+        assert!(matches!(
+            error,
+            TransportError::VpnGate(GateFailure::Unreachable)
+        ));
+        assert!(!error.failure(None, None).retryable);
+        assert_eq!((actual, took), (dials, Duration::from_secs(elapsed)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_exit_that_already_worked_keeps_the_ordinary_retries() {
+    let (error, dials, took) = dial_silent(
+        true,
+        &Round::new(),
+        Duration::from_secs(10),
+        GateFailure::Transport,
+    )
+    .await;
+    // The caller owns the next round of a continuous connection.
+    assert!(error.failure(None, None).retryable);
+    assert!(dials > 10);
+    assert!(took >= Duration::from_secs(180));
+}
+
+#[tokio::test(start_paused = true)]
+async fn used_up_retries_keep_the_proton_cause_and_terminal_reasons_never_repeat() {
+    use usque_core::proton_vpn::{ConnectionFailure, FailureKind};
+    for kind in [FailureKind::Transport, FailureKind::Restricted] {
+        let reason = GateFailure::Proton(ConnectionFailure::new(kind));
+        assert!(reason.retryable());
+        let (error, ..) = dial_silent(false, &Round::new(), Duration::from_secs(20), reason).await;
+        assert_eq!(
+            error.failure(None, None).code,
+            ConnectionFailure::new(kind).failure().code
+        );
+        assert!(!error.failure(None, None).retryable);
+    }
+    for reason in [
+        GateFailure::Authentication,
+        GateFailure::Certificate,
+        GateFailure::Cleanup,
+    ] {
+        let (error, dials, _) =
+            dial_silent(false, &Round::new(), Duration::from_secs(1), reason).await;
+        assert!(matches!(error, TransportError::VpnGate(actual) if actual == reason));
+        assert_eq!(dials, 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn time_without_warp_never_counts_against_a_chosen_exit() {
+    let round = Round::new();
+    let dials = std::cell::Cell::new(0);
+    let started = Instant::now();
+    let error = dial_fixed(
+        false,
+        Some(&round.status),
+        round.health.subscribe(),
+        &round.cancel,
+        started + Duration::from_secs(180),
+        || {
+            dials.set(dials.get() + 1);
+            let dial = dials.get();
+            let round = &round;
+            async move {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                if dial <= 3 {
+                    // WARP reconnected while the exit was being dialed.
+                    round.health.send_replace(connected(dial));
+                }
+                gate(GateFailure::Transport)
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        TransportError::VpnGate(GateFailure::Unreachable)
+    ));
+    assert_eq!(dials.get(), 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_chosen_exit_starts_no_further_attempt() {
+    let round = Round::new();
+    let dials = std::cell::Cell::new(0);
+    let dial = dial_fixed::<(), _, _>(
+        false,
+        None,
+        round.health.subscribe(),
+        &round.cancel,
+        Instant::now() + Duration::from_secs(180),
+        || {
+            dials.set(dials.get() + 1);
+            async { Err(failed(GateFailure::Transport)) }
+        },
+    );
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        round.cancel.cancel();
+    };
+    let (result, ()) = tokio::join!(dial, stop);
+    assert!(matches!(result, Err(TransportError::TunnelClosed)));
+    assert_eq!(dials.get(), 1);
 }

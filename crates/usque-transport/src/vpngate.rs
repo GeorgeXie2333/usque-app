@@ -47,6 +47,10 @@ fn connected_warp() -> RuntimeHealth {
 static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const AUTHENTICATION_RETRIES: u8 = 1;
 const WARP_WIREGUARD_TIMEOUTS: [u64; 6] = [3, 4, 5, 5, 5, 5];
+/// How long a node may stay completely silent. Every protocol repeats its
+/// first packet in this period, while a node that has answered keeps the
+/// whole budget of its attempt.
+const FIRST_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn warp_stage(health: &RuntimeHealth) -> &'static str {
     match health {
@@ -165,6 +169,25 @@ where
             result => return result,
         }
     }
+}
+
+/// Waits for a started node. One that never answers is given up early, so the
+/// remaining budget goes to another attempt instead of to silence.
+async fn until_ready(
+    mut ready: oneshot::Receiver<Startup>,
+    mut reply: watch::Receiver<bool>,
+    deadline: Instant,
+) -> Result<Result<Startup, oneshot::error::RecvError>, tokio::time::error::Elapsed> {
+    let first_reply = deadline.min(Instant::now() + FIRST_REPLY_TIMEOUT);
+    tokio::select! {
+        biased;
+        result = &mut ready => return Ok(result),
+        answered = tokio::time::timeout_at(first_reply, async {
+            // A closed channel means the worker ended, and `ready` says why.
+            let _ = reply.wait_for(|replied| *replied).await;
+        }) => answered?,
+    }
+    tokio::time::timeout_at(deadline, ready).await
 }
 
 // Cancellation covers the whole operation, including awaits inside a selected
@@ -634,6 +657,7 @@ impl GateDriver {
             None => (None, None),
         };
         let native_input = native.input();
+        let (replied, reply) = watch::channel(false);
         #[cfg(feature = "wireguard")]
         let (proton_recovery, proton_requests) = tokio::sync::mpsc::channel(1);
         let diagnostic_id = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -642,6 +666,7 @@ impl GateDriver {
             connection_deadline,
             startup_attempt,
             node,
+            replied,
             native,
             transport_output,
             ip_output,
@@ -709,7 +734,7 @@ impl GateDriver {
                 }
                 return Err(TransportError::TunnelClosed);
             }
-            result = tokio::time::timeout_at(deadline, ready_rx) => result,
+            result = until_ready(ready_rx, reply, deadline) => result,
         };
         match result {
             Ok(Ok(Ok((runtime, network)))) => {
@@ -880,6 +905,8 @@ struct Actor {
     connection_deadline: Instant,
     startup_attempt: StartupAttempt,
     node: Option<CountryNode>,
+    /// Set by the first packet the node sends back.
+    replied: watch::Sender<bool>,
     native: Session,
     transport_output: EventStream,
     ip_output: EventStream,
@@ -1157,6 +1184,11 @@ impl Actor {
                 // The C ABI supplies library enum labels only, never free-form
                 // peer info, certificate subjects, endpoints or configuration.
                 tracing::info!(gate_event = %name, error, fatal, "VPN Gate protocol event");
+                // OpenVPN reports CONNECTING for the first packet it receives,
+                // and WireGuard CONNECTED for the handshake response.
+                if matches!(name.as_str(), "CONNECTING" | "CONNECTED") {
+                    self.replied.send_replace(true);
+                }
                 if name == "CONNECTED" {
                     let network = self.network.clone().ok_or(GateFailure::Configuration)?;
                     if !matches!(
@@ -1897,6 +1929,32 @@ mod tests {
             node.lost(&status.borrow());
             assert_eq!(node.history.recently_failed(ip), blamed, "{warp}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_node_that_answers_keeps_its_whole_budget() {
+        for (answers, seconds) in [(false, 10), (true, 35)] {
+            let started = Instant::now();
+            let (_ready, waiting) = oneshot::channel();
+            let (replied, reply) = watch::channel(false);
+            let answer = async {
+                tokio::time::sleep(Duration::from_secs(9)).await;
+                replied.send_replace(answers);
+            };
+            let (result, ()) = tokio::join!(
+                until_ready(waiting, reply, started + Duration::from_secs(35)),
+                answer
+            );
+            assert!(result.is_err());
+            assert_eq!(started.elapsed(), Duration::from_secs(seconds));
+        }
+        // A worker that ends reports its reason at once.
+        let (ready, waiting) = oneshot::channel();
+        let (replied, reply) = watch::channel(false);
+        drop(replied);
+        assert!(ready.send(Err(GateFailure::Authentication)).is_ok());
+        let result = until_ready(waiting, reply, Instant::now() + Duration::from_secs(35)).await;
+        assert!(matches!(result, Ok(Ok(Err(GateFailure::Authentication)))));
     }
 
     #[tokio::test(start_paused = true)]

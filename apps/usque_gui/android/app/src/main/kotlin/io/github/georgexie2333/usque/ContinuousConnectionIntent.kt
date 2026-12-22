@@ -20,6 +20,12 @@ internal object ContinuousConnectionIntent {
         current: String?,
     ): String = JSONObject(requested).put("continuous", continuous(requested, current)).toString()
 
+    /** Only a restart of the exit that already connected may retry it without a limit. */
+    fun native(
+        profile: String,
+        recovering: Boolean,
+    ): String = if (recovering) JSONObject(profile).put("recovering", true).toString() else profile
+
     fun ready(
         phase: String,
         nativeActive: Boolean,

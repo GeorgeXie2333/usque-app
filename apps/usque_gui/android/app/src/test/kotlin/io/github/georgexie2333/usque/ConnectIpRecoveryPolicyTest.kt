@@ -210,6 +210,7 @@ class ConnectIpRecoveryPolicyTest {
                 "address_changed",
                 "cleanup",
                 "no_nodes",
+                "unreachable",
                 "unknown",
                 "",
                 "TRANSPORT",

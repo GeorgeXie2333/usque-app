@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/core/app_strings.dart';
 import 'package:usque/core/chain_exit_presentation.dart';
+import 'package:usque/core/chain_strings.dart';
 import 'package:usque/core/user_facing_errors.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/services/control_codec.dart';
@@ -203,6 +204,26 @@ void main() {
         s.get(key),
       );
     }
+  });
+
+  test('a node that never connected is named instead of WARP', () {
+    final s = AppStrings(LocalePreference.english);
+    expect(
+      userFacingConnectionFailure(
+        s,
+        const EngineSnapshot(
+          phase: ConnectionPhase.error,
+          errorCode: 'PACKET_RECEIVE_FAILED',
+          chainExit: ChainExitStatus(
+            stage: 'error',
+            failure: 'unreachable',
+            failureSource: 'proxy_node',
+            warpStage: 'disconnected',
+          ),
+        ),
+      ),
+      s.chain('node_error'),
+    );
   });
 
   testWidgets('the first chain exit explains the node operator once', (

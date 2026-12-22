@@ -154,6 +154,7 @@ internal object VpnGateFields {
                         "cleanup",
                         "no_nodes",
                         "directory_unavailable",
+                        "unreachable",
                     )
             }
         }

@@ -24,6 +24,10 @@ pub struct ConnectionFailure {
     pub kind: FailureKind,
     pub code: Option<u32>,
     pub http_status: Option<u16>,
+    /// The retries of a new connection are used up, so only the user may
+    /// start another one. The kind still names the original cause.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exhausted: bool,
 }
 impl ConnectionFailure {
     pub const fn new(kind: FailureKind) -> Self {
@@ -31,6 +35,7 @@ impl ConnectionFailure {
             kind,
             code: None,
             http_status: None,
+            exhausted: false,
         }
     }
     pub const fn agent(code: u32) -> Self {
@@ -47,13 +52,21 @@ impl ConnectionFailure {
             kind,
             code: Some(code),
             http_status: None,
+            exhausted: false,
         }
     }
     pub const fn retryable(self) -> bool {
-        matches!(
-            self.kind,
-            FailureKind::Transport | FailureKind::Restricted | FailureKind::Reconnect
-        )
+        !self.exhausted
+            && matches!(
+                self.kind,
+                FailureKind::Transport | FailureKind::Restricted | FailureKind::Reconnect
+            )
+    }
+    pub const fn exhausted(self) -> Self {
+        Self {
+            exhausted: true,
+            ..self
+        }
     }
     pub fn failure(self) -> TransportFailure {
         use TransportFailureCode as Code;
@@ -121,6 +134,20 @@ mod tests {
             );
             assert!(!failure.fallback_allowed);
             assert!(!failure.remediation_key.contains("identity"));
+        }
+        let used_up = ConnectionFailure::new(FailureKind::Transport).exhausted();
+        assert!(!used_up.retryable() && !used_up.failure().retryable);
+        assert_eq!(
+            used_up.failure().code,
+            TransportFailureCode::ProtonTransportFailed
+        );
+        for reason in [used_up, ConnectionFailure::new(FailureKind::Transport)] {
+            let wire = serde_json::to_string(&reason).unwrap();
+            assert_eq!(wire.contains("exhausted"), reason.exhausted);
+            assert_eq!(
+                serde_json::from_str::<ConnectionFailure>(&wire).unwrap(),
+                reason
+            );
         }
         for private in [
             "proton agent uid",

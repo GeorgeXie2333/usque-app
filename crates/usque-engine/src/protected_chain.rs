@@ -126,16 +126,18 @@ impl ControlService {
             .await
             .map(Some);
         }
-        Box::pin(self.reconnect_protected_chain(&target, cancellation)).await
+        Box::pin(self.reconnect_protected_chain(&target, cancellation, false)).await
     }
 
     /// Called with the lifecycle lock. Returns None only when this operation is
-    /// outside the existing protected HTTP/SOCKS VPN boundary.
+    /// outside the existing protected HTTP/SOCKS VPN boundary. `recovering`
+    /// restores an established session, whose exit may take any time to return.
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) async fn reconnect_protected_chain(
         &self,
         target: &Profile,
         cancellation: &tokio_util::sync::CancellationToken,
+        recovering: bool,
     ) -> Result<Option<usque_core::ConnectionSnapshot>, ControlServiceError> {
         let previous = self
             .data_plane
@@ -255,6 +257,7 @@ impl ControlService {
         };
         let gate = usque_transport::VpnGateStart {
             continuous: self.continuous_enabled().await,
+            recovering,
             selected,
             status: Some(self.gate_status.clone()),
             cancellation: cancellation.clone(),

@@ -789,7 +789,7 @@ impl ControlService {
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 {
                     let cancellation = self.gate_startup_cancel.lock().await.clone();
-                    if Box::pin(self.reconnect_protected_chain(target, &cancellation))
+                    if Box::pin(self.reconnect_protected_chain(target, &cancellation, false))
                         .await?
                         .is_some()
                     {

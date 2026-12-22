@@ -165,6 +165,9 @@ class UsqueVpnService : VpnService() {
     private var confirmedSettingsProfile: String? = null
     private val accountHandoff = ProtectedAccountHandoff()
     private val establishedTunProtection = EstablishedTunProtection()
+
+    /** The profile this connection last ran with. Main thread only. */
+    private var connectedProfileJson: String? = null
     private val settingsPath: String
         get() = File(noBackupFilesDir, "usque_config/profiles-v2.json").absolutePath
     private val activeMode = AtomicReference<String?>(null)
@@ -839,6 +842,9 @@ class UsqueVpnService : VpnService() {
             }
         val desired = if (newSession) profileJson else desiredProfileJson
         val automaticRecovery = serviceRestart || networkRecovery
+        if (!networkRecovery) connectedProfileJson = null
+        // A restarted process cannot tell whether its exit worked before.
+        val recovering = serviceRestart || connectedProfileJson == profileJson
         if (!admitConnection(profileJson, recoveryProfile, desired, newSession, automaticRecovery)) {
             if (serviceRestart) {
                 acknowledgeForegroundStart()
@@ -976,7 +982,7 @@ class UsqueVpnService : VpnService() {
                 // Only a fresh user intent may reselect a Proton node. Network
                 // recovery and settings restarts retain the process-local pin.
                 if (newSession) NativeEngine.resetExitSelection()
-                startConnection(generation, profileJson, networkRecovery)
+                startConnection(generation, profileJson, networkRecovery, recovering)
             } catch (error: Exception) {
                 fail(
                     generation,
@@ -1607,7 +1613,8 @@ class UsqueVpnService : VpnService() {
     private fun startConnection(
         generation: Long,
         profileJson: String,
-        networkRecovery: Boolean = false,
+        networkRecovery: Boolean,
+        recovering: Boolean,
     ) {
         if (!NativeEngine.isReady()) {
             fail(generation, "The Rust data channel is unavailable; no VPN interface was created.")
@@ -1622,7 +1629,7 @@ class UsqueVpnService : VpnService() {
             }
         activeMode.set(if (tunnelEnabled) "vpn" else "socks5")
         if (!tunnelEnabled) {
-            startProxyConnection(generation, profileJson)
+            startProxyConnection(generation, profileJson, recovering)
             return
         }
         val permissionRequired =
@@ -1743,12 +1750,13 @@ class UsqueVpnService : VpnService() {
             val proxyPassword = loadProxyPassword(profile.id, profileJson)
             val startResult =
                 try {
+                    val nativeProfile = ContinuousConnectionIntent.native(profileJson, recovering)
                     if (profile.vpnGateEnabled) {
-                        NativeEngine.startProxy(profileJson, secret, proxyPassword, this)
+                        NativeEngine.startProxy(nativeProfile, secret, proxyPassword, this)
                     } else {
                         NativeEngine.start(
                             descriptor.fd,
-                            profileJson,
+                            nativeProfile,
                             secret,
                             proxyPassword,
                             this,
@@ -1838,6 +1846,7 @@ class UsqueVpnService : VpnService() {
     private fun startProxyConnection(
         generation: Long,
         profileJson: String,
+        recovering: Boolean,
     ) {
         val profileId =
             try {
@@ -1873,7 +1882,12 @@ class UsqueVpnService : VpnService() {
             val proxyPassword = loadProxyPassword(profileId, profileJson)
             val result =
                 try {
-                    NativeEngine.startProxy(profileJson, secret, proxyPassword, this)
+                    NativeEngine.startProxy(
+                        ContinuousConnectionIntent.native(profileJson, recovering),
+                        secret,
+                        proxyPassword,
+                        this,
+                    )
                 } finally {
                     proxyPassword.fill(0)
                 }
@@ -3176,6 +3190,7 @@ class UsqueVpnService : VpnService() {
             )
         ) {
             sessionNetworkRecovery.connected()
+            connectedProfileJson = activeProfileJson.get()
             snapshotState.killSwitchEnabled = tunnelEnabled && flags.killSwitch
             if (!tunnelEnabled && accountHandoff.retained) {
                 tunnel.get()?.let { closeOwnedTun(connectionGeneration.get(), it) }

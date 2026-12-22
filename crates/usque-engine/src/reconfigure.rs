@@ -104,7 +104,7 @@ impl ControlService {
             let mut target = applied.clone();
             target.apply_region_transport();
             let cancellation = self.gate_startup_cancel.lock().await.clone();
-            let snapshot = Box::pin(self.reconnect_protected_chain(&target, &cancellation))
+            let snapshot = Box::pin(self.reconnect_protected_chain(&target, &cancellation, false))
                 .await?
                 .ok_or_else(|| {
                     ControlServiceError::InvalidRequest(

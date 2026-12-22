@@ -808,6 +808,7 @@ async fn live_saved_vpngate_handshake_without_tun() {
         Arc::new(GeoDirectPolicy::disabled()),
         VpnGateStart {
             continuous: false,
+            recovering: false,
             selected: Some(selected.into()),
             status: None,
             cancellation,

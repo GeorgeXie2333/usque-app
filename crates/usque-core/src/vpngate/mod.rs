@@ -159,9 +159,20 @@ pub enum GateFailure {
     NoNodes,
     /// No list has been downloaded and it cannot be fetched now.
     DirectoryUnavailable,
+    /// The chosen node did not connect while its startup retries lasted.
+    Unreachable,
     Proton(crate::proton_vpn::ConnectionFailure),
 }
 impl GateFailure {
+    /// The terminal form of a retryable failure, once its retries are used up.
+    pub fn exhausted(self) -> Self {
+        match self {
+            Self::Proton(failure) => Self::Proton(failure.exhausted()),
+            reason if reason.retryable() => Self::Unreachable,
+            reason => reason,
+        }
+    }
+
     pub fn retryable(self) -> bool {
         matches!(
             self,

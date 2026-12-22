@@ -1833,7 +1833,8 @@ fn api_failure_classification_preserves_provider_status_and_never_becomes_warp_a
             GateFailure::Proton(ConnectionFailure {
                 kind: expected,
                 code: Some(code),
-                http_status: Some(status)
+                http_status: Some(status),
+                exhausted: false,
             })
         );
         let public = crate::TransportError::VpnGate(failure).failure(None, None);

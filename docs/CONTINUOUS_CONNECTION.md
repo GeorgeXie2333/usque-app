@@ -6,7 +6,8 @@ stops, or a credential/configuration/protection failure requires user action.
 
 | Default | Value |
 | --- | --- |
-| Retry after a failed round | 1 second, indefinitely |
+| Retry after a failed WARP round | 1 second, indefinitely |
+| Retries of a chosen chain node in a new connection | 1 second apart, started within 15 seconds |
 | Physical event settling | 100 ms |
 | Auto H2 start after H3 | 250 ms |
 | Candidate limits | 14 total; H3 8; H2 10 |
@@ -89,6 +90,26 @@ rebuild measures the same selection again. A failed migration or a lost
 session starts a complete round using the original selection. The ordinary
 one-second retry loop and H2 fallback do not extend a regional round. Exhaustion
 produces a terminal error. An explicit connection request can start again.
+
+## Chosen chain node
+
+A new connection does not wait for a chain node forever. Once WARP is ready, a
+node that sends nothing back for 10 seconds ends the attempt; one that answers
+keeps its 35-second negotiation budget. Another attempt starts only within 15
+seconds of the first, so a silent node fails after about 21 seconds and one
+that refuses connections after about 15. An OpenVPN configuration with several
+endpoints still tries each of them once, and WARP via WireGuard keeps its own
+27-second handshake schedule. The connection then ends with a terminal
+failure (`GateFailure::Unreachable`, or the Proton cause) that names the node, and
+the next attempt is the user's. The same limit applies when a connected session
+switches to another node.
+
+Time without WARP never counts: an interruption restarts the window. A node
+that already worked in this connection has no such limit when the session is
+recovered, because it may come back. This covers Android service recovery and
+protected Linux and macOS sessions with the Kill Switch
+(`VpnGateStart::recovering`). HTTP and SOCKS5 servers follow the same rule: only
+their first successful check removes the limit.
 
 ## VPN Gate country recovery
 

@@ -1720,7 +1720,9 @@ impl TransportError {
                     return failure.failure();
                 }
                 let (code, stage) = match reason {
-                    GateFailure::Transport => (Code::PacketReceiveFailed, Stage::PacketReceive),
+                    GateFailure::Transport | GateFailure::Unreachable => {
+                        (Code::PacketReceiveFailed, Stage::PacketReceive)
+                    }
                     GateFailure::DirectoryUnavailable => {
                         (Code::PacketReceiveFailed, Stage::TunnelStartup)
                     }

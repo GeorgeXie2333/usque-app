@@ -49,6 +49,9 @@ pub struct PreparedTrafficPolicyUpdate {
 #[derive(Default)]
 pub struct VpnGateStart {
     pub continuous: bool,
+    /// The chosen exit already worked in this connection, so a continuous
+    /// start keeps dialing it. A new connection reports failure instead.
+    pub recovering: bool,
     pub selected: Option<GateSelection>,
     pub status: Option<watch::Sender<GateStatus>>,
     /// Cancels startup only; the established OpenVPN worker owns its lifetime.
@@ -519,6 +522,7 @@ impl DataPlaneRuntime {
         policy.start_ads_watcher();
         let VpnGateStart {
             continuous,
+            recovering,
             selected,
             status,
             cancellation,
@@ -658,6 +662,7 @@ impl DataPlaneRuntime {
                     policy.clone(),
                     VpnGateStart {
                         continuous,
+                        recovering,
                         selected: Some(selected.clone()),
                         status: status.clone(),
                         cancellation: cancellation.clone(),
@@ -743,6 +748,7 @@ impl DataPlaneRuntime {
     ) -> Result<(), TransportError> {
         let VpnGateStart {
             continuous,
+            recovering,
             selected,
             status,
             cancellation,
@@ -808,24 +814,42 @@ impl DataPlaneRuntime {
                 crate::vpngate::node_progress(s, &health, GateStage::ConnectingServer)
             });
         }
+        let warp = self.warp_internal_network();
+        let telemetry = self.underlay_monitor().network_quality_telemetry();
         if let Some(usque_core::chain_exit::ValidatedProfile::Proxy(config)) =
             prepared.custom.as_deref()
         {
             let network = proxy_exit_network(profile, &self.warp_network, config);
-            let mut frontend = L4Runtime::start_proxy(
-                profile,
-                &prepared,
-                self.warp_internal_network(),
-                self.underlay_monitor().network_quality_telemetry(),
-                &network,
-                protector,
-                policy,
-                status,
-                &cancellation,
-                connection_deadline,
-                continuous,
-            )
-            .await?;
+            let start = || {
+                L4Runtime::start_proxy(
+                    profile,
+                    &prepared,
+                    warp.clone(),
+                    telemetry.clone(),
+                    &network,
+                    protector.clone(),
+                    policy.clone(),
+                    status.clone(),
+                    &cancellation,
+                    connection_deadline,
+                    continuous.then_some(recovering),
+                )
+            };
+            // A continuous proxy serves its listeners before WARP is ready and
+            // checks the server itself.
+            let mut frontend = if continuous {
+                start().await?
+            } else {
+                crate::gate_selection::dial_fixed(
+                    recovering,
+                    status.as_ref(),
+                    warp.health(),
+                    &cancellation,
+                    connection_deadline,
+                    start,
+                )
+                .await?
+            };
             if cancellation.is_cancelled() {
                 frontend.shutdown().await;
                 return Err(TransportError::TunnelClosed);
@@ -848,14 +872,31 @@ impl DataPlaneRuntime {
             self.final_blocked = false;
             return Ok(());
         }
-        let mut prepared = prepared;
-        let dialed = crate::vpngate::GateDriver::start(
-            &mut prepared,
-            self.warp_internal_network(),
-            self.underlay_monitor().network_quality_telemetry(),
-            crate::vpngate::GatePurpose::Chain(status.clone()),
+        let (prepared, dialed) = crate::gate_selection::dial_fixed(
+            recovering,
+            status.as_ref(),
+            warp.health(),
             &cancellation,
             connection_deadline,
+            || {
+                let mut prepared = prepared.clone();
+                let warp = warp.clone();
+                let telemetry = telemetry.clone();
+                let purpose = crate::vpngate::GatePurpose::Chain(status.clone());
+                let cancellation = &cancellation;
+                async move {
+                    let dialed = crate::vpngate::GateDriver::start(
+                        &mut prepared,
+                        warp,
+                        telemetry,
+                        purpose,
+                        cancellation,
+                        connection_deadline,
+                    )
+                    .await?;
+                    Ok((prepared, dialed))
+                }
+            },
         )
         .await?;
         self.admit_gate(
@@ -1057,6 +1098,7 @@ impl DataPlaneRuntime {
                         policy,
                         VpnGateStart {
                             continuous: false,
+                            recovering: false,
                             selected: Some(selected),
                             status: Some(status.clone()),
                             cancellation: cancellation.clone(),

@@ -65,8 +65,9 @@ current list:
   users spread over its servers. Servers without a usable result follow.
   Servers whose latest test failed are not used.
 - Each public IP is used once. The L4 data plane skips UDP servers.
-- A server gets one attempt of up to 15 seconds. If it cannot connect, or
-  rejects authentication, the next server is tried without repeating the first.
+- A server gets one attempt of up to 15 seconds, or 10 if it never answers. If
+  it cannot connect, or rejects authentication, the next server is tried without
+  repeating the first.
   A round tries up to eight servers.
 - Once WARP is connected, a list older than three hours, or one without a usable
   server, is refreshed through WARP first, for up to 20 seconds. If that fails,
@@ -327,7 +328,8 @@ at most five seconds. A timeout is reported as a pending worker: the worker
 retains its native allocation until it exits, while its caller-owned transport
 and final traffic admission are closed. This does not claim the native thread
 was forcibly terminated. Each connection attempt has a 35-second negotiation
-deadline, separate from the bounded shutdown wait.
+deadline, separate from the bounded shutdown wait, and ends after 10 seconds if
+the server never answers.
 
 After the desktop service finishes platform cleanup or records its recovery
 failure, Engine runtime shutdown waits at most another five seconds for pending
@@ -380,7 +382,9 @@ The existing WARP session is reused. Each rejected OpenVPN worker and its WARP
 stream or socket must finish stopping before the next attempt starts; a pending worker
 prevents a retry. The UI keeps showing connection setup without an intermediate
 authentication error, retry indicator or reconnect count. Cancelling setup
-also cancels these attempts. A second authentication failure, any certificate or
+also cancels these attempts. A server that cannot be reached is dialed again only
+[for a short time](CONTINUOUS_CONNECTION.md#chosen-chain-node) before the
+connection fails. A second authentication failure, any certificate or
 configuration failure, or an established-session authentication failure follows
 the normal terminal disconnect path. Diagnostic logs retain only the internal
 retry number and library event labels, not authentication contents.

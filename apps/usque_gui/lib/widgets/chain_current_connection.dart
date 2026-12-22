@@ -256,11 +256,17 @@ class ChainCurrentConnection extends StatelessWidget {
                 message:
                     protonGateFailure(strings, failure) ??
                     gateDirectoryFailure(strings, failure) ??
-                    (failure == 'authentication'
-                        ? strings.chain('authentication_failed')
-                        : strings
-                              .chain('failure_reason')
-                              .replaceAll('{reason}', reason(failure))),
+                    switch (failure) {
+                      'authentication' => strings.chain(
+                        'authentication_failed',
+                      ),
+                      // Its retries are used up, so say what to do instead.
+                      'unreachable' => strings.chain('node_error'),
+                      _ =>
+                        strings
+                            .chain('failure_reason')
+                            .replaceAll('{reason}', reason(failure)),
+                    },
                 danger: true,
               ),
             ),

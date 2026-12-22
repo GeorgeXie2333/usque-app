@@ -119,7 +119,7 @@ struct EngineHandle {
 
 pub(super) fn start(
     tun_file_descriptor: i32,
-    continuous: bool,
+    mode: super::StartMode,
     profile: Profile,
     identity: WarpIdentity,
     geo_cache_dir: PathBuf,
@@ -128,7 +128,7 @@ pub(super) fn start(
     spawn_runtime(
         "usque-vpn",
         Some(tun_file_descriptor),
-        continuous,
+        mode,
         profile,
         identity,
         geo_cache_dir,
@@ -137,7 +137,7 @@ pub(super) fn start(
 }
 
 pub(super) fn start_proxy(
-    continuous: bool,
+    mode: super::StartMode,
     profile: Profile,
     identity: WarpIdentity,
     geo_cache_dir: PathBuf,
@@ -146,7 +146,7 @@ pub(super) fn start_proxy(
     spawn_runtime(
         "usque-proxy",
         None,
-        continuous,
+        mode,
         profile,
         identity,
         geo_cache_dir,
@@ -156,12 +156,12 @@ pub(super) fn start_proxy(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "startup carries the continuous command flag alongside the owned native inputs"
+    reason = "startup carries the requested start mode alongside the owned native inputs"
 )]
 fn spawn_runtime(
     thread_name: &str,
     tun_file_descriptor: Option<i32>,
-    continuous: bool,
+    mode: super::StartMode,
     profile: Profile,
     identity: WarpIdentity,
     geo_cache_dir: PathBuf,
@@ -170,7 +170,7 @@ fn spawn_runtime(
     let mut profile = profile;
     profile.apply_region_transport();
     let connection_deadline =
-        Arc::new(Mutex::new((!continuous).then(|| {
+        Arc::new(Mutex::new((!mode.continuous).then(|| {
             Instant::now() + usque_core::endpoint_connection_budget(&profile)
         })));
     clear_last_start_error();
@@ -286,7 +286,7 @@ fn spawn_runtime(
                 }
             };
             runtime.block_on(run(
-                continuous,
+                mode,
                 tun,
                 profile,
                 tls_identity,
@@ -316,7 +316,7 @@ fn spawn_runtime(
         thread: Arc::new(Mutex::new(Some(thread))),
     });
     drop(slot);
-    if continuous {
+    if mode.continuous {
         return START_OK;
     }
 
@@ -589,7 +589,7 @@ fn last_start_error() -> Option<NativeSnapshot> {
     reason = "session startup owns optional TUN, profile, identity, protector, pin refresh, cancellation, status, start handshake, and reconfigure commands"
 )]
 async fn run(
-    continuous: bool,
+    mode: super::StartMode,
     tun: Option<OwnedFd>,
     profile: Profile,
     identity: MasqueTlsIdentity,
@@ -676,7 +676,8 @@ async fn run(
             Some(pin_refresher),
             geo_policy,
             usque_transport::VpnGateStart {
-                continuous,
+                continuous: mode.continuous,
+                recovering: mode.recovering,
                 selected: selected_gate,
                 status: Some(gate_tx.clone()),
                 cancellation: cancellation.clone(),

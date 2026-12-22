@@ -3226,6 +3226,7 @@ impl ControlService {
                     Arc::new(geo_policy.clone()),
                     usque_transport::VpnGateStart {
                         continuous,
+                        recovering: false,
                         selected: selected_gate,
                         status: Some(self.gate_status.clone()),
                         cancellation: startup_cancel.clone(),
@@ -3271,6 +3272,7 @@ impl ControlService {
                     Arc::new(geo_policy.clone()),
                     usque_transport::VpnGateStart {
                         continuous,
+                        recovering: false,
                         selected: selected_gate,
                         status: Some(self.gate_status.clone()),
                         cancellation: startup_cancel.clone(),
@@ -3334,6 +3336,7 @@ impl ControlService {
                             lost_fence: None,
                             gate: usque_transport::VpnGateStart {
                                 continuous,
+                                recovering: false,
                                 selected: selected_gate,
                                 status: Some(self.gate_status.clone()),
                                 cancellation: startup_cancel.clone(),
@@ -3409,6 +3412,7 @@ impl ControlService {
                 Arc::new(geo_policy),
                 usque_transport::VpnGateStart {
                     continuous,
+                    recovering: false,
                     selected: selected_gate,
                     status: Some(self.gate_status.clone()),
                     cancellation: startup_cancel.clone(),

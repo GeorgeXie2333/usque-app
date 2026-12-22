@@ -254,7 +254,9 @@ fall back to a WARP-only exit.
 
 Connection errors name Proton separately from WARP. A temporarily restricted
 server stays in connecting with business traffic blocked; if it does not recover
-within the connection budget, choose another server or retry. Expired client
+within the connection budget, choose another server or retry. A server that never
+answers fails [after about 21 seconds](CONTINUOUS_CONNECTION.md#chosen-chain-node)
+in a new connection. Expired client
 certificates are renewed automatically. Revoked certificates or invalid
 signatures trigger one new tunnel key and a complete inner WireGuard restart.
 Repeated key recovery within five minutes stops with the original Proton error.

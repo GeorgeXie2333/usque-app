@@ -100,7 +100,7 @@ class VpnGateFieldsTest {
 
     @Test
     fun countryFailuresReachTheInterface() {
-        for (reason in listOf("no_nodes", "directory_unavailable")) {
+        for (reason in listOf("no_nodes", "directory_unavailable", "unreachable")) {
             assertEquals(reason, VpnGateFields.status(JSONObject().put("failure", reason))!!["failure"])
         }
         assertNull(VpnGateFields.status(JSONObject().put("failure", "private"))!!["failure"])

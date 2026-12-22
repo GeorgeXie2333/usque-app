@@ -990,7 +990,8 @@ impl ControlService {
                 .update_safety_state(KillSwitchState::NotApplicable, LockdownState::NotSupported);
             return Ok(None);
         }
-        self.reconnect_protected_chain(&profile, cancellation).await
+        self.reconnect_protected_chain(&profile, cancellation, false)
+            .await
     }
 
     /// Invoked by the lifecycle supervisor under mutation_lock. Reuse only
@@ -1030,7 +1031,7 @@ impl ControlService {
             }
             Ok(ResumeReadiness::Ready) => {
                 tracing::info!("macOS physical network returned; resuming retained TUN");
-                match self.reconnect_protected_chain(&target, &cancel).await {
+                match self.reconnect_protected_chain(&target, &cancel, true).await {
                     Ok(Some(_)) => return,
                     Ok(None) => error("macos_tun_owner_changed"),
                     Err(failure) => failure,
@@ -1067,6 +1068,7 @@ impl ControlService {
         &self,
         target: &Profile,
         cancellation: &CancellationToken,
+        recovering: bool,
     ) -> Result<Option<usque_core::ConnectionSnapshot>, ControlServiceError> {
         if !target.frontends.tunnel || !self.has_macos_tun_owner().await {
             return Ok(None);
@@ -1123,6 +1125,7 @@ impl ControlService {
                             policy,
                             usque_transport::VpnGateStart {
                                 continuous,
+                                recovering,
                                 selected,
                                 status: Some(self.gate_status.clone()),
                                 cancellation: cancellation.clone(),

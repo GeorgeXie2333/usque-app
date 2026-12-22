@@ -109,6 +109,7 @@ pub(super) fn gate_failure(failure: &Failure) -> GateFailure {
         kind,
         code: failure.code,
         http_status: failure.status,
+        exhausted: false,
     })
 }
 
@@ -123,6 +124,9 @@ pub(crate) fn scoped(reason: GateFailure) -> GateFailure {
         | GateFailure::Cleanup
         | GateFailure::NoNodes
         | GateFailure::DirectoryUnavailable => FailureKind::Protocol,
+        GateFailure::Unreachable => {
+            return GateFailure::Proton(ConnectionFailure::new(FailureKind::Transport).exhausted());
+        }
     };
     GateFailure::Proton(ConnectionFailure::new(kind))
 }
