@@ -296,8 +296,10 @@ payloads and preview/debug content. AppImage tooling and its runtime are
 needed for packaging. This follows AppImage's
 [oldest-system build guidance](https://docs.appimage.org/reference/best-practices.html).
 
-AppImage uses the host's C++ runtime, graphics drivers, Fontconfig, FreeType
-and Expat. Install these from your distribution if they are missing. GTK 3
+AppImage uses the host's C++ runtime, graphics drivers, Fontconfig, FreeType,
+Expat and GLib (including GIO). This lets desktop modules such as dconf and
+GVfs use the matching system libraries. Install these from your distribution
+if they are missing. GTK 3
 remains bundled for desktops without it. Wayland client, cursor, EGL bridge
 and epoxy libraries have individual fallbacks outside the normal library
 search path, so a missing desktop dependency does not replace the host's

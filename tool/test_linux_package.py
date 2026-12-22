@@ -126,6 +126,11 @@ class LinuxPackageTests(unittest.TestCase):
                 "libfreetype.so.6",
                 "libEGL.so.1",
                 "libgbm.so.1",
+                "libglib-2.0.so.0",
+                "libgobject-2.0.so.0",
+                "libgmodule-2.0.so.0",
+                "libgthread-2.0.so.0",
+                "libgio-2.0.so.0",
             }
             cache = ""
             for name in optional | {"libsecret-1.so.0", "libgtk-3.so.0"}:

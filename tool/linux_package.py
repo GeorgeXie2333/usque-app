@@ -46,6 +46,14 @@ HOST_LIBRARIES = frozenset(
         "libfontconfig.so.1",
         "libfreetype.so.6",
         "libexpat.so.1",
+        # The desktop's GIO modules (dconf, GVfs) use symbols from its GLib
+        # build. Loading them with an older private copy can silently select
+        # a file-backed GSettings store instead of the desktop's real proxy.
+        "libglib-2.0.so.0",
+        "libgobject-2.0.so.0",
+        "libgmodule-2.0.so.0",
+        "libgthread-2.0.so.0",
+        "libgio-2.0.so.0",
     }
 )
 # X11-only or non-GTK desktops may not have these. AppRun adds individual
