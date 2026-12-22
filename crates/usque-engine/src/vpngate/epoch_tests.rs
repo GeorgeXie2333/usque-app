@@ -12,6 +12,41 @@ fn fixture() -> (tempfile::TempDir, ControlService) {
     (directory, service)
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+#[tokio::test]
+async fn stop_interrupts_a_pending_handoff_identity_read() {
+    let (_directory, service) = fixture();
+    let id = service.config_snapshot().await.active_profile_id.unwrap();
+    let identity = crate::tests::test_identity(usque_core::IdentityProvider::Consumer, None);
+    service.persist_identity(id, &identity, None).await.unwrap();
+    // Block the metadata lookup without accessing a real keyring.
+    let config = service.config.write().await;
+    let cancel = CancellationToken::new();
+    let read = service.load_handoff_identity(id, &cancel);
+    tokio::pin!(read);
+    tokio::select! {
+        biased;
+        _ = &mut read => panic!("metadata read should be blocked"),
+        () = tokio::task::yield_now() => {}
+    }
+    cancel.cancel();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), read)
+            .await
+            .unwrap(),
+        Err(ControlServiceError::Transport(
+            usque_transport::TransportError::TunnelClosed
+        ))
+    ));
+    drop(config);
+    assert!(
+        service
+            .load_handoff_identity(id, &CancellationToken::new())
+            .await
+            .is_ok()
+    );
+}
+
 fn request(epoch: impl ToString, action: &str) -> v1::VpnGateNodeRequest {
     v1::VpnGateNodeRequest {
         operation_id: uuid::Uuid::new_v4().to_string(),

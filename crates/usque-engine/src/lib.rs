@@ -2023,7 +2023,7 @@ impl ControlService {
         } else if let Some(active) = data_plane.as_ref()
             && let ActiveRuntime::Vpn(runtime) = &active.runtime
         {
-            self.project_linux_active_recovery(runtime.operation_id(), &mut snapshot)
+            self.project_linux_active_recovery(runtime, &mut snapshot)
                 .await;
         }
         #[cfg(target_os = "macos")]
@@ -3170,6 +3170,16 @@ impl ControlService {
         drop(startup_lock);
         #[cfg(target_os = "linux")]
         let startup_attempt = linux_runtime::StartupAttempt::default();
+        #[cfg(target_os = "linux")]
+        let _startup_owner = if profile.frontends.tunnel {
+            Some(self.linux_platform.lock().await.track_unpublished([
+                Some(startup_attempt.operation),
+                None,
+                None,
+            ]))
+        } else {
+            None
+        };
         let runtime = if let Some(runtime) = test_runtime {
             runtime
         } else if profile.frontends.tunnel {
@@ -3220,7 +3230,7 @@ impl ControlService {
             #[cfg(target_os = "linux")]
             {
                 let cipher = self.linux_proxy_cipher();
-                match Box::pin(linux_runtime::LinuxVpnRuntime::start(
+                let result = Box::pin(linux_runtime::LinuxVpnRuntime::start(
                     &profile,
                     identity,
                     Arc::clone(&pin_refresher),
@@ -3236,8 +3246,15 @@ impl ControlService {
                     cipher,
                     startup_attempt.clone(),
                 ))
-                .await
-                {
+                .await;
+                if result.is_err() && startup_attempt.cleanup.completed() {
+                    self.linux_platform.lock().await.retire([
+                        Some(startup_attempt.operation),
+                        None,
+                        None,
+                    ]);
+                }
+                match result {
                     Ok(runtime) => ActiveRuntime::Vpn(Box::new(runtime)),
                     Err(_) if startup_cancel.is_cancelled() => {
                         let result = self.disconnect_locked().await;
@@ -3741,11 +3758,10 @@ impl ControlService {
         // The startup owner must finish/retain its platform guard before the
         // serialized teardown runs. Signal it without waiting for that lock.
         self.signal_stop().await;
-        if confirm_cleanup {
-            // Startup can temporarily release mutation_lock while it owns
-            // unpublished proxy preferences. Join that owner before taking
-            // the lock, so Quit cannot acknowledge an empty data_plane while
-            // an earlier start is still able to finish applying preferences.
+        if confirm_cleanup || cfg!(target_os = "linux") {
+            // An unpublished startup may own a Linux Agent transaction or
+            // proxy preferences while mutation_lock is released. Let it
+            // finish rollback or transfer ownership before checking for orphans.
             self.retire_continuous_startup().await;
         }
         self.settings_intent.fetch_add(1, Ordering::SeqCst);

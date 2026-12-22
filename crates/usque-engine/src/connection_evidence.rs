@@ -43,6 +43,9 @@ impl StartupCleanup {
     pub fn pending(&self) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = ("pending", None);
     }
+    pub fn completed(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).0 == "completed"
+    }
     #[cfg(target_os = "linux")]
     pub fn complete(&self, result: &std::io::Result<()>) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = match result {

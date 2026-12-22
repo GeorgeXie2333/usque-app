@@ -6,7 +6,10 @@ use crate::{
 };
 use std::{io, os::fd::OwnedFd, sync::Arc, time::Duration};
 use tokio::{io::unix::AsyncFd, sync::watch};
-use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{AbortOnDropHandle, TaskTracker},
+};
 use usque_core::{Profile, chain_exit::store::ProfileCipher};
 use usque_ipc::agent_v1;
 use usque_transport::{
@@ -77,10 +80,23 @@ pub(crate) fn startup_evidence(
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct StartupAttempt {
+    pub operation: Uuid,
     pub telemetry: usque_transport::ConnectionTelemetry,
     pub cleanup: crate::connection_evidence::StartupCleanup,
+    rollbacks: TaskTracker,
+}
+
+impl Default for StartupAttempt {
+    fn default() -> Self {
+        Self {
+            operation: Uuid::new_v4(),
+            telemetry: Default::default(),
+            cleanup: Default::default(),
+            rollbacks: TaskTracker::new(),
+        }
+    }
 }
 
 impl StartupAttempt {
@@ -96,9 +112,10 @@ impl StartupAttempt {
 async fn bounded_startup<T>(
     cancellation: &CancellationToken,
     deadline: Option<tokio::time::Instant>,
+    rollbacks: TaskTracker,
     startup: impl std::future::Future<Output = io::Result<T>>,
 ) -> io::Result<T> {
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "Linux startup cancelled")),
         result = startup => result,
@@ -108,11 +125,36 @@ async fn bounded_startup<T>(
                 None => std::future::pending().await,
             }
         } => Err(usque_ipc::linux_failure::wrap(agent_v1::LinuxFailureStage::Activation, io::Error::new(io::ErrorKind::TimedOut, "Linux startup timed out"))),
-    }
+    };
+    // Dropping the losing startup future schedules exact-operation rollback.
+    // A successor must not see that still-live operation as an orphan. Keep
+    // cleanup independent of the cancelled transport's token and deadline.
+    rollbacks.close();
+    rollbacks.wait().await;
+    result
+}
+
+// Dropping a spawn_blocking waiter does not stop desktop preference writes.
+// Keep the owner alive until the write finishes. If startup was cancelled,
+// drop the undelivered guard (and restore its transaction) before we drain.
+async fn finish_startup_write<T: Send + 'static>(
+    rollbacks: &TaskTracker,
+    write: impl std::future::Future<Output = io::Result<T>> + Send + 'static,
+) -> io::Result<T> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    rollbacks.spawn(async move {
+        let _ = send.send(write.await);
+    });
+    receive.await.map_err(io::Error::other)?
 }
 
 fn error(value: impl std::fmt::Display) -> io::Error {
     io::Error::other(value.to_string())
+}
+
+pub(crate) struct ReplacementTarget<'a> {
+    operation: Uuid,
+    profile: &'a Profile,
 }
 
 pub(crate) struct LinuxVpnRuntime {
@@ -158,6 +200,7 @@ struct StartupGuard {
     id: Uuid,
     armed: bool,
     cleanup: crate::connection_evidence::StartupCleanup,
+    rollbacks: TaskTracker,
 }
 impl Drop for StartupGuard {
     fn drop(&mut self) {
@@ -166,10 +209,13 @@ impl Drop for StartupGuard {
             let id = self.id;
             let cleanup = self.cleanup.clone();
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    let result = restore_agent_transaction(&agent, id, None).await;
-                    cleanup.complete(&result);
-                });
+                self.rollbacks.spawn_on(
+                    async move {
+                        let result = restore_agent_transaction(&agent, id, None).await;
+                        cleanup.complete(&result);
+                    },
+                    &runtime,
+                );
             }
         }
     }
@@ -218,6 +264,7 @@ impl LinuxVpnRuntime {
         bounded_startup(
             &cancellation,
             deadline,
+            attempt.rollbacks.clone(),
             Self::start_inner(profile, identity, refresher, policy, gate, cipher, attempt),
         )
         .await
@@ -283,12 +330,13 @@ impl LinuxVpnRuntime {
             ))
         })?;
         let mut plan = desktop_tunnel_plan::tunnel_plan(profile, &identity, &registration, true);
-        let operation = Uuid::new_v4();
+        let operation = attempt.operation;
         let mut startup = StartupGuard {
             agent: agent.clone(),
             id: operation,
             armed: true,
             cleanup: attempt.cleanup.clone(),
+            rollbacks: attempt.rollbacks,
         };
         attempt.cleanup.pending();
         agent
@@ -370,9 +418,11 @@ impl LinuxVpnRuntime {
             target_committed: true,
             connected_tun_probe_supported: caps.connected_endpoint_probe_leases,
         };
-        startup.armed = false;
+        let rollbacks = startup.rollbacks.clone();
         let activation = async {
-            runtime.replace_system_proxy(profile).await?;
+            runtime
+                .apply_system_proxy(profile, Some(&rollbacks))
+                .await?;
             runtime
                 .tunnel
                 .activate_final()
@@ -381,8 +431,16 @@ impl LinuxVpnRuntime {
         }
         .await;
         if let Err(activation) = activation {
-            let result = runtime.shutdown().await;
-            attempt.cleanup.complete(&result);
+            // Shutdown can itself be restoring a desktop transaction. Transfer
+            // the armed guard too, so cancellation cannot run a second rollback.
+            let result = finish_startup_write(&rollbacks, async move {
+                let result = runtime.shutdown().await;
+                startup.armed = false;
+                drop(startup);
+                attempt.cleanup.complete(&result);
+                result
+            })
+            .await;
             return match result {
                 Ok(()) => Err(activation),
                 Err(cleanup) => Err(io::Error::other(StartupError {
@@ -391,9 +449,17 @@ impl LinuxVpnRuntime {
                 })),
             };
         }
+        startup.armed = false;
         Ok(runtime)
     }
     pub(crate) async fn replace_system_proxy(&mut self, profile: &Profile) -> io::Result<()> {
+        self.apply_system_proxy(profile, None).await
+    }
+    async fn apply_system_proxy(
+        &mut self,
+        profile: &Profile,
+        startup: Option<&TaskTracker>,
+    ) -> io::Result<()> {
         if let Some(proxy) = &mut self.system_proxy {
             proxy.shutdown().await.map_err(io::Error::from)?;
         }
@@ -408,11 +474,16 @@ impl LinuxVpnRuntime {
                 .ok_or_else(|| {
                     io::Error::from(crate::linux_system_proxy::Error::InvalidListener)
                 })?;
-            self.system_proxy = Some(
-                LinuxSystemProxyGuard::start(listener, Arc::clone(&self.cipher))
+            let cipher = Arc::clone(&self.cipher);
+            let write = async move {
+                LinuxSystemProxyGuard::start(listener, cipher)
                     .await
-                    .map_err(io::Error::from)?,
-            );
+                    .map_err(io::Error::from)
+            };
+            self.system_proxy = Some(match startup {
+                Some(rollbacks) => finish_startup_write(rollbacks, write).await?,
+                None => write.await?,
+            });
         }
         Ok(())
     }
@@ -461,6 +532,12 @@ impl LinuxVpnRuntime {
     }
     pub(crate) fn failure_retained(&self) -> bool {
         self.retained
+    }
+    pub(crate) fn agent_unconfirmed(&self) -> bool {
+        self.protector.resuming()
+    }
+    pub(crate) fn agent_resume_exhausted(&self) -> bool {
+        self.agent_unconfirmed() && self.cancel.is_cancelled() && !self.retained
     }
     pub(crate) fn update_traffic_policy(&mut self, disabled: bool) -> io::Result<()> {
         self.tunnel.update_traffic_policy(disabled);
@@ -609,11 +686,26 @@ impl LinuxVpnRuntime {
         self.retained = false;
         Ok(())
     }
+    pub(crate) fn replacement<'a>(
+        &self,
+        profile: &'a Profile,
+    ) -> (ReplacementTarget<'a>, [Option<Uuid>; 3]) {
+        let operation = self.replacement_target.unwrap_or_else(Uuid::new_v4);
+        (
+            ReplacementTarget { operation, profile },
+            [
+                Some(self.operation),
+                self.replacement_source,
+                Some(operation),
+            ],
+        )
+    }
+
     /// Replaces the entire transport behind an Agent-owned durable guard. A
     /// failed attempt remains owned by this runtime until retry or disconnect.
     pub(crate) async fn replace_connection(
         &mut self,
-        profile: &Profile,
+        replacement: ReplacementTarget<'_>,
         identity: MasqueTlsIdentity,
         refresher: Arc<dyn EndpointPinRefresher>,
         policy: Arc<GeoDirectPolicy>,
@@ -628,7 +720,7 @@ impl LinuxVpnRuntime {
             None,
         );
         let result = self
-            .replace_connection_inner(profile, identity, refresher, policy, gate)
+            .replace_connection_inner(replacement, identity, refresher, policy, gate)
             .await;
         if let Err(error) = &result {
             let mut failure = startup_evidence(error);
@@ -640,12 +732,16 @@ impl LinuxVpnRuntime {
 
     async fn replace_connection_inner(
         &mut self,
-        profile: &Profile,
+        replacement: ReplacementTarget<'_>,
         identity: MasqueTlsIdentity,
         refresher: Arc<dyn EndpointPinRefresher>,
         policy: Arc<GeoDirectPolicy>,
         gate: usque_transport::VpnGateStart,
     ) -> io::Result<()> {
+        let ReplacementTarget {
+            operation: target,
+            profile,
+        } = replacement;
         let registration = self
             .plan
             .control_api_candidates
@@ -657,7 +753,6 @@ impl LinuxVpnRuntime {
         let caps = self.agent.capabilities().await?;
         validate_capabilities(&caps, profile)?;
         let state = self.agent.state().await?;
-        let target = self.replacement_target.unwrap_or_else(Uuid::new_v4);
         self.tunnel.quiesce_final();
         if let Some(proxy) = &mut self.system_proxy {
             proxy.shutdown().await?;
@@ -932,6 +1027,47 @@ fn spawn_packet_pump(
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn cancelled_startup_drains_a_late_desktop_write_and_drops_its_guard() {
+        let cancel = CancellationToken::new();
+        let rollbacks = TaskTracker::new();
+        let (started, writing) = tokio::sync::oneshot::channel();
+        let (release, pending) = tokio::sync::oneshot::channel();
+        let (guard, mut dropped) = tokio::sync::oneshot::channel::<()>();
+        let worker = cancel.clone();
+        let task = tokio::spawn(async move {
+            bounded_startup(
+                &worker,
+                None,
+                rollbacks.clone(),
+                finish_startup_write(&rollbacks, async move {
+                    started.send(()).unwrap();
+                    pending.await.unwrap();
+                    Ok(guard)
+                }),
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), writing)
+            .await
+            .unwrap()
+            .unwrap();
+        cancel.cancel();
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        release.send(()).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            dropped.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+    }
+
+    #[tokio::test]
     async fn startup_cancellation_and_timeout_drop_the_pending_owner_and_keep_classification() {
         struct Owner(std::sync::Arc<std::sync::atomic::AtomicBool>);
         impl Drop for Owner {
@@ -953,6 +1089,7 @@ mod tests {
             let error = bounded_startup(
                 &cancellation,
                 Some(tokio::time::Instant::now() + Duration::from_millis(1)),
+                TaskTracker::new(),
                 future,
             )
             .await
@@ -980,7 +1117,13 @@ mod tests {
         let cancellation = CancellationToken::new();
         let worker = cancellation.clone();
         let task = tokio::spawn(async move {
-            bounded_startup(&worker, None, std::future::pending::<io::Result<()>>()).await
+            bounded_startup(
+                &worker,
+                None,
+                TaskTracker::new(),
+                std::future::pending::<io::Result<()>>(),
+            )
+            .await
         });
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(1_800)).await;
@@ -1139,6 +1282,42 @@ mod tests {
 
     fn empty_reply() -> AgentReply {
         AgentReply::Payload(Box::new(agent_response::Payload::Empty(agent_v1::Empty {})))
+    }
+
+    #[tokio::test]
+    async fn cancelled_startup_waits_for_its_own_agent_rollback() {
+        let id = Uuid::new_v4();
+        let (agent, worker) = agent_script(vec![
+            state_reply(agent_v1::AgentState {
+                operation_id: id.to_string(),
+                phase: agent_v1::AgentPhase::Prepared as i32,
+                ..Default::default()
+            }),
+            (rollback_request(id), empty_reply()),
+        ]);
+        let attempt = StartupAttempt::default();
+        attempt.cleanup.pending();
+        let guard = StartupGuard {
+            agent,
+            id,
+            armed: true,
+            cleanup: attempt.cleanup.clone(),
+            rollbacks: attempt.rollbacks.clone(),
+        };
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let error = bounded_startup(&cancellation, None, attempt.rollbacks.clone(), async move {
+            let _guard = guard;
+            std::future::pending::<io::Result<()>>().await
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            attempt.evidence(&error).resolved().cleanup_status,
+            "completed"
+        );
+        worker.join().unwrap();
     }
 
     #[tokio::test]

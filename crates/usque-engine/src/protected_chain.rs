@@ -187,7 +187,10 @@ impl ControlService {
                 .await
                 .map(Some);
         }
-        let warp_identity = self.load_warp_identity(target.id).await?;
+        // A keyring prompt can outlive a stop request. Only the read is
+        // cancellable here: once the runtime is taken it must be returned
+        // to its owner even if the handoff is cancelled.
+        let warp_identity = self.load_handoff_identity(target.id, cancellation).await?;
         let identity = self.bind_region_identity(
             usque_transport::MasqueTlsIdentity::from_warp_identity(&warp_identity)?,
             target,
@@ -213,12 +216,30 @@ impl ControlService {
                 state.transition(usque_core::ConnectionPhase::Reconnecting)?;
             }
         }
-        let mut active = self
-            .data_plane
-            .lock()
-            .await
-            .take()
-            .expect("serialized protected session");
+        let mut slot = self.data_plane.lock().await;
+        // Status readers must see either the active runtime or its exact
+        // replacement owner, including a retry of a previously prepared target.
+        #[cfg(target_os = "linux")]
+        let (replacement, _handoff_owner) = {
+            let active = slot.as_ref().expect("serialized protected session");
+            let ActiveRuntime::Vpn(runtime) = &active.runtime else {
+                unreachable!("non-test Linux VPN")
+            };
+            let (replacement, operations) = runtime.replacement(target);
+            let owner = self
+                .linux_platform
+                .lock()
+                .await
+                .track_unpublished(operations);
+            (replacement, owner)
+        };
+        if cancellation.is_cancelled() {
+            return Err(ControlServiceError::Transport(
+                usque_transport::TransportError::TunnelClosed,
+            ));
+        }
+        let mut active = slot.take().expect("serialized protected session");
+        drop(slot);
         // A failed handoff can leave the old runtime owning protection. Its
         // status describes the previous attempt, not the new target.
         self.gate_status.send_replace(GateStatus {
@@ -278,10 +299,15 @@ impl ControlService {
         let result = {
             let _ = previous;
             let mut retired = runtime.cleanup_operations();
-            let result =
-                Box::pin(runtime.replace_connection(target, identity, refresher, policy, gate))
-                    .await
-                    .map_err(crate::linux_runtime::map_error);
+            let result = Box::pin(runtime.replace_connection(
+                replacement,
+                identity,
+                refresher,
+                policy,
+                gate,
+            ))
+            .await
+            .map_err(crate::linux_runtime::map_error);
             if result.is_ok() {
                 // A retry may adopt an already prepared target. Only its
                 // predecessor's samples become obsolete at this handoff.
@@ -303,6 +329,21 @@ impl ControlService {
             .update_ads_revision(ads_revision.clone());
         snapshot.ads_rule_revision = ads_revision;
         Ok(Some(snapshot))
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) async fn load_handoff_identity(
+        &self,
+        id: uuid::Uuid,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<usque_core::WarpIdentity, ControlServiceError> {
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(ControlServiceError::Transport(
+                usque_transport::TransportError::TunnelClosed,
+            )),
+            result = self.load_warp_identity(id) => result,
+        }
     }
 
     #[cfg(any(windows, target_os = "linux"))]
@@ -443,7 +484,16 @@ impl ControlService {
         status.network = None;
         self.gate_status.send_replace(status);
         self.mark_connection_error(error).await;
-        self.state.lock().await.update_safety_state(
+        let mut state = self.state.lock().await;
+        #[cfg(target_os = "linux")]
+        {
+            // The final runtime is stopped even while the Agent blocks egress.
+            state.clear_exit_info();
+            let count = state.snapshot().reconnect_count;
+            let warnings = state.snapshot().warnings.clone();
+            state.update_runtime_metadata(count, Vec::new(), warnings);
+        }
+        state.update_safety_state(
             if protection.is_ok() {
                 KillSwitchState::Active
             } else {
