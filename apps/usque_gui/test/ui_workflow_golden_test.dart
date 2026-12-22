@@ -43,6 +43,20 @@ import 'vpn_gate_summary_test.dart' show current;
 import 'vpngate_test.dart' show GateEngine, server, showGateControl;
 import 'zero_trust_endpoint_test.dart' show ztEngine;
 
+const _connectedFrontends = [
+  FrontendRuntimeStatus(kind: FrontendKind.tunnel, phase: FrontendPhase.active),
+  FrontendRuntimeStatus(
+    kind: FrontendKind.socks5,
+    phase: FrontendPhase.active,
+    listeners: ['127.0.0.1:1080', '[::1]:1080'],
+  ),
+  FrontendRuntimeStatus(
+    kind: FrontendKind.http,
+    phase: FrontendPhase.active,
+    listeners: ['127.0.0.1:8080', '[::1]:8080'],
+  ),
+];
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -811,20 +825,7 @@ void main() {
                 transport: 'HTTP/3',
                 addressFamily: 'IPv4',
                 killSwitchState: 'active',
-                frontends: [
-                  FrontendRuntimeStatus(
-                    kind: FrontendKind.tunnel,
-                    phase: FrontendPhase.active,
-                  ),
-                  FrontendRuntimeStatus(
-                    kind: FrontendKind.socks5,
-                    phase: FrontendPhase.active,
-                  ),
-                  FrontendRuntimeStatus(
-                    kind: FrontendKind.http,
-                    phase: FrontendPhase.active,
-                  ),
-                ],
+                frontends: _connectedFrontends,
                 vpnGate: VpnGateStatus(
                   stage: 'connected',
                   warpStage: 'connected',
@@ -1154,20 +1155,7 @@ void main() {
                 transport: 'HTTP/3',
                 addressFamily: 'IPv4',
                 killSwitchState: 'active',
-                frontends: [
-                  FrontendRuntimeStatus(
-                    kind: FrontendKind.tunnel,
-                    phase: FrontendPhase.active,
-                  ),
-                  FrontendRuntimeStatus(
-                    kind: FrontendKind.socks5,
-                    phase: FrontendPhase.active,
-                  ),
-                  FrontendRuntimeStatus(
-                    kind: FrontendKind.http,
-                    phase: FrontendPhase.active,
-                  ),
-                ],
+                frontends: _connectedFrontends,
                 exit: ExitInfo(
                   country: 'Singapore',
                   countryCode: 'SG',
@@ -1741,20 +1729,7 @@ void main() {
           killSwitchState: 'active',
           downloadBytesPerSecond: 262144,
           uploadBytesPerSecond: 32768,
-          frontends: [
-            FrontendRuntimeStatus(
-              kind: FrontendKind.tunnel,
-              phase: FrontendPhase.active,
-            ),
-            FrontendRuntimeStatus(
-              kind: FrontendKind.socks5,
-              phase: FrontendPhase.active,
-            ),
-            FrontendRuntimeStatus(
-              kind: FrontendKind.http,
-              phase: FrontendPhase.active,
-            ),
-          ],
+          frontends: _connectedFrontends,
           exit: ExitInfo(
             country: 'Singapore',
             countryCode: 'SG',
@@ -1791,20 +1766,7 @@ void main() {
             downloadedBytes: downloaded,
             uploadedBytes: uploaded,
             networkQuality: qualityFixture(now),
-            frontends: const [
-              FrontendRuntimeStatus(
-                kind: FrontendKind.tunnel,
-                phase: FrontendPhase.active,
-              ),
-              FrontendRuntimeStatus(
-                kind: FrontendKind.socks5,
-                phase: FrontendPhase.active,
-              ),
-              FrontendRuntimeStatus(
-                kind: FrontendKind.http,
-                phase: FrontendPhase.active,
-              ),
-            ],
+            frontends: _connectedFrontends,
             exit: const ExitInfo(
               country: 'Singapore',
               countryCode: 'SG',

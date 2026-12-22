@@ -14,6 +14,18 @@ void main() {
   test('inactive and missing listener observations are distinct', () {
     const disconnected = EngineSnapshot();
     expect(disconnected.boundListeners(FrontendKind.http), isNull);
+    const legacy = EngineSnapshot(phase: ConnectionPhase.connected);
+    expect(legacy.boundListeners(FrontendKind.http), isNull);
+    const empty = EngineSnapshot(
+      phase: ConnectionPhase.connected,
+      frontends: [
+        FrontendRuntimeStatus(
+          kind: FrontendKind.http,
+          phase: FrontendPhase.active,
+        ),
+      ],
+    );
+    expect(empty.boundListeners(FrontendKind.http), isEmpty);
     const observed = EngineSnapshot(
       phase: ConnectionPhase.connected,
       frontends: [
