@@ -263,7 +263,16 @@ try {
     }
 }
 finally {
-    [Environment]::SetEnvironmentVariable($targetToolchain, $previousToolchain)
+    if ($CargoAction -eq "build") {
+        # PowerShell binds $null to an empty .NET string. An empty toolchain
+        # still disables cmake-rs compiler selection on subsequent invocations.
+        if ($null -eq $previousToolchain) {
+            [Environment]::SetEnvironmentVariable($targetToolchain, [System.Management.Automation.Language.NullString]::Value)
+        }
+        else {
+            [Environment]::SetEnvironmentVariable($targetToolchain, $previousToolchain)
+        }
+    }
     $env:RUSTFLAGS = $previousRustFlags
     $env:RC_PATH = $previousRcPath
     Pop-Location
