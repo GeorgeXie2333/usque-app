@@ -5,6 +5,13 @@ uninstall. User steps are in [Installation and removal](INSTALLATION.md).
 Development-machine limits and isolated test requirements remain in
 [Contributing](../CONTRIBUTING.md#development-machines).
 
+Windows release binaries use the static MSVC runtime. This includes the
+Agent invoked during installation, the standalone staged uninstaller, the
+Flutter runner and its plugins. The build and release jobs check the staged PE
+imports for external Visual C++ runtime dependencies. Service runtime fixes
+by rebuilding and redistributing the affected binaries with updated MSVC
+tools. A system-wide redistributable update cannot update a static copy.
+
 Ordinary recovery journals use schema 7. Schemas 2–6 migrate conservatively.
 Agents reject unsupported newer schemas. Agent protocol remains 3 and requires an
 explicit capability for protected tunnel replacement. During HTTP/SOCKS VPN
