@@ -43,7 +43,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "More options",
     'region_locked':
         "Wait for the connection change to finish, or disconnect first.",
-    'region_next': "Next connection",
     'region_searching': "Finding an exit in {country}",
     'region_attempt': "Server {n} of {max}",
     'region_remaining': "{time} left",
@@ -117,7 +116,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_idle': "选择后立即保存，连接时使用。",
     'region_more': "更多选项",
     'region_locked': "请等待当前连接变化完成，或先断开连接。",
-    'region_next': "下次连接",
     'region_searching': "正在寻找{country}出口",
     'region_attempt': "第 {n}/{max} 个节点",
     'region_remaining': "剩余 {time}",
@@ -183,7 +181,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_idle': "選擇後立即儲存，連線時使用。",
     'region_more': "更多選項",
     'region_locked': "請等待目前的連線變更完成，或先中斷連線。",
-    'region_next': "下次連線",
     'region_searching': "正在尋找{country}出口",
     'region_attempt': "第 {n}/{max} 個節點",
     'region_remaining': "剩餘 {time}",
@@ -249,7 +246,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_idle': "選擇後立即儲存，連線時使用。",
     'region_more': "更多選項",
     'region_locked': "請等待目前的連線變更完成，或先中斷連線。",
-    'region_next': "下次連線",
     'region_searching': "正在尋找{country}出口",
     'region_attempt': "第 {n}/{max} 個節點",
     'region_remaining': "剩餘 {time}",
@@ -317,7 +313,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_idle': "選択はすぐに保存され、接続時に使われます。",
     'region_more': "その他のオプション",
     'region_locked': "接続の変更が終わるまで待つか、先に切断してください。",
-    'region_next': "次回の接続",
     'region_searching': "{country} の出口を探しています",
     'region_attempt': "サーバー {n}/{max}",
     'region_remaining': "残り {time}",
@@ -387,7 +382,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_idle': "선택은 바로 저장되며 연결할 때 사용됩니다.",
     'region_more': "추가 옵션",
     'region_locked': "연결 변경이 끝날 때까지 기다리거나 먼저 연결을 끊으세요.",
-    'region_next': "다음 연결",
     'region_searching': "{country} 출구 찾는 중",
     'region_attempt': "서버 {n}/{max}",
     'region_remaining': "{time} 남음",
@@ -463,7 +457,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Más opciones",
     'region_locked':
         "Espera a que termine el cambio de conexión o desconéctate primero.",
-    'region_next': "Próxima conexión",
     'region_searching': "Buscando una salida en {country}",
     'region_attempt': "Servidor {n} de {max}",
     'region_remaining': "Quedan {time}",
@@ -545,7 +538,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Mais opções",
     'region_locked':
         "Aguarde a mudança de conexão terminar ou desconecte primeiro.",
-    'region_next': "Próxima conexão",
     'region_searching': "Procurando uma saída em {country}",
     'region_attempt': "Servidor {n} de {max}",
     'region_remaining': "Restam {time}",
@@ -627,7 +619,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Plus d’options",
     'region_locked':
         "Attendez la fin du changement de connexion ou déconnectez-vous d’abord.",
-    'region_next': "Prochaine connexion",
     'region_searching': "Recherche d’une sortie : {country}",
     'region_attempt': "Serveur {n} sur {max}",
     'region_remaining': "{time} restantes",
@@ -711,7 +702,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Meer opties",
     'region_locked':
         "Wacht tot de verbindingswijziging klaar is of verbreek eerst de verbinding.",
-    'region_next': "Volgende verbinding",
     'region_searching': "Uitgang zoeken in {country}",
     'region_attempt': "Server {n} van {max}",
     'region_remaining': "Nog {time}",
@@ -793,7 +783,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Diğer seçenekler",
     'region_locked':
         "Bağlantı değişikliğinin bitmesini bekleyin veya önce bağlantıyı kesin.",
-    'region_next': "Sonraki bağlantı",
     'region_searching': "{country} için çıkış aranıyor",
     'region_attempt': "Sunucu {n}/{max}",
     'region_remaining': "{time} kaldı",
@@ -875,7 +864,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Другие параметры",
     'region_locked':
         "Дождитесь завершения изменения подключения или сначала отключитесь.",
-    'region_next': "Следующее подключение",
     'region_searching': "Поиск выхода: {country}",
     'region_attempt': "Сервер {n} из {max}",
     'region_remaining': "Осталось {time}",
@@ -958,7 +946,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Weitere Optionen",
     'region_locked':
         "Warte, bis die Verbindungsänderung abgeschlossen ist, oder trenne zuerst die Verbindung.",
-    'region_next': "Nächste Verbindung",
     'region_searching': "Suche Ausgang in {country}",
     'region_attempt': "Server {n} von {max}",
     'region_remaining': "Noch {time}",
@@ -1039,7 +1026,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "گزینه‌های بیشتر",
     'region_locked':
         "صبر کنید تا تغییر اتصال تمام شود یا ابتدا اتصال را قطع کنید.",
-    'region_next': "اتصال بعدی",
     'region_searching': "در حال یافتن خروجی در {country}",
     'region_attempt': "سرور {n} از {max}",
     'region_remaining': "{time} باقی مانده",
@@ -1118,7 +1104,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_switch_idle': "يُحفظ اختيارك الآن ويُستخدم عند الاتصال.",
     'region_more': "خيارات إضافية",
     'region_locked': "انتظر حتى ينتهي تغيير الاتصال أو افصل الاتصال أولًا.",
-    'region_next': "الاتصال التالي",
     'region_searching': "جارٍ البحث عن مخرج في {country}",
     'region_attempt': "الخادم {n} من {max}",
     'region_remaining': "متبقٍ {time}",
@@ -1201,7 +1186,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Opsi lainnya",
     'region_locked':
         "Tunggu hingga perubahan koneksi selesai, atau putuskan koneksi terlebih dahulu.",
-    'region_next': "Koneksi berikutnya",
     'region_searching': "Mencari titik keluar di {country}",
     'region_attempt': "Server {n} dari {max}",
     'region_remaining': "Sisa {time}",
@@ -1285,7 +1269,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Altre opzioni",
     'region_locked':
         "Attendi il completamento della modifica della connessione oppure disconnettiti prima.",
-    'region_next': "Prossima connessione",
     'region_searching': "Ricerca di un’uscita in {country}",
     'region_attempt': "Server {n} di {max}",
     'region_remaining': "Rimangono {time}",
@@ -1367,7 +1350,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Więcej opcji",
     'region_locked':
         "Poczekaj na zakończenie zmiany połączenia albo najpierw się rozłącz.",
-    'region_next': "Następne połączenie",
     'region_searching': "Szukanie wyjścia: {country}",
     'region_attempt': "Serwer {n} z {max}",
     'region_remaining': "Zostało {time}",
@@ -1448,7 +1430,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "ตัวเลือกเพิ่มเติม",
     'region_locked':
         "โปรดรอให้การเปลี่ยนการเชื่อมต่อเสร็จสิ้น หรือยกเลิกการเชื่อมต่อก่อน",
-    'region_next': "การเชื่อมต่อครั้งถัดไป",
     'region_searching': "กำลังค้นหาจุดขาออกใน {country}",
     'region_attempt': "เซิร์ฟเวอร์ {n}/{max}",
     'region_remaining': "เหลือ {time}",
@@ -1530,7 +1511,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Інші параметри",
     'region_locked':
         "Дочекайтеся завершення зміни підключення або спочатку відключіться.",
-    'region_next': "Наступне підключення",
     'region_searching': "Пошук виходу: {country}",
     'region_attempt': "Сервер {n} з {max}",
     'region_remaining': "Залишилося {time}",
@@ -1611,7 +1591,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_more': "Tùy chọn khác",
     'region_locked':
         "Hãy chờ thay đổi kết nối hoàn tất hoặc ngắt kết nối trước.",
-    'region_next': "Lần kết nối tiếp theo",
     'region_searching': "Đang tìm đầu ra tại {country}",
     'region_attempt': "Máy chủ {n}/{max}",
     'region_remaining': "Còn {time}",

@@ -210,18 +210,18 @@ void main() {
         expect((engine.directoryReads, engine.libraryReads), (0, 0));
 
         await _show(tester, app, _country);
-        expect(_label(tester), 'Next connection Japan');
+        expect(_label(tester), 'Japan');
         expect(_flag(tester), 'JP');
         expect(_text(tester, 'home-exit-badge'), 'VPN Gate');
         expect(_text(tester, 'home-exit-detail'), isNull);
         expect(engine.directoryReads, 0);
 
         await _show(tester, app, _pinned);
-        expect(_label(tester), 'Next connection Japan');
+        expect(_label(tester), 'Japan');
         expect(_text(tester, 'home-exit-detail'), '203.0.113.7');
 
         await _show(tester, app, _config);
-        expect(_label(tester), 'Next connection Office');
+        expect(_label(tester), 'Office');
         expect(_flag(tester), isNull);
         expect(_text(tester, 'home-exit-badge'), 'WireGuard');
 
@@ -321,13 +321,13 @@ void main() {
           source: 'proxy_node',
         );
         await _show(tester, app, _country, failed);
-        expect(_label(tester), 'Next connection Japan');
+        expect(_label(tester), 'Japan');
         // The snapshot still names the Japanese node that failed.
         await _show(tester, app, (p) => _country(p, 'KR'), failed);
-        expect(_label(tester), 'Next connection South Korea');
+        expect(_label(tester), 'South Korea');
         expect(_flag(tester), 'KR');
         await _show(tester, app, _config, failed);
-        expect(_label(tester), 'Next connection Office');
+        expect(_label(tester), 'Office');
         expect(_text(tester, 'home-exit-badge'), 'WireGuard');
         await tester.pumpWidget(const SizedBox.shrink());
       },

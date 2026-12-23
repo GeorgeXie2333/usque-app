@@ -28,7 +28,7 @@ class ExitLocationView {
     required this.interactive,
     required this.connected,
     required this.label,
-    this.prefix,
+    this.saved = false,
     this.countryCode,
     this.showFlag = false,
     this.badge,
@@ -43,15 +43,16 @@ class ExitLocationView {
   final bool connected;
   final String label;
 
-  /// Muted words before the flag, such as "Next connection".
-  final String? prefix;
+  /// Nothing runs or is being built: [label] is the choice that is saved.
+  final bool saved;
   final String? countryCode;
   final bool showFlag;
 
-  /// "Verified", "Manual", or the source of a chain node.
+  /// Whose exit this is: the source of a chain node, or "WARP" while
+  /// connected. "Manual" marks a WARP exit opened through a chosen server.
   final String? badge;
 
-  /// The badge confirms a verified Smart exit.
+  /// Cloudflare confirmed the requested country. The region editor says so.
   final bool verified;
 
   /// A second, quieter line: round progress or the chain node.
@@ -125,11 +126,11 @@ class ExitLocationView {
         showFlag: true,
         mode: mode,
         verified: mode == ExitMode.smart && verifiedCode != null,
-        badge: switch (mode) {
-          ExitMode.smart when verifiedCode != null => s.get('region_verified'),
-          ExitMode.manual => s.get('region_badge_manual'),
-          _ => null,
-        },
+        badge: mode == ExitMode.manual
+            ? s.get('region_badge_manual')
+            : verifiedCode != null || geoName != null
+            ? 'WARP'
+            : null,
       );
     }
 
@@ -176,7 +177,7 @@ class ExitLocationView {
       ExitMode.smart => ExitLocationView(
         interactive: true,
         connected: false,
-        prefix: s.get('region_next'),
+        saved: true,
         label: s.countryName(target),
         countryCode: target,
         showFlag: true,
@@ -185,7 +186,7 @@ class ExitLocationView {
       ExitMode.manual => ExitLocationView(
         interactive: true,
         connected: false,
-        prefix: s.get('region_next'),
+        saved: true,
         label: regionLabel(s, profile.exitRegion),
         mode: mode,
       ),
@@ -248,7 +249,7 @@ class ExitLocationView {
     return ExitLocationView(
       interactive: interactive,
       connected: connected,
-      prefix: connected || building ? null : s.get('region_next'),
+      saved: !connected && !building,
       label: label,
       countryCode: code,
       showFlag: code != null || measured,
@@ -302,7 +303,7 @@ class ExitLocationView {
       interactive == other.interactive &&
       connected == other.connected &&
       label == other.label &&
-      prefix == other.prefix &&
+      saved == other.saved &&
       countryCode == other.countryCode &&
       showFlag == other.showFlag &&
       badge == other.badge &&
@@ -316,7 +317,7 @@ class ExitLocationView {
     interactive,
     connected,
     label,
-    prefix,
+    saved,
     countryCode,
     showFlag,
     badge,
@@ -480,7 +481,7 @@ class _CompactLocation extends StatelessWidget {
     final muted = theme.colorScheme.onSurfaceVariant;
     Widget chip = _ExitText(
       view: view,
-      muted: view.muted || !view.connected && view.prefix == null,
+      muted: view.muted || !view.connected && !view.saved,
       textAlign: TextAlign.center,
     );
     if (view.interactive) {
@@ -497,7 +498,7 @@ class _CompactLocation extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (view.prefix == null && !view.showFlag) ...[
+                  if (!view.showFlag) ...[
                     ExcludeSemantics(
                       child: Icon(LucideIcons.mapPin, size: 16, color: muted),
                     ),
@@ -550,9 +551,8 @@ class _CompactLocation extends StatelessWidget {
   }
 }
 
-/// "Next connection 🇯🇵 Japan [VPN Gate]" as one run of text, so the quiet
-/// prefix, the destination and its badge share the line and wrap together
-/// instead of splitting the width between them.
+/// "🇯🇵 Japan [VPN Gate]" as one run of text, so the destination and its badge
+/// share the line and wrap together instead of splitting the width.
 class _ExitText extends StatelessWidget {
   const _ExitText({
     required this.view,
@@ -574,16 +574,11 @@ class _ExitText extends StatelessWidget {
       TextSpan(
         style: muted ? quiet : theme.textTheme.titleSmall,
         children: [
-          if (view.prefix case final prefix?)
-            TextSpan(text: '$prefix ', style: quiet),
           if (view.showFlag)
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
               child: Padding(
-                padding: EdgeInsetsDirectional.only(
-                  start: view.prefix == null ? 0 : 2,
-                  end: UsqueSpace.xs,
-                ),
+                padding: const EdgeInsetsDirectional.only(end: UsqueSpace.xs),
                 child: CountryFlag(countryCode: view.countryCode),
               ),
             ),
@@ -593,7 +588,7 @@ class _ExitText extends StatelessWidget {
               alignment: PlaceholderAlignment.middle,
               child: Padding(
                 padding: const EdgeInsetsDirectional.only(start: UsqueSpace.xs),
-                child: _ExitBadge(label: badge, verified: view.verified),
+                child: _ExitBadge(label: badge),
               ),
             ),
         ],
@@ -606,49 +601,29 @@ class _ExitText extends StatelessWidget {
   }
 }
 
-/// A short qualifier such as "Verified" or "VPN Gate". Verification adds a
-/// check glyph so the state is never carried by colour alone.
+/// A short, quiet qualifier such as "WARP" or "VPN Gate".
 class _ExitBadge extends StatelessWidget {
-  const _ExitBadge({required this.label, required this.verified});
+  const _ExitBadge({required this.label});
 
   final String label;
-  final bool verified;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = verified
-        ? statusToneColor(context, StatusTone.success)
-        : theme.colorScheme.onSurfaceVariant;
     return DecoratedBox(
       key: const ValueKey('home-exit-badge'),
       decoration: BoxDecoration(
-        color: verified
-            ? color.withValues(alpha: 0.12)
-            : theme.colorScheme.surfaceContainerHighest,
+        color: theme.colorScheme.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(UsqueRadii.chip - 2),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (verified) ...[
-              ExcludeSemantics(
-                child: Icon(LucideIcons.badgeCheck, size: 13, color: color),
-              ),
-              const SizedBox(width: 3),
-            ],
-            Flexible(
-              child: Text(
-                label,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: color,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
+        child: Text(
+          label,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
     );

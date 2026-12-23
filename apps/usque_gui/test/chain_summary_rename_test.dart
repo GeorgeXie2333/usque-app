@@ -117,7 +117,7 @@ void main() {
       );
       app.selectSection(AppSection.home);
       await tester.pumpAndSettle();
-      expect(_homeExit(tester), 'Next connection Renamed office');
+      expect(_homeExit(tester), 'Renamed office');
 
       final reads = engine.actions.where((action) => action == 'list').length;
       for (var index = 0; index < 3; index++) {
@@ -161,7 +161,7 @@ void main() {
       engine.current = const EngineSnapshot();
       await app.refreshSnapshot();
       await tester.pumpAndSettle();
-      expect(_homeExit(tester), 'Next connection Renamed office');
+      expect(_homeExit(tester), 'Renamed office');
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );

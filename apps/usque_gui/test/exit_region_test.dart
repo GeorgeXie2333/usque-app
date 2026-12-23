@@ -190,6 +190,15 @@ String? _modeHint(WidgetTester tester) => tester
     )
     .data;
 
+/// The tag beside the exit on Home.
+String? _badge(WidgetTester tester) {
+  final text = find.descendant(
+    of: _key('home-exit-badge'),
+    matching: find.byType(Text),
+  );
+  return text.evaluate().isEmpty ? null : tester.widget<Text>(text).data;
+}
+
 /// Taps a quick picker row, scrolling the lazily built list to it first.
 Future<void> _pickRow(WidgetTester tester, String key) async {
   await tester.scrollUntilVisible(
@@ -1156,8 +1165,8 @@ void main() {
           final app = await home(tester, _Engine(), size: size, region: _auto);
           final deadline = DateTime.now().add(const Duration(seconds: 95));
           await show(tester, app, const EngineSnapshot());
-          expect(inLocation('Next connection'), findsOneWidget);
           expect(inLocation('Japan'), findsOneWidget);
+          expect(_badge(tester), isNull);
 
           await show(
             tester,
@@ -1175,6 +1184,7 @@ void main() {
             ),
           );
           expect(inLocation('Finding an exit in Japan'), findsOneWidget);
+          expect(_badge(tester), isNull);
           final detail = tester.widget<Text>(_key('home-exit-detail')).data!;
           expect(detail, startsWith('Server 2 of 5 · 1:3'));
           expect(detail, endsWith(' left'));
@@ -1210,7 +1220,7 @@ void main() {
             ),
           );
           expect(inLocation('Japan'), findsOneWidget);
-          expect(inLocation('Verified'), findsOneWidget);
+          expect(_badge(tester), 'WARP');
           expect(
             tester
                 .widget<CountryFlag>(
@@ -1225,7 +1235,8 @@ void main() {
           expect(_key('home-exit-detail'), findsNothing);
           expect(find.textContaining('United States'), findsNothing);
 
-          // A GeoIP match alone cannot verify the requested exit.
+          // A GeoIP match alone cannot verify the requested exit, but the
+          // tag only says whose exit it is.
           await show(
             tester,
             app,
@@ -1235,7 +1246,8 @@ void main() {
             ),
           );
           expect(inLocation('Japan'), findsOneWidget);
-          expect(inLocation('Verified'), findsNothing);
+          expect(_badge(tester), 'WARP');
+          expect(ExitLocationView.of(app).verified, isFalse);
           expect(_key('home-exit-detail'), findsNothing);
 
           app.sharedNetwork = app.sharedNetwork.copyWith(clearExitRegion: true);
@@ -1256,8 +1268,16 @@ void main() {
             ),
           );
           expect(inLocation('United States'), findsOneWidget);
-          expect(_key('home-exit-badge'), findsNothing);
+          expect(_badge(tester), 'WARP');
           expect(_key('home-exit-detail'), findsNothing);
+          // There is nothing to tag until the exit has been detected.
+          await show(
+            tester,
+            app,
+            const EngineSnapshot(phase: ConnectionPhase.connected),
+          );
+          expect(inLocation(app.strings.get('home_exit_unknown')), findsOne);
+          expect(_badge(tester), isNull);
 
           app.engineCapabilities = const EngineCapabilities();
           await show(tester, app, const EngineSnapshot());
@@ -1428,7 +1448,7 @@ void main() {
             ),
           ),
         );
-        expect(inLocation('Verified'), findsOneWidget);
+        expect(_badge(tester), 'WARP');
 
         await _tap(tester, 'home-exit-location');
         // The note says what happens now, not "on the next connection".
@@ -1528,7 +1548,7 @@ void main() {
         );
         expect(inLocation('Finding an exit in Germany'), findsOne);
         await show(tester, app, const EngineSnapshot());
-        expect(inLocation('Next connection'), findsOne);
+        expect(inLocation('Finding'), findsNothing);
         expect(inLocation('United States'), findsOne);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -1545,7 +1565,7 @@ void main() {
           chainExit: _custom.custom!.copyWith(enabled: true),
         );
         await show(tester, app, const EngineSnapshot());
-        expect(inLocation('Next connection'), findsOneWidget);
+        expect(inLocation(_custom.custom!.source.label), findsOneWidget);
         await _tap(tester, 'home-exit-location');
         // The picker opens where the exit in use is.
         expect(_key('exit-default'), findsNothing);
@@ -1657,7 +1677,7 @@ void main() {
           ),
         );
         expect(inLocation('Canada'), findsOneWidget);
-        expect(inLocation('Verified'), findsNothing);
+        expect(ExitLocationView.of(app).verified, isFalse);
         expect(_key('home-exit-detail'), findsNothing);
         expect(app.recentRegions, isEmpty);
         await show(
@@ -1686,7 +1706,7 @@ void main() {
             ),
           ),
         );
-        expect(inLocation('Verified'), findsOneWidget);
+        expect(ExitLocationView.of(app).verified, isTrue);
         expect(app.recentRegions, ['CA']);
       },
     );

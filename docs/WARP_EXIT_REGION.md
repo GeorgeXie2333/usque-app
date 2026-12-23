@@ -58,9 +58,10 @@ change the exit. It reads:
 
 | State | Home shows |
 | --- | --- |
-| Disconnected | **Next connection** and the requested country, the selected server or the chain exit with its source, or **Default exit**. |
+| Disconnected | The exit you have chosen: the requested country, the selected server, the chain exit with its source, or **Default exit**. |
 | Connecting or reconnecting to a country | **Finding an exit in** the country, the server number out of the round's limit and the time left. After a change while connected, it names the newly chosen country, not the session being replaced. |
-| Connected to a country | **Verified** appears only when the current connection reports a verified match for the requested country. A GeoIP lookup alone does not verify the exit. |
+| Connected to a country | The country Cloudflare verified, marked **WARP**. The connection stops if the exit cannot be verified. |
+| Connected through the default exit | The detected exit, marked **WARP**. |
 | Connected through a chosen server | The detected exit, marked **Manual**. |
 | Chain proxy | The exit's country or configuration name, marked with its source, such as **VPN Gate**. Connected, the measured exit IP follows, or **Exit location not confirmed** if it could not be measured. |
 
@@ -218,9 +219,10 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
 
 | 状态 | 首页显示 |
 | --- | --- |
-| 未连接 | **下次连接**及目标国家、指定的辅助节点，或链式出口及其来源；未指定时为**默认出口**。 |
+| 未连接 | 已选的出口：目标国家、指定的辅助节点，或链式出口及其来源；未指定时为**默认出口**。 |
 | 正在连接或重连到某国家 | **正在寻找**某国家**出口**、第几个节点（共几个）以及剩余时间。已连接时换国家，重连期间显示新选的国家，而非被替换的会话。 |
-| 已连接到指定国家 | 只有当前连接的核验结果与目标国家一致时，才会显示**已核验**。仅凭 IP 库定位无法核验出口。 |
+| 已连接到指定国家 | Cloudflare 核验过的国家，并标记 **WARP**。无法核验出口时会断开连接。 |
+| 已通过默认出口连接 | 实测出口，并标记 **WARP**。 |
 | 已通过指定辅助节点连接 | 实测出口，并标记**手动**。 |
 | 链式代理 | 出口国家或配置名称，并标记来源，例如 **VPN Gate**。连接后显示实测出口 IP，无法测得时显示**出口位置未确认**。 |
 

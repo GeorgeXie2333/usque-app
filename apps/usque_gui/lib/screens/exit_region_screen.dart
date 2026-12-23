@@ -180,7 +180,14 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      [view.label, ?view.badge].join(' · '),
+                      [
+                        view.label,
+                        // The page is about WARP, so its tag adds nothing.
+                        if (view.verified)
+                          s.get('region_verified')
+                        else if (view.mode == ExitMode.manual)
+                          ?view.badge,
+                      ].join(' · '),
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                     for (final line in details) ...[
