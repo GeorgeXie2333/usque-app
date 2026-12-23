@@ -48,7 +48,9 @@ export CC_aarch64_apple_ios="$WRAP/clang"
 export CXX_aarch64_apple_ios="$WRAP/clang++"
 export AR_aarch64_apple_ios="$SWIFT_BIN/llvm-ar"
 export RANLIB_aarch64_apple_ios="$SWIFT_BIN/llvm-ranlib"
-export CFLAGS_aarch64_apple_ios="-target arm64-apple-ios$DEPLOY -isysroot $SYSROOT"
+# _DARWIN_C_SOURCE: BoringSSL compiles with -D_XOPEN_SOURCE=700, which
+# hides u_int/u_char in the iOS SDK sys headers without it.
+export CFLAGS_aarch64_apple_ios="-target arm64-apple-ios$DEPLOY -isysroot $SYSROOT -D_DARWIN_C_SOURCE"
 export CXXFLAGS_aarch64_apple_ios="$CFLAGS_aarch64_apple_ios"
 # cmake-based deps (boring-sys, quiche's BoringSSL)
 export CMAKE_GENERATOR=Ninja

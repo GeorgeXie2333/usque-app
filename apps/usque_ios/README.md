@@ -22,9 +22,15 @@ VPN authorization, MASQUE connection and traffic all work.
   (`NWPathMonitor` → `ManagedTunnelMonitor::request_recovery`)
 - Account info (free / WARP+ / Zero Trust team, assigned addresses)
   without exposing the secret
+- Chain proxy exit: SOCKS5 / HTTP CONNECT upstream (optional auth),
+  traffic goes WARP first, then out through the proxy; settings live in
+  the app's Documents (`chain.json`) and are merged into the config at
+  connect time. Dead proxies / wrong SOCKS5 credentials fail startup
+  instead of blackholing.
 
 Not included (extension ~50 MB memory ceiling / platform limits):
-chain proxy exits, VPNGate, Proton, per-app VPN, SOCKS5/HTTP frontends,
+OpenVPN/WireGuard chain exits, VPNGate, Proton, per-app VPN,
+SOCKS5/HTTP frontends,
 routing-rule/scenario UI, endpoint subscriptions. Android/desktop keep
 those; iOS is tunnel-only.
 

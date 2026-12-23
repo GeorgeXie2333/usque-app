@@ -4,9 +4,12 @@
 //! surface replaced by a C ABI and packet callbacks: the extension feeds
 //! `packetFlow` packets through [`usque_ios_inject_packet`] and receives
 //! device-bound packets through the packet callback. The data plane is
-//! `usque_transport::DataPlaneRuntime` in tunnel-only mode; chain exits,
-//! VPNGate, Proton and proxy frontends are deliberately not started, to
-//! stay inside the PacketTunnel extension memory ceiling (~50 MB).
+//! `usque_transport::DataPlaneRuntime` in tunnel-only mode. The one chain
+//! exit supported here is a SOCKS5/HTTP proxy exit (see below): it reuses
+//! the L4 stream stack the transport already carries, so it adds no
+//! second packet stack. VPNGate, Proton, OpenVPN/WireGuard chain exits
+//! and proxy frontends are deliberately not started, to stay inside the
+//! PacketTunnel extension memory ceiling (~50 MB).
 //!
 //! Stored configuration format ("iOS config envelope", what the main app
 //! keeps in its Documents container and hands to the extension through
@@ -25,30 +28,50 @@
 //! bare portable secret JSON (the first iOS build's stored format) and an
 //! upstream usque `config.json`. Secrets are never logged or echoed in
 //! status/snapshot/inspect JSON.
+//!
+//! Chain proxy exit: at connect time the main app may merge a `chain`
+//! object into the envelope it hands to the extension (it is not part of
+//! the stored envelope; account operations drop it again):
+//!
+//! ```json
+//! {"chain":{"enabled":true,"type":"socks5","host":"1.2.3.4","port":1080,
+//!           "username":"optional","password":"optional"}}
+//! ```
+//!
+//! `type` is `"socks5"` or `"http"`; `enabled:false` or a missing `chain`
+//! field means no chain exit. An enabled but invalid chain is a hard
+//! start error, never silently ignored — silently falling back to a bare
+//! WARP exit would leak traffic past the exit the user selected.
 
 use std::ffi::{CStr, CString};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::raw::{c_char, c_void};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use usque_core::chain_exit::{
+    ChainExitSettings, ChainSource, Endpoint, ImportSecrets, ProxyAuthMode, ProxyDnsTransport,
+    ProxyExitConfiguration, ValidatedProfile,
+};
+use usque_core::vpngate::{PreparedProfile, ServerSummary};
 use usque_core::{
-    ConsumerEntitlement, ConsumerRegistrationClient, CredentialCheck,
-    EndpointPin, EndpointSelection, EndpointSettings, FrontendSettings, IdentityProvider,
-    OperatingMode, Profile, RegistrationError, RegistrationOptions, UPSTREAM_DEFAULT_ENDPOINT_V4,
+    ConsumerEntitlement, ConsumerRegistrationClient, CredentialCheck, EndpointPin,
+    EndpointSelection, EndpointSettings, FrontendSettings, IdentityProvider, OperatingMode,
+    Profile, RegistrationError, RegistrationOptions, UPSTREAM_DEFAULT_ENDPOINT_V4,
     UPSTREAM_DEFAULT_ENDPOINT_V6, UpstreamConfigImport, UpstreamEndpoints, WarpIdentity,
     ZERO_TRUST_PORT, ZERO_TRUST_SNI, normalize_zero_trust_team, parse_manual_warp_secret,
     zero_trust_login_url,
 };
 use usque_transport::{
     DataPlaneRuntime, GeoDirectPolicy, ManagedTunnelMonitor, MasqueTlsIdentity, SocketHandle,
-    SocketProtector,
+    SocketProtector, VpnGateStart,
 };
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub const START_OK: i32 = 0;
@@ -83,16 +106,53 @@ impl SocketProtector for NoopSocketProtector {
 
 struct EngineHandle {
     cancellation: CancellationToken,
-    inject: mpsc::Sender<Bytes>,
+    generation: u64,
     thread: Option<JoinHandle<()>>,
 }
 
-static ENGINE: OnceLock<Mutex<Option<EngineHandle>>> = OnceLock::new();
+/// Engine lifecycle slot. The lock is only ever held for the state
+/// transition itself — never across startup, shutdown joins, or packet
+/// injection — so `usque_ios_snapshot_json` / `usque_ios_inject_packet`
+/// can never queue behind a 60 s MASQUE handshake.
+///
+/// `Starting` is a reservation taken before the engine thread spawns and
+/// released while [`usque_ios_start`] waits for the startup handshake;
+/// the handle is back-filled on success. A `usque_ios_stop` that lands
+/// during `Starting` cancels the token and returns immediately (the
+/// in-flight start owns the thread join and reports the failure), which
+/// keeps `stopTunnel` responsive instead of blocking on startup.
+enum EngineSlot {
+    Idle,
+    Starting {
+        cancellation: CancellationToken,
+        generation: u64,
+    },
+    Running(EngineHandle),
+}
+
+static ENGINE: OnceLock<Mutex<EngineSlot>> = OnceLock::new();
 static LAST_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+/// True only while a tunnel is actually up (published by the engine
+/// thread just before the "connected" status callback, cleared on exit,
+/// stop, or startup failure). Snapshot reads this instead of locking
+/// the engine slot.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Monotonic engine generation. Every start takes the next value; the
+/// engine thread tags everything it publishes (inject sender, monitor)
+/// with its generation and only touches shared phase/running state
+/// while it is still the current generation, so a cancelled engine
+/// shutting down late can never clobber its replacement.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Packet-inject sender, in its own slot so injection never contends
+/// with lifecycle transitions. Published when the tunnel comes up,
+/// cleared on exit/stop. Injection `try_lock`s it: contention drops
+/// (and counts) the packet instead of blocking the packetFlow queue.
+type InjectSlot = Mutex<Option<(u64, mpsc::Sender<Bytes>)>>;
+static INJECT: OnceLock<InjectSlot> = OnceLock::new();
 /// Live data-plane monitor, published by the engine thread once the
 /// tunnel is up so `usque_ios_notify_network_changed` can ask the
 /// transport to recover (re-dial / rebind) without owning the runtime.
-static MONITOR: OnceLock<Mutex<Option<ManagedTunnelMonitor>>> = OnceLock::new();
+static MONITOR: OnceLock<Mutex<Option<(u64, ManagedTunnelMonitor)>>> = OnceLock::new();
 static PHASE: OnceLock<Mutex<String>> = OnceLock::new();
 static CONNECTED_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 
@@ -104,12 +164,45 @@ static RX_PACKETS: AtomicU64 = AtomicU64::new(0);
 static DROPPED_PACKETS: AtomicU64 = AtomicU64::new(0);
 static NETWORK_CHANGES: AtomicU64 = AtomicU64::new(0);
 
-fn engine_slot() -> &'static Mutex<Option<EngineHandle>> {
-    ENGINE.get_or_init(|| Mutex::new(None))
+fn engine_slot() -> &'static Mutex<EngineSlot> {
+    ENGINE.get_or_init(|| Mutex::new(EngineSlot::Idle))
 }
 
-fn monitor_slot() -> &'static Mutex<Option<ManagedTunnelMonitor>> {
+fn inject_slot() -> &'static InjectSlot {
+    INJECT.get_or_init(|| Mutex::new(None))
+}
+
+fn monitor_slot() -> &'static Mutex<Option<(u64, ManagedTunnelMonitor)>> {
     MONITOR.get_or_init(|| Mutex::new(None))
+}
+
+fn generation_is_current(generation: u64) -> bool {
+    GENERATION.load(Ordering::Acquire) == generation
+}
+
+/// True while `generation` is the back-filled running engine. In that
+/// state a stop joins the engine thread before returning, so the Swift
+/// callback context is guaranteed alive; in `Starting`/`Idle` a stop
+/// may already have returned and released it.
+fn engine_is_running(generation: u64) -> bool {
+    engine_slot().lock().is_ok_and(
+        |slot| matches!(&*slot, EngineSlot::Running(handle) if handle.generation == generation),
+    )
+}
+
+/// Clears the inject sender / monitor published by `generation`, leaving
+/// a newer engine's publications untouched.
+fn clear_published(generation: u64) {
+    if let Ok(mut slot) = inject_slot().lock()
+        && slot.as_ref().is_some_and(|(owner, _)| *owner == generation)
+    {
+        *slot = None;
+    }
+    if let Ok(mut slot) = monitor_slot().lock()
+        && slot.as_ref().is_some_and(|(owner, _)| *owner == generation)
+    {
+        *slot = None;
+    }
 }
 
 fn set_last_error(message: String) {
@@ -119,7 +212,10 @@ fn set_last_error(message: String) {
 }
 
 fn set_phase(phase: &str) {
-    if let Ok(mut slot) = PHASE.get_or_init(|| Mutex::new("disconnected".to_owned())).lock() {
+    if let Ok(mut slot) = PHASE
+        .get_or_init(|| Mutex::new("disconnected".to_owned()))
+        .lock()
+    {
         *slot = phase.to_owned();
     }
 }
@@ -141,8 +237,11 @@ fn reset_stats() {
 }
 
 /// Callback bundle shared with the runtime thread. The context pointer is
-/// owned by the Swift side and must stay valid until `usque_ios_stop`
-/// returns (the bridge retains itself for exactly that span).
+/// owned by the Swift side and must stay valid until both
+/// `usque_ios_start` and `usque_ios_stop` have returned: a stop that
+/// lands during startup cancels and returns immediately, and the
+/// in-flight start is the call that joins the engine thread (the bridge
+/// retains itself for exactly that span).
 #[derive(Clone, Copy)]
 struct Callbacks {
     packet: PacketCallback,
@@ -178,9 +277,140 @@ impl Callbacks {
 // Stored-configuration parsing / serialization
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChainKind {
+    Socks5,
+    Http,
+}
+
+impl ChainKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Socks5 => "socks5",
+            Self::Http => "http",
+        }
+    }
+
+    fn source(self) -> ChainSource {
+        match self {
+            Self::Socks5 => ChainSource::Socks5Proxy,
+            Self::Http => ChainSource::HttpProxy,
+        }
+    }
+}
+
+/// An enabled chain proxy exit from the envelope's `chain` field.
+/// Credentials are zeroizing and never echoed (inspect reports only
+/// `has_auth`).
+struct ChainConfig {
+    kind: ChainKind,
+    host: String,
+    port: u16,
+    username: Zeroizing<String>,
+    password: Zeroizing<String>,
+}
+
+impl ChainConfig {
+    fn has_auth(&self) -> bool {
+        !self.username.is_empty()
+    }
+
+    /// Non-secret summary for inspect JSON.
+    fn summary_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "enabled": true,
+            "type": self.kind.as_str(),
+            "host": self.host,
+            "port": self.port,
+            "has_auth": self.has_auth(),
+        })
+    }
+}
+
+/// Parses the envelope's optional `chain` field. Missing field or
+/// `"enabled": false` means no chain exit (the remaining fields are not
+/// inspected, so a half-filled disabled form in the UI is harmless).
+/// An enabled chain is validated strictly: any defect is an error the
+/// caller surfaces, never a silent fallback to a bare WARP exit.
+fn parse_chain(envelope: &serde_json::Value) -> Result<Option<ChainConfig>, String> {
+    let Some(chain) = envelope.get("chain") else {
+        return Ok(None);
+    };
+    let chain = chain
+        .as_object()
+        .ok_or_else(|| "chain must be an object".to_owned())?;
+    match chain.get("enabled") {
+        Some(serde_json::Value::Bool(true)) => {}
+        Some(serde_json::Value::Bool(false)) => return Ok(None),
+        _ => return Err("chain.enabled must be a boolean".to_owned()),
+    }
+    let kind = match chain.get("type").and_then(|value| value.as_str()) {
+        Some("socks5") => ChainKind::Socks5,
+        Some("http") => ChainKind::Http,
+        _ => return Err("chain.type must be \"socks5\" or \"http\"".to_owned()),
+    };
+    let port = chain
+        .get("port")
+        .and_then(|value| value.as_u64())
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| "chain.port must be an integer in 1-65535".to_owned())?;
+    let host = chain
+        .get("host")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| "chain.host must be a non-empty string".to_owned())?;
+    // Reuse the upstream endpoint rules (hostname labels, no loopback /
+    // unspecified / multicast / link-local) so the value the transport
+    // later validates is exactly the value accepted here, normalized
+    // (lowercased hostname, canonical IP, brackets stripped).
+    let endpoint = Endpoint::parse(host, &port.to_string(), 0)
+        .map_err(|_| "chain.host is not a valid proxy host".to_owned())?;
+    let credential = |name: &str| -> Result<Zeroizing<String>, String> {
+        match chain.get(name) {
+            None | Some(serde_json::Value::Null) => Ok(Zeroizing::new(String::new())),
+            Some(value) => value
+                .as_str()
+                .map(|value| Zeroizing::new(value.to_owned()))
+                .ok_or_else(|| format!("chain.{name} must be a string")),
+        }
+    };
+    let username = credential("username")?;
+    let password = credential("password")?;
+    // SOCKS5 username/password authentication length-prefixes each field
+    // with one byte; HTTP Basic has no protocol cap, so allow longer
+    // token-style credentials there. Control characters are rejected by
+    // the upstream validator too; reject here for a clearer error.
+    let max_credential_len = match kind {
+        ChainKind::Socks5 => 255,
+        ChainKind::Http => 1024,
+    };
+    for (name, value) in [("username", &username), ("password", &password)] {
+        if value.len() > max_credential_len || value.chars().any(char::is_control) {
+            return Err(format!("chain.{name} is invalid"));
+        }
+    }
+    if kind == ChainKind::Http && username.contains(':') {
+        return Err("chain.username must not contain ':'".to_owned());
+    }
+    if username.is_empty() && !password.is_empty() {
+        return Err("chain.password requires chain.username".to_owned());
+    }
+    Ok(Some(ChainConfig {
+        kind,
+        host: endpoint.host,
+        port: endpoint.port,
+        username,
+        password,
+    }))
+}
+
 struct ParsedConfig {
     identity: WarpIdentity,
     endpoint: Option<EndpointSettings>,
+    /// Enabled chain proxy exit; `None` = bare WARP exit.
+    chain: Option<ChainConfig>,
 }
 
 fn endpoint_settings(
@@ -221,8 +451,8 @@ fn parse_config(config_json: &str) -> Result<ParsedConfig, String> {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
         && let Some(secret) = value.get("secret").and_then(|secret| secret.as_str())
     {
-        let identity = parse_manual_warp_secret(secret)
-            .map_err(|_| "stored secret is invalid".to_owned())?;
+        let identity =
+            parse_manual_warp_secret(secret).map_err(|_| "stored secret is invalid".to_owned())?;
         let endpoint = match (
             value.get("endpoint_v4").and_then(|v| v.as_str()),
             value.get("endpoint_v6").and_then(|v| v.as_str()),
@@ -262,13 +492,19 @@ fn parse_config(config_json: &str) -> Result<ParsedConfig, String> {
             (None, None) => None,
             _ => return Err("stored endpoint needs both IPv4 and IPv6".to_owned()),
         };
-        return Ok(ParsedConfig { identity, endpoint });
+        let chain = parse_chain(&value)?;
+        return Ok(ParsedConfig {
+            identity,
+            endpoint,
+            chain,
+        });
     }
     // Bare portable secret (first iOS build's stored format).
     if let Ok(identity) = parse_manual_warp_secret(trimmed) {
         return Ok(ParsedConfig {
             identity,
             endpoint: None,
+            chain: None,
         });
     }
     // Upstream usque config.json.
@@ -295,7 +531,11 @@ fn parse_config(config_json: &str) -> Result<ParsedConfig, String> {
             let identity = imported
                 .into_identity(IdentityProvider::Consumer, None)
                 .map_err(|error| error.code().to_owned())?;
-            Ok(ParsedConfig { identity, endpoint })
+            Ok(ParsedConfig {
+                identity,
+                endpoint,
+                chain: None,
+            })
         }
         provider @ IdentityProvider::ZeroTrust { .. } => {
             let pair = imported
@@ -308,6 +548,7 @@ fn parse_config(config_json: &str) -> Result<ParsedConfig, String> {
             Ok(ParsedConfig {
                 identity,
                 endpoint: Some(endpoint),
+                chain: None,
             })
         }
     }
@@ -385,17 +626,26 @@ fn rebuild_identity(
 // Engine
 // ---------------------------------------------------------------------------
 
-fn ios_profile(endpoint: Option<EndpointSettings>) -> Profile {
+fn ios_profile(endpoint: Option<EndpointSettings>, chain: Option<&ChainExitSettings>) -> Profile {
     let mut profile = Profile::default();
     profile.name = "Usque iOS".to_owned();
     profile.mode = OperatingMode::Vpn;
-    // Tunnel only: no SOCKS5/HTTP listeners inside the extension.
+    // Tunnel only: no SOCKS5/HTTP listeners inside the extension. (A
+    // chain proxy exit is an outbound dialer, not a listener.)
     profile.frontends = FrontendSettings {
         tunnel: true,
         socks5: false,
         http: false,
     };
-    profile.disable_chain();
+    match chain {
+        Some(selection) => {
+            profile.chain_exit = Some(selection.clone());
+            // The selection is a custom proxy profile, never a VPNGate
+            // directory pick; keep that path off explicitly.
+            profile.vpn_gate.enabled = false;
+        }
+        None => profile.disable_chain(),
+    }
     profile.geo_direct_countries.clear();
     profile.bypass_domains.clear();
     if let Some(endpoint) = endpoint {
@@ -407,15 +657,77 @@ fn ios_profile(endpoint: Option<EndpointSettings>) -> Profile {
     profile
 }
 
+/// Fixed identity for the single in-memory chain profile. There is no
+/// on-disk chain profile store on iOS — the settings arrive per connect
+/// in the envelope — so the id/revision only need to be stable enough
+/// for the transport's selection matching (`install_gate` checks the
+/// prepared summary against `profile.chain_exit`).
+const CHAIN_PROFILE_ID: Uuid = Uuid::from_u128(0x7573_7175_652d_696f_732d_6368_6169_6e01);
+const CHAIN_PROFILE_REVISION: Uuid = Uuid::from_u128(0x7573_7175_652d_696f_732d_6368_6169_6e02);
+
+/// A chain exit ready for `DataPlaneRuntime::start_with_vpngate`: the
+/// selection to stamp on the profile plus the pinned prepared profile
+/// the transport dials through WARP.
+struct PreparedChain {
+    selection: ChainExitSettings,
+    selected: (ServerSummary, PreparedProfile),
+}
+
+/// Validates the envelope chain settings through the upstream chain
+/// profile parser and packages them as an imported profile. Runs in
+/// `usque_ios_start` before spawning, so a defect is
+/// `START_INVALID_CONFIG`, not a transport failure. DNS is left
+/// automatic (empty servers, default transport): resolution then rides
+/// the proxy stream itself instead of a second resolver stack.
+fn prepare_chain(chain: &ChainConfig) -> Result<PreparedChain, String> {
+    let mut secrets = ImportSecrets::default();
+    secrets.proxy = Some(ProxyExitConfiguration {
+        host: chain.host.clone(),
+        port: chain.port,
+        auth_mode: if chain.has_auth() {
+            ProxyAuthMode::UsernamePassword
+        } else {
+            ProxyAuthMode::None
+        },
+        dns_servers: Vec::new(),
+        dns_transport: ProxyDnsTransport::default(),
+    });
+    secrets.username = chain.username.to_string();
+    secrets.password = chain.password.to_string();
+    let validated = ValidatedProfile::parse(chain.kind.source(), &secrets)
+        .map_err(|error| format!("chain proxy config is invalid: {error}"))?;
+    let name = match chain.kind {
+        ChainKind::Socks5 => "iOS SOCKS5 exit",
+        ChainKind::Http => "iOS HTTP exit",
+    };
+    let summary = validated
+        .summary(name, CHAIN_PROFILE_ID, CHAIN_PROFILE_REVISION)
+        .map_err(|error| format!("chain proxy config is invalid: {error}"))?;
+    let selection = summary.selection();
+    let server = summary.server_summary();
+    let prepared = PreparedProfile::imported(summary, validated, secrets);
+    Ok(PreparedChain {
+        selection,
+        selected: (server, prepared),
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "engine inputs are one bundle: identity, endpoint, chain, generation, channels, callbacks"
+)]
 async fn run_engine(
     identity: WarpIdentity,
     endpoint: Option<EndpointSettings>,
+    chain: Option<PreparedChain>,
+    generation: u64,
+    inject_tx: mpsc::Sender<Bytes>,
     callbacks: Callbacks,
     cancellation: CancellationToken,
     mut inject_rx: mpsc::Receiver<Bytes>,
     started: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
-    let profile = ios_profile(endpoint);
+    let profile = ios_profile(endpoint, chain.as_ref().map(|chain| &chain.selection));
     let tls_identity = match MasqueTlsIdentity::from_warp_identity(&identity) {
         Ok(identity) => identity,
         Err(error) => {
@@ -425,27 +737,68 @@ async fn run_engine(
     };
     let assigned_ipv4 = tls_identity.assigned_ipv4;
     let assigned_ipv6 = tls_identity.assigned_ipv6;
-    let mtu = profile.mtu;
-    let dns_servers: Vec<String> = profile
+    let profile_dns: Vec<String> = profile
         .dns_servers
         .iter()
         .map(|server| server.to_string())
         .collect();
 
-    let startup = DataPlaneRuntime::start_with_geo_policy(
-        &profile,
-        tls_identity,
-        Arc::new(NoopSocketProtector),
-        None,
-        Arc::new(GeoDirectPolicy::disabled()),
-    );
+    // With a chain exit the transport brings WARP up as the underlay,
+    // then installs the proxy frontend over it and verifies the proxy
+    // is reachable (and, for SOCKS5, that the credentials authenticate)
+    // before returning — a dead proxy or bad SOCKS5 login fails startup
+    // here instead of black-holing traffic after "connected".
+    // `continuous: false` keeps that fail-fast behavior; the engine
+    // cancellation token bounds the whole handshake.
+    let startup = async {
+        match chain {
+            Some(chain) => {
+                DataPlaneRuntime::start_with_vpngate(
+                    &profile,
+                    tls_identity,
+                    Arc::new(NoopSocketProtector),
+                    None,
+                    Arc::new(GeoDirectPolicy::disabled()),
+                    VpnGateStart {
+                        continuous: false,
+                        selected: Some(chain.selected),
+                        status: None,
+                        cancellation: cancellation.clone(),
+                        deadline: None,
+                    },
+                )
+                .await
+            }
+            None => {
+                DataPlaneRuntime::start_with_geo_policy(
+                    &profile,
+                    tls_identity,
+                    Arc::new(NoopSocketProtector),
+                    None,
+                    Arc::new(GeoDirectPolicy::disabled()),
+                )
+                .await
+            }
+        }
+    };
+    tokio::pin!(startup);
     let mut tunnel = tokio::select! {
         biased;
         _ = cancellation.cancelled() => {
+            // Give the startup future a bounded chance to unwind and
+            // hand back a runtime to shut down cleanly (the chain path
+            // is cancellation-aware throughout; the plain path may
+            // still be racing endpoints, hence the cap — after it the
+            // future is dropped, as before).
+            if let Ok(Ok(mut tunnel)) =
+                tokio::time::timeout(Duration::from_secs(5), &mut startup).await
+            {
+                tunnel.shutdown().await;
+            }
             let _ = started.send(Err("cancelled during startup".to_owned()));
             return;
         }
-        result = startup => match result {
+        result = &mut startup => match result {
             Ok(tunnel) => tunnel,
             Err(error) => {
                 let _ = started.send(Err(format!("transport start: {error}")));
@@ -463,21 +816,84 @@ async fn run_engine(
         }
     };
 
-    // Publish the recovery handle before reporting connected, so a network
-    // change racing startup still reaches the transport.
+    // Admit final traffic only after the packet path is attached. For a
+    // chain exit this flips the proxy dialer to admitted and waits for
+    // its Connected stage; without a chain it is a verified no-op
+    // (no gate installed, nothing blocked, no pending frontends), so
+    // both modes take the same path. iOS applies the network settings
+    // after the status callback below, but no packets can arrive until
+    // then, so admitting here cannot leak traffic past the settings.
+    let activation = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => None,
+        result = tunnel.activate_final() => Some(result),
+    };
+    match activation {
+        None => {
+            let _ = started.send(Err("cancelled during startup".to_owned()));
+            tunnel.shutdown().await;
+            return;
+        }
+        Some(Err(error)) => {
+            let _ = started.send(Err(format!("activate final exit: {error}")));
+            tunnel.shutdown().await;
+            return;
+        }
+        Some(Ok(())) => {}
+    }
+
+    if cancellation.is_cancelled() || !generation_is_current(generation) {
+        // A stop (and possibly a replacement start) raced the end of
+        // startup: publish nothing, report the cancellation, and let
+        // the owning start call join this thread.
+        let _ = started.send(Err("cancelled during startup".to_owned()));
+        tunnel.shutdown().await;
+        return;
+    }
+
+    // Final network parameters: with a chain exit these describe the
+    // exit side. For a proxy exit the tunnel addresses stay the WARP
+    // assigned pair (the proxy has no interface addresses of its own),
+    // the MTU is the profile MTU, and DNS is the chain's configured
+    // resolvers or, with automatic chain DNS as here, the profile's.
+    // The Swift side requires ipv4/ipv6
+    // strings to build its settings, so a family the exit does not
+    // provide falls back to the WARP assigned address, and an empty
+    // DNS list falls back to the profile resolvers rather than handing
+    // the system no DNS inside the tunnel.
+    let network = tunnel.network_parameters();
+    let ipv4 = network.ipv4.unwrap_or(assigned_ipv4);
+    let ipv6 = network.ipv6.unwrap_or(assigned_ipv6);
+    let dns_servers: Vec<String> = if network.dns_servers.is_empty() {
+        profile_dns
+    } else {
+        network
+            .dns_servers
+            .iter()
+            .map(|server| server.to_string())
+            .collect()
+    };
+
+    // Publish the recovery handle, inject sender and running flag
+    // before reporting connected, so a network change or the first
+    // packetFlow batch racing startup already reaches the transport.
     if let Ok(mut slot) = monitor_slot().lock() {
-        *slot = Some(tunnel.underlay_monitor());
+        *slot = Some((generation, tunnel.underlay_monitor()));
+    }
+    if let Ok(mut slot) = inject_slot().lock() {
+        *slot = Some((generation, inject_tx));
     }
     if let Ok(mut slot) = CONNECTED_AT.get_or_init(|| Mutex::new(None)).lock() {
         *slot = Some(Instant::now());
     }
+    RUNNING.store(true, Ordering::Release);
     set_phase("connected");
     callbacks.send_status(
         &serde_json::json!({
             "phase": "connected",
-            "ipv4": assigned_ipv4.to_string(),
-            "ipv6": assigned_ipv6.to_string(),
-            "mtu": mtu,
+            "ipv4": ipv4.to_string(),
+            "ipv6": ipv6.to_string(),
+            "mtu": network.mtu,
             "dns": dns_servers,
         })
         .to_string(),
@@ -487,7 +903,14 @@ async fn run_engine(
     // Packet pump: inject channel -> engine, engine -> packet callback.
     // One pending send at a time (mirrors the Android pump); receive is
     // always armed so downlink never waits on uplink admission.
-    let mut pending_send: Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), usque_transport::TransportError>> + Send>>> = None;
+    let mut pending_send: Option<
+        std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<(), usque_transport::TransportError>>
+                    + Send,
+            >,
+        >,
+    > = None;
     let mut failure: Option<String> = None;
     loop {
         tokio::select! {
@@ -515,7 +938,12 @@ async fn run_engine(
                     Ok(packet) => {
                         RX_BYTES.fetch_add(packet.len() as u64, Ordering::Relaxed);
                         RX_PACKETS.fetch_add(1, Ordering::Relaxed);
-                        callbacks.send_packet(&packet);
+                        // After a stop the Swift context may already be
+                        // released (stop during startup does not join);
+                        // never call back into it once cancelled.
+                        if !cancellation.is_cancelled() {
+                            callbacks.send_packet(&packet);
+                        }
                     }
                     Err(error) => {
                         failure = Some(format!("receive: {error}"));
@@ -526,35 +954,56 @@ async fn run_engine(
         }
     }
 
-    if let Ok(mut slot) = monitor_slot().lock() {
-        *slot = None;
-    }
+    clear_published(generation);
     tunnel.shutdown().await;
-    match failure {
-        Some(error) => {
-            set_phase("error");
-            callbacks.send_status(
-                &serde_json::json!({ "phase": "error", "error": error }).to_string(),
-            );
+    // Only the current generation owns the shared phase/running state
+    // and the status callback. A superseded engine exits silently: its
+    // replacement (and possibly a new Swift context) is already live.
+    if generation_is_current(generation) {
+        RUNNING.store(false, Ordering::Release);
+        if let Ok(mut slot) = CONNECTED_AT.get_or_init(|| Mutex::new(None)).lock() {
+            *slot = None;
         }
-        None => {
-            set_phase("disconnected");
-            callbacks.send_status(&serde_json::json!({ "phase": "disconnected" }).to_string());
+        // The final status callback is only safe while this engine is
+        // the back-filled running one (see `engine_is_running`); after
+        // a stop-during-startup the Swift context may be released.
+        let may_callback = engine_is_running(generation);
+        match failure {
+            Some(error) => {
+                set_phase("error");
+                if may_callback {
+                    callbacks.send_status(
+                        &serde_json::json!({ "phase": "error", "error": error }).to_string(),
+                    );
+                }
+            }
+            None => {
+                set_phase("disconnected");
+                if may_callback {
+                    callbacks
+                        .send_status(&serde_json::json!({ "phase": "disconnected" }).to_string());
+                }
+            }
         }
     }
 }
 
-/// Starts the engine. Blocks until the MASQUE session is up (or fails /
-/// times out), so the extension can apply network settings with the
-/// assigned addresses reported through the status callback first.
+/// Starts the engine. Blocks until the MASQUE session (and, with a
+/// chain exit, the verified proxy exit) is up, or fails / times out, so
+/// the extension can apply network settings with the addresses reported
+/// through the status callback first. The engine-slot lock is not held
+/// while waiting: snapshot and inject stay responsive throughout, and
+/// a concurrent [`usque_ios_stop`] cancels startup instead of queueing
+/// behind it (this call then joins the thread and reports failure).
 ///
-/// `config_json` is the iOS config envelope (see crate docs); a bare
-/// portable secret or upstream `config.json` is also accepted.
+/// `config_json` is the iOS config envelope (see crate docs), optionally
+/// carrying an enabled `chain` proxy exit; a bare portable secret or
+/// upstream `config.json` is also accepted (never chained).
 ///
 /// # Safety
 /// `config_json` must be a valid NUL-terminated UTF-8 string. Callbacks
-/// must be thread-safe; `context` must stay valid until
-/// [`usque_ios_stop`] returns.
+/// must be thread-safe; `context` must stay valid until both this call
+/// and [`usque_ios_stop`] have returned.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn usque_ios_start(
     config_json: *const c_char,
@@ -577,22 +1026,50 @@ pub unsafe extern "C" fn usque_ios_start(
         }
     };
     drop(config);
-    if matches!(parsed.identity.provider(), IdentityProvider::ZeroTrust { .. })
-        && parsed.endpoint.is_none()
+    if matches!(
+        parsed.identity.provider(),
+        IdentityProvider::ZeroTrust { .. }
+    ) && parsed.endpoint.is_none()
     {
-        set_last_error(
-            "zero trust config has no endpoint; log in again from the app".to_owned(),
-        );
+        set_last_error("zero trust config has no endpoint; log in again from the app".to_owned());
         return START_INVALID_CONFIG;
     }
-
-    let mut slot = match engine_slot().lock() {
-        Ok(slot) => slot,
-        Err(_) => return START_PLATFORM_FAILURE,
+    let ParsedConfig {
+        identity,
+        endpoint,
+        chain,
+    } = parsed;
+    // Validate/package the chain exit up front: a defect is a config
+    // error, reported before any thread or socket exists.
+    let prepared_chain = match chain.as_ref().map(prepare_chain).transpose() {
+        Ok(prepared) => prepared,
+        Err(message) => {
+            set_last_error(message);
+            return START_INVALID_CONFIG;
+        }
     };
-    if slot.is_some() {
-        return START_ALREADY_RUNNING;
-    }
+    // The prepared profile owns the only credential copy now.
+    drop(chain);
+    let chain = prepared_chain;
+
+    let cancellation = CancellationToken::new();
+    let generation = {
+        let mut slot = match engine_slot().lock() {
+            Ok(slot) => slot,
+            Err(_) => return START_PLATFORM_FAILURE,
+        };
+        if !matches!(*slot, EngineSlot::Idle) {
+            return START_ALREADY_RUNNING;
+        }
+        let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        *slot = EngineSlot::Starting {
+            cancellation: cancellation.clone(),
+            generation,
+        };
+        generation
+    };
+    // The slot lock is released here; everything below (spawn, the up
+    // to 60 s startup wait, joins) runs without it.
 
     reset_stats();
     set_phase("connecting");
@@ -601,11 +1078,9 @@ pub unsafe extern "C" fn usque_ios_start(
         status: status_cb,
         context,
     };
-    let cancellation = CancellationToken::new();
     let (inject_tx, inject_rx) = mpsc::channel::<Bytes>(INJECT_QUEUE_CAPACITY);
     let (started_tx, started_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
     let thread_cancellation = cancellation.clone();
-    let ParsedConfig { identity, endpoint } = parsed;
     let thread = std::thread::Builder::new()
         .name("usque-ios-engine".to_owned())
         .spawn(move || {
@@ -619,6 +1094,9 @@ pub unsafe extern "C" fn usque_ios_start(
                 Ok(runtime) => runtime.block_on(run_engine(
                     identity,
                     endpoint,
+                    chain,
+                    generation,
+                    inject_tx,
                     callbacks,
                     thread_cancellation,
                     inject_rx,
@@ -632,40 +1110,94 @@ pub unsafe extern "C" fn usque_ios_start(
     let thread = match thread {
         Ok(thread) => thread,
         Err(error) => {
-            set_phase("disconnected");
-            set_last_error(format!("spawn engine thread: {error}"));
+            release_starting(generation);
+            if generation_is_current(generation) {
+                RUNNING.store(false, Ordering::Release);
+                set_phase("disconnected");
+                set_last_error(format!("spawn engine thread: {error}"));
+            }
             return START_PLATFORM_FAILURE;
         }
     };
 
-    match started_rx.recv_timeout(START_TIMEOUT) {
-        Ok(Ok(())) => {
-            *slot = Some(EngineHandle {
-                cancellation,
-                inject: inject_tx,
-                thread: Some(thread),
-            });
-            START_OK
+    let outcome = match started_rx.recv_timeout(START_TIMEOUT) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(message)) => Err(message),
+        Err(_) => Err("engine startup timed out".to_owned()),
+    };
+    match outcome {
+        Ok(()) => {
+            // Back-fill the handle only if our reservation is still the
+            // slot's state. If a stop took it (slot Idle, or a newer
+            // generation already starting), the tunnel we just brought
+            // up must not outlive that stop: cancel and join it here.
+            let mut slot = match engine_slot().lock() {
+                Ok(slot) => slot,
+                Err(_) => {
+                    cancellation.cancel();
+                    let _ = thread.join();
+                    return START_PLATFORM_FAILURE;
+                }
+            };
+            if matches!(
+                &*slot,
+                EngineSlot::Starting { generation: owner, .. } if *owner == generation
+            ) {
+                *slot = EngineSlot::Running(EngineHandle {
+                    cancellation,
+                    generation,
+                    thread: Some(thread),
+                });
+                START_OK
+            } else {
+                drop(slot);
+                cancellation.cancel();
+                let _ = thread.join();
+                if generation_is_current(generation) {
+                    RUNNING.store(false, Ordering::Release);
+                    set_phase("disconnected");
+                    set_last_error("stopped during startup".to_owned());
+                }
+                START_TRANSPORT_FAILURE
+            }
         }
-        Ok(Err(message)) => {
-            set_last_error(message);
-            set_phase("error");
+        Err(message) => {
+            // A stop during startup cancels the token and already set
+            // the phase; do not overwrite its "disconnected" with our
+            // "error" below.
+            let stopped = cancellation.is_cancelled();
+            release_starting(generation);
             cancellation.cancel();
             let _ = thread.join();
-            START_TRANSPORT_FAILURE
-        }
-        Err(_) => {
-            set_last_error("engine startup timed out".to_owned());
-            set_phase("error");
-            cancellation.cancel();
-            let _ = thread.join();
+            if generation_is_current(generation) {
+                RUNNING.store(false, Ordering::Release);
+                if !stopped && message != "cancelled during startup" {
+                    set_phase("error");
+                }
+                set_last_error(message);
+            }
             START_TRANSPORT_FAILURE
         }
     }
 }
 
+/// Releases our `Starting` reservation after a failed start, leaving a
+/// stop's `Idle` or a newer generation's reservation untouched.
+fn release_starting(generation: u64) {
+    if let Ok(mut slot) = engine_slot().lock()
+        && matches!(
+            &*slot,
+            EngineSlot::Starting { generation: owner, .. } if *owner == generation
+        )
+    {
+        *slot = EngineSlot::Idle;
+    }
+}
+
 /// Injects one device-bound IP packet from `packetFlow`. Never blocks:
-/// a full queue drops the packet and returns [`INJECT_DROPPED`].
+/// lock contention, a full queue, or a missing engine drops (and, for
+/// contention/full, counts) the packet instead of stalling the
+/// packetFlow queue.
 ///
 /// # Safety
 /// `packet` must point to `len` valid bytes.
@@ -676,12 +1208,17 @@ pub unsafe extern "C" fn usque_ios_inject_packet(packet: *const u8, len: usize) 
     }
     // SAFETY: caller guarantees `len` valid bytes; copied immediately.
     let bytes = Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(packet, len) });
-    let slot = match engine_slot().lock() {
-        Ok(slot) => slot,
-        Err(_) => return INJECT_NOT_RUNNING,
+    let sender = match inject_slot().try_lock() {
+        Ok(slot) => slot.as_ref().map(|(_, sender)| sender.clone()),
+        Err(TryLockError::WouldBlock) => {
+            DROPPED_PACKETS.fetch_add(1, Ordering::Relaxed);
+            return INJECT_DROPPED;
+        }
+        Err(TryLockError::Poisoned(_)) => return INJECT_NOT_RUNNING,
     };
-    match slot.as_ref() {
-        Some(handle) => match handle.inject.try_send(bytes) {
+    // The slot lock is already released; `try_send` itself never blocks.
+    match sender {
+        Some(sender) => match sender.try_send(bytes) {
             Ok(()) => INJECT_OK,
             Err(_) => {
                 DROPPED_PACKETS.fetch_add(1, Ordering::Relaxed);
@@ -692,45 +1229,67 @@ pub unsafe extern "C" fn usque_ios_inject_packet(packet: *const u8, len: usize) 
     }
 }
 
-/// Stops the engine and blocks until its thread exits. Safe to call when
-/// not running.
+/// Stops the engine. Safe to call when not running. When the engine is
+/// up, blocks until its thread exits. When a start is still in flight,
+/// cancels it and returns immediately — the in-flight
+/// [`usque_ios_start`] joins the thread and reports the failure, so
+/// `stopTunnel` never waits out a startup handshake.
 #[unsafe(no_mangle)]
 pub extern "C" fn usque_ios_stop() {
-    let handle = engine_slot().lock().ok().and_then(|mut slot| slot.take());
-    if let Some(mut handle) = handle {
-        handle.cancellation.cancel();
-        if let Some(thread) = handle.thread.take() {
-            let _ = thread.join();
+    let taken = engine_slot()
+        .lock()
+        .ok()
+        .map(|mut slot| std::mem::replace(&mut *slot, EngineSlot::Idle));
+    match taken {
+        Some(EngineSlot::Running(mut handle)) => {
+            clear_published(handle.generation);
+            if generation_is_current(handle.generation) {
+                RUNNING.store(false, Ordering::Release);
+            }
+            handle.cancellation.cancel();
+            if let Some(thread) = handle.thread.take() {
+                let _ = thread.join();
+            }
+            if generation_is_current(handle.generation) {
+                set_phase("disconnected");
+            }
         }
+        Some(EngineSlot::Starting {
+            cancellation,
+            generation,
+        }) => {
+            clear_published(generation);
+            if generation_is_current(generation) {
+                RUNNING.store(false, Ordering::Release);
+                set_phase("disconnected");
+            }
+            cancellation.cancel();
+        }
+        Some(EngineSlot::Idle) if !RUNNING.load(Ordering::Acquire) => {
+            set_phase("disconnected");
+        }
+        Some(EngineSlot::Idle) => {}
+        None => {}
     }
-    if let Ok(mut slot) = monitor_slot().lock() {
-        *slot = None;
-    }
-    set_phase("disconnected");
 }
 
-/// Connection/traffic snapshot JSON for the main app (relayed through the
-/// extension's `handleAppMessage`): phase, uptime, pump byte/packet
-/// counters, queue drops and network-change count. No secret material.
-/// Caller frees with [`usque_ios_free_string`].
-#[unsafe(no_mangle)]
-pub extern "C" fn usque_ios_snapshot_json() -> *mut c_char {
-    let running = engine_slot()
-        .lock()
-        .map(|slot| slot.is_some())
-        .unwrap_or(false);
+fn snapshot_json(running: bool) -> String {
     let phase = PHASE
         .get()
         .and_then(|slot| slot.lock().ok())
         .map(|phase| phase.clone())
         .unwrap_or_else(|| "disconnected".to_owned());
-    let uptime_seconds = CONNECTED_AT
-        .get()
-        .and_then(|slot| slot.lock().ok())
-        .and_then(|slot| *slot)
-        .map(|since| since.elapsed().as_secs())
-        .unwrap_or(0);
-    let json = serde_json::json!({
+    let uptime_seconds = if running {
+        CONNECTED_AT
+            .get()
+            .and_then(|slot| slot.lock().ok())
+            .and_then(|slot| *slot)
+            .map(|since| since.elapsed().as_secs())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    serde_json::json!({
         "running": running,
         "phase": phase,
         "uptime_seconds": uptime_seconds,
@@ -741,7 +1300,17 @@ pub extern "C" fn usque_ios_snapshot_json() -> *mut c_char {
         "dropped_packets": DROPPED_PACKETS.load(Ordering::Relaxed),
         "network_changes": NETWORK_CHANGES.load(Ordering::Relaxed),
     })
-    .to_string();
+    .to_string()
+}
+
+/// Connection/traffic snapshot JSON for the main app (relayed through the
+/// extension's `handleAppMessage`): phase, uptime, pump byte/packet
+/// counters, queue drops and network-change count. No secret material.
+/// Never blocks behind engine startup/shutdown. Caller frees with
+/// [`usque_ios_free_string`].
+#[unsafe(no_mangle)]
+pub extern "C" fn usque_ios_snapshot_json() -> *mut c_char {
+    let json = snapshot_json(RUNNING.load(Ordering::Acquire));
     return_string(Ok(Zeroizing::new(json)))
 }
 
@@ -755,7 +1324,7 @@ pub extern "C" fn usque_ios_notify_network_changed() -> i32 {
         .lock()
         .ok()
         .and_then(|slot| {
-            slot.as_ref().map(|monitor| {
+            slot.as_ref().map(|(_, monitor)| {
                 monitor.request_recovery();
             })
         })
@@ -855,47 +1424,48 @@ fn register_zero_trust(
 /// device identity is kept; after a bind the endpoint pin is re-enrolled
 /// best-effort (mirroring `register_with_license`) so the stored secret
 /// reflects the upgraded account.
-fn update_license(
-    config_json: &str,
-    license: Option<&str>,
-) -> Result<Zeroizing<String>, String> {
+fn update_license(config_json: &str, license: Option<&str>) -> Result<Zeroizing<String>, String> {
     let parsed = parse_config(config_json)?;
-    if matches!(parsed.identity.provider(), IdentityProvider::ZeroTrust { .. }) {
+    if matches!(
+        parsed.identity.provider(),
+        IdentityProvider::ZeroTrust { .. }
+    ) {
         return Err("license applies to consumer accounts only".to_owned());
     }
     let runtime = registration_runtime()?;
     let client = registration_client()?;
     let identity = parsed.identity;
-    let (refreshed, entitlement) = runtime.block_on(async {
-        match license {
-            Some(license) => client.bind_license(&identity, license).await?,
-            None => client.unbind_license(&identity).await?,
-        }
-        // The bind/unbind already took effect server-side; a failed
-        // refresh must not lose the local secret update.
-        let refreshed = if license.is_some() {
-            client
-                .refresh_endpoint_pin(&identity, None)
+    let (refreshed, entitlement) = runtime
+        .block_on(async {
+            match license {
+                Some(license) => client.bind_license(&identity, license).await?,
+                None => client.unbind_license(&identity).await?,
+            }
+            // The bind/unbind already took effect server-side; a failed
+            // refresh must not lose the local secret update.
+            let refreshed = if license.is_some() {
+                client
+                    .refresh_endpoint_pin(&identity, None)
+                    .await
+                    .ok()
+                    .map(|refresh| {
+                        (
+                            refresh.endpoint_pin,
+                            refresh.assigned_ipv4,
+                            refresh.assigned_ipv6,
+                        )
+                    })
+            } else {
+                None
+            };
+            let entitlement = client
+                .account_status(&identity)
                 .await
                 .ok()
-                .map(|refresh| {
-                    (
-                        refresh.endpoint_pin,
-                        refresh.assigned_ipv4,
-                        refresh.assigned_ipv6,
-                    )
-                })
-        } else {
-            None
-        };
-        let entitlement = client
-            .account_status(&identity)
-            .await
-            .ok()
-            .map(|status| status.entitlement);
-        Ok::<_, RegistrationError>((refreshed, entitlement))
-    })
-    .map_err(|error| consumer_error(&error))?;
+                .map(|status| status.entitlement);
+            Ok::<_, RegistrationError>((refreshed, entitlement))
+        })
+        .map_err(|error| consumer_error(&error))?;
     let entitlement = entitlement.or(Some(if license.is_some() {
         ConsumerEntitlement::WarpPlus
     } else {
@@ -950,11 +1520,18 @@ fn import_config(
     // instead of storing a dead config.
     let is_envelope = serde_json::from_str::<serde_json::Value>(trimmed)
         .ok()
-        .is_some_and(|value| value.get("secret").and_then(|secret| secret.as_str()).is_some());
+        .is_some_and(|value| {
+            value
+                .get("secret")
+                .and_then(|secret| secret.as_str())
+                .is_some()
+        });
     if is_envelope {
         let parsed = parse_config(trimmed)?;
-        if matches!(parsed.identity.provider(), IdentityProvider::ZeroTrust { .. })
-            && parsed.endpoint.is_none()
+        if matches!(
+            parsed.identity.provider(),
+            IdentityProvider::ZeroTrust { .. }
+        ) && parsed.endpoint.is_none()
         {
             return Err(
                 "zero trust secret has no endpoint; import its config.json instead".to_owned(),
@@ -983,7 +1560,9 @@ fn import_config(
     };
     let requested_team = match requested_team.map(str::trim) {
         None | Some("") => None,
-        Some(team) => Some(normalize_zero_trust_team(team).map_err(|_| "USQUE_ZT_TEAM_INVALID".to_owned())?),
+        Some(team) => {
+            Some(normalize_zero_trust_team(team).map_err(|_| "USQUE_ZT_TEAM_INVALID".to_owned())?)
+        }
     };
     let provider = imported
         .resolve_provider(requested_team.as_deref(), None)
@@ -1064,8 +1643,8 @@ fn export_config(config_json: &str) -> Result<Zeroizing<String>, String> {
 }
 
 /// Offline account summary JSON (provider, team, entitlement, license
-/// presence, assigned addresses, endpoint). Never contains secret
-/// material.
+/// presence, assigned addresses, endpoint, chain exit summary). Never
+/// contains secret material.
 fn inspect_config(config_json: &str) -> Result<Zeroizing<String>, String> {
     let parsed = parse_config(config_json)?;
     let identity = &parsed.identity;
@@ -1083,6 +1662,19 @@ fn inspect_config(config_json: &str) -> Result<Zeroizing<String>, String> {
         "endpoint_v6": parsed.endpoint.as_ref().map(|endpoint| endpoint.ipv6.to_string()),
         "endpoint_port": parsed.endpoint.as_ref().map(|endpoint| endpoint.port),
         "sni": parsed.endpoint.as_ref().map(|endpoint| endpoint.sni.clone()),
+        // Chain proxy exit summary: enabled/type/host/port/has_auth.
+        // Never the username or password. Disabled/absent chain reports
+        // enabled:false with null fields.
+        "chain": match &parsed.chain {
+            Some(chain) => chain.summary_json(),
+            None => serde_json::json!({
+                "enabled": false,
+                "type": null,
+                "host": null,
+                "port": null,
+                "has_auth": false,
+            }),
+        },
     })
     .to_string();
     Ok(Zeroizing::new(json))
@@ -1248,7 +1840,10 @@ pub unsafe extern "C" fn usque_ios_import_upstream_config(
         } else {
             Some(unsafe { read_c_string(requested_team, "requested_team") }?)
         };
-        import_config(&file_text, requested_team.as_ref().map(|team| team.as_str()))
+        import_config(
+            &file_text,
+            requested_team.as_ref().map(|team| team.as_str()),
+        )
     })();
     return_string(result)
 }
@@ -1268,7 +1863,8 @@ pub unsafe extern "C" fn usque_ios_export_upstream_config(
 }
 
 /// Offline account summary JSON for display (provider/team/entitlement/
-/// license presence/addresses/endpoint). No secret material, no network.
+/// license presence/addresses/endpoint/chain summary). No secret
+/// material, no network.
 ///
 /// # Safety
 /// `config_json` must be a valid NUL-terminated UTF-8 string.
@@ -1399,5 +1995,240 @@ mod tests {
         let document: serde_json::Value = serde_json::from_str(&exported).unwrap();
         assert_eq!(document["endpoint_v4"], "162.159.198.1");
         assert!(document.get("zero_trust_team").is_none());
+    }
+
+    /// Envelope with `chain` merged in, as the main app hands it to the
+    /// extension at connect time.
+    fn envelope_with_chain(chain: serde_json::Value) -> String {
+        let envelope = config_envelope(&identity(IdentityProvider::Consumer), None).unwrap();
+        let mut document: serde_json::Value = serde_json::from_str(&envelope).unwrap();
+        document["chain"] = chain;
+        document.to_string()
+    }
+
+    #[test]
+    fn chain_socks5_with_auth_parses_and_prepares() {
+        let config = envelope_with_chain(serde_json::json!({
+            "enabled": true,
+            "type": "socks5",
+            "host": "1.2.3.4",
+            "port": 1080,
+            "username": "alice",
+            "password": "s3cret-chain",
+        }));
+        let parsed = parse_config(&config).unwrap();
+        let chain = parsed.chain.expect("enabled chain parses");
+        assert_eq!(chain.kind, ChainKind::Socks5);
+        assert_eq!(chain.host, "1.2.3.4");
+        assert_eq!(chain.port, 1080);
+        assert!(chain.has_auth());
+
+        let prepared = prepare_chain(&chain).unwrap();
+        assert!(prepared.selection.enabled);
+        assert_eq!(prepared.selection.source, ChainSource::Socks5Proxy);
+        assert_eq!(prepared.selection.profile_id, Some(CHAIN_PROFILE_ID));
+        assert_eq!(prepared.selection.revision, Some(CHAIN_PROFILE_REVISION));
+        let (server, profile) = &prepared.selected;
+        assert_eq!(server.ip, "1.2.3.4".parse::<std::net::IpAddr>().unwrap());
+        let summary = profile.summary.as_deref().expect("summary pinned");
+        assert_eq!(summary.id, CHAIN_PROFILE_ID);
+        assert!(summary.requires_auth);
+        match profile.custom.as_deref() {
+            Some(ValidatedProfile::Proxy(proxy)) => {
+                assert_eq!(proxy.auth_mode, ProxyAuthMode::UsernamePassword);
+                assert!(proxy.dns_servers.is_empty());
+                assert_eq!(proxy.dns_transport, ProxyDnsTransport::Auto);
+            }
+            _ => panic!("expected a proxy profile"),
+        }
+        assert_eq!(profile.credentials.username, "alice");
+        assert_eq!(profile.credentials.password, "s3cret-chain");
+
+        let profile = ios_profile(None, Some(&prepared.selection));
+        assert!(profile.chain_enabled());
+        assert_eq!(
+            profile.custom_chain().map(|chain| chain.source),
+            Some(ChainSource::Socks5Proxy)
+        );
+        assert!(!profile.vpn_gate.enabled);
+
+        // Inspect reports the summary, never the credentials.
+        let inspected = inspect_config(&config).unwrap();
+        let document: serde_json::Value = serde_json::from_str(&inspected).unwrap();
+        assert_eq!(document["chain"]["enabled"], true);
+        assert_eq!(document["chain"]["type"], "socks5");
+        assert_eq!(document["chain"]["host"], "1.2.3.4");
+        assert_eq!(document["chain"]["port"], 1080);
+        assert_eq!(document["chain"]["has_auth"], true);
+        assert!(!inspected.contains("s3cret-chain"));
+        assert!(!inspected.contains("alice"));
+    }
+
+    #[test]
+    fn chain_http_without_auth_parses_and_prepares() {
+        let config = envelope_with_chain(serde_json::json!({
+            "enabled": true,
+            "type": "http",
+            "host": "Proxy.Example.com",
+            "port": 8080,
+        }));
+        let parsed = parse_config(&config).unwrap();
+        let chain = parsed.chain.expect("enabled chain parses");
+        assert_eq!(chain.kind, ChainKind::Http);
+        // Hostnames are normalized the way the transport validates them.
+        assert_eq!(chain.host, "proxy.example.com");
+        assert!(!chain.has_auth());
+
+        let prepared = prepare_chain(&chain).unwrap();
+        assert_eq!(prepared.selection.source, ChainSource::HttpProxy);
+        match prepared.selected.1.custom.as_deref() {
+            Some(ValidatedProfile::Proxy(proxy)) => {
+                assert_eq!(proxy.auth_mode, ProxyAuthMode::None);
+            }
+            _ => panic!("expected a proxy profile"),
+        }
+        let inspected = inspect_config(&config).unwrap();
+        let document: serde_json::Value = serde_json::from_str(&inspected).unwrap();
+        assert_eq!(document["chain"]["type"], "http");
+        assert_eq!(document["chain"]["has_auth"], false);
+    }
+
+    #[test]
+    fn chain_disabled_or_absent_means_no_chain() {
+        // Absent field (stored envelope / old config).
+        let envelope = config_envelope(&identity(IdentityProvider::Consumer), None).unwrap();
+        assert!(parse_config(&envelope).unwrap().chain.is_none());
+        let inspected = inspect_config(&envelope).unwrap();
+        let document: serde_json::Value = serde_json::from_str(&inspected).unwrap();
+        assert_eq!(document["chain"]["enabled"], false);
+        assert!(document["chain"]["type"].is_null());
+        assert!(document["chain"]["host"].is_null());
+        assert!(document["chain"]["port"].is_null());
+        assert_eq!(document["chain"]["has_auth"], false);
+
+        // Disabled: the rest of the object is not inspected, so a
+        // half-filled form is harmless.
+        let config = envelope_with_chain(serde_json::json!({
+            "enabled": false,
+            "type": "wireguard",
+            "host": "",
+            "port": 0,
+        }));
+        assert!(parse_config(&config).unwrap().chain.is_none());
+
+        // Bare secret / upstream config never carry a chain.
+        let secret = identity(IdentityProvider::Consumer)
+            .to_portable_secret_json()
+            .unwrap();
+        assert!(parse_config(&secret).unwrap().chain.is_none());
+
+        // No chain: profile keeps the chain disabled, as before.
+        let profile = ios_profile(None, None);
+        assert!(!profile.chain_enabled());
+    }
+
+    #[test]
+    fn chain_enabled_but_invalid_is_an_error() {
+        let invalid = [
+            // Unknown / missing type.
+            serde_json::json!({"enabled": true, "type": "wireguard", "host": "1.2.3.4", "port": 1080}),
+            serde_json::json!({"enabled": true, "host": "1.2.3.4", "port": 1080}),
+            // Empty / missing / loopback / malformed host.
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "", "port": 1080}),
+            serde_json::json!({"enabled": true, "type": "socks5", "port": 1080}),
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "127.0.0.1", "port": 1080}),
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "not a host", "port": 1080}),
+            // Port out of range / wrong type / missing.
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "1.2.3.4", "port": 0}),
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "1.2.3.4", "port": 65536}),
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "1.2.3.4", "port": "1080"}),
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "1.2.3.4"}),
+            // Password without a username must not be silently dropped.
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "1.2.3.4", "port": 1080, "password": "x"}),
+            // SOCKS5 credentials are length-prefixed with one byte.
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "1.2.3.4", "port": 1080,
+                               "username": "u".repeat(256), "password": "x"}),
+            // HTTP Basic usernames cannot contain ':'.
+            serde_json::json!({"enabled": true, "type": "http", "host": "1.2.3.4", "port": 8080,
+                               "username": "a:b", "password": "x"}),
+            // Credential of the wrong JSON type.
+            serde_json::json!({"enabled": true, "type": "socks5", "host": "1.2.3.4", "port": 1080,
+                               "username": 42}),
+            // enabled missing / not a boolean; chain not an object.
+            serde_json::json!({"type": "socks5", "host": "1.2.3.4", "port": 1080}),
+            serde_json::json!({"enabled": "yes", "type": "socks5", "host": "1.2.3.4", "port": 1080}),
+            serde_json::json!("socks5://1.2.3.4:1080"),
+        ];
+        for chain in invalid {
+            let config = envelope_with_chain(chain.clone());
+            let error = parse_config(&config)
+                .err()
+                .unwrap_or_else(|| panic!("chain {chain} must be rejected"));
+            assert!(
+                error.contains("chain"),
+                "error for {chain} should name the chain field: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_json_fields() {
+        for running in [false, true] {
+            let document: serde_json::Value =
+                serde_json::from_str(&snapshot_json(running)).unwrap();
+            assert_eq!(document["running"], running);
+            assert!(document["phase"].is_string());
+            for field in [
+                "uptime_seconds",
+                "tx_bytes",
+                "tx_packets",
+                "rx_bytes",
+                "rx_packets",
+                "dropped_packets",
+                "network_changes",
+            ] {
+                assert!(document[field].is_u64(), "{field} must be a counter");
+            }
+            if !running {
+                assert_eq!(document["uptime_seconds"], 0);
+            }
+        }
+    }
+
+    #[test]
+    fn inject_never_blocks_on_the_sender_slot() {
+        let packet = [0x45_u8; 20];
+        // No engine published: not running, not a hang.
+        {
+            let mut slot = inject_slot().lock().unwrap();
+            *slot = None;
+        }
+        // SAFETY: packet points to packet.len() valid bytes.
+        let result = unsafe { usque_ios_inject_packet(packet.as_ptr(), packet.len()) };
+        assert_eq!(result, INJECT_NOT_RUNNING);
+
+        // Published sender: packet lands in the queue.
+        let (tx, mut rx) = mpsc::channel::<Bytes>(4);
+        {
+            let mut slot = inject_slot().lock().unwrap();
+            *slot = Some((u64::MAX, tx));
+        }
+        // SAFETY: packet points to packet.len() valid bytes.
+        let result = unsafe { usque_ios_inject_packet(packet.as_ptr(), packet.len()) };
+        assert_eq!(result, INJECT_OK);
+        assert_eq!(rx.try_recv().unwrap().len(), packet.len());
+
+        // Slot lock held elsewhere: drop + count instead of blocking
+        // the packetFlow queue behind it.
+        let dropped_before = DROPPED_PACKETS.load(Ordering::Relaxed);
+        let guard = inject_slot().lock().unwrap();
+        // SAFETY: packet points to packet.len() valid bytes.
+        let result = unsafe { usque_ios_inject_packet(packet.as_ptr(), packet.len()) };
+        assert_eq!(result, INJECT_DROPPED);
+        assert_eq!(DROPPED_PACKETS.load(Ordering::Relaxed), dropped_before + 1);
+        drop(guard);
+
+        let mut slot = inject_slot().lock().unwrap();
+        *slot = None;
     }
 }

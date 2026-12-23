@@ -78,13 +78,16 @@ impl Limits {
     pub(crate) const fn platform() -> Self {
         Self::for_platform(
             cfg!(target_os = "android"),
+            cfg!(target_os = "ios"),
             cfg!(target_pointer_width = "32"),
         )
     }
 
-    const fn for_platform(android: bool, bits32: bool) -> Self {
+    const fn for_platform(android: bool, ios: bool, bits32: bool) -> Self {
         const MIB: usize = 1024 * 1024;
-        if android && bits32 {
+        // iOS PacketTunnel extensions are jetsam-killed around ~50 MB, so
+        // they get the tightest (32-bit Android) budget tier.
+        if ios || (android && bits32) {
             Self {
                 active: 64,
                 pending: 32,
@@ -156,12 +159,13 @@ mod contracts {
     use super::*;
     #[test]
     fn platform_limits_and_failure_actions_are_bounded_and_never_fallback() {
-        for (android, bits32, active, pending, buffers) in [
-            (false, false, 256, 128, 128),
-            (true, false, 128, 64, 64),
-            (true, true, 64, 32, 24),
+        for (android, ios, bits32, active, pending, buffers) in [
+            (false, false, false, 256, 128, 128),
+            (true, false, false, 128, 64, 64),
+            (true, false, true, 64, 32, 24),
+            (false, true, false, 64, 32, 24),
         ] {
-            let limits = Limits::for_platform(android, bits32);
+            let limits = Limits::for_platform(android, ios, bits32);
             assert_eq!(
                 (limits.active, limits.pending, limits.buffers),
                 (active, pending, buffers << 20)

@@ -18,6 +18,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 usque-core = { path = "../usque-core" }
 usque-transport = { path = "../usque-transport" }
+uuid.workspace = true
 zeroize.workspace = true
 
 [lints]

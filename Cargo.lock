@@ -3160,6 +3160,7 @@ dependencies = [
  "tokio-util",
  "usque-core",
  "usque-transport",
+ "uuid",
  "zeroize",
 ]
 

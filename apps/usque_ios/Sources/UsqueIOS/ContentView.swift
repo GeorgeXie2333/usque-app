@@ -52,12 +52,17 @@ private struct HomeView: View {
                     ConnectionRing(vpn: vpn)
                         .padding(.top, 8)
                     statusCaption
+                    if vpn.chainSettings.enabled {
+                        // No password here, just where traffic exits.
+                        Chip(icon: "link",
+                             text: "链式代理：\(vpn.chainSettings.type.displayName) \(vpn.chainSettings.host):\(vpn.chainSettings.port)")
+                    }
                     connectButton
                     if vpn.status == .connected {
                         statsGrid
                         if vpn.snapshotUnavailable {
                             Banner(icon: "exclamationmark.triangle.fill",
-                                   text: "流量统计暂不可用：扩展未响应，隧道本身不受影响。断开重连可恢复统计。",
+                                   text: snapshotUnavailableText,
                                    tint: UsqueTheme.caution(scheme))
                         }
                     }
@@ -148,6 +153,13 @@ private struct HomeView: View {
                 ? "点按圆环或下方按钮开始连接"
                 : "首次连接将自动注册免费 WARP 账号"
         }
+    }
+
+    private var snapshotUnavailableText: String {
+        if let reason = vpn.snapshotError {
+            return "流量统计暂不可用：\(reason)。隧道本身不受影响，断开重连可恢复统计。"
+        }
+        return "流量统计暂不可用：扩展未响应，隧道本身不受影响。断开重连可恢复统计。"
     }
 
     private var connectButton: some View {
@@ -416,9 +428,14 @@ private struct AccountView: View {
     @State private var confirmExport = false
     @State private var confirmDelete = false
     @State private var confirmRegisterFree = false
+    // Chain-proxy draft, seeded from chain.json (same file VPNManager
+    // loads into `chainSettings`); edits only persist on 保存.
+    @State private var chainDraft = ChainSettingsStore.load()
+    @State private var chainPortText = String(ChainSettingsStore.load().port)
 
     private enum Field: Hashable {
         case license, team, callback
+        case chainHost, chainPort, chainUsername, chainPassword
     }
     @FocusState private var focusedField: Field?
 
@@ -429,6 +446,7 @@ private struct AccountView: View {
                     accountCard
                     warpPlusCard
                     zeroTrustCard
+                    chainProxyCard
                     importExportCard
                     if let error = vpn.lastError {
                         Banner(icon: "exclamationmark.triangle.fill",
@@ -664,6 +682,134 @@ private struct AccountView: View {
                     Text("完成组织登录后，把跳转的 com.cloudflare.warp:// 回调链接粘贴回来。回调链接只能用一次且会过期。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    // MARK: Chain proxy
+
+    private var chainPortValue: Int? {
+        Int(chainPortText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Draft as it would be saved (port parsed, host/username trimmed).
+    private var chainDraftForSave: ChainSettings {
+        var settings = chainDraft
+        settings.port = chainPortValue ?? chainDraft.port
+        return settings.normalized
+    }
+
+    private var isChainDirty: Bool {
+        chainDraftForSave != vpn.chainSettings
+    }
+
+    private var chainValidationMessage: String? {
+        guard chainDraft.enabled else { return nil }
+        if chainDraft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "启用链式代理时必须填写主机"
+        }
+        guard let port = chainPortValue, (1...65535).contains(port) else {
+            return "端口需为 1–65535 的数字"
+        }
+        return nil
+    }
+
+    private var chainProxyCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading(icon: "link.circle.fill", title: "链式代理")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    Group {
+                        Toggle("启用链式代理", isOn: $chainDraft.enabled)
+                            .tint(UsqueTheme.brand(scheme))
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("代理类型")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Picker("代理类型", selection: $chainDraft.type) {
+                                ForEach(ChainSettings.ProxyType.allCases, id: \.self) { type in
+                                    Text(type.displayName).tag(type)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        TextField("代理主机（IP 或域名）", text: $chainDraft.host)
+                            .focused($focusedField, equals: .chainHost)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField = .chainPort }
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.body, design: .monospaced))
+                            .padding(12)
+                            .background(UsqueTheme.canvas(scheme),
+                                        in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+                        TextField("端口（如 1080）", text: $chainPortText)
+                            .focused($focusedField, equals: .chainPort)
+                            .keyboardType(.numberPad)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.body, design: .monospaced))
+                            .padding(12)
+                            .background(UsqueTheme.canvas(scheme),
+                                        in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+                        TextField("用户名（可选）", text: $chainDraft.username)
+                            .focused($focusedField, equals: .chainUsername)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField = .chainPassword }
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(12)
+                            .background(UsqueTheme.canvas(scheme),
+                                        in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+                        SecureField("密码（可选）", text: $chainDraft.password)
+                            .focused($focusedField, equals: .chainPassword)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(12)
+                            .background(UsqueTheme.canvas(scheme),
+                                        in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+                    }
+                    // The running extension holds the envelope it was
+                    // started with; editing mid-connection would only
+                    // confuse, so the whole form locks while connected.
+                    .disabled(vpn.isConnectedOrConnecting)
+                    if let message = chainValidationMessage {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(UsqueTheme.danger(scheme))
+                    }
+                    HStack(spacing: 12) {
+                        Button("保存链式代理设置") {
+                            focusedField = nil
+                            let settings = chainDraftForSave
+                            vpn.saveChainSettings(settings)
+                            if vpn.chainSettings == settings {
+                                chainDraft = vpn.chainSettings
+                                chainPortText = String(vpn.chainSettings.port)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(UsqueTheme.brand(scheme))
+                        .disabled(vpn.isBusy || vpn.isConnectedOrConnecting
+                                  || !isChainDirty || chainValidationMessage != nil)
+                        if isChainDirty {
+                            Text("有未保存的修改")
+                                .font(.caption)
+                                .foregroundStyle(UsqueTheme.caution(scheme))
+                        }
+                    }
+                    Text("流量先经 WARP 隧道，再经此代理出口，目标站点看到的是代理的 IP。改设置后需断开重连生效。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if vpn.isConnectedOrConnecting {
+                        Text("连接中不能修改，断开后可编辑。")
+                            .font(.caption)
+                            .foregroundStyle(UsqueTheme.caution(scheme))
+                    }
                 }
             }
         }

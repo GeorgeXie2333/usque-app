@@ -127,15 +127,35 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         completionHandler: ((Data?) -> Void)?
     ) {
         // Main app polls "snapshot" once a second while connected for
-        // the traffic/duration display. Anything else is ignored.
-        if String(data: messageData, encoding: .utf8) == "snapshot",
-           let json = engine.snapshotJSON() {
-            completionHandler?(Data(json.utf8))
+        // the traffic/duration display. Always reply with JSON --
+        // never nil -- so the app can tell "extension answered but
+        // the engine has no snapshot" apart from "message never
+        // arrived / extension never replied" (its send timeout).
+        let message = String(data: messageData, encoding: .utf8)
+        os_log("handleAppMessage received %d bytes: %{public}@",
+               log: log, type: .info, messageData.count,
+               String((message ?? "<non-utf8>").prefix(64)))
+        let responseData: Data
+        if message == "snapshot" {
+            if let json = engine.snapshotJSON(), !json.isEmpty {
+                responseData = Data(json.utf8)
+            } else {
+                responseData = Self.errorResponseData(
+                    "snapshot unavailable: engine returned no snapshot")
+            }
         } else {
-            os_log("handleAppMessage: unhandled message (%d bytes)",
-                   log: log, type: .info, messageData.count)
-            completionHandler?(nil)
+            responseData = Self.errorResponseData(
+                "unknown message: \(String((message ?? "<non-utf8>").prefix(64)))")
         }
+        os_log("handleAppMessage replying %d bytes",
+               log: log, type: .info, responseData.count)
+        completionHandler?(responseData)
+    }
+
+    /// `{"error": "..."}` reply body for handleAppMessage.
+    private static func errorResponseData(_ message: String) -> Data {
+        (try? JSONSerialization.data(withJSONObject: ["error": message]))
+            ?? Data(#"{"error":"unknown"}"#.utf8)
     }
 
     // MARK: - Network change recovery
