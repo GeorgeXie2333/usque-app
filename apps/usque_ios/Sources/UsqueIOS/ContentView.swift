@@ -55,7 +55,9 @@ private struct HomeView: View {
                     if vpn.chainSettings.enabled {
                         // No password here, just where traffic exits.
                         Chip(icon: "link",
-                             text: "链式代理：\(vpn.chainSettings.type.displayName) \(vpn.chainSettings.host):\(vpn.chainSettings.port)")
+                             text: vpn.chainSettings.type == .vpngate
+                                ? "链式代理：VPNGate \(vpn.chainSettings.vpngateName)"
+                                : "链式代理：\(vpn.chainSettings.type.displayName) \(vpn.chainSettings.host):\(vpn.chainSettings.port)")
                     }
                     connectButton
                     if vpn.status == .connected {
@@ -431,6 +433,10 @@ private struct AccountView: View {
     // Chain-proxy draft, seeded from chain.json (same file VPNManager
     // loads into `chainSettings`); edits only persist on 保存.
     @State private var chainDraft = ChainSettingsStore.load()
+    @State private var vpngateServers: [VpnGateServer] = []
+    @State private var vpngateLoading = false
+    @State private var vpngateError: String?
+    @State private var vpngateCountryFilter = "全部"
     @State private var chainPortText = String(ChainSettingsStore.load().port)
 
     private enum Field: Hashable {
@@ -706,6 +712,9 @@ private struct AccountView: View {
 
     private var chainValidationMessage: String? {
         guard chainDraft.enabled else { return nil }
+        if chainDraft.type == .vpngate {
+            return chainDraft.vpngateConfig.isEmpty ? "请先刷新列表并选择一个 VPNGate 服务器" : nil
+        }
         if chainDraft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "启用链式代理时必须填写主机"
         }
@@ -713,6 +722,105 @@ private struct AccountView: View {
             return "端口需为 1–65535 的数字"
         }
         return nil
+    }
+
+
+    private var vpngateCountries: [String] {
+        ["全部"] + Array(Set(vpngateServers.map(\.countryCode))).sorted()
+    }
+
+    private var vpngateFilteredServers: [VpnGateServer] {
+        vpngateCountryFilter == "全部"
+            ? vpngateServers
+            : vpngateServers.filter { $0.countryCode == vpngateCountryFilter }
+    }
+
+    @ViewBuilder
+    private var vpngateSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !chainDraft.vpngateName.isEmpty {
+                Label("已选：\(chainDraft.vpngateName)", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(UsqueTheme.success(scheme))
+            }
+            HStack(spacing: 12) {
+                Button {
+                    Task { await loadVpnGateServers() }
+                } label: {
+                    if vpngateLoading {
+                        ProgressView()
+                    } else {
+                        Label("刷新服务器列表", systemImage: "arrow.clockwise")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(vpngateLoading)
+                if !vpngateServers.isEmpty {
+                    Picker("国家", selection: $vpngateCountryFilter) {
+                        ForEach(vpngateCountries, id: \.self) { Text($0).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+            if let vpngateError {
+                Text(vpngateError)
+                    .font(.caption)
+                    .foregroundStyle(UsqueTheme.danger(scheme))
+            }
+            ForEach(vpngateFilteredServers.prefix(20)) { server in
+                Button {
+                    Task { await selectVpnGateServer(server) }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(server.label)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(server.detailText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if chainDraft.vpngateName == server.label {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(UsqueTheme.success(scheme))
+                        }
+                    }
+                    .padding(10)
+                    .background(UsqueTheme.canvas(scheme),
+                                in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+                }
+                .buttonStyle(.plain)
+                .disabled(vpngateLoading)
+            }
+            Text("流量先经 WARP，再经 VPNGate 服务器（OpenVPN）出口。列表在主 App 拉取，扩展只接收选定服务器的配置。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadVpnGateServers() async {
+        vpngateLoading = true
+        vpngateError = nil
+        defer { vpngateLoading = false }
+        do {
+            vpngateServers = try await VpnGateClient.fetchServers()
+            if vpngateServers.isEmpty { vpngateError = "暂无可用服务器，稍后再试" }
+        } catch {
+            vpngateError = "列表下载失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func selectVpnGateServer(_ server: VpnGateServer) async {
+        vpngateLoading = true
+        vpngateError = nil
+        defer { vpngateLoading = false }
+        do {
+            chainDraft.vpngateConfig = try await VpnGateClient.fetchConfig(for: server)
+            chainDraft.vpngateName = server.label
+        } catch {
+            vpngateError = "配置下载失败：\(error.localizedDescription)"
+        }
     }
 
     private var chainProxyCard: some View {
@@ -734,6 +842,9 @@ private struct AccountView: View {
                             }
                             .pickerStyle(.segmented)
                         }
+                        if chainDraft.type == .vpngate {
+                            vpngateSection
+                        } else {
                         TextField("代理主机（IP 或域名）", text: $chainDraft.host)
                             .focused($focusedField, equals: .chainHost)
                             .submitLabel(.next)
@@ -772,6 +883,7 @@ private struct AccountView: View {
                             .padding(12)
                             .background(UsqueTheme.canvas(scheme),
                                         in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+                        }
                     }
                     // The running extension holds the envelope it was
                     // started with; editing mid-connection would only

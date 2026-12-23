@@ -25,6 +25,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var settingsApplied = false
     private let lock = NSLock()
     private let pathMonitor = NWPathMonitor()
+    /// Loopback snapshot server (fallback IPC). App messages
+    /// (`handleAppMessage`) have been observed returning nil on the
+    /// user's device even though the handler always replies, so the
+    /// extension also serves the snapshot JSON over 127.0.0.1 and the
+    /// main app falls back to it. Loopback traffic is not captured by
+    /// the tunnel, and the listener only ever returns counters.
+    private var snapshotListener: NWListener?
+    static let snapshotPort: UInt16 = 47821
     private var pathSignature: String?
     private var pathMonitorStarted = false
 
@@ -33,6 +41,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         completionHandler: @escaping (Error?) -> Void
     ) {
         os_log("startTunnel", log: log, type: .info)
+        startSnapshotServer()
 
         engine.onPacketFromEngine = { [weak self] packet in
             guard let self else { return }
@@ -110,6 +119,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         completionHandler: @escaping () -> Void
     ) {
         os_log("stopTunnel reason=%d", log: log, type: .info, reason.rawValue)
+        snapshotListener?.cancel()
+        snapshotListener = nil
         isReading = false
         pathMonitor.cancel()
         pathMonitorStarted = false
@@ -120,6 +131,34 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         lock.unlock()
         engine.stop()
         completionHandler()
+    }
+
+
+    // MARK: - Loopback snapshot server (fallback IPC)
+
+    private func startSnapshotServer() {
+        guard snapshotListener == nil,
+              let port = NWEndpoint.Port(rawValue: Self.snapshotPort),
+              let listener = try? NWListener(using: .tcp, on: port)
+        else { return }
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            connection.start(queue: .global(qos: .utility))
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) {
+                [weak self] _, _, _, _ in
+                guard let self else { connection.cancel(); return }
+                let body = self.engine.snapshotJSON()
+                    ?? #"{"error":"snapshot unavailable"}"#
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
+                connection.send(content: Data(response.utf8),
+                                completion: .contentProcessed { _ in
+                                    connection.cancel()
+                                })
+            }
+        }
+        listener.start(queue: .global(qos: .utility))
+        snapshotListener = listener
     }
 
     override func handleAppMessage(

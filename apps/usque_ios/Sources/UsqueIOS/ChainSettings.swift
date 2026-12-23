@@ -13,11 +13,13 @@ struct ChainSettings: Equatable {
     enum ProxyType: String, CaseIterable, Equatable, Hashable {
         case socks5
         case http
+        case vpngate
 
         var displayName: String {
             switch self {
             case .socks5: return "SOCKS5"
             case .http: return "HTTP"
+            case .vpngate: return "VPNGate"
             }
         }
     }
@@ -28,10 +30,18 @@ struct ChainSettings: Equatable {
     var port = 1080
     var username = ""
     var password = ""
+    /// VPNGate only: selected server label + its OpenVPN config text.
+    /// The directory download/parsing happens in the main app; only
+    /// this one config (~10-30 KB) is handed to the extension.
+    var vpngateName = ""
+    var vpngateConfig = ""
 
     /// Whether the settings are complete enough to hand to the engine.
     var isValid: Bool {
-        !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if type == .vpngate {
+            return !vpngateConfig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (1...65535).contains(port)
     }
 
@@ -50,6 +60,14 @@ struct ChainSettings: Equatable {
     ///   "port":Int,"username":String,"password":String}`.
     var jsonObject: [String: Any] {
         let settings = normalized
+        if settings.type == .vpngate {
+            return [
+                "enabled": settings.enabled,
+                "type": settings.type.rawValue,
+                "name": settings.vpngateName,
+                "config": settings.vpngateConfig,
+            ]
+        }
         return [
             "enabled": settings.enabled,
             "type": settings.type.rawValue,
@@ -65,7 +83,7 @@ struct ChainSettings: Equatable {
 // type) degrades to defaults instead of failing the whole load.
 extension ChainSettings: Codable {
     private enum CodingKeys: String, CodingKey {
-        case enabled, type, host, port, username, password
+        case enabled, type, host, port, username, password, vpngateName, vpngateConfig
     }
 
     init(from decoder: Decoder) throws {
@@ -77,6 +95,8 @@ extension ChainSettings: Codable {
         port = try container.decodeIfPresent(Int.self, forKey: .port) ?? 1080
         username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
         password = try container.decodeIfPresent(String.self, forKey: .password) ?? ""
+        vpngateName = try container.decodeIfPresent(String.self, forKey: .vpngateName) ?? ""
+        vpngateConfig = try container.decodeIfPresent(String.self, forKey: .vpngateConfig) ?? ""
     }
 
     func encode(to encoder: Encoder) throws {
@@ -87,6 +107,8 @@ extension ChainSettings: Codable {
         try container.encode(port, forKey: .port)
         try container.encode(username, forKey: .username)
         try container.encode(password, forKey: .password)
+        try container.encode(vpngateName, forKey: .vpngateName)
+        try container.encode(vpngateConfig, forKey: .vpngateConfig)
     }
 }
 

@@ -22,14 +22,21 @@ VPN authorization, MASQUE connection and traffic all work.
   (`NWPathMonitor` → `ManagedTunnelMonitor::request_recovery`)
 - Account info (free / WARP+ / Zero Trust team, assigned addresses)
   without exposing the secret
-- Chain proxy exit: SOCKS5 / HTTP CONNECT upstream (optional auth),
-  traffic goes WARP first, then out through the proxy; settings live in
-  the app's Documents (`chain.json`) and are merged into the config at
-  connect time. Dead proxies / wrong SOCKS5 credentials fail startup
-  instead of blackholing.
+- Chain proxy exit: SOCKS5 / HTTP CONNECT upstream (optional auth) or
+  VPNGate (OpenVPN); traffic goes WARP first, then out through the
+  proxy / VPNGate server. Settings live in the app's Documents
+  (`chain.json`) and are merged into the config at connect time. The
+  VPNGate directory is downloaded and parsed in the main app (upstream
+  mirror pool); only the selected server's OpenVPN config (~10-30 KB)
+  reaches the extension, keeping it inside the memory ceiling. Dead
+  proxies / wrong credentials / unreachable VPNGate servers fail
+  startup instead of blackholing (fail-closed, no silent bare-WARP
+  fallback).
+- Traffic stats poll the extension via `handleAppMessage`, with a
+  loopback HTTP fallback (127.0.0.1) in case app messages return nil.
 
 Not included (extension ~50 MB memory ceiling / platform limits):
-OpenVPN/WireGuard chain exits, VPNGate, Proton, per-app VPN,
+WireGuard chain exits, Proton, per-app VPN,
 SOCKS5/HTTP frontends,
 routing-rule/scenario UI, endpoint subscriptions. Android/desktop keep
 those; iOS is tunnel-only.

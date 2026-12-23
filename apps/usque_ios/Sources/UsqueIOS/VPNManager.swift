@@ -489,17 +489,30 @@ final class VPNManager: ObservableObject {
         }
         let data: Data
         switch result {
-        case .sendFailed(let message):
-            await notePollFailure("sendProviderMessage 失败：\(message)")
-            return
-        case .timeout:
-            await notePollFailure("扩展 2 秒内未响应（sendProviderMessage 超时）")
-            return
-        case .emptyReply:
-            await notePollFailure("扩展回复为空（response 为 nil）")
-            return
         case .data(let responseData):
             data = responseData
+        case .sendFailed, .timeout, .emptyReply:
+            // App messages have been observed returning nil on device
+            // even though the extension handler always replies; fall
+            // back to the extension's loopback snapshot server before
+            // declaring stats unavailable.
+            if let fallback = await Self.fetchLoopbackSnapshot() {
+                data = fallback
+            } else {
+                let reason: String
+                switch result {
+                case .sendFailed(let message):
+                    reason = "sendProviderMessage 失败：\(message)，loopback 兜底也无响应"
+                case .timeout:
+                    reason = "扩展 2 秒内未响应（sendProviderMessage 超时），loopback 兜底也无响应"
+                case .emptyReply:
+                    reason = "扩展回复为空（response 为 nil），loopback 兜底也无响应"
+                case .data:
+                    reason = "未知"
+                }
+                await notePollFailure(reason)
+                return
+            }
         }
         guard !data.isEmpty else {
             await notePollFailure("扩展回复为空数据（0 字节）")
@@ -531,6 +544,18 @@ final class VPNManager: ObservableObject {
         }
         previousSnapshot = (decoded, now)
         snapshot = decoded
+    }
+
+    /// Fallback snapshot channel: GET the extension's loopback server.
+    private static func fetchLoopbackSnapshot() async -> Data? {
+        guard let url = URL(string: "http://127.0.0.1:47821/snapshot") else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 2
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty
+        else { return nil }
+        return data
     }
 
     private func notePollFailure(_ reason: String) async {

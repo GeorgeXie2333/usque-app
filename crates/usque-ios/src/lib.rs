@@ -6,10 +6,13 @@
 //! device-bound packets through the packet callback. The data plane is
 //! `usque_transport::DataPlaneRuntime` in tunnel-only mode. The one chain
 //! exit supported here is a SOCKS5/HTTP proxy exit (see below): it reuses
-//! the L4 stream stack the transport already carries, so it adds no
-//! second packet stack. VPNGate, Proton, OpenVPN/WireGuard chain exits
-//! and proxy frontends are deliberately not started, to stay inside the
-//! PacketTunnel extension memory ceiling (~50 MB).
+//! the L4 stream stack the transport already carries. VPNGate is also
+//! supported as an OpenVPN chain exit: the main app downloads the
+//! server directory and the single selected server's OpenVPN config,
+//! so the extension only ever holds one config (~10-30 KB) and the
+//! OpenVPN stack the transport already links. Proton/WireGuard chain
+//! exits and proxy frontends are deliberately not started, to stay
+//! inside the PacketTunnel extension memory ceiling (~50 MB).
 //!
 //! Stored configuration format ("iOS config envelope", what the main app
 //! keeps in its Documents container and hands to the extension through
@@ -38,7 +41,10 @@
 //!           "username":"optional","password":"optional"}}
 //! ```
 //!
-//! `type` is `"socks5"` or `"http"`; `enabled:false` or a missing `chain`
+//! `type` is `"socks5"`, `"http"`, or `"vpngate"` (the latter carries
+//! `"config":"<OpenVPN config text>"` and an optional `"name"` label
+//! instead of host/port/credentials; VPNGate auth is the public
+//! vpn/vpn pair). `enabled:false` or a missing `chain`
 //! field means no chain exit. An enabled but invalid chain is a hard
 //! start error, never silently ignored — silently falling back to a bare
 //! WARP exit would leak traffic past the exit the user selected.
@@ -281,6 +287,7 @@ impl Callbacks {
 enum ChainKind {
     Socks5,
     Http,
+    VpnGate,
 }
 
 impl ChainKind {
@@ -288,6 +295,7 @@ impl ChainKind {
         match self {
             Self::Socks5 => "socks5",
             Self::Http => "http",
+            Self::VpnGate => "vpngate",
         }
     }
 
@@ -295,6 +303,11 @@ impl ChainKind {
         match self {
             Self::Socks5 => ChainSource::Socks5Proxy,
             Self::Http => ChainSource::HttpProxy,
+            // VPNGate servers are plain OpenVPN endpoints; the upstream
+            // VpnGate source is directory-only (the directory lives in
+            // the main app on iOS), so the selected config enters as a
+            // custom OpenVPN profile.
+            Self::VpnGate => ChainSource::OpenvpnCustom,
         }
     }
 }
@@ -306,6 +319,10 @@ struct ChainConfig {
     kind: ChainKind,
     host: String,
     port: u16,
+    /// VPNGate only: the selected server's OpenVPN config text and a
+    /// display label (hostname/country). Empty for proxy exits.
+    ovpn_config: Zeroizing<String>,
+    name: String,
     username: Zeroizing<String>,
     password: Zeroizing<String>,
 }
@@ -317,6 +334,14 @@ impl ChainConfig {
 
     /// Non-secret summary for inspect JSON.
     fn summary_json(&self) -> serde_json::Value {
+        if self.kind == ChainKind::VpnGate {
+            return serde_json::json!({
+                "enabled": true,
+                "type": self.kind.as_str(),
+                "name": self.name,
+                "has_auth": true,
+            });
+        }
         serde_json::json!({
             "enabled": true,
             "type": self.kind.as_str(),
@@ -347,8 +372,40 @@ fn parse_chain(envelope: &serde_json::Value) -> Result<Option<ChainConfig>, Stri
     let kind = match chain.get("type").and_then(|value| value.as_str()) {
         Some("socks5") => ChainKind::Socks5,
         Some("http") => ChainKind::Http,
-        _ => return Err("chain.type must be \"socks5\" or \"http\"".to_owned()),
+        Some("vpngate") => ChainKind::VpnGate,
+        _ => {
+            return Err(
+                "chain.type must be \"socks5\", \"http\" or \"vpngate\"".to_owned(),
+            );
+        }
     };
+    if kind == ChainKind::VpnGate {
+        let config = chain
+            .get("config")
+            .and_then(|value| value.as_str())
+            .filter(|config| !config.trim().is_empty())
+            .ok_or_else(|| "chain.config must be the OpenVPN config text".to_owned())?;
+        // Same cap the upstream VPNGate profile validator uses; a real
+        // VPNGate config is ~10-30 KB.
+        if config.len() > 128 * 1024 {
+            return Err("chain.config exceeds the size limit".to_owned());
+        }
+        let name = chain
+            .get("name")
+            .and_then(|value| value.as_str())
+            .map(|name| name.trim().chars().take(64).collect::<String>())
+            .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+            .unwrap_or_else(|| "VPNGate".to_owned());
+        return Ok(Some(ChainConfig {
+            kind,
+            host: String::new(),
+            port: 0,
+            ovpn_config: Zeroizing::new(config.to_owned()),
+            name,
+            username: Zeroizing::new("vpn".to_owned()),
+            password: Zeroizing::new("vpn".to_owned()),
+        }));
+    }
     let port = chain
         .get("port")
         .and_then(|value| value.as_u64())
@@ -385,6 +442,8 @@ fn parse_chain(envelope: &serde_json::Value) -> Result<Option<ChainConfig>, Stri
     let max_credential_len = match kind {
         ChainKind::Socks5 => 255,
         ChainKind::Http => 1024,
+        // Unreachable: VPNGate returns earlier in parse_chain.
+        ChainKind::VpnGate => 255,
     };
     for (name, value) in [("username", &username), ("password", &password)] {
         if value.len() > max_credential_len || value.chars().any(char::is_control) {
@@ -401,6 +460,8 @@ fn parse_chain(envelope: &serde_json::Value) -> Result<Option<ChainConfig>, Stri
         kind,
         host: endpoint.host,
         port: endpoint.port,
+        ovpn_config: Zeroizing::new(String::new()),
+        name: String::new(),
         username,
         password,
     }))
@@ -681,6 +742,23 @@ struct PreparedChain {
 /// the proxy stream itself instead of a second resolver stack.
 fn prepare_chain(chain: &ChainConfig) -> Result<PreparedChain, String> {
     let mut secrets = ImportSecrets::default();
+    if chain.kind == ChainKind::VpnGate {
+        secrets.configuration = chain.ovpn_config.to_string();
+        secrets.username = chain.username.to_string();
+        secrets.password = chain.password.to_string();
+        let validated = ValidatedProfile::parse(chain.kind.source(), &secrets)
+            .map_err(|error| format!("VPNGate config is invalid: {error}"))?;
+        let summary = validated
+            .summary(&chain.name, CHAIN_PROFILE_ID, CHAIN_PROFILE_REVISION)
+            .map_err(|error| format!("VPNGate config is invalid: {error}"))?;
+        let selection = summary.selection();
+        let server = summary.server_summary();
+        let prepared = PreparedProfile::imported(summary, validated, secrets);
+        return Ok(PreparedChain {
+            selection,
+            selected: (server, prepared),
+        });
+    }
     secrets.proxy = Some(ProxyExitConfiguration {
         host: chain.host.clone(),
         port: chain.port,
@@ -699,6 +777,7 @@ fn prepare_chain(chain: &ChainConfig) -> Result<PreparedChain, String> {
     let name = match chain.kind {
         ChainKind::Socks5 => "iOS SOCKS5 exit",
         ChainKind::Http => "iOS HTTP exit",
+        ChainKind::VpnGate => "VPNGate",
     };
     let summary = validated
         .summary(name, CHAIN_PROFILE_ID, CHAIN_PROFILE_REVISION)
@@ -2230,5 +2309,32 @@ mod tests {
 
         let mut slot = inject_slot().lock().unwrap();
         *slot = None;
+    }
+
+    #[test]
+    fn vpngate_chain_parses_and_prepares() {
+        // Minimal VPNGate-shaped OpenVPN config (SoftEther-generated
+        // configs look like this, with a <ca> block).
+        let ovpn = "dev tun\nproto tcp\nremote 203.0.113.10 1917\ncipher AES-128-CBC\nauth SHA1\nresolv-retry infinite\nnobind\npersist-key\npersist-tun\nclient\nverb 3\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n</ca>\n";
+        let config = envelope_with_chain(serde_json::json!({
+            "enabled": true, "type": "vpngate",
+            "name": "vpn123 (JP)", "config": ovpn,
+        }));
+        let parsed = parse_config(&config).unwrap();
+        let chain = parsed.chain.expect("vpngate chain");
+        assert_eq!(chain.kind, ChainKind::VpnGate);
+        assert_eq!(&*chain.username, "vpn");
+        let prepared = prepare_chain(&chain).expect("prepare vpngate chain");
+        assert!(prepared.selection.enabled);
+        assert_eq!(prepared.selected.0.hostname, "vpn123 (JP)");
+
+        // Missing/empty config is a hard error, never a silent fallback.
+        for chain in [
+            serde_json::json!({"enabled": true, "type": "vpngate"}),
+            serde_json::json!({"enabled": true, "type": "vpngate", "config": "  "}),
+            serde_json::json!({"enabled": true, "type": "vpngate", "config": "x".repeat(128 * 1024 + 1)}),
+        ] {
+            assert!(parse_config(&envelope_with_chain(chain)).is_err());
+        }
     }
 }
