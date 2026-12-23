@@ -132,6 +132,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
            let json = engine.snapshotJSON() {
             completionHandler?(Data(json.utf8))
         } else {
+            os_log("handleAppMessage: unhandled message (%d bytes)",
+                   log: log, type: .info, messageData.count)
             completionHandler?(nil)
         }
     }

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @StateObject private var vpn = VPNManager.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -16,6 +17,9 @@ struct ContentView: View {
         }
         .tint(UsqueTheme.brand(scheme))
         .task { await vpn.load() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { vpn.refreshStatusAndPolling() }
+        }
         .overlay {
             if let busy = vpn.busyText {
                 ZStack {
@@ -51,6 +55,11 @@ private struct HomeView: View {
                     connectButton
                     if vpn.status == .connected {
                         statsGrid
+                        if vpn.snapshotUnavailable {
+                            Banner(icon: "exclamationmark.triangle.fill",
+                                   text: "流量统计暂不可用：扩展未响应，隧道本身不受影响。断开重连可恢复统计。",
+                                   tint: UsqueTheme.caution(scheme))
+                        }
                     }
                     accountSummary
                     banners
@@ -408,6 +417,11 @@ private struct AccountView: View {
     @State private var confirmDelete = false
     @State private var confirmRegisterFree = false
 
+    private enum Field: Hashable {
+        case license, team, callback
+    }
+    @FocusState private var focusedField: Field?
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -433,6 +447,24 @@ private struct AccountView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
+                // Extra room so the last card can scroll clear of the
+                // keyboard instead of hiding behind it.
+                .padding(.bottom, 48)
+            }
+            // Dragging the list dismisses the keyboard; tapping blank
+            // space does too. The keyboard toolbar below always offers
+            // an explicit Done button, since the keyboard covers the
+            // tab bar while typing.
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(
+                TapGesture().onEnded { focusedField = nil }
+            )
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { focusedField = nil }
+                        .font(.body.weight(.semibold))
+                }
             }
             .background(UsqueTheme.canvas(scheme))
             .navigationTitle("账号")
@@ -546,6 +578,9 @@ private struct AccountView: View {
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     TextField("xxxxxxxx-xxxxxxxx-xxxxxxxx", text: $license)
+                        .focused($focusedField, equals: .license)
+                        .submitLabel(.done)
+                        .onSubmit { focusedField = nil }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.body, design: .monospaced))
@@ -554,12 +589,14 @@ private struct AccountView: View {
                                     in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
                     HStack(spacing: 12) {
                         Button("绑定到当前账号") {
+                            focusedField = nil
                             Task { await vpn.bindLicense(license) }
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(UsqueTheme.brand(scheme))
                         .disabled(vpn.isBusy || license.isEmpty || !vpn.hasConfig)
                         Button("注册新账号") {
+                            focusedField = nil
                             Task { await vpn.registerWithLicense(license) }
                         }
                         .buttonStyle(.bordered)
@@ -589,12 +626,16 @@ private struct AccountView: View {
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     TextField("团队名（如 my-team）", text: $team)
+                        .focused($focusedField, equals: .team)
+                        .submitLabel(.done)
+                        .onSubmit { focusedField = nil }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(12)
                         .background(UsqueTheme.canvas(scheme),
                                     in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
                     Button {
+                        focusedField = nil
                         Task { loginURL = await vpn.zeroTrustLoginURL(team: team) }
                     } label: {
                         Label("打开组织登录页", systemImage: "safari")
@@ -605,6 +646,7 @@ private struct AccountView: View {
                     .disabled(vpn.isBusy || team.isEmpty)
                     TextField("粘贴回调链接 com.cloudflare.warp://…",
                               text: $callbackURI, axis: .vertical)
+                        .focused($focusedField, equals: .callback)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .lineLimit(2...4)
@@ -613,6 +655,7 @@ private struct AccountView: View {
                         .background(UsqueTheme.canvas(scheme),
                                     in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
                     Button("完成 Zero Trust 登录") {
+                        focusedField = nil
                         Task { await vpn.registerZeroTrust(team: team, callbackURI: callbackURI) }
                     }
                     .buttonStyle(.borderedProminent)

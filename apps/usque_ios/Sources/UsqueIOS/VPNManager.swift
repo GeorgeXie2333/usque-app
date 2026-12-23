@@ -25,11 +25,16 @@ final class VPNManager: ObservableObject {
     @Published private(set) var snapshot: EngineSnapshot?
     @Published private(set) var txRate: Double = 0
     @Published private(set) var rxRate: Double = 0
+    /// True when connected but the extension has not answered snapshot
+    /// polls for a while, so the UI can say so instead of showing
+    /// silently frozen zeros.
+    @Published private(set) var snapshotUnavailable = false
 
     private var manager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
     private var pollingTask: Task<Void, Never>?
     private var previousSnapshot: (snapshot: EngineSnapshot, at: Date)?
+    private var consecutivePollFailures = 0
 
     private init() {}
 
@@ -292,7 +297,7 @@ final class VPNManager: ObservableObject {
     // MARK: - Snapshot polling
 
     private func updatePolling() {
-        if status == .connected {
+        if status == .connected || status == .reasserting {
             guard pollingTask == nil else { return }
             pollingTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -300,32 +305,61 @@ final class VPNManager: ObservableObject {
                     try? await Task.sleep(for: .seconds(1))
                 }
             }
-        } else {
+        } else if status == .disconnected || status == .invalid {
             pollingTask?.cancel()
             pollingTask = nil
             previousSnapshot = nil
-            if status == .disconnected || status == .invalid {
-                snapshot = nil
-                txRate = 0
-                rxRate = 0
-            }
+            consecutivePollFailures = 0
+            snapshot = nil
+            snapshotUnavailable = false
+            txRate = 0
+            rxRate = 0
         }
+        // .connecting/.disconnecting: leave any running poller alone;
+        // the next status change starts or stops it definitively.
+    }
+
+    /// Re-sync status and polling when the app returns to the
+    /// foreground, in case a status notification was missed while
+    /// suspended (which would otherwise leave stats frozen).
+    func refreshStatusAndPolling() {
+        status = manager?.connection.status ?? status
+        updatePolling()
     }
 
     private func pollSnapshot() async {
-        guard let session = manager?.connection as? NETunnelProviderSession else { return }
+        guard let session = manager?.connection as? NETunnelProviderSession else {
+            notePollFailure()
+            return
+        }
         let data: Data? = await withCheckedContinuation { continuation in
+            // Resume exactly once: whichever of the provider reply or
+            // the timeout fires first wins. Without the timeout, one
+            // lost reply (extension busy, mid-recovery, ...) hangs this
+            // continuation and silently kills polling for the session,
+            // freezing the traffic stats.
+            let gate = ResumeOnceGate(continuation)
             do {
                 try session.sendProviderMessage(Data("snapshot".utf8)) { response in
-                    continuation.resume(returning: response)
+                    gate.resume(returning: response)
                 }
             } catch {
-                continuation.resume(returning: nil)
+                gate.resume(returning: nil)
+                return
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                gate.resume(returning: nil)
             }
         }
         guard let data,
               let decoded = try? JSONDecoder().decode(EngineSnapshot.self, from: data)
-        else { return }
+        else {
+            notePollFailure()
+            return
+        }
+        consecutivePollFailures = 0
+        snapshotUnavailable = false
         let now = Date()
         if let previous = previousSnapshot {
             let elapsed = now.timeIntervalSince(previous.at)
@@ -336,6 +370,15 @@ final class VPNManager: ObservableObject {
         }
         previousSnapshot = (decoded, now)
         snapshot = decoded
+    }
+
+    private func notePollFailure() {
+        consecutivePollFailures += 1
+        // ~5s of silence while connected: tell the UI instead of
+        // leaving frozen zeros on screen.
+        if consecutivePollFailures >= 5, status == .connected {
+            snapshotUnavailable = true
+        }
     }
 
     // MARK: - VPN profile
@@ -379,5 +422,25 @@ final class VPNManager: ObservableObject {
                 self.updatePolling()
             }
         }
+    }
+}
+
+
+/// Thread-safe one-shot gate for resuming a checked continuation from
+/// racing callbacks (provider reply vs timeout).
+private final class ResumeOnceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Data?, Never>?
+
+    init(_ continuation: CheckedContinuation<Data?, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: Data?) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
     }
 }
