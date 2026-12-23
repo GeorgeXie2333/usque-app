@@ -484,7 +484,9 @@ impl GateDriver {
                             None,
                         )
                         .await;
-                        if let Err(TransportError::VpnGate(reason)) = &result {
+                        if let Err(TransportError::VpnGate(reason)) = &result
+                            && *reason != GateFailure::Cleanup
+                        {
                             status.send_modify(|s| s.attempt_failures.push(*reason));
                         }
                         result
@@ -752,12 +754,7 @@ impl GateDriver {
                 let stopped = driver.shutdown().await;
                 // A pending native worker is not a completed attempt. Stop the
                 // chain instead of starting another worker alongside it.
-                let reason = if !stopped {
-                    GateFailure::Cleanup
-                } else {
-                    reason
-                };
-                Err(TransportError::VpnGate(reason))
+                Err(failed_attempt(&driver.status_tx, reason, stopped))
             }
         }
     }
@@ -1263,7 +1260,7 @@ impl Actor {
                 } else if name == "RECONNECTING" || name == "DISCONNECTED" {
                     self.reconnecting();
                 } else if error || fatal {
-                    let reason = event_failure(&name);
+                    let reason = event_failure(&name, fatal);
                     if fatal || !reason.retryable() {
                         return Err(reason);
                     }
@@ -1584,8 +1581,25 @@ fn publish_failure(
     });
 }
 
-fn event_failure(name: &str) -> GateFailure {
+fn failed_attempt(
+    status: &watch::Sender<GateStatus>,
+    reason: GateFailure,
+    stopped: bool,
+) -> TransportError {
+    if stopped {
+        return TransportError::VpnGate(reason);
+    }
+    // Cleanup bars any successor. Preserve the failure that led to shutdown
+    // in the attempt history, without counting cleanup as another dial.
+    status.send_modify(|s| s.attempt_failures.push(reason));
+    TransportError::VpnGate(GateFailure::Cleanup)
+}
+
+fn event_failure(name: &str, fatal: bool) -> GateFailure {
     match name {
+        // OpenVPN schedules its own redial for a peer RESTART. Keep the
+        // actor alive to receive the next Dial, with packet admission closed.
+        "CLIENT_RESTART" if !fatal => GateFailure::Transport,
         "AUTH_FAILED" => GateFailure::Authentication,
         "CERT_VERIFY_FAIL" | "TLS_VERSION_MIN" | "TLS_CERT_VERIFY_FAIL" | "TLS_ALERT" => {
             GateFailure::Certificate
@@ -2133,6 +2147,65 @@ mod tests {
         assert!(crate::chain_mss::packet_budget(ChainProtocol::OpenvpnUdp, false).is_some());
     }
 
+    #[test]
+    fn only_a_nonfatal_peer_restart_can_resume_the_openvpn_session() {
+        assert_eq!(
+            event_failure("CLIENT_RESTART", false),
+            GateFailure::Transport
+        );
+        assert!(!event_failure("CLIENT_RESTART", true).retryable());
+        for name in [
+            "CLIENT_HALT",
+            "AUTH_FAILED",
+            "CERT_VERIFY_FAIL",
+            "TUN_ERROR",
+            "UNKNOWN",
+        ] {
+            assert!(!event_failure(name, false).retryable(), "{name}");
+            assert!(!event_failure(name, true).retryable(), "{name}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_after_packet_loss_waits_for_shutdown_and_preserves_the_cause() {
+        let loss = TransportError::VpnGate(GateFailure::Transport).failure(None, None);
+        assert_eq!(
+            loss.code,
+            usque_core::TransportFailureCode::PacketReceiveFailed
+        );
+        assert!(loss.retryable);
+        for stopped in [false, true] {
+            let (status, _) = watch::channel(GateStatus::default());
+            let (_warp, health) = watch::channel(connected_warp());
+            let mut attempts = 0;
+            let result = crate::gate_selection::dial_fixed(
+                true,
+                Some(&status),
+                health,
+                &CancellationToken::new(),
+                Instant::now() + Duration::from_secs(60),
+                || {
+                    attempts += 1;
+                    std::future::ready(if attempts == 1 {
+                        Err(failed_attempt(&status, GateFailure::Transport, stopped))
+                    } else {
+                        Ok(())
+                    })
+                },
+            )
+            .await;
+            if stopped {
+                result.unwrap();
+                assert_eq!(attempts, 2);
+            } else {
+                let failure = result.unwrap_err().failure(None, None);
+                assert!(!failure.retryable);
+                assert_eq!(attempts, 1);
+                assert_eq!(status.borrow().attempt_failures, [GateFailure::Transport]);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn cancellation_joins_worker_during_dial_and_tls_wait() {
         let ca = include_str!("../../usque-openvpn/tests/fixtures/ca.crt");
@@ -2299,8 +2372,8 @@ mod tests {
         assert_eq!(network.dns_servers.len(), 1);
         assert!(packet_family_supported(&network, &[0x45]));
         assert!(!packet_family_supported(&network, &[0x60]));
-        assert!(!event_failure("AUTH_FAILED").retryable());
-        assert!(!event_failure("CERT_VERIFY_FAIL").retryable());
+        assert!(!event_failure("AUTH_FAILED", true).retryable());
+        assert!(!event_failure("CERT_VERIFY_FAIL", true).retryable());
     }
     #[test]
     fn broadcast_only_pushed_dns_leaves_the_configured_fallback_available() {

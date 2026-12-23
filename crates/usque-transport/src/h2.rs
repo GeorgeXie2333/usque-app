@@ -1730,10 +1730,12 @@ impl TransportError {
                         (Code::AuthenticationFailed, Stage::TlsHandshake)
                     }
                     GateFailure::Certificate => (Code::EndpointPinMismatch, Stage::TlsHandshake),
-                    GateFailure::Configuration
-                    | GateFailure::Protocol
-                    | GateFailure::Cleanup
-                    | GateFailure::NoNodes => (Code::ConfigurationInvalid, Stage::TunnelStartup),
+                    GateFailure::Cleanup => {
+                        (Code::PlatformRecoveryPending, Stage::PlatformRecovery)
+                    }
+                    GateFailure::Configuration | GateFailure::Protocol | GateFailure::NoNodes => {
+                        (Code::ConfigurationInvalid, Stage::TunnelStartup)
+                    }
                     GateFailure::AddressChanged => {
                         (Code::AddressAssignmentInvalid, Stage::AddressAssignment)
                     }
@@ -1873,6 +1875,20 @@ mod tests {
     use crate::socket::{DirectEgressLease, SocketHandle};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
     use usque_core::MasqueKeyPair;
+
+    #[test]
+    fn pending_chain_cleanup_is_terminal_and_does_not_blame_the_profile() {
+        use usque_core::vpngate::GateFailure;
+        use usque_core::{TransportFailureCode as Code, TransportStage as Stage};
+
+        let pending = TransportError::VpnGate(GateFailure::Cleanup).failure(None, None);
+        assert_eq!(pending.code, Code::PlatformRecoveryPending);
+        assert_eq!(pending.stage, Stage::PlatformRecovery);
+        assert!(!pending.retryable && !pending.fallback_allowed);
+        let invalid = TransportError::VpnGate(GateFailure::Configuration).failure(None, None);
+        assert_eq!(invalid.code, Code::ConfigurationInvalid);
+        assert!(!invalid.retryable);
+    }
 
     struct TargetLeaseProtector {
         endpoint: SocketAddr,
