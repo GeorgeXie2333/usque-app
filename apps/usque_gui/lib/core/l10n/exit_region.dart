@@ -46,7 +46,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Finding an exit in {country}",
     'region_attempt': "Server {n} of {max}",
     'region_remaining': "{time} left",
-    'region_verified': "Verified",
     'region_badge_manual': "Manual",
     'region_clear_retry': "Use default exit and reconnect",
     'region_privacy':
@@ -119,7 +118,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "正在寻找{country}出口",
     'region_attempt': "第 {n}/{max} 个节点",
     'region_remaining': "剩余 {time}",
-    'region_verified': "已核验",
     'region_badge_manual': "手动",
     'region_clear_retry': "改用默认出口并重连",
     'region_privacy': "按国家选择时，可能同时联系 Proton VPN 和 VPN Gate 志愿者节点，即使最终使用的是其他来源。",
@@ -184,7 +182,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "正在尋找{country}出口",
     'region_attempt': "第 {n}/{max} 個節點",
     'region_remaining': "剩餘 {time}",
-    'region_verified': "已驗證",
     'region_badge_manual': "手動",
     'region_clear_retry': "改用預設出口並重新連線",
     'region_privacy': "按國家選擇時，可能同時聯絡 Proton VPN 和 VPN Gate 志願者節點，即使最後使用的是其他來源。",
@@ -249,7 +246,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "正在尋找{country}出口",
     'region_attempt': "第 {n}/{max} 個節點",
     'region_remaining': "剩餘 {time}",
-    'region_verified': "已驗證",
     'region_badge_manual': "手動",
     'region_clear_retry': "改用預設出口並重新連線",
     'region_privacy': "按國家選擇時，可能同時聯絡 Proton VPN 及 VPN Gate 義工節點，即使最後使用的是其他來源。",
@@ -316,7 +312,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "{country} の出口を探しています",
     'region_attempt': "サーバー {n}/{max}",
     'region_remaining': "残り {time}",
-    'region_verified': "確認済み",
     'region_badge_manual': "手動",
     'region_clear_retry': "既定の出口で再接続",
     'region_privacy':
@@ -385,7 +380,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "{country} 출구 찾는 중",
     'region_attempt': "서버 {n}/{max}",
     'region_remaining': "{time} 남음",
-    'region_verified': "확인됨",
     'region_badge_manual': "수동",
     'region_clear_retry': "기본 출구로 다시 연결",
     'region_privacy':
@@ -460,7 +454,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Buscando una salida en {country}",
     'region_attempt': "Servidor {n} de {max}",
     'region_remaining': "Quedan {time}",
-    'region_verified': "Verificada",
     'region_badge_manual': "Manual",
     'region_clear_retry': "Usar la salida predeterminada y reconectar",
     'region_privacy':
@@ -541,7 +534,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Procurando uma saída em {country}",
     'region_attempt': "Servidor {n} de {max}",
     'region_remaining': "Restam {time}",
-    'region_verified': "Verificada",
     'region_badge_manual': "Manual",
     'region_clear_retry': "Usar a saída padrão e reconectar",
     'region_privacy':
@@ -622,7 +614,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Recherche d’une sortie : {country}",
     'region_attempt': "Serveur {n} sur {max}",
     'region_remaining': "{time} restantes",
-    'region_verified': "Vérifiée",
     'region_badge_manual': "Manuel",
     'region_clear_retry': "Utiliser la sortie par défaut et se reconnecter",
     'region_privacy':
@@ -705,7 +696,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Uitgang zoeken in {country}",
     'region_attempt': "Server {n} van {max}",
     'region_remaining': "Nog {time}",
-    'region_verified': "Gecontroleerd",
     'region_badge_manual': "Handmatig",
     'region_clear_retry': "Standaarduitgang gebruiken en opnieuw verbinden",
     'region_privacy':
@@ -786,7 +776,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "{country} için çıkış aranıyor",
     'region_attempt': "Sunucu {n}/{max}",
     'region_remaining': "{time} kaldı",
-    'region_verified': "Doğrulandı",
     'region_badge_manual': "Elle",
     'region_clear_retry': "Varsayılan çıkışla yeniden bağlan",
     'region_privacy':
@@ -867,7 +856,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Поиск выхода: {country}",
     'region_attempt': "Сервер {n} из {max}",
     'region_remaining': "Осталось {time}",
-    'region_verified': "Подтверждено",
     'region_badge_manual': "Вручную",
     'region_clear_retry': "Выход по умолчанию и переподключение",
     'region_privacy':
@@ -949,7 +937,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Suche Ausgang in {country}",
     'region_attempt': "Server {n} von {max}",
     'region_remaining': "Noch {time}",
-    'region_verified': "Bestätigt",
     'region_badge_manual': "Manuell",
     'region_clear_retry': "Standardausgang verwenden und neu verbinden",
     'region_privacy':
@@ -1029,7 +1016,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "در حال یافتن خروجی در {country}",
     'region_attempt': "سرور {n} از {max}",
     'region_remaining': "{time} باقی مانده",
-    'region_verified': "تأییدشده",
     'region_badge_manual': "دستی",
     'region_clear_retry': "استفاده از خروجی پیش‌فرض و اتصال دوباره",
     'region_privacy':
@@ -1107,7 +1093,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "جارٍ البحث عن مخرج في {country}",
     'region_attempt': "الخادم {n} من {max}",
     'region_remaining': "متبقٍ {time}",
-    'region_verified': "تم التحقق",
     'region_badge_manual': "يدوي",
     'region_clear_retry': "استخدام المخرج الافتراضي وإعادة الاتصال",
     'region_privacy':
@@ -1189,7 +1174,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Mencari titik keluar di {country}",
     'region_attempt': "Server {n} dari {max}",
     'region_remaining': "Sisa {time}",
-    'region_verified': "Terverifikasi",
     'region_badge_manual': "Manual",
     'region_clear_retry': "Gunakan titik keluar default dan sambungkan ulang",
     'region_privacy':
@@ -1272,7 +1256,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Ricerca di un’uscita in {country}",
     'region_attempt': "Server {n} di {max}",
     'region_remaining': "Rimangono {time}",
-    'region_verified': "Verificata",
     'region_badge_manual': "Manuale",
     'region_clear_retry': "Usa l’uscita predefinita e riconnetti",
     'region_privacy':
@@ -1353,7 +1336,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Szukanie wyjścia: {country}",
     'region_attempt': "Serwer {n} z {max}",
     'region_remaining': "Zostało {time}",
-    'region_verified': "Potwierdzone",
     'region_badge_manual': "Ręcznie",
     'region_clear_retry': "Użyj domyślnego wyjścia i połącz ponownie",
     'region_privacy':
@@ -1433,7 +1415,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "กำลังค้นหาจุดขาออกใน {country}",
     'region_attempt': "เซิร์ฟเวอร์ {n}/{max}",
     'region_remaining': "เหลือ {time}",
-    'region_verified': "ยืนยันแล้ว",
     'region_badge_manual': "ด้วยตนเอง",
     'region_clear_retry': "ใช้จุดขาออกเริ่มต้นแล้วเชื่อมต่อใหม่",
     'region_privacy':
@@ -1514,7 +1495,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Пошук виходу: {country}",
     'region_attempt': "Сервер {n} з {max}",
     'region_remaining': "Залишилося {time}",
-    'region_verified': "Підтверджено",
     'region_badge_manual': "Вручну",
     'region_clear_retry': "Типовий вихід і повторне підключення",
     'region_privacy':
@@ -1594,7 +1574,6 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
     'region_searching': "Đang tìm đầu ra tại {country}",
     'region_attempt': "Máy chủ {n}/{max}",
     'region_remaining': "Còn {time}",
-    'region_verified': "Đã xác minh",
     'region_badge_manual': "Thủ công",
     'region_clear_retry': "Dùng đầu ra mặc định và kết nối lại",
     'region_privacy':

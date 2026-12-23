@@ -182,11 +182,8 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
                     Text(
                       [
                         view.label,
-                        // The page is about WARP, so its tag adds nothing.
-                        if (view.verified)
-                          s.get('region_verified')
-                        else if (view.mode == ExitMode.manual)
-                          ?view.badge,
+                        // The page is about WARP, so that tag adds nothing.
+                        if (view.mode == ExitMode.manual) ?view.badge,
                       ].join(' · '),
                       style: Theme.of(context).textTheme.titleMedium,
                     ),

@@ -32,7 +32,6 @@ class ExitLocationView {
     this.countryCode,
     this.showFlag = false,
     this.badge,
-    this.verified = false,
     this.detail,
     this.muted = false,
     this.mode = ExitMode.automatic,
@@ -51,9 +50,6 @@ class ExitLocationView {
   /// Whose exit this is: the source of a chain node, or "WARP" while
   /// connected. "Manual" marks a WARP exit opened through a chosen server.
   final String? badge;
-
-  /// Cloudflare confirmed the requested country. The region editor says so.
-  final bool verified;
 
   /// A second, quieter line: round progress or the chain node.
   final String? detail;
@@ -125,7 +121,6 @@ class ExitLocationView {
         countryCode: code,
         showFlag: true,
         mode: mode,
-        verified: mode == ExitMode.smart && verifiedCode != null,
         badge: mode == ExitMode.manual
             ? s.get('region_badge_manual')
             : verifiedCode != null || geoName != null
@@ -307,7 +302,6 @@ class ExitLocationView {
       countryCode == other.countryCode &&
       showFlag == other.showFlag &&
       badge == other.badge &&
-      verified == other.verified &&
       detail == other.detail &&
       muted == other.muted &&
       mode == other.mode;
@@ -321,7 +315,6 @@ class ExitLocationView {
     countryCode,
     showFlag,
     badge,
-    verified,
     detail,
     muted,
     mode,

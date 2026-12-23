@@ -1247,7 +1247,6 @@ void main() {
           );
           expect(inLocation('Japan'), findsOneWidget);
           expect(_badge(tester), 'WARP');
-          expect(ExitLocationView.of(app).verified, isFalse);
           expect(_key('home-exit-detail'), findsNothing);
 
           app.sharedNetwork = app.sharedNetwork.copyWith(clearExitRegion: true);
@@ -1677,7 +1676,6 @@ void main() {
           ),
         );
         expect(inLocation('Canada'), findsOneWidget);
-        expect(ExitLocationView.of(app).verified, isFalse);
         expect(_key('home-exit-detail'), findsNothing);
         expect(app.recentRegions, isEmpty);
         await show(
@@ -1690,7 +1688,6 @@ void main() {
           app,
           const EngineSnapshot(phase: ConnectionPhase.degraded),
         );
-        expect(ExitLocationView.of(app).verified, isFalse);
         expect(app.recentRegions, isEmpty);
         await show(
           tester,
@@ -1706,7 +1703,6 @@ void main() {
             ),
           ),
         );
-        expect(ExitLocationView.of(app).verified, isTrue);
         expect(app.recentRegions, ['CA']);
       },
     );
