@@ -11,7 +11,71 @@ use crate::{ControlService, ControlServiceError};
 use std::sync::Arc;
 use usque_ipc::v1;
 
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    feature = "wireguard"
+))]
+pub(super) enum WarpOperation {
+    Generation,
+    ProtonFallback,
+}
+
 impl ControlService {
+    /// Shared by explicit generation and the lazy Proton account fallback.
+    /// Only an admitted temporary session needs the selected account's keys.
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        feature = "wireguard"
+    ))]
+    pub(super) async fn warp_service_context(
+        &self,
+        profile: usque_core::Profile,
+        operation: WarpOperation,
+    ) -> Result<usque_transport::warp_wireguard::Context, ControlServiceError> {
+        let (existing, allow_physical) = match self.service_networks().await {
+            // Generation stays bound to the current session. Proton may
+            // request a new outer path if its original WARP is unhealthy,
+            // subject to the same platform guard as a disconnected start.
+            Ok(Some((_, warp)))
+                if matches!(operation, WarpOperation::Generation)
+                    || matches!(
+                        warp.health_snapshot(),
+                        usque_transport::RuntimeHealth::Connected { .. }
+                    ) =>
+            {
+                (Some(warp), false)
+            }
+            Ok(_) => (
+                None,
+                self.disconnected_service_egress().await.unwrap_or(false),
+            ),
+            Err(_) => (None, false),
+        };
+        let (identity, refresher) = if allow_physical {
+            let identity = self.load_warp_identity(profile.id).await?;
+            let refresher = VaultEndpointPinRefresher {
+                profile_id: profile.id,
+                vault: self.vault.clone(),
+                identity: tokio::sync::Mutex::new(self.load_warp_identity(profile.id).await?),
+            };
+            (
+                Some(identity),
+                Some(Arc::new(refresher) as Arc<dyn usque_transport::EndpointPinRefresher>),
+            )
+        } else {
+            (None, None)
+        };
+        Ok(usque_transport::warp_wireguard::Context {
+            profile,
+            existing,
+            identity,
+            allow_physical,
+            refresher,
+            lifecycle_lease: None,
+            protector: Arc::new(usque_transport::NoopSocketProtector),
+        })
+    }
+
     pub(crate) async fn cancel_warp_jobs(&self) -> Result<(), ControlServiceError> {
         self.cancel_proton_jobs().await?;
         #[cfg(all(
@@ -59,50 +123,10 @@ impl ControlService {
                 let profile = self.config.read().await.active_profile().ok_or_else(|| {
                     ControlServiceError::InvalidRequest("WARP account required".into())
                 })?;
-                let existing = self
-                    .data_plane
-                    .lock()
-                    .await
-                    .as_ref()
-                    .and_then(|r| r.runtime.internal_networks())
-                    .map(|(_, warp)| warp);
-                #[cfg(windows)]
-                let allow_physical = existing.is_none()
-                    && crate::windows_agent::catalogue_physical_network_permitted().await;
-                // A retained Linux guard drops unauthorized physical traffic.
-                #[cfg(all(target_os = "linux", not(test)))]
-                let allow_physical =
-                    existing.is_none() && crate::linux_observation::disconnected_probe_safe().await;
-                #[cfg(target_os = "macos")]
-                let allow_physical = false;
-                #[cfg(all(target_os = "linux", test))]
-                let allow_physical = existing.is_none();
-                let identity = if existing.is_none() && allow_physical {
-                    Some(self.load_warp_identity(profile.id).await?)
-                } else {
-                    None
-                };
-                let refresher = if identity.is_some() {
-                    Some(Arc::new(VaultEndpointPinRefresher {
-                        profile_id: profile.id,
-                        vault: self.vault.clone(),
-                        identity: tokio::sync::Mutex::new(
-                            self.load_warp_identity(profile.id).await?,
-                        ),
-                    })
-                        as Arc<dyn usque_transport::EndpointPinRefresher>)
-                } else {
-                    None
-                };
-                Some(usque_transport::warp_wireguard::Context {
-                    lifecycle_lease: None,
-                    profile,
-                    existing,
-                    identity,
-                    allow_physical,
-                    refresher,
-                    protector: Arc::new(usque_transport::NoopSocketProtector),
-                })
+                Some(
+                    self.warp_service_context(profile, WarpOperation::Generation)
+                        .await?,
+                )
             } else {
                 None
             };

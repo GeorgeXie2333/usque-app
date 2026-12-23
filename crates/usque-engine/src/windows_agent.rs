@@ -3417,6 +3417,7 @@ async fn bind_agent_session(
     })
 }
 
+#[cfg(not(test))]
 pub(crate) async fn catalogue_physical_network_permitted() -> bool {
     // Read only. A refresh never starts recovery, the Agent service, or
     // changes an Agent policy. A stopped Agent holds no session: a persistent

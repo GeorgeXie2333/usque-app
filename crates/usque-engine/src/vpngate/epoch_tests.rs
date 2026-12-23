@@ -90,6 +90,98 @@ fn fixture() -> (tempfile::TempDir, ControlService) {
     (directory, service)
 }
 
+#[tokio::test]
+async fn disconnected_list_and_uncached_node_try_direct_before_loading_warp() {
+    let (_directory, service) = fixture();
+    let _lifecycle = service.mutation_lock.lock().await;
+    service.config.write().await.network.vpn_gate.enabled = true;
+    let before = serde_json::to_value(service.config_snapshot().await).unwrap();
+    let node = NodeRequest {
+        operation_id: uuid::Uuid::new_v4().to_string(),
+        server_id: format!("v1:{}", "a".repeat(64)),
+        config_sha256: "b".repeat(64),
+        ..Default::default()
+    };
+    for request in [None, Some(&node)] {
+        let route = service.gate_download_route(request).await.unwrap();
+        assert!(matches!(route, CatalogueRoute::DirectThenWarp));
+    }
+    assert_eq!(
+        serde_json::to_value(service.config_snapshot().await).unwrap(),
+        before
+    );
+    assert!(service.data_plane.lock().await.is_none());
+    #[cfg(target_os = "macos")]
+    {
+        service
+            .state
+            .lock()
+            .await
+            .transition(usque_core::ConnectionPhase::Preparing)
+            .unwrap();
+        assert!(matches!(
+            service.gate_download_route(None).await,
+            Ok(CatalogueRoute::LocalOnly)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn catalogue_primary_and_warp_retry_stay_on_the_admitted_route() {
+    let (_directory, service) = fixture();
+    let profile = service.config_snapshot().await.active_profile().unwrap();
+    let source = |route| WarpSource {
+        service: service.clone(),
+        profile: profile.clone(),
+        route,
+    };
+    let cancel = CancellationToken::new();
+    // The direct client rejects non-catalogue URLs before any network I/O.
+    let direct = source(CatalogueRoute::DirectThenWarp);
+    assert_eq!(
+        direct
+            .route
+            .primary()
+            .unwrap()
+            .get("invalid", &cancel)
+            .await,
+        Err(DirectoryError::Request)
+    );
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(matches!(
+        direct.open(&cancelled).await,
+        Err(DirectoryError::Cancelled)
+    ));
+    let local = source(CatalogueRoute::LocalOnly);
+    assert_eq!(
+        local.route.primary().unwrap().get("invalid", &cancel).await,
+        Err(DirectoryError::Unavailable)
+    );
+    assert!(matches!(
+        local.open(&cancel).await,
+        Err(DirectoryError::Unavailable)
+    ));
+
+    let exit: Arc<dyn CatalogueHttp> = Arc::new(UnavailableHttp);
+    let warp: Arc<dyn CatalogueHttp> = Arc::new(UnavailableHttp);
+    for connected in [true, false] {
+        let session = source(CatalogueRoute::Session {
+            exit: connected.then(|| exit.clone()),
+            warp: warp.clone(),
+        });
+        let primary = session.route.primary().unwrap();
+        assert_eq!(Arc::ptr_eq(&primary, &exit), connected);
+        if !connected {
+            assert_eq!(
+                primary.get("invalid", &cancel).await,
+                Err(DirectoryError::Unavailable)
+            );
+        }
+        assert!(Arc::ptr_eq(&session.open(&cancel).await.unwrap(), &warp));
+    }
+}
+
 #[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn stop_interrupts_a_pending_handoff_identity_read() {

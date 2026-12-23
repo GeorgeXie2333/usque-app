@@ -12,13 +12,9 @@ find a working server, or pick one server yourself. Usque reaches that server th
 
 On macOS, release DMGs support VPN Gate in both local proxy mode and (starting
 in v0.4.0, after installing the bundled background service) system-wide TUN
-mode. Use **Refresh list** directly: Usque reuses connected WARP or opens a
-temporary WARP connection with the active account. The temporary connection has
-no proxy listeners and keeps your saved chain settings. List and profile
-requests, including their DNS, stay inside WARP; failure never falls back to the
-physical network. Retained VPN protection or unfinished proxy cleanup must be
-disconnected/recovered before a new temporary connection can start. Cached
-lists, preparation and favorites remain available offline. See
+mode. You can use **Refresh list** before connecting. If macOS still has VPN
+protection or proxy cleanup pending, retry **Disconnect** first. You can still
+browse the cached list and prepare or favorite cached configurations. See
 [macOS TUN Agent](MACOS_TUN_AGENT.md) and the
 [macOS follow-up notes](MACOS_VPN_GATE_TUN_FOLLOWUP.md).
 
@@ -227,10 +223,14 @@ Other Raw errors enter CDN fallback without permanently disabling Raw. If a
 primary acquisition fails, WARP retries once, retaining the already selected
 index and completed files. Failures preserve the previous cache.
 
-Connected refreshes and configuration downloads use the final session first
-and reuse its WARP underlay for fallback. Offline fallback creates an
-account-bound headless WARP session and releases it on completion or
-cancellation. It creates no user listener, TUN or system proxy. Jobs cancel on
+On all platforms, manual refreshes and downloads of missing server
+configurations use the current exit first while connected. A retry uses the
+same session's WARP underlay. Neither step switches to the physical network.
+When disconnected and platform protection permits it, Usque tries direct
+HTTPS first. The directory hosts can then see your network's public IP.
+Only if that attempt fails does Usque open a temporary WARP session with the
+active account. It creates no user listener, TUN or system proxy and closes
+on success, failure or cancellation. Jobs cancel on
 account/lifecycle changes. Each request has a five-second connection deadline
 and a fifteen-second complete-response deadline. Redirects and system proxies
 are disabled. Identity encoding is required. Limits are 64 KiB per index,

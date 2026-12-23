@@ -86,6 +86,7 @@ mod proxy_network;
 mod routing;
 mod scenarios;
 mod sensitive_output;
+mod service_network;
 mod vpngate;
 #[cfg(test)]
 mod vpngate_connection_tests;
@@ -6198,9 +6199,7 @@ pub enum ControlServiceError {
     #[error("macOS background service could not confirm network cleanup: {0}")]
     MacAgentRecovery(std::io::Error),
     #[cfg(target_os = "macos")]
-    #[error(
-        "VPN protection is retained; disconnect it before starting a temporary VPN Gate WARP session"
-    )]
+    #[error("VPN protection is retained. Disconnect before downloading VPN Gate data.")]
     MacWarpConnectionRequired,
     #[cfg(target_os = "linux")]
     #[error("{0}")]

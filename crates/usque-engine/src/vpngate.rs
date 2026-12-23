@@ -787,87 +787,8 @@ impl ControlService {
             .await
             .active_profile()
             .ok_or_else(|| error(DirectoryError::Unavailable))?;
-        #[allow(unused_mut)]
-        let mut networks = self
-            .data_plane
-            .lock()
-            .await
-            .as_ref()
-            .and_then(|active| active.runtime.internal_networks());
-        #[cfg(target_os = "macos")]
-        let retained_provider = self.macos_reserved.lock().await.is_some()
-            || self
-                .data_plane
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|active| active.runtime.is_vpn());
-        #[cfg(target_os = "macos")]
-        let cached_node = {
-            let cached_node = if let Some(request) = &node_request {
-                let store = CatalogueStore::new(&self.cache_dir);
-                let selection = request.selection();
-                tokio::task::spawn_blocking(move || {
-                    store.load_selection(&selection).is_ok()
-                        || store
-                            .load()
-                            .ok()
-                            .flatten()
-                            .is_some_and(|(catalogue, _, _)| catalogue.prepare(&selection).is_ok())
-                })
-                .await
-                .map_err(|_| error(DirectoryError::CacheIo))?
-            } else {
-                false
-            };
-            // Local preparation/favorites remain usable during recovery. A
-            // cache race must fail offline rather than start any new session.
-            if cached_node {
-                networks = None;
-            }
-            if !cached_node {
-                // A download must not start another WARP session while the
-                // previous output owns an unfinished proxy transaction.
-                self.await_disconnect_cleanup().await?;
-                if let Some(pending) = *self.macos_proxy_recovery_error.lock().await {
-                    return Err(ControlServiceError::MacSystemProxy(pending));
-                }
-                admit_catalogue_warp(
-                    networks
-                        .as_ref()
-                        .map(|(network, warp)| (network.health_snapshot(), warp.health_snapshot())),
-                    retained_provider,
-                )?;
-            }
-            cached_node
-        };
-        #[cfg(windows)]
-        let allow_physical = networks.is_none()
-            && crate::windows_agent::catalogue_physical_network_permitted().await;
-        // A retained Linux guard drops unauthorized physical traffic.
-        #[cfg(all(target_os = "linux", not(test)))]
-        let allow_physical =
-            networks.is_none() && crate::linux_observation::disconnected_probe_safe().await;
-        #[cfg(target_os = "macos")]
-        let allow_physical = false;
-        #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(test)))))]
-        let allow_physical = networks.is_none();
-        // Bootstrap WARP and direct directory access are separate decisions.
-        // macOS may create a temporary, authenticated, listener-free WARP
-        // session without admitting a physical-network catalogue request.
-        #[cfg(target_os = "macos")]
-        let allow_warp_bootstrap = !cached_node && networks.is_none() && !retained_provider;
-        #[cfg(not(target_os = "macos"))]
-        let allow_warp_bootstrap = allow_physical;
-        let primary: Arc<dyn CatalogueHttp> = match &networks {
-            Some((network, _))
-                if matches!(network.health_snapshot(), RuntimeHealth::Connected { .. }) =>
-            {
-                Arc::new(network.clone())
-            }
-            _ if allow_physical => Arc::new(DirectCatalogueHttp::new().map_err(error)?),
-            _ => Arc::new(UnavailableHttp),
-        };
+        let route = self.gate_download_route(node_request.as_ref()).await?;
+        let primary = route.primary()?;
         let service = self.clone();
         let cancellation = CancellationToken::new();
         let parent = cancellation.clone();
@@ -881,8 +802,7 @@ impl ControlService {
                 let source = WarpSource {
                     service: service.clone(),
                     profile,
-                    existing: networks.map(|(_, warp)| warp),
-                    allow_warp_bootstrap,
+                    route,
                 };
                 if let Some(request) = node_request {
                     let _ = service
@@ -898,6 +818,48 @@ impl ControlService {
             }),
         });
         Ok(())
+    }
+
+    /// The caller holds the lifecycle lock through the entire download. Both
+    /// directory refreshes and lazy configuration downloads use this decision.
+    async fn gate_download_route(
+        &self,
+        _node_request: Option<&NodeRequest>,
+    ) -> Result<CatalogueRoute, ControlServiceError> {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(request) = _node_request {
+                let store = CatalogueStore::new(&self.cache_dir);
+                let selection = request.selection();
+                let cached = tokio::task::spawn_blocking(move || {
+                    store.load_selection(&selection).is_ok()
+                        || store
+                            .load()
+                            .ok()
+                            .flatten()
+                            .is_some_and(|(catalogue, _, _)| catalogue.prepare(&selection).is_ok())
+                })
+                .await
+                .map_err(|_| error(DirectoryError::CacheIo))?;
+                // Recovery must not prevent local work. If the cached node
+                // disappears, this job still has no network permissions.
+                if cached {
+                    return Ok(CatalogueRoute::LocalOnly);
+                }
+            }
+        }
+        if let Some((exit, warp)) = self.service_networks().await? {
+            // A reconnecting exit can still have a usable WARP underlay.
+            return Ok(CatalogueRoute::Session {
+                exit: matches!(exit.health_snapshot(), RuntimeHealth::Connected { .. })
+                    .then(|| Arc::new(exit) as Arc<dyn CatalogueHttp>),
+                warp: Arc::new(warp),
+            });
+        }
+        if !self.disconnected_service_egress().await? {
+            return Ok(CatalogueRoute::LocalOnly);
+        }
+        Ok(CatalogueRoute::DirectThenWarp)
     }
 
     pub(crate) fn bind_region_identity(
@@ -1024,24 +986,24 @@ impl ControlService {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn admit_catalogue_warp(
-    networks: Option<(RuntimeHealth, RuntimeHealth)>,
-    retained_provider: bool,
-) -> Result<(), ControlServiceError> {
-    // A reconnecting final exit must not hide the already connected WARP
-    // control handle used by WarpSource.existing. The primary exit is checked
-    // independently below. A missing runtime may bootstrap an isolated WARP
-    // session only when no retained provider owns network protection. Neither
-    // decision authorizes a physical-network catalogue request.
-    if networks
-        .as_ref()
-        .is_some_and(|(_, warp)| matches!(warp, RuntimeHealth::Connected { .. }))
-        || (networks.is_none() && !retained_provider)
-    {
-        Ok(())
-    } else {
-        Err(ControlServiceError::MacWarpConnectionRequired)
+enum CatalogueRoute {
+    LocalOnly,
+    DirectThenWarp,
+    Session {
+        exit: Option<Arc<dyn CatalogueHttp>>,
+        warp: Arc<dyn CatalogueHttp>,
+    },
+}
+
+impl CatalogueRoute {
+    fn primary(&self) -> Result<Arc<dyn CatalogueHttp>, ControlServiceError> {
+        match self {
+            Self::Session {
+                exit: Some(exit), ..
+            } => Ok(exit.clone()),
+            Self::DirectThenWarp => Ok(Arc::new(DirectCatalogueHttp::new().map_err(error)?)),
+            Self::Session { exit: None, .. } | Self::LocalOnly => Ok(Arc::new(UnavailableHttp)),
+        }
     }
 }
 
@@ -1055,8 +1017,7 @@ impl CatalogueHttp for UnavailableHttp {
 struct WarpSource {
     service: ControlService,
     profile: usque_core::Profile,
-    existing: Option<InternalNetwork>,
-    allow_warp_bootstrap: bool,
+    route: CatalogueRoute,
 }
 #[async_trait::async_trait]
 impl WarpCatalogueSource for WarpSource {
@@ -1064,11 +1025,10 @@ impl WarpCatalogueSource for WarpSource {
         &self,
         cancel: &CancellationToken,
     ) -> Result<Arc<dyn CatalogueHttp>, DirectoryError> {
-        if let Some(existing) = &self.existing {
-            return Ok(Arc::new(existing.clone()));
-        }
-        if !self.allow_warp_bootstrap {
-            return Err(DirectoryError::Unavailable);
+        match &self.route {
+            CatalogueRoute::Session { warp, .. } => return Ok(warp.clone()),
+            CatalogueRoute::LocalOnly => return Err(DirectoryError::Unavailable),
+            CatalogueRoute::DirectThenWarp => {}
         }
         if cancel.is_cancelled() {
             return Err(DirectoryError::Cancelled);
