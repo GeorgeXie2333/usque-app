@@ -329,7 +329,7 @@ class _ExitPickerState extends State<_ExitPicker> {
             children: [
               if (locked)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
                   child: HintText(
                     s.get('region_locked'),
                     key: const ValueKey('exit-picker-locked'),
@@ -395,28 +395,34 @@ class _ExitPickerState extends State<_ExitPicker> {
     );
   }
 
-  Widget _heading(String text, {Widget? trailing}) => Padding(
-    padding: const EdgeInsetsDirectional.fromSTEB(8, 12, 0, 0),
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 32),
-      child: Row(
-        children: [
-          Expanded(
-            child: Semantics(
-              header: true,
-              child: Text(
-                text,
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+  /// The name of a list, or of a whole [section] with lists of its own.
+  Widget _heading(String text, {Widget? trailing, bool section = false}) =>
+      Padding(
+        padding: EdgeInsetsDirectional.fromSTEB(8, section ? 16 : 12, 0, 0),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 32),
+          child: Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    text,
+                    style: section
+                        ? Theme.of(context).textTheme.titleMedium
+                        : Theme.of(context).textTheme.titleSmall?.copyWith(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
+                  ),
                 ),
               ),
-            ),
+              ?trailing,
+            ],
           ),
-          ?trailing,
-        ],
-      ),
-    ),
-  );
+        ),
+      );
 
   /// Refreshes the VPN Gate list, which both sides read.
   Widget _refresh(AppStrings s) => _sources.refreshing
@@ -463,10 +469,8 @@ class _ExitPickerState extends State<_ExitPicker> {
     ),
   );
 
-  Widget _nothing(String text) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
-    child: HintText(text),
-  );
+  Widget _nothing(String text) =>
+      Padding(padding: const EdgeInsets.all(8), child: HintText(text));
 
   /// Most tested servers first, with the exit in use on top so it never has
   /// to be searched for.
@@ -505,11 +509,14 @@ class _ExitPickerState extends State<_ExitPicker> {
       );
     }
 
+    final setUp = profile.exitRegion != null || _sources.setupComplete;
     final rows = <Widget>[
-      ExitChoiceTile(
+      const SizedBox(height: 8),
+      ExitChoiceCard(
         key: const ValueKey('exit-default'),
-        leading: const Icon(LucideIcons.globe, size: 20),
+        icon: LucideIcons.globe,
         title: s.get('region_mode_off'),
+        subtitle: s.get('region_default_hint'),
         selected: mode == ExitMode.automatic,
         onTap: locked || mode == ExitMode.automatic
             ? null
@@ -518,20 +525,30 @@ class _ExitPickerState extends State<_ExitPicker> {
     ];
     if (!_regionSupported) return rows;
     if (mode == ExitMode.manual) {
-      rows.add(
-        ExitChoiceTile(
-          key: const ValueKey('exit-region-manual'),
-          leading: const Icon(LucideIcons.server, size: 20),
-          title: regionLabel(s, profile.exitRegion),
-          selected: true,
-          onTap: null,
-        ),
-      );
+      rows
+        ..add(const SizedBox(height: 8))
+        ..add(
+          ExitChoiceCard(
+            key: const ValueKey('exit-region-manual'),
+            icon: LucideIcons.server,
+            title: regionLabel(s, profile.exitRegion),
+            selected: true,
+            onTap: null,
+          ),
+        );
     }
+    // The countries are a section of their own, explained in the same place
+    // as the default exit so the two can be compared.
     rows
-      ..add(const SizedBox(height: 4))
+      ..add(
+        _heading(
+          s.get('region_choose'),
+          trailing: setUp ? _refresh(s) : null,
+          section: true,
+        ),
+      )
       ..add(RegionExplainer(strings: s, dense: true));
-    if (profile.exitRegion == null && !_sources.setupComplete) {
+    if (!setUp) {
       return rows
         ..add(_nothing(s.get('region_setup')))
         ..addAll([
@@ -562,20 +579,21 @@ class _ExitPickerState extends State<_ExitPicker> {
     final recent = _search.text.isEmpty
         ? app.recentRegions.where((code) => code != target).take(5).toList()
         : const <String>[];
+    // Above the lists it filters, so typing never moves it.
+    if (counts.length > 8) rows.add(_searchField(s));
     if (recent.isNotEmpty) {
       rows
         ..add(_heading(s.get('region_recent')))
         ..addAll([
           for (final code in recent) country(code, keyPrefix: 'exit-recent'),
-        ]);
+        ])
+        ..add(_heading(s.get('region_all')));
     }
     final listed = _listed(
       s,
       counts,
       target,
     ).where((code) => !recent.contains(code)).toList();
-    rows.add(_heading(s.get('region_all'), trailing: _refresh(s)));
-    if (counts.length > 8) rows.add(_searchField(s));
     if (_sources.loading) {
       rows.add(const LinearProgressIndicator());
     } else if (listed.isEmpty && recent.isEmpty) {

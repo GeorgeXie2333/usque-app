@@ -25,8 +25,8 @@ class RegionExplainer extends StatefulWidget {
   final bool initiallyExpanded;
   final bool collapsible;
 
-  /// A single tappable line for the quick picker, where the choices must
-  /// stay in view.
+  /// The unframed text under the country heading of the exit picker. It
+  /// unfolds on a tap, so the choices stay in view.
   final bool dense;
 
   @override
@@ -121,10 +121,7 @@ class _RegionExplainerState extends State<RegionExplainer> {
         Text(
           s.get('region_explain_title'),
           style: widget.dense
-              ? theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurface,
-                  fontWeight: FontWeight.w600,
-                )
+              ? theme.textTheme.bodySmall?.copyWith(color: muted)
               : theme.textTheme.titleSmall,
         ),
         const SizedBox(height: 2),
@@ -137,31 +134,25 @@ class _RegionExplainerState extends State<RegionExplainer> {
     final Widget header;
     final double indent;
     if (widget.dense) {
-      // One tappable line above a list of choices: the message stays
-      // visible and the choices stay in view.
-      indent = 28;
+      indent = 0;
       header = Semantics(
         button: true,
         expanded: _expanded,
         hint: s.get('region_explain_more'),
         child: InkWell(
           key: const ValueKey('region-explainer-toggle'),
-          borderRadius: BorderRadius.circular(UsqueRadii.control),
+          borderRadius: BorderRadius.circular(UsqueRadii.chip),
           onTap: _toggle,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
             child: Row(
               children: [
-                ExcludeSemantics(
-                  child: Icon(LucideIcons.cloudCheck, size: 18, color: primary),
-                ),
-                const SizedBox(width: 10),
                 Expanded(child: summary),
-                const SizedBox(width: UsqueSpace.xs),
+                const SizedBox(width: UsqueSpace.s),
                 ExcludeSemantics(
                   child: Icon(
                     _expanded ? LucideIcons.chevronUp : LucideIcons.chevronDown,
-                    size: 16,
+                    size: 18,
                     color: muted,
                   ),
                 ),
@@ -198,7 +189,9 @@ class _RegionExplainerState extends State<RegionExplainer> {
       key: const ValueKey('region-explainer'),
       type: MaterialType.transparency,
       shape: RoundedRectangleBorder(
-        side: BorderSide(color: tokens.hairline),
+        side: widget.dense
+            ? BorderSide.none
+            : BorderSide(color: tokens.hairline),
         borderRadius: BorderRadius.circular(UsqueRadii.control),
       ),
       clipBehavior: Clip.antiAlias,
@@ -208,7 +201,7 @@ class _RegionExplainerState extends State<RegionExplainer> {
           header,
           Padding(
             padding: EdgeInsetsDirectional.fromSTEB(
-              (widget.dense ? 12 : 14) + indent,
+              (widget.dense ? 8 : 14) + indent,
               0,
               14,
               widget.dense && !_expanded ? 0 : 12,

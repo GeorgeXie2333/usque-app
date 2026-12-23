@@ -151,6 +151,7 @@ enum _Scene {
   homeSearchingPhone,
   picker,
   pickerPhone,
+  pickerDefaultPhone,
   confirm,
   confirmPhone,
   editor,
@@ -168,6 +169,7 @@ enum _Scene {
 
   /// The first country choice, which starts from the default exit.
   bool get confirms => this == confirm || this == confirmPhone;
+  bool get startsDefault => confirms || this == pickerDefaultPhone;
   bool get proton => this == protonServers || this == protonServersPhone;
 }
 
@@ -211,6 +213,14 @@ const List<_Fixture> _fixtures = [
     size: Size(390, 844),
     dark: false,
     locale: LocalePreference.english,
+    platform: TargetPlatform.android,
+  ),
+  (
+    name: 'exit_region_picker_default_zh_phone',
+    scene: _Scene.pickerDefaultPhone,
+    size: Size(390, 844),
+    dark: false,
+    locale: LocalePreference.simplifiedChinese,
     platform: TargetPlatform.android,
   ),
   (
@@ -469,11 +479,12 @@ void main() {
                 ),
               ),
               _Scene.picker ||
+              _Scene.pickerDefaultPhone ||
               _Scene.confirm ||
               _Scene.confirmPhone ||
               _Scene.chainCountries => const EngineSnapshot(),
             };
-            if (fixture.scene.confirms) {
+            if (fixture.scene.startsDefault) {
               app.sharedNetwork = app.sharedNetwork.copyWith(
                 exitRegion: const ExitRegionSettings(
                   country: 'JP',
@@ -534,8 +545,9 @@ void main() {
                 findsOneWidget,
               );
             }
-            if (fixture.scene == _Scene.pickerPhone) {
-              // Connected: the note says a choice reconnects right away.
+            if (fixture.scene == _Scene.pickerPhone ||
+                fixture.scene == _Scene.pickerDefaultPhone) {
+              // The note says whether a choice reconnects right away.
               await tester.tap(
                 find.byKey(const ValueKey('home-exit-location')),
               );

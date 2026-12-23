@@ -21,8 +21,8 @@ country it exits in. It is not a chain proxy:
 | Who handles your traffic | Cloudflare, as with ordinary WARP | Cloudflare and the third-party server |
 | Exit IP | Cloudflare WARP, in the verified country | The third-party server |
 
-The **WARP** side of the Home picker opens with a one-line summary that expands
-to the steps and this comparison under **How it works**. The editor shows the same explanation,
+The countries on the **WARP** side of the Home picker start with a short summary
+that expands to the steps and this comparison under **How it works**. The editor shows the same explanation,
 expanded until a region is saved. The first confirmation of a country exit,
 including through a scene, always shows all of it. Server counts and source
 names in the country lists describe the temporary servers available for setup,
@@ -73,10 +73,12 @@ for up to 2 minutes while the exit is found and verified, and the connection
 stops if it cannot be verified. Changes are unavailable while a connection is
 starting or reconnecting, and the picker then says so.
 
-- **WARP** lists **Default**, the summary from [How it works](#how-it-works), up
-  to five **Recent** countries whose exit was verified, and every country with
-  eligible servers, most servers first, with a search field for long lists. To
-  choose a specific server or manage sources, select **More options**.
+- **WARP** starts with **Default** on a card of its own: WARP assigns the exit
+  from your network location, without temporary servers. **Choose a country or
+  region** below it has the summary from [How it works](#how-it-works), a search
+  field for long lists, up to five **Recent** countries whose exit was verified,
+  and every country with eligible servers, most servers first. To choose a
+  specific server or manage sources, select **More options**.
 - **Chain proxy** lists saved configurations and the [VPN Gate](VPN_GATE.md)
   countries. **Manage chain proxy** opens the full editor.
 
@@ -193,7 +195,7 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
 | 谁经手你的流量 | Cloudflare，与普通 WARP 相同 | Cloudflare 和第三方节点 |
 | 出口 IP | Cloudflare WARP，位于已核验的国家 | 第三方节点 |
 
-首页选择面板的 **WARP** 一侧有一行摘要，展开**工作原理**可查看上述步骤和对比。设置页显示同样的说明，保存地区前默认展开。
+首页选择面板 **WARP** 一侧的国家列表上方有一段摘要，展开**工作原理**可查看上述步骤和对比。设置页显示同样的说明，保存地区前默认展开。
 第一次选择国家出口（包括通过场景）时，确认框始终完整显示这些内容。国家列表中的节点数量和来源名称指可用于建连的辅助节点，
 并非流量去向。
 
@@ -227,7 +229,8 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
 已连接时立即重新连接，指定国家时寻找并核验出口最长约 2 分钟，期间暂停 WARP 流量，无法核验时断开连接。
 连接建立或重连期间不能更改，面板会说明原因。
 
-- **WARP** 列出**默认**、[工作原理](#工作原理)的摘要、最多 5 个曾核验通过的**最近使用**国家，以及所有有合格节点的国家
+- **WARP** 最上方是单独一张**默认**卡片：WARP 按你的网络位置分配出口，不使用辅助节点。下方的**选择国家或地区**
+  包含[工作原理](#工作原理)的摘要、最多 5 个曾核验通过的**最近使用**国家，以及所有有合格节点的国家
   （按节点数排序，列表较长时可搜索）。需要指定辅助节点或管理来源时，选择**更多选项**。
 - **链式代理**列出已保存的配置和 [VPN Gate](VPN_GATE.md) 国家。**管理链式代理**可打开完整设置页。
 

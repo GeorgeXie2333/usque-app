@@ -1317,6 +1317,25 @@ void main() {
             find.text(app.strings.get('region_switch_idle')),
             findsOneWidget,
           );
+          // The default exit says how it differs, apart from the countries.
+          final heading = find.text(app.strings.get('region_choose'));
+          expect(
+            find.descendant(
+              of: _key('exit-default'),
+              matching: find.text(app.strings.get('region_default_hint')),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            tester.getBottomLeft(_key('exit-default')).dy,
+            lessThan(tester.getTopLeft(heading).dy),
+          );
+          expect(
+            tester.getBottomLeft(heading).dy,
+            lessThan(tester.getTopLeft(_key('region-explainer')).dy),
+          );
+          // Without recent countries one heading names the whole list.
+          expect(find.text(app.strings.get('region_all')), findsNothing);
           await _tap(tester, 'exit-region-JP');
           // Enabling from the default exit explains the temporary transport
           // and, once, the helper sources Smart may contact.
@@ -1568,6 +1587,49 @@ void main() {
         expect(engine.writes, writes);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'searching hides recent countries without closing the keyboard',
+      (tester) async {
+        final engine = _Engine()
+          ..countries = [
+            for (final code in 'JP US DE KR TH VN GB FR CA'.split(' '))
+              VpnGateCountry(code: code, count: 9, verifiedCount: 3),
+          ];
+        final app = await home(tester, engine, region: _auto);
+        await show(
+          tester,
+          app,
+          const EngineSnapshot(
+            phase: ConnectionPhase.connected,
+            region: RegionStatus(
+              targetCountry: 'JP',
+              verifiedCountry: 'JP',
+              maxAttempts: 5,
+              attempts: 1,
+              source: 'proton',
+            ),
+          ),
+        );
+        app.sharedNetwork = app.sharedNetwork.copyWith(
+          exitRegion: const ExitRegionSettings(country: 'US'),
+        );
+        await show(tester, app, const EngineSnapshot());
+        await _tap(tester, 'home-exit-location');
+        expect(_key('exit-recent-JP'), findsOneWidget);
+        expect(find.text(app.strings.get('region_all')), findsOneWidget);
+        await tester.ensureVisible(_key('exit-picker-search'));
+        await tester.showKeyboard(_key('exit-picker-search'));
+        for (final text in ['F', 'Fr']) {
+          tester.testTextInput.enterText(text);
+          await tester.pumpAndSettle();
+          expect(tester.testTextInput.isVisible, isTrue);
+        }
+        expect(_key('exit-recent-JP'), findsNothing);
+        await _tap(tester, 'exit-region-FR');
+        expect(_key('region-confirm'), findsOneWidget);
       },
     );
 
