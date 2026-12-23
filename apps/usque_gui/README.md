@@ -410,17 +410,21 @@ Proton 连接错误在首页和链式代理页使用一致的来源与分类，�
 仅显示对应的 API／HTTP 或 Agent 错误代码。恢复期间保持业务流量阻断，直到 Agent 重新授权。
 
 The Proton source shows one row per authenticated user under **Proton accounts**,
-grouping legacy duplicate profiles. Select an account separately from its
-searchable server preference, which is a **Server** row under the account.
+grouping legacy duplicate profiles. Selecting an account lists its servers below
+the accounts, with **Automatic** first and then one row per city, such as
+**CA · Toronto** beside its flag. A row opens a menu below it with the servers of
+that city, each shown by flag and full name only; the page scrolls up first when
+the menu lacks room. The row of the chosen city also names the chosen server.
+A search field appears above more than eight cities. The list is read from the
+saved catalogue once per account, and again after a refresh.
 With a supporting Engine, Automatic and manual logical-server choices are
 staged with the account in the shared apply bar. While connected, choose a new
 server and use **Apply and reconnect** to replace the Proton exit through the
-existing protected connection lifecycle. Closing the picker or discarding the
+existing protected connection lifecycle. Closing the menu or discarding the
 draft does not change the running server. Older Engines retain next-connection
 preferences and require disconnection before editing the current account.
-The server picker shows bundled country flags beside country codes and keeps its
-draggable scrollbar visible while the list overflows.
-Refresh, sign-in renewal and removal sit in the account's menu; once an account
+The menu keeps its draggable scrollbar visible while its list overflows.
+**Refresh list** sits beside the list's heading. Refresh, sign-in renewal and removal sit in the account's menu; once an account
 exists, guest setup and sign-in move under **Add account**. macOS offers account
 sign-in only: guest registration and the embedded verification browser are
 removed. If Proton requires browser verification, cancel setup and import a
@@ -433,12 +437,14 @@ only when needed. Removal offers remote sign-out or explicit local-only forgetti
 clears a saved selection first, and protects the running account. See the
 [Proton guide](../../docs/PROTON_VPN.md) for behavior and validation limits.
 
-Proton 来源在“Proton 账号”下按账号显示，旧版重复记录合并为一行；点击账号下的
-“节点”行可搜索并选择完整可用逻辑节点。支持的新引擎将账号和节点暂存为待应用选择；
+Proton 来源在“Proton 账号”下按账号显示，旧版重复记录合并为一行；选中账号后，下方
+列出它的节点：先是“自动选择”，再按城市各占一行（国旗与“CA · Toronto”）。点击城市，
+从该行下方弹出菜单，只显示国旗和完整节点名；下方空间不足时页面会先向上滚动。
+城市超过八个时提供搜索。支持的新引擎将账号和节点暂存为待应用选择；
 连接中可选择其他节点或“自动”，再点击“应用并重新连接”，通过现有保护流程切换出口。
-关闭节点列表或放弃未应用修改不会影响当前连接；旧引擎保留下次连接生效的行为。
-节点国家代码前显示内置国旗；列表超出可见范围时，滚动条常驻并支持拖动。
-刷新、重新登录和移除位于账号菜单；已有账号后，游客设置和登录收进“添加账号”。macOS 仅提供普通账号登录，不包含游客注册与内置验证浏览器；若登录需要浏览器人机验证，可取消设置并改用导入 Proton OpenVPN 或 WireGuard 配置。连接时解析当前入口并按需获取证书。移除账号明确区分联网退出
+关闭菜单或放弃未应用修改不会影响当前连接；旧引擎保留下次连接生效的行为。
+菜单超出可见范围时，滚动条常驻并支持拖动。
+“刷新列表”位于列表标题旁；刷新、重新登录和移除也在账号菜单中；已有账号后，游客设置和登录收进“添加账号”。macOS 仅提供普通账号登录，不包含游客注册与内置验证浏览器；若登录需要浏览器人机验证，可取消设置并改用导入 Proton OpenVPN 或 WireGuard 配置。连接时解析当前入口并按需获取证书。移除账号明确区分联网退出
 和仅本机遗忘，先清除已保存选择，并保护正在使用的账号。
 
 ## Native UI composition

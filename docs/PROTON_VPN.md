@@ -77,16 +77,18 @@ Android、Windows 和 Linux。
    server list. It does not issue a connection certificate yet. Repeating sign-in
    to the same Proton user updates the existing account. Legacy duplicates appear
    as one account, rather than several copies of the same server.
-6. Select the **Server** row under the account to search by server name, country
-   code or city. **Automatic** chooses an available server when connecting.
-   **Refresh list** in the account's menu updates the catalogue. Each logical
+6. Select the account. Its servers appear below, grouped by city: select a city
+   such as **CA · Toronto**, then a server in the menu that opens below it. Longer
+   lists can be searched by server name, country or city. **Automatic** chooses
+   an available server when connecting. **Refresh list** beside the heading or in
+   the account's menu updates the catalogue. Each logical
    server appears once; its multiple physical entrances do not create duplicate
    rows. The list includes available, compatible WireGuard UDP servers within
    the account's authorized tier, without the former 200-candidate truncation.
    On supporting Engines, choosing a server stages that account and server in
    the apply bar, including while connected. Use **Apply and reconnect** to
    switch; existing connections can be interrupted during replacement. The
-   current connection stays in use until Apply, and cancelling the picker or
+   current connection stays in use until Apply, and closing the menu or
    discarding the draft leaves it unchanged. Automatic is an explicit choice;
    it does not restore an older manual preference. Failed application keeps
    the requested choice visible for correction or retry and uses the existing
@@ -133,12 +135,13 @@ Windows 和 Linux 的“以游客身份继续”自动使用固定的合成 Andr
 
 准备成功只保存账号、本地密钥和完整可用逻辑节点列表，不提前申请连接证书。
 相同 Proton 用户再次登录会更新已有账号；旧版本重复记录合并显示。
-点击账号下的“节点”行，可按名称、国家代码或城市搜索，或选择“自动”；
-账号菜单中的“刷新列表”更新目录。账号权限内、兼容且在线的 WireGuard UDP 逻辑节点完整保留，
+选中账号后，下方按城市列出节点：点击城市（如“CA · Toronto”），再从该行下方弹出的菜单选择节点；
+也可选择“自动选择”。列表较长时可按名称、国家或城市搜索。
+标题旁或账号菜单中的“刷新列表”更新目录。账号权限内、兼容且在线的 WireGuard UDP 逻辑节点完整保留，
 不再截断为 200 个候选，也不把同一节点的多个入口显示成多行。
 支持的新引擎允许连接中更换节点：选择节点会同时暂存该账号和节点，点击“应用并重新连接”后，
 通过现有保护流程切换 Proton 出口。切换可能中断已有连接；应用前继续使用当前节点，
-关闭节点列表或放弃草稿不会改变它。显式选择“自动”不会恢复旧的手动偏好；手动节点不可用
+关闭菜单或放弃草稿不会改变它。显式选择“自动”不会恢复旧的手动偏好；手动节点不可用
 则保留目标并报错，供重试或更换。刷新目录、重新登录和移除正在使用的账号仍须先断开。
 实际连接仍需配置 WARP 账号及支持 UDP 出口的 MASQUE 模式，L4 不支持此出口。
 选择账号（同时在草稿中启用链式代理）并应用后，连接时重新解析节点入口、公钥和 agent hostname，
@@ -233,8 +236,8 @@ profile，也不保证进程死亡后已清理。Android 不因触碰弹窗外�
 
 ## Refresh, cancel and remove / 续期、取消与移除
 
-Use **Refresh list** in the account's menu to update available servers when the
-account is disconnected. On supporting Engines, a server can be selected while
+Use **Refresh list** beside the server list or in the account's menu to update
+available servers when the account is disconnected. On supporting Engines, a server can be selected while
 connected; the existing connection stays active until **Apply and reconnect**
 is chosen. Reconnection can interrupt existing traffic. Selecting a server
 alone does not reconnect. The account row shows the running session's state,
@@ -281,7 +284,7 @@ visible and retains the local handles for an explicit retry or local removal.
 Canceling unfinished setup also attempts to clean up its known sessions. These
 actions do not sign out other devices' Proton sessions.
 
-账号菜单中的“刷新列表”用于断开连接后更新节点目录。在支持的新引擎上，连接中也可以选择其他节点，当前连接会保持有效，直到点击“应用并重新连接”才切换（切换可能中断现有流量，仅选择节点不会触发重连）。账号行显示运行中会话的状态，连接失败不会显示为已连接。
+节点列表旁或账号菜单中的“刷新列表”用于断开连接后更新节点目录。在支持的新引擎上，连接中也可以选择其他节点，当前连接会保持有效，直到点击“应用并重新连接”才切换（切换可能中断现有流量，仅选择节点不会触发重连）。账号行显示运行中会话的状态，连接失败不会显示为已连接。
 
 游客设置或登录的启动回复丢失时，Usque 会查询一次当前任务，不重复提交登录请求。
 状态确认前暂停新的设置和账号变更；补查也失败时，点击“刷新状态”找回任务，

@@ -188,19 +188,7 @@ class _ExitPickerState extends State<_ExitPicker> {
         id,
         isCurrent: () => mounted,
       );
-      servers = [
-        for (final node in nodes)
-          (
-            id: node['id'] as String,
-            name: node['name'] as String? ?? '',
-            // Proton names the United Kingdom by its reserved code.
-            country: switch ((node['country'] as String? ?? '').toUpperCase()) {
-              'UK' => 'GB',
-              final code => code,
-            },
-            city: node['city'] as String? ?? '',
-          ),
-      ];
+      servers = [for (final node in nodes) protonServer(node)];
     } on Object {
       // The list stays unavailable; every other exit still works.
     }

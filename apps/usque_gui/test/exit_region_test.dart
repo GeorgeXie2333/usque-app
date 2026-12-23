@@ -972,23 +972,14 @@ void main() {
       await _tap(tester, 'region-manual');
       await _tap(tester, 'region-node');
       await _tap(tester, 'chain-source-proton_vpn');
-      final row = find.byWidgetPredicate(
-        (w) =>
-            w.key is ValueKey<String> &&
-            (w.key! as ValueKey<String>).value.startsWith(
-              'proton-account-server-',
-            ),
-      );
-      await tester.ensureVisible(row);
+      // Servers belong to an account, so they are listed once it is chosen.
+      expect(_key('proton-server-automatic'), findsNothing);
+      await _tap(tester, 'proton-account-proton-profile');
+      await tester.ensureVisible(_key('proton-server-search'));
+      await tester.enterText(_key('proton-server-search'), 'Server 300');
       await tester.pumpAndSettle();
-      await tester.tap(row);
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), 'Server 300');
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.widgetWithText(RadioListTile<String>, 'Server 300'),
-      );
-      await tester.pumpAndSettle();
+      await _tap(tester, 'proton-city-IS-City 300');
+      await _tap(tester, 'proton-server-logical-300');
       await tester.tap(find.text(app.strings.get('scenario_choose_exit')).last);
       await tester.pumpAndSettle();
       expect(_key('region-direct'), findsNothing);

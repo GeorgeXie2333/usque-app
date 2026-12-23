@@ -107,7 +107,18 @@ class _LinuxGoldenEngine extends FakeEngineClient
               'city': 'Amsterdam',
               'load': 28,
             },
-            for (var index = 3; index <= 12; index++)
+            for (final (id, name, country, city) in [
+              ('logical-ca', 'CA-FREE#1', 'CA', 'Toronto'),
+              ('logical-us', 'US-FREE#1', 'US', 'New York'),
+            ])
+              {
+                'id': id,
+                'name': name,
+                'country': country,
+                'city': city,
+                'load': 28,
+              },
+            for (var index = 3; index <= 10; index++)
               {
                 'id': 'logical-nl-$index',
                 'name': 'NL-FREE#$index',
@@ -759,7 +770,13 @@ void _configure(
     case _Scene.protonNodes:
     case _Scene.protonProfile:
       app.sharedNetwork = app.sharedNetwork.copyWith(
-        chainExit: const ChainExitSettings(source: ChainSource.protonVpn),
+        chainExit: fixture.scene == _Scene.protonNodes
+            ? const ChainExitSettings(
+                source: ChainSource.protonVpn,
+                profileId: 'fixture-proton',
+                revision: 'fixture-proton-revision',
+              )
+            : const ChainExitSettings(source: ChainSource.protonVpn),
       );
       if (fixture.scene == _Scene.protonVerification) {
         engine.protonJob = const {
@@ -948,7 +965,7 @@ void main() {
               }
               if (fixture.scene == _Scene.protonNodes) {
                 await Future.wait([
-                  for (final code in ['jp', 'nl'])
+                  for (final code in ['ca', 'jp', 'nl', 'us'])
                     precacheImage(
                       AssetImage('assets/flags/w80/$code.png'),
                       context,
@@ -1113,11 +1130,11 @@ void main() {
                   findsNothing,
                 );
                 if (fixture.scene == _Scene.protonNodes) {
-                  final change = find.byKey(
-                    const ValueKey('proton-account-server-fixture-proton'),
+                  final city = find.byKey(
+                    const ValueKey('proton-city-NL-Amsterdam'),
                   );
-                  await tester.ensureVisible(change);
-                  await tester.tap(change);
+                  await tester.ensureVisible(city);
+                  await tester.tap(city);
                   await tester.pumpAndSettle();
                 }
                 final target = switch (fixture.scene) {

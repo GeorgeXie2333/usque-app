@@ -7,12 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/proton_strings.dart';
-import '../models/proton_vpn_models.dart' show takeProtonSensitiveBytes;
+import '../models/proton_vpn_models.dart';
 import '../services/engine_client.dart' show EngineException;
 import '../state/app_controller.dart';
 import 'chain_editor_layout.dart';
 import 'common.dart';
-import 'country_flag.dart';
+import 'proton_server_list.dart';
 import 'tv_text_input.dart';
 import 'usque_dialog.dart';
 
@@ -64,8 +64,15 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
   bool _launchUnconfirmed = false;
   bool _verifying = false;
   bool _handoffLoading = false;
-  bool _serversLoading = false;
   String? _serverChanged;
+
+  /// Saved server lists by account. Null marks one that cannot be read.
+  final _servers = <String, List<ProtonServer>?>{};
+  final _currentLists = <String>{};
+  final _serverLoads = <String, Object>{};
+
+  /// Every job but a server choice can change the saved lists.
+  bool _jobChangesLists = true;
   int _verificationEpoch = 0;
   Object? _verificationJob, _verificationChallenge;
   Completer<void>? _commandDone;
@@ -75,8 +82,6 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
   final _cancelledJobs = <String>{};
   final _automaticVerifications = <(String, String)>{};
   final _unsupportedVerificationJobs = <String>{};
-  final _serverNames = <(String, String), String?>{};
-  final _nameLoads = <(String, String)>{};
   final _totp = TextEditingController();
   AppController get _app => widget.controller;
   bool get _serverDrafts =>
@@ -147,7 +152,7 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
   @override
   void didUpdateWidget(covariant ProtonVpnPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _resolveServerName();
+    _loadServers();
   }
 
   @override
@@ -232,6 +237,9 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
         }.contains(command['action'])) {
       command = {...command, 'network_policy_version': 1};
     }
+    if (command['action'] != 'get') {
+      _jobChangesLists = command['action'] != 'choose_server';
+    }
     final recoveringLaunch = _launchUnconfirmed && command['action'] == 'get';
     var recoverLaunch = false;
     setState(() {
@@ -296,7 +304,16 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
           }
           _error = error == null ? null : _failure(error);
         });
-        _resolveServerName();
+        final finished = _job['id'];
+        if (_state == 'completed' &&
+            finished is String &&
+            !_completedJobs.contains(finished) &&
+            _jobChangesLists) {
+          // The old list stays on screen until the new one has been read.
+          _currentLists.clear();
+          _serverLoads.clear();
+        }
+        _loadServers();
         if (_verifying &&
             (_job['id'] != _verificationJob ||
                 _job['challenge_id'] != _verificationChallenge ||
@@ -452,114 +469,119 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
       ? widget.selectedServerId ?? profile['server_id'] as String?
       : profile['server_id'] as String?;
 
-  void _resolveServerName() {
-    final choice = widget.selectedServerId;
-    if (!_serverDrafts || choice == null || choice.isEmpty) return;
-    final profile = _profiles
-        .where((p) => _related(p).contains(widget.selectedProfileId))
-        .firstOrNull;
-    if (profile == null || choice == profile['server_id']) return;
-    final id = profile['id'] as String;
-    if (_serverNames.containsKey((id, choice)) ||
-        !_nameLoads.add((id, choice))) {
+  /// The account whose servers are listed.
+  Map<Object?, Object?>? get _selectedAccount => widget.accountsOnly
+      ? null
+      : _profiles
+            .where((p) => _related(p).contains(widget.selectedProfileId))
+            .firstOrNull;
+
+  /// Reads the saved list of the selected account once. This never refreshes
+  /// it, starts sign-in or touches the network.
+  void _loadServers() {
+    final account = _selectedAccount;
+    final id = account?['id'];
+    if (id is! String ||
+        (account!['server_count'] as int? ?? 0) == 0 ||
+        _currentLists.contains(id) ||
+        _serverLoads.containsKey(id)) {
       return;
     }
+    final load = _serverLoads[id] = Object();
+    bool isCurrent() => mounted && identical(_serverLoads[id], load);
     unawaited(() async {
+      List<ProtonServer>? servers;
       try {
-        final nodes = await _loadServers(id);
-        if (mounted) setState(() => _cacheServerName(id, choice, nodes));
+        final nodes = await loadCachedProtonServers(
+          _app,
+          id,
+          isCurrent: isCurrent,
+        );
+        servers = [for (final node in nodes) protonServer(node)];
       } on Object {
-        // Keep the persisted choice visible even when its local catalogue is
-        // temporarily unavailable; never silently turn it into Automatic.
-        if (mounted) setState(() => _cacheServerName(id, choice, []));
-      } finally {
-        _nameLoads.remove((id, choice));
+        // The list says that it is unavailable. The choice stays as it is.
       }
+      if (!isCurrent()) return;
+      _serverLoads.remove(id);
+      _currentLists.add(id);
+      setState(() => _servers[id] = servers);
     }());
   }
 
-  void _cacheServerName(
-    String id,
+  Future<void> _selectServer(
+    Map<Object?, Object?> profile,
     String choice,
-    List<Map<Object?, Object?>> nodes,
-  ) {
-    _serverNames[(id, choice)] =
-        nodes.where((node) => node['id'] == choice).firstOrNull?['name']
-            as String?;
-    while (_serverNames.length > 256) {
-      _serverNames.remove(_serverNames.keys.first);
+  ) async {
+    final id = profile['id'] as String;
+    if (_blocked || !widget.selectionEnabled) return;
+    if (_serverDrafts) {
+      widget.onSelectServer!(id, choice);
+      return;
     }
+    await _command({
+      'action': 'choose_server',
+      'profile_id': id,
+      'node_id': choice.isEmpty ? null : choice,
+    });
+    if (mounted && _error == null) setState(() => _serverChanged = id);
   }
 
-  Future<List<Map<Object?, Object?>>> _loadServers(String id) =>
-      loadCachedProtonServers(_app, id, isCurrent: () => mounted);
-
-  Future<void> _chooseServer(Map<Object?, Object?> profile) async {
-    final id = profile['id'];
-    if (id is! String ||
-        _serversLoading ||
-        _blocked ||
-        !widget.selectionEnabled) {
-      return;
-    }
-    if ((profile['server_count'] as int? ?? 0) == 0) {
-      if (!_related(profile).contains(widget.currentProfileId)) {
-        await _command({'action': 'refresh', 'profile_id': id});
-      }
-      return;
-    }
-    setState(() {
-      _serversLoading = true;
-      _error = null;
-    });
-    try {
-      final nodes = await _loadServers(id);
-      if (!mounted) return;
-      setState(() {
-        _serversLoading = false;
-      });
-      final choice = await showDialog<String>(
-        context: context,
-        builder: (_) => _ProtonServerPicker(
-          nodes: nodes,
-          selected: _selectedServer(profile),
-          text: p,
+  Widget _serverSection(Map<Object?, Object?> profile) {
+    final id = profile['id'] as String;
+    final current = _related(profile).contains(widget.currentProfileId);
+    final known = (profile['server_count'] as int? ?? 0) > 0;
+    final servers = _servers[id];
+    final hint = Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    final refresh = _blocked || current
+        ? null
+        : () => unawaited(_command({'action': 'refresh', 'profile_id': id}));
+    return Padding(
+      key: ValueKey('proton-servers-$id'),
+      padding: const EdgeInsets.only(top: 12),
+      child: ContentSection(
+        title: p('choose_server'),
+        gap: 8,
+        trailing: TextButton.icon(
+          key: const ValueKey('proton-servers-refresh'),
+          onPressed: refresh,
+          icon: const Icon(LucideIcons.refreshCw, size: 18),
+          label: Text(p(known ? 'refresh_servers' : 'load_servers')),
         ),
-      );
-      if (choice == null || !mounted) return;
-      if (_serverDrafts) {
-        setState(() => _cacheServerName(id, choice, nodes));
-        widget.onSelectServer!(id, choice);
-        return;
-      }
-      await _command({
-        'action': 'choose_server',
-        'profile_id': id,
-        'node_id': choice.isEmpty ? null : choice,
-      });
-      if (mounted && _error == null) setState(() => _serverChanged = id);
-    } on Object {
-      if (mounted) setState(() => _error = p('invalid_directory'));
-    } finally {
-      if (mounted) setState(() => _serversLoading = false);
-    }
+        children: [
+          if (_serverChanged == id) Text(p('next_connection'), style: hint),
+          if (current && !_serverDrafts)
+            Text(p('disconnect_to_change'), style: hint),
+          if (servers != null)
+            ProtonServerList(
+              // A search belongs to the list it was typed for.
+              key: ValueKey('proton-server-list-$id'),
+              strings: _app.strings,
+              servers: servers,
+              selected: _selectedServer(profile) ?? '',
+              onSelect:
+                  _blocked ||
+                      !widget.selectionEnabled ||
+                      current && !_serverDrafts
+                  ? null
+                  : (choice) => unawaited(_selectServer(profile, choice)),
+            )
+          else if (_servers.containsKey(id))
+            HintText(p('invalid_directory'))
+          else if (known)
+            const LinearProgressIndicator(minHeight: 2),
+        ],
+      ),
+    );
   }
 
   Widget _account(Map<Object?, Object?> profile) {
     final id = profile['id'] as String;
     final related = _related(profile);
     final current = related.contains(widget.currentProfileId);
-    final choice = _selectedServer(profile);
-    final server = choice == profile['server_id']
-        ? profile['node_name'] as String? ?? ''
-        : _serverNames[(id, choice ?? '')] ??
-              p(
-                _serverNames.containsKey((id, choice ?? ''))
-                    ? 'selected_server_unavailable'
-                    : 'load_servers',
-              );
     final count = profile['server_count'] as int? ?? 0;
-    final waiting = _blocked || _serversLoading;
+    final waiting = _blocked;
     if (widget.accountsOnly) {
       final needsLogin = profile['needs_login'] == true;
       return ListTile(
@@ -585,7 +607,6 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
         ),
       );
     }
-    final theme = Theme.of(context);
     final status = widget.currentStatus;
     // A connected or connecting session already shows that it uses the saved
     // choice; a failed one keeps both facts visible.
@@ -598,9 +619,6 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
       if (related.contains(widget.savedProfileId) && !live)
         (p('saved_account'), StatusTone.brand),
     ];
-    final hint = theme.textTheme.bodySmall?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -661,47 +679,14 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
             ],
           ),
         ),
-        // The server preference reads as one value with its own action,
-        // aligned with the account name above it.
-        Padding(
-          padding: const EdgeInsetsDirectional.only(start: 40),
-          child: ListTile(
-            key: ValueKey('proton-account-server-$id'),
-            dense: true,
-            contentPadding: const EdgeInsetsDirectional.only(start: 16),
-            title: Text(
-              '${p('selected_server')}: ${choice == null || choice.isEmpty ? p('automatic_server') : server}',
+        if (profile['cleanup_pending'] == true)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 56),
+            child: InlineStatus(
+              label: p('cleanup_pending'),
+              tone: StatusTone.warning,
             ),
-            subtitle: Text(
-              count == 0
-                  ? p('load_servers')
-                  : '${p('available_servers')}: $count',
-            ),
-            trailing: const Icon(LucideIcons.chevronRight, size: 18),
-            enabled:
-                !waiting &&
-                widget.selectionEnabled &&
-                (!current || _serverDrafts && count > 0),
-            onTap: () => unawaited(_chooseServer(profile)),
           ),
-        ),
-        Padding(
-          padding: const EdgeInsetsDirectional.only(start: 56),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 4,
-            children: [
-              if (profile['cleanup_pending'] == true)
-                InlineStatus(
-                  label: p('cleanup_pending'),
-                  tone: StatusTone.warning,
-                ),
-              if (_serverChanged == id) Text(p('next_connection'), style: hint),
-              if (current && !_serverDrafts)
-                Text(p('disconnect_to_change'), style: hint),
-            ],
-          ),
-        ),
       ],
     );
   }
@@ -844,7 +829,7 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
     final strings = _app.strings;
     final nodes = (_job['nodes'] as List? ?? const [])
         .whereType<Map<Object?, Object?>>();
-    final canAdd = !_blocked && !_serversLoading;
+    final canAdd = !_blocked;
     void guest() => unawaited(_command({'action': 'guest'}));
     void login() => unawaited(_login());
     return ContentSection(
@@ -986,7 +971,6 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
                       ),
               ),
           ],
-          if (_serversLoading) const LinearProgressIndicator(minHeight: 2),
           if (_profiles.isEmpty && !_running && !_launchUnconfirmed)
             Text(p(_app.protonGuestLoginSupported ? 'empty' : 'empty_login')),
           if (_profiles.isNotEmpty) ...[
@@ -1009,6 +993,7 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
                 children: _profiles.map(_account).toList(),
               ),
             ),
+            if (_selectedAccount case final account?) _serverSection(account),
           ],
           if (_error != null ||
               _verificationError != null ||
@@ -1147,159 +1132,6 @@ Future<List<Map<Object?, Object?>>> loadCachedProtonServers(
     }
   } while (offset < total);
   return nodes;
-}
-
-/// Select an already cached logical server without changing account preferences,
-/// starting sign-in, or applying a live network configuration.
-Future<String?> chooseSavedProtonServer(
-  BuildContext context,
-  AppController controller,
-  String profileId,
-  String? selected,
-) async {
-  final nodes = await loadCachedProtonServers(
-    controller,
-    profileId,
-    isCurrent: () => context.mounted,
-  );
-  if (!context.mounted) return null;
-  return showDialog<String>(
-    context: context,
-    builder: (_) => _ProtonServerPicker(
-      nodes: nodes,
-      selected: selected,
-      text: controller.strings.proton,
-    ),
-  );
-}
-
-class _ProtonServerPicker extends StatefulWidget {
-  const _ProtonServerPicker({
-    required this.nodes,
-    required this.selected,
-    required this.text,
-  });
-  final List<Map<Object?, Object?>> nodes;
-  final String? selected;
-  final String Function(String) text;
-  @override
-  State<_ProtonServerPicker> createState() => _ProtonServerPickerState();
-}
-
-class _ProtonServerPickerState extends State<_ProtonServerPicker> {
-  final _search = TextEditingController();
-  final _scroll = ScrollController();
-  @override
-  void dispose() {
-    _search.dispose();
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final query = _search.text.trim().toLowerCase();
-    final nodes = widget.nodes
-        .where(
-          (node) => [
-            node['name'],
-            node['country'],
-            node['city'],
-          ].whereType<String>().join(' ').toLowerCase().contains(query),
-        )
-        .toList();
-    final available =
-        MediaQuery.sizeOf(context).height -
-        MediaQuery.viewInsetsOf(context).bottom;
-    return UsqueDialog(
-      icon: LucideIcons.globe,
-      title: widget.text('choose_server'),
-      content: SizedBox(
-        width: 560,
-        height: (available * .55).clamp(100.0, 480.0),
-        child: Column(
-          children: [
-            tvTextField(
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                labelText: widget.text('search_servers'),
-                prefixIcon: const Icon(LucideIcons.search),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Expanded(
-              child: RadioGroup<String>(
-                groupValue: widget.selected ?? '',
-                onChanged: (value) {
-                  if (value != null) Navigator.pop(context, value);
-                },
-                child: ScrollConfiguration(
-                  behavior: ScrollConfiguration.of(
-                    context,
-                  ).copyWith(scrollbars: false),
-                  child: Scrollbar(
-                    controller: _scroll,
-                    thumbVisibility: true,
-                    interactive: true,
-                    child: ListView.builder(
-                      controller: _scroll,
-                      primary: false,
-                      padding: const EdgeInsetsDirectional.only(end: 12),
-                      itemCount: nodes.length + 1,
-                      itemBuilder: (context, index) {
-                        if (index == 0) {
-                          return RadioListTile<String>(
-                            value: '',
-                            title: Text(widget.text('automatic_server')),
-                            subtitle: Text(widget.text('automatic_hint')),
-                          );
-                        }
-                        final node = nodes[index - 1];
-                        return RadioListTile<String>(
-                          value: node['id'] as String,
-                          title: Text(node['name'] as String? ?? ''),
-                          subtitle: Text.rich(
-                            TextSpan(
-                              children: [
-                                WidgetSpan(
-                                  alignment: PlaceholderAlignment.middle,
-                                  child: Padding(
-                                    padding: const EdgeInsetsDirectional.only(
-                                      end: 8,
-                                    ),
-                                    child: CountryFlag(
-                                      countryCode: node['country'] as String?,
-                                    ),
-                                  ),
-                                ),
-                                TextSpan(
-                                  text: [node['country'], node['city']]
-                                      .whereType<String>()
-                                      .where((value) => value.isNotEmpty)
-                                      .join(' · '),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(widget.text('close')),
-        ),
-      ],
-    );
-  }
 }
 
 class _ProtonLoginDialog extends StatefulWidget {

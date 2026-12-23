@@ -4,13 +4,12 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/app_strings.dart';
 import '../core/country_strings.dart';
 import '../core/proton_strings.dart';
+import '../models/proton_vpn_models.dart';
 import '../state/exit_region_sources.dart';
 import 'common.dart';
 import 'country_flag.dart';
 import 'exit_choice_tile.dart';
 import 'tv_text_input.dart';
-
-typedef ProtonServer = ({String id, String name, String country, String city});
 
 /// The servers of one Proton account inside the exit picker. Countries unfold
 /// one at a time, and a search lists the matching servers directly.
