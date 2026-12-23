@@ -1,9 +1,401 @@
+import NetworkExtension
 import SafariServices
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var vpn = VPNManager.shared
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        TabView {
+            HomeView(vpn: vpn)
+                .tabItem { Label("连接", systemImage: "shield.lefthalf.filled") }
+            AccountView(vpn: vpn)
+                .tabItem { Label("账号", systemImage: "person.crop.circle") }
+        }
+        .tint(UsqueTheme.brand(scheme))
+        .task { await vpn.load() }
+        .overlay {
+            if let busy = vpn.busyText {
+                ZStack {
+                    Color.black.opacity(0.25).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(UsqueTheme.brand(scheme))
+                        Text(busy).font(.subheadline.weight(.medium))
+                    }
+                    .padding(28)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Home
+
+private struct HomeView: View {
+    @ObservedObject var vpn: VPNManager
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    header
+                    ConnectionRing(vpn: vpn)
+                        .padding(.top, 8)
+                    statusCaption
+                    connectButton
+                    if vpn.status == .connected {
+                        statsGrid
+                    }
+                    accountSummary
+                    banners
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+            }
+            .background(UsqueTheme.canvas(scheme))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("Usque")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                }
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("WARP · MASQUE")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .tracking(1.2)
+                Text("隐私连接")
+                    .font(.title2.weight(.bold))
+            }
+            Spacer()
+            Chip(icon: accountIcon, text: accountChipText)
+        }
+    }
+
+    private var accountIcon: String {
+        guard let info = vpn.accountInfo else { return "person.crop.circle.badge.questionmark" }
+        if info.isZeroTrust { return "building.2.fill" }
+        return info.licensePresent ? "bolt.fill" : "shield.fill"
+    }
+
+    private var accountChipText: String {
+        if let info = vpn.accountInfo {
+            if info.isZeroTrust { return "Zero Trust" }
+            return info.licensePresent ? "WARP+" : "WARP 免费"
+        }
+        return vpn.hasConfig ? "已保存账号" : "未注册"
+    }
+
+    private var statusCaption: some View {
+        VStack(spacing: 4) {
+            Text(vpn.statusText)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(statusColor)
+                .contentTransition(.opacity)
+            Text(statusDetail)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .animation(.easeInOut(duration: 0.25), value: vpn.status)
+    }
+
+    private var statusColor: Color {
+        switch vpn.status {
+        case .connected: return UsqueTheme.success(scheme)
+        case .connecting, .reasserting: return UsqueTheme.brand(scheme)
+        default: return .primary
+        }
+    }
+
+    private var statusDetail: String {
+        switch vpn.status {
+        case .connected:
+            if let snapshot = vpn.snapshot {
+                return "已连接 \(formatDuration(snapshot.uptimeSeconds)) · 流量经 Cloudflare WARP 转发"
+            }
+            return "流量经 Cloudflare WARP 转发"
+        case .connecting:
+            return "正在与 WARP 建立 MASQUE 隧道…"
+        case .reasserting:
+            return "网络变化，正在恢复隧道…"
+        case .disconnecting:
+            return "正在断开…"
+        default:
+            return vpn.hasConfig
+                ? "点按圆环或下方按钮开始连接"
+                : "首次连接将自动注册免费 WARP 账号"
+        }
+    }
+
+    private var connectButton: some View {
+        VStack(spacing: 12) {
+            Button {
+                Task { await vpn.toggle() }
+            } label: {
+                Label(vpn.isConnectedOrConnecting ? "断开连接" : "连接",
+                      systemImage: vpn.isConnectedOrConnecting ? "power" : "bolt.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(vpn.isConnectedOrConnecting
+                  ? UsqueTheme.danger(scheme)
+                  : UsqueTheme.brand(scheme))
+            .disabled(vpn.isBusy)
+
+            if vpn.isConnectedOrConnecting {
+                Button {
+                    Task { await vpn.reconnect() }
+                } label: {
+                    Label("重新连接", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .tint(UsqueTheme.brand(scheme))
+                .disabled(vpn.isBusy)
+            }
+        }
+    }
+
+    private var statsGrid: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+            StatCard(icon: "arrow.down.circle.fill",
+                     title: "下行",
+                     value: formatRate(vpn.rxRate),
+                     detail: "共 \(formatBytes(vpn.snapshot?.rxBytes ?? 0))",
+                     tint: UsqueTheme.inbound(scheme))
+            StatCard(icon: "arrow.up.circle.fill",
+                     title: "上行",
+                     value: formatRate(vpn.txRate),
+                     detail: "共 \(formatBytes(vpn.snapshot?.txBytes ?? 0))",
+                     tint: UsqueTheme.outbound(scheme))
+            StatCard(icon: "clock.fill",
+                     title: "连接时长",
+                     value: formatDuration(vpn.snapshot?.uptimeSeconds ?? 0),
+                     detail: "本次会话",
+                     tint: UsqueTheme.brand(scheme))
+            StatCard(icon: "waveform.path.ecg",
+                     title: "丢包 / 切网",
+                     value: "\(vpn.snapshot?.droppedPackets ?? 0) / \(vpn.snapshot?.networkChanges ?? 0)",
+                     detail: "隧道健康",
+                     tint: UsqueTheme.caution(scheme))
+        }
+    }
+
+    private var accountSummary: some View {
+        Card {
+            HStack(spacing: 12) {
+                Image(systemName: accountIcon)
+                    .font(.title3)
+                    .foregroundStyle(UsqueTheme.brand(scheme))
+                    .frame(width: 40, height: 40)
+                    .background(UsqueTheme.brandSoft(scheme), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(vpn.accountInfo?.typeText
+                         ?? (vpn.hasConfig ? "已保存账号" : "尚未注册"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(vpn.accountInfo.map { "\($0.ipv4) · \($0.ipv6)" }
+                         ?? "连接时自动注册免费账号")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var banners: some View {
+        if let error = vpn.lastError {
+            Banner(icon: "exclamationmark.triangle.fill",
+                   text: error,
+                   tint: UsqueTheme.danger(scheme))
+        }
+        if let info = vpn.infoMessage {
+            Banner(icon: "checkmark.circle.fill",
+                   text: info,
+                   tint: UsqueTheme.success(scheme))
+        }
+    }
+}
+
+/// The connection bezel, after the upstream GUI's ring: unlit when idle,
+/// a travelling arc while connecting, a closed success ring with a soft
+/// breathing glow while connected. Tapping it toggles the tunnel.
+private struct ConnectionRing: View {
+    @ObservedObject var vpn: VPNManager
+    @Environment(\.colorScheme) private var scheme
+    @State private var spinning = false
+    @State private var breathing = false
+
+    private var ringColor: Color {
+        switch vpn.status {
+        case .connected: return UsqueTheme.success(scheme)
+        case .connecting, .reasserting: return UsqueTheme.brand(scheme)
+        case .disconnecting: return UsqueTheme.caution(scheme)
+        default: return UsqueTheme.ringTrack(scheme)
+        }
+    }
+
+    private var isScanning: Bool {
+        vpn.status == .connecting || vpn.status == .reasserting
+            || vpn.status == .disconnecting
+    }
+
+    var body: some View {
+        Button {
+            Task { await vpn.toggle() }
+        } label: {
+            ZStack {
+                // Breathing glow behind the bezel while connected.
+                Circle()
+                    .fill(ringColor.opacity(vpn.status == .connected ? 0.14 : 0))
+                    .scaleEffect(breathing ? 1.06 : 0.98)
+                    .blur(radius: 18)
+
+                Circle()
+                    .stroke(UsqueTheme.ringTrack(scheme), lineWidth: 14)
+
+                if vpn.status == .connected {
+                    Circle()
+                        .stroke(ringColor,
+                                style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                        .shadow(color: ringColor.opacity(0.45), radius: 10)
+                } else if isScanning {
+                    Circle()
+                        .trim(from: 0, to: 0.28)
+                        .stroke(ringColor,
+                                style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                        .rotationEffect(.degrees(spinning ? 360 : 0))
+                }
+
+                VStack(spacing: 8) {
+                    Image(systemName: vpn.status == .connected
+                          ? "shield.fill" : "power")
+                        .font(.system(size: 52, weight: .medium))
+                        .foregroundStyle(vpn.status == .connected
+                                         ? UsqueTheme.success(scheme)
+                                         : (isScanning
+                                            ? UsqueTheme.brand(scheme)
+                                            : Color.secondary))
+                        .symbolEffect(.pulse, isActive: isScanning)
+                    Text(centerCaption)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .tracking(1)
+                }
+            }
+            .frame(width: 232, height: 232)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(vpn.isBusy)
+        .accessibilityLabel(vpn.isConnectedOrConnecting ? "断开连接" : "连接")
+        .animation(.easeInOut(duration: 0.35), value: vpn.status)
+        .onAppear { updateAnimations() }
+        .onChange(of: vpn.status) { updateAnimations() }
+    }
+
+    private var centerCaption: String {
+        switch vpn.status {
+        case .connected: return "WARP 已保护"
+        case .connecting: return "连接中"
+        case .reasserting: return "恢复中"
+        case .disconnecting: return "断开中"
+        default: return "点按连接"
+        }
+    }
+
+    private func updateAnimations() {
+        if isScanning {
+            spinning = false
+            withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) {
+                spinning = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.3)) { spinning = false }
+        }
+        if vpn.status == .connected {
+            breathing = false
+            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+                breathing = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.4)) { breathing = false }
+        }
+    }
+}
+
+private struct StatCard: View {
+    let icon: String
+    let title: String
+    let value: String
+    let detail: String
+    let tint: Color
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(title, systemImage: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                Text(value)
+                    .font(.title3.weight(.bold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+private struct Banner: View {
+    @Environment(\.colorScheme) private var scheme
+    let icon: String
+    let text: String
+    let tint: Color
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(tint)
+            Text(text)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .background(tint.opacity(scheme == .dark ? 0.16 : 0.10),
+                    in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+    }
+}
+
+// MARK: - Account
+
+private struct AccountView: View {
+    @ObservedObject var vpn: VPNManager
+    @Environment(\.colorScheme) private var scheme
 
     @State private var license = ""
     @State private var team = ""
@@ -18,38 +410,32 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                connectionSection
-                if vpn.status == .connected {
-                    statsSection
-                }
-                accountSection
-                warpPlusSection
-                zeroTrustSection
-                importExportSection
-                if let error = vpn.lastError {
-                    Section {
-                        Text(error).foregroundStyle(.red)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    accountCard
+                    warpPlusCard
+                    zeroTrustCard
+                    importExportCard
+                    if let error = vpn.lastError {
+                        Banner(icon: "exclamationmark.triangle.fill",
+                               text: error,
+                               tint: UsqueTheme.danger(scheme))
                     }
-                }
-                if let info = vpn.infoMessage {
-                    Section {
-                        Text(info).foregroundStyle(.secondary)
+                    if let info = vpn.infoMessage {
+                        Banner(icon: "checkmark.circle.fill",
+                               text: info,
+                               tint: UsqueTheme.success(scheme))
                     }
+                    Text("Usque 是非官方 WARP 客户端，与 Cloudflare 无关。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
             }
-            .navigationTitle("Usque")
-            .overlay {
-                if let busy = vpn.busyText {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text(busy)
-                    }
-                    .padding(24)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                }
-            }
-            .task { await vpn.load() }
+            .background(UsqueTheme.canvas(scheme))
+            .navigationTitle("账号")
             .sheet(item: $loginURL) { url in
                 SafariView(url: url)
                     .ignoresSafeArea()
@@ -98,150 +484,191 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Sections
+    // MARK: Cards
 
-    private var connectionSection: some View {
-        Section {
-            HStack(spacing: 16) {
-                Image(systemName: vpn.isConnectedOrConnecting ? "shield.fill" : "shield")
-                    .font(.system(size: 40))
-                    .foregroundStyle(vpn.status == .connected ? .green : .secondary)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(vpn.statusText).font(.headline)
-                    Text(vpn.accountInfo?.typeText ?? (vpn.hasConfig ? "已保存账号" : "尚未注册，连接时自动注册免费账号"))
-                        .font(.subheadline)
+    private var accountCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading(icon: "person.crop.circle.fill", title: "当前账号")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let info = vpn.accountInfo {
+                        HStack {
+                            Text(info.typeText)
+                                .font(.headline)
+                            Spacer()
+                            if info.licensePresent {
+                                Chip(icon: "bolt.fill", text: "WARP+")
+                            }
+                        }
+                        Divider()
+                        InfoRow(label: "IPv4", value: info.ipv4)
+                        InfoRow(label: "IPv6", value: info.ipv6)
+                        if let endpointV4 = info.endpointV4 {
+                            InfoRow(label: "Endpoint",
+                                    value: "\(endpointV4)\(info.endpointPort.map { ":\($0)" } ?? "")")
+                        }
+                    } else {
+                        Text("暂无账号，连接时会自动注册免费账号。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    actionButton("刷新账号状态（联网查询）", icon: "arrow.clockwise") {
+                        Task { await vpn.refreshAccountStatus() }
+                    }
+                    .disabled(vpn.isBusy || !vpn.hasConfig)
+                    actionButton(vpn.hasConfig ? "重新注册免费账号" : "注册免费账号",
+                                 icon: "person.badge.plus") {
+                        if vpn.hasConfig {
+                            confirmRegisterFree = true
+                        } else {
+                            Task { await vpn.registerFreeAccount() }
+                        }
+                    }
+                    .disabled(vpn.isBusy)
+                    if vpn.hasConfig {
+                        Button(role: .destructive) {
+                            confirmDelete = true
+                        } label: {
+                            Label("删除账号配置", systemImage: "trash")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .disabled(vpn.isBusy)
+                    }
+                }
+            }
+        }
+    }
+
+    private var warpPlusCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading(icon: "bolt.circle.fill", title: "WARP+ License")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField("xxxxxxxx-xxxxxxxx-xxxxxxxx", text: $license)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.body, design: .monospaced))
+                        .padding(12)
+                        .background(UsqueTheme.canvas(scheme),
+                                    in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+                    HStack(spacing: 12) {
+                        Button("绑定到当前账号") {
+                            Task { await vpn.bindLicense(license) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(UsqueTheme.brand(scheme))
+                        .disabled(vpn.isBusy || license.isEmpty || !vpn.hasConfig)
+                        Button("注册新账号") {
+                            Task { await vpn.registerWithLicense(license) }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(UsqueTheme.brand(scheme))
+                        .disabled(vpn.isBusy || license.isEmpty)
+                    }
+                    if vpn.accountInfo?.licensePresent == true {
+                        Button(role: .destructive) {
+                            Task { await vpn.unbindLicense() }
+                        } label: {
+                            Label("解绑 license", systemImage: "bolt.slash")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .disabled(vpn.isBusy)
+                    }
+                    Text("在官方 WARP App 的设置里能看到 license。绑定会把当前账号升级为 WARP+。")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
-            HStack {
-                Button(vpn.isConnectedOrConnecting ? "断开" : "连接") {
-                    Task { await vpn.toggle() }
-                }
-                .buttonStyle(.borderedProminent)
-                if vpn.isConnectedOrConnecting {
-                    Button("重连") {
-                        Task { await vpn.reconnect() }
+        }
+    }
+
+    private var zeroTrustCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading(icon: "building.2.fill", title: "Zero Trust")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField("团队名（如 my-team）", text: $team)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(12)
+                        .background(UsqueTheme.canvas(scheme),
+                                    in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+                    Button {
+                        Task { loginURL = await vpn.zeroTrustLoginURL(team: team) }
+                    } label: {
+                        Label("打开组织登录页", systemImage: "safari")
+                            .font(.subheadline.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
+                    .tint(UsqueTheme.brand(scheme))
+                    .disabled(vpn.isBusy || team.isEmpty)
+                    TextField("粘贴回调链接 com.cloudflare.warp://…",
+                              text: $callbackURI, axis: .vertical)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .lineLimit(2...4)
+                        .font(.system(.subheadline, design: .monospaced))
+                        .padding(12)
+                        .background(UsqueTheme.canvas(scheme),
+                                    in: RoundedRectangle(cornerRadius: UsqueTheme.controlRadius))
+                    Button("完成 Zero Trust 登录") {
+                        Task { await vpn.registerZeroTrust(team: team, callbackURI: callbackURI) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(UsqueTheme.brand(scheme))
+                    .disabled(vpn.isBusy || team.isEmpty || callbackURI.isEmpty)
+                    Text("完成组织登录后，把跳转的 com.cloudflare.warp:// 回调链接粘贴回来。回调链接只能用一次且会过期。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .disabled(vpn.isBusy)
         }
     }
 
-    private var statsSection: some View {
-        Section("流量") {
-            if let snapshot = vpn.snapshot {
-                LabeledContent("上行", value: "\(formatRate(vpn.txRate)) · \(formatBytes(snapshot.txBytes))")
-                LabeledContent("下行", value: "\(formatRate(vpn.rxRate)) · \(formatBytes(snapshot.rxBytes))")
-                LabeledContent("连接时长", value: formatDuration(snapshot.uptimeSeconds))
-                LabeledContent("丢包 / 网络切换",
-                               value: "\(snapshot.droppedPackets) / \(snapshot.networkChanges)")
-            } else {
-                Text("正在读取扩展状态…").foregroundStyle(.secondary)
+    private var importExportCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading(icon: "arrow.up.arrow.down.circle.fill", title: "配置导入 / 导出")
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        Button {
+                            importing = true
+                        } label: {
+                            Label("导入 config.json", systemImage: "square.and.arrow.down")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(UsqueTheme.brand(scheme))
+                        .disabled(vpn.isBusy)
+                        Button {
+                            confirmExport = true
+                        } label: {
+                            Label("导出 config.json", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(UsqueTheme.brand(scheme))
+                        .disabled(vpn.isBusy || !vpn.hasConfig)
+                    }
+                    Text("与上游 usque 的 config.json 互通。Zero Trust 的普通文件若没带团队信息，先在上面填好团队名再导入。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
 
-    private var accountSection: some View {
-        Section("账号") {
-            if let info = vpn.accountInfo {
-                LabeledContent("类型", value: info.typeText)
-                if info.licensePresent {
-                    LabeledContent("License", value: "已绑定")
-                }
-                LabeledContent("分配地址", value: "\(info.ipv4)\n\(info.ipv6)")
-                if let endpointV4 = info.endpointV4 {
-                    LabeledContent("Endpoint",
-                                   value: "\(endpointV4)\(info.endpointPort.map { ":\($0)" } ?? "")")
-                }
-                Button("刷新账号状态（联网查询）") {
-                    Task { await vpn.refreshAccountStatus() }
-                }
-                .disabled(vpn.isBusy)
-                Button("删除账号配置", role: .destructive) {
-                    confirmDelete = true
-                }
-                .disabled(vpn.isBusy)
-            } else {
-                Text("暂无账号").foregroundStyle(.secondary)
-            }
-            Button(vpn.hasConfig ? "重新注册免费账号" : "注册免费账号") {
-                if vpn.hasConfig {
-                    confirmRegisterFree = true
-                } else {
-                    Task { await vpn.registerFreeAccount() }
-                }
-            }
-            .disabled(vpn.isBusy)
-        }
-    }
-
-    private var warpPlusSection: some View {
-        Section {
-            TextField("xxxxxxxx-xxxxxxxx-xxxxxxxx", text: $license)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.system(.body, design: .monospaced))
-            Button("用 license 注册新账号") {
-                Task { await vpn.registerWithLicense(license) }
-            }
-            .disabled(vpn.isBusy || license.isEmpty)
-            Button("绑定到当前账号") {
-                Task { await vpn.bindLicense(license) }
-            }
-            .disabled(vpn.isBusy || license.isEmpty || !vpn.hasConfig)
-            if vpn.accountInfo?.licensePresent == true {
-                Button("解绑 license", role: .destructive) {
-                    Task { await vpn.unbindLicense() }
-                }
-                .disabled(vpn.isBusy)
-            }
-        } header: {
-            Text("WARP+ License")
-        } footer: {
-            Text("在官方 WARP App 的设置里能看到 license。绑定会把当前账号升级为 WARP+。")
-        }
-    }
-
-    private var zeroTrustSection: some View {
-        Section {
-            TextField("团队名（如 my-team）", text: $team)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            Button("打开登录页") {
-                Task { loginURL = await vpn.zeroTrustLoginURL(team: team) }
-            }
-            .disabled(vpn.isBusy || team.isEmpty)
-            TextField("粘贴回调链接 com.cloudflare.warp://…", text: $callbackURI, axis: .vertical)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .lineLimit(2...4)
-            Button("完成 Zero Trust 登录") {
-                Task { await vpn.registerZeroTrust(team: team, callbackURI: callbackURI) }
-            }
-            .disabled(vpn.isBusy || team.isEmpty || callbackURI.isEmpty)
-        } header: {
-            Text("Zero Trust")
-        } footer: {
-            Text("打开登录页完成组织登录后，把跳转的 com.cloudflare.warp:// 回调链接粘贴回来。回调链接只能用一次且会过期。")
-        }
-    }
-
-    private var importExportSection: some View {
-        Section {
-            Button("导入 config.json") {
-                importing = true
-            }
-            .disabled(vpn.isBusy)
-            Button("导出 config.json") {
-                confirmExport = true
-            }
-            .disabled(vpn.isBusy || !vpn.hasConfig)
-        } header: {
-            Text("配置导入 / 导出")
-        } footer: {
-            Text("导入上游 usque 的 config.json。Zero Trust 的普通文件若没带团队信息，先在上面填好团队名再导入。")
+    private func actionButton(_ title: String, icon: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(UsqueTheme.brand(scheme))
         }
     }
 
@@ -249,10 +676,9 @@ struct ContentView: View {
 
     private func handleImport(_ result: Result<URL, Error>) {
         switch result {
-        case .failure(let error):
-            // User cancellation also lands here; only surface real errors
-            // via the manager on the next action. Keep it quiet.
-            _ = error
+        case .failure:
+            // User cancellation also lands here; keep it quiet.
+            break
         case .success(let url):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -267,26 +693,44 @@ struct ContentView: View {
             }
         }
     }
+}
 
-    // MARK: - Formatting
+private struct InfoRow: View {
+    let label: String
+    let value: String
 
-    private func formatBytes(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .binary)
-    }
-
-    private func formatRate(_ bytesPerSecond: Double) -> String {
-        "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: UInt64(max(0, bytesPerSecond))), countStyle: .binary))/s"
-    }
-
-    private func formatDuration(_ seconds: UInt64) -> String {
-        let hours = seconds / 3600
-        let minutes = (seconds % 3600) / 60
-        let secs = seconds % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(.subheadline, design: .monospaced))
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
         }
-        return String(format: "%d:%02d", minutes, secs)
     }
+}
+
+// MARK: - Formatting
+
+private func formatBytes(_ bytes: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .binary)
+}
+
+private func formatRate(_ bytesPerSecond: Double) -> String {
+    "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: UInt64(max(0, bytesPerSecond))), countStyle: .binary))/s"
+}
+
+private func formatDuration(_ seconds: UInt64) -> String {
+    let hours = seconds / 3600
+    let minutes = (seconds % 3600) / 60
+    let secs = seconds % 60
+    if hours > 0 {
+        return String(format: "%d:%02d:%02d", hours, minutes, secs)
+    }
+    return String(format: "%d:%02d", minutes, secs)
 }
 
 extension URL: @retroactive Identifiable {
