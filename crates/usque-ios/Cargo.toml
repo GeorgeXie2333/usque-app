@@ -1,0 +1,24 @@
+[package]
+name = "usque-ios"
+description = "C ABI boundary for the iOS PacketTunnel extension and main app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "usque_ios"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+bytes.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+usque-core = { path = "../usque-core" }
+usque-transport = { path = "../usque-transport" }
+zeroize.workspace = true
+
+[lints]
+workspace = true

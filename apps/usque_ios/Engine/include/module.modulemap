@@ -1,0 +1,4 @@
+module CUsqueIos {
+    header "usque_ios.h"
+    export *
+}

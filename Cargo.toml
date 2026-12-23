@@ -10,6 +10,7 @@ exclude = [
 members = [
     "crates/usque-agent",
     "crates/usque-android",
+    "crates/usque-ios",
     "crates/usque-core",
     "crates/usque-engine",
     "crates/usque-geo",

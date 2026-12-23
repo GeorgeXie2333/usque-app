@@ -1,0 +1,9 @@
+version: 1
+bundleID: com.dylan.usqueios
+product: UsqueIOS
+entitlementsPath: App.entitlements
+extensions:
+  - product: PacketTunnel
+    bundleID: com.dylan.usqueios.PacketTunnel
+    infoPath: PacketTunnel-Info.plist
+    entitlementsPath: PacketTunnel.entitlements

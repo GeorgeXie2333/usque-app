@@ -1,0 +1,6 @@
+.build/
+xtool/
+*.ipa
+Engine/CUsqueIos.xcframework/
+Engine/.wrap/
+.sourcekit-lsp/
