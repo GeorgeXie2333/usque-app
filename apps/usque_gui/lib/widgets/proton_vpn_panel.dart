@@ -1069,10 +1069,31 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
   }
 }
 
+/// The server an account uses when a chain names none; empty for Automatic.
+Future<String?> savedProtonServer(AppController controller, String id) async {
+  final response = await controller.protonVpn({'action': 'list'});
+  try {
+    final accounts = response.metadata['profiles'];
+    if (accounts is! List) return null;
+    for (final account in accounts.whereType<Map<Object?, Object?>>()) {
+      final related = account['related_ids'];
+      if (account['id'] == id || related is List && related.contains(id)) {
+        return account['server_id'] as String? ?? '';
+      }
+    }
+    return null;
+  } finally {
+    response.clearHandoff();
+  }
+}
+
+/// The saved servers of an account, or only [serverId], which the engine picks
+/// out of a long list. [selectedIds] keeps several of them.
 Future<List<Map<Object?, Object?>>> loadCachedProtonServers(
   AppController controller,
   String id, {
   bool Function()? isCurrent,
+  String? serverId,
   Set<String>? selectedIds,
 }) async {
   final nodes = <Map<Object?, Object?>>[];
@@ -1084,6 +1105,7 @@ Future<List<Map<Object?, Object?>>> loadCachedProtonServers(
       'action': 'servers',
       'profile_id': id,
       'offset': offset,
+      'node_id': ?serverId,
     });
     try {
       if (isCurrent != null && !isCurrent()) return [];
@@ -1113,11 +1135,10 @@ Future<List<Map<Object?, Object?>>> loadCachedProtonServers(
         throw const FormatException('Invalid server catalogue');
       }
       for (final node in page) {
-        final serverId = node['id'];
-        if (!seen.add(serverId)) {
+        if (!seen.add(node['id'])) {
           throw const FormatException('Invalid server catalogue');
         }
-        if (selectedIds == null || selectedIds.contains(serverId)) {
+        if (selectedIds == null || selectedIds.contains(node['id'])) {
           nodes.add(node);
         }
       }

@@ -807,7 +807,14 @@ async fn switching_to_a_cached_node_beyond_32_needs_no_api_or_new_certificate() 
         prepare_with_http(&mut profile, http.clone(), &CancellationToken::new())
             .await
             .unwrap();
-    assert_eq!(lease.peer.unwrap().metadata.id, "node-99");
+    let node = lease.peer.as_ref().unwrap().metadata.clone();
+    assert_eq!(node.id, "node-99");
+    // The interface learns where that is, not which server it is.
+    let place = serde_json::to_value(lease.location()).unwrap();
+    assert_eq!(
+        place,
+        serde_json::json!({"country": node.country, "city": node.city})
+    );
     assert_eq!(credentials.server_name, "node-99.example.invalid");
     assert_eq!(credentials.certificate_chain, certificate);
     assert!(http.requests.lock().unwrap().is_empty());

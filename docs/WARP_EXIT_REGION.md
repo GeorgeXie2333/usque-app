@@ -64,7 +64,7 @@ change the exit. It reads:
 | Connected to a country | The requested country, marked **WARP**, above **Direct to Cloudflare WARP**. The country is checked in the background. If the exit is elsewhere, Usque reconnects through another server. |
 | Connected through the default exit | The detected exit, marked **WARP**. |
 | Connected through a chosen server | The detected exit, marked **Manual**, above **Direct to Cloudflare WARP**. |
-| Chain proxy | The exit's country or configuration name, marked with its source, such as **VPN Gate**. Connected, the measured exit IP follows, or **Exit location not confirmed** if it could not be measured. |
+| Chain proxy | The exit's country or configuration name, marked with its source, such as **VPN Gate**. Proton VPN shows the flag and city of its server, or **Automatic** until one is chosen. Connected, the measured exit IP follows, or **Exit location not confirmed** if it could not be measured. |
 
 Select it, or press Ctrl+L (⌘L on macOS) on desktop, to open the picker: a sheet
 on phones and a dialog elsewhere. It has two sides, **WARP** and **Chain proxy**,
@@ -239,7 +239,7 @@ WARP 出口地区仍然连接 Cloudflare WARP，只改变出口所在的国家�
 | 已连接到指定国家 | 所选国家，并标记 **WARP**，下方显示**直连 Cloudflare WARP**。国家在后台核验，出口不在所选国家时换一个辅助节点重新连接。 |
 | 已通过默认出口连接 | 实测出口，并标记 **WARP**。 |
 | 已通过指定辅助节点连接 | 实测出口，并标记**手动**，下方显示**直连 Cloudflare WARP**。 |
-| 链式代理 | 出口国家或配置名称，并标记来源，例如 **VPN Gate**。连接后显示实测出口 IP，无法测得时显示**出口位置未确认**。 |
+| 链式代理 | 出口国家或配置名称，并标记来源，例如 **VPN Gate**。Proton VPN 显示所选服务器的国旗和城市，尚未确定服务器时显示**自动选择**。连接后显示实测出口 IP，无法测得时显示**出口位置未确认**。 |
 
 点这一行，或在桌面端按 Ctrl+L（macOS 为 ⌘L），即可打开选择面板：手机上为底部面板，其他设备为对话框。
 面板分为 **WARP** 和**链式代理**两侧，打开时停在当前使用的一侧，并说明选择后会发生什么：未连接时立即保存，连接时使用；

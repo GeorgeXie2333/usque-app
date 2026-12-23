@@ -7,13 +7,23 @@ import 'chain_home_status.dart';
 import 'chain_strings.dart';
 
 /// What the chain proxy uses: a VPN Gate node, any VPN Gate node of a
-/// [country], or a configuration name. [id] identifies a configuration, and
-/// keeps a saved VPN Gate node readable before it resolves.
+/// [country], or a configuration name. A Proton account adds the [country] and
+/// [city] of its server, or [automatic] while that is still open. [id]
+/// identifies a configuration, and keeps a saved VPN Gate node readable before
+/// it resolves.
 @immutable
 class ChainSelection {
-  const ChainSelection({this.server, this.country, this.name, this.id});
+  const ChainSelection({
+    this.server,
+    this.country,
+    this.city,
+    this.automatic = false,
+    this.name,
+    this.id,
+  });
   final VpnGateServer? server;
-  final String? country;
+  final String? country, city;
+  final bool automatic;
   final String? name;
   final String? id;
 
@@ -22,11 +32,13 @@ class ChainSelection {
       other is ChainSelection &&
       server == other.server &&
       country == other.country &&
+      city == other.city &&
+      automatic == other.automatic &&
       name == other.name &&
       id == other.id;
 
   @override
-  int get hashCode => Object.hash(server, country, name, id);
+  int get hashCode => Object.hash(server, country, city, automatic, name, id);
 }
 
 /// One reading of the chain proxy shared by Home and the Proxy page.
@@ -85,7 +97,12 @@ class ChainExitPresentation {
         ? profile.vpnGate.country
         : '';
     final selection = current != null
-        ? ChainSelection(name: current.name, id: current.id)
+        ? ChainSelection(
+            name: current.name,
+            id: current.id,
+            country: chain.currentNode?.country,
+            city: chain.currentNode?.city,
+          )
         : server != null
         ? ChainSelection(server: server)
         : country.isNotEmpty
@@ -143,7 +160,12 @@ class ChainExitPresentation {
     }
     final exit = profile.chainExit;
     final id = exit?.source == source ? exit?.profileId : null;
-    return id == null ? null : '${source.wire}:$id:${exit?.revision ?? ''}';
+    if (id == null) return null;
+    final key = '${source.wire}:$id:${exit?.revision ?? ''}';
+    // A Proton account can keep its revision while its server changes.
+    return source == ChainSource.protonVpn
+        ? '$key:${exit?.protonServerId ?? '-'}'
+        : key;
   }
 
   final bool enabled;

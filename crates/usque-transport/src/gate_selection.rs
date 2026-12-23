@@ -113,6 +113,7 @@ where
     status.send_modify(|s| {
         s.current_server = None;
         s.current_profile = None;
+        s.current_node = None;
         s.network = None;
         s.attempt_count = 0;
         s.candidate_count = 0;

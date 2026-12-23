@@ -611,6 +611,7 @@ impl DataPlaneRuntime {
         let pending = GateSelection::pending_status(Some(&selected));
         runtime.transition_status.current_server = pending.current_server;
         runtime.transition_status.current_profile = pending.current_profile;
+        runtime.transition_status.current_node = None;
         if continuous && !selected.is_proxy() {
             let pending_profile = final_profile(
                 profile,

@@ -65,6 +65,16 @@ pub(crate) struct Lease {
     retry_at: Option<tokio::time::Instant>,
 }
 
+impl Lease {
+    pub(crate) fn location(&self) -> usque_core::proton_vpn::NodeLocation {
+        let node = &self.peer.as_ref().unwrap_or(&self.current.node).metadata;
+        usque_core::proton_vpn::NodeLocation {
+            country: node.country.clone(),
+            city: node.city.clone(),
+        }
+    }
+}
+
 fn current(
     http: &dyn Http,
     generation: Option<u64>,

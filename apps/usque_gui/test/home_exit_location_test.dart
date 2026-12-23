@@ -30,6 +30,16 @@ const _wireguard = ChainProfileSummary(
   host: '192.0.2.2',
   port: 51820,
 );
+const _proton = ChainProfileSummary(
+  id: 'proton',
+  revision: 'r1',
+  editRevision: 'e1',
+  name: 'Personal',
+  source: ChainSource.protonVpn,
+  protocol: 'wireguard',
+  host: '192.0.2.1',
+  port: 443,
+);
 const _capabilities = EngineCapabilities(
   tlsFingerprints: TlsFingerprint.values,
   networkSettingsApplication: true,
@@ -39,12 +49,51 @@ const _capabilities = EngineCapabilities(
   vpnGateCountry: true,
   chainProfileImport: true,
   chainWireguard: true,
+  chainProtonVpn: true,
+  protonServerSwitching: true,
 );
 
 class _Engine extends WorkflowEngine
-    implements VpnGateClient, ChainProfileClient {
+    implements VpnGateClient, ChainProfileClient, ProtonVpnClient {
   int directoryReads = 0;
   int libraryReads = 0;
+
+  /// The server the Proton account itself is set to.
+  String? protonDefault;
+
+  @override
+  Future<ProtonVpnResult> protonVpn(
+    Map<String, Object?> command, {
+    Uint8List? sensitiveInput,
+  }) async {
+    if (command['action'] == 'list') {
+      return ProtonVpnResult(
+        metadata: {
+          'profiles': [
+            {
+              'id': 'proton',
+              'related_ids': ['proton'],
+              'server_id': protonDefault,
+            },
+          ],
+        },
+      );
+    }
+    // The engine looks up the one server that is asked for.
+    final servers = [
+      {'id': 'ca', 'name': 'CA#12', 'country': 'CA', 'city': 'Toronto'},
+      {'id': 'uk', 'name': 'UK#4', 'country': 'UK', 'city': 'London'},
+      {'id': 'is', 'name': 'IS#1', 'country': 'IS', 'city': ''},
+    ].where((server) => server['id'] == command['node_id']).toList();
+    return ProtonVpnResult(
+      metadata: {
+        'servers': servers,
+        'server_total': servers.length,
+        'server_offset': 0,
+        'server_revision': 'r1',
+      },
+    );
+  }
 
   @override
   Future<VpnGateDirectory> listVpnGate({
@@ -72,7 +121,7 @@ class _Engine extends WorkflowEngine
   @override
   Future<ChainProfileResult> chainProfile(Map<String, Object?> request) async {
     libraryReads++;
-    return const ChainProfileResult(profiles: [_wireguard]);
+    return const ChainProfileResult(profiles: [_wireguard, _proton]);
   }
 }
 
@@ -102,6 +151,16 @@ UsqueProfile _config(UsqueProfile p) => p.copyWith(
     revision: 'r1',
   ),
 );
+UsqueProfile Function(UsqueProfile) _account([String? server]) =>
+    (p) => p.copyWith(
+      chainExit: ChainExitSettings(
+        enabled: true,
+        source: ChainSource.protonVpn,
+        profileId: 'proton',
+        revision: 'r1',
+        protonServerId: server,
+      ),
+    );
 UsqueProfile _default(UsqueProfile p) => p;
 
 Finder _key(String key) => find.byKey(ValueKey(key));
@@ -319,6 +378,81 @@ void main() {
           app.strings.get('exit_unconfirmed'),
         );
         expect(find.byType(Switch), findsNWidgets(size.width < 760 ? 0 : 2));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: _platform(size),
+    );
+
+    testWidgets(
+      'a Proton account is shown by the place of its server (${size.width})',
+      (tester) async {
+        final engine = _Engine();
+        final app = await _home(tester, engine, size: size);
+        for (final (server, label, flag) in [
+          ('ca', 'Toronto', 'CA'),
+          // Proton's own code for the United Kingdom.
+          ('uk', 'London', 'GB'),
+          ('is', 'Iceland', 'IS'),
+          ('', 'Automatic', null),
+          // A list that lost the server still names the source.
+          ('gone', 'Proton VPN', null),
+        ]) {
+          await _show(tester, app, _account(server));
+          expect(_label(tester), label);
+          expect(_flag(tester), flag);
+          expect(
+            _text(tester, 'home-exit-badge'),
+            label == 'Proton VPN' ? isNull : 'Proton VPN',
+          );
+          expect(_text(tester, 'home-exit-detail'), isNull);
+        }
+        // Without a choice of its own the chain follows the account.
+        engine.protonDefault = 'ca';
+        await _show(tester, app, _account());
+        expect(_label(tester), 'Toronto');
+
+        // Automatic is resolved while connecting, and open again afterwards.
+        EngineSnapshot running(ConnectionPhase phase, ExitInfo exit) =>
+            EngineSnapshot(
+              phase: phase,
+              exit: exit,
+              chainExit: ChainExitStatus(
+                stage: phase == ConnectionPhase.connected
+                    ? 'connected'
+                    : 'negotiating',
+                warpStage: 'connected',
+                currentProfile: _proton,
+                currentNode: chainNodeLocation({
+                  'country': 'CA',
+                  'city': 'Toronto',
+                }),
+              ),
+            );
+        await _show(
+          tester,
+          app,
+          _account(''),
+          running(ConnectionPhase.connectingH3, const ExitInfo()),
+        );
+        expect((_label(tester), _flag(tester)), ('Toronto', 'CA'));
+        await _show(
+          tester,
+          app,
+          _account(''),
+          running(
+            ConnectionPhase.connected,
+            // Another database places the same address elsewhere.
+            const ExitInfo(countryCode: 'US', ipv4: '198.51.100.4'),
+          ),
+        );
+        expect((_label(tester), _flag(tester)), ('Toronto', 'CA'));
+        expect(_text(tester, 'home-exit-badge'), 'Proton VPN');
+        expect(_text(tester, 'home-exit-detail'), '198.51.100.4');
+        app.snapshot = const EngineSnapshot();
+        await _show(tester, app, _account(''));
+        expect(_label(tester), 'Automatic');
+        expect(find.textContaining('Personal'), findsNothing);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },

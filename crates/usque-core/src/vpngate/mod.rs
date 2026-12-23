@@ -200,6 +200,9 @@ pub struct GateStatus {
     pub warp_stage: Option<String>,
     #[serde(default)]
     pub current_profile: Option<Box<crate::chain_exit::ChainProfileSummary>>,
+    /// The Proton server in use, which an automatic choice only knows now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_node: Option<Box<crate::proton_vpn::NodeLocation>>,
     #[serde(default)]
     pub dns_unavailable: bool,
     #[serde(default)]

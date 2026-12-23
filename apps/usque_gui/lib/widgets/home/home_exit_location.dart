@@ -5,6 +5,7 @@ import '../../core/app_strings.dart';
 import '../../core/chain_exit_presentation.dart';
 import '../../core/chain_strings.dart';
 import '../../core/country_strings.dart';
+import '../../core/proton_strings.dart';
 import '../../core/usque_theme.dart';
 import '../../models/app_models.dart';
 import '../../state/app_controller.dart';
@@ -213,12 +214,20 @@ class ExitLocationView {
     final nodeCode = _code(server?.countryCode ?? chain.selection?.country);
     final exitName = connected ? measuredCountry(s, snapshot.exit) : null;
     final measured = exitName != null;
-    final code = measured ? _code(snapshot.exit.countryCode) : nodeCode;
-    final label =
-        exitName ??
-        (nodeCode != null
-            ? s.countryName(nodeCode)
-            : name ?? server?.ip ?? source);
+    final exitCode = measured ? _code(snapshot.exit.countryCode) : null;
+    // A Proton account is known by its server's place, never by its own name.
+    final proton = chain.source == ChainSource.protonVpn;
+    final code = proton ? nodeCode ?? exitCode : exitCode ?? nodeCode;
+    final label = proton
+        ? _text(chain.selection?.city) ??
+              (nodeCode == null ? exitName : s.countryName(nodeCode)) ??
+              (chain.selection?.automatic == true
+                  ? s.proton('automatic_server')
+                  : source)
+        : exitName ??
+              (nodeCode != null
+                  ? s.countryName(nodeCode)
+                  : name ?? server?.ip ?? source);
     final status = snapshot.chainExit;
     // The headline already names the step. This adds which node of a country
     // is being tried, or which node was chosen.
@@ -234,7 +243,7 @@ class ExitLocationView {
         ? s.get('exit_unconfirmed')
         : connected
         ? [
-            ?name,
+            if (!proton) ?name,
             ?_text(snapshot.exit.ipv4) ??
                 _text(snapshot.exit.ipv6) ??
                 server?.ip,

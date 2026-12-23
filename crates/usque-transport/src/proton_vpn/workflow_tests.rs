@@ -876,6 +876,17 @@ async fn local_catalogue_pages_are_complete_revision_bound_and_choices_do_not_re
     }
     assert_eq!(ids.len(), 301);
     assert_eq!(ids.last().unwrap(), "logical-300");
+    // One server is found without reading the pages before it.
+    for (node, found) in [("logical-300", 1), ("unlisted", 0)] {
+        let mut command = request("servers", id);
+        command.node_id = Some(node.into());
+        let result = manager
+            .command(command, Zeroizing::new(Vec::new()), None)
+            .unwrap()
+            .metadata;
+        assert_eq!((result.servers.len(), result.server_total), (found, found));
+        assert!(result.servers.iter().all(|server| server.id == node));
+    }
     let mut command = request("choose_server", id);
     command.node_id = Some("logical-300".into());
     manager

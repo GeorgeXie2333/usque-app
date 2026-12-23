@@ -581,6 +581,12 @@ impl GateDriver {
         if startup_cancel.is_cancelled() {
             return Err(TransportError::TunnelClosed);
         }
+        #[cfg(feature = "wireguard")]
+        let current_node = proton_lease
+            .as_ref()
+            .map(|lease| Box::new(lease.location()));
+        #[cfg(not(feature = "wireguard"))]
+        let current_node = None;
         status_tx.send_modify(|s| {
             node_progress(
                 s,
@@ -593,6 +599,7 @@ impl GateDriver {
             );
             s.network = None;
             s.current_profile = profile.summary.clone();
+            s.current_node = current_node;
         });
         let proton_source = profile.summary.as_ref().is_some_and(|summary| {
             summary.source == usque_core::chain_exit::ChainSource::ProtonVpn
