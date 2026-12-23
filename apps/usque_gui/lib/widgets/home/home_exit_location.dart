@@ -99,21 +99,15 @@ class ExitLocationView {
     final target = mode == ExitMode.smart ? profile.exitRegion!.country : null;
 
     if (snapshot.isConnected) {
-      final exitCode = _code(snapshot.exit.countryCode);
-      final exitName = snapshot.exit.country?.trim();
-      // Without the lookup's own name the exit is not yet detected, as
-      // before regions existed.
-      final geoName = exitName != null && exitName.isNotEmpty ? exitName : null;
+      final measured = measuredCountry(s, snapshot.exit);
       final regional = mode == ExitMode.smart || mode == ExitMode.manual;
       final verifiedCode = regional
           ? region?.countryFor(profile.exitRegion)
           : null;
-      final code = verifiedCode ?? exitCode;
+      final code = verifiedCode ?? _code(snapshot.exit.countryCode);
       final label = verifiedCode != null
           ? s.countryName(verifiedCode)
-          : geoName == null
-          ? s.get('home_exit_unknown')
-          : s.countryName(exitCode, fallback: geoName);
+          : measured ?? s.get('home_exit_unknown');
       return ExitLocationView(
         interactive: interactive,
         connected: true,
@@ -123,7 +117,7 @@ class ExitLocationView {
         mode: mode,
         badge: mode == ExitMode.manual
             ? s.get('region_badge_manual')
-            : verifiedCode != null || geoName != null
+            : verifiedCode != null || measured != null
             ? 'WARP'
             : null,
       );
@@ -209,15 +203,14 @@ class ExitLocationView {
     final server = chain.selection?.server;
     final name = _text(chain.selection?.name);
     final nodeCode = _code(server?.countryCode ?? chain.selection?.country);
-    final exitName = connected ? _text(snapshot.exit.country) : null;
-    final exitCode = connected ? _code(snapshot.exit.countryCode) : null;
-    final measured = exitName != null || exitCode != null;
-    final code = measured ? exitCode : nodeCode;
-    final label = measured
-        ? s.countryName(exitCode, fallback: exitName)
-        : nodeCode != null
-        ? s.countryName(nodeCode)
-        : name ?? server?.ip ?? source;
+    final exitName = connected ? measuredCountry(s, snapshot.exit) : null;
+    final measured = exitName != null;
+    final code = measured ? _code(snapshot.exit.countryCode) : nodeCode;
+    final label =
+        exitName ??
+        (nodeCode != null
+            ? s.countryName(nodeCode)
+            : name ?? server?.ip ?? source);
     final status = snapshot.chainExit;
     // The headline already names the step. This adds which node of a country
     // is being tried, or which node was chosen.
@@ -254,6 +247,13 @@ class ExitLocationView {
           : detail,
       mode: ExitMode.chain,
     );
+  }
+
+  /// The measured country in the user's language, or null before it is known.
+  static String? measuredCountry(AppStrings s, ExitInfo exit) {
+    final code = _code(exit.countryCode);
+    final name = _text(exit.country);
+    return code == null ? name : s.countryName(code, fallback: name);
   }
 
   static String? _text(String? value) {

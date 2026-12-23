@@ -208,7 +208,7 @@ the official Proton human-verification page. Desktop UI and engine remain unpriv
 - [x] Implement IPv4/IPv6 Happy Eyeballs scheduling with one winning physical
   endpoint path while keeping CONNECT-IP payload IPv4/IPv6 independent.
 - [x] Model strict endpoint-pin requirements and structured failures.
-- [x] Implement IP.SB dual-stack and geo-location probing interfaces.
+- [x] Look up the exit address and country of each family through Cloudflare's trace endpoint, inside the session's own network.
 - [x] Add log redaction for secret fields and values.
 - [x] Implement Consumer WARP® and WARP License Key registration; retain Secret parsing for stored identities with zeroized temporary buffers. Import and export use the upstream usque `config.json` format; see [config.json import and export](CONFIG_IMPORT_EXPORT.md).
 - [x] Add experimental Zero Trust Access callback exchange, secure provider metadata plus a non-secret profile binding, registered endpoint discovery, and rollback-safe profile commits.

@@ -50,7 +50,7 @@ pub use endpoints::{
     AutomaticEndpointPolicy, EndpointPool, endpoint_connection_budget, endpoint_report_budget,
     endpoint_underlay_budget,
 };
-pub use exit_probe::{ExitInfo, GeoLocation, IpSbProbe, ProbeError};
+pub use exit_probe::{ExitInfo, GeoLocation, ProbeError};
 pub use failure::{
     FailureAction, FailureMetadata, FailureSeverity, TransportFailure, TransportFailureCode,
     TransportStage,

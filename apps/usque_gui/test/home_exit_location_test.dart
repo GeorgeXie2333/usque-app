@@ -207,6 +207,21 @@ void main() {
         // Nothing about a chain is looked up for another exit.
         await _show(tester, app, _default);
         expect(_label(tester), 'Default exit');
+        // The engine reports a country code; the row names it.
+        app.localePreference = LocalePreference.simplifiedChinese;
+        await _show(
+          tester,
+          app,
+          _default,
+          const EngineSnapshot(
+            phase: ConnectionPhase.connected,
+            exit: ExitInfo(countryCode: 'SG', ipv4: '198.51.100.4'),
+          ),
+        );
+        expect(_label(tester), '新加坡');
+        expect(_flag(tester), 'SG');
+        expect(_text(tester, 'home-exit-badge'), 'WARP');
+        app.localePreference = LocalePreference.english;
         expect((engine.directoryReads, engine.libraryReads), (0, 0));
 
         await _show(tester, app, _country);

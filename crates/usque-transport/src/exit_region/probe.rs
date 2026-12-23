@@ -2,42 +2,24 @@
 //! to application listeners, routing decisions, cached probes or system DNS.
 use super::*;
 use crate::h3::{H3ReceiveHalf, H3SendHalf};
-use crate::internal_network::InternalRequest;
 use crate::netstack::{RuntimeHealth, RuntimePath};
 use crate::tcp::{DialError, FlowClass, TcpDialer, TcpStream, TcpTarget};
 use std::net::IpAddr;
 use ts_netstack_smoltcp::netcore::{HasChannel, NetstackControl};
+use usque_core::exit_probe::Trace;
 
 const V4: [u8; 4] = [1, 1, 1, 1];
 const V6: [u8; 16] = [
     0x26, 0x06, 0x47, 0x00, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11,
 ];
 
-fn trace(body: &[u8], warp_family: Option<bool>) -> Option<Option<&str>> {
-    let text = std::str::from_utf8(body).ok()?;
-    let field = |prefix: &str| {
-        let mut fields = text.lines().filter_map(|line| line.strip_prefix(prefix));
-        let value = fields.next()?;
-        fields.next().is_none().then_some(value)
-    };
-    let ip = field("ip=")?.parse::<IpAddr>().ok()?;
-    if !usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(ip) {
-        return None;
-    }
-    if let Some(v6) = warp_family
-        && (ip.is_ipv6() != v6 || !matches!(field("warp=")?, "on" | "plus"))
-    {
-        return None;
-    }
-    Some(field("loc=").filter(|country| {
-        *country != "XX" && country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())
-    }))
-}
-
 /// Returns the location Cloudflare reported for the admitted WARP exit. It is
 /// only an observation for the local UI unless a target is required.
 fn admit(body: &[u8], v6: bool, expected: Option<&str>) -> Result<Option<String>, RegionError> {
-    let location = trace(body, Some(v6)).ok_or(RegionError::Unverified)?;
+    let location = Trace::parse(body)
+        .filter(|trace| trace.warp && trace.ip.is_ipv6() == v6)
+        .ok_or(RegionError::Unverified)?
+        .country;
     if let Some(expected) = expected
         && location.ok_or(RegionError::Unverified)? != expected
     {
@@ -46,18 +28,11 @@ fn admit(body: &[u8], v6: bool, expected: Option<&str>) -> Result<Option<String>
     Ok(location.map(str::to_owned))
 }
 
-fn request(v6: bool) -> InternalRequest<'static> {
-    InternalRequest {
-        url: if v6 {
-            "https://[2606:4700:4700::1111]/cdn-cgi/trace"
-        } else {
-            "https://1.1.1.1/cdn-cgi/trace"
-        },
-        method: http::Method::GET,
-        headers: vec![("Cache-Control", "no-cache")],
-        body: bytes::Bytes::new(),
-        limit: 4096,
-        ipv6: Some(v6),
+fn family(v6: bool) -> AddressFamily {
+    if v6 {
+        AddressFamily::Ipv6
+    } else {
+        AddressFamily::Ipv4
     }
 }
 
@@ -108,8 +83,8 @@ pub(super) async fn helper_country(helper: &Helper, cancel: &CancellationToken) 
             false,
         ),
     };
-    let body = network.request_https(request(v6), cancel).await.ok()?;
-    trace(&body, None)?.map(str::to_owned)
+    let body = network.trace(family(v6), cancel).await?;
+    Trace::parse(&body)?.country.map(str::to_owned)
 }
 
 // During a network handover B can still receive packets for old application
@@ -214,9 +189,9 @@ pub(crate) async fn verify(
         )
         .with_resolver(resolver);
         let body = network
-            .request_https(request(v6), &child)
+            .trace(family(v6), &child)
             .await
-            .map_err(|_| RegionError::Unverified)?;
+            .ok_or(RegionError::Unverified)?;
         admit(&body, v6, expected)
     };
     let pump = async {
@@ -260,14 +235,17 @@ pub(crate) async fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn trace_country(body: &[u8], v6: bool) -> Option<&str> {
-        trace(body, Some(v6)).flatten()
+    fn trace_country(body: &[u8], v6: bool) -> Option<String> {
+        admit(body, v6, None).ok().flatten()
+    }
+    fn location(body: &[u8]) -> Option<&str> {
+        Trace::parse(body)?.country
     }
 
     #[test]
     fn helper_location_never_authorizes_warp_or_limits_a_manual_exit() {
         let helper = b"ip=1.1.1.1\nwarp=off\nloc=CA\n";
-        assert_eq!(trace(helper, None).flatten(), Some("CA"));
+        assert_eq!(location(helper), Some("CA"));
         assert_eq!(admit(helper, false, None), Err(RegionError::Unverified));
         let target = b"ip=1.1.1.1\nwarp=on\nloc=US\n";
         assert_eq!(admit(target, false, None), Ok(Some("US".into())));
@@ -276,9 +254,9 @@ mod tests {
             admit(target, false, Some("CA")),
             Err(RegionError::WrongCountry)
         );
-        for location in ["", "loc=XX\n", "loc=us\n", "loc=US\nloc=CA\n"] {
-            let body = format!("ip=1.1.1.1\nwarp=plus\n{location}");
-            assert_eq!(trace(body.as_bytes(), None).flatten(), None);
+        for line in ["", "loc=XX\n", "loc=us\n", "loc=US\nloc=CA\n"] {
+            let body = format!("ip=1.1.1.1\nwarp=plus\n{line}");
+            assert_eq!(location(body.as_bytes()), None);
             assert_eq!(admit(body.as_bytes(), false, None), Ok(None));
             assert_eq!(
                 admit(body.as_bytes(), false, Some("US")),
@@ -289,10 +267,13 @@ mod tests {
     #[test]
     fn require_warp_country_and_valid_address_from_one_family() {
         let trace = "ip=1.1.1.1\nloc=JP\nwarp=on\ncolo=HKG\n";
-        assert_eq!(trace_country(trace.as_bytes(), false), Some("JP"));
+        assert_eq!(
+            trace_country(trace.as_bytes(), false).as_deref(),
+            Some("JP")
+        );
         assert_eq!(trace_country(trace.as_bytes(), true), None);
         assert_eq!(
-            trace_country(b"ip=2606:4700:4700::1111\r\nloc=JP\r\nwarp=plus\r\n", true),
+            trace_country(b"ip=2606:4700:4700::1111\r\nloc=JP\r\nwarp=plus\r\n", true).as_deref(),
             Some("JP")
         );
         for bad in [

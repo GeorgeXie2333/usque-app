@@ -24,13 +24,12 @@ use usque_core::{
     ConnectionWarning, ConsumerEntitlement, ConsumerRegistrationClient,
     DirectDnsMode as ConfigDirectDnsMode, DirectDnsSettings, DnsMode, EndpointPin,
     EndpointSettings, ErrorCode, ExitInfo, FrontendKind, FrontendPhase, FrontendSettings,
-    FrontendStatus, GeoProgress, IdentityMetadata, IdentityProvider, IpPolicy, IpSbProbe,
-    KillSwitchState, LockdownState, ManagedEndpointIps, MasqueKeyPair, OperatingMode,
-    PendingIdentityReplacement, Profile, ProxyAuthCredentials, ProxyDnsMode, ProxySettings,
-    RegistrationError, RegistrationOptions, SHARED_NETWORK_SECRET_ID, SharedNetworkSettings,
-    StateMachine, Statistics, Transport, TransportFailure, TransportPolicy,
-    WarpDnsMode as ConfigWarpDnsMode, WarpDnsSettings, WarpIdentity, download_geo_rules,
-    normalize_zero_trust_team,
+    FrontendStatus, GeoProgress, IdentityMetadata, IdentityProvider, IpPolicy, KillSwitchState,
+    LockdownState, ManagedEndpointIps, MasqueKeyPair, OperatingMode, PendingIdentityReplacement,
+    Profile, ProxyAuthCredentials, ProxyDnsMode, ProxySettings, RegistrationError,
+    RegistrationOptions, SHARED_NETWORK_SECRET_ID, SharedNetworkSettings, StateMachine, Statistics,
+    Transport, TransportFailure, TransportPolicy, WarpDnsMode as ConfigWarpDnsMode,
+    WarpDnsSettings, WarpIdentity, download_geo_rules, normalize_zero_trust_team,
     storage::{ConfigStore, StoreError},
     update_all_geo_rules, validate_proxy_password, validate_proxy_username,
 };
@@ -3604,8 +3603,6 @@ impl ControlService {
         }
         let runtime = self.accept_gate_runtime(runtime, &profile).await?;
         let path = runtime.path();
-        let listener_auth = profile.proxy.listener_credentials().ok().flatten();
-        let exit_probe = exit_probe_for_session(&profile, &runtime, listener_auth.as_ref());
         let snapshot = {
             let mut state = self.state.lock().await;
             state.update_data_plane(profile.data_plane, runtime.l4_snapshot());
@@ -3718,55 +3715,42 @@ impl ControlService {
             runtime,
         });
         self.install_network_quality_source(quality_source).await;
-        // Location is diagnostic: report Connected immediately and fill ip.sb
+        // Location is diagnostic: report Connected immediately and fill it in
         // later, matching the Android runtime. Probe failure must not delay or
         // tear down a healthy session.
         if profile.chain_enabled() {
             self.spawn_gate_exit_probe(profile_id, session_generation)
                 .await;
         } else {
-            self.spawn_exit_probe(
-                exit_probe,
-                profile_id,
-                session_generation,
-                !profile.uses_ipv4_only_warp_exit(),
-            )
-            .await;
+            self.spawn_exit_probe(profile_id, session_generation).await;
         }
         self.publish_settings_runtime(Some(profile), Some(session_generation))
             .await;
         Ok(snapshot)
     }
 
-    async fn spawn_exit_probe(
-        &self,
-        probe: Option<IpSbProbe>,
-        profile_id: Uuid,
-        session_generation: u64,
-        ipv6_available: bool,
-    ) {
+    /// The lookup stays inside the session's own network. A local listener or
+    /// the system stack could apply a DIRECT rule and report another exit.
+    async fn spawn_exit_probe(&self, profile_id: Uuid, session_generation: u64) {
         self.abort_exit_probe().await;
-        let Some(probe) = probe else {
-            return;
-        };
         let state = Arc::clone(&self.state);
         let data_plane = Arc::clone(&self.data_plane);
-        let readiness = data_plane
+        let network = data_plane
             .lock()
             .await
             .as_ref()
             .and_then(|active| active.runtime.internal_networks())
             .map(|(network, _)| network);
+        let Some(network) = network else {
+            return;
+        };
         *self.exit_probe_task.lock().await = Some(tokio::spawn(async move {
-            if let Some(network) = readiness
-                && network.wait_until_ready().await.is_err()
-            {
+            if network.wait_until_ready().await.is_err() {
                 return;
             }
-            let Ok(exit) = probe.probe(ipv6_available).await else {
-                return;
-            };
-            apply_exit_info(&state, &data_plane, profile_id, session_generation, exit).await;
+            if let Ok(exit) = network.probe_exit().await {
+                apply_exit_info(&state, &data_plane, profile_id, session_generation, exit).await;
+            }
         }));
     }
 
@@ -7726,35 +7710,6 @@ fn frontend_status_to_proto(status: &FrontendStatus) -> v1::FrontendStatus {
     }
 }
 
-fn exit_probe_for_session(
-    profile: &Profile,
-    runtime: &ActiveRuntime,
-    listener_auth: Option<&ProxyAuthCredentials>,
-) -> Option<IpSbProbe> {
-    // Provider contract tests have no system VPN/filter. Even a diagnostic DNS
-    // lookup must not escape their loopback-only transport boundary.
-    #[cfg(all(test, target_os = "macos"))]
-    if matches!(runtime, ActiveRuntime::MacVpn(_)) {
-        return None;
-    }
-    let loopback = runtime
-        .listeners()
-        .iter()
-        .copied()
-        .find(|address| address.ip().is_loopback());
-    if profile.frontends.socks5 {
-        loopback
-            .and_then(|listener| IpSbProbe::through_socks_with_auth(listener, listener_auth).ok())
-    } else if profile.frontends.http {
-        loopback
-            .and_then(|listener| IpSbProbe::through_http_with_auth(listener, listener_auth).ok())
-    } else if profile.frontends.tunnel {
-        IpSbProbe::new().ok()
-    } else {
-        None
-    }
-}
-
 async fn apply_exit_info(
     state: &Mutex<StateMachine>,
     data_plane: &DataPlaneSlot,
@@ -7804,13 +7759,9 @@ fn exit_to_proto(exit: &ExitInfo) -> v1::ExitInfo {
 fn location_to_proto(location: &usque_core::GeoLocation) -> v1::GeoLocation {
     v1::GeoLocation {
         ip: location.ip.to_string(),
-        country_code: location.country_code.clone().unwrap_or_default(),
-        country: location.country.clone().unwrap_or_default(),
-        region: location.region.clone().unwrap_or_default(),
-        city: location.city.clone().unwrap_or_default(),
-        // Preserve the legacy wire field without advertising a remote asset.
-        flag_url: String::new(),
-        flag_svg: location.flag_svg.clone().unwrap_or_default(),
+        country_code: location.country_code.clone(),
+        // The interface names the country and draws its flag from the code.
+        ..Default::default()
     }
 }
 
@@ -10321,13 +10272,15 @@ mod tests {
         };
         if let Some(exit) = exit {
             if exit.ipv4.is_empty() && exit.ipv6.is_empty() {
-                eprintln!("IP.SB returned no exit address; tunnel remains healthy by contract");
+                eprintln!(
+                    "Cloudflare returned no exit address; tunnel remains healthy by contract"
+                );
             }
             if exit.ipv4_location.is_none() && exit.ipv6_location.is_none() {
-                eprintln!("IP.SB geo lookup was unavailable; tunnel remains healthy by contract");
+                eprintln!("the exit country is unknown; tunnel remains healthy by contract");
             }
         } else {
-            eprintln!("IP.SB exit lookup was unavailable; tunnel remains healthy by contract");
+            eprintln!("the exit lookup was unavailable; tunnel remains healthy by contract");
         }
 
         let mut proxy = tokio::net::TcpStream::connect("127.0.0.1:1080")

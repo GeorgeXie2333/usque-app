@@ -431,8 +431,6 @@ typedef _SessionView = ({
   String? family,
   DateTime? since,
   bool connected,
-  String location,
-  String? countryCode,
   String killKey,
   bool alwaysOn,
   bool lockdown,
@@ -441,7 +439,6 @@ typedef _SessionView = ({
 _SessionView _sessionView(AppController app) {
   final snapshot = app.snapshot;
   final strings = app.strings;
-  final country = snapshot.exit.country?.trim();
   return (
     catalogId: strings.catalogId,
     transport: snapshot.dataPlane == DataPlaneMode.l4Proxy
@@ -450,10 +447,6 @@ _SessionView _sessionView(AppController app) {
     family: snapshot.addressFamily,
     since: snapshot.connectedAt,
     connected: snapshot.isConnected,
-    location: country != null && country.isNotEmpty
-        ? country
-        : strings.get('home_exit_unknown'),
-    countryCode: snapshot.exit.countryCode,
     killKey: killSwitchStatusKey(
       profile: app.activeProfile,
       snapshot: snapshot,

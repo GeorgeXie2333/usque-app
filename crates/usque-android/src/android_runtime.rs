@@ -1552,16 +1552,15 @@ fn detach_tun_locked(
 }
 
 fn apply_exit(snapshot: &mut NativeSnapshot, exit: usque_core::ExitInfo) {
-    let location = exit.primary_location().cloned();
-    let flag_svg = location.as_ref().and_then(|value| value.flag_svg.clone());
     snapshot.exit_ipv4 = exit.ipv4.map(|address| address.to_string());
     snapshot.exit_ipv6 = exit.ipv6.map(|address| address.to_string());
-    snapshot.exit_city = location.as_ref().and_then(|value| value.city.clone());
-    snapshot.exit_country = location.as_ref().and_then(|value| value.country.clone());
-    snapshot.exit_country_code = location
-        .as_ref()
-        .and_then(|value| value.country_code.clone());
-    snapshot.exit_flag_svg = flag_svg;
+    // The interface names the country and draws its flag from the code.
+    snapshot.exit_city = None;
+    snapshot.exit_country = None;
+    snapshot.exit_country_code = exit
+        .primary_location()
+        .map(|location| location.country_code.clone());
+    snapshot.exit_flag_svg = None;
 }
 
 fn update_health(

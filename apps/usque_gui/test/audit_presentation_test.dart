@@ -308,13 +308,18 @@ void main() {
     final app = AppController(FakeEngineClient())
       ..localePreference = LocalePreference.english;
     addTearDown(app.dispose);
-    for (final country in ['United States', null, '  ']) {
+    // Cloudflare reports only the code; its name comes from the catalogue.
+    for (final (country, code, label) in [
+      ('United States', 'US', 'United States'),
+      (null, 'US', 'United States'),
+      ('  ', null, app.strings.get('home_exit_unknown')),
+    ]) {
       app.snapshot = EngineSnapshot(
         phase: ConnectionPhase.connected,
         transport: 'HTTP/3',
         addressFamily: 'IPv4',
         connectedAt: DateTime.now().subtract(const Duration(minutes: 2)),
-        exit: ExitInfo(city: 'New York', country: country, countryCode: 'US'),
+        exit: ExitInfo(city: 'New York', country: country, countryCode: code),
       );
       await tester.pumpWidget(workflowHost(app));
       await tester.pumpAndSettle();
@@ -329,11 +334,7 @@ void main() {
       );
       final value = find.descendant(
         of: location,
-        matching: find.textContaining(
-          country?.trim().isNotEmpty == true
-              ? country!
-              : app.strings.get('home_exit_unknown'),
-        ),
+        matching: find.textContaining(label),
       );
       expect(icon, findsOneWidget);
       expect(flag, findsOneWidget);

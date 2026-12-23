@@ -171,15 +171,7 @@ impl InternalNetwork {
         let probe = usque_core::exit_probe::probe_exit_for_families(
             path.ipv4_available,
             path.ipv6_available,
-            |family| match family {
-                usque_core::AddressFamily::Ipv4 => {
-                    self.probe_ip("https://api-ipv4.ip.sb/ip", false, &cancel)
-                }
-                usque_core::AddressFamily::Ipv6 => {
-                    self.probe_ip("https://api-ipv6.ip.sb/ip", true, &cancel)
-                }
-            },
-            |ip| self.probe_geo(Some(ip), &cancel),
+            |family| self.trace(family, &cancel),
         );
         tokio::select! {
             biased;
@@ -187,55 +179,21 @@ impl InternalNetwork {
             result = probe => result.map_err(|_| DirectoryError::Request),
         }
     }
-    async fn probe_ip(
+    /// Cloudflare's view of this network, over one address family.
+    pub(crate) async fn trace(
         &self,
-        url: &str,
-        ipv6: bool,
+        family: usque_core::AddressFamily,
         cancel: &CancellationToken,
-    ) -> Option<std::net::IpAddr> {
-        let body = self.get_https(url, 128, cancel).await.ok()?;
-        let ip: std::net::IpAddr = std::str::from_utf8(&body).ok()?.trim().parse().ok()?;
-        (ip.is_ipv6() == ipv6 && !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast())
-            .then_some(ip)
-    }
-    async fn probe_geo(
-        &self,
-        ip: Option<std::net::IpAddr>,
-        cancel: &CancellationToken,
-    ) -> Option<usque_core::GeoLocation> {
-        let ip = ip?;
-        let body = self
-            .get_https(&format!("https://api.ip.sb/geoip/{ip}"), 16 * 1024, cancel)
-            .await
-            .ok()?;
-        let mut location: usque_core::GeoLocation = serde_json::from_slice(&body).ok()?;
-        if location.ip != ip {
-            return None;
-        }
-        location.flag_svg = None;
-        for field in [
-            &location.country_code,
-            &location.country,
-            &location.region,
-            &location.city,
-            &location.organization,
-            &location.timezone,
-        ] {
-            if field
-                .as_ref()
-                .is_some_and(|s| s.len() > 256 || s.chars().any(char::is_control))
-            {
-                return None;
-            }
-        }
-        if location
-            .country_code
-            .as_ref()
-            .is_some_and(|c| c.len() != 2 || !c.bytes().all(|b| b.is_ascii_alphabetic()))
-        {
-            return None;
-        }
-        Some(location)
+    ) -> Option<Vec<u8>> {
+        let request = InternalRequest {
+            url: usque_core::exit_probe::trace_url(family),
+            method: http::Method::GET,
+            headers: vec![("Cache-Control", "no-cache")],
+            body: Bytes::new(),
+            limit: usque_core::exit_probe::TRACE_LIMIT,
+            ipv6: Some(family == usque_core::AddressFamily::Ipv6),
+        };
+        self.request_https(request, cancel).await.ok()
     }
     pub fn health_snapshot(&self) -> RuntimeHealth {
         self.health.borrow().clone()

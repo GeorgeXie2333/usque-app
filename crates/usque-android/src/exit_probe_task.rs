@@ -104,13 +104,10 @@ mod tests {
         let worker = tokio::spawn(async move {
             run_probe(
                 &cancellation,
-                usque_core::exit_probe::probe_exit_with_retry(
-                    |_| {
-                        request_calls.fetch_add(1, Ordering::SeqCst);
-                        std::future::ready(None)
-                    },
-                    |_| std::future::ready(None),
-                ),
+                usque_core::exit_probe::probe_exit_for_families(true, true, |_| {
+                    request_calls.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(None)
+                }),
             )
             .await
         });
