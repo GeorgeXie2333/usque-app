@@ -74,6 +74,34 @@ pub enum TunnelInspection {
     NeedsRecovery,
 }
 
+/// Absence is stronger than failure to prove a working Kill Switch. Even
+/// one disabled rule requires cleanup. A failed read is a backend error.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FilterPresence {
+    #[default]
+    Absent,
+    Disabled,
+    Present,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PersistentPolicy {
+    pub primary: FilterPresence,
+    pub replacement: FilterPresence,
+}
+
+impl PersistentPolicy {
+    fn require_absent(self, replacing: bool) -> Result<(), BackendError> {
+        if !replacing && self.replacement != FilterPresence::Absent {
+            return Err(BackendError::UnownedProtection);
+        }
+        if self.primary != FilterPresence::Absent {
+            return Err(BackendError::PolicyRemovalPending);
+        }
+        Ok(())
+    }
+}
+
 /// Result of the best-effort uninstall/upgrade maintenance pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MaintenanceRecovery {
@@ -87,6 +115,10 @@ pub struct MaintenanceRecovery {
 
 #[async_trait]
 pub trait PrivilegedBackend: Send + Sync {
+    /// Read both persistent namespaces in one snapshot. No mutation and no
+    /// inference from the recovery journal or a missing adapter.
+    async fn persistent_policy(&self) -> Result<PersistentPolicy, BackendError>;
+
     async fn plan_replacement_guard(
         &self,
         _plan: &crate::journal::ReplacementGuardPlan,
@@ -307,6 +339,9 @@ pub(crate) struct TunnelLeaseLoss {
 }
 
 pub struct AgentCoordinator<Backend> {
+    // An orphan has no transaction identity. Keep the journal intact and
+    // block admission and clean idle exit independently of its phase.
+    policy_unconfirmed: AtomicBool,
     diagnostic_sample_gate: Arc<Semaphore>,
     backend: Arc<Backend>,
     store: JournalStore,
@@ -335,6 +370,7 @@ where
     pub fn open(store: JournalStore, backend: Arc<Backend>) -> Result<Self, CoordinatorError> {
         let journal = store.load_or_clean()?;
         Ok(Self {
+            policy_unconfirmed: AtomicBool::new(false),
             diagnostic_sample_gate: Arc::new(Semaphore::new(1)),
             backend,
             store,
@@ -363,6 +399,80 @@ where
 
     pub fn try_state(&self) -> Option<RecoveryJournal> {
         self.journal.try_lock().ok().map(|journal| journal.clone())
+    }
+
+    pub fn policy_unconfirmed(&self) -> bool {
+        self.policy_unconfirmed.load(Ordering::Acquire)
+    }
+
+    pub async fn confirm_idle_policy(&self) -> Result<(), CoordinatorError> {
+        let journal = self.journal.lock().await;
+        if journal.phase != RecoveryPhase::Clean {
+            return Err(CoordinatorError::RecoveryBusy);
+        }
+        self.verify_clean_policy(&journal).await
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn diagnostic_policy(&self, journal: &RecoveryJournal) -> &'static str {
+        // Native reads cannot be cancelled by an IPC timeout. Retain the
+        // single-flight permit in the worker, even if the caller disappears.
+        let Ok(permit) = Arc::clone(&self.diagnostic_sample_gate).try_acquire_owned() else {
+            return "unknown";
+        };
+        let generation = journal.generation;
+        let snapshot = journal.clone();
+        let backend = Arc::clone(&self.backend);
+        let result = tokio::spawn(async move {
+            let _permit = permit;
+            let policy = backend.persistent_policy().await?;
+            if snapshot.replacement_pending() {
+                return Ok("unknown");
+            }
+            if snapshot.phase == RecoveryPhase::Clean {
+                return Ok(match (policy.primary, policy.replacement) {
+                    (FilterPresence::Absent, FilterPresence::Absent) => "not_expected",
+                    (FilterPresence::Present, _) | (_, FilterPresence::Present) => "residual",
+                    _ => "disabled",
+                });
+            }
+            if snapshot.phase == RecoveryPhase::Active
+                && let Some(plan) = snapshot.plan.as_ref().filter(|plan| plan.kill_switch)
+                && let Some(step) = snapshot.steps.iter().find(|step| {
+                    step.kind == MutationKind::KillSwitch && step.state == MutationState::Applied
+                })
+            {
+                let protected = policy.primary == FilterPresence::Present
+                    && backend.inspect_guard_policy(&step.receipt, plan).await?;
+                return Ok(if protected { "active" } else { "inactive" });
+            }
+            Ok::<_, BackendError>("unknown")
+        })
+        .await;
+        if self
+            .try_state()
+            .is_some_and(|state| state.generation == generation)
+        {
+            result.ok().and_then(Result::ok).unwrap_or("unknown")
+        } else {
+            "unknown"
+        }
+    }
+
+    /// A Clean or missing journal cannot authorize removing an unowned guard.
+    /// Never synthesize an operation, owner or plan to enable automatic recovery.
+    async fn verify_clean_policy(&self, journal: &RecoveryJournal) -> Result<(), CoordinatorError> {
+        if journal.phase != RecoveryPhase::Clean {
+            return Ok(());
+        }
+        let result = self
+            .backend
+            .persistent_policy()
+            .await
+            .and_then(|p| p.require_absent(false));
+        self.policy_unconfirmed
+            .store(result.is_err(), Ordering::Release);
+        result.map_err(|_| CoordinatorError::UnconfirmedPolicy)
     }
 
     pub async fn inspect_recovery_diagnostics(&self) -> agent_v1::RecoveryDiagnostics
@@ -454,11 +564,11 @@ where
     /// physical-interface split exclusions that still need explicit cleanup.
     pub async fn reconcile_removed_adapter_dependencies(&self) -> Result<bool, CoordinatorError> {
         let mut journal = self.journal.lock().await;
+        self.verify_clean_policy(&journal).await?;
         if journal.phase != RecoveryPhase::RecoveryRequired || journal.replacement_pending() {
             return Ok(false);
         }
 
-        let original = journal.clone();
         let reconciled = (0..journal.steps.len())
             .filter(|index| dependency_satisfied_by_restored_wintun(&journal, *index))
             .collect::<Vec<_>>();
@@ -470,20 +580,23 @@ where
         {
             return Ok(false);
         }
+        let mut next = journal.clone();
         for index in reconciled {
-            journal.steps[index].state = MutationState::Restored;
+            next.steps[index].state = MutationState::Restored;
         }
-        if journal
+        if next
             .steps
             .iter()
             .all(|step| step.state == MutationState::Restored)
         {
-            *journal = journal.disconnected()?;
+            // Leave the exact receipts for guarded recovery on any mismatch.
+            self.backend
+                .persistent_policy()
+                .await?
+                .require_absent(false)?;
+            next = next.disconnected()?;
         }
-        if let Err(error) = self.store.save(&mut journal) {
-            *journal = original;
-            return Err(error.into());
-        }
+        self.publish_journal(&mut journal, next)?;
         Ok(true)
     }
 
@@ -527,7 +640,7 @@ where
                 )),
             }
         }
-        outcome.journal_clean = self.state().await.is_fully_clean();
+        outcome.journal_clean = self.state().await.is_fully_clean() && !self.policy_unconfirmed();
         outcome
     }
 
@@ -538,7 +651,7 @@ where
         let mut journal = self.journal.lock().await;
         if journal.phase == RecoveryPhase::Clean {
             revoke_egress.await;
-            return Ok(());
+            return self.verify_clean_policy(&journal).await;
         }
         self.recover_locked_with_egress(&mut journal, revoke_egress)
             .await
@@ -1667,6 +1780,10 @@ where
         {
             return Ok(None);
         }
+        self.backend
+            .persistent_policy()
+            .await?
+            .require_absent(false)?;
         let mut clean = journal.disconnected()?;
         self.store.save(&mut clean)?;
         *journal = clean;
@@ -1764,6 +1881,7 @@ where
         } else {
             ensure_clean(&journal)?;
         }
+        self.verify_clean_policy(&journal).await?;
         let next = RecoveryJournal {
             schema_version: crate::journal::JOURNAL_SCHEMA_VERSION,
             replacement: None,
@@ -2089,6 +2207,28 @@ where
         if journal.replacement_pending() {
             return Err(CoordinatorError::ReplacementPending);
         }
+        // RecoveryRequired may come from an older Agent that marked the
+        // deletion Restored without reading it back. Reopen only this exact
+        // transaction's receipt after all volatile ownership is gone. A clean
+        // journal, a live owner or a replacement never grants this authority.
+        if journal.phase == RecoveryPhase::RecoveryRequired
+            && journal.operation_kind == Some(OperationKind::Tunnel)
+            && journal.plan.as_ref().is_some_and(|p| p.kill_switch)
+            && !journal.owns_ingress()
+            && !self.packet_session_attached()
+            && !self.tunnel_lease_attached()
+            && !self.device_lease_attached()
+            && let Some(index) = journal.steps.iter().position(|step| {
+                step.kind == MutationKind::KillSwitch && step.state == MutationState::Restored
+            })
+            && let Ok(policy) = self.backend.persistent_policy().await
+            && policy.primary != FilterPresence::Absent
+            && policy.replacement == FilterPresence::Absent
+        {
+            let mut next = journal.clone();
+            next.steps[index].state = MutationState::Intended;
+            self.publish_journal(journal, next)?;
+        }
         self.tunnel_lease_attached.store(false, Ordering::Release);
         self.tunnel_lease_epoch.fetch_add(1, Ordering::AcqRel);
         journal.phase = RecoveryPhase::Recovering;
@@ -2225,10 +2365,19 @@ where
                 continue;
             }
             let started = Instant::now();
-            let restored = self
+            let mut restored = self
                 .backend
                 .restore_step_with_adapter(&journal.steps[index].receipt, adapter.as_ref())
                 .await;
+            if kind == MutationKind::KillSwitch && restored.is_ok() {
+                // The native delete transaction has committed. Keep the exact
+                // receipt retryable until a separate read proves absence.
+                restored = self
+                    .backend
+                    .persistent_policy()
+                    .await
+                    .and_then(|policy| policy.require_absent(journal.replacement_pending()));
+            }
             self.record_step_result(journal, kind, started.elapsed(), &restored);
             match restored {
                 Ok(()) => {
@@ -2270,6 +2419,18 @@ where
                     failures.push(RecoveryFailure::Persist(Some(kind), error));
                 }
             }
+        }
+        // Recheck immediately before dropping the receipts. Also covers a
+        // previous process that wrote Restored, or a journal with no guard.
+        // These cases do not grant authority to delete unrecorded filters.
+        if failures.is_empty()
+            && let Err(error) = self
+                .backend
+                .persistent_policy()
+                .await
+                .and_then(|policy| policy.require_absent(journal.replacement_pending()))
+        {
+            failures.push(RecoveryFailure::Restore(MutationKind::KillSwitch, error));
         }
         failures
     }
@@ -2318,6 +2479,12 @@ fn recovery_error(failures: &[RecoveryFailure]) -> CoordinatorError {
     let summaries = failures
         .iter()
         .map(|failure| match failure {
+            RecoveryFailure::Restore(_, BackendError::PolicyRemovalPending) => {
+                "restore KillSwitch: persistent filters remain".to_owned()
+            }
+            RecoveryFailure::Restore(_, BackendError::UnownedProtection) => {
+                "restore KillSwitch: unowned protection retained".to_owned()
+            }
             RecoveryFailure::Restore(kind, BackendError::Windows { api, code }) => {
                 format!("restore {kind:?}: {api} (Win32 {code})")
             }
@@ -2354,7 +2521,7 @@ fn recovery_failure_is_retryable(failure: &RecoveryFailure) -> bool {
 
 fn backend_error_is_retryable(error: &BackendError) -> bool {
     match error {
-        BackendError::AdapterRemovalPending => true,
+        BackendError::AdapterRemovalPending | BackendError::PolicyRemovalPending => true,
         BackendError::AdapterRemoval(diagnostic) => {
             diagnostic.failure == RemovalFailure::Pending
                 || diagnostic.win32_code.is_some_and(transient_windows_error)
@@ -2474,6 +2641,10 @@ fn validate_caller(caller: &AuthenticatedCaller) -> Result<(), CoordinatorError>
 
 #[derive(Debug, Error)]
 pub enum BackendError {
+    #[error("persistent Kill Switch removal is not confirmed")]
+    PolicyRemovalPending,
+    #[error("unowned persistent protection requires administrative recovery")]
+    UnownedProtection,
     #[error("{0}")]
     AdapterRemoval(AdapterRemovalDiagnostic),
     #[error("privileged Windows operation {api} failed (Win32 {code})")]
@@ -2499,6 +2670,8 @@ pub enum BackendError {
 
 #[derive(Debug, Error)]
 pub enum CoordinatorError {
+    #[error("Windows filtering state could not be reconciled with the recovery journal")]
+    UnconfirmedPolicy,
     #[error("a protected replacement is pending; retry replacement or explicitly abort it")]
     ReplacementPending,
     #[error("the replacement guard could not be confirmed; protection is retained")]
@@ -2614,6 +2787,7 @@ pub(crate) use tests::restricted_tests::{failed_detach_fixture, staged_fixture};
 #[cfg(test)]
 mod tests {
     mod device_tests;
+    mod policy_tests;
     mod replacement_tests;
     pub(super) mod restricted_tests;
     use std::{
@@ -2631,6 +2805,8 @@ mod tests {
 
     #[derive(Default)]
     struct MockBackend {
+        persistent: Mutex<PersistentPolicy>,
+        policy_read_failure: AtomicBool,
         pump_exited: AtomicBool,
         #[cfg(windows)]
         lan_revisions: Mutex<Vec<u64>>,
@@ -2662,6 +2838,13 @@ mod tests {
 
     #[async_trait]
     impl PrivilegedBackend for MockBackend {
+        async fn persistent_policy(&self) -> Result<PersistentPolicy, BackendError> {
+            if self.policy_read_failure.load(Ordering::Acquire) {
+                return Err(BackendError::Unavailable("policy inspection".into()));
+            }
+            Ok(*self.persistent.lock().await)
+        }
+
         fn packet_session_live(&self, _: &MutationReceipt) -> bool {
             !self.pump_exited.load(Ordering::Acquire)
         }

@@ -1115,13 +1115,12 @@ impl SocketProtector for WindowsProbeSocketProtector {
 }
 
 fn validate_proxy_detach_state(state: &AgentState) -> Result<(), WindowsVpnError> {
-    if state.phase != agent_v1::AgentPhase::Clean as i32 || state.packet_session_active {
-        return Err(WindowsVpnError::RecoveryRequired {
-            phase: state.phase,
-            operation_id: state.operation_id.clone(),
-        });
-    }
-    Ok(())
+    // This acknowledgement also releases the socket protector. Apply the
+    // same requirements to the first rollback and every subsequent read.
+    require_recovered_state(state).map_err(|_| WindowsVpnError::RecoveryRequired {
+        phase: state.phase,
+        operation_id: state.operation_id.clone(),
+    })
 }
 
 fn require_open_vpn_transaction(open: bool, operation_id: Uuid) -> Result<(), WindowsVpnError> {
@@ -2886,16 +2885,24 @@ impl WindowsVpnRuntime {
         }
         let current_state = if self.transaction_open {
             let state = self.agent.get_state().await?;
-            if self
-                .shutdown_replacement
-                .as_deref()
-                .is_some_and(|expected| {
-                    replacement::abort_completed(
-                        &state,
-                        expected,
-                        expected.source_journal_generation,
-                    )
-                })
+            // An automatic retry can finish a failed ordinary rollback before
+            // the next explicit Stop. Do not replay it against a new session.
+            // A retained replacement still needs its exact abort proof.
+            let ordinary_recovered = self.shutdown_replacement.is_none()
+                && self.replacement_request.is_none()
+                && !self.handoff_intent
+                && platform_state_clean(&state);
+            if ordinary_recovered
+                || self
+                    .shutdown_replacement
+                    .as_deref()
+                    .is_some_and(|expected| {
+                        replacement::abort_completed(
+                            &state,
+                            expected,
+                            expected.source_journal_generation,
+                        )
+                    })
             {
                 self.transaction_open = false;
                 self.handoff_intent = false;
@@ -4730,6 +4737,7 @@ impl WindowsAgentClient {
             agent_response::Payload::State(state)
                 if state.phase == agent_v1::AgentPhase::Clean as i32 =>
             {
+                require_recovered_state(&state)?;
                 Ok(state)
             }
             agent_response::Payload::State(state) => {
@@ -4965,6 +4973,13 @@ impl WindowsAgentClient {
             return Err(WindowsVpnError::ResponseIdMismatch);
         }
         if let Some(error) = response.error {
+            if error.code == "AGENT_WFP_RECOVERY_BLOCKED" {
+                return Err(WindowsVpnError::AutomaticRecoveryBlocked {
+                    message:
+                        "Windows filtering state could not be confirmed. Protection was retained."
+                            .to_owned(),
+                });
+            }
             return Err(WindowsVpnError::Remote {
                 code: error.code,
                 message: error.message,
@@ -5154,17 +5169,7 @@ fn payload_name(payload: &agent_response::Payload) -> &'static str {
 
 fn require_recovered_state(state: &AgentState) -> Result<(), WindowsVpnError> {
     device_owner::require_idle_device(state)?;
-    if state.phase == agent_v1::AgentPhase::Clean as i32
-        && !state.packet_session_active
-        && !state.kill_switch_active
-        && !state.system_proxy_active
-        && state.operation_id.is_empty()
-        && state.profile_id.is_empty()
-    {
-        Ok(())
-    } else {
-        Err(WindowsVpnError::RecoveryFailed)
-    }
+    device_owner::require_connection_clean(state)
 }
 
 fn recovery_rpc_error(error: WindowsVpnError) -> WindowsVpnError {
@@ -5365,12 +5370,6 @@ fn system_proxy_restore_succeeded(
 
 fn platform_state_clean(state: &AgentState) -> bool {
     require_recovered_state(state).is_ok()
-        && state.plan.is_none()
-        && replacement::pending_replacement(state).is_ok_and(|pending| pending.is_none())
-        && state
-            .replacement
-            .as_ref()
-            .is_none_or(|replacement| !replacement.guard_active)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -7140,6 +7139,24 @@ mod tests {
         let _ = task.await;
     }
 
+    #[tokio::test]
+    async fn unconfirmed_filtering_state_is_not_a_reconnectable_network_error() {
+        let (client, task) = scripted_recovery_client(vec![AgentResponse {
+            error: Some(agent_v1::AgentError {
+                code: "AGENT_WFP_RECOVERY_BLOCKED".to_owned(),
+                message: "private details must not escape".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }]);
+        let error = crate::map_windows_vpn_error(client.get_state().await.unwrap_err());
+        let reply = error.as_structured_error();
+        assert_eq!(reply.code, "WINDOWS_RECOVERY_BLOCKED");
+        assert!(!reply.retryable);
+        assert!(!reply.message.contains("private details"));
+        assert_eq!(task.await.unwrap().len(), 1);
+    }
+
     #[test]
     fn a_clean_label_cannot_hide_live_platform_resources() {
         let clean = AgentState {
@@ -7573,6 +7590,63 @@ mod tests {
         state.packet_session_active = true;
         assert!(protector.complete_proxy_detach(&state, Ok(())).is_err());
         state.packet_session_active = false;
+        for dirty in [
+            AgentState {
+                kill_switch_active: true,
+                ..state.clone()
+            },
+            AgentState {
+                system_proxy_active: true,
+                ..state.clone()
+            },
+            AgentState {
+                operation_id: Uuid::new_v4().to_string(),
+                ..state.clone()
+            },
+            AgentState {
+                profile_id: Uuid::new_v4().to_string(),
+                ..state.clone()
+            },
+            AgentState {
+                plan: Some(Default::default()),
+                ..state.clone()
+            },
+            AgentState {
+                device: Some(agent_v1::ManagedDeviceStatus {
+                    phase: agent_v1::ManagedDevicePhase::InUse as i32,
+                    ..Default::default()
+                }),
+                ..state.clone()
+            },
+            AgentState {
+                replacement: Some(Box::new(agent_v1::TunnelReplacementStatus {
+                    phase: agent_v1::TunnelReplacementPhase::SourceCleanup as i32,
+                    source_operation_id: Uuid::new_v4().to_string(),
+                    operation_id: Uuid::new_v4().to_string(),
+                    target_plan: Some(Default::default()),
+                    ..Default::default()
+                })),
+                ..state.clone()
+            },
+            AgentState {
+                replacement: Some(Box::new(agent_v1::TunnelReplacementStatus {
+                    phase: agent_v1::TunnelReplacementPhase::Aborted as i32,
+                    guard_active: true,
+                    ..Default::default()
+                })),
+                ..state.clone()
+            },
+        ] {
+            assert!(protector.complete_proxy_detach(&dirty, Ok(())).is_err());
+            assert!(require_recovered_state(&dirty).is_err());
+            assert_eq!(protector.egress_generation(7), Ok(Some(3)));
+            assert!(!protector.monitor_cancel.is_cancelled());
+        }
+        state.device = Some(agent_v1::ManagedDeviceStatus {
+            phase: agent_v1::ManagedDevicePhase::Idle as i32,
+            lease_attached: true,
+            ..Default::default()
+        });
         assert!(
             protector
                 .complete_proxy_detach(&state, Err(WindowsVpnError::MissingSystemProxyListener))

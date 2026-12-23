@@ -44,12 +44,16 @@ pub fn secure_agent_state_path(journal_path: &Path) -> Result<(), StateSecurityE
     reject_existing_reparse_points(directory)?;
     apply_protected_dacl(directory)?;
 
-    if journal_path.exists() {
-        let metadata = fs::symlink_metadata(journal_path)?;
-        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(StateSecurityError::UnsafeEntry(journal_path.to_path_buf()));
+    match fs::symlink_metadata(journal_path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(metadata) => {
+            if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                return Err(StateSecurityError::UnsafeEntry(journal_path.to_path_buf()));
+            }
+            apply_protected_dacl(journal_path)?;
         }
-        apply_protected_dacl(journal_path)?;
     }
     Ok(())
 }

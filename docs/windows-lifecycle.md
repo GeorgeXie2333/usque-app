@@ -209,6 +209,38 @@ Older providers without this record still require the original exact weight.
 An invalid record, a mismatch or no available slot fails the operation.
 Cleanup still removes the owned objects when they are disabled.
 
+### Confirming Kill Switch removal
+
+After stopping forwarding and revoking volatile grants, ordinary rollback
+checks the provider, sublayer and filter identities in the deletion transaction.
+It accepts the service-less provider from v0.4.0 for removal only. After commit,
+the Agent verifies metadata removal and reads both ALE authorization layers in
+a new transaction. Even one persistent permit or disabled filter prevents a
+clean result. Dynamic DNS, LAN and socket filters have separate lifetimes.
+During a protected switch, the replacement guard remains in its own namespace
+until commit or authenticated abort.
+
+The Agent checks again before discarding receipts. A failed check keeps the
+operation available for recovery. A recorded deletion with residual rules
+can retry the original keys under the same recovery operation after all
+leases have ended. Ownership conflicts and unreadable policy never authorize
+broader deletion. The Engine applies the same cleanup checks to hot TUN
+detach and ordinary disconnect. It can retain an idle managed adapter.
+
+Startup, admission and idle exit also check for policy without a matching
+transaction. A missing or clean journal alone cannot authorize deletion.
+If the Agent cannot establish absence, it withholds a clean reply and normal
+idle exit, preserves the service start mode and reports blocked recovery.
+An administrator must use the existing maintenance path for unowned rules.
+Keep the journal. A later state request can verify that repair completed
+without changing any filters. A pure proxy session does not start the Agent
+for inspection.
+
+Deep diagnostics use only a running Agent. They distinguish residual policy
+from disabled rules and unknown state. A verified residual takes priority
+over a saved proxy-only preference. No raw WFP records, addresses, executable
+paths or filter identifiers are included in these observations.
+
 Windows distinguishes [persistent and boot-time filters](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management).
 Persistent policy is loaded by the Base Filtering Engine (BFE). Usque
 does not install boot-time filters or promise protection before BFE

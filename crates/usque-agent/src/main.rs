@@ -467,7 +467,7 @@ mod windows_main {
             Ok(false) => {}
             Err(error) => error!(
                 %error,
-                "could not persist journal-only startup reconciliation; retaining recovery-required state"
+                "Windows startup recovery could not be confirmed; retaining protection"
             ),
         }
         let state = service.state().await;

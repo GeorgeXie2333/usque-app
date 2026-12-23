@@ -671,6 +671,23 @@ impl PassiveCheck {
                 "diagnostic_egress_family_unavailable",
                 "payload_family_unavailable",
             ),
+            // A native observation of orphaned policy takes priority over a
+            // saved proxy-only preference. Disabled filters still need removal,
+            // but cannot be reported as active protection.
+            Kind::KillSwitch
+                if context.operating_system == "windows"
+                    && context.platform_state.as_ref().is_some_and(|state| {
+                        matches!(state.actual_wfp_state.as_str(), "residual" | "disabled")
+                    }) =>
+            {
+                warning(
+                    self,
+                    TransportFailureCode::PlatformRecoveryPending,
+                    TransportStage::PlatformRecovery,
+                    "diagnostic_recovery_journal_pending_cleanup",
+                    "inspect_platform_state",
+                )
+            }
             Kind::KillSwitch if !context.kill_switch_expected => {
                 skipped(self, "diagnostic_kill_switch_disabled", "not_configured")
             }
@@ -1901,6 +1918,30 @@ mod tests {
         context.connection.kill_switch_state = KillSwitchState::NotApplicable;
         context.platform_state.as_mut().unwrap().actual_wfp_state = "inactive".to_owned();
         mismatch(&context);
+    }
+
+    #[test]
+    fn windows_residual_policy_is_reported_even_for_a_proxy_only_profile() {
+        let mut context = context_with_unknown_platform_state();
+        context.operating_system = "windows".to_owned();
+        context.kill_switch_expected = false;
+        context.connection.kill_switch_state = KillSwitchState::NotApplicable;
+        for observed in ["residual", "disabled"] {
+            context.platform_state.as_mut().unwrap().actual_wfp_state = observed.to_owned();
+            let finding = check(PassiveCheckKind::KillSwitch).evaluate(&context);
+            assert_eq!(finding.status, DiagnosticCheckStatus::Warning);
+            assert_eq!(
+                finding.failure.unwrap().code,
+                TransportFailureCode::PlatformRecoveryPending
+            );
+        }
+        context.platform_state.as_mut().unwrap().actual_wfp_state = "not_expected".to_owned();
+        assert_eq!(
+            check(PassiveCheckKind::KillSwitch)
+                .evaluate(&context)
+                .status,
+            DiagnosticCheckStatus::Skipped
+        );
     }
 
     #[test]

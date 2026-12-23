@@ -58,6 +58,8 @@ use crate::{
 };
 
 pub const AGENT_PIPE_NAME: &str = r"\\.\pipe\io.github.georgexie2333.usque.agent.v1";
+#[cfg(test)]
+use crate::coordinator::PersistentPolicy;
 pub(super) mod application;
 mod restricted;
 const MAX_AGENT_FRAME_BYTES: usize = 64 * 1024;
@@ -686,6 +688,13 @@ where
         state.recovery_diagnostics = Some(Box::new(
             self.coordinator.inspect_recovery_diagnostics().await,
         ));
+        state.actual_wfp_state = self
+            .coordinator
+            .diagnostic_policy(&journal)
+            .await
+            .to_owned();
+        state.pending_cleanup |= self.coordinator.policy_unconfirmed()
+            || matches!(state.actual_wfp_state.as_str(), "residual" | "disabled");
         state
     }
 
@@ -1797,6 +1806,12 @@ where
         }
         match policy {
             MutationPolicy::Forward => {
+                // Arming auto-start can itself enable a service-bound policy on
+                // the next boot. Inspect idle state before changing SCM, even
+                // for a request which skipped the Engine's normal preflight.
+                if self.coordinator.state().await.phase == RecoveryPhase::Clean {
+                    self.coordinator.confirm_idle_policy().await?;
+                }
                 if let Err(error) = self
                     .start_mode
                     .ensure_start_mode(ServiceStartMode::Auto)
@@ -1839,6 +1854,11 @@ where
 
     async fn reconcile_start_mode_locked(&self) {
         let state = self.coordinator.state().await;
+        if state.phase == RecoveryPhase::Clean && self.coordinator.policy_unconfirmed() {
+            // No owner exists to authorize recovery. Neither disarm a service
+            // already set to Auto nor re-enable a disabled policy on next boot.
+            return;
+        }
         let desired = desired_start_mode(state.phase);
         let mut error = match self.start_mode.ensure_start_mode(desired).await {
             Ok(()) => return,
@@ -1962,6 +1982,26 @@ where
                 agent_response::Payload::Capabilities(self.capabilities.clone())
             }
             agent_request::Payload::GetState(_) => {
+                if self.coordinator.policy_unconfirmed() {
+                    // A prior read failure or external administrative repair
+                    // must be recoverable without an unguarded cleanup RPC.
+                    // Only recheck absence. Never delete based on a state read.
+                    let _gate = self.mutation_gate.lock().await;
+                    if self.coordinator.policy_unconfirmed() {
+                        self.coordinator
+                            .confirm_idle_policy()
+                            .await
+                            .map_err(|error| {
+                                (
+                                    request_id.clone(),
+                                    ServiceError::Lifecycle(AgentLifecycleError::Coordinator(
+                                        error,
+                                    )),
+                                )
+                            })?;
+                        self.activity.changed();
+                    }
+                }
                 // A durable device-only retirement may need the current
                 // process to exit before startup can retry native removal.
                 // Report that precise transition rather than making a new
@@ -2737,7 +2777,14 @@ async fn wait_for_idle_exit_after<Backend>(
                     && service.activity.is_empty()
                     && service.coordinator.may_exit_idle().await
                 {
-                    return;
+                    let _gate = service.mutation_gate.lock().await;
+                    if service.coordinator.confirm_idle_policy().await.is_ok()
+                        && service.activity.generation.load(Ordering::Acquire) == generation
+                        && service.activity.is_empty()
+                        && service.coordinator.may_exit_idle().await
+                    {
+                        return;
+                    }
                 }
             }
             () = &mut notified => {}
@@ -3821,6 +3868,9 @@ impl ServiceError {
                 ("SERVICE_START_MODE_UNAVAILABLE", false)
             }
             Self::Lifecycle(AgentLifecycleError::ShuttingDown) => ("AGENT_SHUTTING_DOWN", false),
+            Self::Lifecycle(AgentLifecycleError::Coordinator(
+                CoordinatorError::UnconfirmedPolicy,
+            )) => ("AGENT_WFP_RECOVERY_BLOCKED", false),
             Self::Lifecycle(AgentLifecycleError::Coordinator(
                 CoordinatorError::RecoveryConflict,
             )) => ("AGENT_RECOVERY_CONFLICT", false),
@@ -4916,6 +4966,7 @@ mod tests {
     struct ProxyBackend;
 
     struct ScriptedRecoveryBackend {
+        orphan: AtomicBool,
         transient_failures_remaining: AtomicUsize,
         blocked: AtomicBool,
         restore_calls: AtomicUsize,
@@ -4924,6 +4975,7 @@ mod tests {
     impl ScriptedRecoveryBackend {
         fn transient(failures: usize) -> Self {
             Self {
+                orphan: AtomicBool::new(false),
                 transient_failures_remaining: AtomicUsize::new(failures),
                 blocked: AtomicBool::new(false),
                 restore_calls: AtomicUsize::new(0),
@@ -4932,6 +4984,7 @@ mod tests {
 
         fn blocked() -> Self {
             Self {
+                orphan: AtomicBool::new(false),
                 transient_failures_remaining: AtomicUsize::new(0),
                 blocked: AtomicBool::new(true),
                 restore_calls: AtomicUsize::new(0),
@@ -4954,6 +5007,10 @@ mod tests {
 
     #[async_trait]
     impl PrivilegedBackend for BlockingProxyBackend {
+        async fn persistent_policy(&self) -> Result<PersistentPolicy, BackendError> {
+            Ok(PersistentPolicy::default())
+        }
+
         async fn plan_step(
             &self,
             kind: MutationKind,
@@ -5000,6 +5057,10 @@ mod tests {
 
     #[async_trait]
     impl PrivilegedBackend for BlockingAutomaticBackend {
+        async fn persistent_policy(&self) -> Result<PersistentPolicy, BackendError> {
+            Ok(PersistentPolicy::default())
+        }
+
         async fn plan_step(
             &self,
             kind: MutationKind,
@@ -5049,6 +5110,14 @@ mod tests {
 
     #[async_trait]
     impl PrivilegedBackend for ScriptedRecoveryBackend {
+        async fn persistent_policy(&self) -> Result<PersistentPolicy, BackendError> {
+            let mut policy = PersistentPolicy::default();
+            if self.orphan.load(Ordering::Acquire) {
+                policy.primary = crate::coordinator::FilterPresence::Present;
+            }
+            Ok(policy)
+        }
+
         async fn create_device(
             &self,
             mut receipt: MutationReceipt,
@@ -5502,6 +5571,10 @@ mod tests {
 
     #[async_trait]
     impl PrivilegedBackend for RejectingBackend {
+        async fn persistent_policy(&self) -> Result<PersistentPolicy, BackendError> {
+            Ok(PersistentPolicy::default())
+        }
+
         async fn plan_step(
             &self,
             _kind: MutationKind,
@@ -5528,6 +5601,10 @@ mod tests {
 
     #[async_trait]
     impl PrivilegedBackend for ProxyBackend {
+        async fn persistent_policy(&self) -> Result<PersistentPolicy, BackendError> {
+            Ok(PersistentPolicy::default())
+        }
+
         async fn plan_step(
             &self,
             _kind: MutationKind,
@@ -5744,6 +5821,85 @@ mod tests {
             .await
             .expect("cleanup result");
         assert!(reached.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn untracked_guard_has_a_blocked_reply_and_read_only_diagnostics_without_a_fake_operation()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(ScriptedRecoveryBackend::transient(0));
+        backend.orphan.store(true, Ordering::Release);
+        let coordinator = Arc::new(
+            AgentCoordinator::open(
+                JournalStore::new(directory.path().join("missing.json")),
+                Arc::clone(&backend),
+            )
+            .unwrap(),
+        );
+        let service = Arc::new(AgentService::new(
+            coordinator.clone(),
+            automatic_recovery_capabilities(),
+        ));
+        assert!(
+            service
+                .reconcile_removed_adapter_dependencies()
+                .await
+                .is_err()
+        );
+        assert!(!coordinator.may_exit_idle().await);
+        // The same preflight must run before touching SCM. A controller
+        // error here would mean we attempted to re-arm an unowned policy.
+        let forward = AgentService::with_start_mode_controller(
+            Arc::clone(&coordinator),
+            automatic_recovery_capabilities(),
+            Arc::new(FailingStartModeController),
+        );
+        assert!(matches!(
+            forward
+                .mutate(MutationPolicy::Forward, |_| async {
+                    panic!("unowned policy admitted a new mutation")
+                })
+                .await,
+            Err::<(), _>(AgentLifecycleError::Coordinator(
+                CoordinatorError::UnconfirmedPolicy
+            ))
+        ));
+        let state = service.current_proto_platform_state().await;
+        assert_eq!(state.actual_wfp_state, "residual");
+        assert!(state.pending_cleanup);
+        let response = service
+            .handle(
+                AgentRequest {
+                    protocol_version: AGENT_PROTOCOL_VERSION,
+                    request_id: "orphan-state".into(),
+                    payload: Some(agent_request::Payload::GetState(
+                        agent_v1::GetStateRequest {},
+                    )),
+                },
+                &test_caller(),
+            )
+            .await;
+        let error = response.error.unwrap();
+        assert_eq!(error.code, "AGENT_WFP_RECOVERY_BLOCKED");
+        assert!(!error.retryable);
+        assert!(service.state().await.operation_id.is_none());
+        assert_eq!(backend.restore_calls.load(Ordering::Acquire), 0);
+        backend.orphan.store(false, Ordering::Release);
+        let checked = service
+            .handle(
+                AgentRequest {
+                    protocol_version: AGENT_PROTOCOL_VERSION,
+                    request_id: "after-repair".into(),
+                    payload: Some(agent_request::Payload::GetState(
+                        agent_v1::GetStateRequest {},
+                    )),
+                },
+                &test_caller(),
+            )
+            .await;
+        assert!(checked.error.is_none());
+        assert_eq!(backend.restore_calls.load(Ordering::Acquire), 0);
+        assert!(coordinator.may_exit_idle().await);
     }
 
     #[tokio::test]

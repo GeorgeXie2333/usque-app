@@ -1,13 +1,13 @@
 //! Select and verify WFP metadata, and read back the static policy before
 //! reattachment or borrowing its protection.
-//! Removing a disabled filter is still necessary. These checks apply only to
-//! using an installed policy as evidence of protection.
+//! Cleanup accepts disabled objects and legacy service-less metadata only
+//! under the recorded identities. Neither can establish live protection.
 
 use super::*;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FWPM_FILTER_FLAG_INDEXED, FWPM_TXN_READ_ONLY, FwpmProviderGetByKey0,
-    FwpmSubLayerCreateEnumHandle0, FwpmSubLayerDestroyEnumHandle0, FwpmSubLayerEnum0,
-    FwpmSubLayerGetByKey0,
+    FWPM_FILTER_FLAG_INDEXED, FWPM_PROVIDER_FLAG_DISABLED, FWPM_TXN_READ_ONLY,
+    FwpmProviderGetByKey0, FwpmSubLayerCreateEnumHandle0, FwpmSubLayerDestroyEnumHandle0,
+    FwpmSubLayerEnum0, FwpmSubLayerGetByKey0,
 };
 
 use crate::journal::{REPLACEMENT_WFP_PROVIDER_KEY, REPLACEMENT_WFP_SUBLAYER_KEY};
@@ -163,6 +163,23 @@ pub(super) fn provider_weight(
     {
         return Err(WfpError::GuardMetadata);
     }
+    let Some(owned) = provider_record(engine, key)? else {
+        return Ok(None);
+    };
+    // SAFETY: the provider and optional service name belong to this allocation.
+    let provider = unsafe { owned.0.as_ref() };
+    // SAFETY: the WFP allocation retains its NUL-terminated service name.
+    if !unsafe { matches_provider(provider, key) } {
+        return Err(WfpError::GuardMetadata);
+    }
+    // SAFETY: providerData remains owned by the provider allocation.
+    unsafe { provider_recorded_weight(provider, sublayer) }.map(Some)
+}
+
+fn provider_record(
+    engine: &WfpEngine,
+    key: Uuid,
+) -> Result<Option<Allocation<FWPM_PROVIDER0>>, WfpError> {
     let mut raw = ptr::null_mut();
     // SAFETY: engine and key are live and raw is writable output storage.
     let status = unsafe { FwpmProviderGetByKey0(engine.0, &guid_from_uuid(key), &mut raw) };
@@ -170,16 +187,18 @@ pub(super) fn provider_weight(
         return Ok(None);
     }
     check("FwpmProviderGetByKey0", status)?;
-    let owned = NonNull::new(raw)
+    NonNull::new(raw)
         .map(Allocation)
-        .ok_or(WfpError::GuardMetadata)?;
-    // SAFETY: this non-null allocation came from a successful WFP lookup.
-    let provider = unsafe { owned.0.as_ref() };
-    // SAFETY: serviceName is optional. A non-null string is NUL-terminated
-    // by WFP and belongs to the provider allocation for this whole check.
-    if !unsafe { matches_provider(provider, key) } {
-        return Err(WfpError::GuardMetadata);
-    }
+        .map(Some)
+        .ok_or(WfpError::GuardMetadata)
+}
+
+/// # Safety
+/// The provider's data must be a live WFP allocation.
+unsafe fn provider_recorded_weight(
+    provider: &FWPM_PROVIDER0,
+    sublayer: Uuid,
+) -> Result<u16, WfpError> {
     let blob = &provider.providerData;
     let data = match blob.size as usize {
         0 => &[][..],
@@ -189,7 +208,102 @@ pub(super) fn provider_weight(
         }
         _ => return Err(WfpError::GuardMetadata),
     };
-    recorded_weight(sublayer, data).map(Some)
+    recorded_weight(sublayer, data)
+}
+
+/// # Safety
+/// Both nested pointers must be null or backed by the live WFP allocation.
+unsafe fn cleanup_provider(provider: &FWPM_PROVIDER0) -> bool {
+    if uuid_from_guid(provider.providerKey) != PROVIDER_KEY
+        || provider.flags & !FWPM_PROVIDER_FLAG_DISABLED != FWPM_PROVIDER_FLAG_PERSISTENT
+    {
+        return false;
+    }
+    // v0.4.0 had neither a service binding nor an explicit weight record.
+    if provider.serviceName.is_null() {
+        return provider.providerData.size == 0;
+    }
+    let mut enabled = *provider;
+    enabled.flags = FWPM_PROVIDER_FLAG_PERSISTENT;
+    // SAFETY: only the flags in the shallow copy changed, both allocations live.
+    unsafe {
+        matches_provider(&enabled, PROVIDER_KEY)
+            && provider_recorded_weight(provider, SUBLAYER_KEY).is_ok()
+    }
+}
+
+pub(super) fn confirm_metadata_removed(engine: &WfpEngine) -> Result<(), WfpError> {
+    let transaction = WfpTransaction::begin_with_flags(engine, FWPM_TXN_READ_ONLY)?;
+    if provider_record(engine, PROVIDER_KEY)?.is_some()
+        || sublayer_record(engine, SUBLAYER_KEY)?.is_some()
+    {
+        return Err(WfpError::RemovalPending);
+    }
+    transaction.commit()
+}
+
+/// The caller holds the BFE write transaction through the last deletion.
+/// A receipt cannot be used to remove a replacement or a foreign filter that
+/// happens to occupy a key. Random legacy filter keys need an exact receipt.
+pub(super) fn check_cleanup_ownership(
+    engine: &WfpEngine,
+    provider: Uuid,
+    sublayer: Uuid,
+    keys: &[Uuid],
+) -> Result<(), WfpError> {
+    if (provider, sublayer) != (PROVIDER_KEY, SUBLAYER_KEY) {
+        return Err(WfpError::GuardMetadata);
+    }
+    if let Some(owned) = provider_record(engine, provider)? {
+        // SAFETY: the record and both nested allocations are alive for this call.
+        if !unsafe { cleanup_provider(owned.0.as_ref()) } {
+            return Err(WfpError::GuardMetadata);
+        }
+    }
+    if let Some(owned) = sublayer_record(engine, sublayer)? {
+        // SAFETY: layer and providerKey live until the allocation is dropped.
+        let layer = unsafe { owned.0.as_ref() };
+        // SAFETY: the optional provider key belongs to the returned layer.
+        let owner = unsafe { layer.providerKey.as_ref() }.map(|p| uuid_from_guid(*p));
+        // A legacy BFE may have reassigned the weight. The cleanup authority
+        // comes from the owner and layer keys, never the observed priority.
+        if !matches_sublayer(layer, owner, provider, sublayer, layer.weight) {
+            return Err(WfpError::GuardMetadata);
+        }
+    }
+    for key in keys {
+        let mut raw = ptr::null_mut();
+        // SAFETY: live transaction, fixed key and writable output.
+        let status = unsafe { FwpmFilterGetByKey0(engine.0, &guid_from_uuid(*key), &mut raw) };
+        if status == FWP_E_FILTER_NOT_FOUND as u32 {
+            continue;
+        }
+        check("FwpmFilterGetByKey0", status)?;
+        let owned = NonNull::new(raw)
+            .map(Allocation)
+            .ok_or(WfpError::GuardMetadata)?;
+        // SAFETY: WFP returned this filter and owns its optional provider key.
+        let filter = unsafe { owned.0.as_ref() };
+        // SAFETY: the allocation lives until the end of this iteration.
+        let owner = unsafe { filter.providerKey.as_ref() }.map(|p| uuid_from_guid(*p));
+        if !matches_cleanup_filter(filter, owner, *key) {
+            return Err(WfpError::GuardMetadata);
+        }
+    }
+    Ok(())
+}
+
+fn matches_cleanup_filter(filter: &FWPM_FILTER0, owner: Option<Uuid>, key: Uuid) -> bool {
+    owner == Some(PROVIDER_KEY)
+        && uuid_from_guid(filter.subLayerKey) == SUBLAYER_KEY
+        && uuid_from_guid(filter.filterKey) == key
+        && filter.flags & FWPM_FILTER_FLAG_PERSISTENT != 0
+        && [
+            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+            FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+        ]
+        .iter()
+        .any(|layer| uuid_from_guid(*layer) == uuid_from_guid(filter.layerKey))
 }
 
 /// # Safety
@@ -219,14 +333,7 @@ pub(super) fn sublayer_present(
     key: Uuid,
     weight: u16,
 ) -> Result<bool, WfpError> {
-    let mut raw = ptr::null_mut();
-    // SAFETY: engine and key are live and raw is writable output storage.
-    let status = unsafe { FwpmSubLayerGetByKey0(engine.0, &guid_from_uuid(key), &mut raw) };
-    if status == FWP_E_SUBLAYER_NOT_FOUND as u32 {
-        return Ok(false);
-    }
-    check("FwpmSubLayerGetByKey0", status)?;
-    let Some(owned) = NonNull::new(raw).map(Allocation) else {
+    let Some(owned) = sublayer_record(engine, key)? else {
         return Ok(false);
     };
     // SAFETY: this non-null allocation owns its optional nested GUID.
@@ -240,6 +347,23 @@ pub(super) fn sublayer_present(
         key,
         weight,
     ))
+}
+
+fn sublayer_record(
+    engine: &WfpEngine,
+    key: Uuid,
+) -> Result<Option<Allocation<FWPM_SUBLAYER0>>, WfpError> {
+    let mut raw = ptr::null_mut();
+    // SAFETY: engine and key are live and raw is writable output storage.
+    let status = unsafe { FwpmSubLayerGetByKey0(engine.0, &guid_from_uuid(key), &mut raw) };
+    if status == FWP_E_SUBLAYER_NOT_FOUND as u32 {
+        return Ok(None);
+    }
+    check("FwpmSubLayerGetByKey0", status)?;
+    NonNull::new(raw)
+        .map(Allocation)
+        .map(Some)
+        .ok_or(WfpError::GuardMetadata)
 }
 
 fn matches_sublayer(

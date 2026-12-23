@@ -827,14 +827,19 @@ impl JournalStore {
     }
 
     pub fn load_or_clean(&self) -> Result<RecoveryJournal, JournalError> {
-        if !self.path.exists() {
-            return Ok(RecoveryJournal::default());
-        }
-        let metadata = fs::metadata(&self.path)?;
+        // Only a missing journal permits first-run state. In particular an
+        // unreadable file must never discard the current policy's receipts.
+        let file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(RecoveryJournal::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
         if metadata.len() > MAX_JOURNAL_BYTES {
             return Err(JournalError::TooLarge(metadata.len()));
         }
-        let file = File::open(&self.path)?;
         let mut reader = BufReader::new(file).take(MAX_JOURNAL_BYTES + 1);
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes)?;
@@ -1404,6 +1409,18 @@ mod tests {
         assert_eq!(journal.validate().is_ok(), cfg!(windows));
         journal.plan.as_mut().unwrap().dns_servers.clear();
         assert!(journal.validate().is_err());
+    }
+
+    #[test]
+    fn unreadable_journal_path_cannot_authorize_a_clean_start_or_uninstall() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(directory.path().join("invalid\0name"));
+        assert!(matches!(store.load_or_clean(), Err(JournalError::Io(_))));
+        assert_eq!(
+            store.uninstall_disposition(),
+            UninstallDisposition::RetainUnreadable
+        );
+        assert!(store.remove_if_clean().is_err());
     }
 
     #[test]

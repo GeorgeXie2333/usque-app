@@ -54,6 +54,8 @@ use crate::{journal::MutationReceipt, plan::ValidatedTunnelPlan};
 
 pub mod connection_policy;
 mod guard;
+mod inventory;
+pub(super) use inventory::persistent_policy;
 mod packet_policy;
 mod replacement;
 pub use guard::policy_present;
@@ -252,6 +254,7 @@ fn remove_resources(
     let transaction = WfpTransaction::begin(&engine)?;
     let mut first_error = None;
     let filter_keys = filter_keys.into_iter().collect::<Vec<_>>();
+    guard::check_cleanup_ownership(&engine, provider_key, sublayer_key, &filter_keys)?;
     for key in filter_keys.into_iter().rev() {
         retain_delete_error(
             &mut first_error,
@@ -282,7 +285,12 @@ fn remove_resources(
     let commit_result = transaction.commit();
     match (first_error, commit_result) {
         (Some(error), _) => Err(error),
-        (None, result) => result,
+        (None, result) => {
+            result?;
+            // Also covers explicit administrative cleanup, which may have
+            // no journal at all. Never reuse the deletion transaction for proof.
+            guard::confirm_metadata_removed(&engine)
+        }
     }
 }
 
@@ -1239,6 +1247,8 @@ pub enum WfpError {
     EnginePath,
     #[error("WFP protection metadata does not match the Agent")]
     GuardMetadata,
+    #[error("removal of persistent WFP policy is not confirmed")]
+    RemovalPending,
     #[error("WFP did not return an application identifier")]
     MissingApplicationId,
     #[error("WFP did not return an engine handle")]

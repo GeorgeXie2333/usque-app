@@ -41,6 +41,76 @@ fn a_persistent_provider_requires_the_live_agent_service() {
 }
 
 #[test]
+fn legacy_and_disabled_provider_can_be_cleaned_but_never_prove_live_protection() {
+    let mut record = FWPM_PROVIDER0 {
+        providerKey: guid_from_uuid(PROVIDER_KEY),
+        flags: FWPM_PROVIDER_FLAG_PERSISTENT,
+        ..Default::default()
+    };
+    // SAFETY: the two optional pointers are null in the legacy fixture.
+    assert!(unsafe { cleanup_provider(&record) });
+    // SAFETY: the optional service name is null.
+    assert!(!unsafe { matches_provider(&record, PROVIDER_KEY) });
+    record.providerData.size = 6;
+    // SAFETY: a null data pointer with no service binding is never dereferenced.
+    assert!(!unsafe { cleanup_provider(&record) });
+    let mut bytes = weight_record(sublayer_weight(SUBLAYER_KEY));
+    record.providerData.data = bytes.as_mut_ptr();
+    let mut name = wide(SERVICE_NAME);
+    record.serviceName = name.as_mut_ptr();
+    record.flags |= FWPM_PROVIDER_FLAG_DISABLED;
+    // SAFETY: name is NUL-terminated and the byte array lives through this test.
+    assert!(unsafe { cleanup_provider(&record) });
+    // SAFETY: same live record.
+    assert!(!unsafe { matches_provider(&record, PROVIDER_KEY) });
+    let mut foreign = wide("DifferentService");
+    record.serviceName = foreign.as_mut_ptr();
+    // SAFETY: the new name is also live and NUL-terminated.
+    assert!(!unsafe { cleanup_provider(&record) });
+    record.serviceName = name.as_mut_ptr();
+    record.providerKey = guid_from_uuid(REPLACEMENT_WFP_PROVIDER_KEY);
+    // SAFETY: both nested allocations remain live.
+    assert!(!unsafe { cleanup_provider(&record) });
+}
+
+#[test]
+fn cleanup_requires_the_recorded_primary_filter_on_an_expected_layer() {
+    for layer in [
+        FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+        FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    ] {
+        let key = filter_key(19);
+        let mut row = FWPM_FILTER0 {
+            layerKey: layer,
+            filterKey: guid_from_uuid(key),
+            subLayerKey: guid_from_uuid(SUBLAYER_KEY),
+            flags: FWPM_FILTER_FLAG_PERSISTENT | FWPM_FILTER_FLAG_DISABLED,
+            ..Default::default()
+        };
+        assert!(matches_cleanup_filter(&row, Some(PROVIDER_KEY), key));
+        assert!(!matches_cleanup_filter(
+            &row,
+            Some(PROVIDER_KEY),
+            filter_key(1)
+        ));
+        assert!(!matches_cleanup_filter(&row, None, key));
+        assert!(!matches_cleanup_filter(
+            &row,
+            Some(REPLACEMENT_WFP_PROVIDER_KEY),
+            key
+        ));
+        row.subLayerKey = guid_from_uuid(REPLACEMENT_WFP_SUBLAYER_KEY);
+        assert!(!matches_cleanup_filter(&row, Some(PROVIDER_KEY), key));
+        row.subLayerKey = guid_from_uuid(SUBLAYER_KEY);
+        row.flags = 0;
+        assert!(!matches_cleanup_filter(&row, Some(PROVIDER_KEY), key));
+        row.flags = FWPM_FILTER_FLAG_PERSISTENT;
+        row.layerKey = guid_from_uuid(Uuid::nil());
+        assert!(!matches_cleanup_filter(&row, Some(PROVIDER_KEY), key));
+    }
+}
+
+#[test]
 fn overlapping_primary_and_replacement_guards_have_distinct_priorities() {
     assert_eq!(sublayer_weight(SUBLAYER_KEY), 0x7ffe);
     assert_eq!(sublayer_weight(REPLACEMENT_WFP_SUBLAYER_KEY), 0x7ffd);

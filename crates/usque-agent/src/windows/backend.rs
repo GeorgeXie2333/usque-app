@@ -115,6 +115,14 @@ impl WindowsBackend {
 
 #[async_trait]
 impl PrivilegedBackend for WindowsBackend {
+    async fn persistent_policy(
+        &self,
+    ) -> Result<crate::coordinator::PersistentPolicy, BackendError> {
+        tokio::task::spawn_blocking(|| wfp::persistent_policy().map_err(wfp_backend_error))
+            .await
+            .map_err(|_| backend_error("WFP inventory worker failed"))?
+    }
+
     fn packet_session_live(&self, receipt: &MutationReceipt) -> bool {
         lock_resources(&self.inner).is_ok_and(|resources| {
             resources
@@ -1228,6 +1236,7 @@ fn inspection_backend_error(error: network::NetworkError) -> BackendError {
 
 fn wfp_backend_error(error: wfp::WfpError) -> BackendError {
     match error {
+        wfp::WfpError::RemovalPending => BackendError::PolicyRemovalPending,
         wfp::WfpError::Windows { operation, code } => BackendError::Windows {
             api: operation,
             code,
