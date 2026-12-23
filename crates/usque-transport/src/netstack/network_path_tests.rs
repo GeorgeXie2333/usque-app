@@ -3,53 +3,6 @@ use super::*;
 use crate::h3::regression_tests::{ScriptedTunnelPeer, scripted_tunnel_with_generation};
 use crate::socket::{PhysicalNetworkAvailability as Availability, PhysicalNetworkSnapshot};
 
-#[test]
-fn only_current_successful_migrations_publish_a_manual_exit() {
-    let telemetry = ConnectionTelemetry::default();
-    let (sink, mut updates) = watch::channel(None);
-    telemetry.attach_region_sink(sink);
-    telemetry.begin_region_round(
-        None,
-        1,
-        Instant::now() + Duration::from_secs(120),
-        vec!["socks5"],
-    );
-    telemetry.finish_region_round(Some((Some("JP"), "socks5")));
-    assert_eq!(
-        updates
-            .borrow_and_update()
-            .as_ref()
-            .unwrap()
-            .verified_country,
-        "JP"
-    );
-    let canada = || MigrationCheck::Region(Some("CA".into()));
-    assert!(!canada().admit(2, Some(3), &telemetry));
-    assert!(!canada().admit(3, None, &telemetry));
-    assert!(!MigrationCheck::Failed.admit(3, Some(3), &telemetry));
-    assert!(!updates.has_changed().unwrap());
-    assert!(canada().admit(3, Some(3), &telemetry));
-    assert_eq!(
-        updates
-            .borrow_and_update()
-            .as_ref()
-            .unwrap()
-            .verified_country,
-        "CA"
-    );
-    assert!(!MigrationCheck::Region(None).admit(2, Some(3), &telemetry));
-    assert!(!updates.has_changed().unwrap());
-    assert!(MigrationCheck::Region(None).admit(4, Some(4), &telemetry));
-    assert!(
-        updates
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .verified_country
-            .is_empty()
-    );
-}
-
 struct Physical(AtomicU64);
 impl SocketProtector for Physical {
     fn protect(&self, _: crate::socket::SocketHandle) -> Result<(), String> {
@@ -207,7 +160,7 @@ async fn pump_publishes_only_confirmed_migrations_and_blocks_superseded_paths() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn region_change_waits_for_the_probe_and_never_releases_a_stale_path() {
+async fn a_region_serves_again_once_migrated_and_never_releases_a_stale_path() {
     region_path_change(Handover::Online).await;
 }
 
@@ -222,7 +175,7 @@ async fn regional_handover_keeps_the_carrier_until_cellular_is_ready() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn superseded_rebind_requires_a_new_region_probe_before_admitting_traffic() {
+async fn a_superseded_rebind_migrates_again_before_admitting_traffic() {
     region_path_change(Handover::Rebind).await;
 }
 
@@ -251,7 +204,7 @@ impl SocketProtector for Mobile {
     }
 }
 
-async fn next_region_probe(
+async fn next_batch(
     actor: &mut ScriptedTunnelPeer,
 ) -> (PacketBatch, tokio::sync::oneshot::Sender<PacketBatchResult>) {
     timeout(Duration::from_secs(1), async {
@@ -263,7 +216,7 @@ async fn next_region_probe(
         }
     })
     .await
-    .expect("one fresh in-tunnel check")
+    .expect("traffic on the promoted path")
 }
 
 async fn region_path_change(handover: Handover) {
@@ -298,6 +251,23 @@ async fn region_path_change(handover: Handover) {
         )
         .unwrap(),
     );
+    let region = Profile {
+        transport: TransportPolicy::Http3,
+        exit_region: Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+            enabled: true,
+            country: "JP".into(),
+            node: None,
+            custom: None,
+            direct: false,
+        })),
+        ..Default::default()
+    };
+    let mut identity = Arc::unwrap_or_clone(identity);
+    identity
+        .bind_exit_region(&region, std::path::Path::new("unused"), None)
+        .unwrap();
+    let identity = Arc::new(identity);
+    let route = identity.region.clone().unwrap();
     let app_data = tests::test_ipv4_packet(3);
     if before_pump {
         physical.0.send_replace(online(2));
@@ -310,17 +280,7 @@ async fn region_path_change(handover: Handover) {
         let physical = physical.clone();
         let network_path = network_path.clone();
         let cancel = cancel.clone();
-        let profile = Profile {
-            transport: TransportPolicy::Http3,
-            exit_region: Some(Box::new(usque_core::exit_region::ExitRegionSettings {
-                enabled: true,
-                country: "JP".into(),
-                node: None,
-                custom: None,
-                direct: false,
-            })),
-            ..Default::default()
-        };
+        let profile = region;
         let telemetry =
             ConnectionTelemetry::default().with_startup_cancellation(cancel.child_token());
         async move {
@@ -395,23 +355,10 @@ async fn region_path_change(handover: Handover) {
             .await
             .unwrap();
     }
-    reply
-        .send(H3MigrationResult::Promoted {
-            network_generation: generation,
-        })
-        .unwrap();
-    let (batch, _completion) = next_region_probe(&mut actor).await;
-    let check = batch.front().unwrap();
-    assert_ne!(check, &app_data);
-    assert_eq!(&check[16..20], &[1, 1, 1, 1]);
-    assert_eq!(network_path.generation(Some(generation)), None);
-    assert!(matches!(
-        *health.borrow(),
-        RuntimeHealth::Reconnecting { .. }
-    ));
-    // Another switch invalidates the outstanding result.
-    physical.0.send_replace(online(generation + 1));
     if rebind {
+        // Another switch supersedes this one before it completes.
+        physical.0.send_replace(online(generation + 1));
+        drop(reply);
         let (new_generation, reply) = timeout(Duration::from_secs(1), actor.migration_request())
             .await
             .unwrap();
@@ -423,28 +370,53 @@ async fn region_path_change(handover: Handover) {
                 network_generation: new_generation,
             })
             .unwrap();
-        let (new_batch, _new_completion) = next_region_probe(&mut actor).await;
-        assert_eq!(&new_batch.front().unwrap()[16..20], &[1, 1, 1, 1]);
-        assert_eq!(network_path.generation(Some(new_generation)), None);
-        assert!(matches!(
-            *health.borrow(),
-            RuntimeHealth::Reconnecting { .. }
-        ));
-        cancel.cancel();
-        assert!(matches!(
-            timeout(Duration::from_secs(1), task)
-                .await
-                .unwrap()
-                .unwrap(),
-            ActiveOutcome::Shutdown
-        ));
-        return;
+        // Traffic queued during the change was dropped with its old path.
+        packets
+            .send(OutboundPacket::Shared(app_data.clone()), app_data.len())
+            .await
+            .unwrap();
+    } else {
+        reply
+            .send(H3MigrationResult::Promoted {
+                network_generation: generation,
+            })
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        packets
+            .send(OutboundPacket::Shared(app_data.clone()), app_data.len())
+            .await
+            .unwrap();
     }
+    // The migrated path carries traffic without waiting for its exit.
+    let (batch, completion) = next_batch(&mut actor).await;
+    // Forwarding changes the TTL, not the addresses.
+    assert_eq!(&batch.front().unwrap()[12..], &app_data[12..]);
+    completion
+        .send(PacketBatchResult {
+            accepted_bytes: app_data.len(),
+            ..Default::default()
+        })
+        .unwrap();
+    let current = physical.0.borrow().generation;
+    assert!(network_path.generation(Some(current)).is_some());
+    assert!(matches!(*health.borrow(), RuntimeHealth::Connected { .. }));
+    // Only an answer about this path replaces it, and only to try again.
+    let check = route.check().unwrap();
+    check.reject_helper("wrong country");
     let result = timeout(Duration::from_secs(1), task)
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(result, ActiveOutcome::Reconnect(_)));
-    assert!(actor.take_outgoing().is_none());
-    assert_eq!(network_path.generation(Some(generation + 1)), None);
+    let ActiveOutcome::Reconnect(failure) = result else {
+        panic!("a wrong exit starts another round");
+    };
+    assert_eq!(
+        RecoveryDecision::for_intent(TransportPolicy::Http3, &failure),
+        RecoveryDecision::Retry
+    );
+    assert_eq!(
+        failure.sanitized_detail.as_deref(),
+        Some("exit_region_wrong_country")
+    );
+    assert_eq!(network_path.generation(Some(current)), None);
 }

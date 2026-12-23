@@ -134,10 +134,6 @@ impl H3Tunnel {
         self.relay.as_ref().is_some_and(|relay| relay.switched())
     }
 
-    pub(crate) fn probe_io(&mut self) -> (&mut H3SendHalf, &mut H3ReceiveHalf) {
-        (&mut self.send, &mut self.receive)
-    }
-
     pub(crate) fn packet_budget(
         &self,
     ) -> watch::Receiver<Option<crate::tcp_packet_budget::H3PacketBudget>> {

@@ -3745,12 +3745,11 @@ impl ControlService {
             return;
         };
         *self.exit_probe_task.lock().await = Some(tokio::spawn(async move {
-            if network.wait_until_ready().await.is_err() {
-                return;
-            }
-            if let Ok(exit) = network.probe_exit().await {
-                apply_exit_info(&state, &data_plane, profile_id, session_generation, exit).await;
-            }
+            network
+                .follow_exit(|exit| {
+                    apply_exit_info(&state, &data_plane, profile_id, session_generation, exit)
+                })
+                .await;
         }));
     }
 

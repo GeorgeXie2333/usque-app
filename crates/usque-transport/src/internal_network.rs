@@ -179,6 +179,30 @@ impl InternalNetwork {
             result = probe => result.map_err(|_| DirectoryError::Request),
         }
     }
+    /// Reports the exit once it is known, and again after every reconnect,
+    /// which can lead somewhere else. Returns when the session ends.
+    pub async fn follow_exit<Reported: Future<Output = ()>>(
+        &self,
+        report: impl Fn(usque_core::ExitInfo) -> Reported,
+    ) {
+        let mut health = self.health.clone();
+        while self.wait_until_ready().await.is_ok() {
+            let connection = health.borrow_and_update().reconnect_count();
+            let probe = async {
+                if let Ok(exit) = self.probe_exit().await {
+                    report(exit).await;
+                }
+                std::future::pending::<()>().await;
+            };
+            tokio::select! {
+                biased;
+                _ = self.cancellation.cancelled() => return,
+                replaced = health.wait_for(|health| health.reconnect_count() != connection) =>
+                    if replaced.is_err() { return },
+                () = probe => {}
+            }
+        }
+    }
     /// Cloudflare's view of this network, over one address family.
     pub(crate) async fn trace(
         &self,
@@ -1765,4 +1789,14 @@ mod catalogue_tests {
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static FIXTURE_HTTPS_TLS: rustls::ClientConfig;
+}
+
+/// A detached lookup ends with its session. Tests pass their trust anchors on.
+pub(crate) fn spawn(work: impl Future<Output = ()> + Send + 'static) {
+    #[cfg(test)]
+    if let Ok(tls) = FIXTURE_HTTPS_TLS.try_with(Clone::clone) {
+        tokio::spawn(FIXTURE_HTTPS_TLS.scope(tls, work));
+        return;
+    }
+    tokio::spawn(work);
 }

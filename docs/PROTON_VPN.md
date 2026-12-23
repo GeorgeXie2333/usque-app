@@ -29,13 +29,13 @@ Proton attempt runs alongside the other available sources. For a particular
 account, choose **Choose server → Temporary server → Proton VPN**. Pick a
 server or use **Automatic** across all countries available to that account.
 The helper always connects over temporary MASQUE, leaving the long-lived
-chain preference intact. Smart verifies the final WARP region. Manual mode
-shows the helper's observed country at setup and checks WARP connectivity.
+chain preference intact. Smart checks the final WARP region. Manual mode
+shows the helper's observed country at setup.
 
 在 [WARP 出口地区](WARP_EXIT_REGION.md)中，**Smart** 合并所有就绪账号的可用服务器，按逻辑服务器去重。
 Proton 同时只尝试一个节点，与其他可用来源并发。要指定账号，请选 **手动指定 → 辅助节点 → Proton VPN**。
 可指定服务器，或选“自动”在该账号可用的所有国家中选服。Proton 始终通过临时 MASQUE 连接，保留长期链式代理的选服偏好。
-Smart 核验最终 WARP 出口地区，手动模式显示辅助链实测地区，迁移后核验 WARP 连通性。
+Smart 核验最终 WARP 出口地区，手动模式显示辅助链实测地区。
 
 ## Prepare an account / 准备账号
 

@@ -403,12 +403,13 @@ impl ServerSummary {
 pub(super) fn select_region_nodes(
     entries: impl IntoIterator<Item = Result<ServerSummary, DirectoryError>>,
     country: &str,
+    excluded: &HashSet<String>,
     now_ms: i64,
 ) -> Result<Vec<ServerSummary>, DirectoryError> {
     let mut servers = Vec::new();
     for entry in entries {
         let summary = entry?;
-        if summary.verified_for_region(country, now_ms) {
+        if summary.verified_for_region(country, now_ms) && !excluded.contains(&summary.id) {
             servers.push(summary);
         }
     }
@@ -430,8 +431,15 @@ pub(super) fn select_region_nodes(
 impl CatalogueStore {
     /// Read the public snapshot directly. A favorite can be eligible only by
     /// virtue of its public entry and is never promoted by its favorite flag.
-    pub fn region_candidates(&self, country: &str) -> Result<Vec<ServerSummary>, DirectoryError> {
-        Ok(self.cached_region_candidates(country)?.unwrap_or_default())
+    /// `excluded` holds server IDs that must not take a slot.
+    pub fn region_candidates(
+        &self,
+        country: &str,
+        excluded: &HashSet<String>,
+    ) -> Result<Vec<ServerSummary>, DirectoryError> {
+        Ok(self
+            .cached_region_candidates(country, excluded)?
+            .unwrap_or_default())
     }
 
     /// No local pool means the user has not downloaded the public list yet.
@@ -439,6 +447,7 @@ impl CatalogueStore {
     pub fn cached_region_candidates(
         &self,
         country: &str,
+        excluded: &HashSet<String>,
     ) -> Result<Option<Vec<ServerSummary>>, DirectoryError> {
         let Some((pool, ..)) = self.load_pool()? else {
             return Ok(None);
@@ -446,6 +455,7 @@ impl CatalogueStore {
         select_region_nodes(
             pool.nodes.into_iter().map(|node| node.summary()),
             country,
+            excluded,
             crate::UtcTimestamp::now().timestamp_millis(),
         )
         .map(Some)

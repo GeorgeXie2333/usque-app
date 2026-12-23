@@ -160,7 +160,6 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     final view = ExitLocationView.of(app);
     final source = snapshot.region?.source ?? '';
     final details = [
-      ?view.detail,
       if (source.isNotEmpty)
         s.get('region_via').replaceAll('{source}', regionSourceLabel(source)),
     ];

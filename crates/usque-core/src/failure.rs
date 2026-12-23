@@ -516,8 +516,6 @@ impl TransportFailure {
                 | "exit_region_directory_unavailable"
                 | "exit_region_missing_helper"
                 | "exit_region_helper_unavailable"
-                | "exit_region_unverified"
-                | "exit_region_warp_unavailable"
                 | "exit_region_wrong_country"
                 | "exit_region_timeout"
                 | "exit_region_cleanup"

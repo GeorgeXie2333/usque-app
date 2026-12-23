@@ -799,21 +799,22 @@ fn spawn_exit_probe(context: &GateContext, tunnel: &DataPlaneRuntime, profile: &
         .chain_enabled()
         .then(|| tunnel.gate_status().generation);
     tokio::spawn(async move {
-        if network.wait_until_ready().await.is_err() {
-            return;
-        }
-        if let Some(Ok(exit)) = run_probe(&cancellation, network.probe_exit()).await
-            && let Ok(mut snapshot) = status.lock()
-            && !cancellation.is_cancelled()
-            && gate_generation.is_none_or(|generation| {
-                snapshot.vpn_gate.as_ref().is_some_and(|gate| {
-                    gate.generation == generation
-                        && gate.stage == usque_core::vpngate::GateStage::Connected
+        let session = cancellation.clone();
+        let follow = network.follow_exit(|exit| {
+            if let Ok(mut snapshot) = status.lock()
+                && !session.is_cancelled()
+                && gate_generation.is_none_or(|generation| {
+                    snapshot.vpn_gate.as_ref().is_some_and(|gate| {
+                        gate.generation == generation
+                            && gate.stage == usque_core::vpngate::GateStage::Connected
+                    })
                 })
-            })
-        {
-            apply_exit(&mut snapshot, exit);
-        }
+            {
+                apply_exit(&mut snapshot, exit);
+            }
+            std::future::ready(())
+        });
+        run_probe(&cancellation, follow).await;
     });
 }
 

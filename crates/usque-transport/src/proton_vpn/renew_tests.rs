@@ -2025,7 +2025,15 @@ fn smart_proton_combines_unique_servers_from_usable_distinct_accounts() {
     let all = counts(&a, &b);
     assert_eq!(all.get("IS"), Some(&2));
     assert_eq!(all.get("US"), Some(&1));
-    let current = crate::proton_vpn::regions::catalogue(&[a.clone(), b.clone()], &profiles, "IS");
+    let catalogue = |excluded: &[&str]| {
+        let excluded = excluded.iter().map(|id| (*id).to_owned()).collect();
+        crate::proton_vpn::regions::catalogue(&[a.clone(), b.clone()], &profiles, "IS", &excluded)
+    };
+    let current = catalogue(&[]);
+    // A server that led to another country frees its place for the next one.
+    let remaining = catalogue(&["second"]);
+    assert_eq!(remaining.len(), 1);
+    assert_ne!(remaining[0].server(), "second");
     let shared = current.iter().find(|node| node.available_to(&a)).unwrap();
     assert!(shared.available_to(&b));
     let exclusive = current.iter().find(|node| !node.available_to(&a)).unwrap();

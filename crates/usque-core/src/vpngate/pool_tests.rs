@@ -914,7 +914,7 @@ fn smart_picker_counts_distinct_verified_ips_before_paging_or_attempt_limits() {
         0
     );
     assert_eq!(
-        pool::select_region_nodes(servers.into_iter().map(Ok), "JP", now)
+        pool::select_region_nodes(servers.into_iter().map(Ok), "JP", &Default::default(), now)
             .unwrap()
             .len(),
         crate::exit_region::MAX_NODES
@@ -937,11 +937,16 @@ fn regional_auto_keeps_five_distinct_fast_verified_servers_without_padding() {
     other.country_code = Some("KR".into());
     let mut nodes = vec![other, failed, make(1, 30), make(1, 10)];
     let selected = |nodes: &[ServerSummary]| {
-        pool::select_region_nodes(nodes.iter().cloned().map(Ok), "JP", now)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.id)
-            .collect::<Vec<_>>()
+        pool::select_region_nodes(
+            nodes.iter().cloned().map(Ok),
+            "JP",
+            &Default::default(),
+            now,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect::<Vec<_>>()
     };
     assert_eq!(selected(&nodes), ["server-1-10"]);
     nodes.extend((2..=10).rev().map(|n| make(n, 10 * u64::from(n))));
@@ -997,8 +1002,19 @@ fn country_counts_and_auto_selection_use_the_same_public_pool_before_paging() {
         serde_json::to_value(countries[0]).unwrap()["verified_count"],
         1
     );
-    assert_eq!(store.region_candidates("US").unwrap().len(), 1);
-    assert!(store.region_candidates("JP").unwrap().is_empty());
+    assert_eq!(
+        store
+            .region_candidates("US", &Default::default())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .region_candidates("JP", &Default::default())
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1018,11 +1034,27 @@ fn regional_auto_uses_recent_verified_us_and_vn_servers_missing_from_the_latest_
             })
             .collect();
         let select = |nodes: &[ServerSummary]| {
-            pool::select_region_nodes(nodes.iter().cloned().map(Ok), code, now).unwrap()
+            pool::select_region_nodes(
+                nodes.iter().cloned().map(Ok),
+                code,
+                &Default::default(),
+                now,
+            )
+            .unwrap()
         };
         let selected = select(&nodes);
         assert_eq!(selected.len(), crate::exit_region::MAX_NODES);
         assert_eq!(selected[0].id, format!("{code}-1"));
+        // An excluded node gives its place to the next one.
+        let next = pool::select_region_nodes(
+            nodes.iter().cloned().map(Ok),
+            code,
+            &[format!("{code}-1")].into(),
+            now,
+        )
+        .unwrap();
+        assert_eq!(next.len(), crate::exit_region::MAX_NODES);
+        assert_eq!(next[0].id, format!("{code}-2"));
         nodes
             .last_mut()
             .unwrap()

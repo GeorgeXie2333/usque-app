@@ -97,9 +97,7 @@ String userFacingFailure(
     'exit_region_directory_unavailable' => strings.get('gate_fetch_error'),
     'exit_region_missing_helper' ||
     'exit_region_helper_unavailable' => strings.get('region_failed'),
-    'exit_region_wrong_country' ||
-    'exit_region_unverified' => strings.get('region_unverified'),
-    'exit_region_warp_unavailable' => strings.chain('warp_failed'),
+    'exit_region_wrong_country' => strings.get('region_wrong_country'),
     'exit_region_timeout' => strings.get('operation_timeout'),
     'exit_region_cleanup' => strings.get('disconnect_cleanup_failed'),
     'vpn_gate_no_nodes' => strings.get('exit_gate_no_nodes'),

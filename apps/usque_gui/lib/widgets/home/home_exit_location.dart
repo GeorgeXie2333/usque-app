@@ -18,8 +18,7 @@ import '../exit_region.dart';
 
 /// What Home says about the exit, and whether it opens the exit picker.
 ///
-/// A connected session shows what was measured: the country Cloudflare
-/// verified for a regional session, otherwise the GeoIP lookup. A chain whose
+/// A connected session shows the country Cloudflare reported. A chain whose
 /// exit was not measured shows where its node says it is, and says so. Without
 /// a session it shows what the next connection asks for.
 @immutable
@@ -51,7 +50,8 @@ class ExitLocationView {
   /// connected. "Manual" marks a WARP exit opened through a chosen server.
   final String? badge;
 
-  /// A second, quieter line: round progress or the chain node.
+  /// A second, quieter line: round progress, the chain node, or that no helper
+  /// carries the traffic of a WARP region.
   final String? detail;
   final bool muted;
   final ExitMode mode;
@@ -101,12 +101,19 @@ class ExitLocationView {
     if (snapshot.isConnected) {
       final measured = measuredCountry(s, snapshot.exit);
       final regional = mode == ExitMode.smart || mode == ExitMode.manual;
-      final verifiedCode = regional
-          ? region?.countryFor(profile.exitRegion)
-          : null;
-      final code = verifiedCode ?? _code(snapshot.exit.countryCode);
-      final label = verifiedCode != null
-          ? s.countryName(verifiedCode)
+      // The session starts before Cloudflare has named its country. Until then
+      // the row names the one this session was opened for.
+      final reported =
+          (regional ? region?.countryFor(profile.exitRegion) : null) ??
+          (target != null &&
+                  region != null &&
+                  !region.searching &&
+                  region.targetCountry == target
+              ? target
+              : null);
+      final code = reported ?? _code(snapshot.exit.countryCode);
+      final label = reported != null
+          ? s.countryName(reported)
           : measured ?? s.get('home_exit_unknown');
       return ExitLocationView(
         interactive: interactive,
@@ -117,9 +124,10 @@ class ExitLocationView {
         mode: mode,
         badge: mode == ExitMode.manual
             ? s.get('region_badge_manual')
-            : verifiedCode != null || measured != null
+            : reported != null || measured != null
             ? 'WARP'
             : null,
+        detail: regional ? s.get('region_direct_warp') : null,
       );
     }
 

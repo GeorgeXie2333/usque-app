@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/core/app_strings.dart';
-import 'package:usque/core/chain_strings.dart';
 import 'package:usque/core/proton_strings.dart';
 import 'package:usque/core/user_facing_errors.dart';
 import 'package:usque/models/app_models.dart';
@@ -508,15 +507,7 @@ void main() {
           code: 'CONFIGURATION_INVALID',
           sanitizedDetail: 'exit_region_wrong_country',
         ),
-        strings.get('region_unverified'),
-      );
-      expect(
-        userFacingFailure(
-          strings,
-          code: 'CONFIGURATION_INVALID',
-          sanitizedDetail: 'exit_region_warp_unavailable',
-        ),
-        strings.chain('warp_failed'),
+        strings.get('region_wrong_country'),
       );
       expect(
         userFacingFailure(
@@ -1232,8 +1223,28 @@ void main() {
                 .countryCode,
             'JP',
           );
-          expect(_key('home-exit-detail'), findsNothing);
           expect(find.textContaining('United States'), findsNothing);
+          final direct = app.strings.get('region_direct_warp');
+          expect(tester.widget<Text>(_key('home-exit-detail')).data, direct);
+
+          // The session is up before its country is known, and names the one
+          // it was opened for.
+          await show(
+            tester,
+            app,
+            const EngineSnapshot(
+              phase: ConnectionPhase.connected,
+              region: RegionStatus(
+                targetCountry: 'JP',
+                attempts: 1,
+                maxAttempts: 5,
+                source: 'proton',
+              ),
+            ),
+          );
+          expect(inLocation('Japan'), findsOneWidget);
+          expect(_badge(tester), 'WARP');
+          expect(find.text(direct), findsOneWidget);
 
           // A GeoIP match alone cannot verify the requested exit, but the
           // tag only says whose exit it is.
@@ -1247,7 +1258,6 @@ void main() {
           );
           expect(inLocation('Japan'), findsOneWidget);
           expect(_badge(tester), 'WARP');
-          expect(_key('home-exit-detail'), findsNothing);
 
           app.sharedNetwork = app.sharedNetwork.copyWith(clearExitRegion: true);
           await show(tester, app, const EngineSnapshot());
@@ -1676,7 +1686,6 @@ void main() {
           ),
         );
         expect(inLocation('Canada'), findsOneWidget);
-        expect(_key('home-exit-detail'), findsNothing);
         expect(app.recentRegions, isEmpty);
         await show(
           tester,
@@ -1849,7 +1858,7 @@ void main() {
     ) async {
       final engine = _Engine()..countries = countries;
       final app = await home(tester, engine, region: _auto);
-      app.lastError = app.strings.get('region_unverified');
+      app.lastError = app.strings.get('region_wrong_country');
       await show(
         tester,
         app,
@@ -1858,7 +1867,7 @@ void main() {
           failure: TransportFailureInfo(
             code: 'CONFIGURATION_INVALID',
             stage: 'connect',
-            sanitizedDetail: 'exit_region_unverified',
+            sanitizedDetail: 'exit_region_wrong_country',
           ),
         ),
       );

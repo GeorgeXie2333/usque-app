@@ -179,7 +179,7 @@ impl Attempt<'_> {
             }
             return Err(error);
         }
-        self.admit(dialed?, settings.target_country()).await
+        Ok(self.admit(dialed?))
     }
 
     pub(super) async fn dial_via_preset(
