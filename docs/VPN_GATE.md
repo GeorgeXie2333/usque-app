@@ -235,9 +235,20 @@ active account. It creates no user listener, TUN or system proxy and closes
 on success, failure or cancellation. Jobs cancel on
 account/lifecycle changes. Each request has a five-second connection deadline
 and a fifteen-second complete-response deadline. Redirects and system proxies
-are disabled. Identity encoding is required. Limits are 64 KiB per index,
-16 MiB per directory, 5,000 nodes, 256 KiB per configuration JSON and 128 KiB
-per decoded OpenVPN configuration.
+are disabled.
+
+Direct and tunneled VPN Gate requests send `Accept-Encoding: br, gzip;q=0.8`
+for the index, directory files and node configurations. Mirrors can return
+Brotli (preferred), gzip or uncompressed data in the same request. Usque
+decodes a single standard Brotli stream or gzip member as it arrives. It
+rejects invalid or truncated streams, trailing bytes, stacked encodings and
+unsupported encodings such as zstd. A decoding failure follows the usual
+mirror fallback rules and cannot replace a valid cache.
+The same limits apply separately to the HTTP body and to the decompressed
+JSON. Each index can be up to 64 KiB, each directory file up to 16 MiB and
+each configuration JSON up to 256 KiB. Usque checks the original JSON bytes
+against the pinned lengths and hashes after decompression. The pool still
+allows up to 5,000 nodes and each decoded OpenVPN configuration up to 128 KiB.
 
 Configuration is fetched for explicit save, favorite or favorite-update
 operations, and for the servers a country connection is about to try. The configuration JSON and its decoded original Base64 content
