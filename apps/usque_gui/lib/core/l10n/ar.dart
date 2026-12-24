@@ -11,13 +11,13 @@ const Map<String, String> kArCatalog = <String, String>{
   'zt_private_help':
       'لهذا الحساب، أدخل في كل سطر نطاق CIDR خاصًا أو لاحقة نطاق وعنوان IP لخادم DNS خاص. امسح الحقل للتعطيل. لن تُعاد المحاولة عبر DNS عام.',
   'zt_private_requires':
-      'يلزم تفعيل VPN وCONNECT-IP وKill Switch وDNS النفق دون سلسلة وكلاء.',
+      'يلزم تفعيل VPN وCONNECT-IP وKill Switch. يجب أن يمر DNS وDNS الوكيل عبر النفق. أوقف الوكيل المتسلسل.',
   'zt_mesh_status':
       'عنوان IP للجهاز · لم يتم التحقق من إمكانية الوصول عبر Cloudflare Mesh',
   'warp_exit_ip': 'إصدار IP لمخرج WARP',
   'dual_stack': 'مزدوج (IPv4 وIPv6)',
   'warp_exit_ip_hint':
-      'ينطبق على مخرج WARP فقط. لا تتغير تفضيلات نقطة الاتصال أو الاتصالات المباشرة أو مخارج سلاسل الوكلاء.',
+      'ينطبق على مخرج WARP فقط. لا تتغير تفضيلات نقطة الاتصال أو الاتصالات المباشرة أو مخرج الوكيل المتسلسل.',
   'warp_dns_type': 'DNS ‏WARP',
   'warp_dns_bootstrap_optional': 'اختياري',
   'warp_dns_plain': 'DNS عادي',
@@ -36,6 +36,8 @@ const Map<String, String> kArCatalog = <String, String>{
   'disable_quic_unsupported':
       'حظر QUIC غير متاح حاليًا. أعد تشغيل Usque؛ وإذا ظل غير متاح، فتحقق من وجود تحديثات في الإعدادات.',
   'technical_details': 'التفاصيل التقنية',
+  'diag_skip_unobserved':
+      'لم تتوفر البيانات اللازمة لهذا الفحص في الجلسة الحالية.',
   'diag_skip_disconnected': 'اتصل لتشغيل هذا الفحص.',
   'diag_skip_disabled': 'هذه الميزة متوقفة.',
   'diag_skip_unsupported': 'هذا الفحص غير متاح على هذا الجهاز.',
@@ -57,6 +59,8 @@ const Map<String, String> kArCatalog = <String, String>{
   'tray_connect_profile': 'توصيل الحساب الحالي',
   'tray_disconnect_profile': 'قطع اتصال الحساب الحالي',
   'tray_disconnect_exit': 'قطع الاتصال والخروج',
+  'notice_session_ended':
+      'انقطع الاتصال بعد أن فقد Usque الاتصال بالعملية الخلفية. اضغط على «اتصال» للمحاولة مجددًا.',
   'notice_connection_interrupted': 'انقطع الاتصال. يحاول Usque استعادته.',
   'notice_connection_failed':
       'تعذّر على Usque الحفاظ على الاتصال. افتح Usque لمعرفة التفاصيل.',
@@ -473,6 +477,8 @@ const Map<String, String> kArCatalog = <String, String>{
   'diag_summary_passed': 'الفحوصات الناجحة: {count}',
   'diag_summary_warnings': 'التحذيرات: {count}',
   'diag_summary_failed': 'الفحوصات الفاشلة: {count}',
+  'diag_physical_inferred':
+      'استنتج Usque وجود مسار للشبكة من الاتصال الحالي. لم يفحص واجهة الشبكة الفعلية مباشرة. لا يلزم اتخاذ إجراء إذا كان الاتصال يعمل.',
   'diag_summary_skipped': 'الفحوصات المتخطاة: {count}',
   'diag_check_results': 'نتائج الفحص',
   'diag_check_results_empty': 'ابدأ التشخيص لفحص اتصالك.',
@@ -718,6 +724,7 @@ const Map<String, String> kArCatalog = <String, String>{
   'tunnelRemoveWarn':
       "هل تريد حذف موارد Cloudflare التي أُنشئت لهذا المضيف؟ إيقاف المشاركة وحده يُبقي هذه الموارد.",
   'tunnelFailed': "المشاركة غير متاحة. راجع الإعدادات والشبكة.",
+  'tunnelInvalid': 'تحقق من الحقول المطلوبة وتنسيقها.',
   'tunnelSecret':
       "يُحفظ في مخزن بيانات اعتماد النظام. اترك الحقل فارغًا لإعادة استخدامه.",
   'tunnelTemporary': "يُستخدم مرة واحدة ولا يُحفظ.",
@@ -735,8 +742,7 @@ const Map<String, String> kArCatalog = <String, String>{
   'tunnelOffline': "حفظ دون بدء",
   'tunnelDelete': "حذف المضيف",
   'tunnelDeleteWarn': "هل تريد إزالة المضيف ورمزه المحفوظ من هذا الجهاز؟",
-  'tunnelAddress': "اسم المضيف الدقيق",
-  'tunnelName': "اسم المضيف",
-  'tunnelChecked': "مكوّن تم التحقق منه",
+  'tunnelAddress': 'اسم المضيف العام',
+  'tunnelName': 'الاسم',
   'tunnelUnknown': "غير متاح في هذا الإصدار من Usque",
 };

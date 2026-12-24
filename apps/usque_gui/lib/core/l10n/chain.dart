@@ -152,9 +152,6 @@ const kChainEn = <String, String>{
   'reconnecting_node': 'Reconnecting to proxy node',
   'warp_failed': 'WARP connection failed',
   'node_failed': 'Proxy node connection failed',
-  'node_progress': 'WARP connected · Connecting to proxy node',
-  'node_retry': 'WARP connected · Reconnecting to proxy node',
-  'node_failure_summary': 'WARP connected successfully · Proxy node failed',
   'node_error':
       'The connection to WARP succeeded, but the connection to the proxy node failed. Check the node settings or choose another node.',
   'node_auth_error':
@@ -189,6 +186,7 @@ const kChainEn = <String, String>{
       'The configuration changed. Refresh the list and try again.',
   'secure_storage_failed':
       'The saved configurations could not be read or written.',
+  'invalid_syntax': 'Check the section header or use “key = value”.',
   'invalid_configuration':
       'The configuration is invalid or contains unsupported options.',
   'looks_like_wireguard':
@@ -338,9 +336,6 @@ const kChainZhCn = <String, String>{
   'reconnecting_node': '正在重连代理节点',
   'warp_failed': 'WARP 连接失败',
   'node_failed': '代理节点连接失败',
-  'node_progress': 'WARP 已连接 · 节点连接中',
-  'node_retry': 'WARP 已连接 · 节点重连中',
-  'node_failure_summary': 'WARP 成功 · 代理节点失败',
   'node_error': '本次 WARP 连接成功，但未能连接代理节点。请检查节点配置或更换节点。',
   'node_auth_error': '本次 WARP 连接成功，但代理节点认证失败。请检查节点的登录信息。',
   'node_certificate_error': '本次 WARP 连接成功，但代理节点证书验证失败。请检查节点配置。',
@@ -363,6 +358,7 @@ const kChainZhCn = <String, String>{
   'profile_in_use': '请先选择其他配置或清除已保存的选择，再删除此配置。',
   'stale_revision': '配置已发生变化，请刷新列表后重试。',
   'secure_storage_failed': '无法读取或写入已保存的配置。',
+  'invalid_syntax': '请检查小节标题，或使用“字段名 = 值”的格式。',
   'invalid_configuration': '配置无效或包含不支持的选项。',
   'looks_like_wireguard': '这看起来是 WireGuard 配置，请将出口来源切换为 WireGuard。',
   'looks_like_openvpn': '这看起来是 OpenVPN 配置，请将出口来源切换为 OpenVPN。',

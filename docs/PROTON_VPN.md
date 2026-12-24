@@ -29,13 +29,13 @@ Proton attempt runs alongside the other available sources. For a particular
 account, choose **Choose server → Temporary server → Proton VPN**. Pick a
 server or use **Automatic** across all countries available to that account.
 The helper always connects over temporary MASQUE, leaving the long-lived
-chain preference intact. Smart verifies the final WARP region. Manual mode
-shows the helper's observed country at setup and checks WARP connectivity.
+chain preference intact. Smart checks the final WARP region. Manual mode
+shows the helper's observed country at setup.
 
 在 [WARP 出口地区](WARP_EXIT_REGION.md)中，**Smart** 合并所有就绪账号的可用服务器，按逻辑服务器去重。
 Proton 同时只尝试一个节点，与其他可用来源并发。要指定账号，请选 **手动指定 → 辅助节点 → Proton VPN**。
 可指定服务器，或选“自动”在该账号可用的所有国家中选服。Proton 始终通过临时 MASQUE 连接，保留长期链式代理的选服偏好。
-Smart 核验最终 WARP 出口地区，手动模式显示辅助链实测地区，迁移后核验 WARP 连通性。
+Smart 核验最终 WARP 出口地区，手动模式显示辅助链实测地区。
 
 ## Prepare an account / 准备账号
 
@@ -60,6 +60,14 @@ Android、Windows 和 Linux。
    the application dialog. Passwords are used for authentication and are not
    saved. This implementation accepts Proton SRP v4 and passwords of 1–72 UTF-8
    bytes; other versions or longer passwords stop with an error.
+   Guest setup creates a Proton VPN guest account without an email address or
+   password. For either option, including signing in again, review the
+   [Proton Terms of Service](https://proton.me/legal/terms),
+   [Proton Privacy Policy](https://proton.me/legal/privacy) and
+   [Proton VPN Privacy Policy](https://protonvpn.com/privacy-policy).
+   Select the checkbox to enable **Continue** or **Agree and continue**.
+   Cancelling sends no sign-in or registration request. Routine connections
+   and session renewals do not prompt again.
 3. If requested, enter the six-digit **Authenticator code**. The implemented
    second factor is TOTP. Other required sign-in methods are reported as
    unsupported rather than silently skipped.
@@ -77,21 +85,26 @@ Android、Windows 和 Linux。
    server list. It does not issue a connection certificate yet. Repeating sign-in
    to the same Proton user updates the existing account. Legacy duplicates appear
    as one account, rather than several copies of the same server.
-6. Select the **Server** row under the account to search by server name, country
-   code or city. **Automatic** chooses an available server when connecting.
-   **Refresh list** in the account's menu updates the catalogue. Each logical
+6. Select the account. Its servers appear below, grouped by city: select a city
+   such as **CA · Toronto**, then a server in the menu that opens below it. Longer
+   lists can be searched by server name, country or city. **Automatic** chooses
+   an available server when connecting. **Refresh list** beside the heading or in
+   the account's menu updates the catalogue. Each logical
    server appears once; its multiple physical entrances do not create duplicate
    rows. The list includes available, compatible WireGuard UDP servers within
    the account's authorized tier, without the former 200-candidate truncation.
    On supporting Engines, choosing a server stages that account and server in
    the apply bar, including while connected. Use **Apply and reconnect** to
    switch; existing connections can be interrupted during replacement. The
-   current connection stays in use until Apply, and cancelling the picker or
+   current connection stays in use until Apply, and closing the menu or
    discarding the draft leaves it unchanged. Automatic is an explicit choice;
    it does not restore an older manual preference. Failed application keeps
    the requested choice visible for correction or retry and uses the existing
    connection protection/recovery behavior. Refresh, sign-in and account removal
    still require the account to be disconnected.
+   On **Home**, select the exit under the connection status, choose **Chain
+   proxy**, and open the **Server** row under the account to pick from the same
+   list by country or search. One tap applies it, and reconnects while connected.
 7. To connect, select a configured WARP account and a MASQUE mode that supports
    the WireGuard UDP exit; L4 TCP proxy mode cannot provide this exit. Select the
    Proton account, which also turns on chain proxy in the draft, and use **Apply
@@ -105,7 +118,10 @@ Android、Windows 和 Linux。
 
 准备 Proton 账号不要求 WARP 身份或已连接的 WARP。
 在“Proton 账号”下选择“以游客身份继续”或“登录 Proton”（已有账号后两者位于
-“添加账号”中），按提示输入密码、六位身份验证器验证码，
+“添加账号”中）。游客注册会创建 Proton VPN 游客账号，无需邮箱或密码。
+注册、登录或重新登录时，请查看 Proton 服务条款、隐私政策和 Proton VPN 隐私政策，
+勾选确认框后再继续。取消不会发起注册或登录请求。日常连接和会话续期无需重复确认。
+如有提示，请输入密码、六位身份验证器验证码，
 由本人完成官方窗口的拼图。Android 自动打开固定全屏验证窗口，右上角 **X** 或
 返回键会终止任务；Windows 和 Linux 点击“完成人机验证”，可用“取消”退出。窗口失败单独显示错误。
 挑战绑定本次任务、会话和当前挑战，最多五分钟、使用一次。12087 表示验证结果被拒，应用清除该结果，
@@ -130,12 +146,13 @@ Windows 和 Linux 的“以游客身份继续”自动使用固定的合成 Andr
 
 准备成功只保存账号、本地密钥和完整可用逻辑节点列表，不提前申请连接证书。
 相同 Proton 用户再次登录会更新已有账号；旧版本重复记录合并显示。
-点击账号下的“节点”行，可按名称、国家代码或城市搜索，或选择“自动”；
-账号菜单中的“刷新列表”更新目录。账号权限内、兼容且在线的 WireGuard UDP 逻辑节点完整保留，
+选中账号后，下方按城市列出节点：点击城市（如“CA · Toronto”），再从该行下方弹出的菜单选择节点；
+也可选择“自动选择”。列表较长时可按名称、国家或城市搜索。
+标题旁或账号菜单中的“刷新列表”更新目录。账号权限内、兼容且在线的 WireGuard UDP 逻辑节点完整保留，
 不再截断为 200 个候选，也不把同一节点的多个入口显示成多行。
 支持的新引擎允许连接中更换节点：选择节点会同时暂存该账号和节点，点击“应用并重新连接”后，
 通过现有保护流程切换 Proton 出口。切换可能中断已有连接；应用前继续使用当前节点，
-关闭节点列表或放弃草稿不会改变它。显式选择“自动”不会恢复旧的手动偏好；手动节点不可用
+关闭菜单或放弃草稿不会改变它。显式选择“自动”不会恢复旧的手动偏好；手动节点不可用
 则保留目标并报错，供重试或更换。刷新目录、重新登录和移除正在使用的账号仍须先断开。
 实际连接仍需配置 WARP 账号及支持 UDP 出口的 MASQUE 模式，L4 不支持此出口。
 选择账号（同时在草稿中启用链式代理）并应用后，连接时重新解析节点入口、公钥和 agent hostname，
@@ -230,8 +247,8 @@ profile，也不保证进程死亡后已清理。Android 不因触碰弹窗外�
 
 ## Refresh, cancel and remove / 续期、取消与移除
 
-Use **Refresh list** in the account's menu to update available servers when the
-account is disconnected. On supporting Engines, a server can be selected while
+Use **Refresh list** beside the server list or in the account's menu to update
+available servers when the account is disconnected. On supporting Engines, a server can be selected while
 connected; the existing connection stays active until **Apply and reconnect**
 is chosen. Reconnection can interrupt existing traffic. Selecting a server
 alone does not reconnect. The account row shows the running session's state,
@@ -254,7 +271,9 @@ fall back to a WARP-only exit.
 
 Connection errors name Proton separately from WARP. A temporarily restricted
 server stays in connecting with business traffic blocked; if it does not recover
-within the connection budget, choose another server or retry. Expired client
+within the connection budget, choose another server or retry. A server that never
+answers fails [after about 21 seconds](CONTINUOUS_CONNECTION.md#chosen-chain-node)
+in a new connection. Expired client
 certificates are renewed automatically. Revoked certificates or invalid
 signatures trigger one new tunnel key and a complete inner WireGuard restart.
 Repeated key recovery within five minutes stops with the original Proton error.
@@ -276,7 +295,7 @@ visible and retains the local handles for an explicit retry or local removal.
 Canceling unfinished setup also attempts to clean up its known sessions. These
 actions do not sign out other devices' Proton sessions.
 
-账号菜单中的“刷新列表”用于断开连接后更新节点目录。在支持的新引擎上，连接中也可以选择其他节点，当前连接会保持有效，直到点击“应用并重新连接”才切换（切换可能中断现有流量，仅选择节点不会触发重连）。账号行显示运行中会话的状态，连接失败不会显示为已连接。
+节点列表旁或账号菜单中的“刷新列表”用于断开连接后更新节点目录。在支持的新引擎上，连接中也可以选择其他节点，当前连接会保持有效，直到点击“应用并重新连接”才切换（切换可能中断现有流量，仅选择节点不会触发重连）。账号行显示运行中会话的状态，连接失败不会显示为已连接。
 
 游客设置或登录的启动回复丢失时，Usque 会查询一次当前任务，不重复提交登录请求。
 状态确认前暂停新的设置和账号变更；补查也失败时，点击“刷新状态”找回任务，

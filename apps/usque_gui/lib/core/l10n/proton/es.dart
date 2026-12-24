@@ -38,6 +38,16 @@ const kProtonEs = <String, String>{
   'connection_retry': 'Reintenta la conexión Proton o elige otro servidor.',
   'title': 'Proton VPN',
   'guest': 'Continuar como invitado',
+  'guest_explanation':
+      'Usque creará una cuenta de invitado de Proton VPN para ti. No necesitas correo electrónico ni contraseña.',
+  'independent_client':
+      'Proton AG ofrece Proton VPN. Usque es un cliente de terceros sin afiliación con Proton AG.',
+  'terms': 'Términos de servicio de Proton',
+  'privacy_policy': 'Política de privacidad de Proton',
+  'vpn_privacy': 'Política de privacidad de Proton VPN',
+  'consent':
+      'He leído y acepto los términos de servicio y la política de privacidad de Proton. También he leído la política de privacidad de Proton VPN.',
+  'agree_continue': 'Aceptar y continuar',
   'login': 'Iniciar sesión en Proton',
   'username': 'Nombre de usuario',
   'password': 'Contraseña',

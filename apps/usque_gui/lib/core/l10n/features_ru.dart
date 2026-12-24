@@ -35,6 +35,8 @@ const Map<String, String> kUiWorkflowRu = <String, String>{
   'discard_changes_body': 'Неприменённые правки будут потеряны.',
   'keep_editing': 'Продолжить редактирование',
   'discard_changes': 'Отменить изменения',
+  'listener_port_conflict':
+      '{protocol} уже использует порт {port} на этом адресе.',
   'invalid_port': 'Введите порт от 1 до 65535.',
   'listener_exposure':
       'Адреса прослушивателя открывают доступ из локальной сети',
@@ -499,9 +501,6 @@ const Map<String, String> kChainRu = <String, String>{
   'reconnecting_node': 'Переподключение к прокси-узлу',
   'warp_failed': 'Не удалось подключиться к WARP',
   'node_failed': 'Не удалось подключиться к прокси-узлу',
-  'node_progress': 'WARP подключён · Подключение к прокси-узлу',
-  'node_retry': 'WARP подключён · Переподключение к прокси-узлу',
-  'node_failure_summary': 'Подключение к WARP удалось · Ошибка прокси-узла',
   'node_error':
       'Удалось подключиться к WARP, но не к прокси-узлу. Проверьте настройки узла или выберите другой.',
   'node_auth_error':
@@ -535,6 +534,8 @@ const Map<String, String> kChainRu = <String, String>{
       'Конфигурация изменилась. Обновите список и повторите попытку.',
   'secure_storage_failed':
       'Не удалось прочитать или сохранить зашифрованную конфигурацию.',
+  'invalid_syntax':
+      'Проверьте заголовок раздела или используйте формат «ключ = значение».',
   'invalid_configuration':
       'Конфигурация недействительна или содержит неподдерживаемые параметры.',
   'looks_like_wireguard':

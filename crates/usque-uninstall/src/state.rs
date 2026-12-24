@@ -193,6 +193,7 @@ impl Outcome {
 pub fn error_hint_key(code: u32) -> &'static str {
     match code {
         5 | 1303 | 1310 | 1314 | 1402 | 1406 | 1925 => "error_permission_hint",
+        1611 => "uninstall_files_in_use",
         1618 => "error_busy_hint",
         13 | 1605 | 1612 | 1619 | 1620 | 1635 | 1636 | 1706 => "error_source_hint",
         112 | 1307 => "error_disk_hint",
@@ -443,6 +444,7 @@ pub struct Lifecycle {
     pub purge_started: bool,
     pub execution_started: bool,
     pub cancel_requested: bool,
+    pub application_close_failed: bool,
     msi_allows_cancel: bool,
     rollback_started: bool,
     recovery_failure: bool,
@@ -558,6 +560,7 @@ impl Lifecycle {
             3010 | 1641 => Outcome::RebootRequired,
             _ if self.purge_started => Outcome::DataMayBeDeleted,
             5 | 1925 => Outcome::PermissionDenied,
+            1602 if self.application_close_failed && !self.cancel_requested => Outcome::MsiFailed,
             1602 if !self.execution_started && !self.cancel_requested => Outcome::PermissionDenied,
             1602 => Outcome::Cancelled,
             _ if self.recovery_failure => Outcome::NetworkFailed,
@@ -703,6 +706,21 @@ mod tests {
         assert!(state.cancel_at_callback());
         state.common_data(2, 0);
         assert!(!state.cancel_at_callback());
+    }
+
+    #[test]
+    fn unsuccessful_automatic_close_is_not_a_declined_elevation() {
+        let mut state = Lifecycle {
+            application_close_failed: true,
+            ..Default::default()
+        };
+        assert_eq!(state.finish(1602), Outcome::MsiFailed);
+        assert_eq!(error_hint_key(1611), "uninstall_files_in_use");
+        state.user_declined_prompt();
+        assert_eq!(state.finish(1602), Outcome::Cancelled);
+        assert_eq!(state.finish(0), Outcome::Success);
+        state.purge_started = true;
+        assert_eq!(state.finish(1602), Outcome::DataMayBeDeleted);
     }
 
     #[test]

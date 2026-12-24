@@ -10,12 +10,12 @@ const Map<String, String> kKoCatalog = <String, String>{
   'zt_private_help':
       '이 계정에 사용할 사설 CIDR 또는 도메인 접미사와 사설 DNS IP를 한 줄에 하나씩 입력하세요. 비우면 꺼집니다. 공용 DNS로 재시도하지 않습니다.',
   'zt_private_requires':
-      'VPN, CONNECT-IP, Kill Switch 및 터널 DNS를 켜고 체인 프록시를 끄세요.',
+      'VPN, CONNECT-IP, Kill Switch를 켜고 DNS와 프록시 DNS가 모두 터널을 통하도록 설정한 뒤 체인 프록시를 끄세요.',
   'zt_mesh_status': '기기 IP · Cloudflare Mesh 연결 가능 여부 미확인',
   'warp_exit_ip': 'WARP 출구 IP 버전',
   'dual_stack': '듀얼 스택(IPv4 및 IPv6)',
   'warp_exit_ip_hint':
-      'WARP 출구에만 적용됩니다. 엔드포인트 IP 설정, 직접 연결 및 프록시 체인 출구는 변경되지 않습니다.',
+      'WARP 출구에만 적용됩니다. 엔드포인트 IP 설정, 직접 연결 및 체인 프록시 출구는 변경되지 않습니다.',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': '선택 사항',
   'warp_dns_plain': '일반 DNS',
@@ -33,6 +33,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'disable_quic_unsupported':
       '지금은 QUIC을 차단할 수 없습니다. Usque를 다시 시작하고, 그래도 안 되면 설정에서 업데이트를 확인하세요.',
   'technical_details': '기술 세부 정보',
+  'diag_skip_unobserved': '현재 세션에서 이 검사에 필요한 데이터를 가져올 수 없습니다.',
   'diag_skip_disconnected': '먼저 연결한 후 이 검사를 실행하세요.',
   'diag_skip_disabled': '이 기능은 꺼져 있습니다.',
   'diag_skip_unsupported': '이 기기에서는 이 검사를 사용할 수 없습니다.',
@@ -54,6 +55,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'tray_connect_profile': '현재 계정 연결',
   'tray_disconnect_profile': '현재 계정 연결 해제',
   'tray_disconnect_exit': '연결 해제 후 종료',
+  'notice_session_ended': '백그라운드 프로세스와 통신할 수 없어 연결이 끊겼습니다. 연결을 눌러 다시 시도하세요.',
   'notice_connection_interrupted': '연결이 끊겼습니다. Usque가 복구를 시도하고 있습니다.',
   'notice_connection_failed': 'Usque가 연결을 유지하지 못했습니다. 자세한 내용은 Usque를 여세요.',
   'notice_connection_restored': '연결이 복구되었습니다.',
@@ -444,6 +446,8 @@ const Map<String, String> kKoCatalog = <String, String>{
   'diag_summary_passed': '통과 {count}',
   'diag_summary_warnings': '경고 {count}',
   'diag_summary_failed': '실패 {count}',
+  'diag_physical_inferred':
+      '현재 연결을 바탕으로 네트워크 경로를 추정했습니다. 물리 네트워크 인터페이스를 직접 확인하지는 않았습니다. 연결이 정상이라면 조치가 필요 없습니다.',
   'diag_summary_skipped': '건너뜀 {count}',
   'diag_check_results': '검사 결과',
   'diag_check_results_empty': '진단을 시작하여 연결 문제를 확인하세요.',
@@ -672,6 +676,7 @@ const Map<String, String> kKoCatalog = <String, String>{
       'Cloudflare에서 위 리소스가 없음을 확인했습니다. 다시 확인해도 없으면 해당 기록을 삭제합니다.',
   'tunnelRemoveWarn': "이 호스트용으로 만든 Cloudflare 리소스를 삭제할까요? 공유만 중지하면 리소스가 유지됩니다.",
   'tunnelFailed': "공유할 수 없습니다. 설정과 네트워크를 확인하세요.",
+  'tunnelInvalid': '필수 항목과 형식을 확인하세요.',
   'tunnelSecret': "시스템 자격 증명 저장소에 저장됩니다. 다시 사용하려면 비워 두세요.",
   'tunnelTemporary': "한 번만 사용하고 저장하지 않습니다.",
   'tunnelOnline': "커넥터 온라인",
@@ -688,8 +693,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'tunnelOffline': "시작하지 않고 저장",
   'tunnelDelete': "호스트 삭제",
   'tunnelDeleteWarn': "이 기기에서 호스트와 저장된 토큰을 삭제할까요?",
-  'tunnelAddress': "정확한 호스트 이름",
-  'tunnelName': "호스트 이름",
-  'tunnelChecked': "검증된 구성 요소",
+  'tunnelAddress': '공개 호스트 이름',
+  'tunnelName': '이름',
   'tunnelUnknown': "이 버전의 Usque에서는 사용할 수 없음",
 };

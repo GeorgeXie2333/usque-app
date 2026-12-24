@@ -137,7 +137,7 @@ async fn protected_handoff_retires_the_previous_regions_sender() {
     }));
     target.apply_region_transport();
     let snapshot = service
-        .reconnect_protected_chain(&target, &CancellationToken::new())
+        .reconnect_protected_chain(&target, &CancellationToken::new(), false)
         .await
         .unwrap()
         .unwrap();

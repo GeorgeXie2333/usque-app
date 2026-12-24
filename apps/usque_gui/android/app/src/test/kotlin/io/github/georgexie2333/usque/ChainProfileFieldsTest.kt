@@ -86,6 +86,18 @@ class ChainProfileFieldsTest {
     }
 
     @Test
+    fun aCountryIsItsOwnSelectionAndNeverMatchesAnotherCountryOrServer() {
+        val gate = JSONObject().put("enabled", true).put("country", "JP")
+        val profile = JSONObject().put("vpn_gate", gate)
+        val japan = ChainProfileFields.selection(profile)
+        gate.put("country", "KR")
+        val korea = ChainProfileFields.selection(profile)
+        gate.remove("country")
+        gate.put("selection", JSONObject().put("server_id", "first").put("config_sha256", "a"))
+        assertEquals(3, setOf(japan, korea, ChainProfileFields.selection(profile)).size)
+    }
+
+    @Test
     fun importedExitWinsOverDormantLegacySwitch() {
         val profile = JSONObject().put("vpn_gate", JSONObject().put("enabled", true))
         assertTrue(ChainProfileFields.enabled(profile))

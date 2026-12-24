@@ -31,6 +31,17 @@ if ($binaries.Count -eq 0) {
     throw "No PE binaries were found below $resolvedRoot."
 }
 
+# Check the actual staged import tables, including plugins and delay loads.
+# The installer validates the Agent before first launch, and the uninstaller
+# can run from a directory containing only its own executable.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$hostArch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+$tools = & $vswhere -latest -products * -find "VC\Tools\MSVC\**\bin\Host$hostArch\$hostArch\dumpbin.exe"
+$dumpbin = $tools | Select-Object -First 1
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($dumpbin)) {
+    throw "Visual Studio dumpbin.exe is required to verify Windows dependencies."
+}
+
 foreach ($binary in $binaries) {
     $stream = [System.IO.File]::Open(
         $binary.FullName,
@@ -62,6 +73,16 @@ foreach ($binary in $binaries) {
         $reader.Dispose()
         $stream.Dispose()
     }
+
+    $imports = & $dumpbin /nologo /dependents $binary.FullName
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not read PE dependencies for $($binary.FullName)."
+    }
+    $externalCrt = $imports -match '^\s*(?:vcruntime|msvcp|msvcr|concrt|vcomp|vcamp|vccorlib)14\d\w*\.dll\s*$'
+    if ($externalCrt) {
+        throw "External Visual C++ runtime required by $($binary.Name): $($externalCrt -join ', ')"
+    }
 }
 
 Write-Output "PE_ARCHITECTURE_OK=$Architecture/$($binaries.Count)"
+Write-Output "PE_SELF_CONTAINED_CRT_OK=$($binaries.Count)"

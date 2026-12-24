@@ -118,6 +118,7 @@ class _ProxyDialogState extends State<_ProxyDialog> {
             tvTextField(
               key: const ValueKey('chain-proxy-host'),
               controller: _host,
+              textDirection: TextDirection.ltr,
               enabled: !_busy,
               autocorrect: false,
               enableSuggestions: false,
@@ -129,6 +130,7 @@ class _ProxyDialogState extends State<_ProxyDialog> {
             tvTextField(
               key: const ValueKey('chain-proxy-port'),
               controller: _port,
+              textDirection: TextDirection.ltr,
               enabled: !_busy,
               keyboardType: TextInputType.number,
               decoration: InputDecoration(labelText: s.get('port')),
@@ -210,6 +212,7 @@ class _ProxyDialogState extends State<_ProxyDialog> {
                   tvTextField(
                     key: const ValueKey('chain-proxy-dns'),
                     controller: _dns,
+                    textDirection: TextDirection.ltr,
                     enabled: !_busy,
                     maxLines: 3,
                     autocorrect: false,

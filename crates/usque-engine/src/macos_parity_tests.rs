@@ -99,7 +99,7 @@ async fn advertised_chain_import_reaches_encrypted_storage_and_connection_prepar
             chain_exit: Some(imported.selection()),
             ..Profile::default()
         };
-        let prepared = service.prepare_gate_selection(&profile).unwrap().unwrap();
+        let prepared = service.prepare_gate_node(&profile).unwrap().unwrap();
         assert_eq!(prepared.1.summary.as_ref().unwrap().id, imported.id);
         assert_eq!(prepared.1.summary.as_ref().unwrap().source, imported.source);
         let dto = usque_macos_runtime::credentials::ChainCredentials::from_prepared(
@@ -162,7 +162,7 @@ async fn warp_wireguard_effective_endpoint_survives_provider_secret_handoff() {
             chain_exit: Some(selection),
             ..Profile::default()
         };
-        let (server, prepared) = service.prepare_gate_selection(&profile).unwrap().unwrap();
+        let (server, prepared) = service.prepare_gate_node(&profile).unwrap().unwrap();
         let encoded = zeroize::Zeroizing::new(
             serde_json::to_vec(&ChainCredentials::from_prepared(&server, &prepared).unwrap())
                 .unwrap(),
@@ -232,7 +232,7 @@ async fn provider_handoff_rejects_unapproved_or_malformed_endpoint_changes() {
         let imported = ChainProfileStore::new(&service.profile_dir, service.chain_cipher.as_ref().unwrap().as_ref())
             .import(source, "Synthetic peer", ImportSecrets::new("[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAddress = 10.8.0.2/32\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nEndpoint = 192.0.2.7:51820\nAllowedIPs = 0.0.0.0/0\n".into())).unwrap();
         let (server, prepared) = service
-            .prepare_gate_selection(&Profile {
+            .prepare_gate_node(&Profile {
                 chain_exit: Some(imported.selection()),
                 ..Profile::default()
             })
@@ -258,8 +258,14 @@ async fn provider_handoff_rejects_unapproved_or_malformed_endpoint_changes() {
 }
 
 #[tokio::test]
-async fn vpn_gate_download_refuses_bootstrap_without_releasing_retained_protection() {
-    for owner in ["reservation", "active_provider", "proxy_recovery"] {
+async fn vpn_gate_blocks_direct_and_temporary_downloads_during_recovery() {
+    for owner in [
+        "reservation",
+        "active_provider",
+        "proxy_recovery",
+        "unverified_agent",
+        "failed_cleanup",
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let service = open_service(directory.path(), Arc::new(tests::MemoryVault::default()));
         let cleanup_pending = owner == "proxy_recovery";
@@ -272,6 +278,14 @@ async fn vpn_gate_download_refuses_bootstrap_without_releasing_retained_protecti
         if cleanup_pending {
             *service.macos_proxy_recovery_error.lock().await =
                 Some(macos_system_proxy::Error::RecoveryPending);
+        }
+        if owner == "unverified_agent" {
+            std::fs::create_dir(&service.macos_agent_install).unwrap();
+        }
+        if owner == "failed_cleanup" {
+            service
+                .disconnect_cleanup_failed
+                .store(true, Ordering::Release);
         }
         if owner == "active_provider" {
             let profile = service.config_snapshot().await.active_profile().unwrap();
@@ -296,10 +310,10 @@ async fn vpn_gate_download_refuses_bootstrap_without_releasing_retained_protecti
                 .expect("unverified physical bootstrap is refused");
             assert_eq!(
                 error.code,
-                if cleanup_pending {
-                    "SYSTEM_PROXY_RECOVERY_PENDING"
-                } else {
-                    "MACOS_WARP_CONNECTION_REQUIRED"
+                match owner {
+                    "proxy_recovery" => "SYSTEM_PROXY_RECOVERY_PENDING",
+                    "unverified_agent" | "failed_cleanup" => "MACOS_AGENT_RECOVERY_UNCONFIRMED",
+                    _ => "MACOS_WARP_CONNECTION_REQUIRED",
                 }
             );
             assert!(error.retryable);
@@ -322,84 +336,6 @@ async fn vpn_gate_download_refuses_bootstrap_without_releasing_retained_protecti
             "cached browsing remains local"
         );
     }
-}
-
-#[tokio::test]
-async fn vpn_gate_bootstrap_keeps_saved_chain_and_never_uses_direct_catalogue_access() {
-    let directory = tempfile::tempdir().unwrap();
-    // No account secrets: the asynchronous WARP preparation must fail before
-    // opening a socket. A direct catalogue fallback would instead do network IO.
-    let service = open_service(directory.path(), Arc::new(tests::MemoryVault::default()));
-    service.config.write().await.network.vpn_gate.enabled = true;
-    let before = serde_json::to_value(service.config_snapshot().await).unwrap();
-    service
-        .refresh_vpn_gate()
-        .await
-        .expect("temporary WARP bootstrap admitted");
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if service.gate_directory.progress().stage == usque_core::vpngate::DownloadStage::Failed
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("missing synthetic credentials fail without network fallback");
-    let progress = service.gate_directory.progress();
-    assert_eq!(progress.stage, usque_core::vpngate::DownloadStage::Failed);
-    assert!(
-        progress
-            .failures
-            .iter()
-            .any(|failure| failure.stage == usque_core::vpngate::DownloadStage::PreparingWarp)
-    );
-    assert!(progress.failures.iter().all(
-        |failure| failure.error == usque_core::vpngate::DirectoryError::Unavailable.to_string()
-    ));
-    assert_eq!(
-        serde_json::to_value(service.config_snapshot().await).unwrap(),
-        before
-    );
-    assert!(service.data_plane.lock().await.is_none());
-    assert!(service.macos_reserved.lock().await.is_none());
-}
-
-#[test]
-fn vpn_gate_retry_uses_connected_base_warp_when_the_final_exit_is_reconnecting() {
-    use usque_transport::{RuntimeHealth, RuntimePath};
-    let path = RuntimePath {
-        transport: usque_core::Transport::Http3,
-        endpoint_family: usque_core::AddressFamily::Ipv4,
-        ipv4_available: true,
-        ipv6_available: true,
-    };
-    let connected = RuntimeHealth::Connected {
-        path,
-        reconnect_count: 0,
-    };
-    let reconnecting = RuntimeHealth::Reconnecting {
-        last_path: path,
-        attempt: 1,
-        reconnect_count: 1,
-        reason: "synthetic exit recovery".into(),
-        failure: usque_core::TransportFailure::new(
-            usque_core::TransportFailureCode::H3ConnectionClosed,
-            usque_core::TransportStage::SocketConnect,
-        ),
-    };
-    assert!(
-        vpngate::admit_catalogue_warp(Some((reconnecting.clone(), connected.clone())), true)
-            .is_ok(),
-        "a blocked/reconnecting final exit retains its explicit base-WARP control path"
-    );
-    assert!(
-        vpngate::admit_catalogue_warp(Some((connected, reconnecting)), false).is_err(),
-        "a final-exit observation cannot authorize a disconnected WARP underlay"
-    );
-    assert!(vpngate::admit_catalogue_warp(None, false).is_ok());
-    assert!(vpngate::admit_catalogue_warp(None, true).is_err());
 }
 
 #[tokio::test]
@@ -495,10 +431,11 @@ async fn cached_vpn_gate_profile_prepares_and_handoffs_without_a_download() {
         vpn_gate: usque_core::vpngate::VpnGateSettings {
             enabled: true,
             selection: Some(selection),
+            country: None,
         },
         ..Default::default()
     };
-    let (server, prepared) = service.prepare_gate_selection(&profile).unwrap().unwrap();
+    let (server, prepared) = service.prepare_gate_node(&profile).unwrap().unwrap();
     let encoded = zeroize::Zeroizing::new(
         serde_json::to_vec(&ChainCredentials::from_prepared(&server, &prepared).unwrap()).unwrap(),
     );
@@ -653,7 +590,7 @@ async fn managed_proton_profile_uses_encrypted_account_and_dedicated_provider_cr
         chain_exit: Some(selection),
         ..Profile::default()
     };
-    let (server, prepared) = service.prepare_gate_selection(&profile).unwrap().unwrap();
+    let (server, prepared) = service.prepare_gate_node(&profile).unwrap().unwrap();
     assert!(prepared.proton.is_some());
     let encoded = zeroize::Zeroizing::new(
         serde_json::to_vec(&ChainCredentials::from_prepared(&server, &prepared).unwrap()).unwrap(),

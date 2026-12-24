@@ -30,6 +30,7 @@ const Map<String, String> kUiWorkflowTh = <String, String>{
   'discard_changes_body': 'การแก้ไขที่ยังไม่ได้ใช้จะหายไป',
   'keep_editing': 'แก้ไขต่อ',
   'discard_changes': 'ละทิ้งการเปลี่ยนแปลง',
+  'listener_port_conflict': '{protocol} ใช้พอร์ต {port} ในที่อยู่นี้อยู่แล้ว',
   'invalid_port': 'กรอกพอร์ตระหว่าง 1 ถึง 65535',
   'listener_exposure': 'ที่อยู่ตัวรับฟังอนุญาตให้เข้าถึงจากเครือข่ายภายใน',
   'invalid_ipv4': 'กรอกที่อยู่ IPv4 ที่ถูกต้อง เช่น 127.0.0.1',
@@ -461,10 +462,6 @@ const Map<String, String> kChainTh = <String, String>{
   'reconnecting_node': 'กำลังเชื่อมต่อกับโหนดพร็อกซีอีกครั้ง',
   'warp_failed': 'เชื่อมต่อกับ WARP ไม่สำเร็จ',
   'node_failed': 'เชื่อมต่อกับโหนดพร็อกซีไม่สำเร็จ',
-  'node_progress': 'เชื่อมต่อ WARP แล้ว · กำลังเชื่อมต่อกับโหนดพร็อกซี',
-  'node_retry': 'เชื่อมต่อ WARP แล้ว · กำลังเชื่อมต่อกับโหนดพร็อกซีอีกครั้ง',
-  'node_failure_summary':
-      'เชื่อมต่อ WARP สำเร็จ · เชื่อมต่อโหนดพร็อกซีไม่สำเร็จ',
   'node_error':
       'เชื่อมต่อกับ WARP สำเร็จ แต่เชื่อมต่อกับโหนดพร็อกซีไม่ได้ ตรวจสอบการตั้งค่าโหนดหรือเลือกโหนดอื่น',
   'node_auth_error':
@@ -495,6 +492,7 @@ const Map<String, String> kChainTh = <String, String>{
       'เลือกการกำหนดค่าอื่นหรือล้างการเลือกที่บันทึกไว้ก่อนลบรายการนี้',
   'stale_revision': 'การกำหนดค่าเปลี่ยนแล้ว รีเฟรชรายการแล้วลองอีกครั้ง',
   'secure_storage_failed': 'อ่านหรือบันทึกการกำหนดค่าที่เข้ารหัสไม่ได้',
+  'invalid_syntax': 'ตรวจสอบส่วนหัวหรือใช้รูปแบบ “คีย์ = ค่า”',
   'invalid_configuration': 'การกำหนดค่าไม่ถูกต้องหรือมีตัวเลือกที่ไม่รองรับ',
   'looks_like_wireguard':
       'ดูเหมือนการกำหนดค่า WireGuard ให้เปลี่ยนแหล่งทางออกเป็น WireGuard',

@@ -1,5 +1,6 @@
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/core/usque_theme.dart';
 import 'package:usque/models/app_models.dart';
+import 'package:usque/screens/chain_proxy_screen.dart';
 import 'package:usque/screens/exit_region_screen.dart';
 import 'package:usque/screens/shell_screen.dart';
 import 'package:usque/services/engine_client.dart';
@@ -22,10 +24,62 @@ const _capabilities = EngineCapabilities(
   networkSettingsApplication: true,
   automaticEndpoints: true,
   vpnGateTcp: true,
+  vpnGateCountry: true,
+  vpnGatePoolFavorites: true,
+  chainProfileImport: true,
+  chainWireguard: true,
+  chainProtonVpn: true,
+  protonServerSwitching: true,
+);
+const _node = VpnGateServer(
+  id: 'v1:node',
+  ip: '203.0.113.7',
+  hostname: 'public-vpn-7',
+  configSha256: 'sha',
+  countryCode: 'JP',
+  countryName: 'Japan',
+  protocol: 'tcp',
 );
 
 /// A fixed public inventory. No helper is contacted and nothing is refreshed.
-class _RegionGoldenEngine extends WorkflowEngine implements VpnGateClient {
+class _RegionGoldenEngine extends WorkflowEngine
+    implements VpnGateClient, ChainProfileClient, ProtonVpnClient {
+  static const _servers = [
+    ('us1', 'US-FREE#12', 'US', 'New York'),
+    ('us2', 'US-FREE#31', 'US', 'Los Angeles'),
+    ('jp1', 'JP-FREE#3', 'JP', 'Tokyo'),
+    ('jp2', 'JP-FREE#8', 'JP', 'Osaka'),
+    ('jp3', 'JP-FREE#21', 'JP', 'Tokyo'),
+    ('de1', 'DE-FREE#5', 'DE', 'Frankfurt'),
+  ];
+
+  @override
+  Future<ProtonVpnResult> protonVpn(
+    Map<String, Object?> command, {
+    Uint8List? sensitiveInput,
+  }) async => ProtonVpnResult(
+    metadata: {
+      if (command['action'] == 'servers') ...{
+        'server_total': _servers.length,
+        'server_revision': 'r1',
+        'server_offset': 0,
+        'servers': [
+          for (final (id, name, country, city) in _servers)
+            {'id': id, 'name': name, 'country': country, 'city': city},
+        ],
+      } else
+        'profiles': [
+          {
+            'id': 'proton',
+            'name': 'Personal',
+            'server_id': 'jp2',
+            'node_name': 'JP-FREE#8',
+            'server_count': _servers.length,
+          },
+        ],
+    },
+  );
+
   @override
   Future<VpnGateDirectory> listVpnGate({
     String? countryCode,
@@ -45,6 +99,7 @@ class _RegionGoldenEngine extends WorkflowEngine implements VpnGateClient {
     ],
     // Fresh enough that opening the picker never starts a refresh.
     fetchedAt: DateTime.now(),
+    sourceFetchedAt: DateTime.now(),
     refreshStage: 'complete',
   );
 
@@ -57,10 +112,66 @@ class _RegionGoldenEngine extends WorkflowEngine implements VpnGateClient {
       throw StateError('Golden fixtures never prepare a node.');
 
   @override
+  Future<List<ChainConfigurationFile>> pickChainConfigurations() async =>
+      throw StateError('Golden fixtures never open a file picker.');
+
+  @override
+  Future<ChainProfileResult> chainProfile(Map<String, Object?> request) async =>
+      const ChainProfileResult(
+        profiles: [
+          ChainProfileSummary(
+            id: 'proton',
+            revision: 'r1',
+            editRevision: 'e1',
+            name: 'Personal',
+            source: ChainSource.protonVpn,
+            protocol: 'wireguard',
+            host: '192.0.2.1',
+            port: 443,
+          ),
+          ChainProfileSummary(
+            id: 'wireguard',
+            revision: 'r1',
+            editRevision: 'e1',
+            name: 'Office',
+            source: ChainSource.wireguardCustom,
+            protocol: 'wireguard',
+            host: '192.0.2.2',
+            port: 51820,
+          ),
+        ],
+      );
+
+  @override
   Future<EngineCapabilities?> getCapabilities() async => _capabilities;
 }
 
-enum _Scene { homeVerified, homeSearchingPhone, picker, editor }
+enum _Scene {
+  homeVerified,
+  homeSearchingPhone,
+  picker,
+  pickerPhone,
+  pickerDefaultPhone,
+  confirm,
+  confirmPhone,
+  editor,
+  chainHome,
+  chainConnectingPhone,
+  chainFailedPhone,
+  chainPicker,
+  chainPickerPhone,
+  chainCountries,
+  protonServers,
+  protonServersPhone;
+
+  /// Uses a VPN Gate country instead of a WARP exit region.
+  bool get chain => index >= chainHome.index;
+
+  /// The first country choice, which starts from the default exit.
+  bool get confirms => this == confirm || this == confirmPhone;
+  bool get startsDefault => confirms || this == pickerDefaultPhone;
+  bool get proton => this == protonServers || this == protonServersPhone;
+}
 
 typedef _Fixture = ({
   String name,
@@ -97,6 +208,38 @@ const List<_Fixture> _fixtures = [
     platform: TargetPlatform.linux,
   ),
   (
+    name: 'exit_region_picker_en_phone',
+    scene: _Scene.pickerPhone,
+    size: Size(390, 844),
+    dark: false,
+    locale: LocalePreference.english,
+    platform: TargetPlatform.android,
+  ),
+  (
+    name: 'exit_region_picker_default_zh_phone',
+    scene: _Scene.pickerDefaultPhone,
+    size: Size(390, 844),
+    dark: false,
+    locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.android,
+  ),
+  (
+    name: 'exit_region_confirm_en_dark',
+    scene: _Scene.confirm,
+    size: Size(1100, 900),
+    dark: true,
+    locale: LocalePreference.english,
+    platform: TargetPlatform.linux,
+  ),
+  (
+    name: 'exit_region_confirm_zh_phone',
+    scene: _Scene.confirmPhone,
+    size: Size(390, 844),
+    dark: false,
+    locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.android,
+  ),
+  (
     name: 'exit_region_editor_en_light',
     scene: _Scene.editor,
     size: Size(1100, 900),
@@ -104,7 +247,84 @@ const List<_Fixture> _fixtures = [
     locale: LocalePreference.english,
     platform: TargetPlatform.linux,
   ),
+  (
+    name: 'exit_chain_home_connected_zh_light',
+    scene: _Scene.chainHome,
+    size: Size(1100, 760),
+    dark: false,
+    locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.linux,
+  ),
+  (
+    name: 'exit_chain_home_connecting_zh_phone',
+    scene: _Scene.chainConnectingPhone,
+    size: Size(390, 844),
+    dark: true,
+    locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.android,
+  ),
+  (
+    name: 'exit_chain_home_failed_en_phone',
+    scene: _Scene.chainFailedPhone,
+    size: Size(390, 844),
+    dark: false,
+    locale: LocalePreference.english,
+    platform: TargetPlatform.android,
+  ),
+  (
+    name: 'exit_chain_picker_en_light',
+    scene: _Scene.chainPicker,
+    size: Size(1100, 900),
+    dark: false,
+    locale: LocalePreference.english,
+    platform: TargetPlatform.linux,
+  ),
+  (
+    name: 'exit_chain_picker_zh_phone',
+    scene: _Scene.chainPickerPhone,
+    size: Size(390, 844),
+    dark: true,
+    locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.android,
+  ),
+  (
+    name: 'exit_chain_countries_zh_dark',
+    scene: _Scene.chainCountries,
+    size: Size(1100, 900),
+    dark: true,
+    locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.linux,
+  ),
+  (
+    name: 'exit_chain_proton_servers_en_light',
+    scene: _Scene.protonServers,
+    size: Size(1100, 900),
+    dark: false,
+    locale: LocalePreference.english,
+    platform: TargetPlatform.linux,
+  ),
+  (
+    name: 'exit_chain_proton_servers_zh_phone',
+    scene: _Scene.protonServersPhone,
+    size: Size(390, 844),
+    dark: true,
+    locale: LocalePreference.simplifiedChinese,
+    platform: TargetPlatform.android,
+  ),
 ];
+
+const _chainConnected = EngineSnapshot(
+  phase: ConnectionPhase.connected,
+  transport: 'h3',
+  addressFamily: 'IPv4',
+  exit: ExitInfo(country: 'Japan', countryCode: 'JP', ipv4: '203.0.113.7'),
+  vpnGate: VpnGateStatus(
+    stage: 'connected',
+    server: _node,
+    warpStage: 'connected',
+  ),
+  chainExit: ChainExitStatus(stage: 'connected', warpStage: 'connected'),
+);
 
 const _verified = EngineSnapshot(
   phase: ConnectionPhase.connected,
@@ -141,9 +361,11 @@ Widget _host(AppController app, _Fixture fixture, GlobalKey boundary) {
         data: MediaQuery.of(context).copyWith(disableAnimations: true),
         child: child!,
       ),
-      home: fixture.scene == _Scene.editor
-          ? ExitRegionScreen(controller: app)
-          : ShellScreen(controller: app),
+      home: switch (fixture.scene) {
+        _Scene.editor => ExitRegionScreen(controller: app),
+        _Scene.chainCountries => ChainProxyScreen(controller: app),
+        _ => ShellScreen(controller: app),
+      },
     ),
   );
 }
@@ -152,7 +374,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final supportedHost = Platform.isLinux && Abi.current() == Abi.linuxX64;
   group(
-    'WARP exit region exact goldens',
+    'exit exact goldens',
     () {
       setUpAll(loadLinuxGoldenFonts);
       for (final fixture in _fixtures) {
@@ -165,11 +387,22 @@ void main() {
             addTearDown(tester.view.resetDevicePixelRatio);
             addTearDown(tester.view.resetPhysicalSize);
             const region = ExitRegionSettings(country: 'JP');
+            UsqueProfile configured(UsqueProfile profile) => fixture.scene.chain
+                ? profile.copyWith(
+                    vpnGate: const VpnGateSettings(
+                      enabled: true,
+                      country: 'JP',
+                    ),
+                    chainExit: const ChainExitSettings(
+                      enabled: true,
+                      source: ChainSource.vpnGate,
+                    ),
+                  )
+                : profile.copyWith(exitRegion: region);
             final engine = _RegionGoldenEngine();
-            engine.storedProfiles = [
-              for (final profile in engine.storedProfiles)
-                profile.copyWith(exitRegion: region),
-            ];
+            engine.storedProfiles = engine.storedProfiles
+                .map(configured)
+                .toList();
             final app = AppController(engine)
               ..localePreference = fixture.locale
               ..section = AppSection.home;
@@ -180,7 +413,7 @@ void main() {
             final boundary = GlobalKey();
             await tester.pumpWidget(_host(app, fixture, boundary));
             await tester.pumpAndSettle();
-            app.sharedNetwork = app.sharedNetwork.copyWith(exitRegion: region);
+            app.sharedNetwork = configured(app.sharedNetwork);
             if (fixture.scene == _Scene.picker) {
               // A verified United States exit becomes a recent choice.
               app.sharedNetwork = app.sharedNetwork.copyWith(
@@ -202,7 +435,9 @@ void main() {
               );
             }
             app.snapshot = switch (fixture.scene) {
-              _Scene.homeVerified || _Scene.editor => _verified,
+              _Scene.homeVerified ||
+              _Scene.pickerPhone ||
+              _Scene.editor => _verified,
               _Scene.homeSearchingPhone => const EngineSnapshot(
                 phase: ConnectionPhase.connectingH3,
                 region: RegionStatus(
@@ -213,8 +448,50 @@ void main() {
                   sources: ['ipv6', 'vpngate'],
                 ),
               ),
-              _Scene.picker => const EngineSnapshot(),
+              _Scene.chainHome ||
+              _Scene.chainPicker ||
+              _Scene.chainPickerPhone ||
+              _Scene.protonServers ||
+              _Scene.protonServersPhone => _chainConnected,
+              _Scene.chainConnectingPhone => const EngineSnapshot(
+                phase: ConnectionPhase.connectingH3,
+                vpnGate: VpnGateStatus(
+                  stage: 'negotiating',
+                  server: _node,
+                  warpStage: 'connected',
+                ),
+                chainExit: ChainExitStatus(
+                  stage: 'negotiating',
+                  warpStage: 'connected',
+                  attemptCount: 2,
+                  candidateCount: 8,
+                ),
+              ),
+              _Scene.chainFailedPhone => const EngineSnapshot(
+                phase: ConnectionPhase.error,
+                errorCode: 'PACKET_RECEIVE_FAILED',
+                errorRetryable: true,
+                vpnGate: VpnGateStatus(stage: 'error', failure: 'no_nodes'),
+                chainExit: ChainExitStatus(
+                  stage: 'error',
+                  failure: 'no_nodes',
+                  failureSource: 'proxy_node',
+                ),
+              ),
+              _Scene.picker ||
+              _Scene.pickerDefaultPhone ||
+              _Scene.confirm ||
+              _Scene.confirmPhone ||
+              _Scene.chainCountries => const EngineSnapshot(),
             };
+            if (fixture.scene.startsDefault) {
+              app.sharedNetwork = app.sharedNetwork.copyWith(
+                exitRegion: const ExitRegionSettings(
+                  country: 'JP',
+                  enabled: false,
+                ),
+              );
+            }
             await tester.pumpWidget(_host(app, fixture, boundary));
             await tester.runAsync(() async {
               final context = tester.element(find.byType(MaterialApp));
@@ -241,7 +518,55 @@ void main() {
               );
               await tester.pumpAndSettle();
               expect(
-                find.byKey(const ValueKey('region-recent-US')),
+                find.byKey(const ValueKey('exit-recent-US')),
+                findsOneWidget,
+              );
+            }
+            if (fixture.scene == _Scene.chainPicker ||
+                fixture.scene == _Scene.chainPickerPhone ||
+                fixture.scene.proton) {
+              await tester.tap(
+                find.byKey(const ValueKey('home-exit-location')),
+              );
+              await tester.pumpAndSettle();
+              // The picker opens on the side in use.
+              expect(
+                find.byKey(const ValueKey('exit-chain-wireguard')),
+                findsOneWidget,
+              );
+            }
+            if (fixture.scene.proton) {
+              await tester.tap(
+                find.byKey(const ValueKey('exit-proton-servers-proton')),
+              );
+              await tester.pumpAndSettle();
+              expect(
+                find.byKey(const ValueKey('exit-proton-server-jp2')),
+                findsOneWidget,
+              );
+            }
+            if (fixture.scene == _Scene.pickerPhone ||
+                fixture.scene == _Scene.pickerDefaultPhone) {
+              // The note says whether a choice reconnects right away.
+              await tester.tap(
+                find.byKey(const ValueKey('home-exit-location')),
+              );
+              await tester.pumpAndSettle();
+              expect(find.byType(BottomSheet), findsOneWidget);
+              expect(
+                find.byKey(const ValueKey('exit-picker-note')),
+                findsOneWidget,
+              );
+            }
+            if (fixture.scene.confirms) {
+              await tester.tap(
+                find.byKey(const ValueKey('home-exit-location')),
+              );
+              await tester.pumpAndSettle();
+              await tester.tap(find.byKey(const ValueKey('exit-region-US')));
+              await tester.pumpAndSettle();
+              expect(
+                find.byKey(const ValueKey('region-explainer-details')),
                 findsOneWidget,
               );
             }

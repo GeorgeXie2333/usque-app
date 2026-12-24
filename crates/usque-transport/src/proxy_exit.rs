@@ -80,6 +80,7 @@ impl ProxyDialer {
                 GateStage::ConnectingServer,
             );
             s.current_profile = prepared.summary.clone();
+            s.current_node = None;
             s.attempting_endpoint = Some(config.endpoint.clone());
             s.attempt_count = 1;
             s.candidate_count = 1;

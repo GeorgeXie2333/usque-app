@@ -59,6 +59,7 @@ impl ExitRegionSettings {
             VpnGateSettings {
                 enabled: true,
                 selection: Some(node.clone()),
+                country: None,
             }
             .validate()
             .map_err(|_| ConfigError::InvalidExitRegion)?;
@@ -114,6 +115,7 @@ impl Profile {
         helper.vpn_gate = VpnGateSettings {
             enabled: region.node.is_some(),
             selection: region.node.clone(),
+            country: None,
         };
         Some(helper)
     }

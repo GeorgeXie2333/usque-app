@@ -22,6 +22,7 @@ class UsqueDialog extends StatelessWidget {
     this.width = 480,
     this.danger = false,
     this.scrollable = true,
+    this.scrollTitle = false,
     super.key,
   });
 
@@ -39,6 +40,9 @@ class UsqueDialog extends StatelessWidget {
 
   final bool scrollable;
 
+  /// Keep tall headings in the scroll area when the keyboard reduces space.
+  final bool scrollTitle;
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
@@ -46,6 +50,7 @@ class UsqueDialog extends StatelessWidget {
     final Color accent = danger ? tokens.danger : theme.colorScheme.primary;
 
     return AlertDialog(
+      scrollable: scrollTitle,
       titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
       contentPadding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
       actionsPadding: const EdgeInsets.fromLTRB(16, 24, 16, 16),
@@ -78,7 +83,9 @@ class UsqueDialog extends StatelessWidget {
       ),
       content: SizedBox(
         width: width,
-        child: scrollable ? SingleChildScrollView(child: content) : content,
+        child: scrollable && !scrollTitle
+            ? SingleChildScrollView(child: content)
+            : content,
       ),
       actions: actions,
     );

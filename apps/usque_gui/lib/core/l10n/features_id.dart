@@ -34,6 +34,8 @@ const Map<String, String> kUiWorkflowId = <String, String>{
   'discard_changes_body': 'Suntingan yang belum diterapkan akan hilang.',
   'keep_editing': 'Lanjutkan mengedit',
   'discard_changes': 'Buang perubahan',
+  'listener_port_conflict':
+      '{protocol} sudah menggunakan port {port} di alamat ini.',
   'invalid_port': 'Masukkan port dari 1 sampai 65535.',
   'listener_exposure': 'Alamat pendengar mengizinkan akses LAN',
   'invalid_ipv4': 'Masukkan alamat IPv4 yang valid, misalnya 127.0.0.1.',
@@ -485,10 +487,6 @@ const Map<String, String> kChainId = <String, String>{
   'reconnecting_node': 'Menghubungkan ulang ke simpul proksi',
   'warp_failed': 'Gagal terhubung ke WARP',
   'node_failed': 'Gagal terhubung ke simpul proksi',
-  'node_progress': 'WARP terhubung · Menghubungkan ke simpul proksi',
-  'node_retry': 'WARP terhubung · Menghubungkan ulang ke simpul proksi',
-  'node_failure_summary':
-      'Koneksi WARP berhasil · Koneksi ke simpul proksi gagal',
   'node_error':
       'Koneksi ke WARP berhasil, tetapi koneksi ke simpul proksi gagal. Periksa pengaturan simpul atau pilih simpul lain.',
   'node_auth_error':
@@ -521,6 +519,7 @@ const Map<String, String> kChainId = <String, String>{
   'stale_revision': 'Konfigurasi berubah. Segarkan daftar, lalu coba lagi.',
   'secure_storage_failed':
       'Konfigurasi tersimpan tidak dapat dibaca atau ditulis.',
+  'invalid_syntax': 'Periksa judul bagian atau gunakan “kunci = nilai”.',
   'invalid_configuration':
       'Konfigurasi tidak valid atau berisi opsi yang tidak didukung.',
   'looks_like_wireguard':

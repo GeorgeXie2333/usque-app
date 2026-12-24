@@ -104,7 +104,7 @@ impl ControlService {
             let mut target = applied.clone();
             target.apply_region_transport();
             let cancellation = self.gate_startup_cancel.lock().await.clone();
-            let snapshot = Box::pin(self.reconnect_protected_chain(&target, &cancellation))
+            let snapshot = Box::pin(self.reconnect_protected_chain(&target, &cancellation, false))
                 .await?
                 .ok_or_else(|| {
                     ControlServiceError::InvalidRequest(
@@ -315,7 +315,17 @@ impl ControlService {
                 ControlServiceError::InvalidRequest("a connected session is required".into())
             })?;
         active.runtime.update_traffic_policy(profile.disable_quic)?;
-        if let Err(error) = active.runtime.publish_routing_update(prepared) {
+        if let Err(error) = active
+            .runtime
+            .publish_routing_update(
+                prepared,
+                #[cfg(windows)]
+                &active.profile,
+                #[cfg(windows)]
+                profile,
+            )
+            .await
+        {
             let _ = active
                 .runtime
                 .update_traffic_policy(active.profile.disable_quic);

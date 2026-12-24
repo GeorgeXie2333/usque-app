@@ -287,6 +287,27 @@ pub fn protection_transaction(resources: &Resources, exclusions: &[IpNet]) -> Va
             ],
         ));
     }
+    // Resolver routes can be absent during preparation, replacement and
+    // recovery. Never let a private tunnel resolver (e.g. fd00::1) escape
+    // through a LAN or split exclusion. TUN, loopback and exact Agent socket
+    // leases have already been handled above, including physical DIRECT DNS.
+    if !exclusions.is_empty() {
+        for protocol in ["udp", "tcp"] {
+            for port in [53, 853] {
+                commands.push(rule(
+                    table,
+                    "output",
+                    vec![
+                        matches(
+                            json!({"payload":{"protocol":protocol,"field":"dport"}}),
+                            json!(port),
+                        ),
+                        json!({"drop":null}),
+                    ],
+                ));
+            }
+        }
+    }
     for network in exclusions {
         let protocol = if network.addr().is_ipv4() {
             "ip"
@@ -621,6 +642,39 @@ mod tests {
         let mut missing = valid;
         missing["nftables"].as_array_mut().unwrap().pop();
         assert!(validate_policy(&missing, &resources, &[], &[]).is_err());
+    }
+
+    #[test]
+    fn dns_guard_precedes_lan_and_split_exclusions_but_follows_socket_leases() {
+        let resources = Resources::for_operation(uuid::Uuid::new_v4());
+        let exclusions = ["fc00::/7".parse().unwrap(), "10.0.0.0/8".parse().unwrap()];
+        let batch = protection_transaction(&resources, &exclusions);
+        let expressions: Vec<_> = batch["nftables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|op| op["add"]["rule"]["expr"].as_array())
+            .collect();
+        let lease = expressions
+            .iter()
+            .position(|expr| expr[0]["jump"]["target"] == "egress")
+            .unwrap();
+        let lan = expressions
+            .iter()
+            .position(|expr| expr[0]["match"]["left"]["payload"]["field"] == "daddr")
+            .unwrap();
+        for protocol in ["udp", "tcp"] {
+            for port in [53, 853] {
+                assert!(expressions[lease + 1..lan].iter().any(|expr| {
+                    expr[0]
+                        == matches(
+                            json!({"payload":{"protocol":protocol,"field":"dport"}}),
+                            json!(port),
+                        )
+                        && expr[1] == json!({"drop":null})
+                }));
+            }
+        }
     }
 
     #[test]

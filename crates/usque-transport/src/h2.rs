@@ -1720,12 +1720,20 @@ impl TransportError {
                     return failure.failure();
                 }
                 let (code, stage) = match reason {
-                    GateFailure::Transport => (Code::PacketReceiveFailed, Stage::PacketReceive),
+                    GateFailure::Transport | GateFailure::Unreachable => {
+                        (Code::PacketReceiveFailed, Stage::PacketReceive)
+                    }
+                    GateFailure::DirectoryUnavailable => {
+                        (Code::PacketReceiveFailed, Stage::TunnelStartup)
+                    }
                     GateFailure::Authentication => {
                         (Code::AuthenticationFailed, Stage::TlsHandshake)
                     }
                     GateFailure::Certificate => (Code::EndpointPinMismatch, Stage::TlsHandshake),
-                    GateFailure::Configuration | GateFailure::Protocol | GateFailure::Cleanup => {
+                    GateFailure::Cleanup => {
+                        (Code::PlatformRecoveryPending, Stage::PlatformRecovery)
+                    }
+                    GateFailure::Configuration | GateFailure::Protocol | GateFailure::NoNodes => {
                         (Code::ConfigurationInvalid, Stage::TunnelStartup)
                     }
                     GateFailure::AddressChanged => {
@@ -1736,7 +1744,13 @@ impl TransportError {
                 let mut failure = TransportFailure::new(code, stage);
                 failure.retryable = reason.retryable();
                 failure.fallback_allowed = false;
-                return failure;
+                return match reason {
+                    GateFailure::NoNodes => failure.with_sanitized_detail("vpn_gate_no_nodes"),
+                    GateFailure::DirectoryUnavailable => {
+                        failure.with_sanitized_detail("vpn_gate_directory_unavailable")
+                    }
+                    _ => failure,
+                };
             }
             Self::L4(failure) | Self::UnderlayFailure(failure) => return failure.as_ref().clone(),
             Self::InvalidIdentity | Self::InvalidPrivateKey | Self::InvalidEndpointPin => {
@@ -1861,6 +1875,20 @@ mod tests {
     use crate::socket::{DirectEgressLease, SocketHandle};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
     use usque_core::MasqueKeyPair;
+
+    #[test]
+    fn pending_chain_cleanup_is_terminal_and_does_not_blame_the_profile() {
+        use usque_core::vpngate::GateFailure;
+        use usque_core::{TransportFailureCode as Code, TransportStage as Stage};
+
+        let pending = TransportError::VpnGate(GateFailure::Cleanup).failure(None, None);
+        assert_eq!(pending.code, Code::PlatformRecoveryPending);
+        assert_eq!(pending.stage, Stage::PlatformRecovery);
+        assert!(!pending.retryable && !pending.fallback_allowed);
+        let invalid = TransportError::VpnGate(GateFailure::Configuration).failure(None, None);
+        assert_eq!(invalid.code, Code::ConfigurationInvalid);
+        assert!(!invalid.retryable);
+    }
 
     struct TargetLeaseProtector {
         endpoint: SocketAddr,

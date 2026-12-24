@@ -31,6 +31,7 @@ usque-platform = { path = "../usque-platform" }
 windows-sys.workspace = true
 
 [build-dependencies]
+cc = "1.4.0"
 serde_json.workspace = true
 winresource.workspace = true
 

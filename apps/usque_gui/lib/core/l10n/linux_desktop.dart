@@ -497,15 +497,15 @@ const kLinuxDesktopCatalogs = <String, Map<String, String>>{
   },
   'de': {
     'linux_ostree_hint':
-        'Stellen Sie das geprüfte Usque-RPM mit rpm-ostree bereit und starten Sie das System neu. Der Dienst kann hier nicht per AppImage installiert werden.',
+        'Stelle das geprüfte Usque-RPM mit rpm-ostree bereit und starte das System neu. Der Dienst kann hier nicht per AppImage installiert werden.',
     'linux_service_runtime_missing':
-        'Das Laufzeitverzeichnis fehlt. Prüfen Sie, ob der Hintergrunddienst gestartet wurde.',
+        'Das Laufzeitverzeichnis fehlt. Prüfe, ob der Hintergrunddienst gestartet wurde.',
     'linux_service_socket_missing':
-        'Der Dienst-Socket fehlt. Prüfen Sie den Status des Hintergrunddienstes.',
+        'Der Dienst-Socket fehlt. Prüfe den Status des Hintergrunddienstes.',
     'linux_service_not_listening':
         'Der Hintergrunddienst nimmt keine Verbindungen an.',
     'linux_service_handshake':
-        'Der Handshake mit dem Dienst ist fehlgeschlagen. Starten Sie Usque neu und prüfen Sie, ob die Versionen übereinstimmen.',
+        'Der Handshake mit dem Dienst ist fehlgeschlagen. Starte Usque neu und prüfe, ob die Versionen übereinstimmen.',
     'diag_fail_LINUX_PLATFORM_FAILED':
         "Die Linux-Netzwerkeinrichtung ist fehlgeschlagen. Exportiere ein Diagnosepaket, um den fehlgeschlagenen Schritt zu sehen.",
     'linux_platform_failed':

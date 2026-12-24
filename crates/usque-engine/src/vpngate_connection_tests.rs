@@ -93,6 +93,7 @@ async fn udp_gate_nodes_are_listed_and_rejected_only_in_l4_proxy_mode() {
                 vpn_gate: usque_core::vpngate::VpnGateSettings {
                     enabled: true,
                     selection: Some(selection.clone()),
+                    country: None,
                 },
                 ..Default::default()
             };
@@ -104,7 +105,7 @@ async fn udp_gate_nodes_are_listed_and_rejected_only_in_l4_proxy_mode() {
                 None,
             );
             assert_eq!(saved.is_err(), rejected, "{udp} {data_plane:?}");
-            match service.prepare_gate_selection(&profile) {
+            match service.prepare_gate_node(&profile) {
                 Ok(Some((_, prepared))) => {
                     assert!(!rejected);
                     assert_eq!(prepared.protocol.requires_udp(), udp);
@@ -117,6 +118,59 @@ async fn udp_gate_nodes_are_listed_and_rejected_only_in_l4_proxy_mode() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_country_is_saved_and_prepared_without_a_downloaded_list_or_a_pinned_node() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = ControlService::open_with_vault(
+        ConfigStore::new(directory.path().join("config.json")),
+        Arc::new(crate::tests::MemoryVault::default()),
+    )
+    .unwrap();
+    let mut profile = service.config_snapshot().await.active_profile().unwrap();
+    profile.vpn_gate = usque_core::vpngate::VpnGateSettings {
+        enabled: true,
+        selection: None,
+        country: Some("JP".into()),
+    };
+    profile.chain_exit = Some(usque_core::chain_exit::ChainExitSettings {
+        enabled: true,
+        source: usque_core::chain_exit::ChainSource::VpnGate,
+        ..Default::default()
+    });
+    let wire = crate::vpngate::settings_to_proto(&profile.vpn_gate);
+    assert_eq!(wire.country_code, "JP");
+    assert_eq!(
+        crate::vpngate::settings_from_proto(Some(wire.clone())).unwrap(),
+        profile.vpn_gate
+    );
+    // An ambiguous request is rejected instead of silently preferring one.
+    assert!(
+        crate::vpngate::settings_from_proto(Some(usque_ipc::v1::VpnGateSettings {
+            server_id: format!("v1:{}", "0".repeat(64)),
+            config_sha256: "1".repeat(64),
+            ..wire
+        }))
+        .is_err()
+    );
+    service.upsert_profile(profile.clone()).await.unwrap();
+    assert_eq!(
+        service.config_snapshot().await.network.vpn_gate,
+        profile.vpn_gate
+    );
+    assert!(!service.cache_dir.join("vpngate").exists());
+    let Some(usque_transport::GateSelection::Country(country)) =
+        service.prepare_gate_selection(&profile).unwrap()
+    else {
+        panic!("a country has no fixed node")
+    };
+    assert_eq!(country.target.country, "JP");
+    assert_eq!(country.target.data_plane, profile.data_plane);
+    // A custom exit ignores the remembered country.
+    profile.chain_exit = None;
+    profile.vpn_gate.enabled = false;
+    assert!(service.prepare_gate_selection(&profile).unwrap().is_none());
 }
 
 async fn failed_gate_session() -> (tempfile::TempDir, ControlService, Profile, Vec<Selection>) {
@@ -231,6 +285,265 @@ async fn gate_supervisor_disconnects_the_failed_chain_without_an_in_place_retry(
         service.gate_status.borrow().warp_stage.as_deref(),
         Some("disconnected")
     );
+}
+
+/// A connected session that uses any node of a country.
+async fn country_session() -> (tempfile::TempDir, ControlService, Profile) {
+    let directory = tempfile::tempdir().unwrap();
+    let service = ControlService::open_with_vault(
+        ConfigStore::new(directory.path().join("config.json")),
+        Arc::new(crate::tests::MemoryVault::default()),
+    )
+    .unwrap();
+    let mut profile = service.config_snapshot().await.active_profile().unwrap();
+    profile.vpn_gate = usque_core::vpngate::VpnGateSettings {
+        enabled: true,
+        selection: None,
+        country: Some("JP".into()),
+    };
+    service
+        .install_test_session(profile.clone(), false, 0)
+        .await
+        .unwrap();
+    with_harness(&service, |runtime| {
+        runtime.gate_status.stage = GateStage::Connected;
+        runtime.gate_status.warp_stage = Some("connected".into());
+    })
+    .await;
+    assert_eq!(
+        service.status_snapshot().await.phase,
+        ConnectionPhase::Connected
+    );
+    (directory, service, profile)
+}
+
+async fn with_harness<T>(
+    service: &ControlService,
+    read: impl FnOnce(&mut active_runtime::HarnessRuntime) -> T,
+) -> T {
+    let mut active = service.data_plane.lock().await;
+    let ActiveRuntime::Harness(runtime) = &mut active.as_mut().unwrap().runtime else {
+        panic!("memory runtime")
+    };
+    read(runtime)
+}
+
+async fn lose_node(service: &ControlService, source: usque_core::vpngate::GateFailureSource) {
+    with_harness(service, |runtime| {
+        runtime
+            .gate_status
+            .mark_error(GateFailure::Transport, Some(source));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_lost_country_node_is_replaced_without_ending_the_session() {
+    use usque_core::vpngate::GateFailureSource;
+    let (_directory, service, profile) = country_session().await;
+    let (generation, stop_requested) = {
+        let active = service.data_plane.lock().await;
+        let active = active.as_ref().unwrap();
+        let ActiveRuntime::Harness(runtime) = &active.runtime else {
+            panic!("memory runtime")
+        };
+        (active.session_generation, runtime.stop_requested.clone())
+    };
+    lose_node(&service, GateFailureSource::ProxyNode).await;
+    // The interruption is a switch in progress, not a failed connection.
+    assert_eq!(
+        service.status_snapshot().await.phase,
+        ConnectionPhase::Reconnecting
+    );
+    let status = service.gate_status.borrow().clone();
+    assert_eq!(status.stage, GateStage::Reconnecting);
+    assert!(status.failure.is_none() && status.network.is_none());
+
+    service.ensure_gate_supervisor().await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while with_harness(&service, |runtime| runtime.gate_replace_count).await == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let _mutation = service.mutation_lock.lock().await;
+    assert_eq!(
+        service.status_snapshot().await.phase,
+        ConnectionPhase::Connected
+    );
+    assert_eq!(service.gate_status.borrow().stage, GateStage::Connected);
+    // WARP is the same session, but the exit belongs to a new one.
+    assert!(!stop_requested.is_cancelled());
+    let active = service.data_plane.lock().await;
+    let active = active.as_ref().unwrap();
+    assert_ne!(active.session_generation, generation);
+    assert_eq!(active.profile.vpn_gate, profile.vpn_gate);
+    let settings = service.settings.lock().await;
+    assert_eq!(
+        settings.session_id.as_deref(),
+        Some(active.session_generation.to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn only_a_lost_country_node_is_replaced() {
+    use usque_core::vpngate::GateFailureSource;
+    for (source, reason) in [
+        (GateFailureSource::Warp, GateFailure::Transport),
+        (GateFailureSource::Local, GateFailure::Transport),
+        (GateFailureSource::ProxyNode, GateFailure::Cleanup),
+        (GateFailureSource::ProxyNode, GateFailure::NoNodes),
+    ] {
+        let (_directory, service, _) = country_session().await;
+        with_harness(&service, |runtime| {
+            runtime.gate_status.mark_error(reason, Some(source));
+        })
+        .await;
+        let _mutation = service.mutation_lock.lock().await;
+        service
+            .replace_lost_country_node(&mut Default::default())
+            .await;
+        assert_eq!(
+            with_harness(&service, |runtime| runtime.gate_replace_count).await,
+            0,
+            "{source:?} {reason:?}"
+        );
+        assert_eq!(
+            service.status_snapshot().await.phase,
+            ConnectionPhase::Error
+        );
+    }
+    // A fixed node has no substitute, whoever lost it.
+    let (_directory, service, _, _) = failed_gate_session().await;
+    lose_node(&service, GateFailureSource::ProxyNode).await;
+    let _mutation = service.mutation_lock.lock().await;
+    service
+        .replace_lost_country_node(&mut Default::default())
+        .await;
+    assert_eq!(
+        with_harness(&service, |runtime| runtime.gate_replace_count).await,
+        0
+    );
+}
+
+/// Replacing the node of a Linux system VPN blocks the whole device until one
+/// connects, which only the Kill Switch allows.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_system_vpn_without_the_kill_switch_ends_instead_of_staying_blocked() {
+    use usque_core::vpngate::GateFailureSource;
+    for kill_switch in [false, true] {
+        let (_directory, service, _) = country_session().await;
+        with_harness(&service, |runtime| runtime.vpn = true).await;
+        {
+            let mut active = service.data_plane.lock().await;
+            let profile = &mut active.as_mut().unwrap().profile;
+            profile.frontends.tunnel = true;
+            profile.kill_switch = kill_switch;
+        }
+        lose_node(&service, GateFailureSource::ProxyNode).await;
+        let lost = service
+            .data_plane
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .lost_country_node();
+        assert_eq!(lost, kill_switch);
+        if !kill_switch {
+            service
+                .replace_lost_country_node(&mut Default::default())
+                .await;
+            assert_eq!(
+                with_harness(&service, |runtime| runtime.gate_replace_count).await,
+                0
+            );
+            service.stop_failed_gate_locked().await.unwrap();
+            assert!(service.data_plane.lock().await.is_none());
+            assert_eq!(
+                service.status_snapshot().await.phase,
+                ConnectionPhase::Error
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_country_without_a_working_replacement_ends_like_any_failed_chain() {
+    use usque_core::vpngate::GateFailureSource;
+    let (_directory, service, _) = country_session().await;
+    let stopped = with_harness(&service, |runtime| {
+        runtime.fail_gate_replace = Some(GateFailure::Transport);
+        runtime.stopped.clone()
+    })
+    .await;
+    lose_node(&service, GateFailureSource::ProxyNode).await;
+    let _mutation = service.mutation_lock.lock().await;
+    service
+        .replace_lost_country_node(&mut Default::default())
+        .await;
+    assert!(service.data_plane.lock().await.is_none());
+    service.await_disconnect_cleanup().await.unwrap();
+    assert!(stopped.is_cancelled());
+    assert_eq!(
+        service.status_snapshot().await.phase,
+        ConnectionPhase::Error
+    );
+}
+
+#[tokio::test]
+async fn nodes_that_keep_dropping_end_after_one_round() {
+    use usque_core::vpngate::{GateFailureSource, country::MAX_ATTEMPTS};
+    let (_directory, service, _) = country_session().await;
+    let _mutation = service.mutation_lock.lock().await;
+    let mut switches = Default::default();
+    for attempt in 1..=MAX_ATTEMPTS + 1 {
+        lose_node(&service, GateFailureSource::ProxyNode).await;
+        service.replace_lost_country_node(&mut switches).await;
+        assert_eq!(
+            with_harness(&service, |runtime| runtime.gate_replace_count).await as usize,
+            attempt.min(MAX_ATTEMPTS)
+        );
+    }
+    service.stop_failed_gate_locked().await.unwrap();
+    assert!(service.data_plane.lock().await.is_none());
+    service.await_disconnect_cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn disconnect_wins_over_a_running_node_switch() {
+    use usque_core::vpngate::GateFailureSource;
+    let (_directory, service, _) = country_session().await;
+    // Every accepted connection owns a live stop signal.
+    service.gate_connection_request().await;
+    let stopped = with_harness(&service, |runtime| {
+        runtime.hold_gate_replace = true;
+        runtime.stopped.clone()
+    })
+    .await;
+    lose_node(&service, GateFailureSource::ProxyNode).await;
+    service.ensure_gate_supervisor().await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        // The switch owns the lifecycle while it dials.
+        while service.data_plane.lock().await.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(service.mutation_lock.try_lock().is_err());
+        service.disconnect().await.unwrap();
+        service.await_disconnect_cleanup().await.unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(stopped.is_cancelled());
+    assert!(service.data_plane.lock().await.is_none());
+    assert_eq!(
+        service.status_snapshot().await.phase,
+        ConnectionPhase::Disconnected
+    );
+    // The stopped request stays stopped for the supervisor as well.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(service.data_plane.lock().await.is_none());
 }
 
 #[tokio::test]
@@ -495,7 +808,8 @@ async fn live_saved_vpngate_handshake_without_tun() {
         Arc::new(GeoDirectPolicy::disabled()),
         VpnGateStart {
             continuous: false,
-            selected: Some(selected),
+            recovering: false,
+            selected: Some(selected.into()),
             status: None,
             cancellation,
             deadline: None,

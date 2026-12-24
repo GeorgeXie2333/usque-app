@@ -10,6 +10,8 @@ import 'ui_workflow_test.dart' show workflowHost;
 
 class _HostEngine extends EndpointEngine implements TunnelHostClient {
   Completer<Map<String, Object?>>? pendingList;
+  Object? listError;
+  Object? saveError;
   final hostCalls = <String>[];
   final host = <String, Object?>{
     'id': 'host-1',
@@ -36,6 +38,7 @@ class _HostEngine extends EndpointEngine implements TunnelHostClient {
     hostCalls.add(command['action']! as String);
     switch (command['action']) {
       case 'list':
+        if (listError case final error?) throw error;
         if (pendingList != null) return pendingList!.future;
         return {
           'hosts': [
@@ -47,7 +50,11 @@ class _HostEngine extends EndpointEngine implements TunnelHostClient {
           ],
           'installed': true,
           'active': 0,
+          'epoch': 'fresh',
         };
+      case 'save':
+        if (saveError case final error?) throw error;
+        return {};
       case 'review':
         expect(command['purpose'], 'start');
         return {'draft': host, 'approval': 'receipt', 'sha256': 'abc'};
@@ -142,4 +149,101 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('only a missing feature blames the version', (tester) async {
+    final engine = _HostEngine();
+    final app = await screen(tester, engine);
+    for (final (error, message) in [
+      (
+        const EngineException('TUNNEL_UNAVAILABLE', ''),
+        app.strings.get('tunnelUnknown'),
+      ),
+      (
+        const EngineException('ENGINE_REQUEST_TIMEOUT', ''),
+        app.strings.get('operation_timeout'),
+      ),
+      (
+        const EngineException('TUNNEL_STORAGE_FAILED', ''),
+        '${app.strings.get('tunnelFailed')} (TUNNEL_STORAGE_FAILED)',
+      ),
+    ]) {
+      engine.listError = error;
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          dark: false,
+          scale: 1,
+          home: TunnelHostsScreen(key: ValueKey(error.code), controller: app),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget, reason: error.code);
+    }
+  });
+  testWidgets('the editor names its fields and explains invalid input', (
+    tester,
+  ) async {
+    final engine = _HostEngine();
+    final app = await screen(tester, engine);
+    final s = app.strings;
+    await tester.pumpWidget(
+      workflowHost(
+        app,
+        dark: false,
+        scale: 1,
+        home: TunnelHostsScreen(controller: app),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(s.get('edit')));
+    await tester.pumpAndSettle();
+    expect(find.text(s.get('tunnelName')), findsOneWidget);
+    expect(find.text(s.get('tunnelAddress')), findsOneWidget);
+
+    final save = find.text(s.get('tunnelOffline'));
+    Future<void> submit() async {
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.enterText(find.widgetWithText(TextField, 'Docs'), '');
+    await submit();
+    expect(find.text(s.get('tunnelInvalid')), findsOneWidget);
+    expect(engine.hostCalls, isNot(contains('save')));
+
+    await tester.enterText(find.byType(TextField).first, 'Docs');
+    for (final (code, key) in [
+      ('TUNNEL_INVALID_DRAFT', 'tunnelInvalid'),
+      ('TUNNEL_STORAGE_FAILED', 'tunnelFailed'),
+    ]) {
+      engine.saveError = EngineException(code, '');
+      await submit();
+      expect(find.text('${s.get(key)} ($code)'), findsOneWidget);
+    }
+  });
+  testWidgets('the existing tunnel line is shown only while it applies', (
+    tester,
+  ) async {
+    final engine = _HostEngine();
+    final app = await screen(tester, engine);
+    await tester.pumpWidget(
+      workflowHost(
+        app,
+        dark: false,
+        scale: 1,
+        home: TunnelHostsScreen(controller: app),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(app.strings.get('tunnelHost')));
+    await tester.pumpAndSettle();
+    final managed = find.text(app.strings.get('tunnelManaged'));
+    final existing = find.text(app.strings.get('tunnelExisting'));
+    expect(existing, findsOneWidget);
+    await tester.ensureVisible(managed);
+    await tester.tap(managed);
+    await tester.pumpAndSettle();
+    expect(managed, findsOneWidget);
+    expect(existing, findsNothing);
+  });
 }

@@ -38,6 +38,16 @@ const kProtonFa = <String, String>{
       'اتصال Proton را دوباره امتحان کنید یا سرور دیگری انتخاب کنید.',
   'title': 'Proton VPN',
   'guest': 'ادامه به‌عنوان مهمان',
+  'guest_explanation':
+      'Usque برای شما یک حساب مهمان Proton VPN می‌سازد. به نشانی ایمیل یا گذرواژه نیازی نیست.',
+  'independent_client':
+      'Proton AG سرویس Proton VPN را ارائه می‌دهد. Usque یک برنامهٔ شخص ثالث است و وابستگی‌ای به Proton AG ندارد.',
+  'terms': 'شرایط استفاده از خدمات Proton',
+  'privacy_policy': 'سیاست حفظ حریم خصوصی Proton',
+  'vpn_privacy': 'سیاست حفظ حریم خصوصی Proton VPN',
+  'consent':
+      'شرایط استفاده از خدمات و سیاست حفظ حریم خصوصی Proton را خوانده‌ام و می‌پذیرم. سیاست حفظ حریم خصوصی Proton VPN را نیز خوانده‌ام.',
+  'agree_continue': 'پذیرش و ادامه',
   'login': 'ورود به Proton',
   'username': 'نام کاربری',
   'password': 'گذرواژه',

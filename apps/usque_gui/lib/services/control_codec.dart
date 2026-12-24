@@ -196,7 +196,8 @@ class ControlCodec {
         (ControlPayloadWriter()
               ..boolean(1, profile.vpnGate.enabled)
               ..string(2, profile.vpnGate.serverId)
-              ..string(3, profile.vpnGate.configSha256))
+              ..string(3, profile.vpnGate.configSha256)
+              ..string(4, profile.vpnGate.country))
             .takeBytes(),
       );
     }
@@ -909,6 +910,7 @@ Map<String, Object?> _decodeVpnGate(_ProtoReader reader, String kind) {
       1: ('enabled', 'b'),
       2: ('server_id', 's'),
       3: ('config_sha256', 's'),
+      4: ('country_code', 's'),
     },
     'server': {
       1: ('id', 's'),
@@ -2265,6 +2267,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var protonServerSwitching = false;
   var connectionScenarios = false;
   var vpnGateEpochRequests = false;
+  var vpnGateCountry = false;
   var vpnGatePoolFavorites = false;
   final congestionAlgorithms = <CongestionControlAlgorithm>[];
   final tlsFingerprints = <TlsFingerprint>[];
@@ -2339,6 +2342,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         connectionScenarios = reader.varint(field) != 0;
       case 55:
         vpnGateEpochRequests = reader.varint(field) != 0;
+      case 74:
+        vpnGateCountry = reader.varint(field) != 0;
       case 47:
         liveAdsRules = reader.varint(field) != 0;
       case 48:
@@ -2466,6 +2471,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     protonServerSwitching: protonServerSwitching,
     connectionScenarios: connectionScenarios,
     vpnGateEpochRequests: vpnGateEpochRequests,
+    vpnGateCountry: vpnGateCountry,
     chainOpenvpnMultiEndpoint: chainOpenvpnMultiEndpoint,
     vpnGatePoolFavorites: vpnGatePoolFavorites,
     h3CongestionControlAlgorithms: List.unmodifiable(congestionAlgorithms),

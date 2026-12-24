@@ -78,7 +78,8 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
 
     pub async fn may_exit_idle(&self) -> bool {
         let journal = self.journal.lock().await;
-        !self.device_lease_attached()
+        !self.policy_unconfirmed()
+            && !self.device_lease_attached()
             && (journal.is_fully_clean()
                 || (journal.phase == RecoveryPhase::Clean && self.device_retirement_deferred()))
     }
@@ -130,6 +131,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
     ) -> Result<DeviceLeaseKey, CoordinatorError> {
         validate_caller(caller)?;
         let journal = self.journal.lock().await;
+        self.verify_clean_policy(&journal).await?;
         let replacement_takeover = journal.replacement.as_ref().is_some_and(|replacement| {
             replacement.pending() && replacement.owner_sid == caller.user_sid
         }) && !self.packet_session_attached()
@@ -217,6 +219,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         if journal.phase != RecoveryPhase::Clean {
             return Err(CoordinatorError::RecoveryRequired(journal.phase));
         }
+        self.verify_clean_policy(&journal).await?;
         if let Some(device) = &journal.device {
             if device.state != DeviceState::Idle
                 || device.agent_instance != self.agent_instance
@@ -369,6 +372,7 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         &self,
         journal: &mut RecoveryJournal,
     ) -> Result<DeviceRetirement, CoordinatorError> {
+        self.verify_clean_policy(journal).await?;
         if self.device_retirement_deferred() {
             return Ok(DeviceRetirement::Deferred);
         }

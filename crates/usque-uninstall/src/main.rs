@@ -6,6 +6,7 @@ fn main() {
         matches!(argument.as_str(), "--dry-run" | "--quiet")
             || argument.starts_with("--stage-quiet=")
             || argument.starts_with("--verify-quiet=")
+            || argument.starts_with("--msi-")
     });
     let code = match usque_uninstall::run(arguments) {
         Ok(code) => code,

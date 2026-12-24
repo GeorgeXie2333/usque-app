@@ -161,8 +161,8 @@ pub(super) fn network(
         &cancel,
     )?;
     let (health, rx) = tokio::sync::watch::channel(RuntimeHealth::Connected {
-        path: RuntimePath {
-            transport: Transport::Http3,
+        path: crate::RuntimePath {
+            transport: usque_core::Transport::Http3,
             endpoint_family: AddressFamily::Ipv4,
             ipv4_available: true,
             ipv6_available: true,

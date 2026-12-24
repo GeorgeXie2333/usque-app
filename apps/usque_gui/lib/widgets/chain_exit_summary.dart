@@ -5,11 +5,13 @@ import 'package:flutter/material.dart';
 import '../core/app_strings.dart';
 import '../core/chain_exit_presentation.dart';
 import '../core/chain_strings.dart';
+import '../core/country_strings.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
 import 'controller_selector.dart';
 import 'country_flag.dart';
+import 'proton_vpn_panel.dart' show loadCachedProtonServers, savedProtonServer;
 
 typedef _SummaryInputs = ({
   bool active,
@@ -21,18 +23,23 @@ typedef _SummaryInputs = ({
 
 /// Builds a chain proxy summary and, while [section] is visible, resolves the
 /// saved choice once per selection or library change: the VPN Gate node from
-/// the local catalogue, or the configuration name from the local library.
-/// Neither read refreshes, probes or touches the network.
+/// the local catalogue, or the configuration name from the local library and,
+/// for Proton, the chosen server from its saved list. None of these reads
+/// refreshes, probes or touches the network.
 class ChainExitSummaryBuilder extends StatelessWidget {
   const ChainExitSummaryBuilder({
     required this.controller,
     required this.section,
     required this.builder,
+    this.planned = false,
     super.key,
   });
 
   final AppController controller;
   final AppSection section;
+
+  /// See [ChainExitPresentation.of].
+  final bool planned;
   final Widget Function(BuildContext context, ChainExitPresentation view)
   builder;
 
@@ -55,6 +62,7 @@ class ChainExitSummaryBuilder extends StatelessWidget {
         view: ChainExitPresentation.of(
           profile: profile,
           snapshot: app.snapshot,
+          planned: planned,
         ),
       );
     },
@@ -146,6 +154,8 @@ class _SavedSelectionState extends State<_SavedSelection> {
     // Session metadata can still contain the name from before a library edit.
     // Keep displaying it live, but resolve the saved name after disconnect.
     if (selection.server == null && key == _invalidatedLiveKey) return;
+    // Where Automatic went says nothing about where it goes next.
+    if (view.source == ChainSource.protonVpn) return;
     final saved = switch (selection.server) {
       final server? => server.matches(profile.vpnGate),
       null =>
@@ -179,6 +189,12 @@ class _SavedSelectionState extends State<_SavedSelection> {
             break;
           }
         }
+        if (id != null &&
+            found != null &&
+            profile.chainSource == ChainSource.protonVpn) {
+          // Without its server the account is still named.
+          found = await _protonServer(app, profile, id, found) ?? found;
+        }
       }
     } catch (_) {
       // A missing catalogue or library keeps the summary readable without a
@@ -190,6 +206,34 @@ class _SavedSelectionState extends State<_SavedSelection> {
       _resolved = found;
       if (_invalidatedLiveKey == key) _invalidatedLiveKey = null;
     });
+  }
+
+  static Future<ChainSelection?> _protonServer(
+    AppController app,
+    UsqueProfile profile,
+    String id,
+    ChainSelection account,
+  ) async {
+    try {
+      final server =
+          profile.chainExit?.protonServerId ??
+          await savedProtonServer(app, id) ??
+          '';
+      if (server.isEmpty) {
+        return ChainSelection(name: account.name, automatic: true);
+      }
+      final nodes = await loadCachedProtonServers(app, id, serverId: server);
+      final node = chainNodeLocation(nodes.singleOrNull);
+      return node == null
+          ? null
+          : ChainSelection(
+              name: account.name,
+              country: node.country,
+              city: node.city,
+            );
+    } on Object {
+      return null;
+    }
   }
 
   @override
@@ -231,7 +275,9 @@ class ChainSelectionText extends StatelessWidget {
     ];
     if (selection != null) {
       if (spans.isNotEmpty) spans.add(const TextSpan(text: ' · '));
-      if (selection.server case final server?) {
+      final server = selection.server;
+      final code = server?.countryCode ?? selection.country;
+      if (server != null || code != null && selection.name == null) {
         spans
           ..add(
             WidgetSpan(
@@ -239,14 +285,17 @@ class ChainSelectionText extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsetsDirectional.only(end: 6),
                 // Sized to the text line so the flag never changes its height.
-                child: CountryFlag(
-                  countryCode: server.countryCode,
-                  size: const Size(20, 15),
-                ),
+                child: CountryFlag(countryCode: code, size: const Size(20, 15)),
               ),
             ),
           )
-          ..add(TextSpan(text: '${server.countryCode ?? '—'} · ${server.ip}'));
+          ..add(
+            TextSpan(
+              text: server == null
+                  ? strings.countryName(code)
+                  : '${code ?? '—'} · ${server.ip}',
+            ),
+          );
       } else {
         spans.add(TextSpan(text: selection.name ?? selection.id ?? ''));
       }

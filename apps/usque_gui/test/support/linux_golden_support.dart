@@ -6,9 +6,9 @@ import 'package:usque/core/usque_theme.dart';
 const _fallbackFonts = <String, Map<String, String>>{
   'Noto Sans CJK SC': {
     'NotoSansCJKsc-Regular.subset.otf':
-        'abed9a301e0ef81bbf86183182419aab5a555f62b55bfd9e9d8a5222831705bf',
+        '31fb45bbcf92e92c416044559ffb8226e569dc5b7c6fbcc126377d10a53457c2',
     'NotoSansCJKsc-Bold.subset.otf':
-        'c99cadd17ff6606f65295fab3387b5d3b12fc3636d565e5576dfa769be89a00d',
+        '8d9c223a6e1041d07e16d373647a5c15ba66b15dbe5f263a9debc60a6cd6a2bc',
   },
   'Noto Naskh Arabic': {
     'NotoNaskhArabic-Regular.ttf':

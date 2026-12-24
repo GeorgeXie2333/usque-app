@@ -287,7 +287,11 @@ try {
     }
 
     $secureProperties = @($propertyMap.SecureCustomProperties -split ";")
-    foreach ($secureProperty in @("INSTALLFOLDER", "USQUE_REMOVE_USER_DATA")) {
+    if ($propertyMap.ContainsKey("USQUE_USER_ACTION_ID") -or
+        ($propertyMap.MsiHiddenProperties -split ";") -notcontains "USQUE_USER_ACTION_ID") {
+        throw "User-action transaction ID must be hidden and have no default."
+    }
+    foreach ($secureProperty in @("INSTALLFOLDER", "USQUE_REMOVE_USER_DATA", "USQUE_USER_ACTION_ID")) {
         if ($secureProperties -notcontains $secureProperty) {
             throw "$secureProperty must be listed in SecureCustomProperties."
         }
@@ -641,10 +645,10 @@ try {
             -Columns @("Action", "Type", "Source", "Target")) `
         "PurgeUserData CustomAction"
     Assert-Equal $purgeAction.Type "1042" "current-user purge custom action type"
-    Assert-Equal $purgeAction.Source "UsqueEngineExecutable" "current-user purge executable"
+    Assert-Equal $purgeAction.Source "UsqueUninstallExecutable" "current-user purge executable"
     Assert-Equal `
         $purgeAction.Target `
-        '--config "[LocalAppDataFolder]Usque\config.json" --purge-user-data --preferences-directory "[AppDataFolder]io.github.georgexie2333\Usque"' `
+        '--msi-purge-user-data=[UserSID]:[USQUE_USER_ACTION_ID]' `
         "current-user purge command"
 
     $startupAction = Assert-OneRow `
@@ -655,8 +659,8 @@ try {
         "RemoveUserStartupRegistration CustomAction"
     # 1106 = 1042 plus msidbCustomActionTypeContinue: startup cleanup is best effort.
     Assert-Equal $startupAction.Type "1106" "current-user startup cleanup custom action type"
-    Assert-Equal $startupAction.Source "UsqueGuiExecutable" "current-user startup cleanup executable"
-    Assert-Equal $startupAction.Target "--remove-startup" "current-user startup cleanup command"
+    Assert-Equal $startupAction.Source "UsqueUninstallExecutable" "current-user startup cleanup executable"
+    Assert-Equal $startupAction.Target "--msi-remove-startup=[UserSID]:[USQUE_USER_ACTION_ID]" "current-user startup cleanup command"
 
     $emergencyAction = Assert-OneRow `
     (Invoke-MsiQuery `

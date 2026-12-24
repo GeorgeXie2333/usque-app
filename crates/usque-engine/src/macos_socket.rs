@@ -4,7 +4,10 @@ use async_trait::async_trait;
 use std::{
     io,
     net::{SocketAddr, UdpSocket},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::watch;
 use usque_ipc::agent_v1::{self as p, macos_agent_request::Operation};
@@ -17,6 +20,7 @@ use usque_transport::{
 pub struct MacSocketProtector {
     agent: MacAgentClient,
     dial_queue: Arc<tokio::sync::Mutex<()>>,
+    committed: AtomicBool,
     fence: p::MacosFence,
     physical: watch::Sender<PhysicalNetworkSnapshot>,
     dns: Vec<SocketAddr>,
@@ -70,7 +74,11 @@ impl MacSocketProtector {
             .await
             .map_err(|e| e.to_string())
     }
+    pub(super) fn mark_committed(&self) {
+        self.committed.store(true, Ordering::Release);
+    }
     pub fn invalidate(&self) {
+        self.committed.store(false, Ordering::Release);
         self.physical.send_replace(PhysicalNetworkSnapshot {
             generation: self.fence.network.saturating_add(1),
             availability: PhysicalNetworkAvailability::Offline,
@@ -102,6 +110,7 @@ impl MacSocketProtector {
         Ok(Arc::new(Self {
             agent,
             dial_queue: Arc::default(),
+            committed: AtomicBool::new(false),
             fence,
             physical,
             dns,
@@ -196,6 +205,11 @@ impl MacSocketProtector {
         let admission = self.dial_queue.clone().lock_owned().await;
         if generation != self.fence.network || self.physical.borrow().generation != generation {
             return Err(STALE_GENERATION_REASON.into());
+        }
+        // A local proxy can also receive work while TUN is being prepared.
+        // Direct requests before Commit are invalid and retire the owner.
+        if purpose == p::MacosSocketPurpose::Direct && !self.committed.load(Ordering::Acquire) {
+            return Err("macOS direct egress is not active".into());
         }
         let agent = self.agent.clone();
         let fence = self.fence.clone();

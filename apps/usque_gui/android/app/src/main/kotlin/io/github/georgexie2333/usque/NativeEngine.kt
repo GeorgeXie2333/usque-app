@@ -185,8 +185,8 @@ internal object NativeEngine {
         if (libraryLoaded) nativeCancel()
     }
 
-    fun resetProtonSelection() {
-        if (libraryLoaded) nativeResetProtonSelection()
+    fun resetExitSelection() {
+        if (libraryLoaded) nativeResetExitSelection()
     }
 
     fun notifyNetworkChanged(generation: Long) {
@@ -358,7 +358,7 @@ internal object NativeEngine {
 
     private external fun nativeCancel()
 
-    private external fun nativeResetProtonSelection()
+    private external fun nativeResetExitSelection()
 
     private external fun nativeNotifyNetworkChanged(generation: Long)
 

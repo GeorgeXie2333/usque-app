@@ -269,7 +269,7 @@ impl SessionBackend for DataPlaneBackend {
             Arc::new(usque_transport::GeoDirectPolicy::disabled()),
             usque_transport::ChainExitStart {
                 continuous: true,
-                selected,
+                selected: selected.map(Into::into),
                 cancellation: cancellation.clone(),
                 ..Default::default()
             },

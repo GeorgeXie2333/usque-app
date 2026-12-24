@@ -1353,6 +1353,11 @@ void main() {
         find.textContaining(app.strings.get('region_privacy')),
         findsOneWidget,
       );
+      // The same unfolded explanation as the first quick choice.
+      expect(
+        find.byKey(const ValueKey('region-explainer-details')),
+        findsOneWidget,
+      );
       await tester.tap(find.text(app.strings.get('cancel')).last);
       await tester.pumpAndSettle();
       expect(app.regionNoticeSeen, isFalse);
@@ -1878,6 +1883,36 @@ void main() {
         engine.sceneCalls.where((r) => r['action'] == 'preview_restore'),
         hasLength(1),
       );
+    },
+  );
+
+  testWidgets(
+    'scene notification is dismissible without undo and never covers another page',
+    (tester) async {
+      final engine = SceneEngine()
+        ..previewExtra = {'apply_kind': 'select'}
+        ..extraState = {'can_restore': true};
+      final app = await pumpWorkflow(
+        tester,
+        engine,
+        section: AppSection.profiles,
+      );
+      app.engineCapabilities = await engine.getCapabilities();
+      await app.scenarios.refresh();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Daily'));
+      await tester.pumpAndSettle();
+      final notice = tester.widget<SnackBar>(find.byType(SnackBar));
+      expect(notice.showCloseIcon, isTrue);
+      expect(notice.persist, isFalse);
+      app.selectSection(AppSection.proxy);
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      expect(
+        engine.sceneCalls.where((r) => r['action'] == 'preview_restore'),
+        isEmpty,
+      );
+      expect(app.scenarios.catalog!.selectedId, 'scene-a');
     },
   );
 

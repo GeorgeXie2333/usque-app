@@ -5,6 +5,13 @@ uninstall. User steps are in [Installation and removal](INSTALLATION.md).
 Development-machine limits and isolated test requirements remain in
 [Contributing](../CONTRIBUTING.md#development-machines).
 
+Windows release binaries use the static MSVC runtime. This includes the
+Agent invoked during installation, the standalone staged uninstaller, the
+Flutter runner and its plugins. The build and release jobs check the staged PE
+imports for external Visual C++ runtime dependencies. Service runtime fixes
+by rebuilding and redistributing the affected binaries with updated MSVC
+tools. A system-wide redistributable update cannot update a static copy.
+
 Ordinary recovery journals use schema 7. Schemas 2–6 migrate conservatively.
 Agents reject unsupported newer schemas. Agent protocol remains 3 and requires an
 explicit capability for protected tunnel replacement. During HTTP/SOCKS VPN
@@ -160,9 +167,25 @@ the operation and lease epoch. If the pump could not be stopped, a retry on
 an attached pump also requires the exact journal generation at failure.
 Opening or resuming a pump advances that generation.
 
-At startup, missing resources require recovery before reattachment. If no
-Engine returns, the Agent restores Usque network state, changes back to
+When the Agent itself restarts, loss of its adapter is insufficient evidence
+that a protected session ended. The Agent checks the recorded Engine PID,
+process creation time against the pre-reconciliation journal timestamp, user
+SID, installed image path and exit state. A live or unreadable owner delays
+orphan cleanup and is checked again after each grace interval. This grants no
+access. The authenticated pipe still enforces signer and ownership checks.
+The Engine reports protection as unverified on pipe loss. Resume checks the
+native adapter, network configuration and policy before exporting new handles.
+Missing resources require protected replacement or explicit disconnect. When
+no Engine remains, normal recovery restores network state, changes back to
 demand start and exits.
+
+Each packet session also owns dynamic WFP filters for TCP and UDP port 53,
+including when Kill Switch is off. Loopback, the exact Wintun interface
+and validated per-socket Engine grants take priority over the physical DNS
+block. LAN exclusions cannot override it. Both physical families are covered
+even with a single-family exit. Startup requires the Base Filtering Engine.
+The dynamic session closes after packet shutdown or on Agent process death.
+It does not turn on a persistent Kill Switch or classify encrypted web traffic.
 
 The ordinary and replacement WFP providers identify the same Windows
 service that owns the recovery journal. A provider or sublayer already
@@ -185,6 +208,38 @@ use the same recorded weight, even if a higher weight becomes available.
 Older providers without this record still require the original exact weight.
 An invalid record, a mismatch or no available slot fails the operation.
 Cleanup still removes the owned objects when they are disabled.
+
+### Confirming Kill Switch removal
+
+After stopping forwarding and revoking volatile grants, ordinary rollback
+checks the provider, sublayer and filter identities in the deletion transaction.
+It accepts the service-less provider from v0.4.0 for removal only. After commit,
+the Agent verifies metadata removal and reads both ALE authorization layers in
+a new transaction. Even one persistent permit or disabled filter prevents a
+clean result. Dynamic DNS, LAN and socket filters have separate lifetimes.
+During a protected switch, the replacement guard remains in its own namespace
+until commit or authenticated abort.
+
+The Agent checks again before discarding receipts. A failed check keeps the
+operation available for recovery. A recorded deletion with residual rules
+can retry the original keys under the same recovery operation after all
+leases have ended. Ownership conflicts and unreadable policy never authorize
+broader deletion. The Engine applies the same cleanup checks to hot TUN
+detach and ordinary disconnect. It can retain an idle managed adapter.
+
+Startup, admission and idle exit also check for policy without a matching
+transaction. A missing or clean journal alone cannot authorize deletion.
+If the Agent cannot establish absence, it withholds a clean reply and normal
+idle exit, preserves the service start mode and reports blocked recovery.
+An administrator must use the existing maintenance path for unowned rules.
+Keep the journal. A later state request can verify that repair completed
+without changing any filters. A pure proxy session does not start the Agent
+for inspection.
+
+Deep diagnostics use only a running Agent. They distinguish residual policy
+from disabled rules and unknown state. A verified residual takes priority
+over a saved proxy-only preference. No raw WFP records, addresses, executable
+paths or filter identifiers are included in these observations.
 
 Windows distinguishes [persistent and boot-time filters](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management).
 Persistent policy is loaded by the Base Filtering Engine (BFE). Usque
@@ -210,6 +265,15 @@ update. New TUN requests cannot fall back to the old per-connection device
 path. Do not delete the recovery journal to bypass an error.
 
 ### Wintun retirement after a long session
+
+One worker owns the Wintun session. It validates the IP version and declared
+length before allocating a send record, checks for shutdown within a batch
+and stops the application return queue before closing the session. If a
+packet was just injected, the worker holds the inactive session for the
+remainder of a 100 ms quiet interval. The Agent joins it before reusing the
+device or dropping the packet policy. This short interval limits overlap
+with asynchronous network buffer returns. Wintun exposes no completion
+barrier for those returns, so elapsed time cannot establish driver health.
 
 Windows can finish removing the Wintun PnP instance while the exact
 interface remains in `GetIfTable2`. On Windows 11 build 26300.9457 this
@@ -486,13 +550,40 @@ failed or cancelled restart request remains visible and does not change the
 uninstall transaction result.
 
 The data-deletion option cannot be undone and does not affect other Windows
-users. Folder deletion retries briefly while an antivirus scanner or the search
+users. Both deferred user actions run through the installed helper with MSI
+impersonation enabled. The helper compares the MSI user SID with the actual
+process token before touching user state. Windows can supply another
+administrator's primary token after a credential prompt. In this case the
+confirmed interactive client performs the user action in its original session.
+The deferred program never selects another user's directory or registry hive.
+
+The staged client makes a fresh transaction ID and separate one-use events
+for each permitted operation. The deletion channel exists only after explicit
+opt-in. The deferred helper verifies the kernel owner of the session-local
+events against the MSI user SID. The client checks the live MSI stage, the
+cancellation state and the registered product before running a signed sibling.
+The events carry no paths, credentials or commands. Missing acknowledgement
+fails the checked deletion action. Closing the transaction retires the events
+before registration cleanup. Direct MSI invocations without a matching user
+token or interactive client cannot delete another user's data.
+
+Both paths resolve the registered installation, lock and check the sibling
+signer, and wait for that program to finish.
+Opted-in deletion uses the token's local and roaming known folders. No public
+MSI property supplies a filesystem target. The Engine retains its exact-path
+and credential namespace checks. Startup removal uses the runner's existing
+owned-command and shortcut checks.
+
+Folder deletion retries briefly while an antivirus scanner or the search
 indexer holds a file; a credential or folder that still cannot be deleted
 stops the uninstall as before. Leave it unchecked to keep local data for a later reinstall. The
 registered `QuietUninstallString` uses a hidden system PowerShell host to stage
 and verify the helper, then runs its temporary copy with `--quiet`. It keeps
 user data and waits for both Windows Installer and hidden Burn cleanup before
-returning the final failure or reboot-required exit code. Use this registered
+returning the final failure or reboot-required exit code. Interactive and
+quiet copies require a fresh staging directory. The worker resolves both
+the image and the temporary root to account for DOS short names and rejects
+redirected copies and nested staging directories. Use this registered
 command for automation, not `usque-uninstall.exe --quiet` in the install folder.
 Because Windows Installer and Burn retain separate per-machine trust
 boundaries, Windows may request administrator approval for each phase.
@@ -511,6 +602,19 @@ interface explains this if Repair is selected, and command-line maintenance is
 rejected before `StopServices`. Use the supported
 major-upgrade path, or uninstall and reinstall while leaving the data-deletion
 checkbox off.
+
+If Windows Settings started the interactive helper under another administrator's
+credentials, it asks the current desktop's Explorer to open the verified
+installed helper for that desktop user. Only a new confirmation is requested.
+No removal choice, target, path argument or credentials cross the handoff.
+A second identity mismatch stops the operation. MSI and Burn still request
+their own Windows approvals.
+
+The interactive helper pins the process handles from a Restart Manager
+files-in-use prompt. After the user accepts automatic closure, if MSI reports
+1611 it waits once for up to 15 seconds for those exact processes to exit.
+Only confirmed closure allows the operation to continue. An unverified
+holder is reported as a file-in-use failure, distinct from a UAC refusal.
 
 During uninstall the helper answers Windows Installer prompts itself. A
 service that cannot be stopped (error 1921) is retried three times and then

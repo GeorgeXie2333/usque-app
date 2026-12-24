@@ -139,6 +139,58 @@ async fn malformed_descriptor_success_closes_the_owner_connection() {
 }
 
 #[tokio::test]
+async fn direct_dials_are_local_until_the_agent_commits_the_current_session() {
+    use usque_transport::{PhysicalSocketPurpose, SocketProtector};
+    let (client, socket) = local_pair();
+    let network = p::PhysicalNetworkInfo {
+        generation: 3,
+        interfaces: vec![p::PhysicalInterface {
+            address_family_mask: 1,
+            dns_servers: vec!["127.0.0.1:53".into()],
+            ..Default::default()
+        }],
+    };
+    let protector = crate::macos_socket::MacSocketProtector::new(
+        client.clone(),
+        p::MacosFence {
+            network: 3,
+            ..Default::default()
+        },
+        &network,
+        vec![],
+        None,
+    )
+    .unwrap();
+    let server = std::thread::spawn(move || {
+        let op = respond(
+            &socket,
+            1,
+            p::MacosAgentResponse {
+                failure: p::MacosFailure::SocketCapacity as i32,
+                payload: None,
+            },
+        );
+        assert!(matches!(op, Operation::CreateSocket(dial)
+            if dial.purpose == p::MacosSocketPurpose::Direct as i32));
+        // Darwin checks the live peer's audit token when receiving the reply.
+        socket
+    });
+    let remote = "192.0.2.53:53".parse().unwrap();
+    let dial = |purpose| protector.prepare_udp(remote, purpose, 3);
+    let sequence = || client.connection.lock().unwrap().as_ref().unwrap().sequence;
+    assert!(dial(PhysicalSocketPurpose::Direct).await.is_err());
+    assert!(dial(PhysicalSocketPurpose::DirectDns).await.is_err());
+    assert_eq!(sequence(), 0);
+    protector.mark_committed();
+    assert!(dial(PhysicalSocketPurpose::Direct).await.is_err());
+    assert_eq!(sequence(), 1);
+    let _peer = server.join().unwrap();
+    protector.invalidate();
+    assert!(dial(PhysicalSocketPurpose::Direct).await.is_err());
+    assert_eq!(sequence(), 1);
+}
+
+#[tokio::test]
 async fn cancelling_a_sent_dial_releases_the_late_lease_and_preserves_the_owner() {
     use tokio::sync::oneshot;
     use usque_transport::{PhysicalSocketPurpose, SocketProtector};

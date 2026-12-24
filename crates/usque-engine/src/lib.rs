@@ -24,13 +24,12 @@ use usque_core::{
     ConnectionWarning, ConsumerEntitlement, ConsumerRegistrationClient,
     DirectDnsMode as ConfigDirectDnsMode, DirectDnsSettings, DnsMode, EndpointPin,
     EndpointSettings, ErrorCode, ExitInfo, FrontendKind, FrontendPhase, FrontendSettings,
-    FrontendStatus, GeoProgress, IdentityMetadata, IdentityProvider, IpPolicy, IpSbProbe,
-    KillSwitchState, LockdownState, ManagedEndpointIps, MasqueKeyPair, OperatingMode,
-    PendingIdentityReplacement, Profile, ProxyAuthCredentials, ProxyDnsMode, ProxySettings,
-    RegistrationError, RegistrationOptions, SHARED_NETWORK_SECRET_ID, SharedNetworkSettings,
-    StateMachine, Statistics, Transport, TransportFailure, TransportPolicy,
-    WarpDnsMode as ConfigWarpDnsMode, WarpDnsSettings, WarpIdentity, download_geo_rules,
-    normalize_zero_trust_team,
+    FrontendStatus, GeoProgress, IdentityMetadata, IdentityProvider, IpPolicy, KillSwitchState,
+    LockdownState, ManagedEndpointIps, MasqueKeyPair, OperatingMode, PendingIdentityReplacement,
+    Profile, ProxyAuthCredentials, ProxyDnsMode, ProxySettings, RegistrationError,
+    RegistrationOptions, SHARED_NETWORK_SECRET_ID, SharedNetworkSettings, StateMachine, Statistics,
+    Transport, TransportFailure, TransportPolicy, WarpDnsMode as ConfigWarpDnsMode,
+    WarpDnsSettings, WarpIdentity, download_geo_rules, normalize_zero_trust_team,
     storage::{ConfigStore, StoreError},
     update_all_geo_rules, validate_proxy_password, validate_proxy_username,
 };
@@ -86,6 +85,7 @@ mod proxy_network;
 mod routing;
 mod scenarios;
 mod sensitive_output;
+mod service_network;
 mod vpngate;
 #[cfg(test)]
 mod vpngate_connection_tests;
@@ -240,6 +240,7 @@ pub struct ControlServiceState {
     gate_startup_cancel: Mutex<tokio_util::sync::CancellationToken>,
     continuous_connection: Mutex<Option<continuous_connection::ConnectionIntent>>,
     proton_selection: std::sync::Mutex<usque_core::proton_vpn::ConnectionSelection>,
+    gate_history: usque_core::vpngate::country::NodeHistory,
     network_quality_tx: watch::Sender<usque_transport::NetworkQualitySnapshot>,
     network_quality_relay: Mutex<Option<AbortOnDropHandle<()>>>,
     session_generation: AtomicU64,
@@ -781,6 +782,7 @@ impl ControlService {
                 gate_startup_cancel: Mutex::new(tokio_util::sync::CancellationToken::new()),
                 continuous_connection: Mutex::new(None),
                 proton_selection: Default::default(),
+                gate_history: Default::default(),
                 cache_dir,
                 profile_dir: profile_dir.clone(),
                 per_app_store: usque_core::PerAppProxyStore::in_directory(&profile_dir),
@@ -1121,6 +1123,7 @@ impl ControlService {
             profile_id: applied.id,
             profile: applied.clone(),
             session_generation: self.next_session_generation(),
+            startup_exit: None,
             frontends,
             connected_at: Instant::now(),
             last_sample_at: Instant::now(),
@@ -1851,7 +1854,24 @@ impl ControlService {
         let mut data_plane = self.data_plane.lock().await;
         let mut state = self.state.lock().await;
         if let Some(active) = data_plane.as_mut() {
-            let gate = active.runtime.gate_status();
+            let mut gate = active.runtime.gate_status();
+            // The gate supervisor replaces this node; the chain has not failed.
+            let switching_node = active.lost_country_node();
+            if switching_node {
+                gate.stage = usque_core::vpngate::GateStage::Reconnecting;
+                gate.failure = None;
+                gate.failure_source = None;
+                gate.network = None;
+            }
+            #[cfg(windows)]
+            if active.runtime.agent_disconnected()
+                && state.snapshot().kill_switch_state == KillSwitchState::Active
+            {
+                // The configured preference is not evidence of live WFP
+                // protection after losing the Agent. A committed successor
+                // will republish the verified state.
+                state.update_safety_state(KillSwitchState::Error, LockdownState::NotSupported);
+            }
             state.update_endpoint_source(usque_core::EndpointSource::for_profile(
                 &active.profile,
                 active.runtime.health().path().endpoint_family,
@@ -1862,11 +1882,29 @@ impl ControlService {
                 self.gate_status.send_replace(gate.clone());
             }
             state.update_data_plane(active.profile.data_plane, active.runtime.l4_snapshot());
+            // The health of a retired carrier cannot override the current
+            // recovery result or turn a failed guarded handoff into a retry.
             if !platform_recovery_pending
+                && !(cfg!(target_os = "macos") && active.runtime.failure_retained())
                 && active.session_generation
                     != self.superseded_session_generation.load(Ordering::Acquire)
             {
-                match active.runtime.health() {
+                let health = match active.runtime.health() {
+                    RuntimeHealth::Failed {
+                        last_path,
+                        reconnect_count,
+                        message,
+                        failure,
+                    } if switching_node => RuntimeHealth::Reconnecting {
+                        last_path,
+                        attempt: 1,
+                        reconnect_count,
+                        reason: message,
+                        failure,
+                    },
+                    health => health,
+                };
+                match health {
                     RuntimeHealth::Connected { path, .. }
                         if matches!(
                             state.snapshot().phase,
@@ -1927,6 +1965,16 @@ impl ControlService {
                     }
                     _ => {}
                 }
+            }
+            if let Some((generation, exit)) = active.startup_exit.take()
+                && generation == active.session_generation
+                && generation != self.superseded_session_generation.load(Ordering::Acquire)
+                && matches!(
+                    state.snapshot().phase,
+                    ConnectionPhase::Connected | ConnectionPhase::Degraded
+                )
+            {
+                state.set_exit_info(*exit);
             }
             state.update_region_helper_country(active.runtime.region_helper_country());
             state.update_reconnect_count(active.runtime.health().reconnect_count());
@@ -2009,7 +2057,7 @@ impl ControlService {
         } else if let Some(active) = data_plane.as_ref()
             && let ActiveRuntime::Vpn(runtime) = &active.runtime
         {
-            self.project_linux_active_recovery(runtime.operation_id(), &mut snapshot)
+            self.project_linux_active_recovery(runtime, &mut snapshot)
                 .await;
         }
         #[cfg(target_os = "macos")]
@@ -2738,7 +2786,7 @@ impl ControlService {
                 || active.runtime.failure_retained()
                 || matches!(active.runtime.health(), RuntimeHealth::Failed { .. })
         }) {
-            self.reset_proton_selection();
+            self.reset_exit_affinity();
         }
         #[cfg(target_os = "macos")]
         if let Some(snapshot) = self
@@ -3156,6 +3204,16 @@ impl ControlService {
         drop(startup_lock);
         #[cfg(target_os = "linux")]
         let startup_attempt = linux_runtime::StartupAttempt::default();
+        #[cfg(target_os = "linux")]
+        let _startup_owner = if profile.frontends.tunnel {
+            Some(self.linux_platform.lock().await.track_unpublished([
+                Some(startup_attempt.operation),
+                None,
+                None,
+            ]))
+        } else {
+            None
+        };
         let runtime = if let Some(runtime) = test_runtime {
             runtime
         } else if profile.frontends.tunnel {
@@ -3168,6 +3226,7 @@ impl ControlService {
                     Arc::new(geo_policy.clone()),
                     usque_transport::VpnGateStart {
                         continuous,
+                        recovering: false,
                         selected: selected_gate,
                         status: Some(self.gate_status.clone()),
                         cancellation: startup_cancel.clone(),
@@ -3206,13 +3265,14 @@ impl ControlService {
             #[cfg(target_os = "linux")]
             {
                 let cipher = self.linux_proxy_cipher();
-                match Box::pin(linux_runtime::LinuxVpnRuntime::start(
+                let result = Box::pin(linux_runtime::LinuxVpnRuntime::start(
                     &profile,
                     identity,
                     Arc::clone(&pin_refresher),
                     Arc::new(geo_policy.clone()),
                     usque_transport::VpnGateStart {
                         continuous,
+                        recovering: false,
                         selected: selected_gate,
                         status: Some(self.gate_status.clone()),
                         cancellation: startup_cancel.clone(),
@@ -3222,8 +3282,15 @@ impl ControlService {
                     cipher,
                     startup_attempt.clone(),
                 ))
-                .await
-                {
+                .await;
+                if result.is_err() && startup_attempt.cleanup.completed() {
+                    self.linux_platform.lock().await.retire([
+                        Some(startup_attempt.operation),
+                        None,
+                        None,
+                    ]);
+                }
+                match result {
                     Ok(runtime) => ActiveRuntime::Vpn(Box::new(runtime)),
                     Err(_) if startup_cancel.is_cancelled() => {
                         let result = self.disconnect_locked().await;
@@ -3266,8 +3333,10 @@ impl ControlService {
                         Arc::new(geo_policy.clone()),
                         macos_agent_runtime::Startup {
                             rebuilding,
+                            lost_fence: None,
                             gate: usque_transport::VpnGateStart {
                                 continuous,
+                                recovering: false,
                                 selected: selected_gate,
                                 status: Some(self.gate_status.clone()),
                                 cancellation: startup_cancel.clone(),
@@ -3312,7 +3381,7 @@ impl ControlService {
                         },
                         &profile,
                         &identity,
-                        selected_gate,
+                        macos_runtime::provider_node(selected_gate)?,
                         &startup_cancel,
                     )
                     .await
@@ -3343,6 +3412,7 @@ impl ControlService {
                 Arc::new(geo_policy),
                 usque_transport::VpnGateStart {
                     continuous,
+                    recovering: false,
                     selected: selected_gate,
                     status: Some(self.gate_status.clone()),
                     cancellation: startup_cancel.clone(),
@@ -3533,8 +3603,6 @@ impl ControlService {
         }
         let runtime = self.accept_gate_runtime(runtime, &profile).await?;
         let path = runtime.path();
-        let listener_auth = profile.proxy.listener_credentials().ok().flatten();
-        let exit_probe = exit_probe_for_session(&profile, &runtime, listener_auth.as_ref());
         let snapshot = {
             let mut state = self.state.lock().await;
             state.update_data_plane(profile.data_plane, runtime.l4_snapshot());
@@ -3637,6 +3705,7 @@ impl ControlService {
             profile_id,
             profile: profile.clone(),
             session_generation,
+            startup_exit: None,
             frontends: profile.frontends,
             connected_at: Instant::now(),
             last_sample_at: Instant::now(),
@@ -3646,55 +3715,41 @@ impl ControlService {
             runtime,
         });
         self.install_network_quality_source(quality_source).await;
-        // Location is diagnostic: report Connected immediately and fill ip.sb
+        // Location is diagnostic: report Connected immediately and fill it in
         // later, matching the Android runtime. Probe failure must not delay or
         // tear down a healthy session.
         if profile.chain_enabled() {
             self.spawn_gate_exit_probe(profile_id, session_generation)
                 .await;
         } else {
-            self.spawn_exit_probe(
-                exit_probe,
-                profile_id,
-                session_generation,
-                !profile.uses_ipv4_only_warp_exit(),
-            )
-            .await;
+            self.spawn_exit_probe(profile_id, session_generation).await;
         }
         self.publish_settings_runtime(Some(profile), Some(session_generation))
             .await;
         Ok(snapshot)
     }
 
-    async fn spawn_exit_probe(
-        &self,
-        probe: Option<IpSbProbe>,
-        profile_id: Uuid,
-        session_generation: u64,
-        ipv6_available: bool,
-    ) {
+    /// The lookup stays inside the session's own network. A local listener or
+    /// the system stack could apply a DIRECT rule and report another exit.
+    async fn spawn_exit_probe(&self, profile_id: Uuid, session_generation: u64) {
         self.abort_exit_probe().await;
-        let Some(probe) = probe else {
-            return;
-        };
         let state = Arc::clone(&self.state);
         let data_plane = Arc::clone(&self.data_plane);
-        let readiness = data_plane
+        let network = data_plane
             .lock()
             .await
             .as_ref()
             .and_then(|active| active.runtime.internal_networks())
             .map(|(network, _)| network);
+        let Some(network) = network else {
+            return;
+        };
         *self.exit_probe_task.lock().await = Some(tokio::spawn(async move {
-            if let Some(network) = readiness
-                && network.wait_until_ready().await.is_err()
-            {
-                return;
-            }
-            let Ok(exit) = probe.probe(ipv6_available).await else {
-                return;
-            };
-            apply_exit_info(&state, &data_plane, profile_id, session_generation, exit).await;
+            network
+                .follow_exit(|exit| {
+                    apply_exit_info(&state, &data_plane, profile_id, session_generation, exit)
+                })
+                .await;
         }));
     }
 
@@ -3725,11 +3780,10 @@ impl ControlService {
         // The startup owner must finish/retain its platform guard before the
         // serialized teardown runs. Signal it without waiting for that lock.
         self.signal_stop().await;
-        if confirm_cleanup {
-            // Startup can temporarily release mutation_lock while it owns
-            // unpublished proxy preferences. Join that owner before taking
-            // the lock, so Quit cannot acknowledge an empty data_plane while
-            // an earlier start is still able to finish applying preferences.
+        if confirm_cleanup || cfg!(target_os = "linux") {
+            // An unpublished startup may own a Linux Agent transaction or
+            // proxy preferences while mutation_lock is released. Let it
+            // finish rollback or transfer ownership before checking for orphans.
             self.retire_continuous_startup().await;
         }
         self.settings_intent.fetch_add(1, Ordering::SeqCst);
@@ -3916,7 +3970,7 @@ impl ControlService {
         if startup_cancel.is_cancelled() {
             return Ok(self.state.lock().await.snapshot().clone());
         }
-        self.reset_proton_selection();
+        self.reset_exit_affinity();
         let connected_profile = self
             .data_plane
             .lock()
@@ -4802,11 +4856,17 @@ impl ControlService {
             || !config.pending_identity_deletions.is_empty()
             || !config.pending_identity_local_deletions.is_empty()
             || !config.pending_identity_replacements.is_empty();
+        // Accounts can share one Secret Service collection. After a cancelled
+        // unlock, wait for a new request before reading any more of its items.
+        let mut keyring_unavailable = false;
         for account in &config.profiles {
             let binding = config.identity_bindings.get(&account.id).cloned();
-            let metadata = self
-                .load_identity_metadata_for_profile(account.id, binding.as_ref())
-                .await;
+            let metadata = if keyring_unavailable {
+                Err(ControlServiceError::Vault(VaultError::InteractionRequired))
+            } else {
+                self.load_identity_metadata_for_profile(account.id, binding.as_ref())
+                    .await
+            };
             let boundary_provider = metadata
                 .as_ref()
                 .ok()
@@ -4820,6 +4880,10 @@ impl ControlService {
                 Err(error @ ControlServiceError::Vault(VaultError::InteractionRequired)) => {
                     Err(error)
                 }
+                // A dismissed Secret Service prompt is not evidence of a
+                // broken credential. A fallback read would prompt again.
+                #[cfg(target_os = "linux")]
+                Err(error @ ControlServiceError::Vault(VaultError::Unavailable(_))) => Err(error),
                 Err(_) => self.load_warp_identity(account.id).await,
             };
             let mut assigned_ipv4 = String::new();
@@ -4861,6 +4925,17 @@ impl ControlService {
                     String::new(),
                     boundary_provider.clone().unwrap_or_default(),
                 ),
+                Err(ControlServiceError::Vault(VaultError::Unavailable(_)))
+                    if cfg!(target_os = "linux") =>
+                {
+                    keyring_unavailable = true;
+                    (
+                        v1::ProfileIdentityState::Locked,
+                        v1::LicenseState::Unknown,
+                        String::new(),
+                        boundary_provider.clone().unwrap_or_default(),
+                    )
+                }
                 Err(_) => (
                     v1::ProfileIdentityState::Invalid,
                     v1::LicenseState::Unknown,
@@ -5475,6 +5550,7 @@ impl ControlService {
             self.pin_gate_settings(&usque_core::vpngate::VpnGateSettings {
                 enabled: true,
                 selection: Some(node),
+                country: None,
             })
             .await?;
         }
@@ -5572,6 +5648,7 @@ impl ControlService {
                     self.pin_gate_settings(&usque_core::vpngate::VpnGateSettings {
                         enabled: true,
                         selection: Some(node),
+                        country: None,
                     })
                     .await?;
                 }
@@ -5679,7 +5756,7 @@ impl ControlService {
         {
             return Err(ControlServiceError::ProfileNotFound(id));
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let cancellation = self.gate_connection_request().await;
         #[cfg(windows)]
         self.clear_windows_connection_intent().await;
@@ -5705,38 +5782,83 @@ impl ControlService {
                 "ACCOUNT_PROTECTION_UNAVAILABLE",
             ));
         }
+        #[cfg(target_os = "macos")]
+        let old_selection = next.active_profile_id;
         next.active_profile_id = Some(id);
         self.persist(next).await?;
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if !cancellation.is_cancelled() {
-            let handed_off = self
+            #[cfg(any(windows, target_os = "linux"))]
+            if self
                 .retry_protected_target(id, &cancellation, false)
-                .await?;
-            if handed_off.is_none()
-                && let Some(previous) = previous.filter(|previous| previous.id != id)
+                .await?
+                .is_some()
             {
-                let mut target = self
-                    .config
-                    .read()
-                    .await
-                    .runtime_profile(id)
-                    .ok_or(ControlServiceError::ProfileNotFound(id))?;
-                target.apply_region_transport();
-                self.hydrate_profile_subscription_endpoint(&mut target)
+                if let Some(previous) = previous {
+                    self.transfer_continuous_account(previous.id, id).await;
+                }
+                return Ok(());
+            }
+            if let Some(previous) = previous.filter(|previous| previous.id != id) {
+                // The cold plan replaces a macOS TUN under its existing guard.
+                // A proxy instead closes its listeners before starting the new account.
+                let result = self.switch_running_profile(id, &previous, intent).await;
+                #[cfg(target_os = "macos")]
+                if result.is_err()
+                    && !cancellation.is_cancelled()
+                    && self.settings_intent.load(Ordering::SeqCst) == intent
+                    && self
+                        .data_plane
+                        .lock()
+                        .await
+                        .as_ref()
+                        .is_none_or(|a| a.profile_id != id)
+                {
+                    self.update_config(move |config| {
+                        if config.active_profile_id == Some(id) {
+                            config.active_profile_id = old_selection;
+                        }
+                        Ok(())
+                    })
                     .await?;
-                self.attach_proxy_auth(&mut target).await?;
-                Box::pin(self.execute_settings_plan(
-                    &target,
-                    &previous,
-                    usque_core::ReconfigureClass::ColdReconnect,
-                    intent,
-                ))
-                .await?;
+                }
+                result?;
             }
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let _ = (intent, previous);
         Ok(())
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    async fn switch_running_profile(
+        &self,
+        id: Uuid,
+        previous: &Profile,
+        intent: u64,
+    ) -> Result<(), ControlServiceError> {
+        let mut target = self
+            .config
+            .read()
+            .await
+            .runtime_profile(id)
+            .ok_or(ControlServiceError::ProfileNotFound(id))?;
+        target.apply_region_transport();
+        self.hydrate_profile_subscription_endpoint(&mut target)
+            .await?;
+        self.attach_proxy_auth(&mut target).await?;
+        self.transfer_continuous_account(previous.id, id).await;
+        let result = Box::pin(self.execute_settings_plan(
+            &target,
+            previous,
+            usque_core::ReconfigureClass::ColdReconnect,
+            intent,
+        ))
+        .await;
+        if result.is_err() {
+            self.transfer_continuous_account(id, previous.id).await;
+        }
+        result
     }
 
     /// Roll back an identity replacement that was interrupted after its vault
@@ -6060,9 +6182,7 @@ pub enum ControlServiceError {
     #[error("macOS background service could not confirm network cleanup: {0}")]
     MacAgentRecovery(std::io::Error),
     #[cfg(target_os = "macos")]
-    #[error(
-        "VPN protection is retained; disconnect it before starting a temporary VPN Gate WARP session"
-    )]
+    #[error("VPN protection is retained. Disconnect before downloading VPN Gate data.")]
     MacWarpConnectionRequired,
     #[cfg(target_os = "linux")]
     #[error("{0}")]
@@ -6323,6 +6443,7 @@ fn connection_error_wire_code(code: ErrorCode) -> String {
     match code {
         ErrorCode::AuthenticationFailed => "AUTHENTICATION_FAILED".to_owned(),
         ErrorCode::MissingCredential => "MISSING_CREDENTIAL".to_owned(),
+        ErrorCode::SecureStorageFailed => "SECURE_STORAGE_FAILED".to_owned(),
         ErrorCode::WindowsRecoveryFailed => "WINDOWS_RECOVERY_FAILED".to_owned(),
         ErrorCode::WindowsRecoveryExhausted => "WINDOWS_RECOVERY_EXHAUSTED".to_owned(),
         ErrorCode::WindowsRecoveryBlocked => "WINDOWS_RECOVERY_BLOCKED".to_owned(),
@@ -6413,6 +6534,8 @@ fn connection_error_for(error: &ControlServiceError) -> ConnectionError {
         ControlServiceError::Vault(VaultError::InteractionRequired) => {
             ErrorCode::MacosKeychainAccessRequired
         }
+        #[cfg(target_os = "linux")]
+        ControlServiceError::Vault(VaultError::Unavailable(_)) => ErrorCode::SecureStorageFailed,
         ControlServiceError::Vault(_) => ErrorCode::MissingCredential,
         _ => ErrorCode::Internal,
     };
@@ -7029,6 +7152,7 @@ pub(crate) fn profile_to_proto(profile: &Profile) -> v1::Profile {
                     enabled: true,
                     server_id: s.server_id.clone(),
                     config_sha256: s.config_sha256.clone(),
+                    ..Default::default()
                 }),
                 custom: r.custom.as_ref().map(chain_exit::settings_to_proto),
                 direct: r.direct,
@@ -7339,6 +7463,7 @@ fn current_capabilities() -> v1::Capabilities {
         vpn_gate_tcp: true,
         vpn_gate_pool_favorites: true,
         vpn_gate_epoch_requests: true,
+        vpn_gate_country: true,
         max_masque_connections: u32::from(usque_core::MAX_MASQUE_CONNECTIONS),
         l4_masque_connections: true,
         max_routing_rules_per_kind: if cfg!(any(windows, target_os = "macos", target_os = "linux"))
@@ -7584,35 +7709,6 @@ fn frontend_status_to_proto(status: &FrontendStatus) -> v1::FrontendStatus {
     }
 }
 
-fn exit_probe_for_session(
-    profile: &Profile,
-    runtime: &ActiveRuntime,
-    listener_auth: Option<&ProxyAuthCredentials>,
-) -> Option<IpSbProbe> {
-    // Provider contract tests have no system VPN/filter. Even a diagnostic DNS
-    // lookup must not escape their loopback-only transport boundary.
-    #[cfg(all(test, target_os = "macos"))]
-    if matches!(runtime, ActiveRuntime::MacVpn(_)) {
-        return None;
-    }
-    let loopback = runtime
-        .listeners()
-        .iter()
-        .copied()
-        .find(|address| address.ip().is_loopback());
-    if profile.frontends.socks5 {
-        loopback
-            .and_then(|listener| IpSbProbe::through_socks_with_auth(listener, listener_auth).ok())
-    } else if profile.frontends.http {
-        loopback
-            .and_then(|listener| IpSbProbe::through_http_with_auth(listener, listener_auth).ok())
-    } else if profile.frontends.tunnel {
-        IpSbProbe::new().ok()
-    } else {
-        None
-    }
-}
-
 async fn apply_exit_info(
     state: &Mutex<StateMachine>,
     data_plane: &DataPlaneSlot,
@@ -7620,20 +7716,32 @@ async fn apply_exit_info(
     session_generation: u64,
     exit: ExitInfo,
 ) {
-    let data_plane = data_plane.lock().await;
-    let Some(active) = data_plane.as_ref() else {
+    let mut data_plane = data_plane.lock().await;
+    let Some(active) = data_plane.as_mut() else {
         return;
     };
     if active.profile_id != profile_id || active.session_generation != session_generation {
         return;
     }
     let mut state = state.lock().await;
+    // A continuous proxy may already be serving the probe before the next
+    // status tick observes its carrier. Keep that result with this session
+    // only. The status path still owns the transition to Connected.
+    if matches!(
+        state.snapshot().phase,
+        ConnectionPhase::ConnectingHttp3 | ConnectionPhase::ConnectingHttp2
+    ) && matches!(active.runtime.health(), RuntimeHealth::Connected { .. })
+    {
+        active.startup_exit = Some((session_generation, Box::new(exit)));
+        return;
+    }
     if !matches!(
         state.snapshot().phase,
         ConnectionPhase::Connected | ConnectionPhase::Degraded | ConnectionPhase::Reconnecting
     ) {
         return;
     }
+    active.startup_exit = None;
     state.set_exit_info(exit);
 }
 
@@ -7650,13 +7758,9 @@ fn exit_to_proto(exit: &ExitInfo) -> v1::ExitInfo {
 fn location_to_proto(location: &usque_core::GeoLocation) -> v1::GeoLocation {
     v1::GeoLocation {
         ip: location.ip.to_string(),
-        country_code: location.country_code.clone().unwrap_or_default(),
-        country: location.country.clone().unwrap_or_default(),
-        region: location.region.clone().unwrap_or_default(),
-        city: location.city.clone().unwrap_or_default(),
-        // Preserve the legacy wire field without advertising a remote asset.
-        flag_url: String::new(),
-        flag_svg: location.flag_svg.clone().unwrap_or_default(),
+        country_code: location.country_code.clone(),
+        // The interface names the country and draws its flag from the code.
+        ..Default::default()
     }
 }
 
@@ -8450,6 +8554,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn early_exit_probe_waits_for_the_same_proxy_session_to_be_reported_connected() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(dir.path().join("config.json")),
+            Arc::new(MemoryVault::default()),
+        )
+        .unwrap();
+        let mut profile = service.config_snapshot().await.active_profile().unwrap();
+        profile.frontends.tunnel = false;
+        profile.frontends.socks5 = true;
+        profile.canonicalize_mode();
+        service
+            .install_test_session(profile.clone(), false, 0)
+            .await
+            .unwrap();
+        let exit = ExitInfo {
+            ipv4: Some("192.0.2.10".parse().unwrap()),
+            ipv6: None,
+            ipv4_location: None,
+            ipv6_location: None,
+            checked_at: usque_core::UtcTimestamp::now(),
+        };
+        for superseded in [true, false] {
+            // The continuous proxy is ready before the next status tick.
+            {
+                let mut state = service.state.lock().await;
+                *state = StateMachine::default();
+                state.transition(ConnectionPhase::Preparing).unwrap();
+                state.transition(ConnectionPhase::ConnectingHttp3).unwrap();
+            }
+            let generation = service
+                .data_plane
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .session_generation;
+            apply_exit_info(
+                &service.state,
+                &service.data_plane,
+                profile.id,
+                generation,
+                exit.clone(),
+            )
+            .await;
+            assert!(service.state.lock().await.snapshot().exit.is_none());
+            if superseded {
+                service
+                    .data_plane
+                    .lock()
+                    .await
+                    .as_mut()
+                    .unwrap()
+                    .session_generation = service.next_session_generation();
+            }
+            let snapshot = service.status_snapshot().await;
+            assert_eq!(snapshot.phase, ConnectionPhase::Connected);
+            assert_eq!(snapshot.exit.as_ref(), (!superseded).then_some(&exit));
+        }
+    }
+
+    #[tokio::test]
     async fn late_exit_probe_applies_only_while_the_same_session_is_up() {
         let directory = tempfile::tempdir().unwrap();
         let service = ControlService::open_with_vault(
@@ -8586,6 +8752,8 @@ mod tests {
         pub(crate) put_started: tokio::sync::Notify,
         pub(crate) finish_put: tokio::sync::Notify,
         records: Mutex<HashMap<(Uuid, SecretRecord), Vec<u8>>>,
+        #[cfg(target_os = "linux")]
+        unavailable_reads: std::sync::atomic::AtomicUsize,
         #[cfg(target_os = "macos")]
         requires_approval: bool,
     }
@@ -8614,6 +8782,14 @@ mod tests {
             profile_id: Uuid,
             record: SecretRecord,
         ) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
+            #[cfg(target_os = "linux")]
+            if self
+                .unavailable_reads
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(VaultError::Unavailable("cancelled".into()));
+            }
             #[cfg(target_os = "macos")]
             if self.requires_approval && !usque_platform::macos_keychain::interaction_allowed() {
                 return Err(VaultError::InteractionRequired);
@@ -8672,6 +8848,62 @@ mod tests {
             consumer_license_presentation(ConsumerEntitlement::Free),
             (v1::LicenseState::Free, "Free".to_owned())
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_keyring_failure_keeps_the_request_error_in_connection_snapshots() {
+        let unavailable = ControlServiceError::Vault(VaultError::Unavailable("cancelled".into()));
+        let missing = ControlServiceError::MissingCredential("identity");
+        for (error, expected, retryable) in [
+            (unavailable, "SECURE_STORAGE_FAILED", true),
+            (missing, "MISSING_CREDENTIAL", false),
+        ] {
+            let connection = connection_error_for(&error);
+            assert_eq!(error.as_structured_error().code, expected);
+            assert_eq!(connection_error_wire_code(connection.code), expected);
+            assert_eq!(connection.retryable, retryable);
+            assert!(!continuous_connection::retry_network_error(&error));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelled_linux_keyring_read_waits_for_a_new_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::default());
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(dir.path().join("config.json")),
+            vault.clone(),
+        )
+        .unwrap();
+        let id = service.config_snapshot().await.profiles[0].id;
+        let identity = test_identity(IdentityProvider::Consumer, None);
+        service.persist_identity(id, &identity, None).await.unwrap();
+        let second = Uuid::new_v4();
+        service
+            .config
+            .write()
+            .await
+            .insert_account(second, "Second".into(), None)
+            .unwrap();
+        service
+            .persist_identity(second, &identity, None)
+            .await
+            .unwrap();
+        vault.unavailable_reads.store(1, Ordering::SeqCst);
+        // Only the first read fails. A second lookup during this same request
+        // would turn a cancelled unlock into a ready, auto-connecting account.
+        for expected in [
+            v1::ProfileIdentityState::Locked,
+            v1::ProfileIdentityState::Ready,
+        ] {
+            let catalog = service.profile_catalog().await;
+            assert_eq!(catalog.identity_statuses.len(), 2);
+            for status in catalog.identity_statuses {
+                assert_eq!(status.state, expected as i32);
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -8970,6 +9202,7 @@ mod tests {
                 server_id: format!("v1:{}", "0".repeat(64)),
                 config_sha256: "1".repeat(64),
             }),
+            country: None,
         };
         assert!(matches!(
             service.upsert_profile(profile).await,
@@ -10038,13 +10271,15 @@ mod tests {
         };
         if let Some(exit) = exit {
             if exit.ipv4.is_empty() && exit.ipv6.is_empty() {
-                eprintln!("IP.SB returned no exit address; tunnel remains healthy by contract");
+                eprintln!(
+                    "Cloudflare returned no exit address; tunnel remains healthy by contract"
+                );
             }
             if exit.ipv4_location.is_none() && exit.ipv6_location.is_none() {
-                eprintln!("IP.SB geo lookup was unavailable; tunnel remains healthy by contract");
+                eprintln!("the exit country is unknown; tunnel remains healthy by contract");
             }
         } else {
-            eprintln!("IP.SB exit lookup was unavailable; tunnel remains healthy by contract");
+            eprintln!("the exit lookup was unavailable; tunnel remains healthy by contract");
         }
 
         let mut proxy = tokio::net::TcpStream::connect("127.0.0.1:1080")

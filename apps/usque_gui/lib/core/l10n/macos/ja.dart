@@ -54,5 +54,8 @@ const kMacDesktopJa = <String, String>{
   "macos_agent_quit_failed":
       "クリーンアップを確認できませんでした。「設定」→「macOS バックグラウンドサービス」で、利用できないサービスを修復するか、復元待ちのネットワークを復元してください。その後「切断して終了」を再試行してください。",
   "macos_onboarding_permissions_body":
-      "バックグラウンドサービスは今すぐインストールすることも、後で「設定」からインストールすることもできます。",
+      "バックグラウンドサービスは今すぐインストールすることも、後で「設定」からインストールすることもできます。Usque が管理者の承認を求める際、macOS には osascript と表示されます。",
+  "macos_service_continue": "サービスはインストール済みです。設定を続けてください。",
+  "macos_service_checking": "サービスの状態を確認しています…",
+  "macos_service_working": "承認待ちまたは処理結果を確認中です…",
 };

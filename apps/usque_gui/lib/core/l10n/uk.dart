@@ -11,13 +11,13 @@ const Map<String, String> kUkCatalog = <String, String>{
   'zt_private_help':
       'Для цього облікового запису вкажіть у кожному рядку приватну мережу CIDR або суфікс домену та IP приватного DNS. Очистьте для вимкнення. Без повторних запитів до публічного DNS.',
   'zt_private_requires':
-      'Потрібні VPN, CONNECT-IP, Kill Switch і DNS тунелю без ланцюжка проксі.',
+      'Потрібні VPN, CONNECT-IP і Kill Switch. DNS і DNS проксі мають працювати через тунель. Вимкніть ланцюговий проксі.',
   'zt_mesh_status':
       'IP пристрою · Доступність через Cloudflare Mesh не перевірено',
   'warp_exit_ip': 'Версія IP на виході WARP',
   'dual_stack': 'Подвійний стек (IPv4 та IPv6)',
   'warp_exit_ip_hint':
-      'Застосовується лише до виходу WARP. Налаштування кінцевої точки, прямі з’єднання та вихід ланцюжка проксі не змінюються.',
+      'Застосовується лише до виходу WARP. Налаштування кінцевої точки, прямі з’єднання та вихід ланцюгового проксі не змінюються.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Необов’язково',
   'warp_dns_plain': 'Звичайний DNS',
@@ -36,6 +36,8 @@ const Map<String, String> kUkCatalog = <String, String>{
   'disable_quic_unsupported':
       'Блокування QUIC зараз недоступне. Перезапустіть Usque; якщо воно й далі недоступне, перевірте оновлення в Налаштуваннях.',
   'technical_details': 'Технічні відомості',
+  'diag_skip_unobserved':
+      'У цьому сеансі не вдалося отримати потрібні для перевірки дані.',
   'diag_skip_disconnected': 'Підключіться, щоб виконати цю перевірку.',
   'diag_skip_disabled': 'Цю функцію вимкнено.',
   'diag_skip_unsupported': 'Ця перевірка недоступна на цьому пристрої.',
@@ -57,6 +59,8 @@ const Map<String, String> kUkCatalog = <String, String>{
   'tray_connect_profile': 'Зʼєднати поточний обліковий запис',
   'tray_disconnect_profile': 'Відʼєднати поточний обліковий запис',
   'tray_disconnect_exit': 'Відʼєднати й вийти',
+  'notice_session_ended':
+      'Usque втратив зв’язок із фоновим процесом. З’єднання перервано. Натисніть «Зʼєднати», щоб повторити спробу.',
   'notice_connection_interrupted':
       'Зʼєднання перервано. Usque намагається його відновити.',
   'notice_connection_failed':
@@ -483,6 +487,8 @@ const Map<String, String> kUkCatalog = <String, String>{
   'diag_summary_passed': 'Успішно {count}',
   'diag_summary_warnings': 'Попередження {count}',
   'diag_summary_failed': 'Збої {count}',
+  'diag_physical_inferred':
+      'Usque визначив наявність мережевого шляху за поточним з’єднанням. Фізичний інтерфейс безпосередньо не перевірявся. Якщо зв’язок працює, нічого робити не потрібно.',
   'diag_summary_skipped': 'Пропущено {count}',
   'diag_check_results': 'Результати перевірок',
   'diag_check_results_empty':
@@ -742,6 +748,7 @@ const Map<String, String> kUkCatalog = <String, String>{
       "Видалити ресурси Cloudflare, створені для цього хоста? Якщо просто закрити доступ, ресурси збережуться.",
   'tunnelFailed':
       "Не вдалося відкрити доступ. Перевірте налаштування й мережу.",
+  'tunnelInvalid': 'Перевірте обов’язкові поля та їхній формат.',
   'tunnelSecret':
       "Збережено в системному сховищі облікових даних. Залиште поле порожнім для повторного використання.",
   'tunnelTemporary': "Використовується один раз і не зберігається.",
@@ -760,8 +767,7 @@ const Map<String, String> kUkCatalog = <String, String>{
   'tunnelOffline': "Зберегти без запуску",
   'tunnelDelete': "Видалити хост",
   'tunnelDeleteWarn': "Видалити хост і збережений токен із цього пристрою?",
-  'tunnelAddress': "Точне ім’я хоста",
-  'tunnelName': "Ім’я хоста",
-  'tunnelChecked': "Компонент перевірено",
+  'tunnelAddress': 'Публічне ім’я хоста',
+  'tunnelName': 'Назва',
   'tunnelUnknown': "Недоступно в цій версії Usque",
 };

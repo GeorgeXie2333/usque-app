@@ -34,6 +34,8 @@ const Map<String, String> kUiWorkflowIt = <String, String>{
   'discard_changes_body': 'Le modifiche non applicate andranno perse.',
   'keep_editing': 'Continua a modificare',
   'discard_changes': 'Ignora le modifiche',
+  'listener_port_conflict':
+      '{protocol} usa già la porta {port} su questo indirizzo.',
   'invalid_port': 'Inserisci una porta da 1 a 65535.',
   'listener_exposure':
       'Gli indirizzi dei listener consentono l’accesso dalla rete locale',
@@ -500,9 +502,6 @@ const Map<String, String> kChainIt = <String, String>{
   'reconnecting_node': 'Riconnessione al nodo proxy',
   'warp_failed': 'Connessione a WARP non riuscita',
   'node_failed': 'Connessione al nodo proxy non riuscita',
-  'node_progress': 'WARP connesso · Connessione al nodo proxy',
-  'node_retry': 'WARP connesso · Riconnessione al nodo proxy',
-  'node_failure_summary': 'Connessione a WARP riuscita · Errore del nodo proxy',
   'node_error':
       'La connessione a WARP è riuscita, ma quella al nodo proxy è fallita. Controlla le impostazioni del nodo o scegline un altro.',
   'node_auth_error':
@@ -537,6 +536,7 @@ const Map<String, String> kChainIt = <String, String>{
       'La configurazione è cambiata. Aggiorna l’elenco e riprova.',
   'secure_storage_failed':
       'Impossibile leggere o scrivere le configurazioni salvate.',
+  'invalid_syntax': 'Controlla la sezione o usa «chiave = valore».',
   'invalid_configuration':
       'La configurazione non è valida o contiene opzioni non supportate.',
   'looks_like_wireguard':

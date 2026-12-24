@@ -1,6 +1,7 @@
 package io.github.georgexie2333.usque
 
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,6 +16,16 @@ class ContinuousConnectionIntentTest {
         assertTrue(JSONObject(cold).getBoolean("continuous"))
         assertFalse(ContinuousConnectionIntent.continuous("""{"continuous":false}""", active))
         assertFalse(ContinuousConnectionIntent.continuous("{}", null))
+    }
+
+    @Test
+    fun onlyARecoveringStartTellsTheNativeEngineToKeepDialing() {
+        val profile = """{"id":"account","continuous":true}"""
+        assertEquals(profile, ContinuousConnectionIntent.native(profile, false))
+        val recovering = JSONObject(ContinuousConnectionIntent.native(profile, true))
+        assertTrue(recovering.getBoolean("recovering"))
+        assertTrue(recovering.getBoolean("continuous"))
+        assertEquals("account", recovering.getString("id"))
     }
 
     @Test

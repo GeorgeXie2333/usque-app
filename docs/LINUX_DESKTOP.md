@@ -200,6 +200,11 @@ DHCP renewal (UDP 68 to 67 and 546 to 547) is allowed for root and for the
 `systemd-network`, `dhcpcd` and `_dhcpcd` system users that exist when the
 session starts. Other users cannot use this exception.
 
+LAN and split exclusions do not allow unmarked UDP or TCP traffic to ports
+53 and 853 through the physical interface. This also protects a private
+tunnel resolver while routes are being replaced or recovered. DIRECT DNS
+uses the Agent's scoped socket permissions.
+
 The guard also drops all forwarded IPv4 and IPv6 traffic for the whole
 session, independent of the Kill Switch setting, so routed or bridged guests
 cannot bypass it. Docker, Podman, libvirt and similar container or VM networks
@@ -291,8 +296,10 @@ payloads and preview/debug content. AppImage tooling and its runtime are
 needed for packaging. This follows AppImage's
 [oldest-system build guidance](https://docs.appimage.org/reference/best-practices.html).
 
-AppImage uses the host's C++ runtime, graphics drivers, Fontconfig, FreeType
-and Expat. Install these from your distribution if they are missing. GTK 3
+AppImage uses the host's C++ runtime, graphics drivers, Fontconfig, FreeType,
+Expat and GLib (including GIO). This lets desktop modules such as dconf and
+GVfs use the matching system libraries. Install these from your distribution
+if they are missing. GTK 3
 remains bundled for desktops without it. Wayland client, cursor, EGL bridge
 and epoxy libraries have individual fallbacks outside the normal library
 search path, so a missing desktop dependency does not replace the host's

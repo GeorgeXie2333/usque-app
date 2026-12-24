@@ -66,5 +66,8 @@ const kMacDesktopTr = <String, String>{
   "macos_agent_quit_failed":
       "Temizlik doğrulanamadı. Ayarlar → macOS arka plan servisi bölümünü kontrol edin. Servis kullanılamıyorsa onarın, ağın geri yüklenmesi bekleniyorsa ağı geri yükleyin. Ardından “Bağlantıyı kes ve çık”ı yeniden seçin.",
   "macos_onboarding_permissions_body":
-      "Arka plan servisini şimdi veya daha sonra Ayarlar’dan yükleyebilirsiniz.",
+      "Arka plan servisini şimdi veya daha sonra Ayarlar’dan yükleyebilirsiniz. Usque yönetici onayı istediğinde macOS, osascript adını gösterir.",
+  "macos_service_continue": "Hizmet kuruldu. Kuruluma devam edebilirsiniz.",
+  "macos_service_checking": "Hizmet durumu denetleniyor…",
+  "macos_service_working": "Yetkilendirme ve sonuç doğrulaması bekleniyor…",
 };

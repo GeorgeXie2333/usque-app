@@ -1,8 +1,9 @@
 //! Exit-region admission for one H3 CONNECT-IP carrier. A is a private
 //! underlay for a helper. Only B is ever returned to the application's stack.
+pub(crate) mod check;
 pub(crate) mod direct;
 mod preset;
-pub(crate) mod probe;
+mod probe;
 mod race;
 mod relay;
 mod smart;
@@ -15,7 +16,6 @@ pub(crate) use relay::Relay;
 
 use crate::endpoint_race::RaceConnection;
 use crate::geo_direct::GeoDirectPolicy;
-use crate::netstack::{RuntimePath, apply_peer_network_state};
 use crate::tunnel::MasqueTunnel;
 use crate::{
     ConnectionTelemetry, InternalNetwork, MasqueRuntime, MasqueTlsIdentity, SocketProtector,
@@ -31,7 +31,7 @@ use usque_core::vpngate::{
     CatalogueHttp, CatalogueStore, DirectoryDownloader, DirectoryError, GateFailure,
     PreparedProfile, ServerSummary, WarpCatalogueSource,
 };
-use usque_core::{AddressFamily, DataPlaneMode, Profile, Transport, TransportPolicy};
+use usque_core::{AddressFamily, DataPlaneMode, Profile, TransportPolicy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RegionError {
@@ -43,10 +43,6 @@ pub enum RegionError {
     NoNodes,
     #[error("exit_region_helper_unavailable")]
     HelperUnavailable,
-    #[error("exit_region_unverified")]
-    Unverified,
-    #[error("exit_region_warp_unavailable")]
-    WarpUnavailable,
     #[error("exit_region_wrong_country")]
     WrongCountry,
     #[error("exit_region_timeout")]
@@ -63,6 +59,7 @@ pub(crate) struct RegionSelection {
     manual: Option<Box<PreparedProfile>>,
     #[cfg(feature = "wireguard")]
     accounts: Option<crate::proton_vpn::regions::Accounts>,
+    check: check::ExitCheck,
 }
 
 pub(crate) enum RegionRoute {
@@ -137,6 +134,7 @@ impl MasqueTlsIdentity {
                 manual,
                 #[cfg(feature = "wireguard")]
                 accounts: None,
+                check: Default::default(),
             },
         ))));
         Ok(())
@@ -180,6 +178,8 @@ struct Selection<'a> {
     store: &'a CatalogueStore,
     manual: Option<&'a PreparedProfile>,
     candidates: Option<std::vec::IntoIter<ServerSummary>>,
+    /// Nodes that led to another country.
+    wrong: std::collections::HashSet<String>,
 }
 
 impl Selection<'_> {
@@ -206,7 +206,7 @@ impl Selection<'_> {
                 .map_err(|_| RegionError::DirectoryUnavailable)?;
             let nodes = self
                 .store
-                .region_candidates(&self.settings.country)
+                .region_candidates(&self.settings.country, &self.wrong)
                 .map_err(|_| RegionError::DirectoryUnavailable)?;
             if nodes.is_empty() {
                 return Err(RegionError::NoNodes);
@@ -227,7 +227,7 @@ impl Selection<'_> {
 }
 
 /// Construct once per complete recovery. Deadlines include all work done on A,
-/// the helper, B, teardown and verification, including between attempts.
+/// the helper, B and teardown, including between attempts.
 struct Round {
     expires: Instant,
     remaining: usize,
@@ -235,10 +235,15 @@ struct Round {
 }
 
 impl Round {
-    fn new(automatic: bool) -> Self {
+    /// `used` slots went to helpers that led to another country.
+    fn new(automatic: bool, used: usize) -> Self {
         Self {
             expires: Instant::now() + ROUND_LIMIT,
-            remaining: if automatic { MAX_NODES } else { 2 },
+            remaining: if automatic {
+                MAX_NODES.saturating_sub(used)
+            } else {
+                2
+            },
             slice: Duration::from_secs(if automatic { 40 } else { 60 }),
         }
     }
@@ -271,12 +276,12 @@ struct Attempt<'a> {
 type Connection = (MasqueTunnel, AddressFamily);
 type DialResult = Result<Connection, TransportError>;
 
-/// A verified carrier and what admission observed. The observation is local
-/// UI state only and never selects or limits a manual exit.
+/// A carrier on the local network, ready for traffic. Its helper has stopped.
 pub(crate) struct Admitted {
     connection: Connection,
-    country: Option<String>,
     source: &'static str,
+    /// Identifies the helper to [`check::ExitCheck`].
+    helper: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -316,7 +321,10 @@ pub(crate) fn connect<'a>(
         let result = connect_round(profile, identity, protector, telemetry).await;
         match result {
             Ok(admitted) => {
-                telemetry.finish_region_round(Some((admitted.country.as_deref(), admitted.source)));
+                if let Some(check) = identity.region.as_deref().and_then(RegionRoute::check) {
+                    check.admitted(admitted.helper);
+                }
+                telemetry.finish_region_round(Some(admitted.source));
                 Ok(admitted.connection)
             }
             Err(error) => {
@@ -363,10 +371,11 @@ async fn connect_round(
             store,
             manual: manual.as_deref(),
             candidates: None,
+            wrong: Default::default(),
         };
-        let mut round = Round::new(false);
+        let mut round = Round::new(false, 0);
         let source = manual_source(settings);
-        telemetry.begin_region_round(None, round.remaining, round.expires, vec![source]);
+        telemetry.begin_region_round(None, 0, round.remaining, round.expires, vec![source]);
         let mut last = RegionError::HelperUnavailable;
         while let Some(deadline) = round.next_deadline()? {
             if telemetry.startup_is_cancelled() {
@@ -502,24 +511,14 @@ impl Attempt<'_> {
                 "region helper authorization denied".into(),
             ));
         }
-        self.admit(result?, selection.settings.target_country())
-            .await
+        Ok(self.admit(result?))
     }
 
-    async fn admit(&self, (mut tunnel, family): Connection, country: Option<&str>) -> Admission {
-        match self.verify(&mut tunnel, family, country).await {
-            Ok(observed) => Ok(Admitted {
-                connection: (tunnel, family),
-                country: observed,
-                source: self.source,
-            }),
-            Err(error) => {
-                tunnel.shutdown().await;
-                if country.is_none() && error == RegionError::Unverified {
-                    return Err(RegionError::WarpUnavailable.into());
-                }
-                Err(error.into())
-            }
+    fn admit(&self, connection: Connection) -> Admitted {
+        Admitted {
+            connection,
+            source: self.source,
+            helper: None,
         }
     }
 
@@ -634,6 +633,7 @@ impl Attempt<'_> {
                 dial.await
             }
         }?;
+        // The peer has acknowledged a full-sized packet from the local socket.
         if let MasqueTunnel::Http3(h3) = &tunnel
             && h3.region_switched()
         {
@@ -642,35 +642,5 @@ impl Attempt<'_> {
         }
         tunnel.shutdown().await;
         Err(RegionError::MissingHelper.into())
-    }
-
-    async fn verify(
-        &self,
-        tunnel: &mut MasqueTunnel,
-        family: AddressFamily,
-        country: Option<&str>,
-    ) -> Result<Option<String>, RegionError> {
-        if self.cancel.is_cancelled() || self.generation != self.protector.network_generation() {
-            return Err(RegionError::Unverified);
-        }
-        let MasqueTunnel::Http3(h3) = tunnel else {
-            return Err(RegionError::Unverified);
-        };
-        let path = apply_peer_network_state(
-            crate::netstack::warp_path(self.profile, Transport::Http3, family),
-            &h3.control_state(),
-            self.identity.assigned_ipv4,
-            self.identity.assigned_ipv6,
-        );
-        let (send, recv) = h3.probe_io();
-        Box::pin(probe::verify(
-            send,
-            recv,
-            self.identity,
-            path,
-            country,
-            &self.cancel,
-        ))
-        .await
     }
 }

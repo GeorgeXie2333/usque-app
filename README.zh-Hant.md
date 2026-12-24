@@ -71,7 +71,7 @@
 
 - **效能** — Rust 編寫的 MASQUE 引擎，基於 HTTP/3 並自動回退到 HTTP/2；支援 Android/Linux 批次收發與 UDP 分段卸載（Linux/Android GSO、Windows 傳送卸載），Windows 與 Android 申請更大的 UDP 收發緩衝，擁塞控制可選 BBRv2 和實驗性 BBRv3。
 - **VPN 與本機代理** — 系統 VPN（虛擬網卡）、SOCKS5 和 HTTP 代理共用一條 WARP 連線，可以同時使用。
-- **[WARP 出口地區](docs/WARP_EXIT_REGION.md)** — 在**首頁**點選出口位置即可快速切換國家或地區，也可在**代理**或場景中設定。**Smart** 確認 WARP 出口符合後才放行。也可手動指定輔助節點，查看建立連線時測得的節點地區。
+- **[WARP 出口地區](docs/WARP_EXIT_REGION.md)** — 選擇 WARP 的出口國家。流量始終直連 Cloudflare WARP：輔助節點（內建 IPv6、Proton VPN 或 VPN Gate）只用於建立連線，隨後中斷；與鏈式代理不同，沒有第三方節點轉送你的流量。連線遷回你的網路後即開始承載流量，隨後驗證出口國家，不符時自動切換到其他輔助節點並重新連線。在**首頁**點選出口位置即可快速切換，也可在**代理**或場景中設定。也可手動指定輔助節點，查看建立連線時測得的節點地區。
 - **鏈式代理** — 在 WARP 之後經 OpenVPN、WireGuard、Proton VPN、VPN Gate、HTTP 或 SOCKS5 出口存取網路。
 - **分流與廣告攔截** — 針對網域名稱和 CIDR 的 DIRECT／REJECT／PROXY 規則、Ads 廣告攔截和依國家直連。
 - **加密 DNS** — WARP 出口和直連規則的網域名稱查詢都可以使用 DoH 或 DoT。
@@ -221,7 +221,7 @@ Windows、Linux、Android（以及安裝背景服務後的 macOS）預設開啟 
 - **桌面端（Windows、Linux、macOS）：** Windows 系統匣提供狀態標記以及虛擬網卡與系統代理開關；視窗在背景時，如果重新連線超過 5 秒、連線出錯或中斷後恢復，都會彈出系統通知；同時支援單一執行個體、開機啟動、關閉視窗最小化到系統匣、記住視窗位置及快捷鍵（**Ctrl+1～4** 切換頁面，**Ctrl+S** 套用變更，**F5** 重新整理 VPN Gate 或診斷，詳見[系統匣與快捷鍵操作](docs/INSTALLATION.md#tray-and-keyboard-controls)）。Linux 支援 GNOME/KDE/Cinnamon/DDE 桌面整合與 systemd 背景服務；macOS 會保留視窗位置與尺寸並整合系統選單列。
 - **Android：** 快速設定圖塊、啟動器捷徑、開機恢復和電視遙控器導覽。
 - **Android 個別應用程式代理** 對所有帳戶生效。可選擇 **所有應用程式皆使用 VPN**、**僅代理所選應用程式**（新安裝的應用程式需要手動勾選）或 **略過所選應用程式**（所選應用程式直接連線，不經過 Usque 的 DNS、廣告封鎖與分流規則；其他應用程式包括新安裝的都使用 VPN）。兩種模式各自保存應用程式清單。如果同時啟用了系統的「封鎖未使用 VPN 的連線」，不使用 VPN 的應用程式將無法連線至網路。
-- [Windows 個別應用程式代理](docs/DESKTOP_PER_APP.md)可在本次 VPN 連線期間允許指定的桌面程式直接連線。未列出的程式仍會使用通道。即使開啟 Kill Switch，直接連線也可能讓網站看到原本的公用 IP 位址。需要雙協定 CONNECT-IP 通道、通道 DNS 和 Kill Switch，且 Windows 已為 IPv4 和 IPv6 啟用路由原則。只儲存清單不會改變流量走向。
+- [Windows 個別應用程式代理](docs/DESKTOP_PER_APP.md)可在本次 VPN 連線期間允許指定的桌面程式直接連線。未列出的程式仍會使用通道。即使開啟 Kill Switch，直接連線也可能讓網站看到原本的公用 IP 位址。需要雙棧 CONNECT-IP 通道、通道 DNS 和 Kill Switch，且 Windows 已為 IPv4 和 IPv6 啟用路由原則。只儲存清單不會改變流量走向。
 - **全平台：** 提供 21 種語言，以及淺色、深色主題。應用程式內可選擇「繁體中文（香港）」或「繁體中文（台灣）」，分別使用當地用語；本 README 使用通用繁體中文。
 
 ## 隱私與安全

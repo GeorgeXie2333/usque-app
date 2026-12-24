@@ -55,6 +55,15 @@ class VpnGateFieldsTest {
             assertEquals(stage, progress.getString("stage"))
             assertEquals(warp, progress.getString("warp_stage"))
         }
+        gate.put("attempt_count", 2).put("candidate_count", 8)
+        val counted = JSONObject(requireNotNull(VpnGateFields.startupProgress(snapshot)))
+        assertEquals(4, counted.length())
+        assertEquals(2, counted.getInt("attempt_count"))
+        assertEquals(8, counted.getInt("candidate_count"))
+        for ((attempt, total) in listOf(0 to 8, 9 to 8, 1 to 65, "private" to "private")) {
+            gate.put("attempt_count", attempt).put("candidate_count", total)
+            assertEquals(2, JSONObject(requireNotNull(VpnGateFields.startupProgress(snapshot))).length())
+        }
         for (stage in listOf("connected", "disabled", "error", "private")) {
             gate.put("stage", stage)
             assertNull(VpnGateFields.startupProgress(snapshot))
@@ -87,6 +96,14 @@ class VpnGateFieldsTest {
         for (value in listOf("hidden", JSONObject().put("secret", "hidden"))) {
             assertFalse(VpnGateFields.status(source.put("failure_source", value))!!.containsKey("failure_source"))
         }
+    }
+
+    @Test
+    fun countryFailuresReachTheInterface() {
+        for (reason in listOf("no_nodes", "directory_unavailable", "unreachable")) {
+            assertEquals(reason, VpnGateFields.status(JSONObject().put("failure", reason))!!["failure"])
+        }
+        assertNull(VpnGateFields.status(JSONObject().put("failure", "private"))!!["failure"])
     }
 
     @Test

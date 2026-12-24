@@ -14,6 +14,7 @@ use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use ts_netstack_smoltcp::netcore::Channel;
+use usque_core::http_body::{AcceptEncoding, BodyError, BoundedBody};
 use usque_core::vpngate::{
     CONNECT_TIMEOUT, CatalogueHttp, DirectoryError, MAX_DIRECTORY_BYTES, RESPONSE_TIMEOUT,
     approved_url,
@@ -29,6 +30,7 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> HttpsIo for
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HttpsPurpose {
     General,
+    VpnGate,
     Subscription,
     TunnelComponent,
     #[cfg(feature = "wireguard")]
@@ -132,6 +134,14 @@ impl From<InternalHttpError> for DirectoryError {
         }
     }
 }
+impl From<BodyError> for InternalHttpError {
+    fn from(error: BodyError) -> Self {
+        match error {
+            BodyError::SizeLimit => Self::SizeLimit,
+            BodyError::Encoding => Self::Encoding,
+        }
+    }
+}
 
 impl InternalNetwork {
     /// Refresh the fixed registration control host within this private network.
@@ -171,15 +181,7 @@ impl InternalNetwork {
         let probe = usque_core::exit_probe::probe_exit_for_families(
             path.ipv4_available,
             path.ipv6_available,
-            |family| match family {
-                usque_core::AddressFamily::Ipv4 => {
-                    self.probe_ip("https://api-ipv4.ip.sb/ip", false, &cancel)
-                }
-                usque_core::AddressFamily::Ipv6 => {
-                    self.probe_ip("https://api-ipv6.ip.sb/ip", true, &cancel)
-                }
-            },
-            |ip| self.probe_geo(Some(ip), &cancel),
+            |family| self.trace(family, &cancel),
         );
         tokio::select! {
             biased;
@@ -187,55 +189,45 @@ impl InternalNetwork {
             result = probe => result.map_err(|_| DirectoryError::Request),
         }
     }
-    async fn probe_ip(
+    /// Reports the exit once it is known, and again after every reconnect,
+    /// which can lead somewhere else. Returns when the session ends.
+    pub async fn follow_exit<Reported: Future<Output = ()>>(
         &self,
-        url: &str,
-        ipv6: bool,
-        cancel: &CancellationToken,
-    ) -> Option<std::net::IpAddr> {
-        let body = self.get_https(url, 128, cancel).await.ok()?;
-        let ip: std::net::IpAddr = std::str::from_utf8(&body).ok()?.trim().parse().ok()?;
-        (ip.is_ipv6() == ipv6 && !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast())
-            .then_some(ip)
-    }
-    async fn probe_geo(
-        &self,
-        ip: Option<std::net::IpAddr>,
-        cancel: &CancellationToken,
-    ) -> Option<usque_core::GeoLocation> {
-        let ip = ip?;
-        let body = self
-            .get_https(&format!("https://api.ip.sb/geoip/{ip}"), 16 * 1024, cancel)
-            .await
-            .ok()?;
-        let mut location: usque_core::GeoLocation = serde_json::from_slice(&body).ok()?;
-        if location.ip != ip {
-            return None;
-        }
-        location.flag_svg = None;
-        for field in [
-            &location.country_code,
-            &location.country,
-            &location.region,
-            &location.city,
-            &location.organization,
-            &location.timezone,
-        ] {
-            if field
-                .as_ref()
-                .is_some_and(|s| s.len() > 256 || s.chars().any(char::is_control))
-            {
-                return None;
+        report: impl Fn(usque_core::ExitInfo) -> Reported,
+    ) {
+        let mut health = self.health.clone();
+        while self.wait_until_ready().await.is_ok() {
+            let connection = health.borrow_and_update().reconnect_count();
+            let probe = async {
+                if let Ok(exit) = self.probe_exit().await {
+                    report(exit).await;
+                }
+                std::future::pending::<()>().await;
+            };
+            tokio::select! {
+                biased;
+                _ = self.cancellation.cancelled() => return,
+                replaced = health.wait_for(|health| health.reconnect_count() != connection) =>
+                    if replaced.is_err() { return },
+                () = probe => {}
             }
         }
-        if location
-            .country_code
-            .as_ref()
-            .is_some_and(|c| c.len() != 2 || !c.bytes().all(|b| b.is_ascii_alphabetic()))
-        {
-            return None;
-        }
-        Some(location)
+    }
+    /// Cloudflare's view of this network, over one address family.
+    pub(crate) async fn trace(
+        &self,
+        family: usque_core::AddressFamily,
+        cancel: &CancellationToken,
+    ) -> Option<Vec<u8>> {
+        let request = InternalRequest {
+            url: usque_core::exit_probe::trace_url(family),
+            method: http::Method::GET,
+            headers: vec![("Cache-Control", "no-cache")],
+            body: Bytes::new(),
+            limit: usque_core::exit_probe::TRACE_LIMIT,
+            ipv6: Some(family == usque_core::AddressFamily::Ipv6),
+        };
+        self.request_https(request, cancel).await.ok()
     }
     pub fn health_snapshot(&self) -> RuntimeHealth {
         self.health.borrow().clone()
@@ -791,7 +783,17 @@ impl InternalNetwork {
         limit: usize,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>, DirectoryError> {
-        self.request_https(
+        self.get_https_for(url, limit, cancel, HttpsPurpose::General)
+            .await
+    }
+    async fn get_https_for(
+        &self,
+        url: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+        purpose: HttpsPurpose,
+    ) -> Result<Vec<u8>, DirectoryError> {
+        self.request_https_for(
             InternalRequest {
                 url,
                 method: http::Method::GET,
@@ -801,6 +803,7 @@ impl InternalNetwork {
                 ipv6: None,
             },
             cancel,
+            purpose,
         )
         .await
         .map_err(DirectoryError::from)
@@ -828,12 +831,12 @@ impl InternalNetwork {
         cancel: &CancellationToken,
         purpose: HttpsPurpose,
     ) -> Result<Vec<u8>, InternalHttpError> {
-        let response = self.exchange_https_for(options, cancel, purpose).await?;
+        let mut response = self.exchange_https_for(options, cancel, purpose).await?;
         let _ = response.retry_after;
         if !(200..300).contains(&response.status) {
             return Err(InternalHttpError::HttpStatus(response.status));
         }
-        Ok(response.body.to_vec())
+        Ok(std::mem::take(&mut *response.body))
     }
     async fn exchange_https_for(
         &self,
@@ -875,7 +878,9 @@ impl InternalNetwork {
             return Err(InternalHttpError::Protocol);
         }
         let connect_budget = match purpose {
-            HttpsPurpose::General | HttpsPurpose::TunnelComponent => CONNECT_TIMEOUT,
+            HttpsPurpose::General | HttpsPurpose::VpnGate | HttpsPurpose::TunnelComponent => {
+                CONNECT_TIMEOUT
+            }
             HttpsPurpose::Subscription => std::time::Duration::from_secs(5),
             #[cfg(feature = "wireguard")]
             HttpsPurpose::WarpRegistration => std::time::Duration::from_secs(10),
@@ -941,6 +946,11 @@ impl InternalNetwork {
             let _driver = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
                 let _ = connection.await;
             }));
+            let encoding = if purpose == HttpsPurpose::VpnGate {
+                AcceptEncoding::BrotliThenGzip
+            } else {
+                AcceptEncoding::Identity
+            };
             let mut request = http::Request::builder()
                 .method(method)
                 .uri(uri.path_and_query().map_or("/", |v| v.as_str()))
@@ -948,12 +958,13 @@ impl InternalNetwork {
                     http::header::HOST,
                     uri.authority().ok_or(InternalHttpError::Protocol)?.as_str(),
                 )
-                .header(http::header::ACCEPT_ENCODING, "identity")
+                .header(http::header::ACCEPT_ENCODING, encoding.as_str())
                 .header(
                     http::header::CONNECTION,
                     if matches!(
                         purpose,
                         HttpsPurpose::General
+                            | HttpsPurpose::VpnGate
                             | HttpsPurpose::Subscription
                             | HttpsPurpose::TunnelComponent
                     ) {
@@ -999,13 +1010,6 @@ impl InternalNetwork {
                 .filter(|value| (1..=3600).contains(value));
             if response
                 .headers()
-                .get(http::header::CONTENT_ENCODING)
-                .is_some_and(|v| v != "identity")
-            {
-                return Err(InternalHttpError::Encoding);
-            }
-            if response
-                .headers()
                 .get(http::header::CONTENT_LENGTH)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u64>().ok())
@@ -1013,14 +1017,11 @@ impl InternalNetwork {
             {
                 return Err(InternalHttpError::SizeLimit);
             }
-            let mut bytes = zeroize::Zeroizing::new(Vec::new());
+            let mut body = BoundedBody::new(response.headers(), encoding, limit)?;
             while let Some(frame) = response.body_mut().frame().await {
                 let frame = frame.map_err(|_| InternalHttpError::Protocol)?;
                 if let Some(data) = frame.data_ref() {
-                    if data.len() > limit.saturating_sub(bytes.len()) {
-                        return Err(InternalHttpError::SizeLimit);
-                    }
-                    bytes.extend_from_slice(data);
+                    body.push(data).await?;
                 }
             }
             Ok(InternalResponse {
@@ -1028,7 +1029,7 @@ impl InternalNetwork {
                 retry_after,
                 last_modified,
                 location,
-                body: bytes,
+                body: body.finish()?,
             })
         };
         tokio::select! {
@@ -1351,8 +1352,24 @@ impl CatalogueHttp for InternalNetwork {
         if !approved_url(url) {
             return Err(DirectoryError::Request);
         }
-        self.get_https(url, usque_core::vpngate::response_limit(url), cancellation)
-            .await
+        self.get_https_for(
+            url,
+            usque_core::vpngate::response_limit(url),
+            cancellation,
+            HttpsPurpose::VpnGate,
+        )
+        .await
+    }
+    async fn session(&self) -> Option<u32> {
+        loop {
+            self.wait_until_ready().await.ok()?;
+            if let Some(session) = crate::gate_selection::warp_session(&self.health.borrow()) {
+                return Some(session);
+            }
+        }
+    }
+    fn interrupted(&self, session: u32) -> bool {
+        crate::gate_selection::warp_session(&self.health.borrow()) != Some(session)
     }
 }
 
@@ -1687,6 +1704,90 @@ mod catalogue_tests {
             right_task.abort();
         }
     }
+    struct SingleStream(std::sync::Mutex<Option<tokio::io::DuplexStream>>);
+
+    #[async_trait::async_trait]
+    impl TcpDialer for SingleStream {
+        async fn connect(
+            &self,
+            target: TcpTarget,
+            _: Instant,
+            _: &CancellationToken,
+            _: FlowClass,
+        ) -> Result<TcpStream, DialError> {
+            assert_eq!(
+                target,
+                TcpTarget::new("raw.githubusercontent.com", 443).unwrap()
+            );
+            Ok(Box::new(self.0.lock().unwrap().take().unwrap()))
+        }
+    }
+
+    #[tokio::test]
+    async fn only_catalogue_requests_negotiate_brotli_and_gzip_over_internal_https() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use usque_core::vpngate::RAW_URL;
+
+        let (tls, client_tls) = crate::encrypted_dns::tests::test_certificates(
+            usque_core::DirectDnsMode::PhysicalSystem,
+            "raw.githubusercontent.com",
+            false,
+        );
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+        let (_sender, health) = watch::channel(RuntimeHealth::Connected {
+            path: crate::netstack::RuntimePath {
+                transport: usque_core::Transport::Http3,
+                endpoint_family: usque_core::AddressFamily::Ipv4,
+                ipv4_available: true,
+                ipv6_available: false,
+            },
+            reconnect_count: 0,
+        });
+        // Both payloads decode to the two bytes "{}".
+        let br = b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 6\r\n\r\n\
+                   \x8f\x00\x80{}\x03"
+            .as_slice();
+        let gzip = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 22\r\n\r\n\
+                    \x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\xab\xae\x05\x00\x43\xbf\xa6\xa3\x02\x00\x00\x00".as_slice();
+        for (catalogue, reply) in [(true, br), (true, gzip), (false, br), (false, gzip)] {
+            let (client, server) = tokio::io::duplex(8192);
+            let cancel = CancellationToken::new();
+            let network = InternalNetwork::for_streams(
+                Arc::new(SingleStream(std::sync::Mutex::new(Some(client)))),
+                health.clone(),
+                cancel.clone(),
+            );
+            let peer = async {
+                let mut stream = acceptor.accept(server).await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 4096);
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                let expected = if catalogue {
+                    "br, gzip;q=0.8"
+                } else {
+                    "identity"
+                };
+                assert!(request.contains(&format!("\r\naccept-encoding: {expected}\r\n")));
+                stream.write_all(reply).await.unwrap();
+                let _ = stream.shutdown().await;
+            };
+            let request = async {
+                if catalogue {
+                    assert_eq!(network.get(RAW_URL, &cancel).await.unwrap(), b"{}");
+                } else {
+                    assert_eq!(
+                        network.get_https(RAW_URL, 128, &cancel).await,
+                        Err(DirectoryError::InvalidDirectory)
+                    );
+                }
+            };
+            tokio::join!(FIXTURE_HTTPS_TLS.scope(client_tls.clone(), request), peer);
+        }
+    }
+
     struct FailureDialer(DialError);
     #[async_trait::async_trait]
     impl TcpDialer for FailureDialer {
@@ -1796,4 +1897,14 @@ mod catalogue_tests {
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static FIXTURE_HTTPS_TLS: rustls::ClientConfig;
+}
+
+/// A detached lookup ends with its session. Tests pass their trust anchors on.
+pub(crate) fn spawn(work: impl Future<Output = ()> + Send + 'static) {
+    #[cfg(test)]
+    if let Ok(tls) = FIXTURE_HTTPS_TLS.try_with(Clone::clone) {
+        tokio::spawn(FIXTURE_HTTPS_TLS.scope(tls, work));
+        return;
+    }
+    tokio::spawn(work);
 }

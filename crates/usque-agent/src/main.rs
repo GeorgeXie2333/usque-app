@@ -124,6 +124,7 @@ mod windows_main {
         ffi::c_void,
         future::Future,
         io,
+        os::windows::fs::MetadataExt,
         path::{Path, PathBuf},
         ptr,
         sync::{Arc, Mutex, OnceLock},
@@ -135,7 +136,7 @@ mod windows_main {
     use tracing_subscriber::EnvFilter;
     use usque_agent::{
         coordinator::{AgentCoordinator, ORPHANED_TUNNEL_RECOVERY_GRACE, TunnelInspection},
-        journal::{JournalStore, OperationKind, RecoveryPhase},
+        journal::{JournalStore, OperationKind, RecoveryJournal, RecoveryPhase},
         windows::{
             auth::{CallerPolicy, SignerFingerprint},
             backend::WindowsBackend,
@@ -193,6 +194,34 @@ mod windows_main {
                 _ => StartupRecoveryAction::RecoverOnce,
             }
         }
+    }
+
+    /// Agent death invalidates its volatile handles, not the Engine's
+    /// connection intent. Only an authenticated handoff or disconnect may
+    /// remove a live owner's protection. Never infer death from a failed read.
+    fn protects_running_engine(
+        state: &RecoveryJournal,
+        policy: &CallerPolicy,
+        written: Option<u64>,
+    ) -> bool {
+        if state.phase != RecoveryPhase::Active
+            || state.operation_kind != Some(OperationKind::Tunnel)
+            || !state
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.kill_switch || plan.vpn_chain)
+        {
+            return false;
+        }
+        let (Some(pid), Some(sid)) = (state.owner_process_id, state.owner_sid.as_deref()) else {
+            return false;
+        };
+        policy
+            .recorded_engine_alive(pid, sid, written)
+            .unwrap_or_else(|_| {
+                warn!("cannot confirm protected tunnel owner exit; retaining protection");
+                true
+            })
     }
 
     #[derive(Debug, Clone, Parser)]
@@ -421,6 +450,11 @@ mod windows_main {
             capabilities,
             start_mode,
         ));
+        // Take the timestamp before any startup reconciliation can write the
+        // journal. A later process reusing the old PID is not the owner.
+        let written = std::fs::metadata(journal_path)
+            .ok()
+            .map(|m| m.last_write_time());
         match service.reconcile_removed_adapter_dependencies().await {
             Ok(true) => {
                 let reconciled = service.state().await;
@@ -433,11 +467,18 @@ mod windows_main {
             Ok(false) => {}
             Err(error) => error!(
                 %error,
-                "could not persist journal-only startup reconciliation; retaining recovery-required state"
+                "Windows startup recovery could not be confirmed; retaining protection"
             ),
         }
         let state = service.state().await;
+        let owner_live = protects_running_engine(&state, &policy, written);
         let action = match startup_recovery_action(state.phase, state.operation_kind) {
+            // A missing adapter cannot be resumed. Keep the operation and its
+            // WFP receipts for protected replacement or an explicit rollback.
+            // Resume independently checks all native resources under lock.
+            StartupRecoveryAction::RetainActiveTunnel if owner_live => {
+                StartupRecoveryAction::RetainActiveTunnel
+            }
             StartupRecoveryAction::RetainActiveTunnel => {
                 match service.inspect_startup_tunnel().await {
                     Ok(TunnelInspection::Reattachable) => StartupRecoveryAction::RetainActiveTunnel,
@@ -480,7 +521,8 @@ mod windows_main {
                     phase = ?state.phase,
                     generation = state.generation,
                     grace_seconds = ORPHANED_TUNNEL_RECOVERY_GRACE.as_secs(),
-                    "active tunnel retained briefly for authenticated Engine reattachment"
+                    owner_live,
+                    "active tunnel retained for authenticated Engine reattachment"
                 );
             }
             StartupRecoveryAction::QuarantineRecoveryRequired => {
@@ -516,8 +558,20 @@ mod windows_main {
         .flatten();
         if let Some(operation_id) = startup_orphan {
             let watchdog = Arc::clone(&service);
+            let owner_policy = Arc::clone(&policy);
+            let leases = Arc::clone(&coordinator);
             tokio::spawn(async move {
-                tokio::time::sleep(ORPHANED_TUNNEL_RECOVERY_GRACE).await;
+                loop {
+                    tokio::time::sleep(ORPHANED_TUNNEL_RECOVERY_GRACE).await;
+                    let current = watchdog.state().await;
+                    if current.operation_id != Some(operation_id) || leases.tunnel_lease_attached()
+                    {
+                        return;
+                    }
+                    if !owner_live || !protects_running_engine(&current, &owner_policy, written) {
+                        break;
+                    }
+                }
                 match watchdog.recover_orphaned_tunnel(operation_id, 0).await {
                     Ok(true) => warn!(
                         %operation_id,

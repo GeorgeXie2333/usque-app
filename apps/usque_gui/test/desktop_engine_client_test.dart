@@ -1325,6 +1325,15 @@ void main() {
         expect(requestTimeoutForPayload(12), const Duration(seconds: 715));
         expect(requestTimeoutForPayload(14), const Duration(seconds: 715));
         expect(requestTimeoutForPayload(27), const Duration(seconds: 1415));
+        expect(requestTimeoutForPayload(17), requestTimeoutForPayload(27));
+        expect(
+          macRequestTimeoutForPayload(17),
+          macRequestTimeoutForPayload(27),
+        );
+        expect(
+          linuxRequestTimeoutForPayload(17),
+          linuxRequestTimeoutForPayload(27),
+        );
         expect(requestTimeoutForPayload(23), const Duration(seconds: 240));
         expect(requestTimeoutForPayload(26), const Duration(seconds: 180));
         expect(requestTimeoutForPayload(20), const Duration(seconds: 20));

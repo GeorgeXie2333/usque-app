@@ -29,6 +29,15 @@ String userFacingError(AppStrings strings, Object error) {
   };
 }
 
+/// A VPN Gate country can run out of nodes, or its list can be unreachable,
+/// before any node is contacted.
+String? gateDirectoryFailure(AppStrings strings, String? failure) =>
+    switch (failure) {
+      'no_nodes' => strings.get('exit_gate_no_nodes'),
+      'directory_unavailable' => strings.get('gate_fetch_error'),
+      _ => null,
+    };
+
 /// A node and WARP can report the same transport code. Only the attempt's
 /// structured evidence can justify recommending changes to either one.
 String userFacingConnectionFailure(
@@ -55,6 +64,8 @@ String userFacingConnectionFailure(
     final reason = chain.failure ?? snapshot.vpnGate.failure;
     final proton = protonGateFailure(strings, reason);
     if (proton != null) return proton;
+    final directory = gateDirectoryFailure(strings, reason);
+    if (directory != null) return directory;
     if (chain.failureSource == 'proxy_node') {
       return strings.chain(switch (reason) {
         'authentication' => 'node_auth_error',
@@ -86,11 +97,11 @@ String userFacingFailure(
     'exit_region_directory_unavailable' => strings.get('gate_fetch_error'),
     'exit_region_missing_helper' ||
     'exit_region_helper_unavailable' => strings.get('region_failed'),
-    'exit_region_wrong_country' ||
-    'exit_region_unverified' => strings.get('region_unverified'),
-    'exit_region_warp_unavailable' => strings.chain('warp_failed'),
+    'exit_region_wrong_country' => strings.get('region_wrong_country'),
     'exit_region_timeout' => strings.get('operation_timeout'),
     'exit_region_cleanup' => strings.get('disconnect_cleanup_failed'),
+    'vpn_gate_no_nodes' => strings.get('exit_gate_no_nodes'),
+    'vpn_gate_directory_unavailable' => strings.get('gate_fetch_error'),
     _ => null,
   };
   if (regionError != null) return regionError;

@@ -501,6 +501,10 @@ impl MasqueRuntime {
 
         let assigned_ipv4 = identity.assigned_ipv4;
         let assigned_ipv6 = identity.assigned_ipv6;
+        let region = profile
+            .active_region()
+            .and_then(|_| identity.region.clone())
+            .map(|route| (route, telemetry.clone()));
         let tunnel = ManagedTunnelRuntime::start_with_telemetry(
             profile,
             identity,
@@ -509,7 +513,7 @@ impl MasqueRuntime {
             telemetry,
         )
         .await?;
-        Self::start_bound(
+        let runtime = Self::start_bound(
             profile,
             tunnel,
             (assigned_ipv4, assigned_ipv6),
@@ -521,7 +525,17 @@ impl MasqueRuntime {
                 credentials,
             },
         )
-        .await
+        .await?;
+        if let Some((route, telemetry)) = region {
+            crate::internal_network::spawn(crate::exit_region::check::watch(
+                route,
+                runtime.internal_network(),
+                !assigned_ipv4.is_unspecified(),
+                telemetry,
+                runtime.cancellation.child_token(),
+            ));
+        }
+        Ok(runtime)
     }
 
     /// Reuses the final packet stack, routing and frontend machinery for an

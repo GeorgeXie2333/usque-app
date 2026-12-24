@@ -10,6 +10,7 @@ import 'l10n/config_transfer.dart';
 import 'l10n/diagnostics.dart';
 import 'l10n/endpoint_presets.dart';
 import 'l10n/endpoint_subscriptions.dart';
+import 'l10n/exit_choice.dart';
 import 'l10n/exit_region.dart';
 import 'l10n/l4.dart';
 import 'l10n/linux_desktop.dart';
@@ -81,6 +82,8 @@ class AppStrings {
   String _raw(String key) {
     final region = kExitRegionCatalogs[catalogId] ?? kExitRegionCatalogs['en']!;
     if (region.containsKey(key)) return region[key]!;
+    final exit = kExitChoiceCatalogs[catalogId] ?? kExitChoiceCatalogs['en']!;
+    if (exit.containsKey(key)) return exit[key]!;
     final mac = kMacDesktopCatalogs[catalogId] ?? kMacDesktopEn;
     if (mac.containsKey(key)) return mac[key]!;
     final scenes = kScenarioCatalogs[catalogId] ?? kScenarioEn;
@@ -184,11 +187,25 @@ class AppStrings {
     'macos_service_version',
     // The SI millisecond symbol is kept in Latin-script locales.
     'sub_rtt_ms',
+    // Words that Dutch, German, Italian, Spanish, Portuguese or Indonesian
+    // spell the same.
+    'region_recent',
+    'region_badge_manual',
+    'region_mode_off',
+    'region_mode_manual',
   };
 
   @visibleForTesting
   static bool get debugCatalogsAreComplete {
     if (!_featureTablesComplete(kScenarioCatalogs, kScenarioEn) ||
+        !_featureTablesComplete(
+          kExitRegionCatalogs,
+          kExitRegionCatalogs['en']!,
+        ) ||
+        !_featureTablesComplete(
+          kExitChoiceCatalogs,
+          kExitChoiceCatalogs['en']!,
+        ) ||
         !_featureTablesComplete(
           kEndpointPresetCatalogs,
           kEndpointPresetCatalogs['en']!,
@@ -313,6 +330,8 @@ class AppStrings {
       }
     }
 
+    scan(kExitRegionCatalogs, kExitRegionCatalogs['en']!);
+    scan(kExitChoiceCatalogs, kExitChoiceCatalogs['en']!);
     scan(kDiagnosticsCatalogs, kDiagnosticsCatalogs['en']!);
     scan(kAdsCatalogs, kAdsCatalogs['en']!);
     scan(kLinuxDesktopCatalogs, kLinuxDesktopCatalogs['en']!);

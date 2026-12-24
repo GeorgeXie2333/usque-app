@@ -203,6 +203,33 @@ fn runtime(agent: WindowsAgentClient, operation_id: Uuid) -> WindowsVpnRuntime {
 }
 
 #[tokio::test]
+async fn retry_disconnect_accepts_confirmed_ordinary_cleanup_without_replaying_the_old_rollback() {
+    let operation = Uuid::new_v4();
+    let active = AgentState {
+        phase: agent_v1::AgentPhase::Active as i32,
+        operation_id: operation.to_string(),
+        kill_switch_active: true,
+        ..Default::default()
+    };
+    let dirty = AgentState {
+        kill_switch_active: true,
+        ..clean()
+    };
+    let (client, task) =
+        scripted_recovery_client(vec![response(active), response(dirty), response(clean())]);
+    let mut vpn = runtime(client, operation);
+    assert!(vpn.shutdown().await.is_err());
+    assert!(vpn.transaction_open);
+    vpn.shutdown().await.unwrap();
+    assert!(!vpn.transaction_open);
+    assert!(matches!(task.await.unwrap().as_slice(), [
+        agent_request::Payload::GetState(_),
+        agent_request::Payload::RollbackTunnel(request),
+        agent_request::Payload::GetState(_),
+    ] if request.operation_id == operation.to_string()));
+}
+
+#[tokio::test]
 async fn pending_replacement_bypasses_ordinary_recovery_even_before_native_guard_confirmation() {
     for guard_active in [false, true] {
         let mut state = pending(&request());
@@ -678,6 +705,7 @@ async fn http_chain_to_direct_retry_get_state_failure_preserves_old_profile_and_
         profile_id: http_profile.id,
         profile: http_profile.clone(),
         session_generation: 1,
+        startup_exit: None,
         frontends: http_profile.frontends,
         connected_at: now,
         last_sample_at: now,
