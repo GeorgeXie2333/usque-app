@@ -11,13 +11,13 @@ const Map<String, String> kArCatalog = <String, String>{
   'zt_private_help':
       'لهذا الحساب، أدخل في كل سطر نطاق CIDR خاصًا أو لاحقة نطاق وعنوان IP لخادم DNS خاص. امسح الحقل للتعطيل. لن تُعاد المحاولة عبر DNS عام.',
   'zt_private_requires':
-      'يلزم تفعيل VPN وCONNECT-IP وKill Switch وDNS النفق دون سلسلة وكلاء.',
+      'يلزم تفعيل VPN وCONNECT-IP وKill Switch. يجب أن يمر DNS وDNS الوكيل عبر النفق. أوقف الوكيل المتسلسل.',
   'zt_mesh_status':
       'عنوان IP للجهاز · لم يتم التحقق من إمكانية الوصول عبر Cloudflare Mesh',
   'warp_exit_ip': 'إصدار IP لمخرج WARP',
   'dual_stack': 'مزدوج (IPv4 وIPv6)',
   'warp_exit_ip_hint':
-      'ينطبق على مخرج WARP فقط. لا تتغير تفضيلات نقطة الاتصال أو الاتصالات المباشرة أو مخارج سلاسل الوكلاء.',
+      'ينطبق على مخرج WARP فقط. لا تتغير تفضيلات نقطة الاتصال أو الاتصالات المباشرة أو مخرج الوكيل المتسلسل.',
   'warp_dns_type': 'DNS ‏WARP',
   'warp_dns_bootstrap_optional': 'اختياري',
   'warp_dns_plain': 'DNS عادي',
@@ -724,6 +724,7 @@ const Map<String, String> kArCatalog = <String, String>{
   'tunnelRemoveWarn':
       "هل تريد حذف موارد Cloudflare التي أُنشئت لهذا المضيف؟ إيقاف المشاركة وحده يُبقي هذه الموارد.",
   'tunnelFailed': "المشاركة غير متاحة. راجع الإعدادات والشبكة.",
+  'tunnelInvalid': 'تحقق من الحقول المطلوبة وتنسيقها.',
   'tunnelSecret':
       "يُحفظ في مخزن بيانات اعتماد النظام. اترك الحقل فارغًا لإعادة استخدامه.",
   'tunnelTemporary': "يُستخدم مرة واحدة ولا يُحفظ.",
@@ -741,8 +742,7 @@ const Map<String, String> kArCatalog = <String, String>{
   'tunnelOffline': "حفظ دون بدء",
   'tunnelDelete': "حذف المضيف",
   'tunnelDeleteWarn': "هل تريد إزالة المضيف ورمزه المحفوظ من هذا الجهاز؟",
-  'tunnelAddress': "اسم المضيف الدقيق",
-  'tunnelName': "اسم المضيف",
-  'tunnelChecked': "مكوّن تم التحقق منه",
+  'tunnelAddress': 'اسم المضيف العام',
+  'tunnelName': 'الاسم',
   'tunnelUnknown': "غير متاح في هذا الإصدار من Usque",
 };

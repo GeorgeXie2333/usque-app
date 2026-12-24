@@ -11,13 +11,13 @@ const Map<String, String> kNlCatalog = <String, String>{
   'zt_private_help':
       'Voer voor dit account per regel een privé-CIDR of domeinachtervoegsel met privé-DNS-IP in. Wis om uit te schakelen. Geen terugval op openbare DNS.',
   'zt_private_requires':
-      'Vereist VPN, CONNECT-IP, Kill Switch en tunnel-DNS zonder proxyketen.',
+      'Vereist VPN, CONNECT-IP en Kill Switch. DNS en proxy-DNS moeten via de tunnel lopen. Schakel de ketenproxy uit.',
   'zt_mesh_status':
       'Apparaat-IP · Bereikbaarheid via Cloudflare Mesh niet gecontroleerd',
   'warp_exit_ip': 'IP-versie van de WARP-uitgang',
   'dual_stack': 'Dual stack (IPv4 en IPv6)',
   'warp_exit_ip_hint':
-      'Geldt alleen voor de WARP-uitgang. De voorkeuren voor het eindpunt, directe verbindingen en de uitgang van de proxyketen blijven ongewijzigd.',
+      'Geldt alleen voor de WARP-uitgang. De voorkeuren voor het eindpunt, directe verbindingen en de uitgang van de ketenproxy blijven ongewijzigd.',
   'warp_dns_type': 'WARP-DNS',
   'warp_dns_bootstrap_optional': 'Optioneel',
   'warp_dns_plain': 'Gewone DNS',
@@ -751,6 +751,7 @@ const Map<String, String> kNlCatalog = <String, String>{
       "De Cloudflare-resources voor deze host verwijderen? Als je alleen stopt met delen, blijven ze behouden.",
   'tunnelFailed':
       "Delen niet beschikbaar. Controleer de instellingen en het netwerk.",
+  'tunnelInvalid': 'Controleer de verplichte velden en de notatie.',
   'tunnelSecret':
       "Opgeslagen in de kluis voor aanmeldgegevens van het systeem. Laat leeg om opnieuw te gebruiken.",
   'tunnelTemporary': "Wordt eenmalig gebruikt en nooit opgeslagen.",
@@ -769,8 +770,7 @@ const Map<String, String> kNlCatalog = <String, String>{
   'tunnelDelete': "Host verwijderen",
   'tunnelDeleteWarn':
       "De host en het opgeslagen token van dit apparaat verwijderen?",
-  'tunnelAddress': "Exacte hostnaam",
-  'tunnelName': "Hostnaam",
-  'tunnelChecked': "Geverifieerd onderdeel",
+  'tunnelAddress': 'Openbare hostnaam',
+  'tunnelName': 'Naam',
   'tunnelUnknown': "Niet beschikbaar in deze versie van Usque",
 };

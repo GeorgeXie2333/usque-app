@@ -11,13 +11,13 @@ const Map<String, String> kPlCatalog = <String, String>{
   'zt_private_help':
       'Dla tego konta wpisz w każdym wierszu prywatny CIDR lub sufiks domeny i IP prywatnego DNS. Wyczyść, aby wyłączyć. Bez ponawiania zapytań przez publiczny DNS.',
   'zt_private_requires':
-      'Wymaga VPN, CONNECT-IP, Kill Switch i DNS tunelu bez łańcucha proxy.',
+      'Wymaga VPN, CONNECT-IP i Kill Switch. DNS i DNS proxy muszą działać przez tunel. Wyłącz proxy łańcuchowe.',
   'zt_mesh_status':
       'IP urządzenia · Dostępność przez Cloudflare Mesh niesprawdzona',
   'warp_exit_ip': 'Wersja IP na wyjściu WARP',
   'dual_stack': 'Podwójny stos (IPv4 i IPv6)',
   'warp_exit_ip_hint':
-      'Dotyczy tylko wyjścia WARP. Preferencje punktu końcowego, połączenia bezpośrednie i wyjście łańcucha proxy pozostają bez zmian.',
+      'Dotyczy tylko wyjścia WARP. Preferencje punktu końcowego, połączenia bezpośrednie i wyjście proxy łańcuchowego pozostają bez zmian.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Opcjonalnie',
   'warp_dns_plain': 'Zwykły DNS',
@@ -751,6 +751,7 @@ const Map<String, String> kPlCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Usunąć zasoby Cloudflare utworzone dla tego hosta? Samo zatrzymanie udostępniania ich nie usuwa.",
   'tunnelFailed': "Udostępnianie niedostępne. Sprawdź ustawienia i sieć.",
+  'tunnelInvalid': 'Sprawdź wymagane pola i ich format.',
   'tunnelSecret':
       "Zapisano w systemowym magazynie poświadczeń. Pozostaw puste, aby użyć ponownie.",
   'tunnelTemporary': "Używane jednorazowo, bez zapisywania.",
@@ -769,8 +770,7 @@ const Map<String, String> kPlCatalog = <String, String>{
   'tunnelOffline': "Zapisz bez uruchamiania",
   'tunnelDelete': "Usuń hosta",
   'tunnelDeleteWarn': "Usunąć hosta i zapisany token z tego urządzenia?",
-  'tunnelAddress': "Dokładna nazwa hosta",
-  'tunnelName': "Nazwa hosta",
-  'tunnelChecked': "Zweryfikowany składnik",
+  'tunnelAddress': 'Publiczna nazwa hosta',
+  'tunnelName': 'Nazwa',
   'tunnelUnknown': "Niedostępne w tej wersji Usque",
 };

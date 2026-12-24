@@ -10,12 +10,12 @@ const Map<String, String> kJaCatalog = <String, String>{
   'zt_private_help':
       'このアカウント用のプライベート CIDR、またはドメイン接尾辞とプライベート DNS の IP を 1 行に 1 組入力します。空欄で無効になります。公開 DNS への再試行は行いません。',
   'zt_private_requires':
-      'VPN、CONNECT-IP、Kill Switch、トンネル DNS が必要です。チェーンプロキシをオフにしてください。',
+      'VPN、CONNECT-IP、Kill Switch が必要です。DNS とプロキシの DNS はどちらもトンネル経由にし、チェーンプロキシをオフにしてください。',
   'zt_mesh_status': 'デバイス IP · Cloudflare Mesh の到達性は未確認',
   'warp_exit_ip': 'WARP 出口の IP バージョン',
   'dual_stack': 'デュアルスタック（IPv4 と IPv6）',
   'warp_exit_ip_hint':
-      'WARP 出口のみに適用されます。エンドポイントの IP 設定、直接接続、プロキシチェーンの出口には影響しません。',
+      'WARP 出口のみに適用されます。エンドポイントの IP 設定、直接接続、チェーンプロキシの出口には影響しません。',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': '任意',
   'warp_dns_plain': '通常の DNS',
@@ -678,6 +678,7 @@ const Map<String, String> kJaCatalog = <String, String>{
       '上記のリソースが Cloudflare に存在しないことを確認しました。再確認でも見つからない場合は、この記録を消去します。',
   'tunnelRemoveWarn': "このホスト用に作成した Cloudflare リソースを削除しますか？共有を停止しただけでは削除されません。",
   'tunnelFailed': "共有できません。設定とネットワークを確認してください。",
+  'tunnelInvalid': '必須項目と形式を確認してください。',
   'tunnelSecret': "システムの資格情報ストアに保存されます。再利用するには空欄にしてください。",
   'tunnelTemporary': "一度だけ使用し、保存しません。",
   'tunnelOnline': "コネクタはオンラインです",
@@ -694,8 +695,7 @@ const Map<String, String> kJaCatalog = <String, String>{
   'tunnelOffline': "開始せずに保存",
   'tunnelDelete': "ホストを削除",
   'tunnelDeleteWarn': "この端末からホストと保存済みのトークンを削除しますか？",
-  'tunnelAddress': "正確なホスト名",
-  'tunnelName': "ホスト名",
-  'tunnelChecked': "検証済みのコンポーネント",
+  'tunnelAddress': '公開ホスト名',
+  'tunnelName': '名前',
   'tunnelUnknown': "このバージョンの Usque では利用できません",
 };

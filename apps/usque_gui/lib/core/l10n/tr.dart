@@ -11,12 +11,12 @@ const Map<String, String> kTrCatalog = <String, String>{
   'zt_private_help':
       'Bu hesap için her satıra bir özel CIDR veya alan adı son eki ve özel DNS IP adresi girin. Kapatmak için temizleyin. Genel DNS ile yeniden denenmez.',
   'zt_private_requires':
-      'VPN, CONNECT-IP, Kill Switch ve tünel DNS’i gerekir. Proxy zincirini kapatın.',
+      'VPN, CONNECT-IP ve Kill Switch gerekir. DNS ve proxy DNS’i tünelden geçmelidir. Zincir proxy’yi kapatın.',
   'zt_mesh_status': 'Cihaz IP adresi · Cloudflare Mesh erişimi doğrulanmadı',
   'warp_exit_ip': 'WARP çıkış IP sürümü',
   'dual_stack': 'Çift yığın (IPv4 ve IPv6)',
   'warp_exit_ip_hint':
-      'Yalnızca WARP çıkışı için geçerlidir. Uç nokta tercihleri, doğrudan bağlantılar ve proxy zinciri çıkışı değişmez.',
+      'Yalnızca WARP çıkışı için geçerlidir. Uç nokta tercihleri, doğrudan bağlantılar ve zincir proxy çıkışı değişmez.',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': 'İsteğe bağlı',
   'warp_dns_plain': 'Normal DNS',
@@ -743,6 +743,7 @@ const Map<String, String> kTrCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Bu ana makine için oluşturulan Cloudflare kaynakları silinsin mi? Yalnızca paylaşımı durdurursanız kaynaklar korunur.",
   'tunnelFailed': "Paylaşım kullanılamıyor. Ayarları ve ağı kontrol edin.",
+  'tunnelInvalid': 'Zorunlu alanları ve biçimlerini kontrol edin.',
   'tunnelSecret':
       "Sistemin kimlik bilgisi kasasında saklanır. Yeniden kullanmak için boş bırakın.",
   'tunnelTemporary': "Bir kez kullanılır ve kaydedilmez.",
@@ -762,8 +763,7 @@ const Map<String, String> kTrCatalog = <String, String>{
   'tunnelDelete': "Ana makineyi sil",
   'tunnelDeleteWarn':
       "Ana makine ve kayıtlı belirteci bu cihazdan kaldırılsın mı?",
-  'tunnelAddress': "Tam ana makine adı",
-  'tunnelName': "Ana makine adı",
-  'tunnelChecked': "Doğrulanmış bileşen",
+  'tunnelAddress': 'Genel ana makine adı',
+  'tunnelName': 'Ad',
   'tunnelUnknown': "Usque’nin bu sürümünde kullanılamıyor",
 };

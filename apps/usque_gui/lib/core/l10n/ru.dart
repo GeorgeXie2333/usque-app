@@ -11,13 +11,13 @@ const Map<String, String> kRuCatalog = <String, String>{
   'zt_private_help':
       'Для этого аккаунта укажите в каждой строке частную сеть CIDR или суффикс домена и IP частного DNS. Очистите для отключения. Запросы не повторяются через публичный DNS.',
   'zt_private_requires':
-      'Требуются VPN, CONNECT-IP, Kill Switch и DNS туннеля без цепочки прокси.',
+      'Требуются VPN, CONNECT-IP и Kill Switch. DNS и DNS прокси должны работать через туннель. Отключите цепной прокси.',
   'zt_mesh_status':
       'IP устройства · Доступность через Cloudflare Mesh не проверена',
   'warp_exit_ip': 'Версия IP на выходе WARP',
   'dual_stack': 'Двойной стек (IPv4 и IPv6)',
   'warp_exit_ip_hint':
-      'Влияет только на выход WARP. Настройки входного узла, прямые подключения и выход цепочки прокси не меняются.',
+      'Влияет только на выход WARP. Настройки конечной точки, прямые подключения и выход цепного прокси не меняются.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Необязательно',
   'warp_dns_plain': 'Обычный DNS',
@@ -60,7 +60,7 @@ const Map<String, String> kRuCatalog = <String, String>{
   'tray_disconnect_profile': 'Отключить текущий аккаунт',
   'tray_disconnect_exit': 'Отключить и выйти',
   'notice_session_ended':
-      'Usque потерял связь с фоновым процессом. Соединение прервано. Нажмите «Подключиться», чтобы повторить попытку.',
+      'Usque потерял связь с фоновым процессом. Соединение прервано. Нажмите «Подключить», чтобы повторить попытку.',
   'notice_connection_interrupted':
       'Подключение прервано. Usque пытается его восстановить.',
   'notice_connection_failed':
@@ -745,6 +745,7 @@ const Map<String, String> kRuCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Удалить ресурсы Cloudflare, созданные для этого хоста? Если просто закрыть доступ, ресурсы сохранятся.",
   'tunnelFailed': "Не удалось открыть доступ. Проверьте настройки и сеть.",
+  'tunnelInvalid': 'Проверьте обязательные поля и их формат.',
   'tunnelSecret':
       "Сохранено в системном хранилище учётных данных. Оставьте поле пустым для повторного использования.",
   'tunnelTemporary': "Используется один раз и не сохраняется.",
@@ -763,8 +764,7 @@ const Map<String, String> kRuCatalog = <String, String>{
   'tunnelOffline': "Сохранить без запуска",
   'tunnelDelete': "Удалить хост",
   'tunnelDeleteWarn': "Удалить хост и сохранённый токен с этого устройства?",
-  'tunnelAddress': "Точное имя хоста",
-  'tunnelName': "Имя хоста",
-  'tunnelChecked': "Компонент проверен",
+  'tunnelAddress': 'Публичное имя хоста',
+  'tunnelName': 'Название',
   'tunnelUnknown': "Недоступно в этой версии Usque",
 };

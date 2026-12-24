@@ -11,13 +11,13 @@ const Map<String, String> kPtCatalog = <String, String>{
   'zt_private_help':
       'Para esta conta, insira por linha um CIDR privado ou um sufixo de domínio seguido do IP do DNS privado. Limpe para desativar. Sem novas tentativas por DNS público.',
   'zt_private_requires':
-      'Requer VPN, CONNECT-IP, Kill Switch e DNS do túnel sem cadeia de proxies.',
+      'Requer VPN, CONNECT-IP e Kill Switch. O DNS e o DNS do proxy devem passar pelo túnel. Desative o proxy em cadeia.',
   'zt_mesh_status':
       'IP do dispositivo · Acesso via Cloudflare Mesh não verificado',
   'warp_exit_ip': 'Versão de IP da saída do WARP',
   'dual_stack': 'Pilha dupla (IPv4 e IPv6)',
   'warp_exit_ip_hint':
-      'Aplica-se apenas à saída do WARP. As preferências do endpoint, as conexões diretas e a saída da cadeia de proxies não mudam.',
+      'Aplica-se apenas à saída do WARP. As preferências do endpoint, as conexões diretas e a saída do proxy em cadeia não mudam.',
   'warp_dns_type': 'DNS do WARP',
   'warp_dns_bootstrap_optional': 'Opcional',
   'warp_dns_plain': 'DNS comum',
@@ -752,6 +752,7 @@ const Map<String, String> kPtCatalog = <String, String>{
       "Excluir os recursos da Cloudflare criados para este host? Se apenas parar de compartilhar, os recursos serão mantidos.",
   'tunnelFailed':
       "Compartilhamento indisponível. Confira as configurações e a rede.",
+  'tunnelInvalid': 'Verifique os campos obrigatórios e o formato.',
   'tunnelSecret':
       "Salvo no cofre de credenciais do sistema. Deixe em branco para reutilizar.",
   'tunnelTemporary': "Usado uma única vez e nunca salvo.",
@@ -770,8 +771,7 @@ const Map<String, String> kPtCatalog = <String, String>{
   'tunnelOffline': "Salvar sem iniciar",
   'tunnelDelete': "Excluir host",
   'tunnelDeleteWarn': "Remover deste dispositivo o host e o token salvo?",
-  'tunnelAddress': "Nome de host exato",
-  'tunnelName': "Nome do host",
-  'tunnelChecked': "Componente verificado",
+  'tunnelAddress': 'Nome de host público',
+  'tunnelName': 'Nome',
   'tunnelUnknown': "Indisponível nesta versão do Usque",
 };

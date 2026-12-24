@@ -11,7 +11,7 @@ const Map<String, String> kThCatalog = <String, String>{
   'zt_private_help':
       'สำหรับบัญชีนี้ ให้กรอก CIDR ส่วนตัว หรือส่วนท้ายโดเมนและ IP ของ DNS ส่วนตัวหนึ่งรายการต่อบรรทัด ล้างเพื่อปิด จะไม่ลองใหม่ผ่าน DNS สาธารณะ',
   'zt_private_requires':
-      'ต้องเปิด VPN, CONNECT-IP, Kill Switch และ DNS ในอุโมงค์ พร้อมปิดพร็อกซีแบบลูกโซ่',
+      'ต้องเปิด VPN, CONNECT-IP และ Kill Switch โดย DNS และ DNS ของพร็อกซีต้องผ่านอุโมงค์ และปิดพร็อกซีแบบลูกโซ่',
   'zt_mesh_status':
       'IP อุปกรณ์ · ยังไม่ได้ตรวจสอบการเข้าถึงผ่าน Cloudflare Mesh',
   'warp_exit_ip': 'เวอร์ชัน IP ขาออกของ WARP',
@@ -728,6 +728,7 @@ const Map<String, String> kThCatalog = <String, String>{
   'tunnelRemoveWarn':
       "ลบทรัพยากร Cloudflare ที่สร้างให้โฮสต์นี้หรือไม่ หากหยุดแชร์เพียงอย่างเดียว ทรัพยากรจะยังคงอยู่",
   'tunnelFailed': "แชร์ไม่ได้ โปรดตรวจสอบการตั้งค่าและเครือข่าย",
+  'tunnelInvalid': 'โปรดตรวจสอบช่องที่จำเป็นและรูปแบบ',
   'tunnelSecret': "เก็บไว้ในคลังข้อมูลรับรองของระบบ เว้นว่างไว้เพื่อใช้ซ้ำ",
   'tunnelTemporary': "ใช้เพียงครั้งเดียวและไม่บันทึก",
   'tunnelOnline': "ตัวเชื่อมต่อออนไลน์",
@@ -744,8 +745,7 @@ const Map<String, String> kThCatalog = <String, String>{
   'tunnelOffline': "บันทึกโดยไม่เริ่มแชร์",
   'tunnelDelete': "ลบโฮสต์",
   'tunnelDeleteWarn': "นำโฮสต์และโทเค็นที่บันทึกไว้ออกจากอุปกรณ์นี้หรือไม่",
-  'tunnelAddress': "ชื่อโฮสต์ที่ตรงกันทุกตัวอักษร",
-  'tunnelName': "ชื่อโฮสต์",
-  'tunnelChecked': "ตรวจสอบส่วนประกอบแล้ว",
+  'tunnelAddress': 'ชื่อโฮสต์สาธารณะ',
+  'tunnelName': 'ชื่อ',
   'tunnelUnknown': "ไม่พร้อมใช้งานใน Usque เวอร์ชันนี้",
 };

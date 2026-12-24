@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../core/user_facing_errors.dart';
 import '../services/engine_client.dart';
 import '../state/app_controller.dart';
 import '../widgets/common.dart';
@@ -121,17 +122,27 @@ class _TunnelHostsState extends State<TunnelHostsScreen> {
         _installed = result['installed'] == true;
         _loading = false;
       });
-    } on Object {
+    } on Object catch (e) {
       if (mounted) {
         setState(() {
           _loading = false;
           _epoch = null;
-          _error = t('Unknown');
+          _error = _readFailure(e);
         });
       }
     } finally {
       _reading = false;
     }
+  }
+
+  /// Only an engine without this feature is unsupported. A timeout or a lost
+  /// connection says so instead of blaming the version.
+  String _readFailure(Object e) {
+    if (e is! EngineException) return userFacingError(app.strings, e);
+    if (e.code == 'TUNNEL_UNAVAILABLE') return t('Unknown');
+    return e.code.startsWith('TUNNEL_')
+        ? _failure(e, t)
+        : userFacingError(app.strings, e);
   }
 
   Future<void> _perform(
@@ -482,9 +493,19 @@ class _TunnelHostsState extends State<TunnelHostsScreen> {
   );
 }
 
+/// Codes the engine returns for values entered in the editor.
+const _invalidInput = {
+  'TUNNEL_INVALID_DRAFT',
+  'TUNNEL_INVALID_TOKEN',
+  'TUNNEL_TOKEN_REQUIRED',
+  'TUNNEL_DNS_PAIR_REQUIRED',
+};
+
 String _failure(Object e, String Function(String) t) {
+  if (e is FormatException) return t('Invalid');
   if (e is EngineException && RegExp(r'^TUNNEL_[A-Z_]+$').hasMatch(e.code)) {
-    return '${t('Failed')} (${e.code})';
+    final key = _invalidInput.contains(e.code) ? 'Invalid' : 'Failed';
+    return '${t(key)} (${e.code})';
   }
   return t('Failed');
 }
@@ -690,7 +711,8 @@ class _EditorState extends State<_Editor> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(t('Managed')),
-            subtitle: Text(t('Existing')),
+            // Off means an existing tunnel, so the line goes away when on.
+            subtitle: _managed ? null : Text(t('Existing')),
             value: _managed,
             onChanged: _saving || widget.draft != null
                 ? null

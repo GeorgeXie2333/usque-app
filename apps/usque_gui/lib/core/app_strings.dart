@@ -187,11 +187,25 @@ class AppStrings {
     'macos_service_version',
     // The SI millisecond symbol is kept in Latin-script locales.
     'sub_rtt_ms',
+    // Words that Dutch, German, Italian, Spanish, Portuguese or Indonesian
+    // spell the same.
+    'region_recent',
+    'region_badge_manual',
+    'region_mode_off',
+    'region_mode_manual',
   };
 
   @visibleForTesting
   static bool get debugCatalogsAreComplete {
     if (!_featureTablesComplete(kScenarioCatalogs, kScenarioEn) ||
+        !_featureTablesComplete(
+          kExitRegionCatalogs,
+          kExitRegionCatalogs['en']!,
+        ) ||
+        !_featureTablesComplete(
+          kExitChoiceCatalogs,
+          kExitChoiceCatalogs['en']!,
+        ) ||
         !_featureTablesComplete(
           kEndpointPresetCatalogs,
           kEndpointPresetCatalogs['en']!,
@@ -316,6 +330,8 @@ class AppStrings {
       }
     }
 
+    scan(kExitRegionCatalogs, kExitRegionCatalogs['en']!);
+    scan(kExitChoiceCatalogs, kExitChoiceCatalogs['en']!);
     scan(kDiagnosticsCatalogs, kDiagnosticsCatalogs['en']!);
     scan(kAdsCatalogs, kAdsCatalogs['en']!);
     scan(kLinuxDesktopCatalogs, kLinuxDesktopCatalogs['en']!);

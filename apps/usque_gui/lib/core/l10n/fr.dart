@@ -11,12 +11,12 @@ const Map<String, String> kFrCatalog = <String, String>{
   'zt_private_help':
       'Pour ce compte, saisissez par ligne un CIDR privé ou un suffixe de domaine suivi de l’IP du DNS privé. Effacez tout pour désactiver. Aucun repli vers un DNS public.',
   'zt_private_requires':
-      'Activez le VPN, CONNECT-IP, le Kill Switch et le DNS du tunnel sans chaîne de proxys.',
+      'Nécessite le VPN, CONNECT-IP et Kill Switch. Le DNS et le DNS du proxy doivent passer par le tunnel. Désactivez le proxy en chaîne.',
   'zt_mesh_status': 'IP de l’appareil · Accès via Cloudflare Mesh non vérifié',
   'warp_exit_ip': 'Version IP de sortie de WARP',
   'dual_stack': 'Double pile (IPv4 et IPv6)',
   'warp_exit_ip_hint':
-      'Ce choix ne concerne que la sortie WARP. Les préférences du point de terminaison, les connexions directes et la sortie de la chaîne de proxys restent inchangées.',
+      'Ce choix ne concerne que la sortie WARP. Les préférences du point de terminaison, les connexions directes et la sortie du proxy en chaîne restent inchangées.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Facultatif',
   'warp_dns_plain': 'DNS classique',
@@ -760,6 +760,7 @@ const Map<String, String> kFrCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Supprimer les ressources Cloudflare créées pour cet hôte ? Le simple arrêt du partage les conserve.",
   'tunnelFailed': "Partage indisponible. Vérifiez les paramètres et le réseau.",
+  'tunnelInvalid': 'Vérifiez les champs obligatoires et leur format.',
   'tunnelSecret':
       "Enregistré dans le coffre d’identifiants du système. Laissez vide pour le réutiliser.",
   'tunnelTemporary': "Utilisé une fois et jamais enregistré.",
@@ -779,8 +780,7 @@ const Map<String, String> kFrCatalog = <String, String>{
   'tunnelDelete': "Supprimer l’hôte",
   'tunnelDeleteWarn':
       "Supprimer de cet appareil l’hôte et son jeton enregistré ?",
-  'tunnelAddress': "Nom d’hôte exact",
-  'tunnelName': "Nom de l’hôte",
-  'tunnelChecked': "Composant vérifié",
+  'tunnelAddress': 'Nom d’hôte public',
+  'tunnelName': 'Nom',
   'tunnelUnknown': "Indisponible dans cette version d’Usque",
 };

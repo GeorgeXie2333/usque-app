@@ -210,10 +210,10 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Tambah konfigurasi",
     'exit_gate_country_hint':
         "Dimulai dari simpul yang terakhir lulus pengujian. Jika satu gagal terhubung, simpul berikutnya digunakan.",
-    'exit_unconfirmed': "Lokasi titik keluar belum dikonfirmasi",
-    'exit_change': "Pilih titik keluar lain",
+    'exit_unconfirmed': 'Lokasi pintu keluar belum dikonfirmasi',
+    'exit_change': 'Pilih pintu keluar lain',
     'exit_gate_no_nodes':
-        "Tidak ada simpul VPN Gate yang tersedia di negara ini. Pilih negara atau titik keluar lain.",
+        'Tidak ada simpul VPN Gate yang tersedia di negara ini. Pilih negara atau pintu keluar lain.',
   },
   'it': {
     'exit_chain_notice':
@@ -253,10 +253,10 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "เพิ่มการกำหนดค่า",
     'exit_gate_country_hint':
         "เริ่มจากโหนดที่ผ่านการทดสอบล่าสุด หากเชื่อมต่อไม่ได้จะใช้โหนดถัดไป",
-    'exit_unconfirmed': "ยังไม่ยืนยันตำแหน่งจุดขาออก",
-    'exit_change': "เลือกจุดขาออกอื่น",
+    'exit_unconfirmed': 'ยังไม่ยืนยันตำแหน่งทางออก',
+    'exit_change': 'เลือกทางออกอื่น',
     'exit_gate_no_nodes':
-        "ไม่มีโหนด VPN Gate ที่ใช้ได้ในประเทศนี้ เลือกประเทศหรือจุดขาออกอื่น",
+        'ไม่มีโหนด VPN Gate ที่ใช้ได้ในประเทศนี้ เลือกประเทศหรือทางออกอื่น',
   },
   'uk': {
     'exit_chain_notice':
@@ -281,9 +281,9 @@ const kExitChoiceCatalogs = <String, Map<String, String>>{
     'exit_add_profile': "Thêm cấu hình",
     'exit_gate_country_hint':
         "Bắt đầu từ các nút vượt qua bài kiểm tra gần đây nhất. Nếu một nút không kết nối được, nút tiếp theo sẽ được dùng.",
-    'exit_unconfirmed': "Chưa xác nhận vị trí đầu ra",
-    'exit_change': "Chọn đầu ra khác",
+    'exit_unconfirmed': 'Chưa xác nhận vị trí lối ra',
+    'exit_change': 'Chọn lối ra khác',
     'exit_gate_no_nodes':
-        "Không có nút VPN Gate nào khả dụng tại quốc gia này. Hãy chọn quốc gia hoặc đầu ra khác.",
+        'Không có nút VPN Gate nào khả dụng tại quốc gia này. Hãy chọn quốc gia hoặc lối ra khác.',
   },
 };

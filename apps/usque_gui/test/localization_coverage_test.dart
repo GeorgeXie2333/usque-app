@@ -248,6 +248,17 @@ void main() {
     },
   );
 
+  test('the ended session notice names the Connect button', () {
+    for (final id in kCatalogs.keys) {
+      final strings = _strings(id);
+      expect(
+        strings.get('notice_session_ended'),
+        contains(strings.get('connect')),
+        reason: id,
+      );
+    }
+  });
+
   test(
     'Android translatable strings and format arguments cover all 21 locales',
     () {

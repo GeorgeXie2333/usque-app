@@ -11,13 +11,13 @@ const Map<String, String> kItCatalog = <String, String>{
   'zt_private_help':
       'Per questo account, inserisci per riga un CIDR privato o un suffisso di dominio seguito dall’IP del DNS privato. Svuota per disattivare. Nessun ripiego sul DNS pubblico.',
   'zt_private_requires':
-      'Richiede VPN, CONNECT-IP, Kill Switch e DNS del tunnel senza catena di proxy.',
+      'Richiede VPN, CONNECT-IP e Kill Switch. Il DNS e il DNS del proxy devono passare dal tunnel. Disattiva il proxy a catena.',
   'zt_mesh_status':
       'IP del dispositivo · Raggiungibilità tramite Cloudflare Mesh non verificata',
   'warp_exit_ip': 'Versione IP in uscita da WARP',
   'dual_stack': 'Dual stack (IPv4 e IPv6)',
   'warp_exit_ip_hint':
-      'Si applica solo all’uscita WARP. Le preferenze dell’endpoint, le connessioni dirette e l’uscita della catena di proxy restano invariate.',
+      'Si applica solo all’uscita WARP. Le preferenze dell’endpoint, le connessioni dirette e l’uscita del proxy a catena restano invariate.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Facoltativo',
   'warp_dns_plain': 'DNS normale',
@@ -761,6 +761,7 @@ const Map<String, String> kItCatalog = <String, String>{
       "Eliminare le risorse Cloudflare create per questo host? Se interrompi solo la condivisione, le risorse resteranno disponibili.",
   'tunnelFailed':
       "Condivisione non disponibile. Controlla le impostazioni e la rete.",
+  'tunnelInvalid': 'Controlla i campi obbligatori e il loro formato.',
   'tunnelSecret':
       "Salvato nell’archivio delle credenziali di sistema. Lascia vuoto per riutilizzarlo.",
   'tunnelTemporary': "Usato una sola volta e mai salvato.",
@@ -780,8 +781,7 @@ const Map<String, String> kItCatalog = <String, String>{
   'tunnelDelete': "Elimina host",
   'tunnelDeleteWarn':
       "Rimuovere da questo dispositivo l’host e il token salvato?",
-  'tunnelAddress': "Nome host esatto",
-  'tunnelName': "Nome dell’host",
-  'tunnelChecked': "Componente verificato",
+  'tunnelAddress': 'Nome host pubblico',
+  'tunnelName': 'Nome',
   'tunnelUnknown': "Non disponibile in questa versione di Usque",
 };

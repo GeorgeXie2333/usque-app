@@ -10,13 +10,13 @@ const Map<String, String> kViCatalog = <String, String>{
   'zt_private_help':
       'Với tài khoản này, mỗi dòng nhập một CIDR riêng hoặc hậu tố tên miền và IP DNS riêng. Xóa hết để tắt. Không thử lại qua DNS công cộng.',
   'zt_private_requires':
-      'Cần bật VPN, CONNECT-IP, Kill Switch và DNS đường hầm, đồng thời tắt chuỗi proxy.',
+      'Cần bật VPN, CONNECT-IP và Kill Switch. DNS và DNS của proxy đều phải đi qua đường hầm. Hãy tắt proxy chuỗi.',
   'zt_mesh_status':
       'IP thiết bị · Chưa xác minh khả năng kết nối qua Cloudflare Mesh',
-  'warp_exit_ip': 'Phiên bản IP đầu ra WARP',
+  'warp_exit_ip': 'Phiên bản IP lối ra WARP',
   'dual_stack': 'Ngăn xếp kép (IPv4 và IPv6)',
   'warp_exit_ip_hint':
-      'Chỉ áp dụng cho đầu ra WARP. Tùy chọn điểm cuối, kết nối trực tiếp và đầu ra chuỗi proxy không thay đổi.',
+      'Chỉ áp dụng cho lối ra WARP. Tùy chọn điểm cuối, kết nối trực tiếp và lối ra của proxy chuỗi không thay đổi.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Không bắt buộc',
   'warp_dns_plain': 'DNS thường',
@@ -735,6 +735,7 @@ const Map<String, String> kViCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Xóa các tài nguyên Cloudflare được tạo cho máy chủ này? Nếu chỉ dừng chia sẻ, các tài nguyên vẫn được giữ lại.",
   'tunnelFailed': "Không thể chia sẻ. Hãy kiểm tra cài đặt và mạng.",
+  'tunnelInvalid': 'Hãy kiểm tra các trường bắt buộc và định dạng.',
   'tunnelSecret':
       "Được lưu trong kho thông tin xác thực của hệ thống. Để trống để dùng lại.",
   'tunnelTemporary': "Chỉ dùng một lần và không lưu.",
@@ -752,8 +753,7 @@ const Map<String, String> kViCatalog = <String, String>{
   'tunnelOffline': "Lưu mà không khởi chạy",
   'tunnelDelete': "Xóa máy chủ",
   'tunnelDeleteWarn': "Xóa máy chủ và mã thông báo đã lưu khỏi thiết bị này?",
-  'tunnelAddress': "Tên máy chủ chính xác",
-  'tunnelName': "Tên máy chủ",
-  'tunnelChecked': "Thành phần đã xác minh",
+  'tunnelAddress': 'Tên máy chủ công khai',
+  'tunnelName': 'Tên',
   'tunnelUnknown': "Không có trong phiên bản Usque này",
 };

@@ -11,12 +11,12 @@ const Map<String, String> kFaCatalog = <String, String>{
   'zt_private_help':
       'برای این حساب در هر خط یک CIDR خصوصی یا پسوند دامنه و IP مربوط به DNS خصوصی وارد کنید. برای غیرفعال کردن، کادر را خالی کنید. درخواست با DNS عمومی تکرار نمی‌شود.',
   'zt_private_requires':
-      'به VPN، ‏CONNECT-IP، ‏Kill Switch و DNS تونل بدون زنجیره پراکسی نیاز است.',
+      'به VPN، ‏CONNECT-IP و Kill Switch نیاز است. DNS و DNS پروکسی باید از تونل عبور کنند. پروکسی زنجیره‌ای را خاموش کنید.',
   'zt_mesh_status': 'IP دستگاه · دسترسی از طریق Cloudflare Mesh تأیید نشده است',
   'warp_exit_ip': 'نسخهٔ IP خروجی WARP',
   'dual_stack': 'دوگانه (IPv4 و IPv6)',
   'warp_exit_ip_hint':
-      'فقط برای خروجی WARP است. تنظیمات نقطهٔ پایانی، اتصال‌های مستقیم و خروجی زنجیرهٔ پروکسی تغییری نمی‌کنند.',
+      'فقط برای خروجی WARP است. تنظیمات نقطهٔ پایانی، اتصال‌های مستقیم و خروجی پروکسی زنجیره‌ای تغییری نمی‌کنند.',
   'warp_dns_type': 'DNS ‏WARP',
   'warp_dns_bootstrap_optional': 'اختیاری',
   'warp_dns_plain': 'DNS معمولی',
@@ -712,12 +712,12 @@ const Map<String, String> kFaCatalog = <String, String>{
   'tunnelAccess': "وب‌سایت با Cloudflare Access",
   'tunnelManaged': "ایجاد منابع اختصاصی Cloudflare",
   'tunnelExisting': "استفاده از تونل موجود",
-  'tunnelRules': "هر قانون در یک خط · CIDR TCP/UDP درگاه یا بازهٔ درگاه‌ها",
-  'tunnelOrigin': "IP و درگاه محلی",
+  'tunnelRules': 'هر قانون در یک خط · CIDR TCP/UDP پورت یا بازهٔ پورت‌ها',
+  'tunnelOrigin': 'IP و پورت محلی',
   'tunnelTeam': "نام تیم",
   'tunnelEmails': "نشانی‌های ایمیل مجاز، جداشده با ویرگول انگلیسی",
   'tunnelEgress': "اتصال به Cloudflare",
-  'tunnelPhysical': "شبکهٔ فیزیکی · درگاه 7844",
+  'tunnelPhysical': 'شبکهٔ فیزیکی · پورت 7844',
   'tunnelWarp': "فقط از طریق WARP",
   'tunnelReview': "بازبینی اشتراک‌گذاری",
   'tunnelConfirm':
@@ -725,7 +725,7 @@ const Map<String, String> kFaCatalog = <String, String>{
   'tunnelWarnPublic':
       "هر کسی در اینترنت می‌تواند بدون ورود به حساب به این وب‌سایت دسترسی داشته باشد.",
   'tunnelWarnPrivate':
-      "ممکن است سایر دستگاه‌های سازمان شما به این درگاه‌ها دسترسی داشته باشند. سیاست‌های Gateway را بررسی کنید.",
+      'ممکن است سایر دستگاه‌های سازمان شما به این پورت‌ها دسترسی داشته باشند. سیاست‌های Gateway را بررسی کنید.',
   'tunnelWarnAccess':
       "فقط نشانی‌های ایمیل فهرست‌شده با اطلاعات ورود معتبر Cloudflare Access مجازند.",
   'tunnelCreate': "ایجاد منابع ابری",
@@ -736,6 +736,7 @@ const Map<String, String> kFaCatalog = <String, String>{
   'tunnelRemoveWarn':
       "منابع Cloudflare ایجادشده برای این میزبان حذف شوند؟ اگر فقط اشتراک‌گذاری را متوقف کنید، منابع باقی می‌مانند.",
   'tunnelFailed': "اشتراک‌گذاری در دسترس نیست. تنظیمات و شبکه را بررسی کنید.",
+  'tunnelInvalid': 'فیلدهای الزامی و قالب آن‌ها را بررسی کنید.',
   'tunnelSecret':
       "در مخزن اطلاعات ورود سیستم ذخیره می‌شود. برای استفادهٔ دوباره خالی بگذارید.",
   'tunnelTemporary': "فقط یک بار استفاده می‌شود و ذخیره نمی‌شود.",
@@ -755,8 +756,7 @@ const Map<String, String> kFaCatalog = <String, String>{
   'tunnelOffline': "ذخیره بدون شروع",
   'tunnelDelete': "حذف میزبان",
   'tunnelDeleteWarn': "میزبان و توکن ذخیره‌شدهٔ آن از این دستگاه حذف شوند؟",
-  'tunnelAddress': "نام دقیق میزبان",
-  'tunnelName': "نام میزبان",
-  'tunnelChecked': "مؤلفهٔ تأییدشده",
+  'tunnelAddress': 'نام میزبان عمومی',
+  'tunnelName': 'نام',
   'tunnelUnknown': "در این نسخهٔ Usque در دسترس نیست",
 };
