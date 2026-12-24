@@ -71,7 +71,7 @@
 
 - **성능** — Rust로 구현한 MASQUE 엔진이 HTTP/3을 사용하고 HTTP/2로 자동 폴백합니다. Android와 Linux의 UDP 일괄 송수신 및 UDP 세그멘테이션 오프로드(Linux/Android GSO, Windows 송신 오프로드), Windows와 Android의 더 큰 UDP 송수신 버퍼를 제공하며, 혼잡 제어로 BBRv2와 실험적 BBRv3도 선택할 수 있습니다.
 - **VPN과 로컬 프록시** — 시스템 VPN(가상 네트워크 어댑터), SOCKS5, HTTP 프록시가 하나의 WARP 연결을 공유하며 동시에 사용할 수 있습니다.
-- **[WARP 출구 지역](docs/WARP_EXIT_REGION.md)** — WARP의 출구 국가를 선택합니다. 트래픽은 계속 Cloudflare WARP에 직접 연결됩니다. 임시 서버(내장 IPv6, Proton VPN, VPN Gate)는 연결을 여는 데만 쓰이고 이후 끊어지므로, 체인 프록시와 달리 제3자가 트래픽을 중계하지 않습니다. WARP 출구가 해당 지역으로 확인된 후에만 트래픽을 전송합니다. **홈**에서 출구 위치를 눌러 빠르게 바꾸거나 **프록시** 또는 시나리오에서 설정할 수 있습니다. 임시 서버를 직접 선택하면 연결 시 측정한 서버 위치를 볼 수 있습니다.
+- **[WARP 출구 지역](docs/WARP_EXIT_REGION.md)** — WARP의 출구 국가를 선택합니다. 트래픽은 계속 Cloudflare WARP에 직접 연결됩니다. 임시 서버(내장 IPv6, Proton VPN, VPN Gate)는 연결을 여는 데만 쓰이고 이후 끊어지므로, 체인 프록시와 달리 제3자가 트래픽을 중계하지 않습니다. 연결이 내 네트워크로 옮겨지면 바로 트래픽을 전송하고, 이어서 출구 국가를 확인합니다. 다르면 다른 서버로 다시 연결합니다. **홈**에서 출구 위치를 눌러 빠르게 바꾸거나 **프록시** 또는 시나리오에서 설정할 수 있습니다. 임시 서버를 직접 선택하면 연결 시 측정한 서버 위치를 볼 수 있습니다.
 - **체인 프록시** — WARP 뒤에 OpenVPN, WireGuard, Proton VPN, VPN Gate, HTTP 또는 SOCKS5 출구를 연결합니다.
 - **라우팅과 광고 차단** — 도메인과 CIDR에 대한 DIRECT/REJECT/PROXY 규칙, Ads, 국가별 직접 연결 라우팅.
 - **암호화 DNS** — WARP 출구와 직접 연결 규칙의 질의에 DoH 또는 DoT를 사용할 수 있습니다.
