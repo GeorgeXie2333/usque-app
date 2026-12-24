@@ -1,5 +1,6 @@
 #include "async_engine_connection.h"
 #include "linux_preferences_store.h"
+#include "tray_activation.h"
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <fcntl.h>
@@ -22,6 +23,37 @@ template<typename Predicate> void Until(Predicate done) {
     while (g_main_context_iteration(nullptr, FALSE)) {}
     g_usleep(1000);
   }
+}
+void TrayActivation() {
+  UsqueTrayActivation pending;
+  const auto now = UsqueTrayActivation::Clock::now();
+  pending.Offer(":1.2", "one", now);
+  Check(pending.Take(":1.3", now).empty(), "activation sender isolation");
+  Check(pending.Take(":1.2", now) == "one", "activation offered to sender");
+  Check(pending.Take(":1.2", now).empty(), "activation consumed once");
+  pending.Offer(":1.2", "old", now);
+  Check(pending.Take(":1.2", now + std::chrono::seconds(5)).empty(), "activation expires");
+  constexpr auto menu = UsqueTrayActivation::Action::Menu;
+  const auto later = now + std::chrono::minutes(1);
+  pending.Offer(":1.2", "reading", now);
+  pending.MenuOpened(":1.2", now);
+  pending.MenuClosed(":1.2", later);
+  Check(pending.Take(":1.2", later).empty(), "menu activation cannot be used by icon");
+  Check(pending.Take(":1.2", later, menu) == "reading", "click follows menu close");
+  pending.Offer(":1.2", "dismissed", now);
+  pending.MenuOpened(":1.2", now);
+  pending.MenuClosed(":1.2", later);
+  Check(pending.Take(":1.2", later + std::chrono::seconds(1), menu).empty(),
+        "cancelled menu activation discarded");
+  pending.Offer(":1.2", "foreign", now);
+  pending.MenuOpened(":1.3", now);
+  Check(pending.Take(":1.2", later, menu).empty(), "another sender cannot extend activation");
+  pending.Offer(":1.2", "stale", now);
+  pending.Offer(":1.2", std::string(2049, 'a'), now);
+  Check(pending.Take(":1.2", now).empty(), "oversized offer clears pending activation");
+  pending.Offer(":1.2", "item", now);
+  pending.Clear();
+  Check(pending.Take(":1.2", now).empty(), "lost tray host clears activation");
 }
 void Preferences() {
   g_autofree gchar* directory = g_dir_make_tmp("usque-startup-io-XXXXXX", nullptr);
@@ -98,4 +130,4 @@ void Connections() {
   Check(!old, "latest connection wins");
 }
 }
-int main() { Preferences(); Connections(); puts("startup I/O fixtures passed"); }
+int main() { TrayActivation(); Preferences(); Connections(); puts("startup I/O fixtures passed"); }

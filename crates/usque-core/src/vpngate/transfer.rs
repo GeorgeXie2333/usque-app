@@ -8,6 +8,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 struct Transfer {
     skip_raw: bool,
+    /// The saved pool. Files its index already verified are not fetched again.
+    previous: Option<PoolCatalogue>,
     index: Option<(PoolIndex, String)>,
     servers: Option<Vec<u8>>,
     countries: Option<Vec<u8>>,
@@ -182,36 +184,73 @@ impl DirectoryDownloader {
             .store
             .load_pool()?
             .ok_or(DirectoryError::StaleSelection)?;
-        let node = pool.selected(selection)?.clone();
-        if node.summary()?.unsupported_reason.is_some() {
-            return Err(DirectoryError::UnsupportedProfile);
-        }
-        let validate = |bytes: &[u8]| node.configuration(bytes);
         let mut result = self
-            .resource(
+            .fetch_configuration(
+                &pool,
+                selection,
                 primary.as_ref(),
-                Some((&pool.index.data_commit, node.config_path())),
                 (false, &mut skip_raw),
                 cancel,
-                &validate,
             )
             .await?;
         if result.is_none() {
             let source = self.open_warp(warp, cancel).await?;
             let retry = self
-                .resource(
+                .fetch_configuration(
+                    &pool,
+                    selection,
                     source.as_ref(),
-                    Some((&pool.index.data_commit, node.config_path())),
                     (true, &mut skip_raw),
                     cancel,
-                    &validate,
                 )
                 .await;
             source.close().await;
             result = retry?;
         }
-        let ((summary, wire), _) = result.ok_or(DirectoryError::Unavailable)?;
+        let (summary, wire) = result.ok_or(DirectoryError::Unavailable)?;
         preparation.stage_configuration(summary, wire, cancel)
+    }
+    async fn fetch_configuration(
+        &self,
+        pool: &PoolCatalogue,
+        selection: &Selection,
+        http: &dyn CatalogueHttp,
+        route: (bool, &mut bool),
+        cancel: &CancellationToken,
+    ) -> Result<Option<(ServerSummary, WireServer)>, DirectoryError> {
+        let node = pool.selected(selection)?;
+        if node.summary()?.unsupported_reason.is_some() {
+            return Err(DirectoryError::UnsupportedProfile);
+        }
+        let found = self
+            .resource(
+                http,
+                Some((&pool.index.data_commit, node.config_path())),
+                route,
+                cancel,
+                &|bytes: &[u8]| node.configuration(bytes),
+            )
+            .await?;
+        Ok(found.map(|(node, _)| node))
+    }
+    /// Reads one node of an already loaded pool into memory. A country picks
+    /// a different node each time, so nothing is staged or pinned on disk.
+    pub(super) async fn pool_configuration(
+        &self,
+        pool: &PoolCatalogue,
+        selection: &Selection,
+        http: &dyn CatalogueHttp,
+        skip_raw: &mut bool,
+        cancel: &CancellationToken,
+    ) -> Result<(ServerSummary, PreparedProfile), DirectoryError> {
+        let (summary, wire) = self
+            .fetch_configuration(pool, selection, http, (true, skip_raw), cancel)
+            .await?
+            .ok_or(DirectoryError::Unavailable)?;
+        let (_, content) = validate_server(&wire)?;
+        let prepared = prepare_profile(&content, summary.ip)
+            .map_err(|_| DirectoryError::UnsupportedProfile)?;
+        Ok((summary, prepared))
     }
     pub(super) async fn run_pool(
         &self,
@@ -219,7 +258,10 @@ impl DirectoryDownloader {
         warp: &dyn WarpCatalogueSource,
         cancel: &CancellationToken,
     ) -> Result<(), DirectoryError> {
-        let mut transfer = Transfer::default();
+        let mut transfer = Transfer {
+            previous: self.store.load_pool().ok().flatten().map(|(p, ..)| p),
+            ..Default::default()
+        };
         let mut complete = self
             .pool_round(primary.as_ref(), false, &mut transfer, cancel)
             .await?;
@@ -260,11 +302,11 @@ impl DirectoryDownloader {
         cancel: &CancellationToken,
     ) -> Result<bool, DirectoryError> {
         if transfer.index.is_none() {
-            let previous = self.store.load_pool().ok().flatten().map(|(p, ..)| p.index);
+            let previous = transfer.previous.as_ref();
             let validate = |bytes: &[u8]| {
                 let index = PoolIndex::parse(bytes)?;
-                if let Some(previous) = &previous {
-                    index.not_older_than(previous)?;
+                if let Some(previous) = previous {
+                    index.not_older_than(&previous.index)?;
                 }
                 Ok(index)
             };
@@ -287,6 +329,14 @@ impl DirectoryDownloader {
         ] {
             if target.is_none() {
                 let descriptor = &index.files[path];
+                if let Some(bytes) = transfer
+                    .previous
+                    .as_ref()
+                    .and_then(|pool| pool.file(path, descriptor))
+                {
+                    *target = Some(bytes.to_vec());
+                    continue;
+                }
                 *target = self
                     .resource(
                         http,
@@ -337,7 +387,12 @@ impl DirectoryDownloader {
         };
         if !*skip_raw {
             self.set_stage(raw_stage);
-            match fetch(http, &raw, cancel, validate).await {
+            let limit = if response_limit(&raw) <= MAX_CONFIG_JSON_BYTES {
+                self.raw_timeout
+            } else {
+                RESPONSE_TIMEOUT
+            };
+            match fetch(http, &raw, limit, cancel, validate).await {
                 Ok(data) => return Ok(Some((data, raw))),
                 Err(DirectoryError::Cancelled) => return Err(DirectoryError::Cancelled),
                 Err(error) => {
@@ -364,7 +419,7 @@ impl DirectoryDownloader {
                 })
                 .unwrap_or_else(|| format!("https://{host}{CDN_PATH}"));
             pending.push(async move {
-                let result = fetch(http, &url, &race, validate).await;
+                let result = fetch(http, &url, RESPONSE_TIMEOUT, &race, validate).await;
                 (url, result)
             });
         }
@@ -384,13 +439,14 @@ impl DirectoryDownloader {
 async fn fetch<T, F: Fn(&[u8]) -> Result<T, DirectoryError>>(
     http: &dyn CatalogueHttp,
     url: &str,
+    limit: Duration,
     cancel: &CancellationToken,
     validate: &F,
 ) -> Result<T, DirectoryError> {
     let bytes = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(DirectoryError::Cancelled),
-        result = tokio::time::timeout(RESPONSE_TIMEOUT, http.get(url, cancel)) => result.map_err(|_| DirectoryError::Timeout)??,
+        result = tokio::time::timeout(limit, http.get(url, cancel)) => result.map_err(|_| DirectoryError::Timeout)??,
     };
     if bytes.len() > response_limit(url) {
         return Err(DirectoryError::SizeLimit);

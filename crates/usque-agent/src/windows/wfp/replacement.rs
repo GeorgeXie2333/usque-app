@@ -5,17 +5,12 @@ use crate::journal::{
     REPLACEMENT_FILTER_KEY_BASE, REPLACEMENT_MAX_FILTERS, REPLACEMENT_WFP_PROVIDER_KEY,
     REPLACEMENT_WFP_SUBLAYER_KEY, ReplacementGuardPlan,
 };
-use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED, FWP_FILTER_ENUM_FULLY_CONTAINED,
-    FWPM_FILTER_ENUM_TEMPLATE0, FWPM_FILTER_FLAG_DISABLED, FwpmFilterCreateEnumHandle0,
-    FwpmFilterDestroyEnumHandle0, FwpmFilterEnum0,
-};
+use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_FILTER_FLAG_DISABLED;
 
 // Only the coordinator's automatic MASQUE/control leases may be mirrored here.
 // Static bootstrap endpoints are already permitted by the immutable guard plan.
 const MAX_CONTROL_MIRRORS: usize = 16;
 const MAX_OWNED_FILTERS: usize = REPLACEMENT_MAX_FILTERS + MAX_CONTROL_MIRRORS;
-const ENUM_PAGE: u32 = 64;
 
 fn replacement_filter_key(index: usize) -> Uuid {
     debug_assert!(index < REPLACEMENT_MAX_FILTERS);
@@ -312,106 +307,23 @@ fn note_block(filter: &FWPM_FILTER0, blocked: &mut [bool; 2]) {
 
 fn owned_filters(engine: &WfpEngine) -> Result<OwnedFilters, WfpError> {
     let mut result = OwnedFilters::default();
-    for layer in [
-        FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-        FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-    ] {
-        let mut provider = guid_from_uuid(REPLACEMENT_WFP_PROVIDER_KEY);
-        let template = FWPM_FILTER_ENUM_TEMPLATE0 {
-            providerKey: &mut provider,
-            layerKey: layer,
-            enumType: FWP_FILTER_ENUM_FULLY_CONTAINED,
-            flags: FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED,
-            actionMask: u32::MAX,
-            ..Default::default()
-        };
-        let mut handle = ptr::null_mut();
-        // SAFETY: template pointers and the output handle live through the call.
-        let status = unsafe { FwpmFilterCreateEnumHandle0(engine.0, &template, &mut handle) };
-        if status == FWP_E_PROVIDER_NOT_FOUND as u32 {
-            continue;
-        }
-        check("FwpmFilterCreateEnumHandle0 (replacement)", status)?;
-        if handle.is_null() {
-            return Err(WfpError::FilterEnumeration);
-        }
-        let enumeration = FilterEnumeration { engine, handle };
-        loop {
-            let mut entries = ptr::null_mut();
-            let mut count = 0;
-            // SAFETY: enumeration is live; entries/count are writable outputs.
-            let status = unsafe {
-                FwpmFilterEnum0(
-                    engine.0,
-                    enumeration.handle,
-                    ENUM_PAGE,
-                    &mut entries,
-                    &mut count,
-                )
-            };
-            let page = FilterPage(entries);
-            check("FwpmFilterEnum0 (replacement)", status)?;
-            if count == 0 {
-                break;
+    inventory::visit_filters(
+        engine,
+        REPLACEMENT_WFP_PROVIDER_KEY,
+        REPLACEMENT_WFP_SUBLAYER_KEY,
+        |filter| {
+            result.keys.push(uuid_from_guid(filter.filterKey));
+            if result.keys.len() > MAX_OWNED_FILTERS {
+                return Err(WfpError::ReplacementCapacity);
             }
-            if count > ENUM_PAGE || entries.is_null() {
-                return Err(WfpError::FilterEnumeration);
+            if filter.flags & FWPM_FILTER_FLAG_PERSISTENT == 0 {
+                result.mirrors += 1;
             }
-            for index in 0..count as usize {
-                // SAFETY: a successful enumeration supplies count pointers in
-                // the allocation owned by page, retained until this loop ends.
-                let filter = unsafe { entries.add(index).read().as_ref() }
-                    .ok_or(WfpError::FilterEnumeration)?;
-                let Some(provider) = NonNull::new(filter.providerKey) else {
-                    return Err(WfpError::ReplacementGuard);
-                };
-                // SAFETY: providerKey is part of this live WFP filter allocation.
-                let provider = unsafe { provider.as_ref() };
-                if uuid_from_guid(*provider) != REPLACEMENT_WFP_PROVIDER_KEY
-                    || uuid_from_guid(filter.subLayerKey) != REPLACEMENT_WFP_SUBLAYER_KEY
-                {
-                    return Err(WfpError::ReplacementGuard);
-                }
-                result.keys.push(uuid_from_guid(filter.filterKey));
-                if result.keys.len() > MAX_OWNED_FILTERS {
-                    return Err(WfpError::ReplacementCapacity);
-                }
-                if filter.flags & FWPM_FILTER_FLAG_PERSISTENT == 0 {
-                    result.mirrors += 1;
-                }
-                note_block(filter, &mut result.blocked);
-            }
-            drop(page);
-        }
-    }
+            note_block(filter, &mut result.blocked);
+            Ok(())
+        },
+    )?;
     Ok(result)
-}
-
-struct FilterEnumeration<'a> {
-    engine: &'a WfpEngine,
-    handle: HANDLE,
-}
-impl Drop for FilterEnumeration<'_> {
-    fn drop(&mut self) {
-        // SAFETY: this guard exclusively owns the enumeration handle and its
-        // engine borrow prevents closing the engine first.
-        unsafe {
-            FwpmFilterDestroyEnumHandle0(self.engine.0, self.handle);
-        }
-    }
-}
-struct FilterPage(*mut *mut FWPM_FILTER0);
-impl Drop for FilterPage {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            let mut allocation = self.0.cast::<c_void>();
-            // SAFETY: one successful WFP enumeration owns this pointer array
-            // and its filter allocations; it is freed exactly once as a unit.
-            unsafe {
-                FwpmFreeMemory0(&mut allocation);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

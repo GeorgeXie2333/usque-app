@@ -18,6 +18,7 @@ unsafe extern "C" {
         auth_failure: i32,
     ) -> *mut c_void;
     fn usque_test_input_capacity_wakeup() -> i32;
+    fn usque_test_stop_during_setup() -> i32;
     fn usque_test_peer_create(
         ca: *const c_char,
         cert: *const c_char,
@@ -42,6 +43,13 @@ fn native_input_capacity_wakes_after_a_full_batch_and_blocked_direction() {
     // SAFETY: This isolated helper owns all of its queue state and invokes no
     // protocol runtime or external I/O; the return value is a boolean result.
     assert_eq!(unsafe { usque_test_input_capacity_wakeup() }, 1);
+}
+
+#[tokio::test]
+async fn stop_before_or_after_reactor_setup_is_delivered_once_without_a_timer() {
+    let _serial = SERIAL.lock().await;
+    // SAFETY: The fixture owns the session, reactor and callbacks for this call.
+    assert_eq!(unsafe { usque_test_stop_during_setup() }, 1);
 }
 struct Peer(NonNull<c_void>);
 impl Peer {

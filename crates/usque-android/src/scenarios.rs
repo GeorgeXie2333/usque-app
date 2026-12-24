@@ -374,6 +374,8 @@ fn validate_dependencies(
             )?);
         } else if let Some(selection) = &profile.vpn_gate.selection {
             revisions.push(selection.config_sha256.clone());
+        } else if let Some(country) = &profile.vpn_gate.country {
+            revisions.push(format!("country:{country}"));
         }
     }
     serde_json::to_string(&revisions).map_err(|_| "SCENARIO_UNCONFIRMED".into())

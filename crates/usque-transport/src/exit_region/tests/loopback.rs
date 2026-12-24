@@ -1,5 +1,6 @@
-//! Each test uses a pinned CONNECT-IP peer. Only a fresh HTTPS request on
-//! the same target QUIC connection, now from a different source, can pass.
+//! Each test uses a pinned CONNECT-IP peer. The carrier must arrive through
+//! the helper, then serve traffic from a different source on the same QUIC
+//! connection. Its exit is only looked up there, after it has been admitted.
 use super::*;
 
 async fn accept_association(
@@ -86,17 +87,13 @@ async fn socks(
 #[cfg(feature = "wireguard")]
 mod concurrent;
 
-struct TraceGate {
-    arrived: Arc<tokio::sync::Barrier>,
-    release: Option<Arc<tokio::sync::Notify>>,
-}
-
 struct Trace {
     tls: rustls::ServerConfig,
     country: &'static str,
     ipv6: bool,
     served: tokio::sync::oneshot::Sender<()>,
-    gate: Option<TraceGate>,
+    /// Holds the answer back until the test has seen the session run.
+    answer: Arc<tokio::sync::Notify>,
 }
 
 impl Trace {
@@ -120,12 +117,7 @@ impl Trace {
         };
         assert!(request.contains(&format!("\r\nhost: {host}\r\n")));
         assert!(request.contains("\r\ncache-control: no-cache\r\n"));
-        if let Some(gate) = self.gate {
-            gate.arrived.wait().await;
-            if let Some(release) = gate.release {
-                release.notified().await;
-            }
-        }
+        self.answer.notified().await;
         let trace = format!("ip={ip}\nloc={}\nwarp=on\n", self.country);
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{trace}",
@@ -420,9 +412,9 @@ async fn single_peer(socket: UdpSocket, identity: MasqueTlsIdentity, service: Se
 
 /// No public route is involved. The temporary H3 peer listens on IPv6
 /// loopback and supplies UDP forwarding inside CONNECT-IP. The target H3
-/// peer requires the first packets via the relay and the trace via local UDP.
+/// peer requires the first packets via the relay and the rest via local UDP.
 #[tokio::test]
-async fn ipv6_h3_underlay_carries_target_h3_then_exits_before_admission() {
+async fn ipv6_h3_underlay_carries_target_h3_and_stops_before_admission() {
     let Ok(outer) = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)).await else {
         panic!("IPv6 loopback is required for the nested H3 fixture")
     };
@@ -440,7 +432,7 @@ async fn ipv6_h3_underlay_carries_target_h3_then_exits_before_admission() {
     let server_key = usque_core::MasqueKeyPair::generate();
     let identity = fixture_identity(&client_key, &server_key);
     let remote = fixture_identity(&server_key, &client_key);
-    let (served, complete) = tokio::sync::oneshot::channel();
+    let (served, mut complete) = tokio::sync::oneshot::channel();
     let _a = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(single_peer(
         outer,
         remote.clone(),
@@ -456,7 +448,7 @@ async fn ipv6_h3_underlay_carries_target_h3_then_exits_before_admission() {
                 country: "US",
                 ipv6: false,
                 served,
-                gate: None,
+                answer: Arc::default(),
             }),
         ),
     )));
@@ -494,11 +486,11 @@ async fn ipv6_h3_underlay_carries_target_h3_then_exits_before_admission() {
         let target = Box::pin(attempt.dial_via_preset(&private, protector))
             .await
             .unwrap();
-        let accepted = Box::pin(attempt.admit(target, Some("US"))).await.unwrap();
-        assert_eq!(accepted.country.as_deref(), Some("US"));
+        let accepted = attempt.admit(target);
         assert_eq!(accepted.source, "ipv6");
-        complete.await.unwrap();
         assert!(accepted.is_alive());
+        // Nothing was asked about the exit yet.
+        assert!(complete.try_recv().is_err());
         accepted.shutdown().await;
     };
     tokio::time::timeout_at(
@@ -509,11 +501,7 @@ async fn ipv6_h3_underlay_carries_target_h3_then_exits_before_admission() {
     .unwrap();
 }
 
-async fn verified_loopback(
-    country: &'static str,
-    route: Route,
-    ipv6: bool,
-) -> Result<(), RegionError> {
+async fn serves_before_its_exit_is_known(route: Route, ipv6: bool) {
     let (tls, client_tls) = crate::encrypted_dns::tests::test_certificates(
         usque_core::DirectDnsMode::PhysicalSystem,
         if ipv6 {
@@ -547,17 +535,15 @@ async fn verified_loopback(
             #[cfg(feature = "wireguard")]
             Route::MasqueWireGuard => (wireguard::profile(), Some(Service::WireGuard(udp)), None),
         };
-        let mut profile = Profile {
-            exit_region: Some(Box::new(ExitRegionSettings {
-                country: String::new(),
-                enabled: true,
-                direct,
-                node: None,
-                custom: Some(prepared.summary.as_ref().unwrap().selection()),
-            })),
-            ip_policy: usque_core::IpPolicy::Ipv4Only,
-            ..Default::default()
-        };
+        let mut profile = crate::DataPlaneRuntime::headless_profile(&Profile::default());
+        profile.exit_region = Some(Box::new(ExitRegionSettings {
+            country: String::new(),
+            enabled: true,
+            direct,
+            node: None,
+            custom: Some(prepared.summary.as_ref().unwrap().selection()),
+        }));
+        profile.ip_policy = usque_core::IpPolicy::Ipv4Only;
         profile.endpoint.selection = usque_core::EndpointSelection::Custom;
         profile.endpoint.ipv4 = Ipv4Addr::LOCALHOST;
         profile.endpoint.port = target.port();
@@ -576,83 +562,62 @@ async fn verified_loopback(
             identity.assigned_ipv4 = Ipv4Addr::UNSPECIFIED;
         }
         let (served, complete) = tokio::sync::oneshot::channel();
+        let answer = Arc::new(tokio::sync::Notify::new());
         let mut server = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(peer(
             server,
             relay,
             fixture_identity(&server_key, &client_key),
             Trace {
                 tls,
-                country,
+                country: "JP",
                 ipv6,
                 served,
-                gate: None,
+                answer: answer.clone(),
             },
             nested,
         )));
         let telemetry = ConnectionTelemetry::default();
-        let run = async {
-            if country == "JP" {
-                let summary = prepared.summary.as_ref().unwrap().server_summary();
-                identity
-                    .bind_exit_region(&profile, Path::new("unused"), Some((summary, prepared)))
-                    .unwrap();
-                return connect(
-                    &profile,
-                    &identity,
-                    crate::socket::noop_socket_protector(),
-                    &telemetry,
-                )
-                .await;
-            }
-            // Exercise strict Smart admission with the same fixture helper.
-            // The helper is injected here instead of reading a public directory.
-            let smart = profile.exit_region.as_deref_mut().unwrap();
-            smart.custom = None;
-            smart.direct = false;
-            smart.country = "JP".into();
-            let attempt = Attempt {
-                profile: &profile,
-                identity: &identity,
-                protector: crate::socket::noop_socket_protector(),
-                telemetry: &telemetry,
-                generation: None,
-                cancel: CancellationToken::new(),
-                deadline: Instant::now() + Duration::from_secs(10),
-                source: "vpngate",
-            };
-            let store = CatalogueStore::new(Path::new("unused"));
-            let mut selection = Selection {
-                settings: profile.active_region().unwrap(),
-                store: &store,
-                manual: Some(&prepared),
-                candidates: None,
-            };
-            Box::pin(attempt.run(&mut selection))
-                .await
-                .map(|admitted| admitted.connection)
-        };
-        let result = tokio::select! {
+        let (sink, mut progress) = tokio::sync::watch::channel(None);
+        telemetry.attach_region_sink(sink);
+        let summary = prepared.summary.as_ref().unwrap().server_summary();
+        identity
+            .bind_exit_region(&profile, Path::new("unused"), Some((summary, prepared)))
+            .unwrap();
+        let start = Box::pin(MasqueRuntime::start_with_geo_policy_and_telemetry(
+            &profile,
+            identity,
+            crate::socket::noop_socket_protector(),
+            None,
+            Arc::new(GeoDirectPolicy::disabled()),
+            telemetry.clone(),
+        ));
+        let mut runtime = tokio::select! {
             result = &mut server => panic!("fixture stopped: {result:?}"),
-            result = Box::pin(run) => result,
+            result = start => result.unwrap(),
         };
-        if country == "JP" {
-            // A manual round reports only kinds and the target's own trace.
-            let progress = telemetry.region_progress().unwrap();
-            assert!(!progress.searching);
-            assert!(progress.target_country.is_empty());
-            assert_eq!(progress.max_attempts, 2);
-            assert!((1..=2).contains(&progress.attempts));
-            let source = match route {
-                #[cfg(feature = "wireguard")]
-                Route::MasqueWireGuard => "wireguard",
-                _ => "socks5",
-            };
-            assert_eq!(progress.sources, [source]);
-            if result.is_ok() {
-                assert_eq!(progress.source, source);
-                assert_eq!(progress.verified_country, country);
-            }
-        }
+        let network = runtime.internal_network();
+        network.wait_until_ready().await.unwrap();
+        // The session is up although Cloudflare has not answered.
+        let opened = progress.borrow_and_update().clone().unwrap();
+        assert!(!opened.searching && opened.verified_country.is_empty());
+        assert!(opened.target_country.is_empty());
+        assert_eq!(opened.max_attempts, 2);
+        assert!((1..=2).contains(&opened.attempts));
+        let source = match route {
+            #[cfg(feature = "wireguard")]
+            Route::MasqueWireGuard => "wireguard",
+            _ => "socks5",
+        };
+        assert_eq!(
+            (opened.source, &opened.sources[..]),
+            (source, &[source][..])
+        );
+        answer.notify_one();
+        complete.await.expect("no HTTPS request on the direct path");
+        progress
+            .wait_for(|region| region.as_ref().unwrap().verified_country == "JP")
+            .await
+            .unwrap();
         if let Some(helper) = helper {
             assert_eq!(
                 telemetry.helper_country().as_deref(),
@@ -663,66 +628,37 @@ async fn verified_loopback(
                 "no QUIC datagrams through helper"
             );
         }
-        if let Err(error) = &result
-            && !matches!(error, TransportError::ExitRegion(RegionError::WrongCountry))
-        {
-            panic!("target did not reach the HTTPS check: {error:?}");
-        }
-        complete.await.expect("no HTTPS request on the direct path");
-        match result {
-            Ok((tunnel, _)) => {
-                tunnel.shutdown().await;
-                Ok(())
-            }
-            Err(TransportError::ExitRegion(reason)) => Err(reason),
-            Err(e) => panic!("unexpected transport error: {e:?}"),
-        }
+        runtime.shutdown().await;
     };
     tokio::time::timeout(
         Duration::from_secs(15),
         crate::internal_network::FIXTURE_HTTPS_TLS.scope(client_tls, Box::pin(test)),
     )
     .await
-    .unwrap()
+    .unwrap();
 }
 
 #[tokio::test]
 async fn same_connection_switches_from_socks_to_protected_socket_before_trace() {
-    assert_eq!(
-        Box::pin(verified_loopback("JP", Route::DirectSocks, false)).await,
-        Ok(())
-    );
+    Box::pin(serves_before_its_exit_is_known(Route::DirectSocks, false)).await;
 }
 
 #[tokio::test]
 async fn temporary_masque_carries_both_socks_channels_until_b_is_established() {
-    assert_eq!(
-        Box::pin(verified_loopback("JP", Route::MasqueSocks, false)).await,
-        Ok(())
-    );
+    Box::pin(serves_before_its_exit_is_known(Route::MasqueSocks, false)).await;
 }
 
 #[tokio::test]
-async fn ipv6_only_target_verifies_with_one_fresh_ipv6_request() {
-    assert_eq!(
-        Box::pin(verified_loopback("JP", Route::DirectSocks, true)).await,
-        Ok(())
-    );
-}
-
-#[tokio::test]
-async fn wrong_country_after_successful_h3_migration_does_not_admit_the_tunnel() {
-    assert_eq!(
-        Box::pin(verified_loopback("KR", Route::MasqueSocks, false)).await,
-        Err(RegionError::WrongCountry)
-    );
+async fn ipv6_only_target_looks_up_its_exit_over_ipv6() {
+    Box::pin(serves_before_its_exit_is_known(Route::DirectSocks, true)).await;
 }
 
 #[cfg(feature = "wireguard")]
 #[tokio::test]
 async fn ipv4_only_wireguard_skips_ipv6_and_probes_capacity_after_rebinding() {
-    assert_eq!(
-        Box::pin(verified_loopback("JP", Route::MasqueWireGuard, false)).await,
-        Ok(())
-    );
+    Box::pin(serves_before_its_exit_is_known(
+        Route::MasqueWireGuard,
+        false,
+    ))
+    .await;
 }

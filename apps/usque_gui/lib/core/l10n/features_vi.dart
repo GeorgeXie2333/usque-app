@@ -33,6 +33,7 @@ const Map<String, String> kUiWorkflowVi = <String, String>{
   'discard_changes_body': 'Các chỉnh sửa chưa áp dụng sẽ bị mất.',
   'keep_editing': 'Tiếp tục chỉnh sửa',
   'discard_changes': 'Bỏ thay đổi',
+  'listener_port_conflict': '{protocol} đang dùng cổng {port} ở địa chỉ này.',
   'invalid_port': 'Nhập cổng từ 1 đến 65535.',
   'listener_exposure': 'Địa chỉ trình lắng nghe cho phép truy cập LAN',
   'invalid_ipv4': 'Nhập địa chỉ IPv4 hợp lệ, ví dụ 127.0.0.1.',
@@ -473,10 +474,6 @@ const Map<String, String> kChainVi = <String, String>{
   'reconnecting_node': 'Đang kết nối lại với nút proxy',
   'warp_failed': 'Không thể kết nối với WARP',
   'node_failed': 'Không thể kết nối với nút proxy',
-  'node_progress': 'Đã kết nối WARP · Đang kết nối với nút proxy',
-  'node_retry': 'Đã kết nối WARP · Đang kết nối lại với nút proxy',
-  'node_failure_summary':
-      'Kết nối WARP thành công · Kết nối nút proxy thất bại',
   'node_error':
       'Đã kết nối được với WARP nhưng không thể kết nối với nút proxy. Hãy kiểm tra cấu hình nút hoặc chọn nút khác.',
   'node_auth_error':
@@ -506,6 +503,8 @@ const Map<String, String> kChainVi = <String, String>{
       'Hãy chọn cấu hình khác hoặc xóa lựa chọn đã lưu trước khi xóa cấu hình này.',
   'stale_revision': 'Cấu hình đã thay đổi. Hãy làm mới danh sách rồi thử lại.',
   'secure_storage_failed': 'Không đọc hoặc ghi được các cấu hình đã lưu.',
+  'invalid_syntax':
+      'Kiểm tra tiêu đề phần hoặc dùng định dạng “khóa = giá trị”.',
   'invalid_configuration':
       'Cấu hình không hợp lệ hoặc chứa tùy chọn không được hỗ trợ.',
   'looks_like_wireguard':

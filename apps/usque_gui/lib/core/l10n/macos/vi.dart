@@ -63,5 +63,9 @@ const kMacDesktopVi = <String, String>{
   "macos_agent_quit_failed":
       "Không thể xác nhận việc dọn dẹp đã hoàn tất. Trong Cài đặt → Dịch vụ nền macOS, hãy sửa dịch vụ nếu không khả dụng hoặc khôi phục mạng nếu việc khôi phục còn dang dở. Sau đó chọn lại “Ngắt kết nối và thoát”.",
   "macos_onboarding_permissions_body":
-      "Bạn có thể cài đặt dịch vụ nền ngay bây giờ hoặc cài đặt sau trong Cài đặt.",
+      "Bạn có thể cài đặt dịch vụ nền ngay bây giờ hoặc cài đặt sau trong Cài đặt. macOS hiển thị osascript khi Usque yêu cầu quyền quản trị viên.",
+  "macos_service_continue":
+      "Dịch vụ đã được cài đặt. Bạn có thể tiếp tục thiết lập.",
+  "macos_service_checking": "Đang kiểm tra trạng thái dịch vụ…",
+  "macos_service_working": "Đang chờ cấp quyền và xác minh kết quả…",
 };

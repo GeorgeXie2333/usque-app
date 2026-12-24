@@ -33,7 +33,7 @@ pub struct PoolMetadata {
     pub in_pool: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct FileDescriptor {
     pub bytes: usize,
     pub sha256: String,
@@ -349,6 +349,16 @@ impl PoolCatalogue {
                 .map_err(|_| DirectoryError::InvalidDirectory)?,
         })
     }
+    /// A refresh often finds the same pool files behind the index. An equal
+    /// descriptor names exactly the bytes that are already saved.
+    pub(super) fn file(&self, path: &str, wanted: &FileDescriptor) -> Option<&[u8]> {
+        let bytes = match path {
+            SERVERS_PATH => self.servers_json.as_bytes(),
+            COUNTRIES_PATH => self.countries_json.as_bytes(),
+            _ => return None,
+        };
+        (self.index.files.get(path) == Some(wanted)).then_some(bytes)
+    }
     pub(super) fn selected(&self, selection: &Selection) -> Result<&PoolServer, DirectoryError> {
         self.nodes
             .iter()
@@ -393,12 +403,13 @@ impl ServerSummary {
 pub(super) fn select_region_nodes(
     entries: impl IntoIterator<Item = Result<ServerSummary, DirectoryError>>,
     country: &str,
+    excluded: &HashSet<String>,
     now_ms: i64,
 ) -> Result<Vec<ServerSummary>, DirectoryError> {
     let mut servers = Vec::new();
     for entry in entries {
         let summary = entry?;
-        if summary.verified_for_region(country, now_ms) {
+        if summary.verified_for_region(country, now_ms) && !excluded.contains(&summary.id) {
             servers.push(summary);
         }
     }
@@ -420,8 +431,15 @@ pub(super) fn select_region_nodes(
 impl CatalogueStore {
     /// Read the public snapshot directly. A favorite can be eligible only by
     /// virtue of its public entry and is never promoted by its favorite flag.
-    pub fn region_candidates(&self, country: &str) -> Result<Vec<ServerSummary>, DirectoryError> {
-        Ok(self.cached_region_candidates(country)?.unwrap_or_default())
+    /// `excluded` holds server IDs that must not take a slot.
+    pub fn region_candidates(
+        &self,
+        country: &str,
+        excluded: &HashSet<String>,
+    ) -> Result<Vec<ServerSummary>, DirectoryError> {
+        Ok(self
+            .cached_region_candidates(country, excluded)?
+            .unwrap_or_default())
     }
 
     /// No local pool means the user has not downloaded the public list yet.
@@ -429,6 +447,7 @@ impl CatalogueStore {
     pub fn cached_region_candidates(
         &self,
         country: &str,
+        excluded: &HashSet<String>,
     ) -> Result<Option<Vec<ServerSummary>>, DirectoryError> {
         let Some((pool, ..)) = self.load_pool()? else {
             return Ok(None);
@@ -436,6 +455,7 @@ impl CatalogueStore {
         select_region_nodes(
             pool.nodes.into_iter().map(|node| node.summary()),
             country,
+            excluded,
             crate::UtcTimestamp::now().timestamp_millis(),
         )
         .map(Some)

@@ -54,8 +54,12 @@ use crate::{journal::MutationReceipt, plan::ValidatedTunnelPlan};
 
 pub mod connection_policy;
 mod guard;
+mod inventory;
+pub(super) use inventory::persistent_policy;
+mod packet_policy;
 mod replacement;
 pub use guard::policy_present;
+pub(super) use packet_policy::{PacketPolicy, apply_packet_policy};
 pub use replacement::{
     acquire_replacement_control_permit, apply_replacement_guard, plan_replacement_guard,
     replacement_guard_present, restore_replacement_guard,
@@ -65,6 +69,10 @@ const PROVIDER_NAME: &str = "Usque Kill Switch";
 const PROVIDER_DESCRIPTION: &str =
     "Persistent fail-closed policy for the active Usque VPN operation";
 const ALLOW_WEIGHT: u8 = 15;
+// Exact interface/application permits precede DNS confinement, which in
+// turn precedes broad physical network exclusions.
+const PACKET_BLOCK_WEIGHT: u8 = 14;
+const BYPASS_WEIGHT: u8 = 13;
 const BLOCK_WEIGHT: u8 = 0;
 const MAX_FILTERS: usize = 256;
 // Stable identities make it possible for an elevated recovery executable to
@@ -246,6 +254,7 @@ fn remove_resources(
     let transaction = WfpTransaction::begin(&engine)?;
     let mut first_error = None;
     let filter_keys = filter_keys.into_iter().collect::<Vec<_>>();
+    guard::check_cleanup_ownership(&engine, provider_key, sublayer_key, &filter_keys)?;
     for key in filter_keys.into_iter().rev() {
         retain_delete_error(
             &mut first_error,
@@ -276,7 +285,12 @@ fn remove_resources(
     let commit_result = transaction.commit();
     match (first_error, commit_result) {
         (Some(error), _) => Err(error),
-        (None, result) => result,
+        (None, result) => {
+            result?;
+            // Also covers explicit administrative cleanup, which may have
+            // no journal at all. Never reuse the deletion transaction for proof.
+            guard::confirm_metadata_removed(&engine)
+        }
     }
 }
 
@@ -428,11 +442,13 @@ fn add_family_rules(
         .copied()
         .filter(|network| family_matches(family, network.addr()))
     {
-        rules.push(permit(
+        let mut bypass = permit(
             family,
             &format!("Bypass {exclusion}"),
             vec![ConditionSpec::RemoteNetwork(exclusion)],
-        ));
+        );
+        bypass.weight = BYPASS_WEIGHT;
+        rules.push(bypass);
     }
 
     add_link_control_rules(rules, family);
@@ -499,14 +515,7 @@ fn effective_exclusions(plan: &ValidatedTunnelPlan) -> Result<BTreeSet<IpNet>, W
         .copied()
         .collect::<BTreeSet<_>>();
     if plan.allow_lan {
-        for network in [
-            "10.0.0.0/8",
-            "172.16.0.0/12",
-            "192.168.0.0/16",
-            "169.254.0.0/16",
-            "fc00::/7",
-            "fe80::/10",
-        ] {
+        for network in usque_core::config::LAN_BYPASS_NETWORKS {
             output.insert(
                 network
                     .parse()
@@ -1238,6 +1247,8 @@ pub enum WfpError {
     EnginePath,
     #[error("WFP protection metadata does not match the Agent")]
     GuardMetadata,
+    #[error("removal of persistent WFP policy is not confirmed")]
+    RemovalPending,
     #[error("WFP did not return an application identifier")]
     MissingApplicationId,
     #[error("WFP did not return an engine handle")]

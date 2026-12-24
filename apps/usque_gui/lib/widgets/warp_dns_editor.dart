@@ -207,6 +207,7 @@ class WarpDnsEditorState extends State<WarpDnsEditor> {
               key: _keys[0],
               focusNode: _focus[0],
               controller: _server,
+              textDirection: TextDirection.ltr,
               readOnly: !editable,
               autocorrect: false,
               enableSuggestions: false,
@@ -253,6 +254,7 @@ class WarpDnsEditorState extends State<WarpDnsEditor> {
               key: _keys[2],
               focusNode: _focus[2],
               controller: _port,
+              textDirection: TextDirection.ltr,
               readOnly: !editable,
               keyboardType: TextInputType.number,
               inputFormatters: <TextInputFormatter>[
@@ -272,6 +274,7 @@ class WarpDnsEditorState extends State<WarpDnsEditor> {
             key: _keys[3],
             focusNode: _focus[3],
             controller: _bootstrap,
+            textDirection: TextDirection.ltr,
             readOnly: !editable,
             autocorrect: false,
             enableSuggestions: false,

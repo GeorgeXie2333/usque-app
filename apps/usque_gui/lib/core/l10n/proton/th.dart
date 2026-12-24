@@ -36,6 +36,16 @@ const kProtonTh = <String, String>{
   'connection_retry': 'ลองเชื่อมต่อ Proton อีกครั้งหรือเลือกเซิร์ฟเวอร์อื่น',
   'title': 'Proton VPN',
   'guest': 'ดำเนินการต่อในฐานะผู้เยี่ยมชม',
+  'guest_explanation':
+      'Usque จะสร้างบัญชีผู้เยี่ยมชม Proton VPN ให้คุณโดยไม่ต้องใช้ที่อยู่อีเมลหรือรหัสผ่าน',
+  'independent_client':
+      'Proton AG เป็นผู้ให้บริการ Proton VPN ส่วน Usque เป็นแอปของบุคคลที่สามที่ไม่มีความเกี่ยวข้องกับ Proton AG',
+  'terms': 'ข้อกำหนดการให้บริการของ Proton',
+  'privacy_policy': 'นโยบายความเป็นส่วนตัวของ Proton',
+  'vpn_privacy': 'นโยบายความเป็นส่วนตัวของ Proton VPN',
+  'consent':
+      'ฉันได้อ่านและยอมรับข้อกำหนดการให้บริการและนโยบายความเป็นส่วนตัวของ Proton และได้อ่านนโยบายความเป็นส่วนตัวของ Proton VPN แล้ว',
+  'agree_continue': 'ยอมรับและดำเนินการต่อ',
   'login': 'ลงชื่อเข้าใช้ Proton',
   'username': 'ชื่อผู้ใช้',
   'password': 'รหัสผ่าน',

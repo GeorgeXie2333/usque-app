@@ -35,6 +35,16 @@ const kProtonAr = <String, String>{
   'connection_retry': 'أعد محاولة الاتصال بـ Proton أو اختر خادمًا آخر.',
   'title': 'Proton VPN',
   'guest': 'المتابعة كضيف',
+  'guest_explanation':
+      'سينشئ Usque لك حساب ضيف في Proton VPN. لا حاجة إلى عنوان بريد إلكتروني أو كلمة مرور.',
+  'independent_client':
+      'تقدّم شركة Proton AG خدمة Proton VPN. تطبيق Usque مستقل ولا يتبع شركة Proton AG.',
+  'terms': 'شروط خدمة Proton',
+  'privacy_policy': 'سياسة خصوصية Proton',
+  'vpn_privacy': 'سياسة خصوصية Proton VPN',
+  'consent':
+      'قرأت شروط خدمة Proton وسياسة الخصوصية الخاصة بها وأوافق عليهما. واطّلعت أيضًا على سياسة خصوصية Proton VPN.',
+  'agree_continue': 'الموافقة والمتابعة',
   'login': 'تسجيل الدخول إلى Proton',
   'username': 'اسم المستخدم',
   'password': 'كلمة المرور',

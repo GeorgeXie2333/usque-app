@@ -66,5 +66,9 @@ const kMacDesktopPl = <String, String>{
   "macos_agent_quit_failed":
       "Nie udało się potwierdzić zakończenia porządkowania. W Ustawieniach → Usługa macOS działająca w tle napraw niedostępną usługę lub przywróć sieć, jeśli nadal tego wymaga. Następnie ponownie wybierz „Rozłącz i zakończ”.",
   "macos_onboarding_permissions_body":
-      "Usługę działającą w tle możesz zainstalować teraz lub później w Ustawieniach.",
+      "Usługę działającą w tle możesz zainstalować teraz lub później w Ustawieniach. Gdy Usque poprosi o zgodę administratora, macOS wyświetli nazwę osascript.",
+  "macos_service_continue":
+      "Usługa jest zainstalowana. Możesz kontynuować konfigurację.",
+  "macos_service_checking": "Sprawdzanie stanu usługi…",
+  "macos_service_working": "Oczekiwanie na autoryzację i weryfikację wyniku…",
 };

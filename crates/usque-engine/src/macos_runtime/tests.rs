@@ -309,6 +309,65 @@ async fn process_detach_keeps_protection_and_explicit_stop_releases_it() {
     assert_eq!(controller.snapshot().phase, Phase::Stopped);
 }
 #[tokio::test]
+async fn switching_the_running_account_replaces_the_session_and_rolls_back_on_error() {
+    let (_dir, service, mut first, evidence, controller) = service().await;
+    first.kill_switch = true;
+    service.upsert_profile(first.clone()).await.unwrap();
+    let second = Profile {
+        id: Uuid::new_v4(),
+        name: "Second".into(),
+        ..first.clone()
+    };
+    service.upsert_profile(second.clone()).await.unwrap();
+    evidence.ready.store(true, Ordering::SeqCst);
+    connect(&service, &first).await;
+    connected(&service).await;
+    let original = controller.snapshot().session.unwrap();
+
+    // The second account has no identity yet. Keep both the old selection and guard.
+    assert!(service.set_active_profile(second.id).await.is_err());
+    assert_eq!(
+        service.config_snapshot().await.active_profile_id,
+        Some(first.id)
+    );
+    assert_eq!(controller.snapshot().session.as_ref(), Some(&original));
+    assert!(evidence.protective.load(Ordering::SeqCst));
+
+    let identity = crate::tests::test_identity(IdentityProvider::Consumer, None);
+    service
+        .persist_identity(second.id, &identity, None)
+        .await
+        .unwrap();
+    service.set_active_profile(second.id).await.unwrap();
+    connected(&service).await;
+    let replaced = controller.snapshot().session.unwrap();
+    assert_eq!(replaced.session_id, original.session_id);
+    assert_eq!(replaced.config_revision, original.config_revision + 1);
+    assert_eq!(
+        service.config_snapshot().await.active_profile_id,
+        Some(second.id)
+    );
+    assert_eq!(
+        service.data_plane.lock().await.as_ref().unwrap().profile_id,
+        second.id
+    );
+    assert_eq!(
+        service
+            .settings
+            .lock()
+            .await
+            .applied_profile
+            .as_ref()
+            .unwrap()
+            .id,
+        second.id
+    );
+    assert!(evidence.protective.load(Ordering::SeqCst));
+    service.disconnect().await.unwrap();
+    service.await_disconnect_cleanup().await.unwrap();
+}
+
+#[tokio::test]
 async fn cold_tun_settings_keep_the_guard_and_apply_the_requested_profile() {
     let (_dir, service, mut profile, evidence, controller) = service().await;
     profile.kill_switch = true;

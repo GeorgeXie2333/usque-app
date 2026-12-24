@@ -10,12 +10,12 @@ const Map<String, String> kEnCatalog = <String, String>{
   'zt_private_help':
       'For this account, enter one private CIDR or a domain suffix and private DNS IP per line. Clear to disable. Private queries never fall back to public DNS.',
   'zt_private_requires':
-      'Requires VPN, CONNECT-IP, Kill Switch and tunnel DNS without a proxy chain.',
+      'Requires VPN, CONNECT-IP and Kill Switch. DNS and proxy DNS must go through the tunnel. Turn off Chain proxy.',
   'zt_mesh_status': 'Device IP · Cloudflare Mesh reachability unverified',
   'warp_exit_ip': 'WARP exit IP version',
   'dual_stack': 'Dual stack (IPv4 and IPv6)',
   'warp_exit_ip_hint':
-      'Applies only to the WARP exit. Endpoint preferences, direct connections and proxy chain exits stay unchanged.',
+      'Applies only to the WARP exit. Endpoint preferences, direct connections and chain proxy exits stay unchanged.',
   'warp_dns_type': 'WARP DNS',
   'warp_dns_bootstrap_optional': 'Optional',
   'warp_dns_plain': 'Plain DNS',
@@ -34,6 +34,8 @@ const Map<String, String> kEnCatalog = <String, String>{
   'disable_quic_unsupported':
       'QUIC blocking is unavailable right now. Restart Usque; if it is still unavailable, check for updates in Settings.',
   'technical_details': 'Technical details',
+  'diag_skip_unobserved':
+      'This check needs data the current session did not provide.',
   'diag_skip_disconnected': 'Connect to run this check.',
   'diag_skip_disabled': 'This feature is turned off.',
   'diag_skip_unsupported': 'This check is unavailable on this device.',
@@ -55,6 +57,8 @@ const Map<String, String> kEnCatalog = <String, String>{
   'tray_connect_profile': 'Connect current account',
   'tray_disconnect_profile': 'Disconnect current account',
   'tray_disconnect_exit': 'Disconnect and Exit',
+  'notice_session_ended':
+      'Usque lost contact with its background process and the connection ended. Select Connect to try again.',
   'notice_connection_interrupted':
       'The connection was interrupted. Usque is trying to restore it.',
   'notice_connection_failed':
@@ -478,6 +482,8 @@ const Map<String, String> kEnCatalog = <String, String>{
   'diag_summary_passed': 'Passed {count}',
   'diag_summary_warnings': 'Warnings {count}',
   'diag_summary_failed': 'Failed {count}',
+  'diag_physical_inferred':
+      'Usque inferred a network path from the connection. It could not check the physical interface directly. If the connection works, no action is needed.',
   'diag_summary_skipped': 'Skipped {count}',
   'diag_check_results': 'Check results',
   'diag_check_results_empty': 'Start diagnostics to check your connection.',
@@ -728,6 +734,7 @@ const Map<String, String> kEnCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Delete the Cloudflare resources created for this host? Stopping sharing alone keeps them.",
   'tunnelFailed': "Sharing unavailable. Review the settings and network.",
+  'tunnelInvalid': 'Check the required fields and their format.',
   'tunnelSecret':
       "Stored in your system credential vault. Leave blank to reuse.",
   'tunnelTemporary': "Used once and never saved.",
@@ -745,8 +752,7 @@ const Map<String, String> kEnCatalog = <String, String>{
   'tunnelOffline': "Save without starting",
   'tunnelDelete': "Delete host",
   'tunnelDeleteWarn': "Remove the host and its saved token from this device?",
-  'tunnelAddress': "Exact hostname",
-  'tunnelName': "Host name",
-  'tunnelChecked': "Verified component",
+  'tunnelAddress': 'Public hostname',
+  'tunnelName': 'Name',
   'tunnelUnknown': "Unavailable on this version of Usque",
 };

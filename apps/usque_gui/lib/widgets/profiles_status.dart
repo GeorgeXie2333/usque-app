@@ -46,14 +46,8 @@ String? profilesRunningLabel(AppController app) {
   return '${account == null ? strings.get('not_available') : strings.accountName(account)} · $scene';
 }
 
-/// The account a live session is confirmed to use, or null. Without a
-/// connection or a runtime-confirmed catalogue nothing is claimed.
-String? profilesConnectedAccountId(AppController app) {
-  if (!app.snapshot.isConnected || !app.scenarios.runtimeConfirmed) {
-    return null;
-  }
-  return app.scenarios.catalog?.appliedAccountId;
-}
+/// Account labels do not require a confirmed scene selection.
+String? profilesConnectedAccountId(AppController app) => app.runningAccountId;
 
 /// Engine and switch problems, above the content they concern. Pages without
 /// their own refresh control set [refreshable], so an uncertain or failed

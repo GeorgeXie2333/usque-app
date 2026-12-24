@@ -336,7 +336,7 @@ fn cache_is_revalidated_and_selection_cannot_escape_cache_directory() {
     assert!(
         VpnGateSettings {
             enabled: true,
-            selection: None
+            ..Default::default()
         }
         .validate()
         .is_err()

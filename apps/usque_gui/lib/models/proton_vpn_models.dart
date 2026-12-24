@@ -53,6 +53,20 @@ String encodeProtonVpnCommand(Map<String, Object?> command) {
   return encoded;
 }
 
+/// One server of an account's saved list.
+typedef ProtonServer = ({String id, String name, String country, String city});
+
+ProtonServer protonServer(Map<Object?, Object?> node) => (
+  id: node['id'] as String,
+  name: node['name'] as String? ?? '',
+  // Proton names the United Kingdom by its reserved code.
+  country: switch ((node['country'] as String? ?? '').toUpperCase()) {
+    'UK' => 'GB',
+    final code => code,
+  },
+  city: node['city'] as String? ?? '',
+);
+
 /// An explicit native response. Handoff bytes never become settings or events.
 class ProtonVpnResult {
   ProtonVpnResult({required this.metadata, Uint8List? sensitiveHandoff})

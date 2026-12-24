@@ -36,9 +36,10 @@ impl SecretVault for LinuxSecretServiceVault {
     ) -> Result<(), VaultError> {
         validate_size(value.len())?;
         let value = Zeroizing::new(value.to_vec());
-        operation(move |api, cancel| {
+        operation(move |service, cancel| {
+            let api = service.api;
             let attributes = Attributes::new(api, profile, record)?;
-            let _existing = api.search(&attributes, cancel, false)?;
+            let _existing = service.search(&attributes, cancel, false)?;
             // SAFETY: value is valid for its explicit length; the content type is static.
             let secret = unsafe {
                 (api.value_new)(
@@ -58,6 +59,7 @@ impl SecretVault for LinuxSecretServiceVault {
             // SAFETY: live owned attributes, SecretValue and cancellable outlive this synchronous call.
             let stored = unsafe {
                 (api.store)(
+                    service.pointer,
                     ptr::null(),
                     attributes.pointer,
                     ptr::null(),
@@ -83,9 +85,10 @@ impl SecretVault for LinuxSecretServiceVault {
         profile: Uuid,
         record: SecretRecord,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
-        operation(move |api, cancel| {
+        operation(move |service, cancel| {
+            let api = service.api;
             let attributes = Attributes::new(api, profile, record)?;
-            let items = api.search(&attributes, cancel, true)?;
+            let items = service.search(&attributes, cancel, true)?;
             let Some(item) = items.single()? else {
                 return Ok(None);
             };
@@ -115,9 +118,10 @@ impl SecretVault for LinuxSecretServiceVault {
     }
 
     async fn delete(&self, profile: Uuid, record: SecretRecord) -> Result<(), VaultError> {
-        operation(move |api, cancel| {
+        operation(move |service, cancel| {
+            let api = service.api;
             let attributes = Attributes::new(api, profile, record)?;
-            let items = api.search(&attributes, cancel, false)?;
+            let items = service.search(&attributes, cancel, false)?;
             for item in items.pointers()? {
                 let mut error = ptr::null_mut();
                 // SAFETY: each SecretItem is owned by items; the cancellable and error slot remain live.
@@ -127,7 +131,7 @@ impl SecretVault for LinuxSecretServiceVault {
                     return Err(unavailable("credential deletion was cancelled"));
                 }
             }
-            if !api
+            if !service
                 .search(&attributes, cancel, false)?
                 .pointers()?
                 .is_empty()
@@ -155,7 +159,7 @@ fn unavailable(reason: &str) -> VaultError {
 }
 
 async fn operation<T: Send + 'static>(
-    work: impl FnOnce(&Api, *mut c_void) -> Result<T, VaultError> + Send + 'static,
+    work: impl FnOnce(&Service<'_>, *mut c_void) -> Result<T, VaultError> + Send + 'static,
 ) -> Result<T, VaultError> {
     // GObject registers process-global type callbacks. Keep libsecret loaded
     // after the first successful call so no callback points into an unloaded DSO.
@@ -179,7 +183,9 @@ async fn operation<T: Send + 'static>(
     });
     let guard = CancelOnDrop(Arc::clone(&cancellation));
     let worker = tokio::task::spawn_blocking(move || {
-        work(&cancellation.api, cancellation.pointer as *mut c_void)
+        let cancel = cancellation.pointer as *mut c_void;
+        let service = cancellation.api.open_service(cancel)?;
+        work(&service, cancel)
     });
     let result = tokio::time::timeout(OPERATION_TIMEOUT, worker).await;
     drop(guard); // Also cancels a native prompt if the Rust caller is dropped.
@@ -277,7 +283,10 @@ struct GError {
 }
 type Hash = unsafe extern "C" fn(*const c_void) -> u32;
 type Equal = unsafe extern "C" fn(*const c_void, *const c_void) -> c_int;
+type OpenService =
+    unsafe extern "C" fn(usize, *const c_char, c_int, *mut c_void, *mut *mut GError) -> *mut c_void;
 type Store = unsafe extern "C" fn(
+    *mut c_void,
     *const c_void,
     *mut c_void,
     *const c_char,
@@ -337,6 +346,8 @@ impl Drop for Items<'_> {
 
 struct Api {
     _library: Library,
+    service_type: unsafe extern "C" fn() -> usize,
+    service_open: OpenService,
     store: Store,
     search_items: Search,
     item_locked: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -373,7 +384,9 @@ impl Api {
                 };
             }
             Ok(Self {
-                store: symbol!("secret_password_storev_binary_sync"),
+                service_type: symbol!("secret_service_get_type"),
+                service_open: symbol!("secret_service_open_sync"),
+                store: symbol!("secret_service_store_sync"),
                 search_items: symbol!("secret_service_search_sync"),
                 item_locked: symbol!("secret_item_get_locked"),
                 item_secret: symbol!("secret_item_get_secret"),
@@ -396,6 +409,36 @@ impl Api {
         }
     }
 
+    fn open_service(&self, cancel: *mut c_void) -> Result<Service<'_>, VaultError> {
+        // The default libsecret proxy can keep a departed D-Bus owner when
+        // the Engine has no GLib main loop. Bind once per operation so the
+        // next user retry sees the new owner without replaying a write.
+        let mut error = ptr::null_mut();
+        // SAFETY: use SECRET_TYPE_SERVICE, the default bus name and no eager
+        // initialization. The cancellable and error slot outlive the call.
+        let pointer = unsafe {
+            (self.service_open)((self.service_type)(), ptr::null(), 0, cancel, &mut error)
+        };
+        self.check_error(error)?;
+        if pointer.is_null() {
+            return Err(unavailable("could not open the session keyring"));
+        }
+        Ok(Service { api: self, pointer })
+    }
+}
+
+struct Service<'a> {
+    api: &'a Api,
+    pointer: *mut c_void,
+}
+impl Drop for Service<'_> {
+    fn drop(&mut self) {
+        // SAFETY: secret_service_open_sync transferred one reference to us.
+        unsafe { (self.api.object_unref)(self.pointer) };
+    }
+}
+
+impl Service<'_> {
     fn search(
         &self,
         attributes: &Attributes<'_>,
@@ -405,10 +448,10 @@ impl Api {
         let mut error = ptr::null_mut();
         // SECRET_SEARCH_ALL | SECRET_SEARCH_UNLOCK; loading is unnecessary for deletion.
         let flags = 2 | 4 | if load { 8 } else { 0 };
-        // SAFETY: attributes/cancellable are live; NULL service asks libsecret for the session service.
+        // SAFETY: the service, attributes and cancellable outlive this call.
         let pointer = unsafe {
-            (self.search_items)(
-                ptr::null_mut(),
+            (self.api.search_items)(
+                self.pointer,
                 ptr::null(),
                 attributes.pointer,
                 flags,
@@ -416,11 +459,14 @@ impl Api {
                 &mut error,
             )
         };
-        let items = Items { api: self, pointer };
-        self.check_error(error)?;
+        let items = Items {
+            api: self.api,
+            pointer,
+        };
+        self.api.check_error(error)?;
         for item in items.pointers()? {
             // SAFETY: search_sync returns referenced SecretItem instances owned by items.
-            if item.is_null() || unsafe { (self.item_locked)(item) } != 0 {
+            if item.is_null() || unsafe { (self.api.item_locked)(item) } != 0 {
                 return Err(unavailable(
                     "collection is locked or the unlock prompt was cancelled",
                 ));
@@ -428,7 +474,9 @@ impl Api {
         }
         Ok(items)
     }
+}
 
+impl Api {
     fn check_error(&self, error: *mut GError) -> Result<(), VaultError> {
         if error.is_null() {
             return Ok(());
@@ -450,6 +498,73 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires dbus-run-session, libsecret, python3-dbus and python3-gi"]
+    async fn private_bus_follows_replaced_secret_service() {
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Command, Stdio},
+        };
+
+        // Keep the process-wide GLib connection off the user's session bus.
+        const CHILD: &str = "USQUE_PRIVATE_SECRET_SERVICE_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let status = Command::new("dbus-run-session")
+                .arg("--")
+                .arg(std::env::current_exe().unwrap())
+                .args(["--ignored", "private_bus_follows_replaced_secret_service"])
+                .env(CHILD, "1")
+                .env_remove("XDG_RUNTIME_DIR")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        // An empty vault is a successful search. The second lookup must
+        // reach a new owner even without a GLib main loop in the Engine.
+        const PROVIDER: &str = r#"
+import dbus, dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+DBusGMainLoop(set_as_default=True)
+class EmptyVault(dbus.service.Object):
+    @dbus.service.method('org.freedesktop.Secret.Service', 'a{ss}', 'aoao')
+    def SearchItems(self, attributes):
+        return [], []
+    @dbus.service.method('org.freedesktop.Secret.Service', 'ao', 'aoo')
+    def Unlock(self, paths):
+        return [], '/'
+bus = dbus.SessionBus()
+owner = dbus.service.BusName('org.freedesktop.secrets', bus, do_not_queue=True)
+vault = EmptyVault(bus, '/org/freedesktop/secrets')
+print('ready', flush=True)
+GLib.MainLoop().run()
+"#;
+        for generation in 1..=2 {
+            let mut provider = Command::new("python3")
+                .args(["-c", PROVIDER])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut ready = String::new();
+            BufReader::new(provider.stdout.take().unwrap())
+                .read_line(&mut ready)
+                .unwrap();
+            assert_eq!(ready.trim(), "ready");
+            let result = LinuxSecretServiceVault
+                .get(Uuid::nil(), SecretRecord::AccessToken)
+                .await;
+            provider.kill().unwrap();
+            provider.wait().unwrap();
+            assert!(
+                result
+                    .unwrap_or_else(|error| panic!("provider {generation}: {error}"))
+                    .is_none()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn invalid_secret_sizes_never_access_the_session_keyring() {

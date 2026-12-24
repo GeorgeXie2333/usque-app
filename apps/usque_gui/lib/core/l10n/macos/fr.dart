@@ -67,5 +67,10 @@ const kMacDesktopFr = <String, String>{
   "macos_agent_quit_failed":
       "Impossible de confirmer le nettoyage. Dans Paramètres → Service d’arrière-plan de macOS, réparez le service s’il est indisponible, ou restaurez le réseau si sa récupération est en attente. Réessayez ensuite « Déconnecter et quitter ».",
   "macos_onboarding_permissions_body":
-      "Vous pouvez installer le service d’arrière-plan maintenant ou plus tard dans les paramètres.",
+      "Vous pouvez installer le service d’arrière-plan maintenant ou plus tard dans les paramètres. macOS affiche osascript quand Usque demande l’autorisation d’un administrateur.",
+  "macos_service_continue":
+      "Le service est installé. Vous pouvez poursuivre la configuration.",
+  "macos_service_checking": "Vérification de l’état du service…",
+  "macos_service_working":
+      "En attente d’autorisation et de vérification du résultat…",
 };

@@ -4,6 +4,9 @@ use super::*;
 use std::net::SocketAddr;
 use usque_core::{EndpointPresetRegion, IpPolicy};
 
+/// The built-in IPv6 endpoint among the helpers.
+const PRESET: &str = "ipv6";
+
 enum Source {
     Preset(EndpointPresetRegion),
     #[cfg(feature = "wireguard")]
@@ -36,16 +39,22 @@ pub(super) async fn connect(
     let RegionSelection {
         settings, store, ..
     } = intent;
-    let round = Round::new(true);
+    let wrong = intent.check.wrong();
+    let round = Round::new(true, wrong.len());
+    if round.remaining == 0 {
+        return Err(RegionError::WrongCountry.into());
+    }
     telemetry.begin_region_round(
         settings.target_country(),
-        round.remaining,
+        wrong.len(),
+        MAX_NODES,
         round.expires,
         Vec::new(),
     );
     let generation = protector.network_generation();
     let country = settings.country.clone();
     let pool = store.clone();
+    let excluded = wrong.clone();
     #[cfg(feature = "wireguard")]
     let accounts = intent.accounts.clone();
     let load = tokio::task::spawn_blocking(move || {
@@ -53,7 +62,7 @@ pub(super) async fn connect(
         let mut unavailable = false;
         #[cfg(feature = "wireguard")]
         if let Some(accounts) = accounts {
-            match accounts.candidates(&country) {
+            match accounts.candidates(&country, &excluded) {
                 Ok(nodes) if !nodes.is_empty() => {
                     sources.push(Source::Proton(accounts, nodes.into_iter()))
                 }
@@ -61,7 +70,7 @@ pub(super) async fn connect(
                 _ => {}
             }
         }
-        match pool.cached_region_candidates(&country) {
+        match pool.cached_region_candidates(&country, &excluded) {
             Ok(Some(nodes)) => {
                 sources.push(Source::Gate((!nodes.is_empty()).then(|| nodes.into_iter())))
             }
@@ -72,6 +81,7 @@ pub(super) async fn connect(
     });
     let (mut sources, unavailable) = load.await.map_err(|_| RegionError::DirectoryUnavailable)?;
     if let Some(region) = settings.smart_preset()
+        && !wrong.contains(PRESET)
         && identity.endpoint_preset_tier().is_ok()
         && protector.region_ipv6_available()
     {
@@ -79,7 +89,9 @@ pub(super) async fn connect(
     }
     telemetry.region_sources(sources.iter().map(Source::kind).collect());
     if sources.is_empty() {
-        return Err(if unavailable {
+        return Err(if !wrong.is_empty() {
+            RegionError::WrongCountry
+        } else if unavailable {
             RegionError::DirectoryUnavailable
         } else {
             RegionError::NoNodes
@@ -122,7 +134,7 @@ pub(super) async fn connect(
                 deadline,
                 source: source.kind(),
             };
-            Box::pin(dial(source, attempt, settings, store))
+            Box::pin(dial(source, attempt, settings, store, &wrong))
         },
         interrupt,
     )
@@ -139,29 +151,37 @@ async fn dial(
     attempt: Attempt<'_>,
     settings: &ExitRegionSettings,
     store: &CatalogueStore,
+    wrong: &std::collections::HashSet<String>,
 ) -> (Option<Source>, Admission) {
     let mut selection = Selection {
         settings,
         store,
         manual: None,
         candidates: None,
+        wrong: wrong.clone(),
+    };
+    let opened_by = |result: Admission, helper: Option<String>| {
+        result.map(|admitted| Admitted { helper, ..admitted })
     };
     match source {
-        Source::Preset(region) => (None, Box::pin(attempt.run_preset(region)).await),
+        Source::Preset(region) => {
+            let result = Box::pin(attempt.run_preset(region)).await;
+            (None, opened_by(result, Some(PRESET.into())))
+        }
         Source::Gate(nodes) => {
             selection.candidates = nodes;
             let result = Box::pin(attempt.run(&mut selection)).await;
-            let next = selection.candidates.and_then(|mut nodes| {
-                nodes.next();
-                (nodes.len() > 0).then_some(Source::Gate(Some(nodes)))
-            });
-            (next, result)
+            let mut nodes = selection.candidates.unwrap_or_default();
+            let node = nodes.next().map(|node| node.id);
+            let next = (nodes.len() > 0).then_some(Source::Gate(Some(nodes)));
+            (next, opened_by(result, node))
         }
         #[cfg(feature = "wireguard")]
         Source::Proton(accounts, mut nodes) => {
             let Some(candidate) = nodes.next() else {
                 return (None, Err(RegionError::NoNodes.into()));
             };
+            let server = candidate.server().to_owned();
             let reader = accounts.clone();
             let prepared = tokio::task::spawn_blocking(move || reader.prepare(candidate)).await;
             let next = (nodes.len() > 0).then_some(Source::Proton(accounts, nodes));
@@ -172,7 +192,8 @@ async fn dial(
                 return (None, Err(TransportError::TunnelClosed));
             }
             selection.manual = Some(&prepared);
-            (next, Box::pin(attempt.run(&mut selection)).await)
+            let result = Box::pin(attempt.run(&mut selection)).await;
+            (next, opened_by(result, Some(server)))
         }
     }
 }

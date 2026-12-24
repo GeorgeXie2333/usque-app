@@ -8,6 +8,9 @@ import '../core/iso_countries.dart';
 import '../models/app_models.dart';
 import 'app_controller.dart';
 
+/// The server a Proton account is set to, by the ID of its library entry.
+typedef ProtonAccount = ({String? serverId, String serverName, int servers});
+
 /// One inventory per editor, shared with its country picker. No individual
 /// server, credential, or previous connection result is needed for the list.
 class ExitRegionSources extends ChangeNotifier {
@@ -28,6 +31,18 @@ class ExitRegionSources extends ChangeNotifier {
   bool protonFailed = false;
   bool gateDownloaded = false;
   bool _admitted = false;
+
+  /// The pinned VPN Gate node of the active settings, when the list has it.
+  VpnGateServer? savedServer;
+
+  /// Library entries of Proton accounts that must sign in again.
+  Set<String> protonNeedsLogin = const {};
+
+  /// Proton accounts, also under the IDs of their legacy duplicates.
+  Map<String, ProtonAccount> protonAccounts = const {};
+
+  /// Recently tested VPN Gate nodes per country.
+  Map<String, int> get gateCountries => _gate;
 
   bool get ready => _gate.isNotEmpty || _proton.isNotEmpty;
   bool get setupComplete => _admitted || app.regionSetupComplete;
@@ -60,8 +75,14 @@ class ExitRegionSources extends ChangeNotifier {
 
   /// Countries with at least one eligible server, most servers first, then
   /// by local name. [query] matches the local or English name or the code.
-  List<String> rankedCountries(AppStrings strings, {String query = ''}) {
-    final counts = totals();
+  List<String> rankedCountries(AppStrings strings, {String query = ''}) =>
+      rankCountries(strings, totals(), query: query);
+
+  static List<String> rankCountries(
+    AppStrings strings,
+    Map<String, int> counts, {
+    String query = '',
+  }) {
     final q = query.trim().toLowerCase();
     final codes = kIsoCountries
         .where((c) => counts.containsKey(c.code))
@@ -81,6 +102,16 @@ class ExitRegionSources extends ChangeNotifier {
     });
     return codes;
   }
+
+  /// "Temporary servers: 23 · Built-in IPv6 · VPN Gate". The servers only
+  /// help open WARP, so the count is named as such rather than as exits.
+  String describe(AppStrings strings, String code, Map<String, int> counts) => [
+    strings
+        .get('region_servers_count')
+        .replaceAll('{n}', '${counts[code] ?? 0}'),
+    for (final source in sourcesFor(code))
+      source == 'IPv6' ? strings.get('region_ipv6') : source,
+  ].join(' · ');
 
   Iterable<String> sourcesFor(String code) sync* {
     if (_ipv6 &&
@@ -121,6 +152,27 @@ class ExitRegionSources extends ChangeNotifier {
         final metadata = result.metadata;
         final counts = metadata['region_counts'];
         protonFailed = metadata['error'] != null;
+        final accounts = metadata['profiles'];
+        protonNeedsLogin = {
+          if (accounts is List)
+            for (final account in accounts.whereType<Map<Object?, Object?>>())
+              if (account['needs_login'] == true && account['id'] is String)
+                account['id'] as String,
+        };
+        protonAccounts = {
+          if (accounts is List)
+            for (final account in accounts.whereType<Map<Object?, Object?>>())
+              for (final id in {
+                account['id'],
+                if (account['related_ids'] case final List<Object?> related)
+                  ...related,
+              }.whereType<String>())
+                id: (
+                  serverId: account['server_id'] as String?,
+                  serverName: account['node_name'] as String? ?? '',
+                  servers: account['server_count'] as int? ?? 0,
+                ),
+        };
         // The chain summary intentionally prefers a selected account that
         // needs login. Another record for the same user may still be ready.
         // The engine filters and deduplicates the underlying records first.
@@ -146,14 +198,18 @@ class ExitRegionSources extends ChangeNotifier {
   void _show(VpnGateDirectory directory) {
     _ipv6 = directory.regionIpv6Available;
     gateDownloaded = directory.fetchedAt != null;
-    _gate = {
-      for (final c in directory.countries)
-        if (_countries.contains(c.code) &&
-            c.verifiedCount > 0 &&
-            c.verifiedCount <= c.count)
-          c.code!: c.verifiedCount,
-    };
+    savedServer = directory.savedServer;
+    _gate = verifiedGateCountries(directory);
   }
+
+  /// VPN Gate nodes per country that passed a recent test.
+  static Map<String, int> verifiedGateCountries(VpnGateDirectory directory) => {
+    for (final c in directory.countries)
+      if (_countries.contains(c.code) &&
+          c.verifiedCount > 0 &&
+          c.verifiedCount <= c.count)
+        c.code!: c.verifiedCount,
+  };
 
   Future<void> readGate({bool refresh = false}) async {
     if (refreshing || _closed) return;

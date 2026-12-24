@@ -411,9 +411,9 @@ class DesktopEngineTransport {
     process?.kill();
   }
 
-  /// The controller has confirmed Disconnect. Wait for the old process to
-  /// release the per-user Engine lease before Launch Services opens the app.
-  Future<void> relaunchMacosAppAfterCleanup() async {
+  /// The controller has confirmed Disconnect. Do not start a second Engine
+  /// until this window's child has released its per-user lease.
+  Future<void> _stopMacosEngineAfterCleanup() async {
     _throwIfDisposed();
     if (_relaunching) {
       throw const EngineException('MACOS_AGENT_BUSY', 'Usque is restarting.');
@@ -434,6 +434,29 @@ class DesktopEngineTransport {
           );
         }
       }
+      if (identical(_process, process)) _process = null;
+      _throwIfDisposed();
+    } catch (_) {
+      _relaunching = false;
+      rethrow;
+    }
+  }
+
+  /// A repaired installation replaces the executable, even at the same
+  /// version. Reopen the pinned sidecar and its event socket, keeping the UI.
+  Future<void> restartMacosEngineAfterCleanup() async {
+    await _stopMacosEngineAfterCleanup();
+    try {
+      await resetEventStream();
+    } finally {
+      _relaunching = false;
+    }
+    await ensureStarted();
+  }
+
+  Future<void> relaunchMacosAppAfterCleanup() async {
+    await _stopMacosEngineAfterCleanup();
+    try {
       await _nativeTransport.invokeMethod<void>('relaunchMacosApp', {
         'cleanup_complete': true,
       });

@@ -10,6 +10,7 @@ import 'package:usque/models/app_models.dart';
 import 'package:usque/models/scenarios.dart';
 import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
+import 'package:usque/widgets/common.dart' show WarningBanner;
 
 import 'app_test.dart' show FakeEngineClient, advanceToOnboardingIdentity;
 
@@ -602,6 +603,40 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    testWidgets('the small dialog reveals the full required field on reentry', (
+      tester,
+    ) async {
+      await openNewAccount(tester, _ImportEngine());
+      tester.view.physicalSize = const Size(640, 480);
+      await tester.pumpAndSettle();
+      final method = find.text('Use a WARP License Key');
+      await tester.ensureVisible(method);
+      await tester.tap(method);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Back'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      expect(field.hitTestable(), findsOneWidget);
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+      final error = find.text('Required');
+      final viewport = find
+          .ancestor(of: field, matching: find.byType(SingleChildScrollView))
+          .first;
+      expect(error.hitTestable(), findsOneWidget);
+      expect(
+        tester.getBottomLeft(error).dy,
+        lessThanOrEqualTo(tester.getBottomLeft(viewport).dy),
+      );
+      expect(
+        tester.getTopLeft(field).dy,
+        greaterThanOrEqualTo(tester.getTopLeft(viewport).dy),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('warns before importing into a full scene library', (
       tester,
     ) async {
@@ -1035,6 +1070,56 @@ void main() {
   });
 
   group('onboarding', () {
+    testWidgets(
+      'new license and failed import are visible above the pinned footer',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1040, 720);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final engine = _FailingImportEngine('IMPORT_CONFIG_INVALID')
+          ..nextPick = _file();
+        await tester.pumpWidget(UsqueBootstrap(engine: engine));
+        await tester.pumpAndSettle();
+        await advanceToOnboardingIdentity(tester);
+        await tester.tap(find.text('Use a WARP License Key'));
+        await tester.pumpAndSettle();
+        final field = find.byType(TextField);
+        final finish = find.widgetWithText(FilledButton, 'Finish setup');
+        expect(field.hitTestable(), findsOneWidget);
+        expect(
+          tester
+              .widget<EditableText>(find.byType(EditableText))
+              .focusNode
+              .hasFocus,
+          isTrue,
+        );
+        expect(
+          tester.getBottomLeft(field).dy,
+          lessThan(tester.getTopLeft(finish).dy),
+        );
+        final method = find.text('Import config.json');
+        await tester.ensureVisible(method);
+        await tester.tap(method);
+        await tester.pumpAndSettle();
+        final choose = find.text('Choose config.json…');
+        await tester.ensureVisible(choose);
+        await tester.tap(choose);
+        await tester.pumpAndSettle();
+        await tester.tap(finish);
+        await tester.pumpAndSettle();
+        final banner = find.byType(WarningBanner);
+        expect(find.text('Setup could not be completed'), findsOneWidget);
+        expect(
+          tester.getBottomLeft(banner).dy,
+          lessThan(tester.getTopLeft(finish).dy),
+        );
+        expect(find.textContaining('secret detail'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
     testWidgets('finishes setup from a chosen file', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1280, 1000);
@@ -1106,6 +1191,14 @@ class _FailingImportEngine extends _ImportEngine {
   _FailingImportEngine(this.code);
 
   final String code;
+
+  @override
+  Future<InitialIdentityState> initializeIdentityFromConfiguration(
+    UsqueProfile profile, {
+    required String operationId,
+    required IdentityConfigurationFile file,
+    String? teamName,
+  }) async => throw EngineException(code, 'secret detail from the backend');
 
   @override
   Future<ProfileCatalog> createProfileFromConfiguration(

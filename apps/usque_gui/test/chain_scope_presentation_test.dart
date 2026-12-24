@@ -539,10 +539,7 @@ void main() {
             controller: app,
             configuredEnabled: true,
           ),
-          'desktop' => HomeDesktopControls(
-            controller: app,
-            onOpenChainProxy: () {},
-          ),
+          'desktop' => HomeDesktopControls(controller: app),
           _ => HomeScreen(controller: app),
         };
         await tester.pumpWidget(

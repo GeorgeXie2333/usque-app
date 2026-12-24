@@ -182,7 +182,7 @@ async fn start_proxy(
         None,
         cancellation,
         Instant::now() + Duration::from_secs(5),
-        false,
+        None,
     )
     .await
     .unwrap();

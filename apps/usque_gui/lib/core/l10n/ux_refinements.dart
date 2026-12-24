@@ -112,11 +112,11 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         '部分应用未通过验证。请选择安装在 Program Files 下的程序。不支持共享运行环境或当前用户可改写的程序。',
     'app_session_stop_failed': '无法确认分应用代理已停用。请先断开 VPN，再重试。',
     'app_session_failed': '无法确认更改。请刷新并核对当前连接和名单。',
-    'desktop_per_app_limit': '每份列表最多 512 个应用，两份列表和设置合计不能超过 256 KiB。',
+    'desktop_per_app_limit': '每份名单最多 512 个应用，两份名单和设置合计不能超过 256 KiB。',
     'desktop_per_app_selection': '保存 VPN 应用选择不会改变当前流量的走向。',
     'desktop_per_app_saved': '已保存应用选择，当前流量走向未改变。',
     'desktop_per_app_unconfirmed': '无法确认已保存的选择。请先重新读取再保存。',
-    'desktop_per_app_invalid': '请检查应用路径和两份列表的大小。',
+    'desktop_per_app_invalid': '请检查应用路径和两份名单的大小。',
     'vpn_permission_request_failed': 'Android 无法打开或确认 VPN 权限请求。请再试一次。',
     'vpn_permission_request_busy': '已有 VPN 权限请求待处理。请先完成该请求，再重试。',
     'retry_disconnect': '重试断开连接',
@@ -142,7 +142,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
   },
   'zh_TW': {
     'app_session_unsupported':
-        '目前的 Windows 或 Usque Agent 版本不支援個別應用程式代理。您仍可儲存清單並使用 VPN。',
+        '目前的 Windows 或 Usque Agent 版本不支援個別應用程式代理。你仍可儲存清單並使用 VPN。',
     'app_session_policy_check':
         '在 Windows 終端機執行以下唯讀命令。Usque 可辨識英文、簡體中文及繁體中文的查詢結果。',
     'app_session_picker': '選擇應用程式 (.exe)',
@@ -153,7 +153,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unknown': '無法確認目前的個別應用程式代理狀態。',
     'app_session_connect': '連上 VPN 通道後即可使用已儲存的清單。',
     'app_session_requires':
-        '需要雙協定 CONNECT-IP 通道、Kill Switch 及通道 DNS。請關閉本機和系統代理、區域網路存取、鏈式代理、廣告封鎖、網域規則及其他直連規則。',
+        '需要雙棧 CONNECT-IP 通道、Kill Switch 及通道 DNS。請關閉本機和系統代理、區域網路存取、鏈式代理、廣告封鎖、網域規則及其他直連規則。',
     'app_session_save': '請先儲存清單，再為這次連線啟用。',
     'app_session_empty': '請在「直連」中新增應用程式並儲存。此模式下，兩份清單都有的應用程式會走通道。',
     'app_session_limit': '這次連線每份清單最多 {count} 個應用程式，路徑合計不得超過 48 KiB。',
@@ -202,7 +202,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
   },
   'zh_HK': {
     'app_session_unsupported':
-        '目前的 Windows 或 Usque Agent 版本不支援個別應用程式代理。你仍可儲存清單並使用 VPN。',
+        '目前的 Windows 或 Usque Agent 版本不支援按應用程式代理。你仍可儲存清單並使用 VPN。',
     'app_session_policy_check':
         '在 Windows 終端機執行以下唯讀指令。Usque 可識別英文、簡體中文及繁體中文的查詢結果。',
     'app_session_picker': '選擇應用程式 (.exe)',
@@ -211,11 +211,11 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_active': '已允許 {count} 個應用程式直連',
     'app_session_interrupted': '按應用程式代理已中斷。請先停用，再重新啟用。',
     'app_session_unknown': '無法確認目前按應用程式代理的狀態。',
-    'app_session_connect': '連接 VPN 通道後即可使用已儲存的清單。',
+    'app_session_connect': '連接 VPN 隧道後即可使用已儲存的清單。',
     'app_session_requires':
-        '需要雙棧 CONNECT-IP 通道、Kill Switch 和通道 DNS。請關閉本機和系統代理、區域網絡存取、鏈式代理、廣告封鎖、網域規則及其他直連規則。',
+        '需要雙棧 CONNECT-IP 隧道、Kill Switch 和隧道 DNS。請關閉本機和系統代理、區域網絡存取、鏈式代理、廣告封鎖、網域規則及其他直連規則。',
     'app_session_save': '請先儲存清單，再為今次連線啟用。',
-    'app_session_empty': '請在「直連」加入應用程式並儲存。此模式下，兩份清單均有的應用程式會經通道連線。',
+    'app_session_empty': '請在「直連」加入應用程式並儲存。此模式下，兩份清單均有的應用程式會經隧道連線。',
     'app_session_limit': '今次連線每份清單最多可有 {count} 個應用程式，路徑合計不得超過 48 KiB。',
     'app_session_paths': '每個應用程式的路徑必須不同，只可使用 ASCII 字元，且不可包含 ~。只有大小寫不同的路徑會視為重複。',
     'app_session_review': '將允許 {count} 個應用程式直連',
@@ -224,8 +224,8 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_start': '為今次連線啟用',
     'app_session_confirm': '允許這些應用程式直連？',
     'app_session_warning':
-        '即使已開啟 Kill Switch，「直連」內的應用程式仍可在 VPN 通道外連線。網站可以看見你的原有 IP 地址。其他應用程式仍經通道連線。',
-    'app_session_include': '此模式下，「代理」優先於「直連」。只有「直連」清單中沒有列入「代理」的應用程式會繞過通道。',
+        '即使已開啟 Kill Switch，「直連」內的應用程式仍可在 VPN 隧道外連線。網站可以看見你的原有 IP 地址。其他應用程式仍經隧道連線。',
+    'app_session_include': '此模式下，「代理」優先於「直連」。只有「直連」清單中沒有列入「代理」的應用程式會繞過隧道。',
     'app_session_policies':
         '未能確認 Windows 是否已為 IPv4 和 IPv6 同時啟用路由原則。請聯絡管理員核對。Usque 不會更改這兩項設定。',
     'app_session_image':
@@ -411,7 +411,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
         'Usa un túnel CONNECT-IP de doble pila con Kill Switch y DNS del túnel. Desactiva los proxies locales y del sistema, el acceso a la LAN, el proxy en cadena, el bloqueo de anuncios, las reglas de dominio y otras rutas directas.',
     'app_session_save': 'Guarda la selección antes de usarla en esta conexión.',
     'app_session_empty':
-        'Añade aplicaciones a «Directo» y guarda. En este modo, las aplicaciones de ambas listas usan el túnel.',
+        'Añade aplicaciones a «Directo» y guarda. En este modo, las aplicaciones que están en ambas listas usan el túnel.',
     'app_session_limit':
         'Se admiten hasta {count} aplicaciones por lista y 48 KiB de rutas en total para esta conexión.',
     'app_session_paths':
@@ -575,7 +575,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_save':
         'Enregistrez votre sélection avant de l’utiliser pour cette connexion.',
     'app_session_empty':
-        'Ajoutez des applications à « Connexion directe » et enregistrez. Les applications des deux listes restent dans le tunnel dans ce mode.',
+        'Ajoutez des applications à « Connexion directe » et enregistrez. Dans ce mode, les applications présentes dans les deux listes restent dans le tunnel.',
     'app_session_limit':
         'Pour cette connexion, limitez chaque liste à {count} applications et les chemins à 48 Kio au total.',
     'app_session_paths':
@@ -649,39 +649,39 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_title': 'Diese Verbindung',
     'app_session_active': 'Apps mit erlaubtem Direktzugriff · {count}',
     'app_session_interrupted':
-        'Der Proxy pro App wurde unterbrochen. Beenden Sie ihn vor einem neuen Versuch.',
+        'Der Proxy pro App wurde unterbrochen. Beende ihn vor einem neuen Versuch.',
     'app_session_unknown':
         'Der Status des Proxys pro App konnte nicht bestätigt werden.',
     'app_session_connect':
-        'Stellen Sie eine VPN-Tunnelverbindung her, um eine gespeicherte Liste zu verwenden.',
+        'Stelle eine VPN-Tunnelverbindung her, um eine gespeicherte Liste zu verwenden.',
     'app_session_requires':
-        'Verwenden Sie einen Dual-Stack-CONNECT-IP-Tunnel mit Kill Switch und Tunnel-DNS. Deaktivieren Sie lokale Proxys, Systemproxy, LAN-Zugriff, Proxy-Ketten, Werbeblocker, Domainregeln und andere direkte Routen.',
+        'Verwende einen Dual-Stack-CONNECT-IP-Tunnel mit Kill Switch und Tunnel-DNS. Deaktiviere lokale Proxys, Systemproxy, LAN-Zugriff, Kettenproxy, Werbeblocker, Domainregeln und andere direkte Routen.',
     'app_session_save':
-        'Speichern Sie Ihre Auswahl vor der Anwendung auf diese Verbindung.',
+        'Speichere deine Auswahl, bevor du sie für diese Verbindung verwendest.',
     'app_session_empty':
-        'Fügen Sie unter „Direkt“ Apps hinzu und speichern Sie. Apps auf beiden Listen nutzen in diesem Modus den Tunnel.',
+        'Füge unter „Direkt“ Apps hinzu und speichere. Apps, die auf beiden Listen stehen, nutzen in diesem Modus den Tunnel.',
     'app_session_limit':
         'Pro Liste sind bis zu {count} Apps möglich. Die Pfade dürfen insgesamt 48 KiB belegen.',
     'app_session_paths':
         'Verwende für jede App einen eigenen Pfad mit ASCII-Zeichen ohne ~. Pfade, die sich nur in der Groß- und Kleinschreibung unterscheiden, gelten als identisch.',
     'app_session_review': 'Apps für den Direktzugriff · {count}',
     'app_session_lifetime':
-        'Gilt für neue Verbindungen. Öffnen Sie die Apps erneut. Eine VPN-Trennung oder ein Netzwerkwechsel beendet den Proxy pro App.',
+        'Gilt für neue Verbindungen. Öffne die Apps erneut. Eine VPN-Trennung oder ein Netzwerkwechsel beendet den Proxy pro App.',
     'app_session_stop': 'Proxy pro App beenden',
     'app_session_start': 'Für diese Verbindung verwenden',
     'app_session_confirm': 'Direkte Verbindungen zulassen?',
     'app_session_warning':
-        'Apps unter „Direkt“ können bei aktivem Kill Switch außerhalb des VPN kommunizieren. Websites können Ihre normale IP-Adresse sehen. Andere Apps bleiben im Tunnel.',
+        'Apps unter „Direkt“ können bei aktivem Kill Switch außerhalb des VPN kommunizieren. Websites können deine normale IP-Adresse sehen. Andere Apps bleiben im Tunnel.',
     'app_session_include':
         '„Über Usque“ hat Vorrang. Nur Apps, die ausschließlich unter „Direkt“ stehen, umgehen den Tunnel.',
     'app_session_policies':
         'Usque konnte nicht feststellen, ob die Windows-Routingrichtlinien für IPv4 und IPv6 aktiviert sind. Bitte einen Administrator, beide zu prüfen. Usque ändert diese Einstellungen nicht.',
     'app_session_image':
-        'Einige Apps konnten nicht überprüft werden. Wählen Sie unter Program Files installierte Programme. Gemeinsame Laufzeitumgebungen und für Benutzer beschreibbare Ordner werden nicht unterstützt.',
+        'Einige Apps konnten nicht überprüft werden. Wähle unter Program Files installierte Programme. Gemeinsame Laufzeitumgebungen und für Benutzer beschreibbare Ordner werden nicht unterstützt.',
     'app_session_stop_failed':
-        'Die Beendigung konnte nicht bestätigt werden. Trennen Sie das VPN vor einem neuen Versuch.',
+        'Die Beendigung konnte nicht bestätigt werden. Trenne das VPN vor einem neuen Versuch.',
     'app_session_failed':
-        'Die Änderung konnte nicht bestätigt werden. Aktualisieren Sie die Ansicht und prüfen Sie die Verbindung und die Listen.',
+        'Die Änderung konnte nicht bestätigt werden. Aktualisiere die Ansicht und prüfe die Verbindung und die Listen.',
     'desktop_per_app_limit':
         'Wähle bis zu 512 Apps pro Liste aus. Beide Listen und die Einstellungen dürfen zusammen höchstens 256 KiB belegen.',
     'desktop_per_app_selection':
@@ -738,7 +738,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_connect':
         'Maak verbinding met een VPN-tunnel om een opgeslagen lijst te gebruiken.',
     'app_session_requires':
-        'Gebruik een dualstack CONNECT-IP-tunnel met Kill Switch en tunnel-DNS. Schakel lokale proxy’s, de systeemproxy, LAN-toegang, proxyketens, advertentieblokkering, domeinregels en andere rechtstreekse routes uit.',
+        'Gebruik een dualstack CONNECT-IP-tunnel met Kill Switch en tunnel-DNS. Schakel lokale proxy’s, de systeemproxy, LAN-toegang, ketenproxy, advertentieblokkering, domeinregels en andere rechtstreekse routes uit.',
     'app_session_save':
         'Sla je selectie op voordat je deze voor deze verbinding gebruikt.',
     'app_session_empty':
@@ -901,11 +901,11 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_connect':
         'Подключитесь к VPN-туннелю, чтобы использовать сохранённый список.',
     'app_session_requires':
-        'Нужен туннель CONNECT-IP с IPv4 и IPv6, Kill Switch и DNS туннеля. Отключите локальные и системные прокси, доступ к локальной сети, цепочки прокси, блокировку рекламы, правила для доменов и другие прямые маршруты.',
+        'Нужен туннель CONNECT-IP с IPv4 и IPv6, Kill Switch и DNS туннеля. Отключите локальные и системные прокси, доступ к локальной сети, цепной прокси, блокировку рекламы, правила для доменов и другие прямые маршруты.',
     'app_session_save':
         'Сохраните выбор перед применением к этому подключению.',
     'app_session_empty':
-        'Добавьте приложения в «Напрямую» и сохраните. В этом режиме приложения из обоих списков используют туннель.',
+        'Добавьте приложения в «Напрямую» и сохраните. В этом режиме приложения, добавленные в оба списка, используют туннель.',
     'app_session_limit':
         'До {count} приложений в каждом списке. Суммарный размер путей для этого подключения не должен превышать 48 КиБ.',
     'app_session_paths':
@@ -982,11 +982,11 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_connect':
         'Підключіться до VPN-тунелю, щоб використати збережений список.',
     'app_session_requires':
-        'Потрібен тунель CONNECT-IP з IPv4 та IPv6, Kill Switch і DNS тунелю. Вимкніть локальні й системні проксі, доступ до локальної мережі, ланцюжок проксі, блокування реклами, правила для доменів та інші прямі маршрути.',
+        'Потрібен тунель CONNECT-IP з IPv4 та IPv6, Kill Switch і DNS тунелю. Вимкніть локальні й системні проксі, доступ до локальної мережі, ланцюговий проксі, блокування реклами, правила для доменів та інші прямі маршрути.',
     'app_session_save':
         'Збережіть вибір перед застосуванням до цього з’єднання.',
     'app_session_empty':
-        'Додайте програми до списку «Напряму» й збережіть його. У цьому режимі програми з обох списків використовують тунель.',
+        'Додайте програми до списку «Напряму» й збережіть його. У цьому режимі програми, додані до обох списків, використовують тунель.',
     'app_session_limit':
         'До {count} програм у кожному списку. Загальний розмір шляхів для цього з’єднання не має перевищувати 48 КіБ.',
     'app_session_paths':
@@ -1064,7 +1064,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_connect':
         'Połącz się z tunelem VPN, aby użyć zapisanej listy.',
     'app_session_requires':
-        'Użyj tunelu CONNECT-IP z IPv4 i IPv6, funkcją Kill Switch i DNS tunelu. Wyłącz lokalne i systemowe proxy, dostęp do sieci LAN, łańcuch proxy, blokowanie reklam, reguły domen i inne trasy bezpośrednie.',
+        'Użyj tunelu CONNECT-IP z IPv4 i IPv6, funkcją Kill Switch i DNS tunelu. Wyłącz lokalne i systemowe proxy, dostęp do sieci LAN, proxy łańcuchowe, blokowanie reklam, reguły domen i inne trasy bezpośrednie.',
     'app_session_save':
         'Zapisz wybór przed zastosowaniem go do tego połączenia.',
     'app_session_empty':
@@ -1143,7 +1143,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_connect':
         'برای استفاده از فهرست ذخیره‌شده به تونل VPN وصل شوید.',
     'app_session_requires':
-        'از تونل CONNECT-IP با پشتیبانی IPv4 و IPv6 همراه با Kill Switch و DNS تونل استفاده کنید. پروکسی‌های محلی و سیستم، دسترسی به شبکه محلی، زنجیره پروکسی، مسدودسازی تبلیغات، قواعد دامنه و سایر مسیرهای مستقیم را خاموش کنید.',
+        'از تونل CONNECT-IP با پشتیبانی IPv4 و IPv6 همراه با Kill Switch و DNS تونل استفاده کنید. پروکسی‌های محلی و سیستم، دسترسی به شبکه محلی، پروکسی زنجیره‌ای، مسدودسازی تبلیغات، قواعد دامنه و سایر مسیرهای مستقیم را خاموش کنید.',
     'app_session_save':
         'پیش از استفاده در این اتصال، انتخاب خود را ذخیره کنید.',
     'app_session_empty':
@@ -1222,7 +1222,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_unknown': 'تعذر التأكد من حالة الوكيل لكل تطبيق.',
     'app_session_connect': 'اتصل بنفق VPN لاستخدام قائمة محفوظة.',
     'app_session_requires':
-        'استخدم نفق CONNECT-IP يدعم IPv4 وIPv6 مع Kill Switch وDNS النفق. أوقف الوكلاء المحليين ووكيل النظام والوصول إلى الشبكة المحلية وتسلسل الوكلاء وحظر الإعلانات وقواعد النطاقات والمسارات المباشرة الأخرى.',
+        'استخدم نفق CONNECT-IP يدعم IPv4 وIPv6 مع Kill Switch وDNS النفق. أوقف الوكلاء المحليين ووكيل النظام والوصول إلى الشبكة المحلية والوكيل المتسلسل وحظر الإعلانات وقواعد النطاقات والمسارات المباشرة الأخرى.',
     'app_session_save': 'احفظ اختيارك قبل تطبيقه على هذا الاتصال.',
     'app_session_empty':
         'أضف تطبيقات إلى قائمة «مباشر» واحفظها. تبقى التطبيقات الموجودة في القائمتين داخل النفق في هذا الوضع.',
@@ -1301,7 +1301,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_connect':
         'Hubungkan ke terowongan VPN untuk menggunakan daftar tersimpan.',
     'app_session_requires':
-        'Gunakan terowongan CONNECT-IP dengan IPv4 dan IPv6, Kill Switch, serta DNS terowongan. Matikan proksi lokal dan sistem, akses LAN, rantai proksi, pemblokiran iklan, aturan domain, serta rute langsung lain.',
+        'Gunakan terowongan CONNECT-IP dengan IPv4 dan IPv6, Kill Switch, serta DNS terowongan. Matikan proksi lokal dan sistem, akses LAN, proksi berantai, pemblokiran iklan, aturan domain, serta rute langsung lain.',
     'app_session_save':
         'Simpan pilihan sebelum menggunakannya untuk koneksi ini.',
     'app_session_empty':
@@ -1320,7 +1320,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_warning':
         'Aplikasi dalam daftar Langsung dapat terhubung di luar VPN meski Kill Switch aktif. Situs dapat melihat alamat IP biasa Anda. Aplikasi lain tetap melalui terowongan.',
     'app_session_include':
-        'Daftar Melalui Usque diutamakan. Hanya aplikasi yang tercantum di daftar Langsung saja yang melewati VPN secara langsung.',
+        'Daftar Melalui Usque diutamakan. Hanya aplikasi yang tercantum di daftar Langsung saja yang terhubung di luar terowongan.',
     'app_session_policies':
         'Usque tidak dapat memastikan apakah kebijakan perutean Windows aktif untuk IPv4 dan IPv6. Minta administrator memeriksa keduanya. Usque tidak mengubah pengaturan ini.',
     'app_session_image':
@@ -1382,7 +1382,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_connect':
         'Hãy kết nối với đường hầm VPN để dùng danh sách đã lưu.',
     'app_session_requires':
-        'Dùng đường hầm CONNECT-IP hỗ trợ cả IPv4 và IPv6 với Kill Switch và DNS của đường hầm. Tắt proxy cục bộ và hệ thống, truy cập LAN, chuỗi proxy, chặn quảng cáo, quy tắc tên miền và các tuyến trực tiếp khác.',
+        'Dùng đường hầm CONNECT-IP hỗ trợ cả IPv4 và IPv6 với Kill Switch và DNS của đường hầm. Tắt proxy cục bộ và hệ thống, truy cập LAN, proxy chuỗi, chặn quảng cáo, quy tắc tên miền và các tuyến trực tiếp khác.',
     'app_session_save': 'Lưu lựa chọn trước khi áp dụng cho kết nối này.',
     'app_session_empty':
         'Thêm ứng dụng vào danh sách Trực tiếp rồi lưu. Ở chế độ này, ứng dụng có trong cả hai danh sách vẫn đi qua đường hầm.',
@@ -1462,7 +1462,7 @@ const kUxRefinementCatalogs = <String, Map<String, String>>{
     'app_session_connect':
         'Kayıtlı listeyi kullanmak için bir VPN tüneline bağlanın.',
     'app_session_requires':
-        'Kill Switch ve tünel DNS’i ile çift yığınlı CONNECT-IP tüneli kullanın. Yerel proxy’leri, sistem proxy’sini, LAN erişimini, proxy zincirini, reklam engellemeyi, alan adı kurallarını ve diğer doğrudan yolları kapatın.',
+        'Kill Switch ve tünel DNS’i ile çift yığınlı CONNECT-IP tüneli kullanın. Yerel proxy’leri, sistem proxy’sini, LAN erişimini, zincir proxy’yi, reklam engellemeyi, alan adı kurallarını ve diğer doğrudan yolları kapatın.',
     'app_session_save': 'Seçiminizi bu bağlantıda kullanmadan önce kaydedin.',
     'app_session_empty':
         'Doğrudan listesine uygulama ekleyip kaydedin. Bu modda her iki listede de olan uygulamalar tüneli kullanır.',

@@ -9,12 +9,19 @@ static CIPHER: OnceLock<AndroidCipher> = OnceLock::new();
 static PROTON_SELECTION: OnceLock<Mutex<usque_core::proton_vpn::ConnectionSelection>> =
     OnceLock::new();
 
+/// Shared by every session of this process, so recovery can return to the
+/// node that worked and skip the ones that did not.
+fn node_history() -> &'static usque_core::vpngate::country::NodeHistory {
+    static HISTORY: OnceLock<usque_core::vpngate::country::NodeHistory> = OnceLock::new();
+    HISTORY.get_or_init(Default::default)
+}
+
 fn proton_selection() -> &'static Mutex<usque_core::proton_vpn::ConnectionSelection> {
     PROTON_SELECTION.get_or_init(Default::default)
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeResetProtonSelection<
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeResetExitSelection<
     'local,
 >(
     mut environment: EnvUnowned<'local>,
@@ -24,6 +31,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeRes
         *proton_selection()
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Default::default();
+        node_history().begin_connection();
     });
 }
 
@@ -117,6 +125,29 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeIni
     })
 }
 pub(crate) fn prepare(
+    parent: &Path,
+    profile: &Profile,
+) -> Result<Option<usque_transport::GateSelection>, String> {
+    if profile.chain_enabled()
+        && profile.custom_chain().is_none()
+        && let Some(country) = &profile.vpn_gate.country
+    {
+        return Ok(Some(usque_transport::GateSelection::Country(Box::new(
+            usque_transport::CountrySelection {
+                target: usque_core::vpngate::country::CountryTarget {
+                    country: country.clone(),
+                    data_plane: profile.data_plane,
+                    history: node_history().clone(),
+                },
+                store: usque_core::vpngate::CatalogueStore::new(parent),
+            },
+        ))));
+    }
+    Ok(prepare_node(parent, profile)?.map(Into::into))
+}
+
+/// One exit with its configuration and credentials.
+pub(crate) fn prepare_node(
     parent: &Path,
     profile: &Profile,
 ) -> Result<

@@ -2,6 +2,7 @@ use super::{
     CatalogueStore, DirectoryError, MAX_CONFIG_JSON_BYTES, MAX_DIRECTORY_BYTES, MAX_INDEX_BYTES,
     NodeProgress,
 };
+use crate::http_body::{AcceptEncoding, BodyError, BoundedBody};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -53,8 +54,8 @@ pub struct DownloadProgress {
     pub fetched_at_unix_ms: Option<u64>,
 }
 
-/// Implementations return the complete HTTP entity, bounded before allocation
-/// can grow past the limit. Tunnel implementations must use an internal dialer.
+/// Implementations bound both the wire body and the decoded bytes returned
+/// for verification. Tunnel implementations must use an internal dialer.
 #[async_trait]
 pub trait CatalogueHttp: Send + Sync {
     async fn get(
@@ -62,6 +63,16 @@ pub trait CatalogueHttp: Send + Sync {
         url: &str,
         cancellation: &CancellationToken,
     ) -> Result<Vec<u8>, DirectoryError>;
+    /// Waits until the tunnel that carries requests is up and names its
+    /// session, or returns `None` once it is gone. Other networks are always up.
+    async fn session(&self) -> Option<u32> {
+        Some(0)
+    }
+    /// The tunnel left `session`, so a request that failed meanwhile says
+    /// nothing about its server.
+    fn interrupted(&self, _session: u32) -> bool {
+        false
+    }
     /// Close an owned temporary WARP session; borrowed active sessions do nothing.
     async fn close(&self) {}
 }
@@ -81,12 +92,48 @@ impl DirectCatalogueHttp {
     pub fn new() -> Result<Self, DirectoryError> {
         let client = reqwest::Client::builder()
             .no_proxy()
+            // Keep the wire budget and coding checks even if another crate
+            // enables reqwest's transparent decoding features.
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(RESPONSE_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| DirectoryError::Request)?;
         Ok(Self { client })
+    }
+
+    async fn download(&self, url: &str, limit: usize) -> Result<Vec<u8>, DirectoryError> {
+        let encoding = AcceptEncoding::BrotliThenGzip;
+        let mut response = self
+            .client
+            .get(url)
+            .header(reqwest::header::ACCEPT_ENCODING, encoding.as_str())
+            .send()
+            .await
+            .map_err(request_error)?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(DirectoryError::Request);
+        }
+        if response.content_length().is_some_and(|n| n > limit as u64) {
+            return Err(DirectoryError::SizeLimit);
+        }
+        let mut body = BoundedBody::new(response.headers(), encoding, limit)?;
+        while let Some(chunk) = response.chunk().await.map_err(request_error)? {
+            body.push(&chunk).await?;
+        }
+        Ok(std::mem::take(&mut *body.finish()?))
+    }
+}
+impl From<BodyError> for DirectoryError {
+    fn from(error: BodyError) -> Self {
+        match error {
+            BodyError::SizeLimit => Self::SizeLimit,
+            BodyError::Encoding => Self::InvalidDirectory,
+        }
     }
 }
 #[async_trait]
@@ -99,43 +146,10 @@ impl CatalogueHttp for DirectCatalogueHttp {
         if !approved_url(url) {
             return Err(DirectoryError::Request);
         }
-        let limit = response_limit(url);
-        let request = async {
-            // All supported sources accept identity encoding. This keeps the
-            // response budget independent of compressed HTTP representations.
-            let mut response = self
-                .client
-                .get(url)
-                .header(reqwest::header::ACCEPT_ENCODING, "identity")
-                .send()
-                .await
-                .map_err(request_error)?;
-            if response.status() != reqwest::StatusCode::OK {
-                return Err(DirectoryError::Request);
-            }
-            if response.content_length().is_some_and(|n| n > limit as u64) {
-                return Err(DirectoryError::SizeLimit);
-            }
-            if response
-                .headers()
-                .get(reqwest::header::CONTENT_ENCODING)
-                .is_some_and(|v| v != "identity")
-            {
-                return Err(DirectoryError::InvalidDirectory);
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(request_error)? {
-                if chunk.len() > limit.saturating_sub(bytes.len()) {
-                    return Err(DirectoryError::SizeLimit);
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(bytes)
-        };
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(DirectoryError::Cancelled),
-            result = request => result,
+            result = self.download(url, response_limit(url)) => result,
         }
     }
 }
@@ -222,6 +236,8 @@ pub struct DirectoryDownloader {
     pub(super) node_progress: watch::Sender<NodeProgress>,
     pub(super) node_cancel: std::sync::Mutex<CancellationToken>,
     pub(super) prepared_operation: std::sync::Mutex<Option<(String, super::Selection)>>,
+    /// How long the primary source may hold a small file before the mirrors.
+    pub(super) raw_timeout: Duration,
 }
 impl DirectoryDownloader {
     pub fn new(store: CatalogueStore) -> Self {
@@ -238,7 +254,12 @@ impl DirectoryDownloader {
             node_progress: watch::channel(NodeProgress::default()).0,
             node_cancel: std::sync::Mutex::new(CancellationToken::new()),
             prepared_operation: std::sync::Mutex::new(None),
+            raw_timeout: RESPONSE_TIMEOUT,
         }
+    }
+    pub(super) fn with_raw_timeout(mut self, limit: Duration) -> Self {
+        self.raw_timeout = limit;
+        self
     }
     /// Called after joining the last job, while new starts are excluded.
     pub async fn reset_after_clear(&self) {
@@ -325,6 +346,75 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn direct_chunked_brotli_and_gzip_preserve_pinned_configuration_bytes() {
+        use base64::Engine;
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fixture = Fixture::new();
+        let pool = fixture.pool();
+        let node = &pool.nodes[0];
+        let config = &fixture.configs[node.config_path()];
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(config).unwrap();
+        // The first synthetic pool configuration, compressed once using
+        // Node's brotliCompressSync. No Brotli encoder in the application.
+        let br = base64::engine::general_purpose::STANDARD
+            .decode(concat!(
+                "G10BSByn6Sr5SiUatLNpz9pHDhoFlS4WnRSJ6dPJAfP1exJGLcAMA+FSSk9WXsIHiYDBv9ppoMfpsAb+",
+                "Xke/ZQTADlU1ZR15nsRBKfo6ZTEB+b23G9YcHGJc7xXtMcj0PMjWkz9ouy5mYOazuLGZ7zaP46rgQvN5",
+                "2rQJd8wSdXbDKDAC8W3ziOBuTT2TJZj6iOcx7aOKkhS+4cvczDcXagK/l5BBnucQLpzpHukUFVf8PjuN",
+                "iof0+1B3eGaTBriePd+38Yq5KHnVdWlRggR1WEf3TNdjJNnR6IRSI96iJNHCnmj7kelwrMfRloLTyGAE",
+                "047Y2EKGnjoSUi02YDTgQVYPUGAD",
+            ))
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/{}",
+            listener.local_addr().unwrap(),
+            node.config_path()
+        );
+        let client = DirectCatalogueHttp::new().unwrap();
+        assert_eq!(
+            client.get(&url, &CancellationToken::new()).await,
+            Err(DirectoryError::Request)
+        );
+        for (coding, wire) in [("br", br), ("gzip", encoder.finish().unwrap())] {
+            let peer = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 4096);
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(request.contains("\r\naccept-encoding: br, gzip;q=0.8\r\n"));
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: {coding}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(headers.as_bytes()).await.unwrap();
+                for chunk in wire.chunks(13) {
+                    stream
+                        .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                        .await
+                        .unwrap();
+                    stream.write_all(chunk).await.unwrap();
+                    stream.write_all(b"\r\n").await.unwrap();
+                }
+                stream.write_all(b"0\r\n\r\n").await.unwrap();
+            };
+            let (result, ()) = tokio::join!(client.download(&url, MAX_CONFIG_JSON_BYTES), peer);
+            let mut decoded = result.unwrap();
+            assert_eq!(&decoded, config);
+            node.configuration(&decoded).unwrap();
+            decoded.push(b' ');
+            assert!(node.configuration(&decoded).is_err());
+        }
+    }
 
     struct Reply {
         delay: Duration,
@@ -428,6 +518,58 @@ mod tests {
         assert_eq!(progress.stage, DownloadStage::Complete);
         assert_eq!(http.calls.lock().unwrap().len(), 3);
         assert_eq!(warp.opens.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unchanged_pool_only_fetches_its_index_and_renews_the_check_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = CatalogueStore::new(directory.path());
+        store
+            .save_pool(&Fixture::new().pool(), 42, RAW_URL, false)
+            .unwrap();
+        let downloader = DirectoryDownloader::new(store.clone());
+        let http = Arc::new(MockHttp {
+            replies: [(RAW_URL.into(), reply(1, Ok(fixture())))].into(),
+            ..Default::default()
+        });
+        let warp = warp();
+        downloader
+            .refresh(http.clone(), &warp, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(*http.calls.lock().unwrap(), [RAW_URL]);
+        assert_eq!(warp.opens.load(Ordering::SeqCst), 0);
+        let list = store.list(&Default::default()).unwrap();
+        assert_eq!(list.source_server_count, 3);
+        assert!(list.fetched_at_unix_ms.unwrap() > 42);
+
+        // One changed file is fetched; the unchanged one still comes from disk.
+        let mut changed = Fixture::new();
+        changed.edit_servers(|d| d["servers"][0]["score"] = serde_json::json!(8));
+        let servers = format!(
+            "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/{COMMIT}/pool/servers.json"
+        );
+        let http = Arc::new(MockHttp {
+            replies: [
+                (RAW_URL.into(), reply(1, Ok(changed.index))),
+                (servers.clone(), reply(1, Ok(changed.servers))),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        downloader
+            .refresh(http.clone(), &warp, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(*http.calls.lock().unwrap(), [RAW_URL.to_owned(), servers]);
+        assert!(
+            store
+                .list(&Default::default())
+                .unwrap()
+                .servers
+                .iter()
+                .any(|s| s.score == Some(8))
+        );
     }
 
     #[tokio::test(start_paused = true)]

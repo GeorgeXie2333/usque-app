@@ -68,5 +68,9 @@ const kMacDesktopDe = <String, String>{
   "macos_agent_quit_failed":
       "Die Bereinigung konnte nicht bestätigt werden. Prüfe Einstellungen → macOS-Hintergrunddienst. Repariere den Dienst, wenn er nicht verfügbar ist. Stelle das Netzwerk wieder her, wenn die Wiederherstellung aussteht. Wähle dann erneut „Trennen und beenden“.",
   "macos_onboarding_permissions_body":
-      "Du kannst den Hintergrunddienst jetzt oder später in den Einstellungen installieren.",
+      "Du kannst den Hintergrunddienst jetzt oder später in den Einstellungen installieren. macOS zeigt osascript an, wenn Usque um Administratorrechte bittet.",
+  "macos_service_continue":
+      "Der Dienst ist installiert. Du kannst mit der Einrichtung fortfahren.",
+  "macos_service_checking": "Dienststatus wird geprüft…",
+  "macos_service_working": "Warten auf Autorisierung und Überprüfung…",
 };

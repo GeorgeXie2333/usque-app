@@ -583,11 +583,79 @@ class AppController extends ChangeNotifier {
   Future<void> acknowledgeRegionNotice() async {
     if (regionNoticeSeen) return;
     try {
-      await _writeOnboardingPreference(
+      await _writePreference(
         (preferences) => preferences.setBool(_regionNoticeKey, true),
       );
     } on Object {
       // Explaining again next time is harmless.
+    }
+  }
+
+  static const _chainNoticeKey = 'exit_chain_notice_seen';
+
+  /// The one-time explanation of what a chain node's operator can see.
+  bool get chainNoticeSeen => _preferences?.getBool(_chainNoticeKey) ?? false;
+
+  Future<void> acknowledgeChainNotice() async {
+    if (chainNoticeSeen) return;
+    try {
+      await _writePreference(
+        (preferences) => preferences.setBool(_chainNoticeKey, true),
+      );
+    } on Object {
+      // Explaining again next time is harmless.
+    }
+  }
+
+  static const _chainChoicesKey = 'exit_chain_choices';
+
+  /// The endpoint and Proton server a configuration had when another chain
+  /// replaced it. The engine stores one chain, so they would be lost. Kept on
+  /// this device and cleared with app data.
+  ChainExitSettings? rememberedChain(String profileId) =>
+      _chainChoices()[profileId];
+
+  Map<String, ChainExitSettings> _chainChoices() {
+    try {
+      final stored = _preferences?.getString(_chainChoicesKey);
+      if (stored == null) return {};
+      return {
+        for (final MapEntry(:key, :value)
+            in (jsonDecode(stored) as Map<String, Object?>).entries)
+          key: ChainExitSettings.fromMap(value! as Map<String, Object?>),
+      };
+    } on Object {
+      return {};
+    }
+  }
+
+  Future<void> _rememberChain(
+    ChainExitSettings? before,
+    ChainExitSettings? after,
+  ) async {
+    final previous = before?.profileId;
+    final current = after?.profileId;
+    if (previous == current) return;
+    final choices = _chainChoices();
+    // The settings hold the current one again.
+    var changed = choices.remove(current) != null;
+    if (previous != null &&
+        (before!.endpointOverride != null || before.protonServerId != null)) {
+      choices.remove(previous);
+      choices[previous] = before.copyWith(enabled: false);
+      if (choices.length > 16) choices.remove(choices.keys.first);
+      changed = true;
+    }
+    if (!changed) return;
+    final encoded = jsonEncode({
+      for (final MapEntry(:key, :value) in choices.entries) key: value.toMap(),
+    });
+    try {
+      await _writePreference(
+        (preferences) => preferences.setString(_chainChoicesKey, encoded),
+      );
+    } on Object {
+      // The chain itself is saved; only this convenience is lost.
     }
   }
 
@@ -596,7 +664,7 @@ class AppController extends ChangeNotifier {
     if (recent.isNotEmpty && recent.first == code) return;
     final next = [code, ...recent.where((c) => c != code)].take(5).toList();
     try {
-      await _writeOnboardingPreference(
+      await _writePreference(
         (preferences) => preferences.setStringList(_recentRegionsKey, next),
       );
     } on Object {
@@ -617,7 +685,7 @@ class AppController extends ChangeNotifier {
   Future<void> rememberRegionSetup() async {
     if (regionSetupComplete) return;
     try {
-      await _writeOnboardingPreference(
+      await _writePreference(
         (preferences) =>
             preferences.setBool('exit_region_setup_complete', true),
       );
@@ -644,6 +712,20 @@ class AppController extends ChangeNotifier {
   bool _startupUpdateCheckStarted = false;
   bool _disposed = false;
   int _connectionIntent = 0;
+  int? _lostObservationIntent;
+  bool _unexpectedDisconnect = false;
+  bool get unexpectedDisconnect => _unexpectedDisconnect;
+
+  void _noteObservationGap() {
+    if (snapshot.isConnected &&
+        !_clearing &&
+        _exitCleanup == null &&
+        _pendingConnection?.stopping != true &&
+        !_macosServiceBusy) {
+      _lostObservationIntent = _connectionIntent;
+    }
+  }
+
   _ConnectionCommand? _pendingConnection;
   bool _verifyConnectionErrorsAfterCancel = false;
   int? _proxyCleanupIntent;
@@ -659,9 +741,12 @@ class AppController extends ChangeNotifier {
   Future<void>? _exitCleanup;
   final Set<Completer<void>> _pendingOperations = {};
 
-  /// Close write admission before Quit drains work, including open dialogs.
+  /// Keep writes closed while Quit or an idle service repair drains work.
   bool get profileWritesAllowed =>
-      !_disposed && !_clearing && _exitCleanup == null;
+      !_disposed &&
+      !_clearing &&
+      _exitCleanup == null &&
+      !_verifyingMacosReplacement;
   int _updateOperationGeneration = 0;
   UpdateDownloadCancellation? _updateCancellation;
 
@@ -679,7 +764,7 @@ class AppController extends ChangeNotifier {
   Future<bool>? _initialIdentityRefresh;
   bool _onboardingSubmitting = false;
   Object? _onboardingSubmissionToken;
-  Future<void> _onboardingPreferenceWrites = Future<void>.value();
+  Future<void> _preferenceWrites = Future<void>.value();
 
   bool get requiresOnboardingPermissions =>
       defaultTargetPlatform == TargetPlatform.android;
@@ -710,6 +795,10 @@ class AppController extends ChangeNotifier {
   }) async {
     if (!supportsTunnelHosting || _disposed || _clearing) {
       throw const EngineException('TUNNEL_UNAVAILABLE', 'Cloudflare Tunnel');
+    }
+    if (_verifyingMacosReplacement &&
+        !const {'list', 'stop', 'stop_all'}.contains(command['action'])) {
+      throw const EngineException('MACOS_AGENT_BUSY', 'Service maintenance.');
     }
     final generation = _dataGeneration;
     final observation = ++_tunnelObservation;
@@ -759,37 +848,70 @@ class AppController extends ChangeNotifier {
       _engine is MacosServiceClient;
   bool _macosServiceBusy = false;
   bool get macosServiceBusy => _macosServiceBusy;
-
-  /// Claim the automatic prompt once, including across a cancelled setup and
-  /// a new process. The install button remains available independently.
-  Future<bool> claimMacosOnboardingInstallPrompt() async {
-    if (!supportsMacosServiceMaintenance ||
-        onboardingComplete ||
-        onboardingStep != 1) {
-      return false;
-    }
-    try {
-      return await _writeOnboardingPreference((preferences) async {
-        const key = 'onboarding_macos_service_prompted';
-        if (onboardingStep != 1 ||
-            onboardingComplete ||
-            preferences.getBool(key) == true) {
-          return false;
-        }
-        return preferences.setBool(key, true);
-      });
-    } on Object {
-      return false;
-    }
-  }
+  bool _macosServiceRestartNeeded = false;
+  bool get macosServiceRestartNeeded => _macosServiceRestartNeeded;
 
   Future<MacosServiceState> getMacosServiceState() async {
+    final observed = snapshot.connectionErrorKey;
     final state = await (_engine as MacosServiceClient).getMacosServiceState();
     if (state.cleanupConfirmed &&
-        lastError == strings.get('macos_agent_quit_failed')) {
-      clearError();
+        !state.protectionRetained &&
+        !state.recoveryPending) {
+      if (state.tunAvailable) _recheckIdleTunnelSupport();
+      if (observed == snapshot.connectionErrorKey &&
+          lastError == strings.get('macos_agent_quit_failed')) {
+        clearError();
+      }
     }
     return state;
+  }
+
+  bool get _canReplaceIdleEngine =>
+      !_disposed &&
+      !_clearing &&
+      _exitCleanup == null &&
+      _pendingConnection == null &&
+      activeTunnelHosts == 0 &&
+      !snapshot.pendingCleanup &&
+      (snapshot.phase == ConnectionPhase.disconnected || verifyingMacosCleanup);
+
+  Future<void> _adoptMacosRepair(MacosServiceClient service) async {
+    // Repair atomically replaces even an identical executable. The previous
+    // child can no longer authenticate to its successor's service.
+    if (!_verifyingMacosReplacement || !_canReplaceIdleEngine) return;
+    final current = await service.getMacosServiceState();
+    if (!current.installed ||
+        !current.compatible ||
+        !current.cleanupConfirmed ||
+        current.protectionRetained ||
+        current.recoveryPending) {
+      return;
+    }
+    if (supportsTunnelHosting &&
+        (await tunnelHostCommand({'action': 'list'}))['active'] != 0) {
+      return;
+    }
+    if (!_canReplaceIdleEngine) return;
+    // A final frame from the retired event socket must not overwrite the
+    // new child's snapshot or advertise a spurious background interruption.
+    _snapshotSubscriptionGeneration++;
+    _snapshotReconnectTimer?.cancel();
+    _snapshotReconnectTimer = null;
+    _stopPolling();
+    try {
+      await _cancelSnapshotSubscription();
+      _snapshotRevision++;
+      if (!_canReplaceIdleEngine) return;
+      await disconnectForExit();
+      if (!_canReplaceIdleEngine ||
+          snapshot.phase != ConnectionPhase.disconnected) {
+        return;
+      }
+      await service.restartMacosEngineAfterCleanup();
+      _macosServiceRestartNeeded = false;
+    } finally {
+      await _subscribeToSnapshotEvents();
+    }
   }
 
   Future<void> maintainMacosService(MacosServiceAction action) async {
@@ -803,9 +925,33 @@ class AppController extends ChangeNotifier {
       );
     }
     final service = _engine as MacosServiceClient;
+    _verifyingMacosReplacement =
+        action == MacosServiceAction.repair &&
+        snapshot.phase == ConnectionPhase.disconnected &&
+        !snapshot.pendingCleanup;
     _macosServiceBusy = true;
     _notifyListeners();
     try {
+      if (action == MacosServiceAction.recover) {
+        // A disconnect or another client can finish cleanup while the old
+        // button is still on screen. Only an authenticated clean read suffices.
+        final current = await getMacosServiceState();
+        if (current.cleanupConfirmed &&
+            !current.recoveryPending &&
+            !current.protectionRetained) {
+          return;
+        }
+        if (!current.canMaintain ||
+            !current.installed ||
+            snapshot.isConnected ||
+            snapshot.isTransitional ||
+            _exitCleanup != null) {
+          throw const EngineException(
+            'MACOS_AGENT_BUSY',
+            'Cannot restore now.',
+          );
+        }
+      }
       await service.maintainMacosService(action);
       if (action == MacosServiceAction.install) {
         // Installation has already been verified by the native bridge. A
@@ -820,9 +966,26 @@ class AppController extends ChangeNotifier {
           );
         }
       } else {
+        if (action == MacosServiceAction.repair) {
+          _macosServiceRestartNeeded = true;
+          try {
+            await _adoptMacosRepair(service);
+          } on Object {
+            // The replacement succeeded. Keep the manual restart advice
+            // and let the final readback report any actual cleanup fault.
+          }
+        } else if (action == MacosServiceAction.uninstall) {
+          _macosServiceRestartNeeded = true;
+        }
         await _refreshCapabilities();
       }
     } finally {
+      // The old service can disappear during an authorized replacement.
+      // Keep the underlying error intact until the final observation arrives.
+      if (_verifyingMacosReplacement && !_disposed) {
+        await refreshSnapshot(silent: true).catchError((Object _) {});
+      }
+      _verifyingMacosReplacement = false;
       _macosServiceBusy = false;
       _notifyListeners();
     }
@@ -880,7 +1043,24 @@ class AppController extends ChangeNotifier {
     }
     final banner = _connectionBanner(value);
     final previous = _snapshot;
+    // A broken event stream alone is not a dropped session. Wait for an
+    // authoritative readback, even if a heartbeat arrived before it.
+    if (value.phase != ConnectionPhase.disconnected) {
+      _unexpectedDisconnect = false;
+    } else if (_lostObservationIntent == _connectionIntent &&
+        previous.isConnected &&
+        !_clearing &&
+        _exitCleanup == null &&
+        _pendingConnection == null &&
+        !value.pendingCleanup) {
+      _unexpectedDisconnect = true;
+    }
+    _lostObservationIntent = null;
     _snapshot = value;
+    if (previous.phase != ConnectionPhase.disconnected ||
+        previous.pendingCleanup) {
+      _recheckIdleTunnelSupport();
+    }
     if (!previous.isConnected || previous.region != value.region) {
       _observeRegion(value);
     }
@@ -947,7 +1127,16 @@ class AppController extends ChangeNotifier {
   String? _lastError;
   bool _lastErrorFromConnection = false;
   String? _dismissedConnectionErrorKey;
-  String? get lastError => _lastError;
+  bool _verifyingMacosReplacement = false;
+  bool get verifyingMacosCleanup =>
+      _verifyingMacosReplacement &&
+      snapshot.errorCode == 'MACOS_AGENT_RECOVERY_UNCONFIRMED';
+  String? get lastError {
+    if (verifyingMacosCleanup && _lastErrorFromConnection) return null;
+    return _lastError ??
+        (_unexpectedDisconnect ? strings.get('notice_session_ended') : null);
+  }
+
   set lastError(String? value) {
     _lastError = value;
     _lastErrorFromConnection = false;
@@ -973,6 +1162,12 @@ class AppController extends ChangeNotifier {
   bool snapshotStreamDegraded = false;
   bool _userDisconnectedThisSession = false;
   UpdateCheckResult? updateResult;
+  bool _manualCheckCompleted = false;
+  bool get showCurrentVersion =>
+      _manualCheckCompleted &&
+      updateResult?.available == false &&
+      updatePhase == UpdateOperationPhase.idle &&
+      updateError == null;
   UpdateOperationPhase updatePhase = UpdateOperationPhase.idle;
   int updateDownloadedBytes = 0;
   int updateTotalBytes = 0;
@@ -1057,6 +1252,39 @@ class AppController extends ChangeNotifier {
       orElse: UsqueProfile.defaultProfile,
     );
     return _hydrateAccount(account);
+  }
+
+  /// Account confirmed by the running session. Its settings can arrive
+  /// before the scene catalogue catches up to a new session.
+  String? get runningAccountId {
+    if (!snapshot.isConnected) return null;
+    final settings = networkSettings.state;
+    if (settings != null &&
+        settings.runtimeObserved &&
+        settings.sessionId != null &&
+        settings.appliedProfile != null) {
+      return settings.appliedProfile!.id;
+    }
+    return scenarios.runtimeConfirmed
+        ? scenarios.catalog?.appliedAccountId
+        : null;
+  }
+
+  String get homeAccountName {
+    if (!snapshot.isConnected) return strings.accountName(activeProfile);
+    final running = runningAccountId;
+    if (running != null) {
+      for (final account in profiles) {
+        if (account.id == running) return strings.accountName(account);
+      }
+      return strings.get('scenario_unknown');
+    }
+    final settings = networkSettings.state;
+    if (settings != null &&
+        (!settings.runtimeObserved || settings.sessionId != null)) {
+      return strings.get('scenario_unknown');
+    }
+    return strings.accountName(activeProfile);
   }
 
   EndpointSubscriptionTier? get activeAccountSubscriptionTier =>
@@ -1181,6 +1409,13 @@ class AppController extends ChangeNotifier {
     if (identical(state, _acceptedSettings)) {
       _notifyListeners();
       return;
+    }
+    if (_acceptedSettings?.runtimeObserved == true &&
+        state?.runtimeObserved == true &&
+        _acceptedSettings!.sourceEpoch.isNotEmpty &&
+        state!.sourceEpoch.isNotEmpty &&
+        _acceptedSettings!.sourceEpoch != state.sourceEpoch) {
+      _noteObservationGap();
     }
     final appliedRegionChanged =
         _acceptedSettings?.appliedProfile?.exitRegion !=
@@ -1578,8 +1813,36 @@ class AppController extends ChangeNotifier {
     _notifyListeners();
   }
 
-  Future<void> _refreshCapabilities() async {
+  // An event stream reopened during recovery starts with VPN unavailable.
+  // It does not publish a second capability set when cleanup finishes.
+  bool _checkingIdleTunnel = false;
+  bool get _idleForTunnelCheck =>
+      !_disposed &&
+      !_clearing &&
+      !_macosServiceBusy &&
+      _exitCleanup == null &&
+      snapshot.phase == ConnectionPhase.disconnected &&
+      !snapshot.pendingCleanup;
+
+  void _recheckIdleTunnelSupport() {
+    if (_checkingIdleTunnel ||
+        !_idleForTunnelCheck ||
+        engineCapabilities?.vpn != false ||
+        (defaultTargetPlatform != TargetPlatform.macOS &&
+            defaultTargetPlatform != TargetPlatform.linux)) {
+      return;
+    }
+    _checkingIdleTunnel = true;
+    unawaited(
+      _refreshCapabilities(idleOnly: true).whenComplete(() {
+        _checkingIdleTunnel = false;
+      }),
+    );
+  }
+
+  Future<void> _refreshCapabilities({bool idleOnly = false}) async {
     final generation = _dataGeneration;
+    final observed = engineCapabilities;
     EngineCapabilities? value;
     try {
       value = await _engine.getCapabilities();
@@ -1587,6 +1850,10 @@ class AppController extends ChangeNotifier {
       // Older engines have no optional quality surface.
     }
     if (_disposed || generation != _dataGeneration || _clearing) return;
+    if (idleOnly &&
+        (!_idleForTunnelCheck || !identical(observed, engineCapabilities))) {
+      return;
+    }
     if (value != null) {
       engineCapabilities = value;
       _notifyListeners();
@@ -1669,7 +1936,7 @@ class AppController extends ChangeNotifier {
               final profile = profiles.firstWhere(
                 (profile) => profile.id == profileId,
               );
-              final savedProfile = await _writeOnboardingPreference(
+              final savedProfile = await _writePreference(
                 (preferences) =>
                     preferences.setString('onboarding_profile_id', profileId),
               );
@@ -1750,7 +2017,7 @@ class AppController extends ChangeNotifier {
             }
             await _refreshProfileCatalog();
             if (_disposed || generation != _dataGeneration || _clearing) return;
-            final saved = await _writeOnboardingPreference(
+            final saved = await _writePreference(
               (preferences) =>
                   onboardingCompletionWriter?.call() ??
                   preferences.setBool('onboarding_complete', true),
@@ -1776,18 +2043,26 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<bool> _writeOnboardingPreference(
+  Future<bool> _writePreference(
     Future<bool> Function(SharedPreferences preferences) write,
   ) {
     final generation = _dataGeneration;
-    final work = _onboardingPreferenceWrites.then((_) async {
+    final work = _preferenceWrites.then((_) async {
       if (_disposed || generation != _dataGeneration || _clearing) return false;
       final preferences = _preferences ??=
           await SharedPreferences.getInstance();
       if (_disposed || generation != _dataGeneration || _clearing) return false;
-      return write(preferences);
+      // SharedPreferences mutates its cache before the platform confirms the
+      // write. Restore it before another queued operation can read a refusal.
+      var saved = false;
+      try {
+        saved = await write(preferences);
+        return saved;
+      } finally {
+        if (!saved) await preferences.reload();
+      }
     });
-    _onboardingPreferenceWrites = work.then<void>(
+    _preferenceWrites = work.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},
     );
@@ -1798,7 +2073,7 @@ class AppController extends ChangeNotifier {
     if (_disposed || _clearing) return false;
     final generation = _dataGeneration;
     try {
-      final saved = await _writeOnboardingPreference(
+      final saved = await _writePreference(
         (preferences) =>
             preferences.setBool('onboarding_terms_accepted', accepted),
       );
@@ -1824,7 +2099,7 @@ class AppController extends ChangeNotifier {
     onboardingStep = step.clamp(0, 3);
     final savedStep = onboardingStep;
     try {
-      final saved = await _writeOnboardingPreference(
+      final saved = await _writePreference(
         (preferences) => preferences.setInt('onboarding_step', savedStep),
       );
       if (_disposed || generation != _dataGeneration || _clearing) return;
@@ -1983,9 +2258,7 @@ class AppController extends ChangeNotifier {
             return false;
           }
           if (!profiles.any((profile) => profile.id == profileId)) {
-            final removed = await _writeOnboardingPreference((
-              preferences,
-            ) async {
+            final removed = await _writePreference((preferences) async {
               return await preferences.remove('onboarding_profile_id') &&
                   await preferences.setInt('onboarding_step', 0);
             });
@@ -2341,7 +2614,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> _disconnectForExit() async {
     _connectionIntent++;
-    await _onboardingPreferenceWrites;
+    await _preferenceWrites;
     await LinuxPreferencesStore.flushPending();
     // Some accepted account writes (for example identity changes) run outside
     // the settings queue. New operations are fenced while these settle.
@@ -3156,6 +3429,8 @@ class AppController extends ChangeNotifier {
   Future<bool> clearAllData() async {
     if (_clearing || _disposed) return false;
     _clearing = true;
+    _unexpectedDisconnect = false;
+    _lostObservationIntent = null;
     _pendingConnection = null;
     _verifyConnectionErrorsAfterCancel = false;
     _adsTimer?.cancel();
@@ -3204,7 +3479,7 @@ class AppController extends ChangeNotifier {
       await flushProfileWrites();
       success = await _run(
         () async {
-          await _onboardingPreferenceWrites;
+          await _preferenceWrites;
           await _recentsWork;
           await _engine.clearAllData(confirmed: true);
           activeTunnelHosts = 0;
@@ -3344,6 +3619,7 @@ class AppController extends ChangeNotifier {
     if (updateOperationActive || _clearing) return;
     final generation = ++_updateOperationGeneration;
     updatePhase = UpdateOperationPhase.checking;
+    _manualCheckCompleted = false;
     updateError = null;
     _notifyListeners();
     if (silent) {
@@ -3376,17 +3652,20 @@ class AppController extends ChangeNotifier {
 
     UpdateCheckResult? checked;
     final success = await _run(() async {
-      checked = await _engine.checkForUpdates(manual: manual);
+      try {
+        checked = await _engine.checkForUpdates(manual: manual);
+      } on Object catch (error) {
+        if (!_disposed && generation == _updateOperationGeneration) {
+          updateError = userFacingError(strings, error);
+        }
+      }
     }, affectsConnection: false);
     if (success &&
         checked != null &&
         generation == _updateOperationGeneration) {
       await _applyUpdateResult(checked!, generation);
       if (_disposed || generation != _updateOperationGeneration) return;
-      lastNotice = checked!.available
-          ? '${strings.get('update_available')} ${checked!.version ?? ''}'
-                .trim()
-          : strings.get('already_latest');
+      _manualCheckCompleted = true;
       _notifyListeners();
     } else if (!_disposed &&
         generation == _updateOperationGeneration &&
@@ -3565,6 +3844,7 @@ class AppController extends ChangeNotifier {
   }
 
   void clearError() {
+    _unexpectedDisconnect = false;
     if (_lastErrorFromConnection) {
       _dismissedConnectionErrorKey = snapshot.connectionErrorKey;
     }
@@ -3577,23 +3857,37 @@ class AppController extends ChangeNotifier {
     _notifyListeners();
   }
 
-  Future<void> setTheme(ThemePreference value) async {
-    themePreference = value;
+  Future<bool> _saveAppPreference(
+    Future<bool> Function(SharedPreferences preferences) write,
+    VoidCallback apply,
+  ) async {
+    if (_disposed || _clearing || _exitCleanup != null) return false;
+    final generation = _dataGeneration;
+    try {
+      if (!await _writePreference(write)) return false;
+    } on Object {
+      return false;
+    }
+    if (_disposed || generation != _dataGeneration || _clearing) return false;
+    apply();
     _notifyListeners();
-    await _preferences?.setString('theme', value.name);
+    return true;
   }
 
-  Future<void> setLocale(LocalePreference value) async {
-    localePreference = value;
-    _notifyListeners();
-    await _preferences?.setString('locale', value.name);
-  }
+  Future<bool> setTheme(ThemePreference value) => _saveAppPreference(
+    (preferences) => preferences.setString('theme', value.name),
+    () => themePreference = value,
+  );
 
-  Future<void> setUpdateChecks(bool value) async {
-    updateChecksEnabled = value;
-    _notifyListeners();
-    await _preferences?.setBool('update_checks_enabled', value);
-  }
+  Future<bool> setLocale(LocalePreference value) => _saveAppPreference(
+    (preferences) => preferences.setString('locale', value.name),
+    () => localePreference = value,
+  );
+
+  Future<bool> setUpdateChecks(bool value) => _saveAppPreference(
+    (preferences) => preferences.setBool('update_checks_enabled', value),
+    () => updateChecksEnabled = value,
+  );
 
   Object? _perAppSaveToken;
   String? _desktopPerAppRevision;
@@ -4239,7 +4533,10 @@ class AppController extends ChangeNotifier {
         return false;
       }
     }
-    if (updated.vpnGate.enabled && !(engineCapabilities?.vpnGateTcp ?? false)) {
+    if (updated.vpnGate.enabled &&
+        (!(engineCapabilities?.vpnGateTcp ?? false) ||
+            updated.vpnGate.country.isNotEmpty &&
+                engineCapabilities?.vpnGateCountry != true)) {
       lastError = strings.vpnGateUnsupported;
       _notifyListeners();
       return Future.value(false);
@@ -4283,8 +4580,12 @@ class AppController extends ChangeNotifier {
     // Capability checks and rule preparation may have awaited while Quit
     // closed admission. No prepared save may enter the queue after its drain.
     if (!profileWritesAllowed) return false;
+    final replacedChain = activeProfile.chainExit;
     final saved = await networkSettings.save(updated, fields);
     if (saved && !_disposed && generation == _dataGeneration) {
+      if (fields.contains('chain_exit')) {
+        unawaited(_rememberChain(replacedChain, updated.chainExit));
+      }
       if (activeProfile.routing.adsEnabled) {
         unawaited(maintainAdsRules());
       } else {
@@ -4621,6 +4922,7 @@ class AppController extends ChangeNotifier {
       return;
     }
     final established = _snapshotStreamEstablished;
+    _noteObservationGap();
     if (established) {
       snapshotStreamDegraded = true;
       quality.markStreamUnavailable(true);

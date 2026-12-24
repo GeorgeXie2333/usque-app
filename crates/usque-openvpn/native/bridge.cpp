@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <client/ovpncli.hpp>
+#include <openvpn/asio/asiostop.hpp>
 #include <openvpn/transport/client/extern/config.hpp>
 #include <openvpn/tun/extern/config.hpp>
 #include <openvpn/tun/builder/capture.hpp>
@@ -57,6 +58,14 @@ struct Shared {
     bool ready = false;
     bool scheduled = false;
     std::atomic<bool> stopping{false};
+    // Shared outlives Client and its ASIO stop scope. A stop requested during
+    // setup is delivered as soon as the core registers that scope.
+    Stop stop_source;
+
+    void request_stop() {
+        stopping.store(true);
+        stop_source.stop();
+    }
     std::atomic<bool> finished{false};
     std::string remote;
     uint16_t port;
@@ -414,6 +423,7 @@ class Client final : public ClientAPI::OpenVPNClient {
     Shared &shared;
   public:
     explicit Client(Shared &state) : shared(state) {}
+    Stop *get_async_stop() override { return &shared.stop_source; }
     TransportClientFactory *new_transport_factory(const ExternalTransport::Config &conf) override {
         if (!conf.protocol.is_tcp() && !conf.protocol.is_udp())
             throw std::runtime_error("unsupported transport");
@@ -428,10 +438,6 @@ class Client final : public ClientAPI::OpenVPNClient {
     void acc_event(const ClientAPI::AppCustomControlMessageEvent &) override {}
     void external_pki_cert_request(ClientAPI::ExternalPKICertRequest &request) override { request.error = true; }
     void external_pki_sign_request(ClientAPI::ExternalPKISignRequest &request) override { request.error = true; }
-    void clock_tick() override {
-        if (shared.stopping.load())
-            stop();
-    }
     void event(const ClientAPI::Event &event) override {
         Message message;
         message.event.kind = STATE;
@@ -446,10 +452,8 @@ class Client final : public ClientAPI::OpenVPNClient {
                 shared.ready = false;
             message.event.generation = shared.generation;
         }
-        if (!shared.emit(std::move(message))) {
-            shared.stopping.store(true);
-            stop();
-        }
+        if (!shared.emit(std::move(message)))
+            shared.request_stop();
     }
 };
 } // namespace
@@ -482,7 +486,9 @@ extern "C" usque_ovpn_session *usque_ovpn_create(const uint8_t *config, size_t l
         settings.enableLegacyAlgorithms = false;
         settings.retryOnAuthFailed = false;
         settings.disableClientCert = disable_client_cert != 0;
-        settings.clockTickMS = 100;
+        // A tick already queued when DISCONNECTED cancels its timer can
+        // reschedule itself forever, keeping connect() and runtime drop alive.
+        settings.clockTickMS = 0;
         settings.privateKeyPassword = key_password ? key_password : "";
         auto evaluated = session->client.eval_config(settings);
         std::fill(settings.content.begin(), settings.content.end(), '\0');
@@ -523,8 +529,7 @@ extern "C" int usque_ovpn_run(usque_ovpn_session *session) {
 
 extern "C" void usque_ovpn_stop(usque_ovpn_session *session) {
     if (!session) return;
-    session->shared.stopping.store(true);
-    try { session->client.stop(); } catch (...) {}
+    try { session->shared.request_stop(); } catch (...) {}
 }
 extern "C" void usque_ovpn_destroy(usque_ovpn_session *session) { delete session; }
 
@@ -586,6 +591,30 @@ extern "C" int usque_ovpn_pop_filtered(usque_ovpn_session *session, usque_ovpn_e
 extern "C" size_t usque_ovpn_event_size(void) { return sizeof(usque_ovpn_event); }
 
 #ifdef USQUE_INTEROP_TEST
+// A cancellation can arrive while the core is still setting up its reactor.
+// Exercise the same stop scope as ClientState without relying on a clock tick.
+extern "C" int usque_test_stop_during_setup() {
+    try {
+        for (bool early : {true, false}) {
+            usque_ovpn_session session("192.0.2.1", 1194, [](void *) {}, nullptr);
+            openvpn_io::io_context io;
+            int calls = 0;
+            if (early) usque_ovpn_stop(&session);
+            AsioStopScope scope(io, session.client.get_async_stop(), [&]() { ++calls; });
+            if (early) {
+                io.poll();
+                if (calls != 1) return 0;
+                io.restart();
+            }
+            usque_ovpn_stop(&session);
+            usque_ovpn_stop(&session);
+            io.poll();
+            if (calls != 1) return 0;
+        }
+        return 1;
+    } catch (...) { return 0; }
+}
+
 // Finished, worker-free output fixture: packet readers can close while the
 // lifecycle reader still has the terminal authentication result to consume.
 extern "C" usque_ovpn_session *usque_test_finished_outputs(usque_ovpn_notify notify,

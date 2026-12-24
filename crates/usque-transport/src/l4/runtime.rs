@@ -379,8 +379,13 @@ impl L4Runtime {
         status: Option<tokio::sync::watch::Sender<usque_core::vpngate::GateStatus>>,
         startup_cancel: &CancellationToken,
         deadline: tokio::time::Instant,
-        continuous: bool,
+        // A continuous start serves its listeners at once and checks the
+        // server in the background. The value tells whether the server already
+        // worked in this connection.
+        continuous: Option<bool>,
     ) -> Result<Self, TransportError> {
+        let recovering = continuous.unwrap_or_default();
+        let continuous = continuous.is_some();
         crate::encrypted_dns::validate_direct_dns_support(&profile.direct_dns)?;
         let cancellation = CancellationToken::new();
         let guard = cancellation.clone().drop_guard();
@@ -478,6 +483,7 @@ impl L4Runtime {
             let mut generation = if proxy.verified.load(Ordering::Acquire) { network.session_generation() } else { None };
             let mut attempt = 0u32;
             let mut ever_ready = !continuous;
+            let mut retries = crate::gate_selection::StartupRetries::new(recovering);
             loop {
                 let state = health.borrow_and_update().clone();
                 match &state {
@@ -491,6 +497,7 @@ impl L4Runtime {
                         if generation != network.session_generation() || !proxy.verified.load(Ordering::Acquire) {
                             proxy.verified.store(false, Ordering::Release);
                             attempt = attempt.saturating_add(1);
+                            retries.attempt();
                             final_health.send_replace(if !ever_ready { RuntimeHealth::Connecting { requested: state.path(), attempt } } else { RuntimeHealth::Reconnecting {
                                 last_path: state.path(), attempt, reconnect_count: state.reconnect_count(),
                                 reason: "Checking final proxy after WARP recovery".into(),
@@ -506,6 +513,10 @@ impl L4Runtime {
                                 Ok(()) => { ever_ready = true; generation = network.session_generation(); final_health.send_replace(state); },
                                 Err(crate::tcp::DialError::Rejected(407)) => { proxy.fail(GateFailure::Authentication); break; },
                                 Err(crate::tcp::DialError::Protocol | crate::tcp::DialError::InvalidTarget) => { proxy.fail(GateFailure::Protocol); break; },
+                                Err(_) if !ever_ready && retries.exhausted() => {
+                                    proxy.fail(GateFailure::Unreachable);
+                                    break;
+                                },
                                 Err(_) => {
                                     proxy.status.send_modify(|s| {
                                         crate::vpngate::node_progress(s, &state, GateStage::Reconnecting);
@@ -515,6 +526,7 @@ impl L4Runtime {
                         } else { final_health.send_replace(state); }
                     }
                     _ => {
+                        retries.interrupted();
                         proxy.verified.store(false, Ordering::Release);
                         proxy.status.send_modify(|s| {
                             crate::vpngate::node_progress(s, &state, GateStage::Reconnecting);

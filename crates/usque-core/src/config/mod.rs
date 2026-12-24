@@ -44,7 +44,7 @@ pub use routing::{
 };
 pub use tls_fingerprint::TlsFingerprint;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 30;
+pub const CURRENT_SCHEMA_VERSION: u32 = 31;
 pub const MAX_MASQUE_CONNECTIONS: u8 = 8;
 
 pub const fn default_masque_connections() -> u8 {
@@ -850,12 +850,6 @@ impl Profile {
                 gate.validate()
                     .map_err(|_| ConfigError::InvalidVpnGateSelection)?;
             }
-            if chain.source == crate::chain_exit::ChainSource::VpnGate
-                && chain.enabled
-                && self.vpn_gate.selection.is_none()
-            {
-                return Err(ConfigError::InvalidVpnGateSelection);
-            }
         } else {
             self.vpn_gate
                 .validate()
@@ -1104,6 +1098,20 @@ fn invalid_direct_dns_bootstrap(address: IpAddr) -> bool {
         }
     }
 }
+
+/// The OS policy compiler and its privileged validator share these exact
+/// boundaries. Keep the hot address predicate below allocation-free.
+pub const LAN_BYPASS_NETWORKS: [&str; 6] = [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "fc00::/7",
+    "fe80::/10",
+];
+
+/// Cap expansion when a broad block has many narrow direct exceptions.
+pub const MAX_LAN_BLOCKS: usize = 2 * MAX_ROUTING_RULES_PER_KIND;
 
 /// The private and link-local ranges excluded by the Allow LAN setting.
 /// IPv4-mapped IPv6 addresses follow the corresponding IPv4 policy.

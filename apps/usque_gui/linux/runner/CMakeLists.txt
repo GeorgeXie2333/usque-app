@@ -44,6 +44,30 @@ target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK ${CMAKE_DL_LIBS})
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
+# GTK 3 builds without xdg-activation support still expose their Wayland
+# surface. Generate private protocol bindings in the build directory only.
+pkg_check_modules(GTK_WAYLAND QUIET gtk+-wayland-3.0)
+if(GTK_WAYLAND_FOUND)
+  pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+  pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+  find_program(WAYLAND_SCANNER wayland-scanner)
+  set(activation_xml "${WAYLAND_PROTOCOLS_DIR}/staging/xdg-activation/xdg-activation-v1.xml")
+  if(WAYLAND_SCANNER AND EXISTS "${activation_xml}")
+    enable_language(C)
+    set(activation_header "${CMAKE_CURRENT_BINARY_DIR}/xdg-activation-v1-client.h")
+    set(activation_code "${CMAKE_CURRENT_BINARY_DIR}/xdg-activation-v1.c")
+    add_custom_command(OUTPUT "${activation_header}" "${activation_code}"
+      COMMAND "${WAYLAND_SCANNER}" client-header "${activation_xml}" "${activation_header}"
+      COMMAND "${WAYLAND_SCANNER}" private-code "${activation_xml}" "${activation_code}"
+      DEPENDS "${activation_xml}"
+      VERBATIM)
+    target_sources(${BINARY_NAME} PRIVATE "${activation_header}" "${activation_code}")
+    target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::WAYLAND_CLIENT)
+    target_compile_definitions(${BINARY_NAME} PRIVATE USQUE_XDG_ACTIVATION=1)
+  endif()
+endif()
+
 # Workstation-safe native IPC tests: sockets live only in a temporary directory.
 add_executable(usque_linux_socket_test EXCLUDE_FROM_ALL
   "unix_engine_socket_test.cc" "unix_engine_socket.cc")

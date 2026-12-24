@@ -6,17 +6,17 @@ const Map<String, String> kDeCatalog = <String, String>{
   'zt_mesh_hint':
       'Nur Standard-IP-Bereiche von Mesh. Beim Anwenden wird die Verbindung neu aufgebaut.',
   'zt_mesh_warning':
-      'Andere Geräte Ihrer Organisation können über Cloudflare per TCP, UDP und Ping auf Dienste dieses Geräts zugreifen. Prüfen Sie zuerst Firewall und Organisationsrichtlinien.',
+      'Andere Geräte deiner Organisation können über Cloudflare per TCP, UDP und Ping auf Dienste dieses Geräts zugreifen. Prüfe zuerst Firewall und Organisationsrichtlinien.',
   'zt_private_title': 'Privates Zero Trust-Netzwerk',
   'zt_private_help':
       'Pro Zeile ein privates CIDR oder eine Domainendung mit privater DNS-IP für dieses Konto eingeben. Zum Deaktivieren leeren. Kein Rückgriff auf öffentliches DNS.',
   'zt_private_requires':
-      'Erfordert VPN, CONNECT-IP, Kill Switch und Tunnel-DNS ohne Proxy-Kette.',
+      'Erfordert VPN, CONNECT-IP und Kill Switch. DNS und Proxy-DNS müssen über den Tunnel laufen. Schalte den Kettenproxy aus.',
   'zt_mesh_status': 'Geräte-IP · Erreichbarkeit über Cloudflare Mesh ungeprüft',
   'warp_exit_ip': 'IP-Version am WARP-Ausgang',
   'dual_stack': 'Dual Stack (IPv4 und IPv6)',
   'warp_exit_ip_hint':
-      'Gilt nur für den WARP-Ausgang. Endpunkteinstellungen, direkte Verbindungen und Ausgänge von Proxyketten bleiben unverändert.',
+      'Gilt nur für den WARP-Ausgang. Endpunkteinstellungen, direkte Verbindungen und der Ausgang des Kettenproxys bleiben unverändert.',
   'warp_dns_type': 'WARP-DNS',
   'warp_dns_bootstrap_optional': 'Optional',
   'warp_dns_plain': 'Normales DNS',
@@ -35,6 +35,8 @@ const Map<String, String> kDeCatalog = <String, String>{
   'disable_quic_unsupported':
       'QUIC-Blockierung ist derzeit nicht verfügbar. Starte Usque neu; falls sie weiterhin nicht verfügbar ist, suche unter Einstellungen nach Updates.',
   'technical_details': 'Technische Details',
+  'diag_skip_unobserved':
+      'In dieser Sitzung fehlten die für diese Prüfung benötigten Daten.',
   'diag_skip_disconnected': 'Verbinde dich, um diese Prüfung auszuführen.',
   'diag_skip_disabled': 'Diese Funktion ist ausgeschaltet.',
   'diag_skip_unsupported':
@@ -58,6 +60,8 @@ const Map<String, String> kDeCatalog = <String, String>{
   'tray_connect_profile': 'Aktuelles Konto verbinden',
   'tray_disconnect_profile': 'Aktuelles Konto trennen',
   'tray_disconnect_exit': 'Trennen und beenden',
+  'notice_session_ended':
+      'Usque hat den Kontakt zum Hintergrundprozess verloren. Die Verbindung wurde unterbrochen. Wähle „Verbinden“, um es erneut zu versuchen.',
   'notice_connection_interrupted':
       'Die Verbindung wurde unterbrochen. Usque versucht, sie wiederherzustellen.',
   'notice_connection_failed':
@@ -492,6 +496,8 @@ const Map<String, String> kDeCatalog = <String, String>{
   'diag_summary_passed': 'Bestanden {count}',
   'diag_summary_warnings': 'Warnungen {count}',
   'diag_summary_failed': 'Fehlgeschlagen {count}',
+  'diag_physical_inferred':
+      'Usque hat aus der Verbindung einen Netzwerkpfad abgeleitet. Die physische Netzwerkschnittstelle wurde nicht direkt geprüft. Wenn die Verbindung funktioniert, musst du nichts tun.',
   'diag_summary_skipped': 'Übersprungen {count}',
   'diag_check_results': 'Prüfergebnisse',
   'diag_check_results_empty':
@@ -752,6 +758,7 @@ const Map<String, String> kDeCatalog = <String, String>{
       "Die für diesen Host erstellten Cloudflare-Ressourcen löschen? Wenn du nur die Freigabe beendest, bleiben sie erhalten.",
   'tunnelFailed':
       "Freigabe nicht verfügbar. Prüfe die Einstellungen und das Netzwerk.",
+  'tunnelInvalid': 'Prüfe die Pflichtfelder und ihr Format.',
   'tunnelSecret':
       "Wird im Anmeldedatenspeicher des Systems gesichert. Zur Wiederverwendung leer lassen.",
   'tunnelTemporary': "Wird einmal verwendet und nie gespeichert.",
@@ -771,8 +778,7 @@ const Map<String, String> kDeCatalog = <String, String>{
   'tunnelDelete': "Host löschen",
   'tunnelDeleteWarn':
       "Den Host und sein gespeichertes Token von diesem Gerät entfernen?",
-  'tunnelAddress': "Genauer Hostname",
-  'tunnelName': "Hostname",
-  'tunnelChecked': "Geprüfte Komponente",
+  'tunnelAddress': 'Öffentlicher Hostname',
+  'tunnelName': 'Name',
   'tunnelUnknown': "In dieser Version von Usque nicht verfügbar",
 };

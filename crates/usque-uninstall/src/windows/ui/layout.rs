@@ -241,9 +241,52 @@ pub(super) fn layout(hwnd: HWND, state: &mut State) {
             nTrackPos: 0,
         };
         SetScrollInfo(hwnd, SB_VERT, &info, 1);
-        MoveWindow(GetDlgItem(hwnd, VIEWPORT), 0, 0, width, viewport, 1);
+        let container = GetDlgItem(hwnd, VIEWPORT);
+        MoveWindow(container, 0, 0, width, viewport, 1);
+        let mut moved = false;
         for (child, left, top, h, child_width) in items {
-            MoveWindow(child, left, top - state.scroll, child_width, h, 1);
+            let top = top - state.scroll;
+            let target = RECT {
+                left,
+                top,
+                right: left + child_width,
+                bottom: top + h,
+            };
+            let mut previous = RECT::default();
+            if GetWindowRect(child, &mut previous) != 0 {
+                // A RECT is two adjacent POINTs. Mapping both together lets
+                // Windows handle mirrored viewports, too.
+                MapWindowPoints(
+                    ptr::null_mut(),
+                    container,
+                    ptr::from_mut(&mut previous).cast(),
+                    2,
+                );
+                if same(previous, target) {
+                    continue;
+                }
+            }
+            // On entry to the result page the title briefly occupies the
+            // body's old rectangle. Copying those pixels to the new body
+            // duplicates the title. Paint once after all siblings move.
+            SetWindowPos(
+                child,
+                ptr::null_mut(),
+                left,
+                top,
+                child_width,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
+            );
+            moved = true;
+        }
+        if moved {
+            RedrawWindow(
+                container,
+                ptr::null(),
+                ptr::null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE,
+            );
         }
         for button in footer_buttons {
             MoveWindow(

@@ -116,6 +116,9 @@ endpoints within the bound subscription does not mark the scene **Modified**, wh
 deleting the referenced subscription or mismatched account tiers fail closed with
 `SCENARIO_DEPENDENCY_UNAVAILABLE`. See [Endpoint subscriptions](ENDPOINT_SUBSCRIPTIONS.md).
 The selected chain exit retains its own final DNS configuration.
+Because local-proxy DNS stays a device setting, a scene whose exit cannot
+resolve at the proxy server is refused while that mode is set. The scene editor
+names this conflict; change the DNS mode under **Proxy** first.
 
 场景保存可选账号绑定、WARP 出口地区、链式代理开关及出口引用、Proton 节点偏好、传输协议、IP 策略
 和端点。VPN/TUN、SOCKS5、HTTP、系统代理开关，局域网访问、广告拦截、自定义分流、
@@ -128,6 +131,8 @@ Zero Trust 注册端点由账号管理，手动场景只更新目标
 `SCENARIO_DEPENDENCY_UNAVAILABLE` 拒绝应用。参见[端点订阅](ENDPOINT_SUBSCRIPTIONS.md)。
 链式出口的最终
 DNS 沿用所选出口配置；保存场景本身不会修改出口库中的凭据或配置。
+本地代理 DNS 属于全局设置：如果当前为**由代理服务器解析**，而场景的出口不支持这种方式，该场景无法使用。
+场景编辑页会提示这一冲突，请先在**代理**页更改 DNS 方式。
 
 The **Endpoint** group uses the same controls as **Advanced network settings**:
 Automatic or Custom, manual IPv4/IPv6 or a built-in IPv6 preset, port, SNI and
@@ -312,6 +317,8 @@ and cannot read schema 27.
 Version v0.3.5 migrates settings to schema 28, which v0.3.4 and older cannot read.
 Version v0.3.6-beta.1 and v0.4.0 migrate settings through schema 29 to schema 30 (adding endpoint
 subscription binding for scenes), which v0.3.5 and older cannot read.
+Later versions use schema 31, which lets a scene name a VPN Gate country; v0.4.0
+and older cannot read it.
 Schema 27 introduces the scene library, selection and latest-switch record.
 Upgrading a configuration without scenes starts with an empty library and no
 selection, preserving existing accounts and device settings. Scenes and their
@@ -331,6 +338,7 @@ account without the scene.
 场景功能在 v0.3.4 中引入；已发布的 v0.3.3 不包含该功能，也无法读取 schema 27。
 v0.3.5 将设置迁移至 schema 28，v0.3.4 及更早版本无法读取；v0.3.6-beta.1 与 v0.4.0 经 schema 29
 迁移至 schema 30（新增场景与端点订阅绑定），v0.3.5 及更早版本无法读取。
+之后的版本使用 schema 31，场景可以指定 VPN Gate 国家，v0.4.0 及更早版本无法读取。
 Schema 27 一次引入场景库、当前选择和最近切换记录。从没有场景的配置升级时，
 场景库为空且没有选择，原账号与全局设置保持不变。场景及其快照必须包含端点和
 当前受管字段；开发期旧场景格式不提供迁移或回退。尚不支持场景的引擎仍可管理账号。

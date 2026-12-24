@@ -33,8 +33,8 @@ pub(super) fn profile() -> PreparedProfile {
 fn helper_needs_both_an_assigned_family_and_a_matching_wireguard_route() {
     let (health, receiver) =
         tokio::sync::watch::channel(crate::netstack::RuntimeHealth::Connected {
-            path: RuntimePath {
-                transport: Transport::Http3,
+            path: crate::RuntimePath {
+                transport: usque_core::Transport::Http3,
                 endpoint_family: AddressFamily::Ipv6,
                 ipv4_available: true,
                 ipv6_available: false,

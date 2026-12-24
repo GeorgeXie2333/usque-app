@@ -807,7 +807,14 @@ async fn switching_to_a_cached_node_beyond_32_needs_no_api_or_new_certificate() 
         prepare_with_http(&mut profile, http.clone(), &CancellationToken::new())
             .await
             .unwrap();
-    assert_eq!(lease.peer.unwrap().metadata.id, "node-99");
+    let node = lease.peer.as_ref().unwrap().metadata.clone();
+    assert_eq!(node.id, "node-99");
+    // The interface learns where that is, not which server it is.
+    let place = serde_json::to_value(lease.location()).unwrap();
+    assert_eq!(
+        place,
+        serde_json::json!({"country": node.country, "city": node.city})
+    );
     assert_eq!(credentials.server_name, "node-99.example.invalid");
     assert_eq!(credentials.certificate_chain, certificate);
     assert!(http.requests.lock().unwrap().is_empty());
@@ -1833,7 +1840,8 @@ fn api_failure_classification_preserves_provider_status_and_never_becomes_warp_a
             GateFailure::Proton(ConnectionFailure {
                 kind: expected,
                 code: Some(code),
-                http_status: Some(status)
+                http_status: Some(status),
+                exhausted: false,
             })
         );
         let public = crate::TransportError::VpnGate(failure).failure(None, None);
@@ -2024,7 +2032,15 @@ fn smart_proton_combines_unique_servers_from_usable_distinct_accounts() {
     let all = counts(&a, &b);
     assert_eq!(all.get("IS"), Some(&2));
     assert_eq!(all.get("US"), Some(&1));
-    let current = crate::proton_vpn::regions::catalogue(&[a.clone(), b.clone()], &profiles, "IS");
+    let catalogue = |excluded: &[&str]| {
+        let excluded = excluded.iter().map(|id| (*id).to_owned()).collect();
+        crate::proton_vpn::regions::catalogue(&[a.clone(), b.clone()], &profiles, "IS", &excluded)
+    };
+    let current = catalogue(&[]);
+    // A server that led to another country frees its place for the next one.
+    let remaining = catalogue(&["second"]);
+    assert_eq!(remaining.len(), 1);
+    assert_ne!(remaining[0].server(), "second");
     let shared = current.iter().find(|node| node.available_to(&a)).unwrap();
     assert!(shared.available_to(&b));
     let exclusive = current.iter().find(|node| !node.available_to(&a)).unwrap();

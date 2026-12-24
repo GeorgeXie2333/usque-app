@@ -237,6 +237,29 @@ async fn ambiguous_mutations_are_not_replayed_but_safe_reads_migrate_once() {
 }
 
 #[tokio::test]
+async fn shared_outer_borrows_warp_without_credentials_and_refuses_a_lost_session() {
+    let (_session, _, provider, dialer, health) = fixture(vec![]);
+    let cancel = CancellationToken::new();
+    let mut borrowed = Outer::open(provider.context(&cancel).await.unwrap(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(borrowed.network.control_generation(), Some(1));
+    borrowed.close().await;
+    assert_eq!(provider.network.control_generation(), Some(1));
+
+    let requested = provider.network.health_snapshot().path();
+    health.send_replace(RuntimeHealth::Connecting {
+        requested,
+        attempt: 1,
+    });
+    assert!(matches!(
+        Outer::open(provider.context(&cancel).await.unwrap(), &cancel).await,
+        Err(e) if e.reason == "underlay_unavailable"
+    ));
+    assert_eq!(dialer.calls.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test]
 async fn preflight_migrates_without_credentials_and_generation_change_fails_closed() {
     let (session, system, provider, dialer, _health) =
         fixture(vec![Err(InternalHttpError::Dns.into())]);

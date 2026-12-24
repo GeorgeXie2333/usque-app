@@ -486,6 +486,25 @@ async fn stop_confirmed(
     }
     Ok(snapshot)
 }
+/// The provider process receives one exit with its credentials. It has no
+/// directory, so it cannot choose a node inside a country.
+pub(crate) fn provider_node(
+    selected: Option<usque_transport::GateSelection>,
+) -> Result<
+    Option<(
+        usque_core::vpngate::ServerSummary,
+        usque_core::vpngate::PreparedProfile,
+    )>,
+    ControlServiceError,
+> {
+    match selected {
+        None => Ok(None),
+        Some(usque_transport::GateSelection::Fixed(node)) => Ok(Some(*node)),
+        Some(usque_transport::GateSelection::Country(_)) => Err(
+            ControlServiceError::FeatureUnavailable("VPN Gate country selection is unavailable"),
+        ),
+    }
+}
 impl MacVpnRuntime {
     pub(crate) async fn start(
         context: ProviderStart,
@@ -971,7 +990,76 @@ impl ControlService {
                 .update_safety_state(KillSwitchState::NotApplicable, LockdownState::NotSupported);
             return Ok(None);
         }
-        self.reconnect_protected_chain(&profile, cancellation).await
+        self.reconnect_protected_chain(&profile, cancellation, false)
+            .await
+    }
+
+    /// Invoked by the lifecycle supervisor under mutation_lock. Reuse only
+    /// the applied profile, never a different saved account or pending draft.
+    pub(super) async fn resume_lost_macos_network(&self) {
+        use crate::macos_agent::{ResumeReadiness, check_resume};
+        let (target, lost) = {
+            let active = self.data_plane.lock().await;
+            let Some(active) = active.as_ref() else {
+                return;
+            };
+            let crate::ActiveRuntime::Vpn(runtime) = &active.runtime else {
+                return;
+            };
+            let Some(lost) = runtime.pending_resume() else {
+                return;
+            };
+            if !active.profile.kill_switch || !active.profile.frontends.tunnel {
+                return;
+            }
+            (active.profile.clone(), lost.clone())
+        };
+        let Some(cancel) = self.established_macos_intent(target.id).await else {
+            return;
+        };
+        let readiness = check_resume(&lost).await;
+        if cancel.is_cancelled() {
+            return;
+        }
+        let error = match readiness {
+            Ok(ResumeReadiness::Offline) => {
+                let mut state = self.state.lock().await;
+                if state.snapshot().phase != usque_core::ConnectionPhase::Reconnecting {
+                    let _ = state.transition(usque_core::ConnectionPhase::Reconnecting);
+                }
+                return;
+            }
+            Ok(ResumeReadiness::Ready) => {
+                tracing::info!("macOS physical network returned; resuming retained TUN");
+                match self.reconnect_protected_chain(&target, &cancel, true).await {
+                    Ok(Some(_)) => return,
+                    Ok(None) => error("macos_tun_owner_changed"),
+                    Err(failure) => failure,
+                }
+            }
+            Ok(ResumeReadiness::Unconfirmed) | Err(_) => {
+                self.state
+                    .lock()
+                    .await
+                    .update_safety_state(KillSwitchState::Error, LockdownState::NotSupported);
+                ControlServiceError::MacAgentRecovery(std::io::Error::other(
+                    "macOS retained protection could not be confirmed",
+                ))
+            }
+        };
+        // No retry loop on a failed handoff or unverified evidence. Leave
+        // cleanup to explicit Disconnect, including any successor fence.
+        if let Some(active) = self.data_plane.lock().await.as_mut()
+            && let crate::ActiveRuntime::Vpn(runtime) = &mut active.runtime
+        {
+            runtime.stop_automatic_resume();
+        }
+        if !cancel.is_cancelled() {
+            self.state
+                .lock()
+                .await
+                .mark_error(crate::connection_error_for(&error));
+        }
     }
 
     /// Both native backends replace a TUN session under its existing protection.
@@ -980,6 +1068,7 @@ impl ControlService {
         &self,
         target: &Profile,
         cancellation: &CancellationToken,
+        recovering: bool,
     ) -> Result<Option<usque_core::ConnectionSnapshot>, ControlServiceError> {
         if !target.frontends.tunnel || !self.has_macos_tun_owner().await {
             return Ok(None);
@@ -1008,7 +1097,7 @@ impl ControlService {
             match &mut active.runtime {
                 crate::ActiveRuntime::MacVpn(runtime) => {
                     runtime
-                        .replace(target, &identity, selected, cancellation)
+                        .replace(target, &identity, provider_node(selected)?, cancellation)
                         .await?;
                 }
                 crate::ActiveRuntime::Vpn(runtime) => {
@@ -1036,6 +1125,7 @@ impl ControlService {
                             policy,
                             usque_transport::VpnGateStart {
                                 continuous,
+                                recovering,
                                 selected,
                                 status: Some(self.gate_status.clone()),
                                 cancellation: cancellation.clone(),

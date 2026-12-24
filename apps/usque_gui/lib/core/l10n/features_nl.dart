@@ -35,6 +35,7 @@ const Map<String, String> kUiWorkflowNl = <String, String>{
   'discard_changes_body': 'Niet-toegepaste bewerkingen gaan verloren.',
   'keep_editing': 'Blijven bewerken',
   'discard_changes': 'Wijzigingen verwerpen',
+  'listener_port_conflict': '{protocol} gebruikt al poort {port} op dit adres.',
   'invalid_port': 'Voer een poort van 1 tot 65535 in.',
   'listener_exposure':
       'Listeneradressen staan toegang vanaf het lokale netwerk toe',
@@ -505,9 +506,6 @@ const Map<String, String> kChainNl = <String, String>{
   'reconnecting_node': 'Opnieuw verbinden met proxyserver',
   'warp_failed': 'Verbinding met WARP mislukt',
   'node_failed': 'Verbinding met proxyserver mislukt',
-  'node_progress': 'WARP verbonden · Verbinden met proxyserver',
-  'node_retry': 'WARP verbonden · Opnieuw verbinden met proxyserver',
-  'node_failure_summary': 'WARP-verbinding gelukt · Proxyverbinding mislukt',
   'node_error':
       'De verbinding met WARP is gelukt, maar die met de proxyserver is mislukt. Controleer de instellingen of kies een andere server.',
   'node_auth_error':
@@ -542,6 +540,7 @@ const Map<String, String> kChainNl = <String, String>{
       'De configuratie is gewijzigd. Vernieuw de lijst en probeer het opnieuw.',
   'secure_storage_failed':
       'De versleutelde configuratie kon niet worden gelezen of opgeslagen.',
+  'invalid_syntax': 'Controleer de sectiekop of gebruik ‘sleutel = waarde’.',
   'invalid_configuration':
       'De configuratie is ongeldig of bevat niet-ondersteunde opties.',
   'looks_like_wireguard':

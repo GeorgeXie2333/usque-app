@@ -178,6 +178,8 @@ class ConnectIpRecoveryPolicyTest {
         val transportGate = gate("transport")
         assertTrue(ConnectIpRecoveryPolicy.canRecoverChainFailure(failure(code), code, transportGate))
         assertTrue(ConnectIpRecoveryPolicy.canRecoverChainStartup(code, failure(code), transportGate))
+        val directoryGate = gate("directory_unavailable")
+        assertTrue(ConnectIpRecoveryPolicy.canRecoverChainFailure(failure(code), code, directoryGate))
         assertFalse(ConnectIpRecoveryPolicy.canRecoverFailure(failure(code), code))
         assertFalse(ConnectIpRecoveryPolicy.canRecoverChainFailure(failure(code), code, null))
         assertFalse(ConnectIpRecoveryPolicy.canRecoverChainFailure(failure(code), code, gate()))
@@ -207,6 +209,8 @@ class ConnectIpRecoveryPolicyTest {
                 "protocol",
                 "address_changed",
                 "cleanup",
+                "no_nodes",
+                "unreachable",
                 "unknown",
                 "",
                 "TRANSPORT",

@@ -37,6 +37,9 @@ Schema 30 stores endpoint subscriptions and account-tier selections. Both
 v0.3.6-beta.1 and v0.4.0 use schema 30; v0.3.5 cannot read a configuration saved
 by v0.3.6-beta.1 or v0.4.0. Keep your v0.3.5 backup if you plan to return to
 that version.
+Schema 31, used after v0.4.0, stores a VPN Gate country. Migration changes no
+stored setting. v0.4.0 and older refuse a schema-31 configuration instead of
+connecting without the chosen exit.
 Migrated and new configurations use the Chrome 155 fingerprint unless you had
 explicitly chosen another one; the original handshake is now labeled unsafe.
 Older configurations start without an IPv6 preset. Other settings migrate as
@@ -44,7 +47,8 @@ before.
 
 The newer app saves the migrated configuration on first launch. v0.3.1 or older
 cannot read a schema-26 configuration, v0.3.3 or older cannot read schema 27,
-v0.3.4 or older cannot read schema 28, and v0.3.5 or older cannot read schema 29 or 30.
+v0.3.4 or older cannot read schema 28, v0.3.5 or older cannot read schema 29 or 30, and
+v0.4.0 or older cannot read schema 31.
 Windows recovery journal version 6 (used since v0.3.2) cannot be read by v0.3.1 or older,
 and version 7 (used since v0.3.6-beta.1, including v0.4.0) cannot be read by v0.3.5 or older. Windows rejects installer downgrades, and there is no reverse
 migration.

@@ -357,6 +357,47 @@ pub fn resumable(status: &p::MacosPlatformStatus) -> bool {
         && status.agent_version == env!("CARGO_PKG_VERSION")
         && status.architecture == std::env::consts::ARCH
 }
+
+/// Automatic recovery may only continue the exact transaction this runtime
+/// lost. A different or uncertain owner requires an explicit user decision.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ResumeReadiness {
+    Offline,
+    Ready,
+    Unconfirmed,
+}
+
+pub(super) fn resume_readiness(
+    status: &p::MacosPlatformStatus,
+    lost: &p::MacosFence,
+) -> ResumeReadiness {
+    if !retained_guard(status, lost)
+        || status.fence.as_ref() != Some(lost)
+        || status.caller_owns_transaction
+        || status.system_proxy_recovery_pending
+        || status.phase != p::AgentPhase::RecoveryRequired as i32
+        || !matches!(
+            p::MacosFailure::try_from(status.failure),
+            Ok(p::MacosFailure::NetworkChanged | p::MacosFailure::Unspecified)
+        )
+    {
+        return ResumeReadiness::Unconfirmed;
+    }
+    let Some(network) = &status.physical_network else {
+        return ResumeReadiness::Offline;
+    };
+    if resumable(status) && network.generation >= lost.network && !network.interfaces.is_empty() {
+        ResumeReadiness::Ready
+    } else {
+        ResumeReadiness::Unconfirmed
+    }
+}
+
+pub(super) async fn check_resume(lost: &p::MacosFence) -> io::Result<ResumeReadiness> {
+    let status = MacAgentClient::connect().await?.status().await?;
+    Ok(resume_readiness(&status, lost))
+}
+
 pub async fn connection_available() -> bool {
     match MacAgentClient::connect().await {
         Ok(client) => client
@@ -997,6 +1038,57 @@ mod tests {
         recover_explicit(&fake, Some(&old)).await.unwrap();
         assert!(fake.disconnected.lock().unwrap().is_empty());
     }
+    #[test]
+    fn network_resume_requires_the_original_retained_guard_and_a_live_path() {
+        let lost = p::MacosFence {
+            session_id: Uuid::new_v4().to_string(),
+            configuration: 3,
+            network: 5,
+        };
+        let mut status = p::MacosPlatformStatus {
+            protocol_version: PROTOCOL_VERSION,
+            agent_version: env!("CARGO_PKG_VERSION").into(),
+            architecture: std::env::consts::ARCH.into(),
+            release_approved: true,
+            recovery_pending: true,
+            protection_retained: true,
+            resumable: true,
+            fence: Some(lost.clone()),
+            phase: p::AgentPhase::RecoveryRequired as i32,
+            failure: p::MacosFailure::NetworkChanged as i32,
+            control_api_candidates: vec!["192.0.2.1:443".into()],
+            ..Default::default()
+        };
+        assert_eq!(resume_readiness(&status, &lost), ResumeReadiness::Offline);
+        status.physical_network = Some(p::PhysicalNetworkInfo {
+            generation: 6,
+            interfaces: vec![Default::default()],
+        });
+        assert_eq!(resume_readiness(&status, &lost), ResumeReadiness::Ready);
+        // The RPC stream may close before it can deliver the network change.
+        status.failure = 0;
+        assert_eq!(resume_readiness(&status, &lost), ResumeReadiness::Ready);
+        for change in [
+            |s: &mut p::MacosPlatformStatus| s.protection_retained = false,
+            |s: &mut p::MacosPlatformStatus| s.resumable = false,
+            |s: &mut p::MacosPlatformStatus| s.fence.as_mut().unwrap().configuration += 1,
+            |s: &mut p::MacosPlatformStatus| s.fence.as_mut().unwrap().session_id.clear(),
+            |s: &mut p::MacosPlatformStatus| s.physical_network.as_mut().unwrap().generation = 4,
+            |s: &mut p::MacosPlatformStatus| s.system_proxy_recovery_pending = true,
+            |s: &mut p::MacosPlatformStatus| s.caller_owns_transaction = true,
+            |s: &mut p::MacosPlatformStatus| s.failure = p::MacosFailure::RecoveryIncomplete as i32,
+            |s: &mut p::MacosPlatformStatus| s.failure = i32::MAX,
+            |s: &mut p::MacosPlatformStatus| s.control_api_candidates.clear(),
+        ] {
+            let mut invalid = status.clone();
+            change(&mut invalid);
+            assert_eq!(
+                resume_readiness(&invalid, &lost),
+                ResumeReadiness::Unconfirmed
+            );
+        }
+    }
+
     #[test]
     fn protection_requires_actual_guard_confirmation_not_just_retained_phase() {
         let fence = p::MacosFence {

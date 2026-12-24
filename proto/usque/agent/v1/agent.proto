@@ -165,6 +165,8 @@ message AgentCapabilities {
   // A dedicated pipe owns a guarded, separate packet ring. Runtime
   // prerequisites and the image selection still require verification.
   bool windows_application_ingress = 25;
+  // Volatile, deny-only LAN prefixes bound to the live Windows packet pump.
+  bool windows_lan_blocks = 26;
 }
 
 enum AutomaticEndpointPool {
@@ -403,6 +405,16 @@ message OpenPacketSessionRequest {
 
 message ClosePacketSessionRequest {
   string operation_id = 1;
+}
+
+// Replace the complete set of effective LAN rejections, never permits.
+// An empty set removes the previous blocks. The revision increases for
+// every publication within a packet session, including rollback requests.
+message SetWindowsLanBlocksRequest {
+  string operation_id = 1;
+  uint64 expected_journal_generation = 2;
+  uint64 revision = 3;
+  repeated string networks = 4;
 }
 
 // Recreates only the volatile Wintun session and shared packet ring for an
@@ -855,6 +867,7 @@ message AgentRequest {
     ReleaseEndpointProbeLeaseRequest release_endpoint_probe_lease = 39;
     ApplicationIngressRequest application_ingress = 40;
     ApplicationEgressRequest application_egress = 41;
+    SetWindowsLanBlocksRequest set_windows_lan_blocks = 42;
   }
 }
 

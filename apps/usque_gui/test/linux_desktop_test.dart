@@ -483,10 +483,7 @@ void main() {
             key: key,
             child: Column(
               children: [
-                HomeDesktopControls(
-                  controller: controller,
-                  onOpenChainProxy: () {},
-                ),
+                HomeDesktopControls(controller: controller),
                 LocalProxyOutputs(controller: controller, enabled: true),
               ],
             ),

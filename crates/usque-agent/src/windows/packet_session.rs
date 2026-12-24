@@ -194,8 +194,11 @@ impl PacketPump {
         let thread = thread::Builder::new()
             .name("usque-wintun-pump".to_owned())
             .spawn(move || {
-                let result = run_packet_pump(session, &thread_mapping, &thread_slot);
+                let result = run_packet_pump(&session, &thread_mapping, &thread_slot);
                 thread_slot.stop();
+                // Revoke both return paths before ending the native session.
+                // The backend keeps the adapter and policy until join.
+                drop(session);
                 if let Err(error) = &result
                     && let Ok(mut slot) = thread_error.lock()
                 {
@@ -284,7 +287,7 @@ impl Drop for PacketPump {
 }
 
 fn run_packet_pump(
-    session: WintunSession,
+    session: &WintunSession,
     mapping: &PacketMapping,
     application: &ApplicationSlot,
 ) -> Result<(), PacketSessionError> {
@@ -305,30 +308,30 @@ fn run_packet_pump(
             value if value == WAIT_OBJECT_0 + 1 => {
                 let mut drained = 0;
                 application.deliver_returns(mapping, &mut engine_packet, |packet| {
-                    send_packet(&session, packet)
+                    send_packet(session, packet)
                 })?;
                 while mapping
                     .ring()
                     .try_pop_into(PacketDirection::EngineToAgent, &mut engine_packet)?
                 {
+                    if shutdown_requested(mapping)? {
+                        return Ok(());
+                    }
                     if drained == PACKET_WAKE_BATCH {
-                        if shutdown_requested(mapping)? {
-                            return Ok(());
-                        }
                         // Do not overwrite the primary packet already popped.
                         application.deliver_returns(mapping, &mut wintun_packet, |packet| {
-                            send_packet(&session, packet)
+                            send_packet(session, packet)
                         })?;
                         drained = 0;
                     }
                     drained += 1;
                     if application.primary_return_allowed(&engine_packet) {
-                        send_packet(&session, &engine_packet)?;
+                        send_packet(session, &engine_packet)?;
                     }
                 }
             }
             value if value == WAIT_OBJECT_0 + 2 => {
-                drain_wintun_packets(&session, mapping, application, &mut wintun_packet)?;
+                drain_wintun_packets(session, mapping, application, &mut wintun_packet)?;
             }
             WAIT_FAILED => return Err(last_error("WaitForMultipleObjects")),
             value => return Err(PacketSessionError::UnexpectedWait(value)),
@@ -338,7 +341,8 @@ fn run_packet_pump(
 
 fn send_packet(session: &WintunSession, packet: &[u8]) -> Result<(), PacketSessionError> {
     match session.send(packet) {
-        Ok(()) => Ok(()),
+        // Discard malformed data without ending a healthy session.
+        Ok(()) | Err(WintunError::InvalidIpPacket) => Ok(()),
         // A full Wintun transmit ring drops the current packet only.
         Err(error) if error.raw_os_error() == Some(111) => Ok(()),
         Err(error) => Err(error.into()),

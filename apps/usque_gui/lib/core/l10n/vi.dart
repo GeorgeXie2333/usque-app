@@ -10,13 +10,13 @@ const Map<String, String> kViCatalog = <String, String>{
   'zt_private_help':
       'Với tài khoản này, mỗi dòng nhập một CIDR riêng hoặc hậu tố tên miền và IP DNS riêng. Xóa hết để tắt. Không thử lại qua DNS công cộng.',
   'zt_private_requires':
-      'Cần bật VPN, CONNECT-IP, Kill Switch và DNS đường hầm, đồng thời tắt chuỗi proxy.',
+      'Cần bật VPN, CONNECT-IP và Kill Switch. DNS và DNS của proxy đều phải đi qua đường hầm. Hãy tắt proxy chuỗi.',
   'zt_mesh_status':
       'IP thiết bị · Chưa xác minh khả năng kết nối qua Cloudflare Mesh',
-  'warp_exit_ip': 'Phiên bản IP đầu ra WARP',
+  'warp_exit_ip': 'Phiên bản IP lối ra WARP',
   'dual_stack': 'Ngăn xếp kép (IPv4 và IPv6)',
   'warp_exit_ip_hint':
-      'Chỉ áp dụng cho đầu ra WARP. Tùy chọn điểm cuối, kết nối trực tiếp và đầu ra chuỗi proxy không thay đổi.',
+      'Chỉ áp dụng cho lối ra WARP. Tùy chọn điểm cuối, kết nối trực tiếp và lối ra của proxy chuỗi không thay đổi.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Không bắt buộc',
   'warp_dns_plain': 'DNS thường',
@@ -35,6 +35,8 @@ const Map<String, String> kViCatalog = <String, String>{
   'disable_quic_unsupported':
       'Hiện không thể chặn QUIC. Hãy khởi động lại Usque; nếu vẫn không được, hãy kiểm tra bản cập nhật trong Cài đặt.',
   'technical_details': 'Chi tiết kỹ thuật',
+  'diag_skip_unobserved':
+      'Phiên này không cung cấp đủ dữ liệu để thực hiện bước kiểm tra này.',
   'diag_skip_disconnected': 'Kết nối để chạy kiểm tra này.',
   'diag_skip_disabled': 'Tính năng này đã tắt.',
   'diag_skip_unsupported': 'Không thể chạy kiểm tra này trên thiết bị này.',
@@ -56,6 +58,8 @@ const Map<String, String> kViCatalog = <String, String>{
   'tray_connect_profile': 'Kết nối tài khoản hiện tại',
   'tray_disconnect_profile': 'Ngắt kết nối tài khoản hiện tại',
   'tray_disconnect_exit': 'Ngắt kết nối và thoát',
+  'notice_session_ended':
+      'Usque mất liên lạc với tiến trình nền và kết nối đã bị ngắt. Chọn Kết nối để thử lại.',
   'notice_connection_interrupted':
       'Kết nối bị gián đoạn. Usque đang cố khôi phục kết nối.',
   'notice_connection_failed':
@@ -479,6 +483,8 @@ const Map<String, String> kViCatalog = <String, String>{
   'diag_summary_passed': 'Đạt {count}',
   'diag_summary_warnings': 'Cảnh báo {count}',
   'diag_summary_failed': 'Thất bại {count}',
+  'diag_physical_inferred':
+      'Usque suy ra đường dẫn mạng từ kết nối hiện tại mà không kiểm tra trực tiếp giao diện mạng vật lý. Nếu kết nối hoạt động, bạn không cần làm gì.',
   'diag_summary_skipped': 'Đã bỏ qua {count}',
   'diag_check_results': 'Kết quả kiểm tra',
   'diag_check_results_empty': 'Bắt đầu chẩn đoán để kiểm tra kết nối.',
@@ -729,6 +735,7 @@ const Map<String, String> kViCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Xóa các tài nguyên Cloudflare được tạo cho máy chủ này? Nếu chỉ dừng chia sẻ, các tài nguyên vẫn được giữ lại.",
   'tunnelFailed': "Không thể chia sẻ. Hãy kiểm tra cài đặt và mạng.",
+  'tunnelInvalid': 'Hãy kiểm tra các trường bắt buộc và định dạng.',
   'tunnelSecret':
       "Được lưu trong kho thông tin xác thực của hệ thống. Để trống để dùng lại.",
   'tunnelTemporary': "Chỉ dùng một lần và không lưu.",
@@ -746,8 +753,7 @@ const Map<String, String> kViCatalog = <String, String>{
   'tunnelOffline': "Lưu mà không khởi chạy",
   'tunnelDelete': "Xóa máy chủ",
   'tunnelDeleteWarn': "Xóa máy chủ và mã thông báo đã lưu khỏi thiết bị này?",
-  'tunnelAddress': "Tên máy chủ chính xác",
-  'tunnelName': "Tên máy chủ",
-  'tunnelChecked': "Thành phần đã xác minh",
+  'tunnelAddress': 'Tên máy chủ công khai',
+  'tunnelName': 'Tên',
   'tunnelUnknown': "Không có trong phiên bản Usque này",
 };

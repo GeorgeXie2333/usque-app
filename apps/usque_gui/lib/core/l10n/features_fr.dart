@@ -37,6 +37,8 @@ const Map<String, String> kUiWorkflowFr = <String, String>{
   'discard_changes_body': 'Les modifications non appliquées seront perdues.',
   'keep_editing': 'Continuer la modification',
   'discard_changes': 'Abandonner les modifications',
+  'listener_port_conflict':
+      '{protocol} utilise déjà le port {port} à cette adresse.',
   'invalid_port': 'Saisissez un port compris entre 1 et 65535.',
   'listener_exposure':
       'Les adresses des écouteurs autorisent l’accès depuis le réseau local',
@@ -513,9 +515,6 @@ const Map<String, String> kChainFr = <String, String>{
   'reconnecting_node': 'Reconnexion au nœud proxy',
   'warp_failed': 'Échec de la connexion à WARP',
   'node_failed': 'Échec de la connexion au nœud proxy',
-  'node_progress': 'WARP connecté · Connexion au nœud proxy',
-  'node_retry': 'WARP connecté · Reconnexion au nœud proxy',
-  'node_failure_summary': 'Connexion à WARP réussie · Échec côté proxy',
   'node_error':
       'La connexion à WARP a réussi, mais celle au nœud proxy a échoué. Vérifiez les paramètres du nœud ou choisissez-en un autre.',
   'node_auth_error':
@@ -550,6 +549,8 @@ const Map<String, String> kChainFr = <String, String>{
       'La configuration a changé. Actualisez la liste et réessayez.',
   'secure_storage_failed':
       'Les configurations enregistrées n’ont pas pu être lues ni écrites.',
+  'invalid_syntax':
+      'Vérifiez le nom de la section ou utilisez « clé = valeur ».',
   'invalid_configuration':
       'La configuration est invalide ou contient des options non prises en charge.',
   'looks_like_wireguard':

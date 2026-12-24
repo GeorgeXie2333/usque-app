@@ -68,5 +68,10 @@ const kMacDesktopNl = <String, String>{
   "macos_agent_quit_failed":
       "Het opruimen kon niet worden bevestigd. Controleer Instellingen → macOS-achtergrondvoorziening. Repareer de voorziening als deze niet beschikbaar is, of herstel het netwerk als het herstel nog niet is voltooid. Probeer daarna ‘Verbreken en afsluiten’ opnieuw.",
   "macos_onboarding_permissions_body":
-      "Je kunt de achtergrondvoorziening nu installeren of later via Instellingen.",
+      "Je kunt de achtergrondvoorziening nu installeren of later via Instellingen. macOS toont osascript als Usque om beheerdersrechten vraagt.",
+  "macos_service_continue":
+      "De service is geïnstalleerd. Ga verder met de configuratie.",
+  "macos_service_checking": "Servicestatus controleren…",
+  "macos_service_working":
+      "Wachten op toestemming en controle van het resultaat…",
 };

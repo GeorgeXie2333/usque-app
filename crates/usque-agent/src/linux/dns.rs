@@ -102,6 +102,23 @@ impl GlobalDns {
         }
     }
 
+    // NetworkManager 1.52 omits empty top-level string arrays when returning
+    // GlobalDnsConfiguration. Keep the exact receipt and explicit clears on
+    // write. Only account for keys the reader actually omitted.
+    fn omit_empty_lists_like(mut self, actual: &Self) -> Self {
+        if actual.searches.is_none() && self.searches.as_ref().is_some_and(Vec::is_empty) {
+            self.searches = None;
+        }
+        if actual.options.is_none() && self.options.as_ref().is_some_and(Vec::is_empty) {
+            self.options = None;
+        }
+        self
+    }
+
+    fn wildcard_servers(&self) -> Option<&[String]> {
+        self.domains.as_ref()?.get("*")?.servers.as_deref()
+    }
+
     fn from_property(value: Value) -> io::Result<Self> {
         let decoded = unvariant(value)?;
         let config: Self = serde_json::from_value(decoded).map_err(|_| {
@@ -196,7 +213,8 @@ pub fn apply_network_manager(previous: &GlobalDns, servers: &[IpAddr]) -> io::Re
     }
     let applied = GlobalDns::for_servers(servers);
     write_global(&applied)?;
-    if read_global()? != applied {
+    let current = read_global()?;
+    if applied.omit_empty_lists_like(&current) != current {
         return Err(linux_failure::classified(
             FailureReason::Verification,
             "NetworkManager DNS apply verification failed",
@@ -206,7 +224,8 @@ pub fn apply_network_manager(previous: &GlobalDns, servers: &[IpAddr]) -> io::Re
 }
 
 pub fn inspect_network_manager(servers: &[IpAddr]) -> io::Result<bool> {
-    Ok(read_global()? == GlobalDns::for_servers(servers))
+    let current = read_global()?;
+    Ok(GlobalDns::for_servers(servers).omit_empty_lists_like(&current) == current)
 }
 
 pub fn restore_network_manager(previous: &GlobalDns, servers: &[IpAddr]) -> io::Result<()> {
@@ -217,7 +236,8 @@ pub fn restore_network_manager(previous: &GlobalDns, servers: &[IpAddr]) -> io::
         return Ok(());
     }
     write_global(&restored)?;
-    if read_global()? != restored {
+    let readback = read_global()?;
+    if restored.omit_empty_lists_like(&readback) != readback {
         return Err(linux_failure::classified(
             FailureReason::Verification,
             "NetworkManager DNS restore verification failed",
@@ -229,6 +249,21 @@ pub fn restore_network_manager(previous: &GlobalDns, servers: &[IpAddr]) -> io::
 /// Restore only fields still equal to this operation's written value. A later
 /// search/option change must not strand our wildcard server, or be overwritten.
 fn merge_restore(previous: &GlobalDns, applied: &GlobalDns, current: &GlobalDns) -> GlobalDns {
+    // An administrator can clear the entire property or replace the resolver.
+    // Missing arrays are evidence of our empty writes only while our wildcard
+    // servers are still installed. Never resurrect a cleared configuration.
+    if current == &GlobalDns::default() {
+        return current.clone();
+    }
+    let normalized;
+    let applied = if applied.wildcard_servers().is_some()
+        && applied.wildcard_servers() == current.wildcard_servers()
+    {
+        normalized = applied.clone().omit_empty_lists_like(current);
+        &normalized
+    } else {
+        applied
+    };
     let mut restored = current.clone();
     if current.searches == applied.searches {
         restored.searches.clone_from(&previous.searches);
@@ -711,6 +746,55 @@ mod tests {
                 "a{sv}", "1", "servers", "as", "1", "1.1.1.1"
             ]
         );
+    }
+
+    #[test]
+    fn network_manager_omits_empty_lists_without_dropping_dns_ownership() {
+        let applied =
+            GlobalDns::for_servers(&["198.18.0.1".parse().unwrap(), "fd00::1".parse().unwrap()]);
+        let current = GlobalDns::from_property(json!({
+            "domains":{"type":"a{sv}","data":{"*":{"type":"a{sv}","data":{
+                "servers":{"type":"as","data":["198.18.0.1","fd00::1"]}
+            }}}}
+        }))
+        .unwrap();
+        assert_eq!(applied.clone().omit_empty_lists_like(&current), current);
+        let previous = GlobalDns {
+            searches: Some(vec!["local.test".into()]),
+            options: Some(vec!["timeout:2".into()]),
+            ..GlobalDns::default()
+        };
+        assert_eq!(merge_restore(&previous, &applied, &current), previous);
+
+        let mut changed = current.clone();
+        changed.searches = Some(vec!["later.test".into()]);
+        let expected = applied.clone().omit_empty_lists_like(&changed);
+        assert_ne!(expected, changed);
+        let restored = merge_restore(&previous, &applied, &changed);
+        assert_eq!(restored.searches, changed.searches);
+        assert_eq!(restored.options, previous.options);
+        assert!(restored.domains.is_none());
+        assert_ne!(previous.omit_empty_lists_like(&current), current);
+        assert_ne!(
+            applied.omit_empty_lists_like(&GlobalDns::default()),
+            GlobalDns::default()
+        );
+    }
+
+    #[test]
+    fn omitted_arrays_do_not_restore_searches_after_external_clear_or_replacement() {
+        let previous = GlobalDns {
+            searches: Some(vec!["original.test".into()]),
+            options: Some(vec!["timeout:2".into()]),
+            ..GlobalDns::default()
+        };
+        let applied = GlobalDns::for_servers(&["198.18.0.1".parse().unwrap()]);
+        let cleared = GlobalDns::default();
+        let external =
+            GlobalDns::for_servers(&["9.9.9.9".parse().unwrap()]).omit_empty_lists_like(&cleared);
+        for current in [cleared, external] {
+            assert_eq!(merge_restore(&previous, &applied, &current), current);
+        }
     }
 
     #[test]

@@ -6,6 +6,13 @@ use crate::{ControlService, ControlServiceError};
 use std::sync::Arc;
 use usque_ipc::v1;
 
+#[cfg(all(
+    test,
+    feature = "wireguard",
+    any(windows, target_os = "linux", target_os = "macos")
+))]
+mod tests;
+
 impl ControlService {
     pub(crate) async fn cancel_proton_jobs(&self) -> Result<(), ControlServiceError> {
         #[cfg(all(
@@ -116,14 +123,16 @@ impl ControlService {
                     });
                 }
             }
-            let network = Arc::new(AccountNetworkProvider {
-                service: self.clone(),
-                selected: self.config.read().await.active_profile().map(|p| p.id),
-            });
-            let manager = self.proton_manager.clone();
             #[cfg(target_os = "macos")]
             let interactive = !matches!(request.action.as_str(), "get" | "servers")
                 && usque_platform::macos_keychain::interaction_allowed();
+            let network = Arc::new(AccountNetworkProvider {
+                service: self.clone(),
+                selected: self.config.read().await.active_profile().map(|p| p.id),
+                #[cfg(target_os = "macos")]
+                interactive,
+            });
+            let manager = self.proton_manager.clone();
             let work = move || {
                 manager.command_with_network(
                     request,
@@ -175,6 +184,8 @@ impl ControlService {
 struct AccountNetworkProvider {
     service: ControlService,
     selected: Option<uuid::Uuid>,
+    #[cfg(target_os = "macos")]
+    interactive: bool,
 }
 #[cfg(all(
     any(windows, target_os = "macos", target_os = "linux"),
@@ -187,77 +198,35 @@ impl usque_transport::proton_vpn::AccountWarpProvider for AccountNetworkProvider
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<usque_transport::warp_wireguard::Context, usque_core::chain_exit::ImportError> {
         use usque_core::proton_vpn::error;
-        let service = &self.service;
-        if cancel.is_cancelled() {
-            return Err(error("cancelled"));
-        }
-        let profile = service
-            .config
-            .read()
-            .await
-            .active_profile()
-            .ok_or_else(|| error("warp_identity_required"))?;
-        if Some(profile.id) != self.selected {
-            return Err(error("underlay_changed"));
-        }
-        let existing = service
-            .data_plane
-            .lock()
-            .await
-            .as_ref()
-            .and_then(|r| r.runtime.internal_networks())
-            .map(|(_, warp)| warp)
-            .filter(|network| {
-                matches!(
-                    network.health_snapshot(),
-                    usque_transport::RuntimeHealth::Connected { .. }
+        let prepare = async {
+            let service = &self.service;
+            // This worker can start before the launching command releases
+            // its lock. Wait cancellably and check the account at retry time.
+            #[cfg(target_os = "macos")]
+            let _lifecycle = service.mutation_lock.lock().await;
+            let profile = service
+                .config
+                .read()
+                .await
+                .active_profile()
+                .ok_or_else(|| error("warp_identity_required"))?;
+            if Some(profile.id) != self.selected {
+                return Err(error("underlay_changed"));
+            }
+            service
+                .warp_service_context(
+                    profile,
+                    crate::warp_wireguard::WarpOperation::ProtonFallback,
                 )
-            });
-        #[cfg(windows)]
-        let allow_physical = existing.is_none()
-            && crate::windows_agent::catalogue_physical_network_permitted().await;
-        #[cfg(all(target_os = "linux", not(test)))]
-        let allow_physical =
-            existing.is_none() && crate::linux_observation::disconnected_probe_safe().await;
+                .await
+                .map_err(|_| error("warp_identity_required"))
+        };
         #[cfg(target_os = "macos")]
-        let allow_physical = false;
-        #[cfg(all(target_os = "linux", test))]
-        let allow_physical = existing.is_none();
-        let identity = if existing.is_none() && allow_physical {
-            Some(
-                service
-                    .load_warp_identity(profile.id)
-                    .await
-                    .map_err(|_| error("warp_identity_required"))?,
-            )
-        } else {
-            None
-        };
-        let refresh_identity = if identity.is_some() {
-            Some(
-                service
-                    .load_warp_identity(profile.id)
-                    .await
-                    .map_err(|_| error("warp_identity_required"))?,
-            )
-        } else {
-            None
-        };
-        let refresher = refresh_identity.map(|identity| {
-            Arc::new(crate::VaultEndpointPinRefresher {
-                profile_id: profile.id,
-                vault: service.vault.clone(),
-                identity: tokio::sync::Mutex::new(identity),
-            }) as Arc<dyn usque_transport::EndpointPinRefresher>
-        });
-        Ok(usque_transport::warp_wireguard::Context {
-            profile,
-            existing,
-            identity,
-            allow_physical,
-            refresher,
-            lifecycle_lease: None,
-            protector: Arc::new(usque_transport::NoopSocketProtector),
-        })
+        let prepare = usque_platform::macos_keychain::INTERACTIVE.scope(self.interactive, prepare);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(error("cancelled")),
+            context = prepare => context,
+        }
     }
 }

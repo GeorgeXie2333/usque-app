@@ -23,7 +23,7 @@ async fn starts_all_sources_and_waits_for_late_success_to_close() {
     let started = AtomicUsize::new(0);
     let winner = run(
         vec![0, 1, 2],
-        Round::new(true),
+        Round::new(true, 0),
         |source, cancel, _| {
             started.fetch_add(1, SeqCst);
             let connection = peer(source, &closed);
@@ -62,7 +62,7 @@ async fn same_poll_tie_follows_source_order_and_closes_all_other_connections() {
     let closed = Arc::<AtomicUsize>::default();
     let winner = run(
         vec![0, 1, 2],
-        Round::new(true),
+        Round::new(true, 0),
         |source, _, _| {
             let connection = peer(source, &closed);
             Box::pin(async move { (None, Ok(connection)) })
@@ -82,7 +82,7 @@ async fn one_deadline_and_five_candidates_even_with_replacements() {
         let start = Instant::now();
         let result = run(
             (0..n).collect(),
-            Round::new(true),
+            Round::new(true, 0),
             |source, cancel, _| {
                 started.fetch_add(1, SeqCst);
                 Box::pin(async move {
@@ -120,7 +120,7 @@ async fn cleanup_failure_pin_or_lost_generation_can_veto_a_winner() {
         };
         let result = run(
             vec![0, 1],
-            Round::new(true),
+            Round::new(true, 0),
             |source, cancel, _| {
                 let alive = alive.clone();
                 let closed = closed.clone();

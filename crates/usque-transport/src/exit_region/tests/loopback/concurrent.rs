@@ -1,8 +1,8 @@
-//! Exercise the real admission boundary and target socket lifetimes with
-//! three independent loopback paths. No provider or public endpoint is used.
+//! Three independent loopback paths race for one session. The first completed
+//! migration wins. No provider or public endpoint is used.
 use super::*;
 use crate::socket::{DirectEgressLease, DirectProtocol, SocketHandle};
-use tokio::sync::{Barrier, Notify, oneshot};
+use tokio::sync::oneshot;
 use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Default)]
@@ -47,8 +47,8 @@ enum PathKind {
 }
 
 #[tokio::test]
-async fn same_identity_three_migrations_keep_only_the_first_verified_socket() {
-    let (tls, client_tls) = crate::encrypted_dns::tests::test_certificates(
+async fn the_first_of_three_migrations_wins_and_the_others_release_their_sockets() {
+    let (tls, _) = crate::encrypted_dns::tests::test_certificates(
         usque_core::DirectDnsMode::PhysicalSystem,
         "1.1.1.1",
         false,
@@ -60,8 +60,6 @@ async fn same_identity_three_migrations_keep_only_the_first_verified_socket() {
     let leases = Arc::<Leases>::default();
     let mut telemetry = ConnectionTelemetry::default();
     telemetry.region_race = true;
-    let arrived = Arc::new(Barrier::new(3));
-    let matched = Arc::<Notify>::default();
     let mut responders = Vec::new();
     let mut probes = Vec::new();
     let mut lanes = Vec::new();
@@ -74,19 +72,10 @@ async fn same_identity_three_migrations_keep_only_the_first_verified_socket() {
         probes.push(complete);
         let trace = Trace {
             tls: tls.clone(),
-            country: if index == 0 { "CA" } else { "US" },
+            country: "US",
             ipv6: false,
             served,
-            gate: Some(TraceGate {
-                arrived: arrived.clone(),
-                // Return a wrong location first, then a match on the second
-                // path. The last path must be cancelled mid-HTTPS request.
-                release: match index {
-                    0 => None,
-                    1 => Some(matched.clone()),
-                    _ => Some(Arc::default()),
-                },
-            }),
+            answer: Arc::default(),
         };
         let via = if index == 0 {
             let outer = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0))
@@ -139,12 +128,11 @@ async fn same_identity_three_migrations_keep_only_the_first_verified_socket() {
     let test = async {
         let winner = race::run(
             lanes,
-            Round::new(true),
+            Round::new(true, 0),
             |lane, cancel, deadline| {
                 let protector = leases.clone();
                 let identity = &identity;
                 let telemetry = &telemetry;
-                let matched = matched.clone();
                 Box::pin(async move {
                     let attempt = Attempt {
                         profile: &lane.profile,
@@ -162,16 +150,9 @@ async fn same_identity_three_migrations_keep_only_the_first_verified_socket() {
                             private.ip_policy = usque_core::IpPolicy::Ipv6Only;
                             private.endpoint.ipv6 = std::net::Ipv6Addr::LOCALHOST;
                             private.endpoint.port = first.port();
-                            let target = Box::pin(attempt.dial_via_preset(&private, protector))
+                            Box::pin(attempt.dial_via_preset(&private, protector))
                                 .await
-                                .unwrap();
-                            let result = Box::pin(attempt.admit(target, Some("US"))).await;
-                            assert!(matches!(
-                                &result,
-                                Err(TransportError::ExitRegion(RegionError::WrongCountry))
-                            ));
-                            matched.notify_one();
-                            result
+                                .map(|target| attempt.admit(target))
                         }
                         PathKind::Helper(prepared) => {
                             let store = CatalogueStore::new(Path::new("unused"));
@@ -180,6 +161,7 @@ async fn same_identity_three_migrations_keep_only_the_first_verified_socket() {
                                 store: &store,
                                 manual: Some(&prepared),
                                 candidates: None,
+                                wrong: Default::default(),
                             };
                             Box::pin(attempt.run(&mut selection)).await
                         }
@@ -198,16 +180,14 @@ async fn same_identity_three_migrations_keep_only_the_first_verified_socket() {
             1,
             "a losing or temporary path still owns a socket"
         );
-        assert!(probes[0].try_recv().is_ok());
-        assert!(probes[1].try_recv().is_ok());
-        assert!(probes[2].try_recv().is_err());
+        // The race asks nobody where a carrier leaves.
+        for probe in &mut probes {
+            assert!(probe.try_recv().is_err());
+        }
         winner.shutdown().await;
         assert_eq!(leases.live(), 0);
     };
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        crate::internal_network::FIXTURE_HTTPS_TLS.scope(client_tls, Box::pin(test)),
-    )
-    .await
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), Box::pin(test))
+        .await
+        .unwrap();
 }

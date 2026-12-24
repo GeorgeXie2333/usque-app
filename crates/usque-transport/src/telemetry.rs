@@ -261,7 +261,7 @@ impl ConnectionAttemptTelemetry {
 /// credentials or accounts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegionProgress {
-    /// A round is choosing and verifying a helper.
+    /// A round is looking for a helper that can open the connection.
     pub searching: bool,
     /// Smart target. Empty for a manual helper.
     pub target_country: String,
@@ -272,7 +272,8 @@ pub struct RegionProgress {
     pub deadline_unix_ms: u64,
     /// `ipv6`, `proton`, `vpngate`, `openvpn`, `wireguard` or `socks5`.
     pub sources: Vec<&'static str>,
-    /// The WARP exit country from the latest successful path check, if any.
+    /// The WARP exit country Cloudflare reported for the running session.
+    /// Empty until the lookup that follows admission answers.
     pub verified_country: String,
     /// The kind of source whose helper was admitted.
     pub source: &'static str,
@@ -379,6 +380,7 @@ impl ConnectionTelemetry {
     pub(crate) fn begin_region_round(
         &self,
         target_country: Option<&str>,
+        used_attempts: usize,
         max_attempts: usize,
         expires: tokio::time::Instant,
         sources: Vec<&'static str>,
@@ -392,7 +394,8 @@ impl ConnectionTelemetry {
             *region = Some(RegionProgress {
                 searching: true,
                 target_country: target_country.unwrap_or_default().to_owned(),
-                attempts: 0,
+                // Helpers that led to another country count towards the limit.
+                attempts: u32::try_from(used_attempts).unwrap_or(u32::MAX),
                 max_attempts: u32::try_from(max_attempts).unwrap_or(u32::MAX),
                 deadline_unix_ms: deadline,
                 sources,
@@ -418,27 +421,25 @@ impl ConnectionTelemetry {
         });
     }
 
-    /// Ends the round. Only an admitted carrier reports its observation.
-    pub(crate) fn finish_region_round(&self, admitted: Option<(Option<&str>, &'static str)>) {
+    /// Ends the round, naming the kind of source that opened the carrier.
+    pub(crate) fn finish_region_round(&self, admitted: Option<&'static str>) {
         self.update_region(|region| {
             if let Some(region) = region {
                 region.searching = false;
-                if let Some((country, source)) = admitted {
-                    region.verified_country = country.unwrap_or_default().to_owned();
+                if let Some(source) = admitted {
                     region.source = source;
                 }
             }
         });
     }
 
-    /// Called only after a promoted path passes its generation and WARP checks.
-    /// Smart pins its country. A manual helper's setup location is independent
-    /// of the current public exit, whose new trace may omit the country.
-    pub(crate) fn update_migrated_exit(&self, country: Option<String>) {
+    /// The exit of the running carrier. A round that has started since then
+    /// is building another one.
+    pub(crate) fn set_region_exit(&self, country: Option<String>) {
         self.update_region(|status| {
             if let Some(region) = status
                 .as_mut()
-                .filter(|r| !r.searching && r.target_country.is_empty() && !r.source.is_empty())
+                .filter(|r| !r.searching && !r.source.is_empty())
             {
                 region.verified_country = country.unwrap_or_default();
             }
@@ -779,7 +780,7 @@ mod tests {
         telemetry.attach_region_sink(sink);
         let clone = telemetry.clone();
         let expires = tokio::time::Instant::now() + Duration::from_secs(120);
-        clone.begin_region_round(Some("JP"), 5, expires, Vec::new());
+        clone.begin_region_round(Some("JP"), 0, 5, expires, Vec::new());
         assert!(updates.has_changed().unwrap());
         let started = updates.borrow_and_update().clone().unwrap();
         assert!(started.searching);
@@ -795,7 +796,11 @@ mod tests {
             telemetry.region_attempt_started();
         }
         assert_eq!(updates.borrow_and_update().as_ref().unwrap().attempts, 5);
-        telemetry.finish_region_round(Some((Some("JP"), "proton")));
+        telemetry.finish_region_round(Some("proton"));
+        let opened = updates.borrow_and_update().clone().unwrap();
+        // The session runs before its exit is known.
+        assert!(!opened.searching && opened.verified_country.is_empty());
+        telemetry.set_region_exit(Some("JP".into()));
         let finished = updates.borrow_and_update().clone().unwrap();
         assert!(!finished.searching);
         assert_eq!(finished.verified_country, "JP");
@@ -807,7 +812,7 @@ mod tests {
         assert!(!updates.has_changed().unwrap());
         assert_eq!(telemetry.region_progress(), Some(finished.clone()));
         // A recovery round starts over without the previous observation.
-        telemetry.begin_region_round(None, 2, expires, vec!["socks5"]);
+        telemetry.begin_region_round(None, 0, 2, expires, vec!["socks5"]);
         let manual = updates.borrow_and_update().clone().unwrap();
         assert!(manual.searching && manual.target_country.is_empty());
         assert!(manual.verified_country.is_empty() && manual.source.is_empty());
@@ -816,19 +821,20 @@ mod tests {
         assert!(!failed.searching && failed.verified_country.is_empty());
         // The regional underlay never reports to the owner.
         let private = telemetry.for_region_underlay(CancellationToken::new());
-        private.begin_region_round(Some("US"), 5, expires, Vec::new());
+        private.begin_region_round(Some("US"), 0, 5, expires, Vec::new());
         assert!(!updates.has_changed().unwrap());
     }
 
     #[test]
-    fn migrated_manual_exit_replaces_or_clears_location_without_changing_helper() {
+    fn the_running_exit_replaces_or_clears_its_country_without_changing_the_helper() {
         let telemetry = ConnectionTelemetry::default();
         let (sink, updates) = tokio::sync::watch::channel(None);
         telemetry.attach_region_sink(sink);
         let expires = tokio::time::Instant::now() + Duration::from_secs(120);
         telemetry.set_helper_country(Some("DE".into()));
-        telemetry.begin_region_round(None, 2, expires, vec!["socks5"]);
-        telemetry.update_migrated_exit(Some("CA".into()));
+        telemetry.begin_region_round(None, 0, 2, expires, vec!["socks5"]);
+        // A late answer about the carrier being replaced.
+        telemetry.set_region_exit(Some("CA".into()));
         assert!(
             updates
                 .borrow()
@@ -837,10 +843,10 @@ mod tests {
                 .verified_country
                 .is_empty()
         );
-        telemetry.finish_region_round(Some((Some("JP"), "socks5")));
-        telemetry.update_migrated_exit(Some("CA".into()));
+        telemetry.finish_region_round(Some("socks5"));
+        telemetry.set_region_exit(Some("CA".into()));
         assert_eq!(updates.borrow().as_ref().unwrap().verified_country, "CA");
-        telemetry.update_migrated_exit(None);
+        telemetry.set_region_exit(None);
         assert!(
             updates
                 .borrow()
@@ -852,9 +858,12 @@ mod tests {
         assert_eq!(updates.borrow().as_ref().unwrap().source, "socks5");
         assert_eq!(telemetry.helper_country().as_deref(), Some("DE"));
 
-        telemetry.begin_region_round(Some("JP"), 5, expires, vec!["proton"]);
-        telemetry.finish_region_round(Some((Some("JP"), "proton")));
-        telemetry.update_migrated_exit(None);
+        // Two helpers already led to another country.
+        telemetry.begin_region_round(Some("JP"), 2, 5, expires, vec!["proton"]);
+        telemetry.region_attempt_started();
+        assert_eq!(updates.borrow().as_ref().unwrap().attempts, 3);
+        telemetry.finish_region_round(Some("proton"));
+        telemetry.set_region_exit(Some("JP".into()));
         assert_eq!(updates.borrow().as_ref().unwrap().verified_country, "JP");
         let (next_sink, next) = tokio::sync::watch::channel(None);
         telemetry.attach_region_sink(next_sink);

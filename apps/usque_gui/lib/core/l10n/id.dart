@@ -11,12 +11,12 @@ const Map<String, String> kIdCatalog = <String, String>{
   'zt_private_help':
       'Untuk akun ini, masukkan satu CIDR privat atau akhiran domain dan IP DNS privat per baris. Kosongkan untuk menonaktifkan. Tidak ada percobaan ulang lewat DNS publik.',
   'zt_private_requires':
-      'Memerlukan VPN, CONNECT-IP, Kill Switch, dan DNS terowongan tanpa rantai proksi.',
+      'Memerlukan VPN, CONNECT-IP, dan Kill Switch. DNS dan DNS proksi harus melalui terowongan. Matikan proksi berantai.',
   'zt_mesh_status': 'IP perangkat · Akses Cloudflare Mesh belum diverifikasi',
   'warp_exit_ip': 'Versi IP keluar WARP',
   'dual_stack': 'Dual stack (IPv4 dan IPv6)',
   'warp_exit_ip_hint':
-      'Hanya berlaku untuk jalur keluar WARP. Preferensi endpoint, koneksi langsung, dan jalur keluar rantai proksi tetap sama.',
+      'Hanya berlaku untuk pintu keluar WARP. Preferensi endpoint, koneksi langsung, dan pintu keluar proksi berantai tetap sama.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Opsional',
   'warp_dns_plain': 'DNS biasa',
@@ -35,6 +35,8 @@ const Map<String, String> kIdCatalog = <String, String>{
   'disable_quic_unsupported':
       'Pemblokiran QUIC saat ini tidak tersedia. Mulai ulang Usque; jika masih tidak tersedia, periksa pembaruan di Pengaturan.',
   'technical_details': 'Detail teknis',
+  'diag_skip_unobserved':
+      'Data yang diperlukan untuk pemeriksaan ini tidak tersedia dalam sesi ini.',
   'diag_skip_disconnected': 'Hubungkan untuk menjalankan pemeriksaan ini.',
   'diag_skip_disabled': 'Fitur ini dinonaktifkan.',
   'diag_skip_unsupported': 'Pemeriksaan ini tidak tersedia di perangkat ini.',
@@ -56,6 +58,8 @@ const Map<String, String> kIdCatalog = <String, String>{
   'tray_connect_profile': 'Sambungkan akun saat ini',
   'tray_disconnect_profile': 'Putuskan akun saat ini',
   'tray_disconnect_exit': 'Putuskan dan keluar',
+  'notice_session_ended':
+      'Kontak Usque dengan proses latar belakang terputus dan koneksi berakhir. Pilih Sambungkan untuk mencoba lagi.',
   'notice_connection_interrupted':
       'Koneksi terputus. Usque sedang mencoba memulihkannya.',
   'notice_connection_failed':
@@ -481,6 +485,8 @@ const Map<String, String> kIdCatalog = <String, String>{
   'diag_summary_passed': 'Lulus {count}',
   'diag_summary_warnings': 'Peringatan {count}',
   'diag_summary_failed': 'Gagal {count}',
+  'diag_physical_inferred':
+      'Usque menyimpulkan adanya jalur jaringan dari koneksi saat ini. Antarmuka fisik tidak diperiksa langsung. Jika koneksi berfungsi, tidak perlu tindakan.',
   'diag_summary_skipped': 'Dilewati {count}',
   'diag_check_results': 'Hasil pemeriksaan',
   'diag_check_results_empty': 'Mulai diagnostik untuk memeriksa koneksi Anda.',
@@ -733,6 +739,7 @@ const Map<String, String> kIdCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Hapus sumber daya Cloudflare yang dibuat untuk host ini? Jika Anda hanya berhenti berbagi, sumber daya akan tetap ada.",
   'tunnelFailed': "Tidak dapat berbagi. Periksa pengaturan dan jaringan.",
+  'tunnelInvalid': 'Periksa kolom wajib dan formatnya.',
   'tunnelSecret':
       "Disimpan di brankas kredensial sistem. Kosongkan untuk menggunakan kembali.",
   'tunnelTemporary': "Digunakan sekali dan tidak disimpan.",
@@ -751,8 +758,7 @@ const Map<String, String> kIdCatalog = <String, String>{
   'tunnelOffline': "Simpan tanpa memulai",
   'tunnelDelete': "Hapus host",
   'tunnelDeleteWarn': "Hapus host dan token tersimpan dari perangkat ini?",
-  'tunnelAddress': "Nama host persis",
-  'tunnelName': "Nama host",
-  'tunnelChecked': "Komponen terverifikasi",
+  'tunnelAddress': 'Nama host publik',
+  'tunnelName': 'Nama',
   'tunnelUnknown': "Tidak tersedia di versi Usque ini",
 };
