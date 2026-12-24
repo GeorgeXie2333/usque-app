@@ -8,8 +8,8 @@ use usque_core::vpngate::*;
 mod epoch_tests;
 use usque_ipc::v1;
 use usque_transport::{
-    DataPlaneRuntime, GeoDirectPolicy, InternalNetwork, MasqueTlsIdentity, NoopSocketProtector,
-    RuntimeHealth,
+    CountrySelection, DataPlaneRuntime, GateSelection, GeoDirectPolicy, InternalNetwork,
+    MasqueTlsIdentity, NoopSocketProtector, RuntimeHealth,
 };
 
 pub(crate) struct FetchTask {
@@ -17,8 +17,95 @@ pub(crate) struct FetchTask {
     cancellation: CancellationToken,
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn linux_gate_error(reason: GateFailure, underlay: RuntimeHealth) -> ControlServiceError {
+    use usque_transport::TransportError;
+    // A closed OpenVPN transport may be the consequence of a terminal WARP
+    // failure. Preserve it before stopping the chain discards its monitor.
+    if reason.retryable()
+        && let RuntimeHealth::Failed { failure, .. } = underlay
+    {
+        let error =
+            ControlServiceError::Transport(TransportError::UnderlayFailure(Box::new(failure)));
+        if !crate::continuous_connection::retry_network_error(&error) {
+            return error;
+        }
+    }
+    ControlServiceError::Transport(TransportError::VpnGate(reason))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_gate_recovery_allowed(
+    profile: &usque_core::Profile,
+    state: &usque_core::ConnectionSnapshot,
+    failure: Option<GateFailure>,
+) -> bool {
+    profile.frontends.tunnel
+        && profile.kill_switch
+        && profile.vpn_gate.enabled
+        && profile.chain_enabled()
+        && profile.custom_chain().is_none()
+        && state.phase == usque_core::ConnectionPhase::Reconnecting
+        && state.kill_switch_state == usque_core::KillSwitchState::Active
+        && failure.is_some_and(GateFailure::retryable)
+}
+
+/// Nodes that connect and drop again belong to one round. A full round of them
+/// ends the connection exactly like a round in which no node connected.
+#[derive(Default)]
+pub(crate) struct NodeSwitches {
+    last: Option<std::time::Instant>,
+    count: usize,
+}
+impl NodeSwitches {
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .last
+            .is_none_or(|last| now.duration_since(last) >= country::ROUND_INTERVAL)
+        {
+            self.count = 0;
+        }
+        self.last = Some(now);
+        self.count += 1;
+        self.count <= country::MAX_ATTEMPTS
+    }
+}
+
+impl crate::ActiveDataPlane {
+    /// The node of a VPN Gate country is gone while WARP still works, so
+    /// another node can take over inside this session. macOS abandons its
+    /// packet session together with the node and keeps its own recovery.
+    /// Linux can only replace a system VPN behind a guard that blocks the
+    /// whole device until a node connects. Without the Kill Switch nobody asked
+    /// for that, so the session ends and ordinary networking returns.
+    pub(crate) fn lost_country_node(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.runtime.is_vpn() && !self.profile.kill_switch {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if self.runtime.is_vpn() {
+            return false;
+        }
+        if self.profile.vpn_gate.country.is_none()
+            || !self.profile.chain_enabled()
+            || self.profile.custom_chain().is_some()
+            || self.runtime.failure_retained()
+        {
+            return false;
+        }
+        let status = self.runtime.gate_status();
+        status.stage == GateStage::Error
+            && status.failure == Some(GateFailure::Transport)
+            && status.failure_source == Some(GateFailureSource::ProxyNode)
+    }
+}
+
 impl ControlService {
-    pub(crate) fn reset_proton_selection(&self) {
+    /// A new user connection picks its exit again instead of returning to the
+    /// node or server its predecessor used.
+    pub(crate) fn reset_exit_affinity(&self) {
+        self.gate_history.begin_connection();
         // Replace the shared handle: an old cancelled worker cannot overwrite
         // affinity belonging to the next user connection.
         *self
@@ -46,6 +133,9 @@ impl ControlService {
             async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut switches = NodeSwitches::default();
+                #[cfg(target_os = "linux")]
+                let mut retained_generation = None;
                 loop {
                     tick.tick().await;
                     let Some(inner) = weak.upgrade() else {
@@ -55,11 +145,77 @@ impl ControlService {
                     let Ok(_mutation) = service.mutation_lock.clone().try_lock_owned() else {
                         continue;
                     };
+                    service.replace_lost_country_node(&mut switches).await;
+                    #[cfg(target_os = "linux")]
+                    if let Ok(failed) = service.stop_failed_gate_locked().await
+                        && let Some(generation) = failed.or(retained_generation.take())
+                    {
+                        retained_generation = service.resume_linux_gate(generation).await;
+                    }
+                    #[cfg(not(target_os = "linux"))]
                     let _ = service.stop_failed_gate_locked().await;
+                    #[cfg(target_os = "macos")]
+                    service.resume_lost_macos_network().await;
                 }
             },
         )));
     }
+    /// Called with lifecycle ownership. Switch an established session to the
+    /// next node of its country the way a user would switch nodes: the final
+    /// exit stays blocked until a node is admitted, and a failed replacement
+    /// has already stopped the chain when this returns. Everything that is not
+    /// eligible is left to the caller's normal failure path.
+    pub(crate) async fn replace_lost_country_node(&self, switches: &mut NodeSwitches) {
+        let cancel = self.gate_startup_cancel.lock().await.clone();
+        // A user stop cancels this signal before it waits for the lifecycle.
+        if cancel.is_cancelled() {
+            return;
+        }
+        let Some(profile) = self
+            .data_plane
+            .lock()
+            .await
+            .as_ref()
+            .filter(|active| active.lost_country_node())
+            .map(|active| active.profile.clone())
+        else {
+            return;
+        };
+        // The Linux guard has an owner that keeps retrying until it succeeds.
+        // It selects the next node itself through the shared node history.
+        #[cfg(target_os = "linux")]
+        if profile.frontends.tunnel
+            && profile.kill_switch
+            && self
+                .continuous_connection
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|session| session.established_for(profile.id).is_some())
+        {
+            return;
+        }
+        if !switches.admit(std::time::Instant::now()) {
+            return;
+        }
+        if self
+            .hot_replace_gate_with_cancellation(&profile, &cancel)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        self.apply_hot_profile_state(&profile).await;
+        let generation = self
+            .data_plane
+            .lock()
+            .await
+            .as_ref()
+            .map(|active| active.session_generation);
+        self.publish_settings_runtime(Some(profile), generation)
+            .await;
+    }
+
     /// Called with lifecycle ownership. Preserve the selected target and error,
     /// but release the entire failed session through the usual disconnect path.
     pub(crate) async fn stop_gate_connection_locked(
@@ -120,22 +276,84 @@ impl ControlService {
         Ok(())
     }
 
-    pub(crate) async fn stop_failed_gate_locked(&self) -> Result<(), ControlServiceError> {
-        let status = self
+    pub(crate) async fn stop_failed_gate_locked(&self) -> Result<Option<u64>, ControlServiceError> {
+        let failed = self
             .data_plane
             .lock()
             .await
             .as_ref()
             .filter(|active| !active.runtime.failure_retained())
-            .map(|active| active.runtime.gate_status())
-            .filter(|status| status.stage == GateStage::Error);
-        if let Some(status) = status {
-            let error = ControlServiceError::Transport(usque_transport::TransportError::VpnGate(
-                status.failure.unwrap_or(GateFailure::Transport),
-            ));
+            .and_then(|active| {
+                let status = active.runtime.gate_status();
+                if status.stage != GateStage::Error {
+                    return None;
+                }
+                let reason = status.failure.unwrap_or(GateFailure::Transport);
+                #[cfg(target_os = "linux")]
+                if active.profile.vpn_gate.enabled
+                    && let crate::ActiveRuntime::Vpn(vpn) = &active.runtime
+                {
+                    let cause = linux_gate_error(reason, vpn.underlay_monitor().health());
+                    return Some((active.session_generation, status, cause));
+                }
+                let cause = ControlServiceError::Transport(
+                    usque_transport::TransportError::VpnGate(reason),
+                );
+                Some((active.session_generation, status, cause))
+            });
+        if let Some((generation, status, error)) = failed {
             self.stop_gate_connection_locked(status, &error).await?;
+            return Ok(
+                crate::continuous_connection::retry_network_error(&error).then_some(generation)
+            );
         }
-        Ok(())
+        Ok(None)
+    }
+
+    // The initial continuous worker has finished and the failed chain has
+    // stopped both hops. Only its still-owned guard can start a new attempt.
+    // Reuse the applied profile, never a newer draft or a different account.
+    #[cfg(target_os = "linux")]
+    async fn resume_linux_gate(&self, generation: u64) -> Option<u64> {
+        let target = {
+            let active = self.data_plane.lock().await;
+            let active = active.as_ref()?;
+            if active.session_generation != generation
+                || !matches!(active.runtime, crate::ActiveRuntime::Vpn(_))
+                || !active.runtime.failure_retained()
+            {
+                return None;
+            }
+            active.profile.clone()
+        };
+        let cancel = self
+            .continuous_connection
+            .lock()
+            .await
+            .as_ref()?
+            .established_for(target.id)?;
+        {
+            let state = self.state.lock().await;
+            let failure = self.gate_status.borrow().failure;
+            if !linux_gate_recovery_allowed(&target, state.snapshot(), failure) {
+                return None;
+            }
+        }
+        if let Err(error) = self.reconnect_protected_chain(&target, &cancel, true).await {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            self.mark_connection_error(&error).await;
+            if crate::continuous_connection::retry_network_error(&error) {
+                return self
+                    .data_plane
+                    .lock()
+                    .await
+                    .as_ref()
+                    .map(|active| active.session_generation);
+            }
+        }
+        None
     }
 
     pub(crate) async fn accept_gate_runtime(
@@ -194,7 +412,7 @@ impl ControlService {
             // Linux keeps the immutable bootstrap policy through chain changes.
             // Its durable replacement guard also covers enabling/disabling a
             // chain or changing the final DNS mode without an unprotected gap.
-            if Box::pin(self.reconnect_protected_chain(profile, startup_cancel))
+            if Box::pin(self.reconnect_protected_chain(profile, startup_cancel, false))
                 .await?
                 .is_some()
             {
@@ -225,6 +443,7 @@ impl ControlService {
             match &mut active.runtime {
                 #[cfg(target_os = "macos")]
                 crate::active_runtime::ActiveRuntime::MacVpn(runtime) => {
+                    let selected = crate::macos_runtime::provider_node(selected)?;
                     let identity = self.load_warp_identity(profile.id).await?;
                     runtime
                         .replace(profile, &identity, selected, startup_cancel)
@@ -267,10 +486,14 @@ impl ControlService {
                 crate::active_runtime::ActiveRuntime::Vpn(runtime) => runtime
                     .replace_gate(
                         profile,
-                        selected,
                         policy,
-                        self.gate_status.clone(),
-                        startup_cancel,
+                        usque_transport::VpnGateStart {
+                            selected,
+                            continuous: self.continuous_enabled().await,
+                            status: Some(self.gate_status.clone()),
+                            cancellation: startup_cancel.clone(),
+                            ..Default::default()
+                        },
                     )
                     .await
                     .map_err(crate::map_windows_vpn_error),
@@ -298,6 +521,17 @@ impl ControlService {
                     .map_err(crate::macos_agent_runtime::map_error),
                 #[cfg(test)]
                 crate::active_runtime::ActiveRuntime::Harness(runtime) => {
+                    if runtime.hold_gate_replace {
+                        startup_cancel.cancelled().await;
+                        return Err(ControlServiceError::Transport(
+                            usque_transport::TransportError::TunnelClosed,
+                        ));
+                    }
+                    if let Some(reason) = runtime.fail_gate_replace {
+                        return Err(ControlServiceError::Transport(
+                            usque_transport::TransportError::VpnGate(reason),
+                        ));
+                    }
                     runtime.replace_gate(profile);
                     self.gate_status.send_replace(runtime.gate_status.clone());
                     Ok(())
@@ -553,87 +787,8 @@ impl ControlService {
             .await
             .active_profile()
             .ok_or_else(|| error(DirectoryError::Unavailable))?;
-        #[allow(unused_mut)]
-        let mut networks = self
-            .data_plane
-            .lock()
-            .await
-            .as_ref()
-            .and_then(|active| active.runtime.internal_networks());
-        #[cfg(target_os = "macos")]
-        let retained_provider = self.macos_reserved.lock().await.is_some()
-            || self
-                .data_plane
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|active| active.runtime.is_vpn());
-        #[cfg(target_os = "macos")]
-        let cached_node = {
-            let cached_node = if let Some(request) = &node_request {
-                let store = CatalogueStore::new(&self.cache_dir);
-                let selection = request.selection();
-                tokio::task::spawn_blocking(move || {
-                    store.load_selection(&selection).is_ok()
-                        || store
-                            .load()
-                            .ok()
-                            .flatten()
-                            .is_some_and(|(catalogue, _, _)| catalogue.prepare(&selection).is_ok())
-                })
-                .await
-                .map_err(|_| error(DirectoryError::CacheIo))?
-            } else {
-                false
-            };
-            // Local preparation/favorites remain usable during recovery. A
-            // cache race must fail offline rather than start any new session.
-            if cached_node {
-                networks = None;
-            }
-            if !cached_node {
-                // A download must not start another WARP session while the
-                // previous output owns an unfinished proxy transaction.
-                self.await_disconnect_cleanup().await?;
-                if let Some(pending) = *self.macos_proxy_recovery_error.lock().await {
-                    return Err(ControlServiceError::MacSystemProxy(pending));
-                }
-                admit_catalogue_warp(
-                    networks
-                        .as_ref()
-                        .map(|(network, warp)| (network.health_snapshot(), warp.health_snapshot())),
-                    retained_provider,
-                )?;
-            }
-            cached_node
-        };
-        #[cfg(windows)]
-        let allow_physical = networks.is_none()
-            && crate::windows_agent::catalogue_physical_network_permitted().await;
-        // A retained Linux guard drops unauthorized physical traffic.
-        #[cfg(all(target_os = "linux", not(test)))]
-        let allow_physical =
-            networks.is_none() && crate::linux_observation::disconnected_probe_safe().await;
-        #[cfg(target_os = "macos")]
-        let allow_physical = false;
-        #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(test)))))]
-        let allow_physical = networks.is_none();
-        // Bootstrap WARP and direct directory access are separate decisions.
-        // macOS may create a temporary, authenticated, listener-free WARP
-        // session without admitting a physical-network catalogue request.
-        #[cfg(target_os = "macos")]
-        let allow_warp_bootstrap = !cached_node && networks.is_none() && !retained_provider;
-        #[cfg(not(target_os = "macos"))]
-        let allow_warp_bootstrap = allow_physical;
-        let primary: Arc<dyn CatalogueHttp> = match &networks {
-            Some((network, _))
-                if matches!(network.health_snapshot(), RuntimeHealth::Connected { .. }) =>
-            {
-                Arc::new(network.clone())
-            }
-            _ if allow_physical => Arc::new(DirectCatalogueHttp::new().map_err(error)?),
-            _ => Arc::new(UnavailableHttp),
-        };
+        let route = self.gate_download_route(node_request.as_ref()).await?;
+        let primary = route.primary()?;
         let service = self.clone();
         let cancellation = CancellationToken::new();
         let parent = cancellation.clone();
@@ -647,8 +802,7 @@ impl ControlService {
                 let source = WarpSource {
                     service: service.clone(),
                     profile,
-                    existing: networks.map(|(_, warp)| warp),
-                    allow_warp_bootstrap,
+                    route,
                 };
                 if let Some(request) = node_request {
                     let _ = service
@@ -666,6 +820,48 @@ impl ControlService {
         Ok(())
     }
 
+    /// The caller holds the lifecycle lock through the entire download. Both
+    /// directory refreshes and lazy configuration downloads use this decision.
+    async fn gate_download_route(
+        &self,
+        _node_request: Option<&NodeRequest>,
+    ) -> Result<CatalogueRoute, ControlServiceError> {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(request) = _node_request {
+                let store = CatalogueStore::new(&self.cache_dir);
+                let selection = request.selection();
+                let cached = tokio::task::spawn_blocking(move || {
+                    store.load_selection(&selection).is_ok()
+                        || store
+                            .load()
+                            .ok()
+                            .flatten()
+                            .is_some_and(|(catalogue, _, _)| catalogue.prepare(&selection).is_ok())
+                })
+                .await
+                .map_err(|_| error(DirectoryError::CacheIo))?;
+                // Recovery must not prevent local work. If the cached node
+                // disappears, this job still has no network permissions.
+                if cached {
+                    return Ok(CatalogueRoute::LocalOnly);
+                }
+            }
+        }
+        if let Some((exit, warp)) = self.service_networks().await? {
+            // A reconnecting exit can still have a usable WARP underlay.
+            return Ok(CatalogueRoute::Session {
+                exit: matches!(exit.health_snapshot(), RuntimeHealth::Connected { .. })
+                    .then(|| Arc::new(exit) as Arc<dyn CatalogueHttp>),
+                warp: Arc::new(warp),
+            });
+        }
+        if !self.disconnected_service_egress().await? {
+            return Ok(CatalogueRoute::LocalOnly);
+        }
+        Ok(CatalogueRoute::DirectThenWarp)
+    }
+
     pub(crate) fn bind_region_identity(
         &self,
         mut identity: MasqueTlsIdentity,
@@ -673,7 +869,7 @@ impl ControlService {
     ) -> Result<MasqueTlsIdentity, ControlServiceError> {
         let manual = profile
             .manual_region_helper()
-            .map(|helper| self.prepare_gate_selection(&helper))
+            .map(|helper| self.prepare_gate_node(&helper))
             .transpose()?
             .flatten();
         identity
@@ -689,7 +885,30 @@ impl ControlService {
         Ok(identity)
     }
 
+    /// A country resolves to a node only after WARP is up, so it is prepared
+    /// without reading the directory.
     pub(crate) fn prepare_gate_selection(
+        &self,
+        profile: &usque_core::Profile,
+    ) -> Result<Option<GateSelection>, ControlServiceError> {
+        if profile.chain_enabled()
+            && profile.custom_chain().is_none()
+            && let Some(country) = &profile.vpn_gate.country
+        {
+            return Ok(Some(GateSelection::Country(Box::new(CountrySelection {
+                target: country::CountryTarget {
+                    country: country.clone(),
+                    data_plane: profile.data_plane,
+                    history: self.gate_history.clone(),
+                },
+                store: CatalogueStore::new(&self.cache_dir),
+            }))));
+        }
+        Ok(self.prepare_gate_node(profile)?.map(Into::into))
+    }
+
+    /// One exit with its configuration and credentials.
+    pub(crate) fn prepare_gate_node(
         &self,
         profile: &usque_core::Profile,
     ) -> Result<Option<(ServerSummary, PreparedProfile)>, ControlServiceError> {
@@ -767,24 +986,24 @@ impl ControlService {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn admit_catalogue_warp(
-    networks: Option<(RuntimeHealth, RuntimeHealth)>,
-    retained_provider: bool,
-) -> Result<(), ControlServiceError> {
-    // A reconnecting final exit must not hide the already connected WARP
-    // control handle used by WarpSource.existing. The primary exit is checked
-    // independently below. A missing runtime may bootstrap an isolated WARP
-    // session only when no retained provider owns network protection. Neither
-    // decision authorizes a physical-network catalogue request.
-    if networks
-        .as_ref()
-        .is_some_and(|(_, warp)| matches!(warp, RuntimeHealth::Connected { .. }))
-        || (networks.is_none() && !retained_provider)
-    {
-        Ok(())
-    } else {
-        Err(ControlServiceError::MacWarpConnectionRequired)
+enum CatalogueRoute {
+    LocalOnly,
+    DirectThenWarp,
+    Session {
+        exit: Option<Arc<dyn CatalogueHttp>>,
+        warp: Arc<dyn CatalogueHttp>,
+    },
+}
+
+impl CatalogueRoute {
+    fn primary(&self) -> Result<Arc<dyn CatalogueHttp>, ControlServiceError> {
+        match self {
+            Self::Session {
+                exit: Some(exit), ..
+            } => Ok(exit.clone()),
+            Self::DirectThenWarp => Ok(Arc::new(DirectCatalogueHttp::new().map_err(error)?)),
+            Self::Session { exit: None, .. } | Self::LocalOnly => Ok(Arc::new(UnavailableHttp)),
+        }
     }
 }
 
@@ -798,8 +1017,7 @@ impl CatalogueHttp for UnavailableHttp {
 struct WarpSource {
     service: ControlService,
     profile: usque_core::Profile,
-    existing: Option<InternalNetwork>,
-    allow_warp_bootstrap: bool,
+    route: CatalogueRoute,
 }
 #[async_trait::async_trait]
 impl WarpCatalogueSource for WarpSource {
@@ -807,11 +1025,10 @@ impl WarpCatalogueSource for WarpSource {
         &self,
         cancel: &CancellationToken,
     ) -> Result<Arc<dyn CatalogueHttp>, DirectoryError> {
-        if let Some(existing) = &self.existing {
-            return Ok(Arc::new(existing.clone()));
-        }
-        if !self.allow_warp_bootstrap {
-            return Err(DirectoryError::Unavailable);
+        match &self.route {
+            CatalogueRoute::Session { warp, .. } => return Ok(warp.clone()),
+            CatalogueRoute::LocalOnly => return Err(DirectoryError::Unavailable),
+            CatalogueRoute::DirectThenWarp => {}
         }
         if cancel.is_cancelled() {
             return Err(DirectoryError::Cancelled);
@@ -923,6 +1140,7 @@ pub(crate) fn settings_from_proto(
                 config_sha256: value.config_sha256,
             })
         },
+        country: (!value.country_code.is_empty()).then_some(value.country_code),
     };
     settings.validate().map_err(error)?;
     Ok(settings)
@@ -940,6 +1158,7 @@ pub(crate) fn settings_to_proto(value: &VpnGateSettings) -> v1::VpnGateSettings 
             .as_ref()
             .map(|s| s.config_sha256.clone())
             .unwrap_or_default(),
+        country_code: value.country.clone().unwrap_or_default(),
     }
 }
 fn probe_to_proto(probe: &VpnProbeResult) -> v1::VpnGateProbeResult {

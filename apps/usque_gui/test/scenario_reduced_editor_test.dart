@@ -483,6 +483,44 @@ void main() {
     },
   );
 
+  testWidgets('an exit without support for the shared DNS choice says so', (
+    tester,
+  ) async {
+    final engine = _ManagementEngine();
+    engine.storedProfiles[0] = engine.storedProfiles[0].copyWith(
+      proxy: const ProxySettings(dnsMode: ProxyDnsMode.edgeResolved),
+      chainExit: const ChainExitSettings(
+        enabled: true,
+        source: ChainSource.httpProxy,
+        profileId: 'proxy-a',
+        revision: 'r1',
+      ),
+    );
+    final app = await _openEditor(tester, engine);
+    final warning = find.byKey(const ValueKey('scenario-exit-dns'));
+    // A new scene uses the default exit, which cannot keep that DNS mode.
+    expect(warning, findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('scenario-chain-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('scenario-chain-settings')));
+    await tester.pumpAndSettle();
+    final page = tester.widget<ChainProxyScreen>(find.byType(ChainProxyScreen));
+    page.onDraftSelected!(
+      page.draftProfile!.copyWith(
+        chainExit: const ChainExitSettings(
+          enabled: true,
+          source: ChainSource.httpProxy,
+          profileId: 'proxy-a',
+          revision: 'r1',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(warning, findsNothing);
+    expect(app.activeProfile.proxy.dnsMode, ProxyDnsMode.edgeResolved);
+    expect(engine.networkWrites, 0);
+  });
+
   testWidgets(
     'returning from account management keeps the parent draft and system back still guards it',
     (tester) async {

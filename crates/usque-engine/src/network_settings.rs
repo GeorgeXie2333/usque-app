@@ -11,6 +11,8 @@ use crate::{
 };
 
 const SYSTEM_PROXY_EXECUTOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const RUNTIME_CONFIRMATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const RUNTIME_PENDING: &str = "NETWORK_SETTINGS_RUNTIME_PENDING";
 
 /// One bounded executor and one latest, session-scoped system-proxy intent.
 /// Other saved settings never enter this queue.
@@ -153,6 +155,7 @@ impl ControlService {
             self.pin_gate_settings(&usque_core::vpngate::VpnGateSettings {
                 enabled: true,
                 selection: Some(node),
+                country: None,
             })
             .await?;
         }
@@ -183,8 +186,7 @@ impl ControlService {
         let sub_store = self.endpoint_subscriptions.store().clone();
         let commit = tokio::task::spawn_blocking(move || {
             store.update(|latest| {
-                let mut merged = merge_patch(latest, &edit)
-                    .map_err(|error| StoreError::NetworkSettings(error.to_string()))?;
+                let mut merged = merge_patch(latest, &edit)?;
                 // Validate the committed combination, including fields omitted
                 // by old clients, while holding the configuration transaction.
                 ControlService::validate_chain_selection_at(
@@ -236,6 +238,9 @@ impl ControlService {
                 state.advance();
                 self.settings_tx.send_replace(state.sequence);
                 return Ok(to_proto(&state));
+            }
+            Err(StoreError::Config(error @ usque_core::ConfigError::WarpDnsRequiresIpv4)) => {
+                return Err(ControlServiceError::profile_configuration(error));
             }
             Err(error) => return Err(error.into()),
         };
@@ -395,30 +400,53 @@ impl ControlService {
                             }
                             return;
                         }
-                        let generation = {
+                        let (generation, waiting) = {
                             let mut active = service.data_plane.lock().await;
-                            active
-                                .as_mut()
-                                .filter(|active| {
-                                    matches!(
+                            match active.as_mut() {
+                                Some(active)
+                                    if matches!(
                                         active.runtime.health(),
                                         usque_transport::RuntimeHealth::Connected { .. }
-                                    )
-                                })
-                                .map(|active| {
+                                    ) =>
+                                {
                                     active.profile = target.clone();
-                                    active.session_generation
-                                })
+                                    (Some(active.session_generation), None)
+                                }
+                                // A replacement can install the new L4 runtime
+                                // before its first handshake finishes.
+                                Some(active)
+                                    if plan.class == ReconfigureClass::ColdReconnect
+                                        && active.profile_id == target.id
+                                        && active.profile == target =>
+                                {
+                                    (None, Some(active.session_generation))
+                                }
+                                _ => (None, None),
+                            }
                         };
                         if generation.is_none() {
                             service
                                 .finish_settings_error(
                                     patch.operation_id,
-                                    "NETWORK_SETTINGS_RUNTIME_PENDING",
+                                    RUNTIME_PENDING,
                                     ApplyStatus::Applying,
                                     true,
                                 )
                                 .await;
+                            // A continuous startup without an installed session
+                            // owns its own publication. Never wait for health
+                            // while holding the lifecycle lock.
+                            drop(_lifecycle);
+                            if let Some(generation) = waiting {
+                                service
+                                    .confirm_installed_runtime(
+                                        patch.operation_id,
+                                        intent,
+                                        generation,
+                                        target,
+                                    )
+                                    .await;
+                            }
                             return;
                         }
                         *service.session_profile.lock().await = Some(target.clone());
@@ -673,6 +701,66 @@ impl ControlService {
         self.settings_tx.send_replace(state.sequence);
     }
 
+    /// Observe the exact runtime that accepted a cold replacement. Never
+    /// reconnect or promote a subsequently saved draft here.
+    async fn confirm_installed_runtime(
+        &self,
+        operation: uuid::Uuid,
+        intent: u64,
+        generation: u64,
+        target: Profile,
+    ) {
+        use usque_transport::RuntimeHealth;
+        let session = generation.to_string();
+        let pending = |state: &NetworkSettingsState| {
+            self.settings_intent.load(Ordering::SeqCst) == intent
+                && state.operation_id == Some(operation)
+                && state.session_id.as_ref() == Some(&session)
+                && state.apply_status == ApplyStatus::Applying
+                && state.error_code.as_deref() == Some(RUNTIME_PENDING)
+        };
+        let observe = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let _lifecycle = self.mutation_lock.lock().await;
+                let plane = self.data_plane.lock().await;
+                let mut state = self.settings.lock().await;
+                if !pending(&state) {
+                    return;
+                }
+                let Some(active) = plane.as_ref().filter(|active| {
+                    active.session_generation == generation
+                        && active.profile_id == target.id
+                        && active.profile == target
+                        && !active.runtime.failure_retained()
+                }) else {
+                    break;
+                };
+                match active.runtime.health() {
+                    RuntimeHealth::Connected { .. } => {
+                        state.applied_profile = Some(active.profile.clone());
+                        state.apply_status = ApplyStatus::Applied;
+                        state.error_code = None;
+                        state.advance();
+                        self.settings_tx.send_replace(state.sequence);
+                        return;
+                    }
+                    RuntimeHealth::Failed { .. } => break,
+                    RuntimeHealth::Connecting { .. } | RuntimeHealth::Reconnecting { .. } => {}
+                }
+            }
+        };
+        let _ = tokio::time::timeout(RUNTIME_CONFIRMATION_TIMEOUT, observe).await;
+        // Failure and timeout are terminal only for this pending receipt.
+        let mut state = self.settings.lock().await;
+        if pending(&state) {
+            state.apply_status = ApplyStatus::Failed;
+            state.error_code = Some("NETWORK_SETTINGS_APPLY_FAILED".into());
+            state.advance();
+            self.settings_tx.send_replace(state.sequence);
+        }
+    }
+
     pub(crate) async fn execute_settings_plan(
         &self,
         target: &Profile,
@@ -701,7 +789,7 @@ impl ControlService {
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 {
                     let cancellation = self.gate_startup_cancel.lock().await.clone();
-                    if Box::pin(self.reconnect_protected_chain(target, &cancellation))
+                    if Box::pin(self.reconnect_protected_chain(target, &cancellation, false))
                         .await?
                         .is_some()
                     {
@@ -724,6 +812,14 @@ impl ControlService {
                         let _ = self.connect_locked(previous.id).await;
                     }
                     return Err(error);
+                }
+                // Continuous startup acknowledges a new worker. It cannot
+                // install the session until this caller releases mutation_lock.
+                // That worker publishes the target policy and its generation.
+                if self.profile_starting(target.id).await
+                    && self.continuous_requested(target.id).await
+                {
+                    return Ok(());
                 }
             }
             ReconfigureClass::PersistOnly | ReconfigureClass::Reject => {}
@@ -778,7 +874,7 @@ impl ControlService {
 }
 
 // Recovery must not reopen a listener after the user revoked admission.
-fn can_restore_previous(previous: &Profile, target: &Profile) -> bool {
+pub(crate) fn can_restore_previous(previous: &Profile, target: &Profile) -> bool {
     target.active_region().is_none()
         && previous.active_region().is_none()
         && previous.vpn_gate == target.vpn_gate
@@ -864,12 +960,200 @@ mod tests {
         (directory, service)
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn switching_a_continuous_proxy_accepts_startup_without_publishing_an_unconfirmed_session()
+     {
+        let (_directory, service) = service();
+        let mut first = service.config_snapshot().await.active_profile().unwrap();
+        first.frontends.tunnel = false;
+        first.frontends.http = true;
+        first.canonicalize_mode();
+        service.upsert_profile(first.clone()).await.unwrap();
+        let second = Profile {
+            id: uuid::Uuid::new_v4(),
+            name: "Second".into(),
+            ..first.clone()
+        };
+        service.upsert_profile(second.clone()).await.unwrap();
+        // The empty vault stops real startup before network access. Supply
+        // a running proxy fixture while retaining the continuous intent.
+        service.connect_continuously(first.id).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while service.profile_starting(first.id).await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        service.install_test_session(first, false, 0).await.unwrap();
+        service.set_active_profile(second.id).await.unwrap();
+        assert_eq!(
+            service.config_snapshot().await.active_profile_id,
+            Some(second.id)
+        );
+        assert!(service.continuous_requested(second.id).await);
+        assert!(service.settings.lock().await.applied_profile.is_none());
+        service.retire_continuous_startup().await;
+    }
+
     fn request(profile: &Profile, fields: &[&str]) -> v1::SaveNetworkSettingsRequest {
         v1::SaveNetworkSettingsRequest {
             operation_id: uuid::Uuid::new_v4().to_string(),
             account_id: profile.id.to_string(),
             values: Some(profile_to_proto(profile)),
             changed_fields: fields.iter().map(|field| (*field).into()).collect(),
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    async fn delayed_activation_is_bounded_and_never_confirms_a_different_session_or_edit() {
+        tokio::time::pause();
+        for change in [
+            "connected",
+            "generation",
+            "operation",
+            "intent",
+            "profile",
+            "timeout",
+            "failure",
+        ] {
+            let (_dir, service) = service();
+            let mut target = service.config_snapshot().await.active_profile().unwrap();
+            target.data_plane = usque_core::DataPlaneMode::L4Proxy;
+            service
+                .install_test_session(target.clone(), true, 0)
+                .await
+                .unwrap();
+            let operation = uuid::Uuid::new_v4();
+            let intent = service.settings_intent.load(Ordering::SeqCst);
+            let generation = {
+                let mut plane = service.data_plane.lock().await;
+                let active = plane.as_mut().unwrap();
+                let crate::active_runtime::ActiveRuntime::Harness(runtime) = &mut active.runtime
+                else {
+                    panic!("harness")
+                };
+                runtime.connecting = true;
+                active.session_generation
+            };
+            {
+                let mut state = service.settings.lock().await;
+                state.stored_profile = Some(target.clone());
+                state.operation_id = Some(operation);
+            }
+            service
+                .finish_settings_error(operation, RUNTIME_PENDING, ApplyStatus::Applying, true)
+                .await;
+            let worker = tokio::spawn({
+                let service = service.clone();
+                let target = target.clone();
+                async move {
+                    service
+                        .confirm_installed_runtime(operation, intent, generation, target)
+                        .await
+                }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(service.settings.lock().await.applied_profile.is_none());
+            {
+                let mut plane = service.data_plane.lock().await;
+                let active = plane.as_mut().unwrap();
+                let crate::active_runtime::ActiveRuntime::Harness(runtime) = &mut active.runtime
+                else {
+                    panic!("harness")
+                };
+                runtime.connecting = change == "timeout";
+                match change {
+                    "generation" => active.session_generation += 1,
+                    "operation" => {
+                        service.settings.lock().await.operation_id = Some(uuid::Uuid::new_v4())
+                    }
+                    "intent" => {
+                        service.settings_intent.fetch_add(1, Ordering::SeqCst);
+                    }
+                    "profile" => active.profile.data_plane = usque_core::DataPlaneMode::ConnectIp,
+                    "failure" => {
+                        runtime.gate_status.failure =
+                            Some(usque_core::vpngate::GateFailure::Transport)
+                    }
+                    _ => {}
+                }
+            }
+            worker.await.unwrap();
+            let state = service.settings.lock().await;
+            match change {
+                "connected" => {
+                    assert_eq!(state.apply_status, ApplyStatus::Applied);
+                    assert!(state.error_code.is_none() && state.deferred_fields.is_empty());
+                    assert_eq!(
+                        state.applied_profile.as_ref().unwrap().data_plane,
+                        target.data_plane
+                    );
+                }
+                "intent" | "operation" => assert_eq!(state.apply_status, ApplyStatus::Applying),
+                _ => assert_eq!(state.apply_status, ApplyStatus::Failed),
+            }
+            if change != "connected" {
+                assert!(state.applied_profile.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_unreachable_dns_can_be_corrected_before_startup() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        let mut legacy = usque_core::AppConfig::default();
+        legacy.network.warp_ipv4_only = true;
+        legacy.network.dns_servers = vec!["2606:4700:4700::1111".parse().unwrap()];
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(path),
+            Arc::new(crate::tests::MemoryVault::default()),
+        )
+        .unwrap();
+        let mut profile = service.config_snapshot().await.active_profile().unwrap();
+        let error = service.profile_for_startup(profile.id).await.unwrap_err();
+        assert_eq!(error.as_structured_error().code, "WARP_DNS_IPV4_REQUIRED");
+        profile.dns_servers.push("1.1.1.1".parse().unwrap());
+        service
+            .save_network_settings(request(&profile, &["dns_servers"]))
+            .await
+            .unwrap();
+        let ready = service.profile_for_startup(profile.id).await.unwrap();
+        assert_eq!(ready.dns_servers, profile.dns_servers);
+    }
+
+    #[tokio::test]
+    async fn ipv4_only_save_returns_the_same_code_after_concurrent_dns_edits() {
+        let (_directory, service) = service();
+        let mut stale = service.config_snapshot().await.active_profile().unwrap();
+        let mut latest = stale.clone();
+        latest.warp_dns = usque_core::WarpDnsSettings {
+            mode: usque_core::WarpDnsMode::Doh,
+            server_name: "dns.private.example".into(),
+            bootstrap_ips: vec!["2606:4700:4700::1111".parse().unwrap()],
+            ..Default::default()
+        };
+        latest.warp_dns.canonicalize();
+        service
+            .save_network_settings(request(&latest, &["warp_dns"]))
+            .await
+            .unwrap();
+        stale.warp_ipv4_only = true;
+        latest.warp_ipv4_only = true;
+        for profile in [&stale, &latest] {
+            let error = service
+                .save_network_settings(request(profile, &["warp_ipv4_only"]))
+                .await
+                .unwrap_err()
+                .as_structured_error();
+            assert_eq!(error.code, "WARP_DNS_IPV4_REQUIRED");
+            assert!(!error.message.contains("private.example"));
+            assert!(!error.retryable);
+            assert!(!service.config_snapshot().await.network.warp_ipv4_only);
         }
     }
 

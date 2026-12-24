@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -1042,6 +1043,9 @@ class _AccountIdentityLine extends StatelessWidget {
       return InlineStatus(
         label: strings.get(switch (state) {
           ProfileIdentityState.missing => 'identity_missing',
+          ProfileIdentityState.locked
+              when defaultTargetPlatform == TargetPlatform.linux =>
+            'linux_keyring_unavailable',
           ProfileIdentityState.locked => 'macos_keychain_locked',
           _ => 'identity_invalid',
         }),

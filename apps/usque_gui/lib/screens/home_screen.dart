@@ -7,11 +7,12 @@ import '../core/app_strings.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import '../widgets/common.dart';
 import '../widgets/controller_selector.dart';
 import '../widgets/desktop_shortcuts.dart';
+import '../widgets/exit_picker.dart';
 import '../widgets/exit_region.dart';
-import '../widgets/exit_region_picker.dart';
 import '../widgets/home/home_details.dart';
 import '../widgets/home/home_hero.dart';
 import '../widgets/home/home_local_proxies.dart';
@@ -19,7 +20,6 @@ import '../widgets/home/home_phone.dart';
 import '../widgets/home/home_traffic.dart';
 import '../widgets/home_desktop_controls.dart';
 import '../widgets/setup_handoff.dart';
-import 'chain_proxy_screen.dart';
 import 'diagnostics_screen.dart';
 
 export '../widgets/home/home_details.dart' show killSwitchStatusKey;
@@ -40,6 +40,9 @@ class HomeScreen extends StatelessWidget {
   });
 
   final AppController controller;
+
+  /// Opens the chain editor from the exit picker; the shell keeps it in the
+  /// Proxy section.
   final VoidCallback? onOpenChainProxy;
 
   /// Opens Diagnostics with a Standard run; the shell keeps it in Settings.
@@ -58,17 +61,13 @@ class HomeScreen extends StatelessWidget {
         (viewport.width < 760 ||
             defaultTargetPlatform == TargetPlatform.android &&
                 viewport.shortestSide < 600);
-    void openChainProxy() => Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => ChainProxyScreen(controller: controller),
-      ),
-    );
     final diagnose =
         onOpenDiagnostics ?? () => openDiagnostics(context, controller);
     final notice = _HomeAdvisoryNotices(controller: controller);
     final errorSlot = _ErrorSlot(
       controller: controller,
       strings: strings,
+      onOpenChainProxy: onOpenChainProxy,
       onOpenDiagnostics: diagnose,
     );
     if (compact) {
@@ -81,15 +80,11 @@ class HomeScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               notice,
-              HomeChainSummary(
-                controller: controller,
-                strings: strings,
-                onOpen: onOpenChainProxy ?? openChainProxy,
-              ),
               HomeConnectionHero(
                 controller: controller,
                 strings: strings,
                 compact: true,
+                onOpenChainProxy: onOpenChainProxy,
                 banner: errorSlot,
               ),
               SizedBox(height: UsqueSpace.xs + expansion * UsqueSpace.m),
@@ -105,11 +100,15 @@ class HomeScreen extends StatelessWidget {
         ),
       );
     }
-    // Cmd/Ctrl+L opens the exit region picker, like the location row.
+    // Cmd/Ctrl+L opens the exit picker, like the location row.
     return PageShortcut(
       activator: primaryDesktopShortcut(LogicalKeyboardKey.keyL),
-      // The picker itself does nothing for engines without exit regions.
-      onInvoke: () => showExitRegionPicker(context, controller),
+      // The picker itself does nothing for engines without other exits.
+      onInvoke: () => showExitPicker(
+        context,
+        controller,
+        onOpenChainProxy: onOpenChainProxy,
+      ),
       child: PageFrame(
         title: strings.get('home'),
         showHeading:
@@ -121,7 +120,7 @@ class HomeScreen extends StatelessWidget {
             controller: controller,
             strings: strings,
             header: [notice, errorSlot],
-            onOpenChainProxy: onOpenChainProxy ?? openChainProxy,
+            onOpenChainProxy: onOpenChainProxy,
           ),
         ),
       ),
@@ -148,13 +147,13 @@ class _DesktopHome extends StatelessWidget {
     required this.controller,
     required this.strings,
     required this.header,
-    required this.onOpenChainProxy,
+    this.onOpenChainProxy,
   });
 
   final AppController controller;
   final AppStrings strings;
   final List<Widget> header;
-  final VoidCallback onOpenChainProxy;
+  final VoidCallback? onOpenChainProxy;
 
   /// Content width from which the output card sits beside the session card.
   static const double _sideBySide = 860;
@@ -177,11 +176,13 @@ class _DesktopHome extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: fill ? MainAxisSize.max : MainAxisSize.min,
         children: [
-          HomeDesktopControls(
-            controller: controller,
-            onOpenChainProxy: onOpenChainProxy,
-          ),
-          if (fill) const Spacer() else const SizedBox(height: UsqueSpace.xxs),
+          if (fill)
+            Expanded(
+              child: HomeDesktopControls(controller: controller, fill: true),
+            )
+          else
+            HomeDesktopControls(controller: controller),
+          const SizedBox(height: UsqueSpace.xxs),
           Divider(height: 1, color: UsqueTokens.of(context).hairline),
           const SizedBox(height: UsqueSpace.s),
           HomeLocalProxies(controller: controller),
@@ -217,6 +218,7 @@ class _DesktopHome extends StatelessWidget {
                       child: HomeConnectionHero(
                         controller: controller,
                         strings: strings,
+                        onOpenChainProxy: onOpenChainProxy,
                         ringSize: ring,
                         fill: true,
                         footer: details,
@@ -255,6 +257,7 @@ class _DesktopHome extends StatelessWidget {
             child: HomeConnectionHero(
               controller: controller,
               strings: strings,
+              onOpenChainProxy: onOpenChainProxy,
               ringSize: ring,
               footer: details,
             ),
@@ -284,8 +287,10 @@ class _HomeAdvisoryNotices extends StatelessWidget {
       app.hasCustomZeroTrustEndpointRisk,
       app.snapshot.isConnected &&
           app.snapshot.endpointSource == 'manual_ipv4_fallback',
-      // Explain the Keychain dialog before Connect would raise it.
-      app.keychainAccessPending &&
+      (app.keychainAccessPending ||
+              (defaultTargetPlatform == TargetPlatform.linux &&
+                  !app.profileIdentitiesLoading &&
+                  app.lastError == null)) &&
           app.identityState(app.activeProfileId) == ProfileIdentityState.locked,
       app.busy,
     ),
@@ -300,7 +305,14 @@ class _HomeAdvisoryNotices extends StatelessWidget {
               key: const ValueKey('home-endpoint-preset-fallback'),
             ),
           ),
-        if (state.$3)
+        if (state.$3 && defaultTargetPlatform == TargetPlatform.linux)
+          Padding(
+            padding: const EdgeInsets.only(bottom: UsqueSpace.m),
+            child: HintText(
+              controller.strings.get('linux_keyring_unavailable'),
+            ),
+          )
+        else if (state.$3)
           Padding(
             padding: const EdgeInsets.only(bottom: UsqueSpace.m),
             child: WarningBanner(
@@ -338,28 +350,49 @@ class _ErrorSlot extends StatelessWidget {
   const _ErrorSlot({
     required this.controller,
     required this.strings,
+    this.onOpenChainProxy,
     this.onOpenDiagnostics,
   });
 
   final AppController controller;
   final AppStrings strings;
+  final VoidCallback? onOpenChainProxy;
   final VoidCallback? onOpenDiagnostics;
+
+  /// The chosen exit failed, not WARP itself, so another exit can help.
+  static ({bool region, bool chain}) _exitFailure(AppController app) {
+    final snapshot = app.snapshot;
+    final profile = app.activeProfile;
+    if (snapshot.phase != ConnectionPhase.error ||
+        !exitPickerAvailable(app.engineCapabilities)) {
+      return (region: false, chain: false);
+    }
+    final chain = snapshot.chainExit;
+    return (
+      region:
+          profile.regionEnabled &&
+          (snapshot.failure?.sanitizedDetail?.startsWith('exit_region_') ??
+              false),
+      chain:
+          profile.chainEnabled &&
+          (chain.failureSource == 'proxy_node' ||
+              chain.failureSource == null &&
+                  (chain.stage == 'error' ||
+                      snapshot.vpnGate.stage == 'error')),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ControllerSelector<({String? error, bool failed, bool region})>(
+    return ControllerSelector<
+      ({String? error, bool failed, ({bool region, bool chain}) exit})
+    >(
       controller: controller,
       active: (controller) => controller.section == AppSection.home,
       selector: (controller) => (
         error: controller.lastError,
         failed: controller.snapshot.phase == ConnectionPhase.error,
-        region:
-            controller.engineCapabilities?.exitRegion == true &&
-            controller.activeProfile.regionEnabled &&
-            (controller.snapshot.failure?.sanitizedDetail?.startsWith(
-                  'exit_region_',
-                ) ??
-                false),
+        exit: _exitFailure(controller),
       ),
       builder: (context, view) {
         final diagnose = view.failed && onOpenDiagnostics != null
@@ -370,30 +403,39 @@ class _ErrorSlot extends StatelessWidget {
                 label: Text(strings.get('diag_start')),
               )
             : null;
-        // A region that could not be reached or verified is fixed by
-        // choosing again, never by silently leaving the requested country.
-        final region = view.failed && view.region
+        // An exit that could not be reached or verified is fixed by choosing
+        // again, never by silently leaving the requested one.
+        final exit = view.exit.region || view.exit.chain
             ? Wrap(
                 spacing: UsqueSpace.xs,
                 runSpacing: UsqueSpace.xxs,
                 children: [
                   TextButton.icon(
-                    key: const ValueKey('home-error-region-change'),
-                    onPressed: () => showExitRegionPicker(context, controller),
+                    key: const ValueKey('home-error-exit-change'),
+                    onPressed: () => showExitPicker(
+                      context,
+                      controller,
+                      onOpenChainProxy: onOpenChainProxy,
+                    ),
                     icon: const Icon(LucideIcons.mapPin),
-                    label: Text(strings.get('region_change')),
+                    label: Text(strings.get('exit_change')),
                   ),
-                  TextButton.icon(
-                    key: const ValueKey('home-error-region-default'),
-                    onPressed: () async {
-                      if (await applyQuickRegion(context, controller, null) &&
-                          context.mounted) {
-                        await controller.retry();
-                      }
-                    },
-                    icon: const Icon(LucideIcons.globe),
-                    label: Text(strings.get('region_clear_retry')),
-                  ),
+                  if (view.exit.region)
+                    TextButton.icon(
+                      key: const ValueKey('home-error-region-default'),
+                      onPressed: () async {
+                        if (await applyExitChoice(
+                              context,
+                              controller,
+                              const DefaultExit(),
+                            ) &&
+                            context.mounted) {
+                          await controller.retry();
+                        }
+                      },
+                      icon: const Icon(LucideIcons.globe),
+                      label: Text(strings.get('region_clear_retry')),
+                    ),
                   ?diagnose,
                 ],
               )
@@ -410,7 +452,7 @@ class _ErrorSlot extends StatelessWidget {
                   onDismiss: controller.clearError,
                   // A failed connection gets a next step beyond Retry; other
                   // operations sharing this slot report their own outcome.
-                  action: region ?? diagnose,
+                  action: exit ?? diagnose,
                 ),
         );
       },

@@ -25,9 +25,27 @@ class ServiceEngine extends FakeEngineClient implements MacosServiceClient {
   bool cancelFirst = false;
   bool cleanupFails = false;
   bool relaunchFails = false;
+  MacosServiceState? repaired;
+  Completer<void>? restartGate;
+  bool restartFails = false;
   Completer<void>? authorization;
   Completer<void>? statusGate;
   int statusReads = 0;
+  int capabilityReads = 0;
+  Completer<EngineCapabilities?>? capabilities;
+
+  @override
+  Future<EngineCapabilities?> getCapabilities() {
+    capabilityReads++;
+    return capabilities?.future ?? super.getCapabilities();
+  }
+
+  @override
+  Future<void> restartMacosEngineAfterCleanup() async {
+    calls.add('restart-engine');
+    await restartGate?.future;
+    if (restartFails) throw StateError('Engine restart failed');
+  }
 
   @override
   Future<void> relaunchMacosAppAfterCleanup() async {
@@ -62,19 +80,21 @@ class ServiceEngine extends FakeEngineClient implements MacosServiceClient {
         'cancelled',
       );
     }
-    state = const MacosServiceState(
-      installed: true,
-      compatible: true,
-      canMaintain: true,
-      version: '0.3.5',
-    );
+    state =
+        repaired ??
+        const MacosServiceState(
+          installed: true,
+          compatible: true,
+          canMaintain: true,
+          version: '0.3.5',
+        );
   }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   testWidgets(
-    'first visit to macOS permissions requests installation once and preserves a retry after reopening',
+    'only an explicit install requests authorization and cancellation remains retryable',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final engine = ServiceEngine()..cancelFirst = true;
@@ -91,6 +111,20 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(app.onboardingStep, 1);
+      expect(engine.actions, isEmpty);
+      expect(find.textContaining('osascript'), findsOneWidget);
+      final authorization = engine.authorization = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('macos-service-install')));
+      await tester.pumpAndSettle();
+      expect(app.macosServiceBusy, isTrue);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      final next = find.widgetWithText(
+        FilledButton,
+        app.strings.get('continue'),
+      );
+      expect(tester.widget<FilledButton>(next).onPressed, isNull);
+      authorization.complete();
+      await tester.pumpAndSettle();
       expect(engine.actions, [MacosServiceAction.install]);
       expect(
         find.text(app.strings.get('macos_service_failed')),
@@ -132,6 +166,11 @@ void main() {
         find.text(resumed.strings.get('macos_service_installed')),
         findsOneWidget,
       );
+      expect(
+        find.text(resumed.strings.get('macos_service_continue')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('osascript'), findsNothing);
       expect(engine.actions, [
         MacosServiceAction.install,
         MacosServiceAction.install,
@@ -165,7 +204,7 @@ void main() {
   );
 
   testWidgets(
-    'a late service probe does not prompt over the terms page or consume the first visit',
+    'a late service probe never prompts over terms or when going back',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final engine = ServiceEngine()
@@ -189,7 +228,11 @@ void main() {
         find.widgetWithText(OutlinedButton, app.strings.get('back')),
       );
       await tester.pumpAndSettle();
-      expect(engine.actions, [MacosServiceAction.install]);
+      expect(engine.actions, isEmpty);
+      expect(
+        find.byKey(const ValueKey('macos-service-install')),
+        findsOneWidget,
+      );
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
@@ -197,9 +240,7 @@ void main() {
   testWidgets(
     'macOS setup permission actions fit narrow translated and right-to-left layouts',
     (tester) async {
-      SharedPreferences.setMockInitialValues({
-        'onboarding_macos_service_prompted': true,
-      });
+      SharedPreferences.setMockInitialValues({});
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(375, 780);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -261,6 +302,10 @@ void main() {
       );
       await expectLater(
         transport.relaunchMacosAppAfterCleanup(),
+        throwsA(isA<EngineException>()),
+      );
+      await expectLater(
+        transport.restartMacosEngineAfterCleanup(),
         throwsA(isA<EngineException>()),
       );
       expect(transport.startCount, 0);
@@ -444,6 +489,221 @@ void main() {
       expect(engine.calls.last, 'relaunch');
       expect(engine.statusReads, 2); // Initial load and the cancelled attempt.
       expect(tester.widget<FilledButton>(install).onPressed, isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'a stream reopened under protection rechecks VPN support after cleanup only',
+    (tester) async {
+      final engine = ServiceEngine();
+      final app = AppController(engine)
+        ..engineCapabilities = const EngineCapabilities();
+      addTearDown(app.dispose);
+      const recovery = EngineSnapshot(
+        phase: ConnectionPhase.error,
+        pendingCleanup: true,
+      );
+      app.snapshot = recovery;
+      app.snapshot = const EngineSnapshot(pendingCleanup: true);
+      expect(engine.capabilityReads, 0);
+      final first = engine.capabilities = Completer<EngineCapabilities?>();
+      app.snapshot = const EngineSnapshot();
+      app.snapshot = const EngineSnapshot();
+      expect(engine.capabilityReads, 1);
+      app.snapshot = recovery;
+      first.complete(const EngineCapabilities(vpn: true));
+      await tester.pump();
+      expect(app.tunnelOutputSupported, isFalse);
+      final second = engine.capabilities = Completer<EngineCapabilities?>();
+      app.snapshot = const EngineSnapshot();
+      second.complete(const EngineCapabilities(vpn: true));
+      await tester.pump();
+      expect(engine.capabilityReads, 2);
+      expect(app.tunnelOutputSupported, isTrue);
+      expect(engine.actions, isEmpty);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+    }),
+  );
+
+  testWidgets(
+    'service readback follows session loss, cleanup and reentry without extra authorization',
+    (tester) async {
+      const ready = MacosServiceState(
+        installed: true,
+        compatible: true,
+        canMaintain: true,
+        tunAvailable: true,
+        cleanupConfirmed: true,
+      );
+      const retained = MacosServiceState(
+        installed: true,
+        compatible: true,
+        canMaintain: true,
+        recoveryPending: true,
+        protectionRetained: true,
+      );
+      final engine = ServiceEngine()..state = ready;
+      final app = AppController(engine)..section = AppSection.settings;
+      addTearDown(app.dispose);
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: Scaffold(body: MacosServiceSection(controller: app)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final healthy = find.text(app.strings.get('macos_service_ready'));
+      final protected = find.text(app.strings.get('macos_service_protected'));
+      expect(healthy, findsOneWidget);
+      engine.state = retained;
+      engine.current = const EngineSnapshot(
+        phase: ConnectionPhase.error,
+        errorCode: 'MACOS_AGENT_RECOVERY_UNCONFIRMED',
+      );
+      await app.refreshSnapshot();
+      await tester.pumpAndSettle();
+      expect(healthy, findsNothing);
+      expect(
+        find.textContaining(app.strings.get('macos_service_protected')),
+        findsOneWidget,
+      );
+      engine.state = ready;
+      await tester.tap(find.byKey(const ValueKey('macos-service-recover')));
+      await tester.pumpAndSettle();
+      expect(engine.actions, isEmpty);
+      expect(healthy, findsOneWidget);
+      app.selectSection(AppSection.home);
+      engine.state = retained;
+      app.selectSection(AppSection.settings);
+      await tester.pumpAndSettle();
+      expect(healthy, findsNothing);
+      expect(
+        find.byKey(const ValueKey('macos-service-recover')),
+        findsOneWidget,
+      );
+      engine.state = ready;
+      engine.current = const EngineSnapshot();
+      engine.statusGate = Completer<void>();
+      await app.refreshSnapshot();
+      await tester.pump();
+      expect(
+        find.textContaining(app.strings.get('macos_service_protected')),
+        findsNothing,
+      );
+      expect(
+        find.text(app.strings.get('macos_service_checking')),
+        findsOneWidget,
+      );
+      engine.statusGate!.complete();
+      await tester.pumpAndSettle();
+      expect(protected, findsNothing);
+      expect(healthy, findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'an idle repair replaces just the old child after both clean checks',
+    (tester) async {
+      final engine = ServiceEngine()
+        ..repaired = const MacosServiceState(
+          installed: true,
+          compatible: true,
+          cleanupConfirmed: true,
+          tunAvailable: true,
+        )
+        ..restartGate = Completer<void>()
+        ..authorization = Completer<void>();
+      final app = AppController(engine);
+      addTearDown(app.dispose);
+      final errors = <String>[];
+      app.addListener(() {
+        if (app.lastError case final message?) errors.add(message);
+      });
+      final work = app.maintainMacosService(MacosServiceAction.repair);
+      engine.current = app.snapshot = const EngineSnapshot(
+        phase: ConnectionPhase.error,
+        errorCode: 'MACOS_AGENT_RECOVERY_UNCONFIRMED',
+      );
+      engine.authorization!.complete();
+      await tester.pump();
+      expect(engine.calls, ['service:repair', 'disconnect', 'restart-engine']);
+      expect(app.macosServiceBusy, isTrue);
+      expect(app.connectionActionEnabled, isFalse);
+      expect(app.profileWritesAllowed, isFalse);
+      engine.restartGate!.complete();
+      await work;
+      expect(errors, isEmpty);
+      expect(app.snapshot.phase, ConnectionPhase.disconnected);
+      expect(app.macosServiceRestartNeeded, isFalse);
+      expect(app.macosServiceBusy, isFalse);
+      expect(app.profileWritesAllowed, isTrue);
+      expect(engine.actions, [MacosServiceAction.repair]);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'repair keeps manual restart advice when the running Engine cannot be replaced safely',
+    (tester) async {
+      for (final reason in [
+        'active',
+        'retained',
+        'unverified',
+        'disconnect',
+        'restart',
+      ]) {
+        final engine = ServiceEngine()
+          ..repaired = MacosServiceState(
+            installed: true,
+            compatible: true,
+            cleanupConfirmed: reason != 'unverified',
+            protectionRetained: reason == 'retained',
+          )
+          ..cleanupFails = reason == 'disconnect'
+          ..restartFails = reason == 'restart';
+        final app = AppController(engine)
+          ..activeTunnelHosts = reason == 'active' ? 1 : 0;
+        addTearDown(app.dispose);
+        await app.maintainMacosService(MacosServiceAction.repair);
+        expect(engine.calls, [
+          'service:repair',
+          if (reason == 'disconnect' || reason == 'restart') 'disconnect',
+          if (reason == 'restart') 'restart-engine',
+        ], reason: reason);
+        expect(app.macosServiceRestartNeeded, isTrue, reason: reason);
+        expect(app.macosServiceBusy, isFalse);
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'repair verifies transient unavailability but preserves an unresolved cleanup error',
+    (tester) async {
+      const uncertain = EngineSnapshot(
+        phase: ConnectionPhase.error,
+        errorCode: 'MACOS_AGENT_RECOVERY_UNCONFIRMED',
+      );
+      for (final failed in [false, true]) {
+        final engine = ServiceEngine()..authorization = Completer<void>();
+        final app = AppController(engine);
+        addTearDown(app.dispose);
+        final work = app.maintainMacosService(MacosServiceAction.repair);
+        app.snapshot = uncertain;
+        expect(app.lastError, isNull);
+        engine.current = failed ? uncertain : const EngineSnapshot();
+        engine.authorization!.complete();
+        await work;
+        expect(
+          app.lastError,
+          failed ? app.strings.get('macos_agent_quit_failed') : null,
+        );
+      }
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );

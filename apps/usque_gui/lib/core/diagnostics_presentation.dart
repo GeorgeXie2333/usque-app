@@ -39,17 +39,22 @@ IconData diagnosticCheckStatusIcon(DiagnosticCheckStatus status) =>
     };
 
 Color diagnosticCheckStatusColor(
-  UsqueTokens tokens,
+  BuildContext context,
   DiagnosticCheckStatus status,
-) => switch (status) {
-  DiagnosticCheckStatus.passed => tokens.success,
-  DiagnosticCheckStatus.warning => tokens.caution,
-  DiagnosticCheckStatus.failed => tokens.danger,
-  DiagnosticCheckStatus.running => tokens.brand,
-  DiagnosticCheckStatus.pending ||
-  DiagnosticCheckStatus.skipped ||
-  DiagnosticCheckStatus.cancelled => tokens.hairlineStrong,
-};
+) {
+  final tokens = UsqueTokens.of(context);
+  return switch (status) {
+    DiagnosticCheckStatus.passed => tokens.success,
+    DiagnosticCheckStatus.warning => tokens.caution,
+    DiagnosticCheckStatus.failed => tokens.danger,
+    DiagnosticCheckStatus.running => tokens.brand,
+    DiagnosticCheckStatus.pending ||
+    DiagnosticCheckStatus.skipped ||
+    DiagnosticCheckStatus.cancelled => Theme.of(
+      context,
+    ).colorScheme.onSurfaceVariant,
+  };
+}
 
 /// Failures and warnings are what the user acts on.
 bool diagnosticNeedsAttention(DiagnosticFinding finding) =>

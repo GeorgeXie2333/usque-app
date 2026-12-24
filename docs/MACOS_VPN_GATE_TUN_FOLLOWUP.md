@@ -10,22 +10,21 @@ successful connections to public VPN Gate volunteers.
 
 ## Current VPN Gate workflow
 
-Open **Proxy → Chain proxy → VPN Gate** and use **Refresh list**. macOS reuses
-an existing connected WARP underlay, or opens a temporary authenticated WARP
-connection with the active account. You do not need to disable the saved chain
-or connect WARP manually. The temporary runtime has no listeners, uses remote
-DNS inside WARP and closes after completion, failure or cancellation. No list
-or profile request falls back to the physical network.
+Open **Proxy → Chain proxy → VPN Gate** and use **Refresh list**. macOS follows
+the [shared download policy](VPN_GATE.md#directory-and-saved-configuration)
+for the list and for missing node configurations. While disconnected, Usque
+tries direct HTTPS first. If that fails, it can open a temporary WARP session
+with the active account. This keeps saved chain settings intact. While
+connected, downloads use the current exit and can retry through the existing
+WARP underlay. They never switch to direct HTTPS during a session.
 
-An active/retained system VPN or pending system-proxy cleanup cannot be bypassed
-with another runtime. Retry **Disconnect** to finish that recovery first, then
-refresh. Cached browsing, prepared profiles, favorites and removal remain local;
-a cache disappearing during preparation fails without starting a new session.
+Before a disconnected download, Usque checks for retained VPN ownership and
+unfinished proxy cleanup. An installed background service must confirm a
+clean state. If cleanup is pending, retry **Disconnect**. Cached preparation
+and favorites remain local even if a cached file disappears during the job.
 
-This workflow is covered by synthetic admission, headless-runtime and downloader
-cleanup fixtures, and has been verified in maintainer live testing prior to
-release. The original validation below remains bound to its
-2026-10-30 source baseline and does not validate this later workflow.
+The validation below covers the 2026-10-30 source baseline. Live macOS
+validation of the direct download and temporary WARP retry is `not_run`.
 
 ## Original VPN Gate workflow (2026-10-30)
 

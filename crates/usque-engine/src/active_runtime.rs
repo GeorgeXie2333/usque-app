@@ -23,6 +23,7 @@ pub(crate) struct ActiveDataPlane {
     pub(crate) profile_id: uuid::Uuid,
     pub(crate) profile: Profile,
     pub(crate) session_generation: u64,
+    pub(crate) startup_exit: Option<(u64, Box<usque_core::ExitInfo>)>,
     pub(crate) frontends: FrontendSettings,
     pub(crate) connected_at: Instant,
     pub(crate) last_sample_at: Instant,
@@ -66,6 +67,7 @@ pub(crate) enum PreparedRoutingUpdate {
 
 #[cfg(test)]
 pub(crate) struct HarnessRuntime {
+    pub(crate) connecting: bool,
     pub(crate) timeline: usque_transport::ConnectionTelemetry,
     pub(crate) disable_quic: bool,
     pub(crate) traffic_policy_updates: u32,
@@ -90,6 +92,8 @@ pub(crate) struct HarnessRuntime {
     pub(crate) fail_after_detach: bool,
     pub(crate) gate_status: usque_core::vpngate::GateStatus,
     pub(crate) gate_replace_count: u32,
+    pub(crate) fail_gate_replace: Option<usque_core::vpngate::GateFailure>,
+    pub(crate) hold_gate_replace: bool,
     pub(crate) warp_ready: bool,
     pub(crate) stop_requested: tokio_util::sync::CancellationToken,
     pub(crate) stopped: tokio_util::sync::CancellationToken,
@@ -117,6 +121,7 @@ impl HarnessRuntime {
         let mut listeners = socks5_listeners.clone();
         listeners.extend(http_listeners.iter().copied());
         Self {
+            connecting: false,
             timeline: usque_transport::ConnectionTelemetry::default(),
             path: RuntimePath {
                 transport: usque_core::Transport::Http3,
@@ -148,6 +153,8 @@ impl HarnessRuntime {
             fail_after_detach: false,
             gate_status: Default::default(),
             gate_replace_count: 0,
+            fail_gate_replace: None,
+            hold_gate_replace: false,
             warp_ready: true,
             stop_requested: tokio_util::sync::CancellationToken::new(),
             stopped: tokio_util::sync::CancellationToken::new(),
@@ -161,6 +168,12 @@ impl HarnessRuntime {
     }
 
     fn health(&self) -> RuntimeHealth {
+        if self.connecting {
+            return RuntimeHealth::Connecting {
+                requested: self.path(),
+                attempt: 1,
+            };
+        }
         if let Some(reason) = self.gate_status.failure {
             let error = usque_transport::TransportError::VpnGate(reason);
             return RuntimeHealth::Failed {
@@ -684,6 +697,11 @@ impl ActiveRuntime {
         statuses
     }
 
+    #[cfg(windows)]
+    pub(crate) fn agent_disconnected(&self) -> bool {
+        matches!(self, Self::Vpn(runtime) if runtime.agent_disconnected())
+    }
+
     pub(crate) fn requires_agent_reattach(&self) -> bool {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if let Self::Vpn(runtime) = self {
@@ -843,9 +861,11 @@ impl ActiveRuntime {
         }
     }
 
-    pub(crate) fn publish_routing_update(
+    pub(crate) async fn publish_routing_update(
         &mut self,
         prepared: PreparedRoutingUpdate,
+        #[cfg(windows)] previous: &Profile,
+        #[cfg(windows)] target: &Profile,
     ) -> Result<(), ControlServiceError> {
         match (self, prepared) {
             #[cfg(target_os = "macos")]
@@ -856,7 +876,12 @@ impl ActiveRuntime {
                 .runtime
                 .publish_routing_update(prepared)
                 .map_err(ControlServiceError::Transport),
-            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            #[cfg(windows)]
+            (Self::Vpn(runtime), PreparedRoutingUpdate::Runtime(prepared)) => runtime
+                .publish_windows_routing(previous, target, prepared)
+                .await
+                .map_err(map_platform_vpn_error),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             (Self::Vpn(runtime), PreparedRoutingUpdate::Runtime(prepared)) => runtime
                 .publish_routing_update(prepared)
                 .map_err(map_platform_vpn_error),

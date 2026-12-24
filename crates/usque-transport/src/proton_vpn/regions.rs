@@ -26,6 +26,10 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
     /// A queued logical server may outlive one of its usable accounts. Check
     /// the record loaded for this attempt before committing to that account.
     pub(super) fn available_to(&self, record: &Record) -> bool {
@@ -92,12 +96,15 @@ pub(super) fn catalogue(
     records: &[Record],
     library: &[ChainProfileSummary],
     country: &str,
+    excluded: &HashSet<String>,
 ) -> Vec<Candidate> {
     let accounts = ready(records, library);
     // Only materialize account references for nodes that could get a slot.
     // Stable logical ID order breaks equal loads without extra network probes.
     let mut selected = BinaryHeap::with_capacity(MAX_NODES + 1);
-    for node in unique(&accounts).filter(|node| node.country == country) {
+    for node in
+        unique(&accounts).filter(|node| node.country == country && !excluded.contains(&node.id))
+    {
         selected.push((node.load, node.id.as_str()));
         if selected.len() > MAX_NODES {
             selected.pop();
@@ -123,10 +130,14 @@ pub(super) fn catalogue(
 }
 
 impl Accounts {
-    pub fn candidates(&self, country: &str) -> Result<Vec<Candidate>, ImportError> {
+    pub fn candidates(
+        &self,
+        country: &str,
+        excluded: &HashSet<String>,
+    ) -> Result<Vec<Candidate>, ImportError> {
         let records = SessionStore::new(&self.root, &*self.cipher).records()?;
         let profiles = ChainProfileStore::new(&self.root, &*self.cipher).list()?;
-        Ok(catalogue(&records, &profiles, country))
+        Ok(catalogue(&records, &profiles, country, excluded))
     }
 
     pub fn prepare(&self, candidate: Candidate) -> Option<PreparedProfile> {

@@ -413,6 +413,9 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         if self.backend.inspect_replacement_guard(receipt).await? {
             return Err(CoordinatorError::ReplacementGuardUnavailable);
         }
+        if self.backend.persistent_policy().await?.replacement != FilterPresence::Absent {
+            return Err(CoordinatorError::ReplacementGuardUnavailable);
+        }
         let mut completed = journal.clone();
         let replacement = completed.replacement.as_mut().expect("replacement");
         replacement.guard.state = MutationState::Restored;
@@ -494,6 +497,10 @@ impl<Backend: PrivilegedBackend + 'static> AgentCoordinator<Backend> {
         if self.backend.inspect_replacement_guard(receipt).await? {
             return Err(CoordinatorError::ReplacementGuardUnavailable);
         }
+        self.backend
+            .persistent_policy()
+            .await?
+            .require_absent(false)?;
         let mut clean = journal.disconnected()?;
         let replacement = clean.replacement.as_mut().expect("replacement");
         replacement.guard.state = MutationState::Restored;

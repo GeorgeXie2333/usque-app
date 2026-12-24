@@ -25,7 +25,7 @@ class DiagnosticFindingCard extends StatelessWidget {
     final evidence = finding.publicEvidence;
     final theme = Theme.of(context);
     final tokens = UsqueTokens.of(context);
-    final color = diagnosticCheckStatusColor(tokens, finding.status);
+    final color = diagnosticCheckStatusColor(context, finding.status);
     final remediation =
         finding.remediationKey.isNotEmpty && finding.remediationKey != 'none'
         ? finding.remediationKey
@@ -139,22 +139,25 @@ class DiagnosticFindingCard extends StatelessWidget {
           ],
           if (evidence.isNotEmpty) ...<Widget>[
             const SizedBox(height: 10),
-            ExpansionTile(
-              key: PageStorageKey<String>('evidence-${finding.checkId}'),
-              title: Text(strings.get('technical_details')),
-              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-              childrenPadding: const EdgeInsets.all(12),
-              children: evidence.indexed
-                  .map(
-                    (entry) => SelectableText(
-                      key: PageStorageKey<String>(
-                        'evidence-value-${finding.checkId}-${entry.$1}',
+            Material(
+              type: MaterialType.transparency,
+              child: ExpansionTile(
+                key: PageStorageKey<String>('evidence-${finding.checkId}'),
+                title: Text(strings.get('technical_details')),
+                expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                childrenPadding: const EdgeInsets.all(12),
+                children: evidence.indexed
+                    .map(
+                      (entry) => SelectableText(
+                        key: PageStorageKey<String>(
+                          'evidence-value-${finding.checkId}-${entry.$1}',
+                        ),
+                        entry.$2,
+                        style: UsqueTheme.mono(context, size: 12),
                       ),
-                      entry.$2,
-                      style: UsqueTheme.mono(context, size: 12),
-                    ),
-                  )
-                  .toList(growable: false),
+                    )
+                    .toList(growable: false),
+              ),
             ),
           ],
         ],

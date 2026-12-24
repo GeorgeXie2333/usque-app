@@ -580,6 +580,9 @@ impl ControlService {
         {
             profile = session.clone();
         }
+        profile
+            .validate_warp_exit_dns()
+            .map_err(ControlServiceError::profile_configuration)?;
         // Settings application and rollback can both supply an exact,
         // previously validated dial target. A fresh dial resolves the store.
         if profile.subscription_endpoint.is_none() {
@@ -1751,6 +1754,17 @@ impl ControlService {
                 let _ = generation;
                 *service.session_profile.lock().await = Some(target.clone());
                 if superseded {
+                    return;
+                }
+                if updated_gen.is_none() {
+                    service
+                        .finish_settings_error(
+                            operation_id,
+                            "NETWORK_SETTINGS_RUNTIME_PENDING",
+                            ApplyStatus::Applying,
+                            true,
+                        )
+                        .await;
                     return;
                 }
                 service

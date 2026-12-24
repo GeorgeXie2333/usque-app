@@ -540,20 +540,16 @@ async fn state_audit_disconnect_snapshot_while_restore_waits() {
     release.cancel();
     assert!(svc.await_disconnect_cleanup().await.is_err());
     let after = svc.status_snapshot().await;
-    eprintln!(
-        "delayed rollback: reply={:?}/{:?}, query={:?}/{:?}, after={:?}/{:?}",
-        early.phase,
-        early.kill_switch_state,
-        before.phase,
-        before.kill_switch_state,
-        after.phase,
-        after.kill_switch_state
-    );
+    // The internal forwarding stop is immediate. The externally visible
+    // phase must still reflect the outstanding restoration and its error.
+    assert_eq!(early.phase, ConnectionPhase::Disconnected);
+    assert_eq!(before.phase, ConnectionPhase::Disconnecting);
+    assert_eq!(after.phase, ConnectionPhase::Error);
+    assert_eq!(after.kill_switch_state, KillSwitchState::Error);
     svc.shutdown().await.unwrap();
-    assert_ne!(
-        before.phase,
-        ConnectionPhase::Disconnected,
-        "no pending signal in the public connection snapshot"
+    assert_eq!(
+        svc.status_snapshot().await.phase,
+        ConnectionPhase::Disconnected
     );
 }
 

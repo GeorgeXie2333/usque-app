@@ -82,7 +82,7 @@ async fn second_authentication_rejection_is_terminal_and_visible() {
         calls.fetch_add(1, Ordering::SeqCst);
         publish_failure(
             &status,
-            event_failure("AUTH_FAILED"),
+            event_failure("AUTH_FAILED", true),
             Some(StartupAttempt::Authentication(attempt)),
             &connected_warp(),
         );

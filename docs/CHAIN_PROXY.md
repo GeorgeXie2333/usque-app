@@ -64,7 +64,10 @@ as unknown. Android advice about system blocking is conditional, because Usque
 cannot always tell whether Lockdown is on. A SOCKS5 server accepting a UDP
 association does not mean UDP works end to end.
 
-On **Home**, the connection heading identifies the current step during startup
+On **Home**, the exit row under the connection status names the chain exit and
+opens a picker with saved configurations and VPN Gate countries. Choosing one
+turns the chain on; choosing a WARP exit turns it off and keeps its settings.
+The connection heading identifies the current step during startup
 and recovery. **WARP connection failed** means Usque could not establish or
 restore WARP. Check the network and WARP endpoint. **Proxy node connection
 failed** means WARP was established for that attempt. Check the selected node
@@ -79,7 +82,9 @@ VPN 会话失败且 Kill Switch 未开启时，会提示应用可能改走普通
 开启，因此 Android 系统阻断建议使用条件式说明。SOCKS5 服务器接受 UDP 关联，不代表
 端到端 UDP 可用。
 
-连接和重连时，**首页**标题显示正在处理的步骤。若显示 **WARP 连接失败**，请检查
+**首页**连接状态下的出口行显示当前链式出口，点开后可直接选择已保存的配置或
+VPN Gate 国家。选择后即启用链式代理；改选 WARP 出口会关闭链式代理并保留其设置。
+连接和重连时，标题显示正在处理的步骤。若显示 **WARP 连接失败**，请检查
 网络和 WARP 端点。若显示**代理节点连接失败**，说明本次尝试已成功建立 WARP，
 请检查所选节点，并按提示核对登录信息或证书。此时整条连接可能已经关闭。
 无法确定失败环节时，首页显示**连接失败**，可从错误提示启动诊断。
@@ -462,7 +467,9 @@ Only DNS, dial, transport-close and connection-timeout failures can advance to
 the next candidate. Authentication, certificate, configuration and unknown fatal
 protocol errors stop immediately. Failed cleanup also stops further attempts.
 The candidate phase has a 120-second budget; each attempt gets at most 35 seconds
-and no more than its share of the remaining budget. Connection and final platform
+and no more than its share of the remaining budget. An endpoint that sends
+nothing back within 10 seconds is given up at once. A new connection reports a
+node it cannot reach [instead of retrying it forever](CONTINUOUS_CONNECTION.md#chosen-chain-node). Connection and final platform
 admission share a 180-second absolute deadline. An established connection never
 switches endpoints automatically after a terminal failure.
 
@@ -479,7 +486,8 @@ encapsulation, including when `mssfix 0` is present.
 TUN, TLS 1.2 or newer and server-certificate verification are required. TAP,
 external certificate/key/credential files, scripts, plugins, compression,
 verification bypasses and interactive MFA/SSO are rejected during preview.
-VPN Gate retains its stricter directory/IP validation and existing retry policy.
+VPN Gate retains its stricter directory/IP validation and its own
+[retry and server-switching rules](VPN_GATE.md#country-instead-of-a-server).
 
 WireGuard accepts a standard single `[Interface]` and single `[Peer]`:
 `PrivateKey`, `Address`, `DNS`, `MTU`, `PublicKey`, `PresharedKey`, `Endpoint`,
@@ -691,8 +699,7 @@ For HTTP/SOCKS terminal failures, retaining the blocking interface follows the
 applied Kill Switch and handoff rules described above, rather than unconditional
 retention for every failure.
 
-Home identifies `WARP → exit name`; source details remain visible in the chain
-page. Traffic counters and exit IP describe the final exit. WARP RTT continues
+Home names the exit and its source; details remain visible in the chain page. Traffic counters and exit IP describe the final exit. WARP RTT continues
 to describe only the WARP leg.
 
 服务器域名解析及协议 UDP 均通过当前 WARP 会话。远程 DNS 必须通过最终出口，

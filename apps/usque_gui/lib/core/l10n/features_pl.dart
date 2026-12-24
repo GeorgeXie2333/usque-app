@@ -34,6 +34,8 @@ const Map<String, String> kUiWorkflowPl = <String, String>{
   'discard_changes_body': 'Niezastosowane zmiany zostaną utracone.',
   'keep_editing': 'Kontynuuj edycję',
   'discard_changes': 'Odrzuć zmiany',
+  'listener_port_conflict':
+      '{protocol} używa już portu {port} pod tym adresem.',
   'invalid_port': 'Wpisz port z zakresu 1–65535.',
   'listener_exposure': 'Adresy nasłuchu zezwalają na dostęp z sieci lokalnej',
   'invalid_ipv4': 'Wpisz prawidłowy adres IPv4, na przykład 127.0.0.1.',
@@ -502,9 +504,6 @@ const Map<String, String> kChainPl = <String, String>{
   'reconnecting_node': 'Ponowne łączenie z węzłem proxy',
   'warp_failed': 'Błąd połączenia z WARP',
   'node_failed': 'Błąd połączenia z węzłem proxy',
-  'node_progress': 'Połączono z WARP · Łączenie z węzłem proxy',
-  'node_retry': 'Połączono z WARP · Ponowne łączenie z węzłem proxy',
-  'node_failure_summary': 'Połączono z WARP · Błąd połączenia z węzłem proxy',
   'node_error':
       'Udało się połączyć z WARP, ale nie z węzłem proxy. Sprawdź ustawienia węzła lub wybierz inny.',
   'node_auth_error':
@@ -539,6 +538,8 @@ const Map<String, String> kChainPl = <String, String>{
       'Konfiguracja się zmieniła. Odśwież listę i spróbuj ponownie.',
   'secure_storage_failed':
       'Nie udało się odczytać ani zapisać zaszyfrowanej konfiguracji.',
+  'invalid_syntax':
+      'Sprawdź nagłówek sekcji lub użyj formatu „klucz = wartość”.',
   'invalid_configuration':
       'Konfiguracja jest nieprawidłowa albo zawiera nieobsługiwane opcje.',
   'looks_like_wireguard':

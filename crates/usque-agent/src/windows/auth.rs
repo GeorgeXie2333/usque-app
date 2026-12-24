@@ -21,7 +21,10 @@ use usque_platform::windows_authenticode::{
 };
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, LocalFree},
+        Foundation::{
+            CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, LocalFree, WAIT_OBJECT_0,
+            WAIT_TIMEOUT,
+        },
         Security::{
             Authorization::ConvertSidToStringSidW, GetTokenInformation, RevertToSelf, TOKEN_QUERY,
             TOKEN_USER, TokenUser,
@@ -29,8 +32,9 @@ use windows_sys::{
         System::{
             Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient},
             Threading::{
-                GetCurrentThread, GetProcessId, OpenProcess, OpenProcessToken, OpenThreadToken,
-                PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+                GetCurrentThread, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
+                OpenThreadToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
             },
         },
     },
@@ -76,6 +80,53 @@ impl CallerPolicy {
             signer,
             allow_unsigned_debug_client,
         })
+    }
+
+    /// A liveness observation can only delay automatic cleanup. It never
+    /// authenticates a pipe, transfers ownership or grants any handles.
+    pub fn recorded_engine_alive(
+        &self,
+        pid: u32,
+        sid: &str,
+        journal_write: Option<u64>,
+    ) -> Result<bool, AuthenticationError> {
+        // SAFETY: no input pointers. The non-inheritable handle pins a single
+        // kernel object through the time, SID, image and exit checks below.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                return Ok(false);
+            }
+            return Err(AuthenticationError::Windows("OpenProcess", error));
+        }
+        let process = OwnedHandle(raw);
+        let mut times = [FILETIME::default(); 4];
+        let [creation, exit, kernel, user] = &mut times;
+        // SAFETY: the handle allows queries and all four out-pointers are
+        // distinct, initialized FILETIME values.
+        if unsafe { GetProcessTimes(process.0, creation, exit, kernel, user) } == 0 {
+            return Err(last_error("GetProcessTimes"));
+        }
+        let started = u64::from(creation.dwHighDateTime) << 32 | u64::from(creation.dwLowDateTime);
+        if journal_write.is_some_and(|written| started > written)
+            || sid_from_process(process.0)? != sid
+            || !self.path_is_allowed(&process_image_path(process.0)?)?
+        {
+            return Ok(false);
+        }
+        // SAFETY: SYNCHRONIZE was requested above. This only polls.
+        match unsafe { WaitForSingleObject(process.0, 0) } {
+            WAIT_TIMEOUT => Ok(true),
+            WAIT_OBJECT_0 => Ok(false),
+            _ => Err(last_error("WaitForSingleObject")),
+        }
     }
 
     fn path_is_allowed(&self, path: &Path) -> Result<bool, AuthenticationError> {
@@ -364,6 +415,34 @@ pub enum AuthenticationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_liveness_rejects_a_reused_pid_or_a_different_user_or_image() {
+        let image = std::env::current_exe().unwrap();
+        let policy = CallerPolicy::new(
+            vec![image.clone()],
+            Some(SignerFingerprint::parse(&"ab".repeat(32)).unwrap()),
+            false,
+        )
+        .unwrap();
+        let pid = std::process::id();
+        // SAFETY: GetCurrentProcess returns a borrowed pseudo-handle.
+        let sid =
+            sid_from_process(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })
+                .unwrap();
+        assert!(
+            policy
+                .recorded_engine_alive(pid, &sid, Some(u64::MAX))
+                .unwrap()
+        );
+        assert!(!policy.recorded_engine_alive(pid, &sid, Some(0)).unwrap());
+        assert!(!policy.recorded_engine_alive(pid, "S-1-0-0", None).unwrap());
+        let other = CallerPolicy {
+            allowed_engine_paths: vec![image.parent().unwrap().to_path_buf()],
+            ..policy
+        };
+        assert!(!other.recorded_engine_alive(pid, &sid, None).unwrap());
+    }
 
     #[test]
     fn impersonation_revert_failure_is_process_fatal() {

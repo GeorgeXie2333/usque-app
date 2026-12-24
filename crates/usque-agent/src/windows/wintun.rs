@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     ffi::c_void,
     fs::File,
     io::{self, Read},
@@ -345,6 +346,7 @@ impl WintunAdapter {
         let session = WintunSession {
             adapter: self.clone(),
             handle,
+            last_injection: Cell::new(None),
         };
         // Close the native session on a concurrent replacement before any
         // packet mapping or shared handles can reach the Engine.
@@ -381,14 +383,37 @@ impl Drop for AdapterInner {
 pub struct WintunSession {
     adapter: WintunAdapter,
     handle: SessionHandle,
+    // All ring operations and final close belong to a single pump thread.
+    last_injection: Cell<Option<Instant>>,
 }
 
 // SAFETY: session handle is uniquely owned; adapter is Send and Sync.
 unsafe impl Send for WintunSession {}
-// SAFETY: `&WintunSession` is safe to share: the session handle is an opaque
-// immutable ID for its lifetime, adapter is Sync, and end_session runs only on
-// exclusive Drop (Wintun allows concurrent packet APIs under single ownership).
-unsafe impl Sync for WintunSession {}
+
+// Wintun has no user-mode completion barrier for packets indicated to NDIS.
+// Avoid ending a busy session immediately after its last injection. This
+// reduces overlap with asynchronous returns; it cannot prove driver drainage.
+const INJECTION_QUIET_PERIOD: Duration = Duration::from_millis(100);
+
+fn remaining_quiet_period(last: Option<Instant>, now: Instant) -> Duration {
+    last.map_or(Duration::ZERO, |at| {
+        INJECTION_QUIET_PERIOD.saturating_sub(now.saturating_duration_since(at))
+    })
+}
+
+fn complete_ip_packet(packet: &[u8]) -> bool {
+    match packet.first().map(|byte| byte >> 4) {
+        Some(4) if packet.len() >= 20 => {
+            let header = usize::from(packet[0] & 0x0f) * 4;
+            (20..=packet.len()).contains(&header)
+                && usize::from(u16::from_be_bytes([packet[2], packet[3]])) == packet.len()
+        }
+        Some(6) if packet.len() >= 40 => {
+            usize::from(u16::from_be_bytes([packet[4], packet[5]])) + 40 == packet.len()
+        }
+        _ => false,
+    }
+}
 
 impl WintunSession {
     pub fn adapter(&self) -> &WintunAdapter {
@@ -449,6 +474,11 @@ impl WintunSession {
                 u32::try_from(packet.len()).unwrap_or(u32::MAX),
             ));
         }
+        // A shared-ring record must describe exactly one IP packet. Reject
+        // it before allocation: every successful allocation must be sent.
+        if !complete_ip_packet(packet) {
+            return Err(WintunError::InvalidIpPacket);
+        }
         let length = u32::try_from(packet.len()).expect("Wintun packet bound fits u32");
         // SAFETY: session is valid and length passed the Wintun API bound.
         let destination =
@@ -465,6 +495,7 @@ impl WintunSession {
             ptr::copy_nonoverlapping(packet.as_ptr(), destination, packet.len());
             (self.adapter.0.library.send_packet)(self.handle, destination);
         }
+        self.last_injection.set(Some(Instant::now()));
         Ok(())
     }
 }
@@ -472,6 +503,10 @@ impl WintunSession {
 impl Drop for WintunSession {
     fn drop(&mut self) {
         if !self.handle.is_null() {
+            let remaining = remaining_quiet_period(self.last_injection.get(), Instant::now());
+            if !remaining.is_zero() {
+                thread::sleep(remaining);
+            }
             // SAFETY: unique session ownership; packet work has stopped.
             unsafe {
                 (self.adapter.0.library.end_session)(self.handle);
@@ -1116,6 +1151,8 @@ pub enum WintunError {
     InvalidRingCapacity(u32),
     #[error("Wintun returned an invalid IP packet size: {0}")]
     InvalidPacketSize(u32),
+    #[error("incomplete or inconsistent IP packet at Wintun injection")]
+    InvalidIpPacket,
     #[error("Wintun recovery receipt has an invalid adapter identity")]
     InvalidRecoveryIdentity,
     #[error("Wintun adapter identity no longer matches the recovery journal: {0}")]
@@ -1672,6 +1709,44 @@ mod tests {
             WintunLibrary::load(&path),
             Err(WintunError::HashMismatch)
         ));
+    }
+
+    #[test]
+    fn injection_requires_one_complete_packet_before_native_allocation() {
+        let mut v4 = [0_u8; 24];
+        v4[0] = 0x46;
+        v4[3] = 24;
+        assert!(complete_ip_packet(&v4));
+        for length in 0..v4.len() {
+            assert!(!complete_ip_packet(&v4[..length]));
+        }
+        for header in [0x44, 0x47, 0x56] {
+            v4[0] = header;
+            assert!(!complete_ip_packet(&v4));
+        }
+        let mut v6 = [0_u8; 48];
+        v6[0] = 0x60;
+        assert!(complete_ip_packet(&v6[..40]));
+        assert!(!complete_ip_packet(&v6));
+        v6[5] = 8;
+        assert!(complete_ip_packet(&v6));
+        assert!(!complete_ip_packet(&v6[..47]));
+    }
+
+    #[test]
+    fn session_close_waits_only_for_recent_confirmed_injections() {
+        let now = Instant::now();
+        assert!(remaining_quiet_period(None, now).is_zero());
+        assert_eq!(
+            remaining_quiet_period(Some(now), now),
+            INJECTION_QUIET_PERIOD
+        );
+        assert_eq!(
+            remaining_quiet_period(Some(now), now + INJECTION_QUIET_PERIOD / 2),
+            INJECTION_QUIET_PERIOD / 2
+        );
+        assert!(remaining_quiet_period(Some(now), now + INJECTION_QUIET_PERIOD).is_zero());
+        assert!(remaining_quiet_period(Some(now), now + Duration::from_secs(1)).is_zero());
     }
 
     #[test]

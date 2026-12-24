@@ -57,5 +57,9 @@ tokio = { workspace = true, features = ["process"] }
 tokio = { workspace = true, features = ["test-util"] }
 p256.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+# Validate the actual wire plans without starting an Agent or opening a TUN.
+usque-agent = { path = "../usque-agent" }
+
 [lints]
 workspace = true

@@ -764,7 +764,10 @@ async fn legacy_duplicates_are_one_account_and_every_related_active_or_selected_
         root: parent.to_owned(),
         cipher: Arc::new(FixtureCipher),
     };
-    let candidate = accounts.candidates(country).unwrap().remove(0);
+    let candidate = accounts
+        .candidates(country, &Default::default())
+        .unwrap()
+        .remove(0);
     let prepared = accounts.prepare(candidate).unwrap();
     assert_eq!(prepared.summary.unwrap().id, legacy);
     assert_eq!(sessions.load(id).unwrap().server_id, selected.server_id);
@@ -844,9 +847,14 @@ async fn local_catalogue_pages_are_complete_revision_bound_and_choices_do_not_re
         root: parent.to_owned(),
         cipher: Arc::new(FixtureCipher),
     };
-    let nodes = accounts.candidates("IS").unwrap();
+    let nodes = accounts.candidates("IS", &Default::default()).unwrap();
     assert_eq!(nodes.len(), usque_core::exit_region::MAX_NODES);
-    assert!(accounts.candidates("US").unwrap().is_empty());
+    assert!(
+        accounts
+            .candidates("US", &Default::default())
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         accounts
             .prepare(nodes.into_iter().next().unwrap())
@@ -868,6 +876,17 @@ async fn local_catalogue_pages_are_complete_revision_bound_and_choices_do_not_re
     }
     assert_eq!(ids.len(), 301);
     assert_eq!(ids.last().unwrap(), "logical-300");
+    // One server is found without reading the pages before it.
+    for (node, found) in [("logical-300", 1), ("unlisted", 0)] {
+        let mut command = request("servers", id);
+        command.node_id = Some(node.into());
+        let result = manager
+            .command(command, Zeroizing::new(Vec::new()), None)
+            .unwrap()
+            .metadata;
+        assert_eq!((result.servers.len(), result.server_total), (found, found));
+        assert!(result.servers.iter().all(|server| server.id == node));
+    }
     let mut command = request("choose_server", id);
     command.node_id = Some("logical-300".into());
     manager

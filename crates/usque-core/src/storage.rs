@@ -464,9 +464,11 @@ impl ConfigStore {
         } else {
             serde_json::from_value(value)?
         };
-        config.validate()?;
         if persist_migration && schema < CURRENT_SCHEMA_VERSION {
+            config.validate()?;
             self.save_validated(&config, Some(file))?;
+        } else {
+            config.validate_for_read()?;
         }
         Ok(config)
     }
@@ -868,6 +870,12 @@ fn migrate_app_config(config: &mut AppConfig) {
     if config.schema_version < 30 {
         config.schema_version = 30;
     }
+    if config.schema_version < 31 {
+        // Schema 31 can select a VPN Gate country instead of one server.
+        // Nothing changes on upgrade; an older release would read such an
+        // enabled chain as one without a target.
+        config.schema_version = 31;
+    }
 }
 
 pub(crate) fn lock_exclusive_file(file: &File) -> io::Result<()> {
@@ -948,6 +956,19 @@ pub enum StoreError {
     MissingParent(PathBuf),
     #[error("cannot migrate configuration schema {found} to {target}")]
     UnsupportedMigration { found: u32, target: u32 },
+}
+
+impl From<crate::network_settings::SettingsError> for StoreError {
+    fn from(error: crate::network_settings::SettingsError) -> Self {
+        // The submitted fields can be valid in isolation but incompatible
+        // with the DNS settings read under the writer lock.
+        match error {
+            crate::network_settings::SettingsError::Configuration(
+                error @ ConfigError::WarpDnsRequiresIpv4,
+            ) => Self::Config(error),
+            other => Self::NetworkSettings(other.to_string()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1306,6 +1327,25 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(directory.path().join("config.json"));
         let config = AppConfig::default();
+        store.save(&config).unwrap();
+        assert_eq!(store.load().unwrap(), config);
+    }
+
+    #[test]
+    fn older_ipv4_exit_with_ipv6_only_dns_can_be_read_and_corrected() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(directory.path().join("config.json"));
+        let mut legacy = AppConfig::default();
+        legacy.network.warp_ipv4_only = true;
+        legacy.network.dns_servers = vec!["2606:4700:4700::1111".parse().unwrap()];
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        std::fs::write(store.path(), &bytes).unwrap();
+        let mut config = store.load().unwrap();
+        assert_eq!(config, legacy);
+        assert!(config.active_profile().unwrap().validate().is_err());
+        assert!(store.save(&config).is_err());
+        assert_eq!(std::fs::read(store.path()).unwrap(), bytes);
+        config.network.dns_servers.push("1.1.1.1".parse().unwrap());
         store.save(&config).unwrap();
         assert_eq!(store.load().unwrap(), config);
     }
@@ -2153,6 +2193,35 @@ mod tests {
         }
         legacy["network"]["data_plane"] = serde_json::json!("future_mode");
         assert!(serde_json::from_value::<AppConfig>(legacy).is_err());
+    }
+
+    #[test]
+    fn schema_30_keeps_a_pinned_server_and_schema_31_stores_a_country() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(directory.path().join("config.json"));
+        let mut config = AppConfig::default();
+        config.network.vpn_gate = crate::vpngate::VpnGateSettings {
+            enabled: true,
+            selection: Some(crate::vpngate::Selection {
+                server_id: format!("v1:{}", "a".repeat(64)),
+                config_sha256: "b".repeat(64),
+            }),
+            country: None,
+        };
+        let mut legacy = serde_json::to_value(&config).unwrap();
+        legacy["schema_version"] = serde_json::json!(30);
+        fs::write(store.path(), serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+        let mut loaded = store.load().unwrap();
+        assert_eq!(loaded.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(loaded.network.vpn_gate, config.network.vpn_gate);
+
+        loaded.network.vpn_gate.selection = None;
+        loaded.network.vpn_gate.country = Some("JP".into());
+        store.save(&loaded).unwrap();
+        assert_eq!(
+            store.load().unwrap().network.vpn_gate,
+            loaded.network.vpn_gate
+        );
     }
 
     #[test]

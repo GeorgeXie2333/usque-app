@@ -59,6 +59,19 @@ Future<AppController> _host(WidgetTester tester, _RenamingEngine engine) async {
   return app;
 }
 
+/// Home names the configuration and its source in one run of text.
+String _homeExit(WidgetTester tester) => tester
+    .widget<Text>(
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('home-exit-location')),
+            matching: find.byType(Text),
+          )
+          .first,
+    )
+    .textSpan!
+    .toPlainText(includePlaceholders: false);
+
 String _selectionText(WidgetTester tester, String key) => tester
     .widget<Text>(
       find.descendant(
@@ -75,10 +88,7 @@ void main() {
     (tester) async {
       final engine = _RenamingEngine();
       final app = await _host(tester, engine);
-      expect(
-        _selectionText(tester, 'home-chain-selection'),
-        contains(imported.name),
-      );
+      expect(_homeExit(tester), contains(imported.name));
       app.selectSection(AppSection.proxy);
       await tester.pumpAndSettle();
       expect(
@@ -107,10 +117,7 @@ void main() {
       );
       app.selectSection(AppSection.home);
       await tester.pumpAndSettle();
-      expect(
-        _selectionText(tester, 'home-chain-selection'),
-        'WireGuard · Renamed office',
-      );
+      expect(_homeExit(tester), 'Renamed office');
 
       final reads = engine.actions.where((action) => action == 'list').length;
       for (var index = 0; index < 3; index++) {
@@ -141,10 +148,7 @@ void main() {
           ),
         );
       final app = await _host(tester, engine);
-      expect(
-        _selectionText(tester, 'home-chain-selection'),
-        contains(imported.name),
-      );
+      expect(_homeExit(tester), contains(imported.name));
       await app.chainProfile({
         'action': 'rename',
         'profile_id': imported.id,
@@ -153,17 +157,11 @@ void main() {
       });
       await tester.pumpAndSettle();
       // Current-session metadata keeps priority while the session is running.
-      expect(
-        _selectionText(tester, 'home-chain-selection'),
-        contains(imported.name),
-      );
+      expect(_homeExit(tester), contains(imported.name));
       engine.current = const EngineSnapshot();
       await app.refreshSnapshot();
       await tester.pumpAndSettle();
-      expect(
-        _selectionText(tester, 'home-chain-selection'),
-        'WireGuard · Renamed office',
-      );
+      expect(_homeExit(tester), 'Renamed office');
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );

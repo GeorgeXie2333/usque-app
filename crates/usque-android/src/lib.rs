@@ -209,6 +209,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "vpn_gate_tcp": engine_ready(),
             "vpn_gate_pool_favorites": engine_ready(),
             "vpn_gate_epoch_requests": engine_ready(),
+            "vpn_gate_country": engine_ready(),
             "chain_profile_import": engine_ready(),
             "warp_config_import": engine_ready(),
             "p384_device_keys": engine_ready(),
@@ -373,7 +374,7 @@ fn native_start<'local>(environment: &mut Env<'local>, request: NativeVpnStart<'
     };
     start_engine(
         tun_file_descriptor,
-        continuous_connection_requested(&profile_json),
+        StartMode::requested(&profile_json),
         profile,
         identity,
         geo_cache_dir,
@@ -477,7 +478,7 @@ fn native_start_proxy<'local>(
         AndroidSocketRoutePolicy::Proxy
     };
     start_proxy_engine(
-        continuous_connection_requested(&profile_json),
+        StartMode::requested(&profile_json),
         profile,
         identity,
         geo_cache_dir,
@@ -2742,7 +2743,12 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
     }
 
     usque_core::scenarios::retire_restore_after_change(&before, &mut config);
-    config.validate().map_err(|error| error.to_string())?;
+    if changed {
+        config.validate()
+    } else {
+        config.validate_for_read()
+    }
+    .map_err(|error| error.to_string())?;
     if changed {
         if let Some(active) = config.active_profile()
             && active.chain_enabled()
@@ -4291,11 +4297,19 @@ mod session_pump;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod tun_reads;
 
-fn continuous_connection_requested(json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|value| value.get("continuous").and_then(serde_json::Value::as_bool))
-        .unwrap_or(false)
+/// Runtime metadata the service adds to the profile of a native start. Neither
+/// flag is part of the saved profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+struct StartMode {
+    continuous: bool,
+    /// The exit already worked in this connection.
+    recovering: bool,
+}
+impl StartMode {
+    fn requested(json: &str) -> Self {
+        serde_json::from_str(json).unwrap_or_default()
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -4311,7 +4325,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeWak
 
 fn start_engine(
     tun_file_descriptor: jint,
-    continuous: bool,
+    mode: StartMode,
     profile: Profile,
     identity: WarpIdentity,
     geo_cache_dir: PathBuf,
@@ -4333,7 +4347,7 @@ fn start_engine(
     {
         android_runtime::start(
             tun_file_descriptor,
-            continuous,
+            mode,
             profile,
             identity,
             geo_cache_dir,
@@ -4344,7 +4358,7 @@ fn start_engine(
     {
         let _ = (
             tun_file_descriptor,
-            continuous,
+            mode,
             profile,
             identity,
             geo_cache_dir,
@@ -4355,7 +4369,7 @@ fn start_engine(
 }
 
 fn start_proxy_engine(
-    continuous: bool,
+    mode: StartMode,
     profile: Profile,
     identity: WarpIdentity,
     geo_cache_dir: PathBuf,
@@ -4375,11 +4389,11 @@ fn start_proxy_engine(
     }
     #[cfg(target_os = "android")]
     {
-        android_runtime::start_proxy(continuous, profile, identity, geo_cache_dir, protector)
+        android_runtime::start_proxy(mode, profile, identity, geo_cache_dir, protector)
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (continuous, profile, identity, geo_cache_dir, protector);
+        let _ = (mode, profile, identity, geo_cache_dir, protector);
         START_NOT_READY
     }
 }
@@ -5311,6 +5325,12 @@ mod tests {
         assert_eq!(
             parse_android_profile(&source.to_string()).unwrap_err(),
             "WARP_DNS_BOOTSTRAP_INVALID"
+        );
+        source["warp_ipv4_only"] = serde_json::json!(true);
+        source["warp_dns"]["bootstrap_ips"] = serde_json::json!(["2606:4700:4700::1111"]);
+        assert_eq!(
+            parse_android_profile(&source.to_string()).unwrap_err(),
+            "WARP_DNS_IPV4_REQUIRED"
         );
         source["warp_dns"]["bootstrap_ips"] = serde_json::json!([]);
         assert!(

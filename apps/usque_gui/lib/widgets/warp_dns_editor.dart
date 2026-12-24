@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,6 +15,7 @@ class WarpDnsEditor extends StatefulWidget {
     required this.value,
     required this.enabled,
     this.encryptedAvailable = true,
+    this.ipv4Only = false,
     this.resetRevision = 0,
     required this.strings,
     required this.onChanged,
@@ -21,6 +24,7 @@ class WarpDnsEditor extends StatefulWidget {
   final WarpDnsSettings value;
   final bool enabled;
   final bool encryptedAvailable;
+  final bool ipv4Only;
 
   /// An explicit reset clears inactive drafts even when the selected value
   /// already equals the defaults.
@@ -203,6 +207,7 @@ class WarpDnsEditorState extends State<WarpDnsEditor> {
               key: _keys[0],
               focusNode: _focus[0],
               controller: _server,
+              textDirection: TextDirection.ltr,
               readOnly: !editable,
               autocorrect: false,
               enableSuggestions: false,
@@ -249,6 +254,7 @@ class WarpDnsEditorState extends State<WarpDnsEditor> {
               key: _keys[2],
               focusNode: _focus[2],
               controller: _port,
+              textDirection: TextDirection.ltr,
               readOnly: !editable,
               keyboardType: TextInputType.number,
               inputFormatters: <TextInputFormatter>[
@@ -268,6 +274,7 @@ class WarpDnsEditorState extends State<WarpDnsEditor> {
             key: _keys[3],
             focusNode: _focus[3],
             controller: _bootstrap,
+            textDirection: TextDirection.ltr,
             readOnly: !editable,
             autocorrect: false,
             enableSuggestions: false,
@@ -282,15 +289,25 @@ class WarpDnsEditorState extends State<WarpDnsEditor> {
             ),
             onChanged: _emit,
             validator: (value) {
-              if (!editable || (value ?? '').trim().isEmpty) return null;
-              final issue = directDnsBootstrapError(value ?? '');
-              return issue == null
-                  ? null
-                  : s.get(
-                      issue == 'nq_dns_invalid_bootstrap'
-                          ? 'warp_dns_invalid_bootstrap'
-                          : issue,
-                    );
+              final addresses = value?.trim() ?? '';
+              if (!editable || addresses.isEmpty) return null;
+              final issue = directDnsBootstrapError(addresses);
+              if (issue != null) {
+                return s.get(
+                  issue == 'nq_dns_invalid_bootstrap'
+                      ? 'warp_dns_invalid_bootstrap'
+                      : issue,
+                );
+              }
+              if (widget.ipv4Only &&
+                  !directDnsBootstrapValues(addresses).any(
+                    (ip) =>
+                        InternetAddress.tryParse(ip)?.type ==
+                        InternetAddressType.IPv4,
+                  )) {
+                return s.get('warp_dns_ipv4_required');
+              }
+              return null;
             },
           ),
         ],

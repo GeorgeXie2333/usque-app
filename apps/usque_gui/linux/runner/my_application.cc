@@ -75,6 +75,12 @@ static void my_application_activate(GApplication* application) {
       project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
+#ifndef USQUE_PREVIEW
+  // FlView consumes the window's delete-event when it is realized. Register
+  // first so the desktop shell can hide to tray or disconnect before exit.
+  usque_register_desktop_shell(GTK_APPLICATION(application), window,
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)));
+#endif
   GdkRGBA background_color;
   // Background defaults to black, override it here if necessary, e.g. #00000000
   // for transparent.
@@ -90,10 +96,6 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
-#ifndef USQUE_PREVIEW
-  usque_register_desktop_shell(GTK_APPLICATION(application), window,
-      fl_engine_get_binary_messenger(fl_view_get_engine(view)));
-#endif
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -178,6 +180,7 @@ MyApplication* my_application_new() {
   // corresponding .desktop file. This ensures better integration by allowing
   // the application to be recognized beyond its binary name.
   g_set_prgname(APPLICATION_ID);
+  g_set_application_name(kWindowTitle);
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",

@@ -120,6 +120,20 @@ fallback. Deterministic replacement and abort fixtures do not prove native WFP
 restoration or absence of traffic leaks; those require the isolated environments.
 Hot Gate transitions retain their existing guard and refresh final configuration.
 
+For issue #235, run the Windows 10 22H2 snapshot VM with an independent
+management channel. Compare a protected dual-stack session before and after
+hot TUN detach, Disconnect, full exit, service restart and reboot. Independently
+enumerate the ordinary and replacement providers on both ALE authorization
+layers, including disabled rules. Confirm that no persistent rules remain
+after completed cleanup and that direct IPv4, IPv6, DNS, routes and system
+proxy return to the captured baseline. Repeat with a v0.4.0 provider, one
+remaining rule, missing and unreadable journals, and delayed cleanup. Without
+ownership proof the Agent must report blocked recovery and retain protection.
+Verify that an active owner, a new generation and a pending replacement cannot
+be released by a stale retry. The external network observer must check for
+traffic leaks during these transitions. Inert fixtures alone cannot establish
+these results.
+
 Schema v3 separates the managed device (creating, idle, in use, retiring or
 recovery required; an absent record means absent) from each connection
 transaction. A transaction binds a device ID and generation. Creation, binding

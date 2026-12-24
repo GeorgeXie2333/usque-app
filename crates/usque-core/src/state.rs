@@ -221,6 +221,7 @@ pub enum ErrorCode {
     SystemProxyInvalidListener,
     SystemProxyConflict,
     SystemProxyUnavailable,
+    SecureStorageFailed,
 }
 
 #[derive(Debug, Clone, Default)]

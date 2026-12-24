@@ -36,6 +36,16 @@ const kProtonId = <String, String>{
   'connection_retry': 'Coba lagi koneksi Proton atau pilih server lain.',
   'title': 'Proton VPN',
   'guest': 'Lanjutkan sebagai tamu',
+  'guest_explanation':
+      'Usque akan membuat akun tamu Proton VPN untuk Anda. Alamat email dan kata sandi tidak diperlukan.',
+  'independent_client':
+      'Proton VPN disediakan oleh Proton AG. Usque adalah klien pihak ketiga yang tidak berafiliasi dengan Proton AG.',
+  'terms': 'Ketentuan Layanan Proton',
+  'privacy_policy': 'Kebijakan Privasi Proton',
+  'vpn_privacy': 'Kebijakan Privasi Proton VPN',
+  'consent':
+      'Saya telah membaca dan menyetujui ketentuan layanan dan kebijakan privasi Proton. Saya juga telah membaca kebijakan privasi Proton VPN.',
+  'agree_continue': 'Setuju dan lanjutkan',
   'login': 'Masuk ke Proton',
   'username': 'Nama pengguna',
   'password': 'Kata sandi',

@@ -513,6 +513,33 @@ void main() {
     },
   );
 
+  testWidgets('IPv4-only DNS rejection is a definitive settings error', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'update_checks_enabled': false});
+    final engine = SettingsEngine();
+    final app = AppController(engine);
+    await app.initialize();
+    addTearDown(app.dispose);
+    await app.networkSettings.refresh();
+    engine.saveFailure = const EngineException(
+      'WARP_DNS_IPV4_REQUIRED',
+      'private.example',
+    );
+    expect(
+      await app.saveNetwork(
+        app.activeProfile.copyWith(warpIpv4Only: true),
+        changedFields: const ['warp_ipv4_only'],
+      ),
+      isFalse,
+    );
+    expect(app.networkSettings.unconfirmed, isFalse);
+    expect(
+      app.networkSettingsMessage,
+      app.strings.get('warp_dns_ipv4_required'),
+    );
+  });
+
   testWidgets('unsupported queries show upgrade guidance without retrying', (
     tester,
   ) async {

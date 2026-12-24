@@ -28,6 +28,8 @@ internal object ConnectIpRecoveryPolicy {
             "L4_SESSION_UNAVAILABLE",
         )
 
+    private val retryableGates = setOf<Any?>("transport", "directory_unavailable")
+
     /** Unknown, missing, inconsistent or terminal failures never authorize a restart. */
     fun canRecoverFailure(
         failure: ServiceSnapshotState.FailureFields?,
@@ -78,10 +80,10 @@ internal object ConnectIpRecoveryPolicy {
         }
         // L4 maps only H3 reachability, handshake, closure and PMTU errors to this code.
         if (failure.code in networkFailures || failure.code == "L4_SESSION_UNAVAILABLE") return true
-        // GateFailure::Transport maps to this code for every chain source. A generic
-        // packet error without the gate's typed transport reason is not sufficient.
+        // Transport and an unreachable node list map to this code for every chain source.
+        // A generic packet error without the gate's typed reason is not sufficient.
         return failure.code == "PACKET_RECEIVE_FAILED" &&
-            gateStatus != null && gateStatus.opt("failure") == "transport" && gateStatus.opt("stage") == "error"
+            gateStatus != null && gateStatus.opt("failure") in retryableGates && gateStatus.opt("stage") == "error"
     }
 
     /** Continue only an already admitted chain recovery, using the current attempt's native evidence. */
@@ -99,7 +101,7 @@ internal object ConnectIpRecoveryPolicy {
 
     private fun recoverableGate(gateStatus: JSONObject?): Boolean {
         val reason = gateStatus?.opt("failure")
-        return reason == null || reason == JSONObject.NULL || reason == "transport" ||
+        return reason == null || reason == JSONObject.NULL || reason in retryableGates ||
             protonRecovery(gateStatus) != null
     }
 

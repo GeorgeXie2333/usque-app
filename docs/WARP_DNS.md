@@ -13,6 +13,9 @@ These values follow Cloudflare's [DoH](https://developers.cloudflare.com/1.1.1.1
 and [DoT](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-tls/) documentation.
 All fields remain editable. WARP bootstrap IPs remain optional; clearing them
 resolves the server name using the configured Plain DNS servers inside WARP.
+With an IPv4-only WARP exit, include an IPv4 address in the bootstrap list.
+If you leave it empty or use Plain DNS, the Plain DNS list needs an IPv4
+server. A saved incompatible list can be opened and corrected before connecting.
 Select **Apply changes** to save and apply the configuration. Changing a
 connected session's DNS reconnects that session.
 
@@ -23,6 +26,8 @@ connected session's DNS reconnects that session.
 `one.one.one.one`，端口 `853`。两者均预填 Cloudflare 的 IP：`1.1.1.1`、
 `1.0.0.1`、`2606:4700:4700::1111`、`2606:4700:4700::1001`，所有字段仍可修改。
 WARP 引导 IP（用于解析 DoH/DoT 域名）仍为可选项；留空时会通过 WARP 隧道内配置的普通 DNS 解析服务器域名。
+WARP 出口仅使用 IPv4 时，引导地址列表应至少包含一个 IPv4 地址。如果留空或使用普通 DNS，
+普通 DNS 列表中需要有 IPv4 服务器。已有配置不兼容时，可以打开设置并修正后再连接。
 点击**应用修改**保存并生效；已连接时更改 DNS 会重新连接。
 
 Local HTTP/SOCKS5 proxies use remote resolution through the current exit by

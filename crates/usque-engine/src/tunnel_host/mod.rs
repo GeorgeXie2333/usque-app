@@ -90,14 +90,26 @@ struct Review {
     when: Instant,
 }
 impl Review {
+    fn valid_at(&self, now: Instant) -> bool {
+        now.checked_duration_since(self.when)
+            .is_some_and(|age| age < Duration::from_secs(120))
+    }
+
     fn matches(&self, other: &Self, approval: Option<Uuid>) -> bool {
         approval == Some(self.nonce)
-            && self.when.elapsed() < Duration::from_secs(120)
+            && self.valid_at(Instant::now())
             && self.draft == other.draft
             && self.purpose == other.purpose
             && self.missing == other.missing
             && self.hash == other.hash
             && self.epoch == other.epoch
+    }
+
+    fn check_start(&self, epoch: &str, now: Instant) -> Result<(), String> {
+        if self.purpose != "start" || self.epoch != epoch || !self.valid_at(now) {
+            return Err(STALE.into());
+        }
+        Ok(())
     }
 }
 impl Manager {
@@ -587,7 +599,7 @@ impl ControlService {
             nonce: Uuid::new_v4(),
             when: Instant::now(),
         };
-        {
+        let approved = {
             let mut state = m.state.lock().await;
             if generation != state.generation {
                 return Err(STALE.into());
@@ -597,14 +609,8 @@ impl ControlService {
                 state.reviews.insert(id, review);
                 return Ok(response);
             }
-            if !state
-                .reviews
-                .remove(&id)
-                .is_some_and(|r| r.matches(&review, c.approval))
-            {
-                return Err(STALE.into());
-            }
-        }
+            state.consume_review(&review, c.approval)?
+        };
         let cloud = Cloud::new(
             &transport,
             std::str::from_utf8(api).map_err(|_| BAD)?,
@@ -622,7 +628,7 @@ impl ControlService {
                     .map_err(|_| VAULT)?;
             }
             "remove" => {
-                if c.verified_absent.is_some() && c.verified_absent != review.missing {
+                if c.verified_absent.is_some() && c.verified_absent != approved.missing {
                     return Err(STALE.into());
                 }
                 cloud
@@ -658,9 +664,6 @@ impl ControlService {
                 let image = package.image(&root)?;
                 // The consent may have gone stale during API or keychain interaction.
                 let (fresh, epoch) = self.tunnel_network(&d, &transport, stop.clone()).await?;
-                if epoch != review.epoch || review.when.elapsed() >= Duration::from_secs(120) {
-                    return Err(STALE.into());
-                }
                 drop(fresh);
                 let mut state = m.state.lock().await;
                 if m.closed.load(Ordering::SeqCst)
@@ -673,6 +676,8 @@ impl ControlService {
                 {
                     return Err(BUSY.into());
                 }
+                // Count API, vault and lock waits against the original review.
+                approved.check_start(&epoch, Instant::now())?;
                 let mut process = sandbox::spawn(&image).map_err(|_| "TUNNEL_SANDBOX_FAILED")?;
                 let (status, receiver) = watch::channel(Status::new("starting"));
                 let broker = Broker {
@@ -716,6 +721,17 @@ impl ControlService {
 }
 
 impl State {
+    fn consume_review(
+        &mut self,
+        requested: &Review,
+        approval: Option<Uuid>,
+    ) -> Result<Review, String> {
+        self.reviews
+            .remove(&requested.draft.id)
+            .filter(|review| review.matches(requested, approval))
+            .ok_or_else(|| STALE.into())
+    }
+
     fn running(&self, id: Uuid) -> bool {
         self.hosts.get(&id).is_some_and(|r| !r.task.is_finished())
     }

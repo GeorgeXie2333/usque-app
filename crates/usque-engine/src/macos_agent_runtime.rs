@@ -63,6 +63,7 @@ pub(crate) struct MacAgentRuntime {
     monitor: Option<AbortOnDropHandle<()>>,
     failure: watch::Receiver<Option<String>>,
     retained: bool,
+    resume_after_loss: bool,
     proxy: Option<MacSystemProxyGuard>,
     proxy_context: Context,
 }
@@ -70,6 +71,7 @@ pub(crate) struct MacAgentRuntime {
 #[derive(Default)]
 pub(super) struct Startup {
     pub rebuilding: bool,
+    pub lost_fence: Option<p::MacosFence>,
     pub gate: usque_transport::VpnGateStart,
     pub telemetry: usque_transport::ConnectionTelemetry,
 }
@@ -125,11 +127,19 @@ impl MacAgentRuntime {
     ) -> io::Result<Self> {
         let Startup {
             rebuilding,
+            lost_fence,
             mut gate,
             telemetry,
         } = startup;
         let agent = MacAgentClient::connect().await?;
         let status = agent.status().await?;
+        // Check again on the socket that will own Resume. A lost guard must
+        // never turn an automatic recovery into a fresh Prepare.
+        if let Some(lost) = &lost_fence
+            && macos_agent::resume_readiness(&status, lost) != macos_agent::ResumeReadiness::Ready
+        {
+            return Err(io::Error::other("macOS retained network session changed"));
+        }
         let resume = macos_agent::resumable(&status);
         if !macos_agent::capability(&status) && !resume {
             return Err(io::Error::other(
@@ -267,7 +277,7 @@ impl MacAgentRuntime {
                 }
             }))
         };
-        let readiness_deadline = (!gate.continuous).then(|| {
+        let readiness_deadline = (!gate.continuous || lost_fence.is_some()).then(|| {
             gate.deadline.unwrap_or_else(|| {
                 tokio::time::Instant::now() + usque_core::endpoint_connection_budget(profile)
             })
@@ -319,6 +329,8 @@ impl MacAgentRuntime {
             )
             .await?;
             agent.empty(Operation::Commit(fence.clone())).await?;
+            protector.mark_committed();
+            let packets = packets.activate()?;
             tunnel.activate_final().await.map_err(io::Error::other)?;
             Ok::<_, io::Error>(packets)
         }
@@ -346,6 +358,7 @@ impl MacAgentRuntime {
             monitor: Some(monitor),
             failure,
             retained: false,
+            resume_after_loss: false,
             proxy: None,
             proxy_context,
         };
@@ -367,6 +380,12 @@ impl MacAgentRuntime {
     }
     pub fn failure_retained(&self) -> bool {
         self.retained
+    }
+    pub(super) fn pending_resume(&self) -> Option<&p::MacosFence> {
+        self.resume_after_loss.then_some(&self.fence)
+    }
+    pub(super) fn stop_automatic_resume(&mut self) {
+        self.resume_after_loss = false;
     }
     pub fn gate_status(&self) -> usque_core::vpngate::GateStatus {
         let mut status = self.tunnel.gate_status();
@@ -485,10 +504,7 @@ impl MacAgentRuntime {
     pub async fn replace_gate(
         &mut self,
         profile: &Profile,
-        selected: Option<(
-            usque_core::vpngate::ServerSummary,
-            usque_core::vpngate::PreparedProfile,
-        )>,
+        selected: Option<usque_transport::GateSelection>,
         policy: Arc<GeoDirectPolicy>,
         status: watch::Sender<usque_core::vpngate::GateStatus>,
         cancellation: &CancellationToken,
@@ -529,6 +545,8 @@ impl MacAgentRuntime {
         }
         self.retained = true;
         self.agent.abandon();
+        let lost_fence = self.pending_resume().cloned();
+        self.stop_automatic_resume();
         let replacement = Box::pin(Self::start(
             profile,
             identity,
@@ -536,6 +554,7 @@ impl MacAgentRuntime {
             policy,
             Startup {
                 rebuilding: true,
+                lost_fence,
                 gate,
                 ..Default::default()
             },
@@ -557,7 +576,11 @@ impl MacAgentRuntime {
         self.tunnel.fail_gate(reason).await;
         self.stop_packets().await;
         self.agent.abandon();
-        macos_agent::confirm_retained_protection(&self.fence).await
+        macos_agent::confirm_retained_protection(&self.fence).await?;
+        // Only a failed Agent/packet monitor can arm this path. A provider
+        // refusal, invalid configuration or intentional stop cannot do so.
+        self.resume_after_loss = self.failure.borrow().is_some();
+        Ok(())
     }
     pub async fn detach(&mut self) {
         self.retained = true;

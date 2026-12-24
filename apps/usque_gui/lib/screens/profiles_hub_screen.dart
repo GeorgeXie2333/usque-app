@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/app_strings.dart';
 import '../core/chain_strings.dart';
+import '../core/country_strings.dart';
 import '../core/proton_strings.dart';
 import '../core/usque_theme.dart';
 import '../models/app_models.dart';
@@ -18,6 +19,7 @@ import '../widgets/desktop_shortcuts.dart';
 import '../widgets/endpoint_subscription_dialog.dart';
 import '../widgets/endpoint_subscriptions_view.dart';
 import '../widgets/exit_region.dart';
+import '../widgets/exit_region_explainer.dart';
 import '../widgets/profiles_status.dart';
 import '../widgets/proton_vpn_panel.dart' show loadCachedProtonServers;
 import '../widgets/usque_dialog.dart';
@@ -1329,8 +1331,8 @@ Future<bool> _previewAndUseScenario(
   bool canPresent() => app.section == section && (route?.isCurrent ?? true);
   final preview = await load();
   if (preview == null || !context.mounted || !canPresent()) return false;
-  final enablingRegion =
-      scenarioMap(preview.targetSettings['exit_region'])['enabled'] == true;
+  final region = scenarioMap(preview.targetSettings['exit_region']);
+  final enablingRegion = region['enabled'] == true;
   final appliedRegion = scenarioMap(preview.appliedSettings?['exit_region']);
   final previousRegion = appliedRegion['enabled'] == true
       ? ExitRegionSettings.fromMap(appliedRegion)
@@ -1340,8 +1342,23 @@ Future<bool> _previewAndUseScenario(
     app.scenarios.previewUnavailable();
     return false;
   }
+  // Editing a scene does not activate it. Explain the sources when the
+  // user reviews the actual selection, including restore and quick use.
+  final explainSmart =
+      enablingRegion &&
+      needsSmartRegionNotice(app, ExitRegionSettings.fromMap(region));
+  final targetSettings = preview.targetSettings;
+  final targetChain = switch (targetSettings['chain_exit']) {
+    final Map<Object?, Object?> chain => ChainExitSettings.fromMap(chain),
+    _ => ChainExitSettings(
+      enabled: scenarioMap(targetSettings['vpn_gate'])['enabled'] == true,
+      source: ChainSource.vpnGate,
+    ),
+  };
+  final explainChain = needsChainNotice(app, app.activeProfile, targetChain);
   if (direct &&
       !enablingRegion &&
+      !explainChain &&
       !leavingRegion &&
       preview.applyKind == 'select' &&
       !preview.accountChanged &&
@@ -1350,27 +1367,41 @@ Future<bool> _previewAndUseScenario(
     final applied = await app.scenarios.activate(preview);
     if (applied && scene != null && context.mounted && canPresent()) {
       final strings = app.strings;
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            key: const ValueKey('scenario-switched'),
-            content: Text(
-              strings.get('scenario_switched').replaceAll('{name}', scene.name),
-            ),
-            action: app.scenarios.catalog?.canRestore == true
-                ? SnackBarAction(
-                    label: strings.get('undo'),
-                    onPressed: () {
-                      if (!context.mounted) return;
-                      unawaited(
-                        previewAndUseScenario(context, app, null, direct: true),
-                      );
-                    },
-                  )
-                : null,
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (messenger == null) return applied;
+      messenger.removeCurrentSnackBar();
+      final notice = messenger.showSnackBar(
+        SnackBar(
+          key: const ValueKey('scenario-switched'),
+          showCloseIcon: true,
+          persist: MediaQuery.accessibleNavigationOf(context),
+          duration: const Duration(seconds: 8),
+          content: Text(
+            strings.get('scenario_switched').replaceAll('{name}', scene.name),
           ),
-        );
+          action: app.scenarios.catalog?.canRestore == true
+              ? SnackBarAction(
+                  label: strings.get('undo'),
+                  onPressed: () {
+                    if (!context.mounted || !canPresent()) return;
+                    unawaited(
+                      previewAndUseScenario(context, app, null, direct: true),
+                    );
+                  },
+                )
+              : null,
+        ),
+      );
+      void dismissOnLeave() {
+        if (app.section == section && route?.isCurrent != false) return;
+        app.removeListener(dismissOnLeave);
+        if (messenger.mounted) notice.close();
+      }
+
+      app.addListener(dismissOnLeave);
+      unawaited(
+        notice.closed.whenComplete(() => app.removeListener(dismissOnLeave)),
+      );
     }
     return applied;
   }
@@ -1467,12 +1498,22 @@ Future<bool> _previewAndUseScenario(
                                 },
                           ),
                         ),
-                        if (scenarioMap(
-                              preview.targetSettings['exit_region'],
-                            )['direct'] ==
-                            true)
+                        if (region['direct'] == true)
                           strings.get('region_direct_warning'),
                       ].join('\n'),
+              ),
+            ],
+            // The first country exit explains, as everywhere else, that the
+            // session stays on WARP and what the temporary servers do.
+            if (explainSmart) ...[
+              const SizedBox(height: 12),
+              RegionExplainer(strings: strings, collapsible: false),
+            ],
+            if (explainChain) ...[
+              const SizedBox(height: 12),
+              HintText(
+                strings.get('exit_chain_notice'),
+                key: const ValueKey('scenario-chain-notice'),
               ),
             ],
             if (preview.killSwitchOutputRemoved) ...[
@@ -1573,7 +1614,10 @@ Future<bool> _previewAndUseScenario(
       ],
     ),
   );
-  return confirmed == true ? app.scenarios.activate(preview) : false;
+  if (confirmed != true) return false;
+  if (explainSmart) unawaited(app.acknowledgeRegionNotice());
+  if (explainChain) unawaited(app.acknowledgeChainNotice());
+  return app.scenarios.activate(preview);
 }
 
 String scenarioFieldLabel(AppStrings strings, String field) =>
@@ -1901,7 +1945,12 @@ String scenarioValueLabel(
   if (value is Map) {
     if (field == 'chain_exit' || field == 'vpn_gate') {
       if (value['enabled'] != true) return strings.get('off');
-      if (field == 'vpn_gate') return 'VPN Gate';
+      if (field == 'vpn_gate') {
+        final country = VpnGateSettings.fromMap(value).country;
+        return country.isEmpty
+            ? 'VPN Gate'
+            : 'VPN Gate · ${strings.countryName(country)}';
+      }
       final source = value['source'] as String?;
       final label =
           ChainSource.values

@@ -194,6 +194,12 @@ impl Node {
         Ok(())
     }
 }
+/// Where the server in use is, for the local interface. Never which one it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeLocation {
+    pub country: String,
+    pub city: String,
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SelectedNode {
     pub metadata: Node,

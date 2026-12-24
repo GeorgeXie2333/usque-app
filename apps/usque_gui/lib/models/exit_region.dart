@@ -137,11 +137,29 @@ class RegionStatus {
   /// Kinds taking part in the round, from [kinds].
   final List<String> sources;
 
-  /// The WARP exit country Cloudflare reported at admission, if any.
+  /// The WARP exit country from the latest successful path check, if any.
   final String verifiedCountry;
 
   /// The kind of source whose helper was admitted.
   final String source;
+
+  /// Only an observation from the applied mode and target describes this exit.
+  /// A manual helper never pins a country. A Smart request is not a result.
+  String? countryFor(ExitRegionSettings? settings) {
+    if (searching ||
+        settings == null ||
+        !settings.enabled ||
+        !_country.hasMatch(verifiedCountry) ||
+        verifiedCountry == 'XX') {
+      return null;
+    }
+    if (!settings.automatic) {
+      return targetCountry.isEmpty ? verifiedCountry : null;
+    }
+    return targetCountry == settings.country && verifiedCountry == targetCountry
+        ? verifiedCountry
+        : null;
+  }
 
   static const kinds = {
     'ipv6',

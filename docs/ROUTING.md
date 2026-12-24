@@ -57,6 +57,14 @@ except when the physical network is known to lack the destination address family
 VPN platform exclusions and Windows' fixed loopback/simple-hostname proxy
 exceptions retain their existing boundaries.
 
+With Windows TUN and automatic LAN bypass active, an explicit REJECT IP
+or CIDR also blocks new connections that would otherwise follow a physical
+on-link route. The Engine sends only the effective private and link-local
+denials to the Agent. More specific DIRECT or PROXY rules carve out exceptions
+without adding OS permits. The dynamic policy follows the packet session and
+requires a matching Agent. A failed update or more than 8192 expanded prefixes
+cannot be reported as applied. Domain rules still require a visible hostname.
+
 | Action | Application traffic |
 | --- | --- |
 | DIRECT | Uses protected TCP/UDP direct egress. A known unavailable physical address family fails locally; other connection failures retain the existing tunnel fallback. |
@@ -269,6 +277,12 @@ ULA/链路本地网段自动走受保护的直连路径；关闭后取消自动�
 解析得到的内网地址可直连，不额外查询物理网络 DNS；旧配置若设为由代理服务器解析，开启此选项时
 改为通过当前出口 DNS 获取并检查 IP。除物理网络已明确不支持目标地址族外，直连失败仍按现有规则回退到隧道。系统 VPN 排除规则和 Windows
 固定的回环地址/简单主机名例外保持原有边界。
+
+Windows 虚拟网卡启用自动局域网绕过时，显式 REJECT 地址或网段规则也会拦截原本会
+沿物理网卡在链路路由发起的新连接。引擎只把实际需要拒绝的私网和链路本地网段交给
+Agent。更具体的 DIRECT 或 PROXY 规则会从拒绝范围中排除，无需增加系统放行规则。
+动态策略随数据包会话清理，需配套版本的 Agent。更新失败或拆分超过 8192 个前缀时，
+设置不会标为已应用。域名规则仍需能识别主机名。
 
 本地物理网络仅支持 IPv4 时，若 DIRECT 域名的 AAAA 回答仅含无法直连的公网 IPv6 地址，
 分流 DNS 返回成功但无地址的响应，使应用使用 IPv4；仅支持 IPv6 时对 A 回答作相同处理。

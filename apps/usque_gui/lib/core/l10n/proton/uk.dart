@@ -38,6 +38,16 @@ const kProtonUk = <String, String>{
       'Повторіть підключення до Proton або виберіть інший сервер.',
   'title': 'Proton VPN',
   'guest': 'Продовжити як гість',
+  'guest_explanation':
+      'Usque створить для вас гостьовий обліковий запис Proton VPN. Електронна адреса й пароль не потрібні.',
+  'independent_client':
+      'Послугу Proton VPN надає компанія Proton AG. Usque — сторонній клієнт, не пов’язаний із Proton AG.',
+  'terms': 'Умови користування сервісами Proton',
+  'privacy_policy': 'Політика конфіденційності Proton',
+  'vpn_privacy': 'Політика конфіденційності Proton VPN',
+  'consent':
+      'Я ознайомився(-лася) з умовами користування сервісами Proton і політикою конфіденційності Proton та приймаю їх. Я також прочитав(-ла) політику конфіденційності Proton VPN.',
+  'agree_continue': 'Прийняти й продовжити',
   'login': 'Увійти в Proton',
   'username': 'Ім’я користувача',
   'password': 'Пароль',

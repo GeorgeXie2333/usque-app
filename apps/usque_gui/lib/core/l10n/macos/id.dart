@@ -66,5 +66,9 @@ const kMacDesktopId = <String, String>{
   "macos_agent_quit_failed":
       "Pembersihan belum dapat dipastikan selesai. Di Pengaturan → Layanan latar belakang macOS, perbaiki layanan jika tidak tersedia atau pulihkan jaringan jika pemulihan tertunda. Kemudian pilih kembali “Putuskan dan keluar”.",
   "macos_onboarding_permissions_body":
-      "Anda dapat memasang layanan latar belakang sekarang atau nanti melalui Pengaturan.",
+      "Anda dapat memasang layanan latar belakang sekarang atau nanti melalui Pengaturan. macOS menampilkan osascript saat Usque meminta persetujuan administrator.",
+  "macos_service_continue":
+      "Layanan sudah terpasang. Anda dapat melanjutkan penyiapan.",
+  "macos_service_checking": "Memeriksa status layanan…",
+  "macos_service_working": "Menunggu otorisasi dan verifikasi hasil…",
 };

@@ -368,6 +368,10 @@ ruff format --check tool
 python -m unittest discover -s tool -p "test_*.py" -v
 ```
 
+CI also installs `tool/macos_dmg_requirements.lock` with
+`--require-hashes --only-binary=:all:` for this suite. Without it, the macOS
+disk-image `.DS_Store` round-trip test is skipped locally; report that skip as not run.
+
 Security-rule suppressions such as `S603` or `S607` must be per-line and include a short reason. Do not add a global Ruff or Bandit suppression.
 
 ### PowerShell tooling

@@ -177,13 +177,17 @@ impl Manager {
                     .profile_id
                     .ok_or_else(|| usque_core::proton_vpn::error("missing_profile"))?,
             )?;
-            server_total = record.server_catalog.len();
+            // One named server does not need the pages of the whole list.
+            let mut catalog = record.server_catalog;
+            if let Some(id) = &request.node_id {
+                catalog.retain(|node| &node.id == id);
+            }
+            server_total = catalog.len();
             server_revision = Some(record.catalog_revision);
             if request.offset > server_total {
                 return Err(usque_core::proton_vpn::error("invalid_request"));
             }
-            servers = record
-                .server_catalog
+            servers = catalog
                 .into_iter()
                 .skip(request.offset)
                 .take(usque_core::proton_vpn::CATALOG_PAGE_SIZE)

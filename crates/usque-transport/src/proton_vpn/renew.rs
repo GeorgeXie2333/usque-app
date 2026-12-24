@@ -65,6 +65,16 @@ pub(crate) struct Lease {
     retry_at: Option<tokio::time::Instant>,
 }
 
+impl Lease {
+    pub(crate) fn location(&self) -> usque_core::proton_vpn::NodeLocation {
+        let node = &self.peer.as_ref().unwrap_or(&self.current.node).metadata;
+        usque_core::proton_vpn::NodeLocation {
+            country: node.country.clone(),
+            city: node.city.clone(),
+        }
+    }
+}
+
 fn current(
     http: &dyn Http,
     generation: Option<u64>,
@@ -109,6 +119,7 @@ pub(super) fn gate_failure(failure: &Failure) -> GateFailure {
         kind,
         code: failure.code,
         http_status: failure.status,
+        exhausted: false,
     })
 }
 
@@ -118,8 +129,13 @@ pub(crate) fn scoped(reason: GateFailure) -> GateFailure {
         GateFailure::Authentication => FailureKind::Authentication,
         GateFailure::Certificate => FailureKind::Certificate,
         GateFailure::Transport | GateFailure::AddressChanged => FailureKind::Transport,
-        GateFailure::Configuration | GateFailure::Protocol | GateFailure::Cleanup => {
-            FailureKind::Protocol
+        GateFailure::Configuration
+        | GateFailure::Protocol
+        | GateFailure::Cleanup
+        | GateFailure::NoNodes
+        | GateFailure::DirectoryUnavailable => FailureKind::Protocol,
+        GateFailure::Unreachable => {
+            return GateFailure::Proton(ConnectionFailure::new(FailureKind::Transport).exhausted());
         }
     };
     GateFailure::Proton(ConnectionFailure::new(kind))

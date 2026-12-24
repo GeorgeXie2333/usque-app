@@ -300,7 +300,7 @@ void main() {
       LocalePreference.simplifiedChinese,
     ]) {
       testWidgets(
-        'mobile $source/$locale keeps WARP status stable across sparse snapshots',
+        'mobile $source/$locale keeps the ring in place across snapshots',
         (tester) async {
           tester.view.devicePixelRatio = 1;
           tester.view.physicalSize = const Size(390, 1000);
@@ -346,8 +346,11 @@ void main() {
             workflowHost(app, home: HomeScreen(controller: app)),
           );
           await tester.pumpAndSettle();
-          final connected = 'WARP: ${app.strings.get('connected')}';
-          expect(find.text(connected), findsOneWidget);
+          final exit = find.descendant(
+            of: find.byKey(const ValueKey('home-exit-location')),
+            matching: find.textContaining('NY ${source.label}'),
+          );
+          expect(exit, findsWidgets);
           final ring = tester.getRect(find.byType(ConnectionRing));
           for (final next in [
             sample(),
@@ -358,15 +361,15 @@ void main() {
             app.snapshot = next;
             app.selectSection(AppSection.home);
             await tester.pumpAndSettle();
-            expect(find.text(connected), findsOneWidget);
+            expect(exit, findsWidgets);
             expect(tester.getRect(find.byType(ConnectionRing)), ring);
           }
           expect(find.byKey(const ValueKey('home-chain-scope')), findsNothing);
 
-          for (final (snapshot, label) in [
+          for (final (snapshot, key) in [
             (
               sample(phase: 'preparing', stage: 'connecting_server'),
-              app.strings.chain('node_progress'),
+              'connecting_node',
             ),
             (
               sample(
@@ -374,7 +377,7 @@ void main() {
                 stage: 'reconnecting',
                 warp: 'connected',
               ),
-              app.strings.chain('node_retry'),
+              'reconnecting_node',
             ),
             (
               sample(
@@ -383,7 +386,7 @@ void main() {
                 warp: 'reconnecting',
                 legacyWarp: 'connected',
               ),
-              'WARP: ${app.strings.get('reconnecting')}',
+              'reconnecting_warp',
             ),
             (
               sample(
@@ -392,27 +395,15 @@ void main() {
                 warp: 'disconnected',
                 failureSource: 'proxy_node',
               ),
-              app.strings.chain('node_failure_summary'),
-            ),
-            (
-              sample(
-                phase: 'error',
-                stage: 'error',
-                warp: 'disconnected',
-                legacyWarp: 'connected',
-              ),
-              'WARP: ${app.strings.get('disconnected')}',
-            ),
-            (sample(phase: 'error', stage: 'error'), 'WARP: —'),
-            (
-              sample(phase: 'disconnected', legacyWarp: 'connected'),
-              'WARP: ${app.strings.get('disconnected')}',
+              'node_failed',
             ),
           ]) {
             app.snapshot = snapshot;
             app.selectSection(AppSection.home);
             await tester.pumpAndSettle();
-            expect(find.text(label), findsOneWidget);
+            // The headline names the step once; nothing repeats it.
+            expect(find.text(app.strings.chain(key)), findsOneWidget);
+            expect(exit, findsWidgets);
             expect(tester.takeException(), isNull);
           }
           await tester.pumpWidget(const SizedBox());
@@ -467,183 +458,172 @@ void main() {
     );
   }
 
-  testWidgets('Home names the chain once beside each layout\'s headline', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
+  testWidgets(
+    'the headline names each step once and the exit names its source',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
 
-    Future<void> expectStatus(
-      Size size,
-      EngineSnapshot snapshot,
-      ChainExitSettings chain,
-      String label, {
-      int? copies,
-      List<String> present = const [],
-      List<String> absent = const [],
-      bool row = true,
-    }) async {
-      tester.view.physicalSize = size;
-      final mobile = defaultTargetPlatform == TargetPlatform.android;
-      final app = AppController(FakeEngineClient())
-        ..localePreference = LocalePreference.english
-        ..sharedNetwork = UsqueProfile.defaultProfile().copyWith(
-          chainExit: chain,
-        )
-        ..snapshot = snapshot;
-      addTearDown(app.dispose);
-      await tester.pumpWidget(
-        workflowHost(app, home: HomeScreen(controller: app)),
-      );
-      await tester.pumpAndSettle();
-      // While the exit is being reached, both layouts use the existing
-      // status line to show the result of the first hop.
-      expect(
-        find.text(label),
-        findsNWidgets(copies ?? (mobile ? 1 : 2)),
-        reason: '$size $label',
-      );
-      for (final other in present) {
-        expect(find.text(other), findsOneWidget, reason: '$size $other');
+      Future<void> expectStatus(
+        Size size,
+        EngineSnapshot snapshot,
+        ChainExitSettings chain,
+        String label, {
+        List<String> absent = const [],
+        String? exit,
+      }) async {
+        tester.view.physicalSize = size;
+        final app = AppController(FakeEngineClient())
+          ..localePreference = LocalePreference.english
+          ..sharedNetwork = UsqueProfile.defaultProfile().copyWith(
+            chainExit: chain,
+          )
+          ..snapshot = snapshot;
+        addTearDown(app.dispose);
+        await tester.pumpWidget(
+          workflowHost(app, home: HomeScreen(controller: app)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(label), findsOneWidget, reason: '$size $label');
+        for (final other in absent) {
+          expect(find.text(other), findsNothing, reason: '$size $other');
+        }
+        if (exit != null) {
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('home-exit-location')),
+              matching: find.textContaining(exit),
+            ),
+            findsOneWidget,
+            reason: '$size $exit',
+          );
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
       }
-      for (final other in absent) {
-        expect(find.text(other), findsNothing, reason: '$size $other');
-      }
-      expect(
-        find.byKey(const ValueKey('home-vpn-gate-settings')),
-        row && mobile ? findsOneWidget : findsNothing,
-        reason: '$size top block',
-      );
-      expect(
-        find.textContaining('WARP →'),
-        row && mobile ? findsOneWidget : findsNothing,
-      );
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-    }
 
-    const sizes = [
-      (Size(390, 844), TargetPlatform.android),
-      (Size(1220, 1000), TargetPlatform.windows),
-      (Size(640, 900), TargetPlatform.windows),
-    ];
-    try {
-      for (final (size, platform) in sizes) {
-        debugDefaultTargetPlatformOverride = platform;
-        final mobile = platform == TargetPlatform.android;
-        await expectStatus(
-          size,
-          const EngineSnapshot(
-            phase: ConnectionPhase.preparing,
-            vpnGate: VpnGateStatus(stage: 'connecting_server'),
-          ),
-          vpnGate,
-          strings.chain('connecting_node'),
-          copies: 1,
-          present: [strings.chain('node_progress')],
-          absent: [strings.get('preparing'), 'Connecting to VPN Gate'],
-        );
-        await expectStatus(
-          size,
-          const EngineSnapshot(
-            phase: ConnectionPhase.connectingH3,
-            vpnGate: VpnGateStatus(stage: 'connecting_warp'),
-          ),
-          vpnGate,
-          strings.chain('connecting_warp'),
-          absent: [strings.get('preparing'), strings.chain('node_progress')],
-        );
-        await expectStatus(
-          size,
-          const EngineSnapshot(
-            phase: ConnectionPhase.connected,
-            vpnGate: VpnGateStatus(stage: 'configuring_network'),
-          ),
-          vpnGate,
-          strings.chain('configuring_network'),
-          absent: [strings.get('connected'), 'Applying network settings'],
-        );
-        await expectStatus(
-          size,
-          const EngineSnapshot(
-            phase: ConnectionPhase.reconnecting,
-            chainExit: ChainExitStatus(stage: 'negotiating'),
-          ),
-          custom,
-          strings.chain('reconnecting_node'),
-          copies: 1,
-          present: [strings.chain('node_retry')],
-          absent: [strings.get('reconnecting'), 'Connecting to VPN Gate'],
-        );
-        await expectStatus(
-          size,
-          const EngineSnapshot(
-            phase: ConnectionPhase.error,
-            chainExit: ChainExitStatus(
-              stage: 'error',
-              warpStage: 'disconnected',
-              failureSource: 'warp',
+      const sizes = [
+        (Size(390, 844), TargetPlatform.android),
+        (Size(1220, 1000), TargetPlatform.windows),
+        (Size(640, 900), TargetPlatform.windows),
+      ];
+      try {
+        for (final (size, platform) in sizes) {
+          debugDefaultTargetPlatformOverride = platform;
+          await expectStatus(
+            size,
+            const EngineSnapshot(
+              phase: ConnectionPhase.preparing,
+              vpnGate: VpnGateStatus(stage: 'connecting_server'),
             ),
-          ),
-          custom,
-          strings.chain('warp_failed'),
-          absent: [strings.chain('node_failure_summary')],
-        );
-        await expectStatus(
-          size,
-          const EngineSnapshot(
-            phase: ConnectionPhase.error,
-            chainExit: ChainExitStatus(
-              stage: 'error',
-              warpStage: 'disconnected',
-              failureSource: 'proxy_node',
+            vpnGate,
+            strings.chain('connecting_node'),
+            exit: 'VPN Gate',
+            absent: [strings.get('preparing'), 'Connecting to VPN Gate'],
+          );
+          await expectStatus(
+            size,
+            const EngineSnapshot(
+              phase: ConnectionPhase.connectingH3,
+              vpnGate: VpnGateStatus(stage: 'connecting_warp'),
             ),
-          ),
-          custom,
-          strings.chain('node_failed'),
-          copies: 1,
-          present: [strings.chain('node_failure_summary')],
-          absent: [strings.chain('warp_failed'), 'WARP: Disconnected'],
-        );
-        await expectStatus(
-          size,
-          const EngineSnapshot(),
-          vpnGate,
-          strings.get('disconnected'),
-          copies: 1,
-          present: !mobile ? [strings.chain('enabled_idle')] : const [],
-          absent: mobile ? [strings.chain('enabled_idle')] : const [],
-        );
-        await expectStatus(
-          size,
-          const EngineSnapshot(
-            phase: ConnectionPhase.connected,
-            chainExit: ChainExitStatus(stage: 'connected'),
-            vpnGate: VpnGateStatus(stage: 'disabled'),
-          ),
-          custom,
-          strings.get('connected'),
-        );
-        await expectStatus(
-          size,
-          const EngineSnapshot(phase: ConnectionPhase.connected),
-          vpnGate,
-          strings.get('connected'),
-          copies: 1,
-          row: false,
-        );
-        await expectStatus(
-          size,
-          const EngineSnapshot(),
-          const ChainExitSettings(),
-          strings.get('disconnected'),
-          copies: 1,
-          row: false,
-        );
+            vpnGate,
+            strings.chain('connecting_warp'),
+            exit: 'VPN Gate',
+            absent: [
+              strings.get('preparing'),
+              strings.chain('reconnecting_warp'),
+            ],
+          );
+          await expectStatus(
+            size,
+            const EngineSnapshot(
+              phase: ConnectionPhase.connected,
+              vpnGate: VpnGateStatus(stage: 'configuring_network'),
+            ),
+            vpnGate,
+            strings.chain('configuring_network'),
+            exit: 'VPN Gate',
+            absent: [strings.get('connected'), 'Applying network settings'],
+          );
+          await expectStatus(
+            size,
+            const EngineSnapshot(
+              phase: ConnectionPhase.reconnecting,
+              chainExit: ChainExitStatus(stage: 'negotiating'),
+            ),
+            custom,
+            strings.chain('reconnecting_node'),
+            exit: 'WireGuard',
+            absent: [strings.get('reconnecting'), 'Connecting to VPN Gate'],
+          );
+          await expectStatus(
+            size,
+            const EngineSnapshot(
+              phase: ConnectionPhase.error,
+              chainExit: ChainExitStatus(
+                stage: 'error',
+                warpStage: 'disconnected',
+                failureSource: 'warp',
+              ),
+            ),
+            custom,
+            strings.chain('warp_failed'),
+            exit: 'WireGuard',
+            absent: [strings.chain('node_failed')],
+          );
+          await expectStatus(
+            size,
+            const EngineSnapshot(
+              phase: ConnectionPhase.error,
+              chainExit: ChainExitStatus(
+                stage: 'error',
+                warpStage: 'disconnected',
+                failureSource: 'proxy_node',
+              ),
+            ),
+            custom,
+            strings.chain('node_failed'),
+            exit: 'WireGuard',
+            absent: [strings.chain('warp_failed'), 'WARP: Disconnected'],
+          );
+          await expectStatus(
+            size,
+            const EngineSnapshot(),
+            vpnGate,
+            strings.get('disconnected'),
+            exit: 'VPN Gate',
+            absent: [strings.chain('enabled_idle')],
+          );
+          await expectStatus(
+            size,
+            const EngineSnapshot(
+              phase: ConnectionPhase.connected,
+              chainExit: ChainExitStatus(stage: 'connected'),
+              vpnGate: VpnGateStatus(stage: 'disabled'),
+            ),
+            custom,
+            strings.get('connected'),
+            exit: 'WireGuard',
+          );
+          await expectStatus(
+            size,
+            const EngineSnapshot(phase: ConnectionPhase.connected),
+            vpnGate,
+            strings.get('connected'),
+            exit: 'VPN Gate',
+          );
+          await expectStatus(
+            size,
+            const EngineSnapshot(),
+            const ChainExitSettings(),
+            strings.get('disconnected'),
+          );
+        }
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
       }
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-    }
-  });
+    },
+  );
 }

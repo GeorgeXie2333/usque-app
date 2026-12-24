@@ -1,16 +1,10 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/app_strings.dart';
-import '../../core/chain_home_status.dart';
-import '../../core/chain_scope_presentation.dart';
-import '../../core/chain_strings.dart';
 import '../../core/usque_theme.dart';
 import '../../models/app_models.dart';
 import '../../state/app_controller.dart';
-import '../chain_exit_summary.dart';
-import '../chain_source_icon.dart';
 import '../common.dart';
 import '../controller_selector.dart';
 import '../usque_logo.dart';
@@ -50,10 +44,7 @@ class HomePhoneHeader extends StatelessWidget {
             child: ControllerSelector<(String, String)>(
               controller: controller,
               active: (app) => app.section == AppSection.home,
-              selector: (app) => (
-                app.strings.accountName(app.activeProfile),
-                app.strings.catalogId,
-              ),
+              selector: (app) => (app.homeAccountName, app.strings.catalogId),
               builder: (context, view) =>
                   _AccountChip(controller: controller, name: view.$1),
             ),
@@ -119,128 +110,6 @@ class _AccountChip extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Phone summary of the chain above the connection control. The ring and
-/// headline below already carry the overall status, so this names the path,
-/// the chosen exit and the progress of the two hops.
-class HomeChainSummary extends StatelessWidget {
-  const HomeChainSummary({
-    required this.controller,
-    required this.strings,
-    required this.onOpen,
-    super.key,
-  });
-  final AppController controller;
-  final AppStrings strings;
-  final VoidCallback onOpen;
-
-  @override
-  Widget build(BuildContext context) =>
-      ControllerSelector<
-        ({
-          bool show,
-          ConnectionPhase phase,
-          String chainStage,
-          String gateStage,
-          String? reportedWarpStage,
-        })
-      >(
-        controller: controller,
-        active: (app) => app.section == AppSection.home,
-        selector: (app) {
-          final snapshot = app.snapshot;
-          final homeStatus = ChainHomeStatus.of(
-            phase: snapshot.phase,
-            chainEnabled: app.activeProfile.chainEnabled,
-            chainStage: snapshot.chainExit.stage,
-            gateStage: snapshot.vpnGate.stage,
-            warpStage:
-                snapshot.chainExit.warpStage ?? snapshot.vpnGate.warpStage,
-            failureSource: snapshot.chainExit.failureSource,
-            hasCurrentProfile: snapshot.chainExit.currentProfile != null,
-            hasGateServer: snapshot.vpnGate.server != null,
-          );
-          final scope = ChainScopePresentation.of(
-            snapshot,
-            app.networkSettings.state?.appliedProfile,
-            isAndroid: defaultTargetPlatform == TargetPlatform.android,
-          );
-          return (
-            show: homeStatus.showChainRow || !scope.isEmpty,
-            phase: snapshot.phase,
-            chainStage: snapshot.chainExit.stage,
-            gateStage: snapshot.vpnGate.stage,
-            reportedWarpStage:
-                snapshot.chainExit.warpStage ?? snapshot.vpnGate.warpStage,
-          );
-        },
-        builder: (context, view) {
-          if (!view.show) return const SizedBox.shrink();
-          final theme = Theme.of(context);
-          final muted = theme.colorScheme.onSurfaceVariant;
-          final warpKey = ChainHomeStatus.warpLabelKey(
-            phase: view.phase,
-            chainStage: view.chainStage,
-            gateStage: view.gateStage,
-            reportedStage: view.reportedWarpStage,
-          );
-          return ChainExitSummaryBuilder(
-            controller: controller,
-            section: AppSection.home,
-            builder: (context, chain) => Padding(
-              padding: const EdgeInsets.only(bottom: UsqueSpace.l),
-              child: Semantics(
-                container: true,
-                liveRegion: true,
-                child: Panel(
-                  key: const ValueKey('home-vpn-gate-settings'),
-                  onTap: onOpen,
-                  padding: const EdgeInsetsDirectional.fromSTEB(16, 14, 12, 14),
-                  child: Row(
-                    children: [
-                      ChainSourceIcon(source: chain.source, size: 20),
-                      const SizedBox(width: UsqueSpace.s),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'WARP → ${controller.strings.chainSourceLabel(chain.source)}',
-                              style: theme.textTheme.titleSmall,
-                            ),
-                            if (chain.selection != null) ...[
-                              const SizedBox(height: 2),
-                              ChainSelectionText(
-                                chain,
-                                strings: controller.strings,
-                                key: const ValueKey('home-chain-selection'),
-                                showSource: false,
-                                style: theme.textTheme.bodyMedium,
-                              ),
-                            ],
-                            const SizedBox(height: 2),
-                            Text(
-                              chain.nodeSummary(strings) ??
-                                  'WARP: ${warpKey == null ? '—' : strings.get(warpKey)}',
-                              key: const ValueKey('home-chain-warp-status'),
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: muted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: UsqueSpace.xs),
-                      Icon(LucideIcons.chevronRightDir, size: 18, color: muted),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
-      );
 }
 
 typedef _StatusView = ({

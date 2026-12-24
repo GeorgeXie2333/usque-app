@@ -39,6 +39,16 @@ const kProtonTr = <String, String>{
       'Proton bağlantısını yeniden deneyin veya başka bir sunucu seçin.',
   'title': 'Proton VPN',
   'guest': 'Misafir olarak devam et',
+  'guest_explanation':
+      'Usque sizin için bir Proton VPN misafir hesabı oluşturacak. E-posta adresi veya parola gerekmez.',
+  'independent_client':
+      'Proton VPN hizmetini Proton AG sunar. Usque, Proton AG ile bağlantısı olmayan bir üçüncü taraf istemcisidir.',
+  'terms': 'Proton hizmet koşulları',
+  'privacy_policy': 'Proton gizlilik ilkesi',
+  'vpn_privacy': 'Proton VPN gizlilik ilkesi',
+  'consent':
+      'Proton hizmet koşullarını ve gizlilik ilkesini okudum ve kabul ediyorum. Proton VPN gizlilik ilkesini de okudum.',
+  'agree_continue': 'Kabul et ve devam et',
   'login': 'Proton’a giriş yap',
   'username': 'Kullanıcı adı',
   'password': 'Parola',

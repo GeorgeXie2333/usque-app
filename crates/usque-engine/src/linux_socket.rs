@@ -5,7 +5,10 @@ use async_trait::async_trait;
 use std::{
     net::SocketAddr,
     os::fd::{FromRawFd, OwnedFd},
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::watch;
@@ -18,6 +21,14 @@ use usque_transport::{
 };
 use uuid::Uuid;
 
+// Manual MASQUE and ordinary DIRECT sockets can both use the wire purpose
+// Unspecified. Only the former participates in a MASQUE candidate race.
+#[derive(Clone, Copy)]
+enum GrantPurpose {
+    Masque,
+    Other(agent_v1::DirectEgressPurpose),
+}
+
 pub(crate) struct LinuxSocketProtector {
     agent: LinuxAgentClient,
     operation: Uuid,
@@ -29,6 +40,7 @@ pub(crate) struct LinuxSocketProtector {
     hostname_policy_host: Option<String>,
     profile: String,
     retained_device: std::sync::Mutex<Option<OwnedFd>>,
+    resuming: AtomicBool,
 }
 impl LinuxSocketProtector {
     async fn publish_preset_batch(
@@ -85,6 +97,7 @@ impl LinuxSocketProtector {
             automatic: plan.automatic_endpoint_policy.is_some(),
             profile: plan.profile_id.clone(),
             retained_device: std::sync::Mutex::new(None),
+            resuming: AtomicBool::new(false),
             preset: plan
                 .preset_endpoint_policy
                 .as_ref()
@@ -118,6 +131,9 @@ impl LinuxSocketProtector {
         if let Ok(mut device) = self.retained_device.lock() {
             *device = None;
         }
+    }
+    pub(crate) fn resuming(&self) -> bool {
+        self.resuming.load(Ordering::Acquire)
     }
     async fn resume_after_disconnect(
         &self,
@@ -186,6 +202,9 @@ impl LinuxSocketProtector {
                         continue;
                     }
                     Err(_) => {
+                        // A clean service stop may already have removed the guard.
+                        // Only an authenticated Resume can confirm it again.
+                        protector.resuming.store(true, Ordering::Release);
                         protector.updates.send_modify(|snapshot| {
                             snapshot.availability = PhysicalNetworkAvailability::Unknown;
                         });
@@ -206,10 +225,11 @@ impl LinuxSocketProtector {
                                 true
                             }
                         });
+                        protector.resuming.store(false, Ordering::Release);
                     }
                     None => {
                         failure.send_replace(Some(
-                            "Linux Agent connection lost; traffic remains blocked until recovery"
+                            "Linux Agent connection lost; network protection could not be verified"
                                 .into(),
                         ));
                         cancel.cancel();
@@ -225,11 +245,19 @@ impl LinuxSocketProtector {
         remote: SocketAddr,
         protocol: DirectProtocol,
         generation: u64,
-        purpose: agent_v1::DirectEgressPurpose,
+        purpose: GrantPurpose,
     ) -> Result<DirectEgressLease, String> {
+        use agent_v1::DirectEgressPurpose as Wire;
         if self.network_generation() != Some(generation) {
             return Err(STALE_GENERATION_REASON.into());
         }
+        let wire = match purpose {
+            GrantPurpose::Other(value) => value,
+            GrantPurpose::Masque if self.hostname_policy_host.is_some() => Wire::HostnameMasque,
+            GrantPurpose::Masque if self.preset.is_some() => Wire::PresetMasque,
+            GrantPurpose::Masque if self.automatic => Wire::AutomaticMasque,
+            GrantPurpose::Masque => Wire::Unspecified,
+        };
         let raw = i32::try_from(socket.value()).map_err(|_| "invalid Linux socket descriptor")?;
         // SAFETY: SocketProtector is called while the transport owns the socket.
         // Duplication pins that kernel socket until the Agent has authenticated it.
@@ -247,14 +275,15 @@ impl LinuxSocketProtector {
                     remote_endpoint: remote.to_string(),
                     protocol: u32::from(protocol.iana_number()),
                     expected_generation: generation,
-                    purpose: purpose as i32,
+                    purpose: wire as i32,
                     tunnel_local_endpoint: String::new(),
                 },
                 descriptor,
             )
             .await
-            .map_err(|error| {
-                authorization_error(error, "Linux exact-egress authorization failed")
+            .map_err(|error| match purpose {
+                GrantPurpose::Masque => masque_egress_error(error),
+                GrantPurpose::Other(_) => egress_error(error),
             })?;
         if self.network_generation() != Some(generation) {
             return Err(STALE_GENERATION_REASON.into());
@@ -289,7 +318,13 @@ impl SocketProtector for LinuxSocketProtector {
         };
         let physical = self.updates.subscribe();
         let lease = self
-            .grant(socket, remote, protocol, generation, purpose)
+            .grant(
+                socket,
+                remote,
+                protocol,
+                generation,
+                GrantPurpose::Other(purpose),
+            )
             .await?;
         Ok(DirectEgressLease::hold_observed_for_generation(
             lease, generation, physical,
@@ -361,7 +396,7 @@ impl SocketProtector for LinuxSocketProtector {
             remote,
             protocol,
             self.network_generation().ok_or(STALE_GENERATION_REASON)?,
-            agent_v1::DirectEgressPurpose::Unspecified,
+            GrantPurpose::Other(agent_v1::DirectEgressPurpose::Unspecified),
         )
         .await
     }
@@ -377,7 +412,7 @@ impl SocketProtector for LinuxSocketProtector {
             remote,
             protocol,
             generation,
-            agent_v1::DirectEgressPurpose::Unspecified,
+            GrantPurpose::Other(agent_v1::DirectEgressPurpose::Unspecified),
         )
         .await
     }
@@ -394,8 +429,14 @@ impl SocketProtector for LinuxSocketProtector {
         } else {
             agent_v1::DirectEgressPurpose::RegionHelper
         };
-        self.grant(socket, remote, protocol, generation, purpose)
-            .await
+        self.grant(
+            socket,
+            remote,
+            protocol,
+            generation,
+            GrantPurpose::Other(purpose),
+        )
+        .await
     }
 
     async fn protect_masque_endpoint_generation(
@@ -405,22 +446,8 @@ impl SocketProtector for LinuxSocketProtector {
         protocol: DirectProtocol,
         generation: u64,
     ) -> Result<DirectEgressLease, String> {
-        self.grant(
-            socket,
-            remote,
-            protocol,
-            generation,
-            if self.hostname_policy_host.is_some() {
-                agent_v1::DirectEgressPurpose::HostnameMasque
-            } else if self.preset.is_some() {
-                agent_v1::DirectEgressPurpose::PresetMasque
-            } else if self.automatic {
-                agent_v1::DirectEgressPurpose::AutomaticMasque
-            } else {
-                agent_v1::DirectEgressPurpose::Unspecified
-            },
-        )
-        .await
+        self.grant(socket, remote, protocol, generation, GrantPurpose::Masque)
+            .await
     }
     async fn protect_endpoint_preset_dns_generation(
         &self,
@@ -439,8 +466,14 @@ impl SocketProtector for LinuxSocketProtector {
         } else {
             return Err("preset DNS policy unavailable".into());
         };
-        self.grant(socket, remote, protocol, generation, purpose)
-            .await
+        self.grant(
+            socket,
+            remote,
+            protocol,
+            generation,
+            GrantPurpose::Other(purpose),
+        )
+        .await
     }
     async fn authorize_endpoint_preset_candidates(
         &self,
@@ -600,7 +633,7 @@ impl SocketProtector for LinuxProbeSocketProtector {
                 remote,
                 protocol,
                 generation,
-                agent_v1::DirectEgressPurpose::EndpointProbe,
+                GrantPurpose::Other(agent_v1::DirectEgressPurpose::EndpointProbe),
             )
             .await
     }
@@ -620,7 +653,7 @@ impl SocketProtector for LinuxProbeSocketProtector {
                 remote,
                 protocol,
                 generation,
-                agent_v1::DirectEgressPurpose::EndpointProbe,
+                GrantPurpose::Other(agent_v1::DirectEgressPurpose::EndpointProbe),
             )
             .await
     }
@@ -665,6 +698,26 @@ impl SocketProtector for LinuxProbeSocketProtector {
             .await
     }
 }
+fn egress_error(error: std::io::Error) -> String {
+    authorization_error(error, "Linux exact-egress authorization failed")
+}
+
+fn masque_egress_error(error: std::io::Error) -> String {
+    // A missing route to this candidate (e.g. IPv6 on an IPv4-only link)
+    // does not invalidate the entire race. No socket was granted. Each
+    // remaining candidate still needs its own exact Agent authorization.
+    if !crate::linux_agent::is_stale_generation(&error)
+        && crate::linux_agent::retryable(&error)
+        && crate::linux_agent::failure_detail(&error).is_some_and(|detail| {
+            detail.reason == agent_v1::LinuxFailureReason::RouteUnavailable as i32
+                && crate::linux_agent::unavailable_physical_network(&detail)
+        })
+    {
+        return usque_transport::ENDPOINT_UNREACHABLE_REASON.into();
+    }
+    egress_error(error)
+}
+
 fn authorization_error(error: std::io::Error, denied: &'static str) -> String {
     if crate::linux_agent::is_stale_generation(&error)
         || crate::linux_agent::physical_network_error(&error)
@@ -678,6 +731,76 @@ fn authorization_error(error: std::io::Error, denied: &'static str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_retryable_masque_route_miss_is_candidate_local() {
+        use agent_v1::{LinuxFailureDetail, LinuxFailureReason as R, LinuxFailureStage as S};
+        use std::io::{Error, ErrorKind};
+        let failure = |stage, reason, kind, cleanup| {
+            usque_ipc::linux_failure::with_detail(
+                LinuxFailureDetail {
+                    stage: stage as i32,
+                    reason: reason as i32,
+                    cleanup_detail: cleanup,
+                    ..Default::default()
+                },
+                Error::from(kind),
+            )
+        };
+        let missing = || {
+            failure(
+                S::EgressPermission,
+                R::RouteUnavailable,
+                ErrorKind::NetworkUnreachable,
+                None,
+            )
+        };
+        assert_eq!(
+            masque_egress_error(missing()),
+            usque_transport::ENDPOINT_UNREACHABLE_REASON
+        );
+        assert_eq!(egress_error(missing()), STALE_GENERATION_REASON);
+        assert_eq!(
+            masque_egress_error(failure(
+                S::PhysicalSnapshot,
+                R::SnapshotUnavailable,
+                ErrorKind::Other,
+                None
+            )),
+            STALE_GENERATION_REASON
+        );
+        for error in [
+            failure(
+                S::EgressPermission,
+                R::RouteUnavailable,
+                ErrorKind::PermissionDenied,
+                None,
+            ),
+            failure(
+                S::EgressPermission,
+                R::UnsupportedRoute,
+                ErrorKind::Other,
+                None,
+            ),
+            failure(S::Recovery, R::RouteUnavailable, ErrorKind::Other, None),
+            failure(
+                S::EgressPermission,
+                R::RouteUnavailable,
+                ErrorKind::Other,
+                Some(Box::new(LinuxFailureDetail {
+                    stage: S::Recovery as i32,
+                    reason: R::Io as i32,
+                    ..Default::default()
+                })),
+            ),
+            Error::other("route unavailable"),
+        ] {
+            assert_eq!(
+                masque_egress_error(error),
+                "Linux exact-egress authorization failed"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn agent_generation_refusals_retry_but_other_refusals_stay_terminal() {
@@ -730,6 +853,7 @@ mod tests {
                 hostname_policy_host: None,
                 profile: Uuid::new_v4().to_string(),
                 retained_device: std::sync::Mutex::new(None),
+                resuming: AtomicBool::new(false),
             };
             let error = protector
                 .authorize_endpoint_preset_candidates("us.v6.free.orangesky.dev", &[], 7)
@@ -803,6 +927,7 @@ mod tests {
             hostname_policy_host: None,
             profile: Uuid::new_v4().to_string(),
             retained_device: std::sync::Mutex::new(None),
+            resuming: AtomicBool::new(false),
         });
         let cancel = CancellationToken::new();
         let (failure, failed) = watch::channel(None);
@@ -819,6 +944,7 @@ mod tests {
         .await
         .unwrap();
         assert!(!cancel.is_cancelled());
+        assert!(!protector.resuming());
         assert!(failed.borrow().is_none());
         cancel.cancel();
         monitor.await.unwrap();

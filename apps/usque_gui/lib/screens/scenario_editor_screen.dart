@@ -8,6 +8,7 @@ import '../models/app_models.dart';
 import '../models/endpoint_subscriptions.dart';
 import '../models/scenarios.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import '../state/scenario_gate_leases.dart';
 import '../widgets/common.dart';
 import '../widgets/exit_region.dart';
@@ -191,27 +192,17 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
     _edit(choice.profile);
   }
 
-  Future<void> _toggleChain(bool enabled) async {
-    final switchExit = enabled && _draft.regionEnabled;
-    if (switchExit &&
-        (!await confirmExitChange(
-              context,
-              app.strings,
-              app.strings.get('region_disable'),
-            ) ||
-            !mounted)) {
-      return;
-    }
+  void _toggleChain(bool enabled) {
     final chain =
         _draft.chainExit ??
         ChainExitSettings(
-          source: _draft.vpnGate.hasSelection
+          source: _draft.vpnGate.configured
               ? ChainSource.vpnGate
               : ChainSource.openvpnCustom,
         );
     _edit(
       _draft.copyWith(
-        exitRegion: switchExit ? _draft.exitRegion?.withEnabled(false) : null,
+        exitRegion: enabled ? _draft.exitRegion?.withEnabled(false) : null,
         chainExit: chain.copyWith(enabled: enabled),
         vpnGate: _draft.vpnGate.copyWith(
           enabled: enabled && chain.source == ChainSource.vpnGate,
@@ -466,6 +457,18 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
                         child: HintText(s.get('scenario_library_hint')),
                       ),
                     ],
+                    // Scenes leave the shared DNS choice alone, so using this
+                    // one would be refused.
+                    if (_draft.proxy.dnsMode == ProxyDnsMode.edgeResolved &&
+                        !supportsEdgeDns(_draft))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: WarningBanner(
+                          key: const ValueKey('scenario-exit-dns'),
+                          title: s.get('proxy_dns_edge_resolved'),
+                          message: s.get('l4_edge_requires_l4'),
+                        ),
+                      ),
                     const SizedBox(height: 28),
                     ScenarioEndpointEditor(
                       key: _endpointKey,

@@ -52,10 +52,7 @@ impl ProxyRuntime {
     pub async fn replace_gate(
         &mut self,
         profile: &Profile,
-        selected: Option<(
-            usque_core::vpngate::ServerSummary,
-            usque_core::vpngate::PreparedProfile,
-        )>,
+        selected: Option<crate::GateSelection>,
         policy: Arc<GeoDirectPolicy>,
         status: tokio::sync::watch::Sender<usque_core::vpngate::GateStatus>,
         cancellation: &tokio_util::sync::CancellationToken,

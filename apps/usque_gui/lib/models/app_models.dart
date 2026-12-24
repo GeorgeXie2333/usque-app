@@ -1344,7 +1344,7 @@ class UsqueProfile {
   bool get chainEnabled => chainExit?.enabled ?? vpnGate.enabled;
   ChainSource get chainSource =>
       chainExit?.source ??
-      (vpnGate.enabled || vpnGate.hasSelection
+      (vpnGate.enabled || vpnGate.configured
           ? ChainSource.vpnGate
           : ChainSource.openvpnCustom);
 
@@ -2604,6 +2604,7 @@ class EngineCapabilities {
     this.chainOpenvpnMultiEndpoint = false,
     this.vpnGatePoolFavorites = false,
     this.vpnGateEpochRequests = false,
+    this.vpnGateCountry = false,
     this.networkSettingsApplication = false,
     this.applicationQuicBlocking = false,
     this.accountMetadataMutations = false,
@@ -2675,6 +2676,7 @@ class EngineCapabilities {
     chainOpenvpnMultiEndpoint: map['chain_openvpn_multi_endpoint'] == true,
     vpnGatePoolFavorites: map['vpn_gate_pool_favorites'] == true,
     vpnGateEpochRequests: map['vpn_gate_epoch_requests'] == true,
+    vpnGateCountry: map['vpn_gate_country'] == true,
     networkSettingsApplication: map['network_settings_application'] == true,
     applicationQuicBlocking: map['application_quic_blocking'] == true,
     accountMetadataMutations: map['account_metadata_mutations'] == true,
@@ -2746,6 +2748,9 @@ class EngineCapabilities {
       chainOpenvpnMultiEndpoint;
   final bool vpnGatePoolFavorites;
   final bool vpnGateEpochRequests;
+
+  /// VPN Gate can use any working node of a country.
+  final bool vpnGateCountry;
   final bool networkSettingsApplication;
   final bool applicationQuicBlocking;
   final bool accountMetadataMutations;
@@ -2828,6 +2833,7 @@ class EngineCapabilities {
           chainOpenvpnMultiEndpoint == other.chainOpenvpnMultiEndpoint &&
           vpnGatePoolFavorites == other.vpnGatePoolFavorites &&
           vpnGateEpochRequests == other.vpnGateEpochRequests &&
+          vpnGateCountry == other.vpnGateCountry &&
           networkSettingsApplication == other.networkSettingsApplication &&
           applicationQuicBlocking == other.applicationQuicBlocking &&
           accountMetadataMutations == other.accountMetadataMutations &&
@@ -2894,7 +2900,7 @@ class EngineCapabilities {
       zeroTrustEndpointEditing,
     ),
     chainOpenvpnMultiEndpoint,
-    Object.hash(vpnGatePoolFavorites, vpnGateEpochRequests),
+    Object.hash(vpnGatePoolFavorites, vpnGateEpochRequests, vpnGateCountry),
     l4Tcp,
     l4TunTcp,
     l4DnsConversion,

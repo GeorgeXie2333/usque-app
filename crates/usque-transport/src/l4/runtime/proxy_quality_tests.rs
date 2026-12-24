@@ -190,14 +190,14 @@ impl Underlay {
     }
 
     async fn start(&self, source: ChainSource, data_plane: DataPlaneMode) -> L4Runtime {
-        self.start_mode(source, data_plane, false).await
+        self.start_mode(source, data_plane, None).await
     }
 
     async fn start_mode(
         &self,
         source: ChainSource,
         data_plane: DataPlaneMode,
-        continuous: bool,
+        continuous: Option<bool>,
     ) -> L4Runtime {
         let mut secrets = ImportSecrets::default();
         secrets.proxy = Some(ProxyExitConfiguration {
@@ -264,7 +264,7 @@ async fn continuous_proxy_waits_for_warp_and_reports_node_retries_separately() {
             requested: path,
             attempt: 1,
         });
-        let mut runtime = underlay.start_mode(source, plane, true).await;
+        let mut runtime = underlay.start_mode(source, plane, Some(false)).await;
         let mut status = runtime.client.proxy.as_ref().unwrap().status.subscribe();
         assert_eq!(status.borrow().stage, GateStage::ConnectingWarp);
         assert_eq!(status.borrow().warp_stage.as_deref(), Some("connecting"));
@@ -311,6 +311,33 @@ async fn continuous_proxy_waits_for_warp_and_reports_node_retries_separately() {
         .unwrap()
         .clone();
         assert_eq!(failed.failure_source, Some(GateFailureSource::Warp));
+        runtime.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_connection_gives_up_on_a_dead_proxy_but_a_recovering_one_does_not() {
+    use usque_core::vpngate::{GateFailure, GateFailureSource, GateStage};
+    let source = ChainSource::Socks5Proxy;
+    let plane = DataPlaneMode::L4Proxy;
+    for recovering in [false, true] {
+        let underlay = Underlay::new(source, Transport::Http3, plane);
+        // Every connection to the proxy is refused.
+        underlay.generation.store(0, Ordering::Release);
+        let mut runtime = underlay.start_mode(source, plane, Some(recovering)).await;
+        let mut status = runtime.client.proxy.as_ref().unwrap().status.subscribe();
+        let failed = timeout(
+            Duration::from_secs(120),
+            status.wait_for(|s| s.stage == GateStage::Error),
+        )
+        .await;
+        if recovering {
+            assert!(failed.is_err());
+        } else {
+            let failed = failed.unwrap().unwrap().clone();
+            assert_eq!(failed.failure, Some(GateFailure::Unreachable));
+            assert_eq!(failed.failure_source, Some(GateFailureSource::ProxyNode));
+        }
         runtime.shutdown().await;
     }
 }

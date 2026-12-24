@@ -8,17 +8,25 @@ internal object VpnGateFields {
     fun decodeStatus(raw: String?): Map<String, Any?>? =
         raw?.takeIf { it.length <= 16 * 1024 }?.let { runCatching { status(JSONObject(it)) }.getOrNull() }
 
+    private const val MAX_NODE_COUNT = 64
+
     private val startupStages =
         setOf("connecting_warp", "connecting_server", "negotiating", "configuring_network", "reconnecting")
     private val warpProgress = setOf("connecting", "connected", "reconnecting")
 
-    /** Before TUN attachment only the two progress labels may cross the service boundary. */
+    /** Before TUN attachment only progress labels and node counts may cross the service boundary. */
     fun startupProgress(snapshot: JSONObject): String? {
         if (snapshot.optString("phase") == "error") return null
         val gate = snapshot.optJSONObject("vpn_gate") ?: return null
         val stage = gate.optString("stage").takeIf { it in startupStages } ?: return null
         val warp = gate.optString("warp_stage").takeIf { it in warpProgress } ?: return null
-        return JSONObject().put("stage", stage).put("warp_stage", warp).toString()
+        val progress = JSONObject().put("stage", stage).put("warp_stage", warp)
+        val attempt = gate.optInt("attempt_count")
+        val total = gate.optInt("candidate_count")
+        if (attempt in 1..total && total <= MAX_NODE_COUNT) {
+            progress.put("attempt_count", attempt).put("candidate_count", total)
+        }
+        return progress.toString()
     }
 
     fun stoppedStatus(source: JSONObject?): String? =
@@ -144,6 +152,9 @@ internal object VpnGateFields {
                         "address_changed",
                         "protocol",
                         "cleanup",
+                        "no_nodes",
+                        "directory_unavailable",
+                        "unreachable",
                     )
             }
         }

@@ -16,9 +16,24 @@ impl ConnectionIntent {
     pub(super) fn is_active(&self) -> bool {
         self.enabled && !self.cancellation.is_cancelled()
     }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn established_for(&self, id: Uuid) -> Option<CancellationToken> {
+        (self.is_active() && self.task.is_finished() && self.profile_id == id)
+            .then(|| self.cancellation.clone())
+    }
 }
 
 impl ControlService {
+    #[cfg(target_os = "macos")]
+    pub(super) async fn established_macos_intent(&self, id: Uuid) -> Option<CancellationToken> {
+        self.continuous_connection
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|intent| intent.established_for(id))
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) async fn track_macos_agent_dial(
         &self,
@@ -49,9 +64,9 @@ impl ControlService {
         }
     }
 
-    /// Startup may own an unpublished platform guard while the mutation lock is
-    /// released. Join it before teardown acquires that lock or deletes state.
-    pub(super) async fn retire_continuous_startup(&self) {
+    async fn join_retiring_startup(
+        &self,
+    ) -> tokio::sync::MutexGuard<'_, Option<tokio::task::JoinHandle<()>>> {
         // The state owns the join across caller cancellation. Taking an
         // AbortOnDropHandle into an RPC waiter would abort unpublished startup
         // when that waiter timed out, losing its chance to register cleanup.
@@ -60,6 +75,13 @@ impl ControlService {
             let _ = task.await;
             retirement.take();
         }
+        retirement
+    }
+
+    /// Startup may own an unpublished platform guard while the mutation lock is
+    /// released. Join it before teardown acquires that lock or deletes state.
+    pub(super) async fn retire_continuous_startup(&self) {
+        let mut retirement = self.join_retiring_startup().await;
         let retiring = self.continuous_connection.lock().await.take();
         if let Some(intent) = retiring {
             intent.cancellation.cancel();
@@ -90,6 +112,19 @@ impl ControlService {
                     && intent.profile_id == profile_id
                     && !intent.cancellation.is_cancelled()
             })
+    }
+
+    /// Carry an established session's recovery policy across an account switch.
+    /// A queued worker owns its own immutable target and must never be retargeted.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(super) async fn transfer_continuous_account(&self, from: Uuid, to: Uuid) {
+        if let Some(intent) = self.continuous_connection.lock().await.as_mut()
+            && intent.is_active()
+            && intent.task.is_finished()
+            && intent.profile_id == from
+        {
+            intent.profile_id = to;
+        }
     }
 
     pub(super) async fn connect_continuously(
@@ -138,7 +173,17 @@ impl ControlService {
             requested.apply_region_transport();
             self.hydrate_profile_subscription_endpoint(&mut requested)
                 .await?;
+            // Retirement removes the old intent before its rollback finishes.
+            // Lock in the same order as teardown so another IPC client cannot
+            // start in that gap. An inherited restart can be the retiring task
+            // itself and must instead observe its original cancellation token.
+            let retirement = if inherited.is_none() {
+                Some(self.join_retiring_startup().await)
+            } else {
+                None
+            };
             let mut owner = self.continuous_connection.lock().await;
+            drop(retirement);
             let snapshot = self.state.lock().await.snapshot().clone();
             if inherited
                 .as_ref()
@@ -250,13 +295,13 @@ impl ControlService {
                     }
                     let attempt = async {
                         if new_connection {
-                            service.reset_proton_selection();
+                            service.reset_exit_affinity();
                             new_connection = false;
                         }
                         let restart_exhausted = std::mem::take(&mut restart_exhausted_recovery);
                         let force_retry = std::mem::take(&mut force_retry_once);
                         match service.stop_failed_gate_locked().await {
-                            Ok(()) => {
+                            Ok(_) => {
                                 let should_retry_session = {
                                     let data_plane = service.data_plane.lock().await;
                                     data_plane.as_ref().is_some_and(|active| {
@@ -382,6 +427,58 @@ pub(super) fn retry_network_error(error: &ControlServiceError) -> bool {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn account_recovery_follows_only_a_completed_live_intent() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = ControlService::open_with_vault(
+            ConfigStore::new(directory.path().join("config.json")),
+            Arc::new(crate::tests::MemoryVault::default()),
+        )
+        .unwrap();
+        let first = service.config_snapshot().await.active_profile_id.unwrap();
+        let second = Uuid::new_v4();
+        let pending = service.mutation_lock.lock().await;
+        service.connect_continuously(first).await.unwrap();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(
+            service
+                .continuous_connection
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .established_for(first)
+                .is_none()
+        );
+        service.transfer_continuous_account(first, second).await;
+        assert!(service.continuous_requested(first).await);
+        drop(pending);
+        // Empty vault: startup finishes without contacting the network.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while service.profile_starting(first).await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        service.transfer_continuous_account(first, second).await;
+        assert!(service.continuous_requested(second).await);
+        assert!(!service.continuous_requested(first).await);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let established = {
+            let owner = service.continuous_connection.lock().await;
+            let intent = owner.as_ref().unwrap();
+            assert!(intent.established_for(first).is_none());
+            intent.established_for(second).unwrap()
+        };
+        service.disable_continuous().await;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(established.is_cancelled());
+        service.transfer_continuous_account(second, first).await;
+        assert!(!service.continuous_enabled().await);
+    }
 
     #[tokio::test]
     async fn automatic_restart_keeps_proton_affinity_and_new_user_intent_resets_it() {
@@ -512,6 +609,16 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_waits_for_unpublished_startup_cleanup_without_holding_mutation() {
+        verify_unpublished_startup_join(false).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_disconnect_waits_for_unpublished_startup_cleanup() {
+        verify_unpublished_startup_join(true).await;
+    }
+
+    async fn verify_unpublished_startup_join(disconnect: bool) {
         let directory = tempfile::tempdir().unwrap();
         let service = ControlService::open_with_vault(
             ConfigStore::new(directory.path().join("config.json")),
@@ -540,10 +647,31 @@ mod tests {
             task: AbortOnDropHandle::new(task),
         });
         let request = service.clone();
-        let shutdown = tokio::spawn(async move { request.shutdown().await });
-        observed.await.unwrap();
-        tokio::task::yield_now().await;
+        let shutdown = tokio::spawn(async move {
+            if disconnect {
+                request.disconnect().await.map(|_| ())
+            } else {
+                request.shutdown().await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            observed.await.unwrap();
+            while service.continuous_connection.lock().await.is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(!shutdown.is_finished());
+        for explicit_retry in [false, true] {
+            let next = service.accept_continuous(profile_id, None, explicit_retry);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), next)
+                    .await
+                    .is_err()
+            );
+            assert!(service.continuous_connection.lock().await.is_none());
+        }
         release.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), shutdown)
             .await

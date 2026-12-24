@@ -11,12 +11,12 @@ const Map<String, String> kFrCatalog = <String, String>{
   'zt_private_help':
       'Pour ce compte, saisissez par ligne un CIDR privé ou un suffixe de domaine suivi de l’IP du DNS privé. Effacez tout pour désactiver. Aucun repli vers un DNS public.',
   'zt_private_requires':
-      'Activez le VPN, CONNECT-IP, le Kill Switch et le DNS du tunnel sans chaîne de proxys.',
+      'Nécessite le VPN, CONNECT-IP et Kill Switch. Le DNS et le DNS du proxy doivent passer par le tunnel. Désactivez le proxy en chaîne.',
   'zt_mesh_status': 'IP de l’appareil · Accès via Cloudflare Mesh non vérifié',
   'warp_exit_ip': 'Version IP de sortie de WARP',
   'dual_stack': 'Double pile (IPv4 et IPv6)',
   'warp_exit_ip_hint':
-      'Ce choix ne concerne que la sortie WARP. Les préférences du point de terminaison, les connexions directes et la sortie de la chaîne de proxys restent inchangées.',
+      'Ce choix ne concerne que la sortie WARP. Les préférences du point de terminaison, les connexions directes et la sortie du proxy en chaîne restent inchangées.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Facultatif',
   'warp_dns_plain': 'DNS classique',
@@ -25,6 +25,8 @@ const Map<String, String> kFrCatalog = <String, String>{
   'warp_dns_invalid_name': 'Saisissez le nom du serveur',
   'warp_dns_invalid_path': 'Saisissez un chemin valide',
   'warp_dns_invalid_bootstrap': 'Saisissez 1 à 8 adresses IP',
+  'warp_dns_ipv4_required':
+      'En mode IPv4 uniquement, WARP exige au moins une adresse DNS IPv4.',
 
   'disable_quic': "Désactiver QUIC",
   'disable_quic_managed': 'Géré automatiquement par cette connexion',
@@ -33,6 +35,8 @@ const Map<String, String> kFrCatalog = <String, String>{
   'disable_quic_unsupported':
       'Le blocage de QUIC est indisponible pour le moment. Redémarrez Usque ; s’il reste indisponible, recherchez une mise à jour dans Paramètres.',
   'technical_details': 'Détails techniques',
+  'diag_skip_unobserved':
+      'Les données nécessaires à cette vérification étaient indisponibles pour cette session.',
   'diag_skip_disconnected': 'Connectez-vous pour effectuer cette vérification.',
   'diag_skip_disabled': 'Cette fonction est désactivée.',
   'diag_skip_unsupported':
@@ -57,6 +61,8 @@ const Map<String, String> kFrCatalog = <String, String>{
   'tray_connect_profile': 'Connecter le compte actuel',
   'tray_disconnect_profile': 'Déconnecter le compte actuel',
   'tray_disconnect_exit': 'Déconnecter et quitter',
+  'notice_session_ended':
+      'Usque a perdu le contact avec le processus en arrière-plan. La connexion a été interrompue. Sélectionnez « Se connecter » pour réessayer.',
   'notice_connection_interrupted':
       'La connexion a été interrompue. Usque tente de la rétablir.',
   'notice_connection_failed':
@@ -495,6 +501,8 @@ const Map<String, String> kFrCatalog = <String, String>{
   'diag_summary_passed': 'Réussis {count}',
   'diag_summary_warnings': 'Avertissements {count}',
   'diag_summary_failed': 'Échecs {count}',
+  'diag_physical_inferred':
+      'Usque a déduit le chemin réseau de la connexion sans vérifier directement l’interface physique. Si la connexion fonctionne, aucune action n’est nécessaire.',
   'diag_summary_skipped': 'Ignorés {count}',
   'diag_check_results': 'Résultats des contrôles',
   'diag_check_results_empty':
@@ -752,6 +760,7 @@ const Map<String, String> kFrCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Supprimer les ressources Cloudflare créées pour cet hôte ? Le simple arrêt du partage les conserve.",
   'tunnelFailed': "Partage indisponible. Vérifiez les paramètres et le réseau.",
+  'tunnelInvalid': 'Vérifiez les champs obligatoires et leur format.',
   'tunnelSecret':
       "Enregistré dans le coffre d’identifiants du système. Laissez vide pour le réutiliser.",
   'tunnelTemporary': "Utilisé une fois et jamais enregistré.",
@@ -771,8 +780,7 @@ const Map<String, String> kFrCatalog = <String, String>{
   'tunnelDelete': "Supprimer l’hôte",
   'tunnelDeleteWarn':
       "Supprimer de cet appareil l’hôte et son jeton enregistré ?",
-  'tunnelAddress': "Nom d’hôte exact",
-  'tunnelName': "Nom de l’hôte",
-  'tunnelChecked': "Composant vérifié",
+  'tunnelAddress': 'Nom d’hôte public',
+  'tunnelName': 'Nom',
   'tunnelUnknown': "Indisponible dans cette version d’Usque",
 };

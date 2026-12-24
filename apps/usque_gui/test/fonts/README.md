@@ -34,8 +34,8 @@ fixtures to particular strings.
 
 | Checked-in fixture | SHA-256 |
 | --- | --- |
-| `NotoSansCJKsc-Regular.subset.otf` | `abed9a301e0ef81bbf86183182419aab5a555f62b55bfd9e9d8a5222831705bf` |
-| `NotoSansCJKsc-Bold.subset.otf` | `c99cadd17ff6606f65295fab3387b5d3b12fc3636d565e5576dfa769be89a00d` |
+| `NotoSansCJKsc-Regular.subset.otf` | `31fb45bbcf92e92c416044559ffb8226e569dc5b7c6fbcc126377d10a53457c2` |
+| `NotoSansCJKsc-Bold.subset.otf` | `8d9c223a6e1041d07e16d373647a5c15ba66b15dbe5f263a9debc60a6cd6a2bc` |
 | `NotoNaskhArabic-Regular.ttf` | `6f0a92031367b2f5a2078fe9d24f3433122b61a0bad57c423aad8f3c39aa2e6e` |
 | `NotoNaskhArabic-Bold.ttf` | `04017b0ccdd1156dcde3bc386734c1b03165261762f16a025c8afc9088ae76e9` |
 | `NotoNaskhArabic-OFL.txt` | `a783ea143e23dc0374b472b79d3b76a369e57a28eb599d19535073c0a4b3aa4d` |
@@ -74,10 +74,12 @@ supported by the CJK source font and their layout dependencies; Arabic and other
 unsupported characters in the corpus do not create replacement glyphs.
 
 The Profiles scene fixtures extend that corpus with the current Dart sources,
-including all 21 scenario translations and country labels. Both regenerated
-weights cover all 2,272 corpus codepoints supported by the pinned originals,
-including the scene draft wording 草稿;
-the existing Arabic/Persian fonts retain their full shaping coverage.
+including all 21 scenario translations and country labels. The WARP exit region
+fixtures extend it again with every codepoint in the current Dart sources, such
+as 辅 in 辅助节点 and the Korean strings. Both regenerated weights cover all 2,385
+corpus codepoints supported by the pinned originals; codepoints the originals
+lack, such as Thai, Arabic-Indic digits and flag emoji, add no glyphs. The
+existing Arabic/Persian fonts retain their full shaping coverage.
 
 Use FontTools **4.60.1** in a temporary environment, download the two originals
 above into a temporary source directory, and run from the repository root:

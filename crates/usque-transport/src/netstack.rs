@@ -2753,12 +2753,7 @@ fn region_interrupted(error: &TransportError) -> bool {
         error,
         TransportError::UnderlyingNetworkChanged
             | TransportError::TunnelClosed
-            | TransportError::ExitRegion(
-                RegionError::HelperUnavailable
-                    | RegionError::Unverified
-                    | RegionError::WarpUnavailable
-                    | RegionError::Timeout
-            )
+            | TransportError::ExitRegion(RegionError::HelperUnavailable | RegionError::Timeout)
     )
 }
 
@@ -3410,12 +3405,20 @@ async fn pump_active_tunnel(
     let exclusive_handover = regional || rebind;
     let stale_handover =
         |generation| exclusive_handover && protector.network_generation() != generation;
+    // A regional path serves traffic as soon as it is up. Its exit is looked
+    // up over the running session and may only replace it afterwards.
+    let exit_check = identity
+        .region
+        .as_deref()
+        .and_then(crate::exit_region::RegionRoute::check);
+    let mut carrier = 0;
     if !stale_handover(active_generation) {
         network_path.activate(active_generation);
         let _ = health_tx.send(RuntimeHealth::Connected {
             path: current_path,
             reconnect_count,
         });
+        carrier = exit_check.map_or(0, |check| check.carry());
     }
     let driver_done = std::sync::atomic::AtomicBool::new(false);
     let driver_wait = async {
@@ -3467,6 +3470,11 @@ async fn pump_active_tunnel(
                 }
             }
             _ = cancellation.cancelled() => break ActiveOutcome::Shutdown,
+            _ = async {
+                if let Some(check) = exit_check { check.rejected(carrier).await; }
+            }, if exit_check.is_some() && carrier > 0 => {
+                break ActiveOutcome::Reconnect(wrong_exit_failure(active_path));
+            }
             _ = async {
                 if !stale { network_changes.changed().await; }
             }, if observed_generation.is_some() || stale => {
@@ -3521,22 +3529,12 @@ async fn pump_active_tunnel(
                 }
                 if exclusive_handover {
                     // The old socket is no longer usable during a rebind.
-                    // Regional sessions additionally need an in-tunnel check.
                     let work = async {
-                        if !matches!(handle.migrate(target_generation).await,
+                        matches!(handle.migrate(target_generation).await,
                             H3MigrationResult::Promoted { network_generation } if network_generation == target_generation)
-                            || protector.network_generation() != Some(target_generation) {
-                            return false;
-                        }
-                        let Some(region) = profile.active_region() else { return true; };
-                        let (crate::tunnel::MasqueSendHalf::Http3(tx), crate::tunnel::MasqueReceiveHalf::Http3(rx))
-                            = (&mut send, &mut receive) else { return false; };
-                        Box::pin(crate::exit_region::probe::verify(tx, rx, &identity, current_path,
-                            region.target_country(), cancellation)).await.is_ok()
-                            && protector.network_generation() == Some(target_generation)
                     };
                     tokio::pin!(work);
-                    let verified = loop {
+                    let promoted = loop {
                         tokio::select! {
                             biased;
                             _ = cancellation.cancelled() => break None,
@@ -3547,20 +3545,21 @@ async fn pump_active_tunnel(
                             batch = packet_io.receive_outgoing_batch() => if batch.is_none() { break None; },
                         }
                     };
-                    let Some(verified) = verified else { break ActiveOutcome::Shutdown; };
-                    let superseded = stale_handover(Some(target_generation));
-                    if rebind && superseded {
+                    let Some(promoted) = promoted else { break ActiveOutcome::Shutdown; };
+                    let current = protector.network_generation();
+                    if rebind && current != Some(target_generation) {
                         // Android may add IPv6 or DNS while the first path
                         // check is running. Stay fenced and take the newest
                         // generation, even if both changes used the same port.
                         continue;
                     }
-                    if !verified || superseded {
+                    if !promoted || current != Some(target_generation) {
                         break ActiveOutcome::Reconnect(network_change_failure(active_path));
                     }
                     active_generation = Some(target_generation);
                     network_path.activate(active_generation);
                     health_tx.send_replace(RuntimeHealth::Connected { path: current_path, reconnect_count });
+                    carrier = exit_check.map_or(0, |check| check.carry());
                     continue;
                 }
                 // Replacing this one future closes the older reply receiver.
@@ -3959,6 +3958,17 @@ fn network_change_failure(path: RuntimePath) -> TransportFailure {
         TransportFailureCode::PhysicalNetworkChanged,
         TransportStage::SocketConnect,
     )
+    .on_path(path.transport, path.endpoint_family)
+}
+
+/// The session works, but not in the chosen country. Only a new round can
+/// change that.
+fn wrong_exit_failure(path: RuntimePath) -> TransportFailure {
+    TransportFailure::new(
+        TransportFailureCode::H3ConnectionClosed,
+        TransportStage::TunnelStartup,
+    )
+    .with_sanitized_detail(crate::exit_region::RegionError::WrongCountry.to_string())
     .on_path(path.transport, path.endpoint_family)
 }
 

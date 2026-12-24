@@ -11,13 +11,13 @@ const Map<String, String> kEsCatalog = <String, String>{
   'zt_private_help':
       'Para esta cuenta, escribe por línea un CIDR privado o un sufijo de dominio seguido de la IP del DNS privado. Vacía el campo para desactivar. No se reintenta con DNS público.',
   'zt_private_requires':
-      'Requiere VPN, CONNECT-IP, Kill Switch y DNS del túnel sin cadena de proxies.',
+      'Requiere VPN, CONNECT-IP y Kill Switch. El DNS y el DNS del proxy deben pasar por el túnel. Desactiva el proxy en cadena.',
   'zt_mesh_status':
       'IP del dispositivo · Acceso por Cloudflare Mesh sin verificar',
   'warp_exit_ip': 'Versión de IP de salida de WARP',
   'dual_stack': 'Pila dual (IPv4 e IPv6)',
   'warp_exit_ip_hint':
-      'Solo afecta a la salida de WARP. No cambia las preferencias del punto de conexión, las conexiones directas ni la salida de la cadena de proxies.',
+      'Solo afecta a la salida de WARP. No cambia las preferencias del endpoint, las conexiones directas ni la salida del proxy en cadena.',
   'warp_dns_type': 'DNS de WARP',
   'warp_dns_bootstrap_optional': 'Opcional',
   'warp_dns_plain': 'DNS normal',
@@ -26,6 +26,8 @@ const Map<String, String> kEsCatalog = <String, String>{
   'warp_dns_invalid_name': 'Introduce el nombre del servidor',
   'warp_dns_invalid_path': 'Introduce una ruta válida',
   'warp_dns_invalid_bootstrap': 'Introduce de 1 a 8 direcciones IP',
+  'warp_dns_ipv4_required':
+      'WARP en modo solo IPv4 necesita al menos una dirección DNS IPv4.',
 
   'disable_quic': "Desactivar QUIC",
   'disable_quic_managed': 'Esta conexión lo gestiona automáticamente',
@@ -34,6 +36,8 @@ const Map<String, String> kEsCatalog = <String, String>{
   'disable_quic_unsupported':
       'El bloqueo de QUIC no está disponible ahora. Reinicia Usque; si sigue sin estar disponible, busca actualizaciones en Ajustes.',
   'technical_details': 'Detalles técnicos',
+  'diag_skip_unobserved':
+      'Los datos necesarios para esta comprobación no estaban disponibles en esta sesión.',
   'diag_skip_disconnected': 'Conéctate para ejecutar esta comprobación.',
   'diag_skip_disabled': 'Esta función está desactivada.',
   'diag_skip_unsupported':
@@ -57,6 +61,8 @@ const Map<String, String> kEsCatalog = <String, String>{
   'tray_connect_profile': 'Conectar la cuenta actual',
   'tray_disconnect_profile': 'Desconectar la cuenta actual',
   'tray_disconnect_exit': 'Desconectar y salir',
+  'notice_session_ended':
+      'Usque perdió el contacto con el proceso en segundo plano y se interrumpió la conexión. Pulsa Conectar para volver a intentarlo.',
   'notice_connection_interrupted':
       'La conexión se interrumpió. Usque está intentando restablecerla.',
   'notice_connection_failed':
@@ -489,6 +495,8 @@ const Map<String, String> kEsCatalog = <String, String>{
   'diag_summary_passed': 'Correctas {count}',
   'diag_summary_warnings': 'Advertencias {count}',
   'diag_summary_failed': 'Fallidas {count}',
+  'diag_physical_inferred':
+      'Usque dedujo la ruta de red a partir de la conexión. No comprobó directamente la interfaz física. Si la conexión funciona, no tienes que hacer nada.',
   'diag_summary_skipped': 'Omitidas {count}',
   'diag_check_results': 'Resultados de las comprobaciones',
   'diag_check_results_empty':
@@ -751,6 +759,7 @@ const Map<String, String> kEsCatalog = <String, String>{
   'tunnelRemoveWarn':
       "¿Eliminar los recursos de Cloudflare creados para este host? Si solo dejas de compartir, se conservarán.",
   'tunnelFailed': "No se puede compartir. Revisa la configuración y la red.",
+  'tunnelInvalid': 'Revisa los campos obligatorios y su formato.',
   'tunnelSecret':
       "Se guarda en el almacén de credenciales del sistema. Deja el campo vacío para reutilizarlo.",
   'tunnelTemporary': "Se usa una sola vez y no se guarda.",
@@ -770,8 +779,7 @@ const Map<String, String> kEsCatalog = <String, String>{
   'tunnelDelete': "Eliminar host",
   'tunnelDeleteWarn':
       "¿Eliminar el host y su token guardado de este dispositivo?",
-  'tunnelAddress': "Nombre de host exacto",
-  'tunnelName': "Nombre del host",
-  'tunnelChecked': "Componente verificado",
+  'tunnelAddress': 'Nombre de host público',
+  'tunnelName': 'Nombre',
   'tunnelUnknown': "No disponible en esta versión de Usque",
 };

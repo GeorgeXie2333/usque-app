@@ -38,6 +38,16 @@ const kProtonNl = <String, String>{
       'Probeer de Proton-verbinding opnieuw of kies een andere server.',
   'title': 'Proton VPN',
   'guest': 'Doorgaan als gast',
+  'guest_explanation':
+      'Usque maakt een gastaccount voor Proton VPN aan. Je hebt geen e-mailadres of wachtwoord nodig.',
+  'independent_client':
+      'Proton AG levert Proton VPN. Usque is een externe client die niet aan Proton AG is verbonden.',
+  'terms': 'Servicevoorwaarden van Proton',
+  'privacy_policy': 'Privacybeleid van Proton',
+  'vpn_privacy': 'Privacybeleid van Proton VPN',
+  'consent':
+      'Ik heb de servicevoorwaarden en het privacybeleid van Proton gelezen en ga ermee akkoord. Ik heb ook het privacybeleid van Proton VPN gelezen.',
+  'agree_continue': 'Akkoord en doorgaan',
   'login': 'Aanmelden bij Proton',
   'username': 'Gebruikersnaam',
   'password': 'Wachtwoord',

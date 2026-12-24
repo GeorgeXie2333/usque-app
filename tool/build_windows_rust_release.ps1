@@ -211,8 +211,18 @@ if ($Variant -eq "x64-v2") {
     }
 }
 
+$targetToolchain = "CMAKE_TOOLCHAIN_FILE_$($platform.RustTarget)"
+$previousToolchain = [Environment]::GetEnvironmentVariable($targetToolchain)
 Push-Location $repositoryRoot
 try {
+    # The service validator and the staged, standalone uninstaller must also run
+    # before a GUI is installed or after its directory has gone. Match CMake's
+    # native libraries to the explicit Rust target, leaving host tools alone.
+    if ($CargoAction -eq "build") {
+        $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static".Trim()
+        $toolchain = Join-Path $PSScriptRoot "windows_static_crt.cmake"
+        [Environment]::SetEnvironmentVariable($targetToolchain, $toolchain.Replace('\', '/'))
+    }
     $cargoArguments = switch ($CargoAction) {
         "build" {
             @(
@@ -253,6 +263,16 @@ try {
     }
 }
 finally {
+    if ($CargoAction -eq "build") {
+        # PowerShell binds $null to an empty .NET string. An empty toolchain
+        # still disables cmake-rs compiler selection on subsequent invocations.
+        if ($null -eq $previousToolchain) {
+            [Environment]::SetEnvironmentVariable($targetToolchain, [System.Management.Automation.Language.NullString]::Value)
+        }
+        else {
+            [Environment]::SetEnvironmentVariable($targetToolchain, $previousToolchain)
+        }
+    }
     $env:RUSTFLAGS = $previousRustFlags
     $env:RC_PATH = $previousRcPath
     Pop-Location

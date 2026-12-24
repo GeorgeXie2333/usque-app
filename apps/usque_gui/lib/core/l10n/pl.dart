@@ -11,13 +11,13 @@ const Map<String, String> kPlCatalog = <String, String>{
   'zt_private_help':
       'Dla tego konta wpisz w każdym wierszu prywatny CIDR lub sufiks domeny i IP prywatnego DNS. Wyczyść, aby wyłączyć. Bez ponawiania zapytań przez publiczny DNS.',
   'zt_private_requires':
-      'Wymaga VPN, CONNECT-IP, Kill Switch i DNS tunelu bez łańcucha proxy.',
+      'Wymaga VPN, CONNECT-IP i Kill Switch. DNS i DNS proxy muszą działać przez tunel. Wyłącz proxy łańcuchowe.',
   'zt_mesh_status':
       'IP urządzenia · Dostępność przez Cloudflare Mesh niesprawdzona',
   'warp_exit_ip': 'Wersja IP na wyjściu WARP',
   'dual_stack': 'Podwójny stos (IPv4 i IPv6)',
   'warp_exit_ip_hint':
-      'Dotyczy tylko wyjścia WARP. Preferencje punktu końcowego, połączenia bezpośrednie i wyjście łańcucha proxy pozostają bez zmian.',
+      'Dotyczy tylko wyjścia WARP. Preferencje punktu końcowego, połączenia bezpośrednie i wyjście proxy łańcuchowego pozostają bez zmian.',
   'warp_dns_type': 'DNS WARP',
   'warp_dns_bootstrap_optional': 'Opcjonalnie',
   'warp_dns_plain': 'Zwykły DNS',
@@ -26,6 +26,8 @@ const Map<String, String> kPlCatalog = <String, String>{
   'warp_dns_invalid_name': 'Wpisz nazwę serwera',
   'warp_dns_invalid_path': 'Wpisz poprawną ścieżkę',
   'warp_dns_invalid_bootstrap': 'Wpisz 1–8 adresów IP',
+  'warp_dns_ipv4_required':
+      'Tryb WARP tylko z IPv4 wymaga co najmniej jednego adresu IPv4 dla DNS.',
 
   'disable_quic': "Wyłącz QUIC",
   'disable_quic_managed': 'Zarządzane automatycznie przez bieżące połączenie',
@@ -34,6 +36,8 @@ const Map<String, String> kPlCatalog = <String, String>{
   'disable_quic_unsupported':
       'Blokowanie QUIC jest teraz niedostępne. Uruchom ponownie Usque; jeśli nadal jest niedostępne, sprawdź aktualizacje w Ustawieniach.',
   'technical_details': 'Szczegóły techniczne',
+  'diag_skip_unobserved':
+      'W tej sesji brakowało danych wymaganych do tego sprawdzenia.',
   'diag_skip_disconnected': 'Połącz się, aby uruchomić ten test.',
   'diag_skip_disabled': 'Ta funkcja jest wyłączona.',
   'diag_skip_unsupported': 'Ten test nie jest dostępny na tym urządzeniu.',
@@ -55,6 +59,8 @@ const Map<String, String> kPlCatalog = <String, String>{
   'tray_connect_profile': 'Połącz bieżące konto',
   'tray_disconnect_profile': 'Rozłącz bieżące konto',
   'tray_disconnect_exit': 'Rozłącz i zakończ',
+  'notice_session_ended':
+      'Usque utracił kontakt z procesem w tle i połączenie zostało przerwane. Wybierz Połącz, aby spróbować ponownie.',
   'notice_connection_interrupted':
       'Połączenie zostało przerwane. Usque próbuje je przywrócić.',
   'notice_connection_failed':
@@ -486,6 +492,8 @@ const Map<String, String> kPlCatalog = <String, String>{
   'diag_summary_passed': 'Zaliczone {count}',
   'diag_summary_warnings': 'Ostrzeżenia {count}',
   'diag_summary_failed': 'Niepowodzenia {count}',
+  'diag_physical_inferred':
+      'Usque wykrył ścieżkę sieciową na podstawie połączenia. Nie sprawdził bezpośrednio interfejsu fizycznego. Jeśli połączenie działa, nie trzeba nic robić.',
   'diag_summary_skipped': 'Pominięte {count}',
   'diag_check_results': 'Wyniki sprawdzeń',
   'diag_check_results_empty': 'Uruchom diagnostykę, aby sprawdzić połączenie.',
@@ -743,6 +751,7 @@ const Map<String, String> kPlCatalog = <String, String>{
   'tunnelRemoveWarn':
       "Usunąć zasoby Cloudflare utworzone dla tego hosta? Samo zatrzymanie udostępniania ich nie usuwa.",
   'tunnelFailed': "Udostępnianie niedostępne. Sprawdź ustawienia i sieć.",
+  'tunnelInvalid': 'Sprawdź wymagane pola i ich format.',
   'tunnelSecret':
       "Zapisano w systemowym magazynie poświadczeń. Pozostaw puste, aby użyć ponownie.",
   'tunnelTemporary': "Używane jednorazowo, bez zapisywania.",
@@ -761,8 +770,7 @@ const Map<String, String> kPlCatalog = <String, String>{
   'tunnelOffline': "Zapisz bez uruchamiania",
   'tunnelDelete': "Usuń hosta",
   'tunnelDeleteWarn': "Usunąć hosta i zapisany token z tego urządzenia?",
-  'tunnelAddress': "Dokładna nazwa hosta",
-  'tunnelName': "Nazwa hosta",
-  'tunnelChecked': "Zweryfikowany składnik",
+  'tunnelAddress': 'Publiczna nazwa hosta',
+  'tunnelName': 'Nazwa',
   'tunnelUnknown': "Niedostępne w tej wersji Usque",
 };

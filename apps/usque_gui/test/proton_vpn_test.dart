@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show StandardMethodCodec;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usque/core/proton_strings.dart';
 import 'package:usque/models/app_models.dart';
@@ -15,6 +15,7 @@ import 'package:usque/state/app_controller.dart';
 import 'package:usque/widgets/common.dart';
 import 'package:usque/widgets/country_flag.dart';
 import 'package:usque/widgets/proton_vpn_panel.dart';
+import 'package:usque/widgets/tv_input_scope.dart';
 
 import 'chain_proxy_test.dart' show ChainEngine, hostChain;
 import 'ui_workflow_test.dart' show workflowHost;
@@ -360,6 +361,8 @@ class LostProtonLaunchEngine extends ProtonEngine {
 }
 
 class CatalogueEngine extends ProtonEngine {
+  /// Puts every server in one city, as a paid account can have.
+  bool oneCity = false;
   bool serverSwitching = false;
   @override
   Future<EngineCapabilities?> getCapabilities() async => EngineCapabilities(
@@ -410,7 +413,7 @@ class CatalogueEngine extends ProtonEngine {
                 'id': 'logical-${i == duplicateAt ? 0 : i}',
                 'name': 'Server $i',
                 'country': 'IS',
-                'city': 'City $i',
+                'city': oneCity ? 'Reykjavik' : 'City $i',
                 'load': 0,
               },
           ],
@@ -518,13 +521,24 @@ Future<void> _accountAction(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
-/// Opens the first account's server chooser from its server row.
-Future<void> _changeServer(WidgetTester tester) async {
-  final row = _keyed('proton-account-server-');
-  await tester.ensureVisible(row);
+Future<void> _tapKey(WidgetTester tester, String key) async {
+  final target = find.byKey(ValueKey(key));
+  await tester.ensureVisible(target);
   await tester.pumpAndSettle();
-  await tester.tap(row);
+  await tester.tap(target);
   await tester.pumpAndSettle();
+}
+
+/// Finds a server by name and chooses it from the menu of its city.
+Future<void> _chooseServer(WidgetTester tester, int server) async {
+  await _tapKey(tester, 'proton-server-search');
+  await tester.enterText(
+    find.byKey(const ValueKey('proton-server-search')),
+    'Server $server',
+  );
+  await tester.pumpAndSettle();
+  await _tapKey(tester, 'proton-city-IS-City $server');
+  await _tapKey(tester, 'proton-server-logical-$server');
 }
 
 Future<void> _startProtonAuthentication(
@@ -540,15 +554,147 @@ Future<void> _startProtonAuthentication(
   await tester.tap(
     find.text(action == 'guest' ? 'Continue as guest' : 'Sign in to Proton'),
   );
+  await tester.pumpAndSettle();
   if (action == 'login') {
-    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).at(0), 'synthetic-user');
     await tester.enterText(find.byType(TextField).at(1), 'synthetic-password');
-    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
   }
+  await _acceptProtonTerms(tester);
+}
+
+Future<void> _acceptProtonTerms(WidgetTester tester) async {
+  await _tapKey(tester, 'proton-consent');
+  await tester.tap(find.byKey(const ValueKey('proton-auth-submit')));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
 }
 
 void main() {
+  _protonWidgetTest(
+    'guest consent is explicit and resets after dismissal',
+    (tester) async {
+      final engine = ProtonEngine();
+      final app = await hostChain(tester, engine);
+      final tv = TvInputController(isTv: true);
+      final links = <Uri>[];
+      addTearDown(tv.dispose);
+      await tester.pumpWidget(
+        TvInputScope(
+          controller: tv,
+          child: workflowHost(
+            app,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ProtonVpnPanel(
+                  controller: app,
+                  onChanged: () {},
+                  externalLinkLauncher: (uri) async {
+                    links.add(uri);
+                    return false;
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue as guest'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(app.strings.proton('guest_explanation')),
+        findsOneWidget,
+      );
+      expect(find.byType(TextField), findsNothing);
+      expect(_action(tester, 'Agree and continue'), isNull);
+      for (final key in ['terms', 'privacy_policy', 'vpn_privacy']) {
+        expect(
+          find.widgetWithText(ActionRow, app.strings.proton(key)),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(
+          Focus.of(tester.element(find.text(app.strings.proton(key)))).hasFocus,
+          isTrue,
+        );
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(_action(tester, 'Agree and continue'), isNotNull);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue as guest'));
+      await tester.pumpAndSettle();
+      expect(_action(tester, 'Agree and continue'), isNull);
+      // The test host has no browser. Each document must remain accessible
+      // by its address without changing consent or starting registration.
+      for (final (key, address) in const [
+        ('terms', 'https://proton.me/legal/terms'),
+        ('privacy_policy', 'https://proton.me/legal/privacy'),
+        ('vpn_privacy', 'https://protonvpn.com/privacy-policy'),
+      ]) {
+        await tester.tap(find.text(app.strings.proton(key)));
+        await tester.pumpAndSettle();
+        expect(links.last, Uri.parse(address));
+        expect(
+          tester.widget<SelectableText>(find.byType(SelectableText)).data,
+          address,
+        );
+        expect(_action(tester, 'Agree and continue'), isNull);
+      }
+      await _tapKey(tester, 'proton-consent');
+      await _tapKey(tester, 'proton-consent');
+      expect(_action(tester, 'Agree and continue'), isNull);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(engine.requests.where((r) => r['action'] != 'get'), isEmpty);
+      expect(engine.inputs, isEmpty);
+    },
+    platform: TargetPlatform.android,
+  );
+
+  _protonWidgetTest(
+    'signing in again requires fresh consent for the saved profile',
+    (tester) async {
+      final engine = ProtonEngine()
+        ..profiles = [
+          {'id': 'saved', 'name': 'Saved Proton', 'needs_login': true},
+        ];
+      final app = await hostChain(tester, engine);
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ProtonVpnPanel(controller: app, onChanged: () {}),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _accountAction(tester, 'Sign in again');
+      expect(_action(tester, 'Continue'), isNull);
+      await tester.enterText(find.byType(TextField).at(0), 'synthetic-user');
+      await tester.enterText(
+        find.byType(TextField).at(1),
+        'synthetic-password',
+      );
+      await _acceptProtonTerms(tester);
+      await tester.pumpAndSettle();
+      expect(
+        engine.requests.singleWhere(
+          (r) => r['action'] == 'login',
+        )['profile_id'],
+        'saved',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    platform: TargetPlatform.linux,
+  );
+
   _protonWidgetTest(
     'polling runs only during active jobs and restarts after terminal states',
     (tester) async {
@@ -867,24 +1013,25 @@ void main() {
         );
         await tester.pumpAndSettle();
         final saves = engine.saves;
+        // The selected account lists its servers in the page.
+        expect(find.text('IS · City 0'), findsOneWidget);
+        await _tapKey(tester, 'proton-city-IS-City 0');
         expect(
-          tester.widget<ListTile>(_keyed('proton-account-server-')).enabled,
-          isTrue,
+          find.byKey(const ValueKey('proton-server-logical-0')),
+          findsOneWidget,
         );
-        await _changeServer(tester);
-        // Closing the picker leaves the running selection untouched.
-        await tester.tap(find.text('Close').last);
+        // Closing the menu leaves the running selection untouched.
+        await tester.tapAt(const Offset(4, 4));
         await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('proton-server-menu')), findsNothing);
         expect(engine.saves, saves);
-        await _changeServer(tester);
-        await tester.enterText(find.byType(TextField), 'Server 300');
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.widgetWithText(RadioListTile<String>, 'Server 300'),
+        await _chooseServer(tester, 300);
+        expect(engine.saves, saves);
+        final chosen = find.descendant(
+          of: find.byKey(const ValueKey('proton-city-IS-City 300')),
+          matching: find.text('Server 300'),
         );
-        await tester.pumpAndSettle();
-        expect(engine.saves, saves);
-        expect(find.text('Server: Server 300'), findsOneWidget);
+        expect(chosen, findsOneWidget);
         expect(
           engine.requests.where((r) => r['action'] == 'choose_server'),
           isEmpty,
@@ -895,17 +1042,20 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(app.activeProfile.chainExit!.protonServerId, isNull);
-        expect(find.text('Server: Server 300'), findsOneWidget);
+        expect(chosen, findsOneWidget);
         engine.failSave = false;
         await tester.tap(
           find.widgetWithText(FilledButton, 'Apply and reconnect'),
         );
         await tester.pumpAndSettle();
         expect(app.activeProfile.chainExit!.protonServerId, 'logical-300');
-        expect(engine.fields, ['chain_exit', 'vpn_gate']);
-        await _changeServer(tester);
-        await tester.tap(find.text('Automatic'));
+        expect(engine.fields, ['vpn_gate', 'chain_exit']);
+        await tester.enterText(
+          find.byKey(const ValueKey('proton-server-search')),
+          '',
+        );
         await tester.pumpAndSettle();
+        await _tapKey(tester, 'proton-server-automatic');
         await tester.tap(
           find.widgetWithText(FilledButton, 'Apply and reconnect'),
         );
@@ -987,7 +1137,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Complete verification'));
       await tester.pumpAndSettle();
@@ -1058,7 +1208,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       expect(
         engine.requests.singleWhere(
@@ -1519,45 +1669,72 @@ void main() {
             scale: 2,
             home: Scaffold(
               body: SingleChildScrollView(
-                child: ProtonVpnPanel(controller: app, onChanged: () {}),
+                child: ProtonVpnPanel(
+                  controller: app,
+                  onChanged: () {},
+                  selectedProfileId: 'proton-profile',
+                ),
               ),
             ),
           ),
         );
         await tester.pumpAndSettle();
-        await _changeServer(tester);
+        final automatic = find.text(app.strings.proton('automatic_server'));
+        expect(automatic, findsOneWidget);
         expect(find.text(app.strings.proton('automatic_hint')), findsOneWidget);
-        final direction = Directionality.of(
-          tester.element(find.text(app.strings.proton('automatic_server'))),
-        );
+        for (final action in ['guest', 'login']) {
+          await _tapKey(tester, 'proton-add-account');
+          await tester.tap(find.text(app.strings.proton(action)));
+          await tester.pumpAndSettle();
+          expect(find.text(app.strings.proton('consent')), findsOneWidget);
+          final submit = find.byKey(const ValueKey('proton-auth-submit'));
+          expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+          await _tapKey(tester, 'proton-consent');
+          expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
         expect(
-          direction,
+          Directionality.of(tester.element(automatic)),
           [LocalePreference.arabic, LocalePreference.persian].contains(locale)
               ? TextDirection.rtl
               : TextDirection.ltr,
         );
-        await tester.enterText(find.byType(TextField), 'Server 300');
-        await tester.pumpAndSettle();
-        // Longer translations can put the result beyond ListView's lazy
-        // build range. Exercise the same scrolling a user would perform.
-        await tester.scrollUntilVisible(
-          find.widgetWithText(RadioListTile<String>, 'Server 300'),
-          160,
-          scrollable: find.descendant(
-            of: find.byType(RadioGroup<String>),
-            matching: find.byType(Scrollable),
-          ),
+        await tester.enterText(
+          find.byKey(const ValueKey('proton-server-search')),
+          'Server 300',
         );
         await tester.pumpAndSettle();
+        final city = find.byKey(const ValueKey('proton-city-IS-City 300'));
+        await _tapKey(tester, 'proton-city-IS-City 300');
+        final server = find.byKey(const ValueKey('proton-server-logical-300'));
+        // The menu opens under its row and shows a flag and a name only.
+        final menu = tester.getRect(
+          find.byKey(const ValueKey('proton-server-menu')),
+        );
+        final row = tester.getRect(city);
+        expect(
+          menu.top >= row.bottom - 1 || menu.bottom <= row.top + 1,
+          isTrue,
+        );
+        expect(menu.left, greaterThanOrEqualTo(0));
+        expect(menu.right, lessThanOrEqualTo(390));
+        expect(
+          tester
+              .widgetList<Text>(
+                find.descendant(of: server, matching: find.byType(Text)),
+              )
+              .map((text) => text.data),
+          ['Server 300'],
+        );
         final flag = find.descendant(
-          of: find.widgetWithText(RadioListTile<String>, 'Server 300'),
+          of: server,
           matching: find.byType(CountryFlag),
         );
         expect(tester.widget<CountryFlag>(flag).countryCode, 'IS');
         expect(tester.getSize(flag), const Size(24, 18));
-        await tester.tap(
-          find.widgetWithText(RadioListTile<String>, 'Server 300'),
-        );
+        await tester.tap(server);
         await tester.pumpAndSettle();
         expect(engine.requests.last['node_id'], 'logical-300');
         expect(tester.takeException(), isNull);
@@ -1567,25 +1744,147 @@ void main() {
     );
   }
 
-  for (final platform in [TargetPlatform.windows, TargetPlatform.android]) {
+  for (final reduced in [false, true]) {
     _protonWidgetTest(
-      'server flags and scrollbar stay visible and the thumb can drag on $platform',
+      'the last city scrolls up and opens its menu below, reduced=$reduced',
       (tester) async {
         final engine = CatalogueEngine();
+        final app = await hostChain(tester, engine, width: 390);
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            FakeAccessibilityFeatures(disableAnimations: reduced);
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+        await tester.pumpWidget(
+          workflowHost(
+            app,
+            home: Scaffold(
+              body: ListView(
+                children: [
+                  ProtonVpnPanel(
+                    controller: app,
+                    onChanged: () {},
+                    selectedProfileId: 'proton-profile',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        // A keyboard covers the lower part of the window after a search.
+        final ratio = tester.view.devicePixelRatio;
+        tester.view.viewInsets = FakeViewPadding(bottom: 300 * ratio);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pumpAndSettle();
+        final city = find.byKey(const ValueKey('proton-city-IS-City 99'));
+        await Scrollable.ensureVisible(tester.element(city), alignment: 1);
+        await tester.pumpAndSettle();
+        final before = tester.getRect(city);
+        await tester.tap(city);
+        await tester.pumpAndSettle();
+        final menu = find.byKey(const ValueKey('proton-server-menu'));
+        expect(tester.getRect(city).top, lessThan(before.top));
+        expect(tester.getRect(menu).top, tester.getRect(city).bottom);
+        // The menu follows its row when the keyboard closes or the window
+        // changes.
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        expect(tester.getRect(menu).top, tester.getRect(city).bottom);
+        tester.view.physicalSize = Size(
+          tester.view.physicalSize.width,
+          tester.view.physicalSize.height + 90 * ratio,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.getRect(menu).top, tester.getRect(city).bottom);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  _protonWidgetTest(
+    'a refreshed list replaces the old one, which stays visible until then',
+    (tester) async {
+      final engine = CatalogueEngine()..oneCity = true;
+      final app = await hostChain(tester, engine);
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ProtonVpnPanel(
+                controller: app,
+                onChanged: () {},
+                selectedProfileId: 'proton-profile',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final city = find.text('IS · Reykjavik');
+      expect(city, findsOneWidget);
+      int reads() =>
+          engine.requests.where((r) => r['action'] == 'servers').length;
+      final before = reads();
+      final page = Completer<void>();
+      engine
+        ..oneCity = false
+        ..job = {
+          'id': 'refresh',
+          'state': 'completed',
+          'phase': 'complete',
+          'profile_id': 'proton-profile',
+        }
+        ..holdNextServerPage = page;
+      await _tapKey(tester, 'proton-servers-refresh');
+      expect(reads(), before + 1);
+      expect(city, findsOneWidget);
+      page.complete();
+      await tester.pumpAndSettle();
+      expect(city, findsNothing);
+      expect(find.text('IS · City 0'), findsOneWidget);
+      // Reading it again is not needed for a mere choice.
+      final after = reads();
+      await _chooseServer(tester, 300);
+      expect(engine.requests.last['action'], 'choose_server');
+      expect(reads(), after);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  for (final platform in [TargetPlatform.windows, TargetPlatform.android]) {
+    _protonWidgetTest(
+      'a city with hundreds of servers scrolls in its menu on $platform',
+      (tester) async {
+        final engine = CatalogueEngine()..oneCity = true;
         final app = await hostChain(tester, engine, width: 390);
         await tester.pumpWidget(
           workflowHost(
             app,
             home: Scaffold(
               body: SingleChildScrollView(
-                child: ProtonVpnPanel(controller: app, onChanged: () {}),
+                child: ProtonVpnPanel(
+                  controller: app,
+                  onChanged: () {},
+                  selectedProfileId: 'proton-profile',
+                ),
               ),
             ),
           ),
         );
         await tester.pumpAndSettle();
-        await _changeServer(tester);
-        final list = find.byType(ListView);
+        // One place needs no search field.
+        expect(
+          find.byKey(const ValueKey('proton-server-search')),
+          findsNothing,
+        );
+        await _tapKey(tester, 'proton-city-IS-Reykjavik');
+        final list = find.descendant(
+          of: find.byKey(const ValueKey('proton-server-menu')),
+          matching: find.byType(ListView),
+        );
         final controller = tester.widget<ListView>(list).controller!;
         final scrollbar = find.ancestor(
           of: list,
@@ -1594,18 +1893,19 @@ void main() {
           ),
         );
         expect(scrollbar, findsOneWidget);
-        final automatic = find.widgetWithText(
-          RadioListTile<String>,
-          app.strings.proton('automatic_server'),
-        );
-        expect(
-          find.descendant(of: automatic, matching: find.byType(CountryFlag)),
-          findsNothing,
-        );
-        final flag = find.descendant(
-          of: find.widgetWithText(RadioListTile<String>, 'Server 0'),
+        // Only the visible part of the list exists.
+        final built = find.descendant(
+          of: list,
           matching: find.byType(CountryFlag),
         );
+        expect(built.evaluate().length, inExclusiveRange(4, 40));
+        // Numbers are in order, not in the order of their digits.
+        double top(int server) => tester
+            .getTopLeft(find.byKey(ValueKey('proton-server-logical-$server')))
+            .dy;
+        expect(top(1), lessThan(top(2)));
+        expect(top(2), lessThan(top(3)));
+        final flag = built.first;
         expect(tester.widget<CountryFlag>(flag).countryCode, 'IS');
         expect(
           tester
@@ -1639,13 +1939,22 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(controller.offset, greaterThan(0));
-        await tester.enterText(find.byType(TextField), 'Server 300');
+        controller.jumpTo(controller.position.maxScrollExtent);
         await tester.pumpAndSettle();
         await tester.tap(
-          find.widgetWithText(RadioListTile<String>, 'Server 300'),
+          find.byKey(const ValueKey('proton-server-logical-300')),
         );
         await tester.pumpAndSettle();
         expect(engine.requests.last['node_id'], 'logical-300');
+        // It opens again where the choice is.
+        await _tapKey(tester, 'proton-city-IS-Reykjavik');
+        expect(
+          find.byKey(const ValueKey('proton-server-logical-300')).hitTestable(),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('proton-server-menu')), findsNothing);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },
@@ -1841,13 +2150,16 @@ void main() {
             app,
             home: Scaffold(
               body: SingleChildScrollView(
-                child: ProtonVpnPanel(controller: app, onChanged: () {}),
+                child: ProtonVpnPanel(
+                  controller: app,
+                  onChanged: () {},
+                  selectedProfileId: 'proton-profile',
+                ),
               ),
             ),
           ),
         );
         await tester.pumpAndSettle();
-        await _changeServer(tester);
         final pages = engine.requests
             .where((r) => r['action'] == 'servers')
             .toList();
@@ -1862,16 +2174,7 @@ void main() {
             isEmpty,
           );
         } else {
-          await tester.enterText(find.byType(TextField), 'Server 300');
-          await tester.pumpAndSettle();
-          expect(
-            find.widgetWithText(RadioListTile<String>, 'Server 300'),
-            findsOneWidget,
-          );
-          await tester.tap(
-            find.widgetWithText(RadioListTile<String>, 'Server 300'),
-          );
-          await tester.pumpAndSettle();
+          await _chooseServer(tester, 300);
           expect(engine.requests.last, {
             'action': 'choose_server',
             'profile_id': 'proton-profile',
@@ -1881,9 +2184,12 @@ void main() {
             find.text('Server preference saved for the next connection.'),
             findsOneWidget,
           );
-          await _changeServer(tester);
-          await tester.tap(find.text('Automatic'));
+          await tester.enterText(
+            find.byKey(const ValueKey('proton-server-search')),
+            '',
+          );
           await tester.pumpAndSettle();
+          await _tapKey(tester, 'proton-server-automatic');
           expect(engine.requests.last, {
             'action': 'choose_server',
             'profile_id': 'proton-profile',
@@ -1982,7 +2288,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pumpAndSettle();
         expect(engine.requests.where((r) => r['action'] == 'verify').length, 1);
         expect(engine.requests.where((r) => r['action'] == 'cancel'), isEmpty);
@@ -2017,7 +2323,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pump();
         engine.answer.completeError(
           EngineException(
@@ -2082,7 +2388,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pump();
       expect(engine.requests.where((r) => r['action'] == 'handoff').length, 1);
       await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
@@ -2117,7 +2423,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pump();
       expect(engine.requests.where((r) => r['action'] == 'handoff').length, 1);
       await tester.pump(const Duration(seconds: 2));
@@ -2194,7 +2500,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       expect(find.text('Verification required'), findsOneWidget);
       await tester.tap(find.text('Complete verification'));
@@ -2237,7 +2543,12 @@ void main() {
       await tester.enterText(fields.at(0), 'synthetic-private-user');
       await tester.enterText(fields.at(1), 'synthetic-private-password');
       expect(tester.widget<TextField>(fields.at(1)).obscureText, isTrue);
-      await tester.tap(find.text('Continue'));
+      expect(_action(tester, 'Continue'), isNull);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(engine.inputs, isEmpty);
+      expect(engine.requests.where((r) => r['action'] == 'login'), isEmpty);
+      await _acceptProtonTerms(tester);
       await tester.pumpAndSettle();
       expect(jsonDecode(engine.inputs.single), {
         'username': 'synthetic-private-user',
@@ -2278,7 +2589,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Complete verification'));
       await tester.pumpAndSettle();
@@ -2418,7 +2729,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       expect(find.widgetWithText(TextButton, 'Cancel'), findsNothing);
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       expect(
         engine.requests.where((r) => r['action'] == 'guest'),
@@ -2446,7 +2757,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pump();
         expect(
           engine.requests.where((r) => r['action'] == 'guest'),
@@ -2681,11 +2992,10 @@ void main() {
       expect(find.text('Connection failed'), findsOneWidget);
       expect(find.text('Saved selection'), findsOneWidget);
       expect(find.text('Connected account'), findsNothing);
-      expect(find.text('Server: Free server'), findsOneWidget);
-      // The account in use cannot change its server.
+      // Servers are listed for the account chosen for the chain only.
       expect(
-        tester.widget<ListTile>(_keyed('proton-account-server-')).enabled,
-        isFalse,
+        find.byKey(const ValueKey('proton-server-automatic')),
+        findsNothing,
       );
       await tester.tap(find.byKey(const ValueKey('proton-add-account')));
       await tester.pumpAndSettle();
@@ -2767,7 +3077,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pumpAndSettle();
         await tester.tap(find.text('Complete verification'));
         await tester.pump();
@@ -2790,7 +3100,7 @@ void main() {
           engine.requests.where((r) => r['action'] == 'cancel').length,
           closeFromEngine ? 0 : 1,
         );
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pump();
         engine.answer.complete(
           Uint8List.fromList(utf8.encode(ProtonEngine.success)),

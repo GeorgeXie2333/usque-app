@@ -27,7 +27,7 @@ fn helper(port: u16) -> PreparedProfile {
     helper_at("localhost", port)
 }
 
-fn helper_at(host: &str, port: u16) -> PreparedProfile {
+pub(super) fn helper_at(host: &str, port: u16) -> PreparedProfile {
     let mut secrets = ImportSecrets::new(String::new());
     secrets.proxy = Some(ProxyExitConfiguration {
         host: host.into(),
@@ -281,7 +281,7 @@ async fn manual_helper_denies_self_reference_and_private_route_conflicts() {
 
 #[tokio::test(start_paused = true)]
 async fn one_deadline_covers_the_fifth_attempt_and_only_a_new_round_resets_it() {
-    let mut automatic = Round::new(true);
+    let mut automatic = Round::new(true, 0);
     let start = Instant::now();
     for _ in 0..4 {
         assert!(automatic.next_deadline().unwrap().is_some());
@@ -292,14 +292,62 @@ async fn one_deadline_covers_the_fifth_attempt_and_only_a_new_round_resets_it() 
         Ok(Some(start + Duration::from_secs(120)))
     );
     assert_eq!(automatic.next_deadline(), Ok(None));
-    let mut manual = Round::new(false);
+    let mut manual = Round::new(false, 0);
     tokio::time::advance(Duration::from_secs(4)).await;
     assert_eq!(automatic.next_deadline(), Err(RegionError::Timeout));
     assert!(manual.next_deadline().unwrap().is_some());
     assert!(manual.next_deadline().unwrap().is_some());
     assert_eq!(manual.next_deadline(), Ok(None));
-    let mut interrupted = Round::new(true);
+    let mut interrupted = Round::new(true, 0);
     assert!(interrupted.next_deadline().unwrap().is_some());
     tokio::time::advance(Duration::from_secs(120)).await;
     assert_eq!(interrupted.next_deadline(), Err(RegionError::Timeout));
+}
+
+#[tokio::test]
+async fn helpers_that_led_elsewhere_use_up_the_round_and_end_it() {
+    let mut round = Round::new(true, 3);
+    assert!(round.next_deadline().unwrap().is_some());
+    assert!(round.next_deadline().unwrap().is_some());
+    assert_eq!(round.next_deadline(), Ok(None));
+
+    let mut profile = Profile {
+        exit_region: Some(Box::new(ExitRegionSettings {
+            country: "JP".into(),
+            enabled: true,
+            direct: false,
+            node: None,
+            custom: None,
+        })),
+        ..Default::default()
+    };
+    profile.apply_region_transport();
+    let mut identity = fixture_identity(
+        &usque_core::MasqueKeyPair::generate(),
+        &usque_core::MasqueKeyPair::generate(),
+    );
+    identity
+        .bind_exit_region(&profile, Path::new("unused"), None)
+        .unwrap();
+    let telemetry = ConnectionTelemetry::default();
+    let dial = || {
+        connect(
+            &profile,
+            &identity,
+            crate::socket::noop_socket_protector(),
+            &telemetry,
+        )
+    };
+    let failed = |result: DialResult| match result {
+        Err(TransportError::ExitRegion(reason)) => reason,
+        _ => panic!("no helper exists"),
+    };
+    assert_eq!(failed(dial().await), RegionError::NoNodes);
+    let check = identity.region.as_deref().unwrap().check().unwrap();
+    // Once every other helper led elsewhere, that is what went wrong.
+    for helper in 0..MAX_NODES {
+        check.reject_helper(&helper.to_string());
+        assert_eq!(failed(dial().await), RegionError::WrongCountry);
+    }
+    assert!(!telemetry.region_progress().unwrap().searching);
 }

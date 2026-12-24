@@ -17,6 +17,29 @@ void main() {
     for (final locale in LocalePreference.values) {
       if (locale == LocalePreference.system) continue;
       final strings = AppStrings(locale);
+      for (final summary in [
+        'diagnostic_ipv4_route_unknown',
+        'diagnostic_ipv6_route_unknown',
+        'diagnostic_physical_dns_unknown',
+        'diagnostic_tunnel_routes_unknown',
+      ]) {
+        final tunnel = summary == 'diagnostic_tunnel_routes_unknown';
+        final message = diagnosticSkipReason(
+          strings,
+          DiagnosticFinding(
+            checkId: tunnel ? 'tunnel.routes' : 'physical.ipv4_route',
+            category: tunnel
+                ? DiagnosticCategory.tunnel
+                : DiagnosticCategory.physicalNetwork,
+            status: DiagnosticCheckStatus.skipped,
+            summaryKey: summary,
+            dependencyReason: tunnel ? 'no_active_tunnel' : 'no_active_runtime',
+          ),
+        );
+        expect(message, strings.get('diag_skip_unobserved'));
+        expect(message, isNot('diag_skip_unobserved'));
+        expect(message, isNot(strings.get('diag_skip_disconnected')));
+      }
       for (final (reason, key) in [
         ('no_active_tunnel', 'diag_skip_disconnected'),
         ('not_configured', 'diag_skip_disabled'),

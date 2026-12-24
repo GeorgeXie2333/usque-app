@@ -165,6 +165,9 @@ class UsqueVpnService : VpnService() {
     private var confirmedSettingsProfile: String? = null
     private val accountHandoff = ProtectedAccountHandoff()
     private val establishedTunProtection = EstablishedTunProtection()
+
+    /** The profile this connection last ran with. Main thread only. */
+    private var connectedProfileJson: String? = null
     private val settingsPath: String
         get() = File(noBackupFilesDir, "usque_config/profiles-v2.json").absolutePath
     private val activeMode = AtomicReference<String?>(null)
@@ -625,10 +628,10 @@ class UsqueVpnService : VpnService() {
                     (!recoveryNeedsVpn || VpnService.prepare(this) == null) &&
                     recoveryProfile.toByteArray(Charsets.UTF_8).size <= MAX_PROFILE_BYTES
                 ) {
-                    beginConnection(recoveryProfile, newSession = false)
+                    beginConnection(recoveryProfile, newSession = false, serviceRestart = true)
                 } else {
                     acknowledgeForegroundStart()
-                    stopStartedSelf()
+                    stopIdleRecovery()
                     return START_NOT_STICKY
                 }
             }
@@ -666,6 +669,15 @@ class UsqueVpnService : VpnService() {
     private fun stopStartedSelf() {
         startedConnectionOwner = false
         stopSelf()
+    }
+
+    private fun stopIdleRecovery() {
+        // No automatic target was approved. A prior process may still have
+        // left deletion fences. Release those only after native stop confirms.
+        val decision = startDecision(connectionGeneration.get(), connectionWanted = activeProfileJson.get() != null)
+        if (decision == ControlServiceStart.Decision.STOP_IDLE) {
+            disconnect(stopService = true)
+        }
     }
 
     private fun retainControlConnection(request: Message): Boolean {
@@ -724,9 +736,11 @@ class UsqueVpnService : VpnService() {
         recovery: String?,
         desired: String,
         explicit: Boolean,
+        automaticRecovery: Boolean = false,
     ): Boolean =
         runCatching {
-            val id = JSONObject(profile).getString("id")
+            val candidate = JSONObject(profile)
+            val id = candidate.getString("id")
             recoveryPreferences
                 .edit()
                 .protectProfiles(activeProfileJson.get(), profile, recovery)
@@ -736,7 +750,13 @@ class UsqueVpnService : VpnService() {
                     // Recheck under the deletion lock. A stale UI command or
                     // previously selected account may have waited behind a delete.
                     val catalog = NativeEngine.applyProfileCommand(settingsPath, """{"command":"list_profiles"}""")
-                    catalog != null && CurrentAccountProfile.find(JSONObject(catalog), id) != null
+                    if (catalog == null) return@commitForConnection false
+                    val current = JSONObject(catalog)
+                    if (automaticRecovery) {
+                        RecoveryProfilePolicy.canRestart(candidate, current)
+                    } else {
+                        CurrentAccountProfile.find(current, id) != null
+                    }
                 }
         }.getOrDefault(false)
 
@@ -748,6 +768,7 @@ class UsqueVpnService : VpnService() {
         newSession: Boolean = true,
         settingsToken: Long? = null,
         networkRecovery: Boolean = false,
+        serviceRestart: Boolean = false,
     ) {
         if (snapshotState.clearing) return
         val previousGeneration = connectionGeneration.get()
@@ -813,9 +834,23 @@ class UsqueVpnService : VpnService() {
             NativeEngine.wakeRecovery()
             return
         }
-        val recoveryProfile = if (settingsApplication.busy && !newSession) confirmedSettingsProfile else profileJson
+        val recoveryProfile =
+            if (settingsApplication.busy && !newSession) {
+                RecoveryProfilePolicy.retained(confirmedSettingsProfile, profileJson)
+            } else {
+                profileJson
+            }
         val desired = if (newSession) profileJson else desiredProfileJson
-        if (!admitConnection(profileJson, recoveryProfile, desired, newSession)) {
+        val automaticRecovery = serviceRestart || networkRecovery
+        if (!networkRecovery) connectedProfileJson = null
+        // A restarted process cannot tell whether its exit worked before.
+        val recovering = serviceRestart || connectedProfileJson == profileJson
+        if (!admitConnection(profileJson, recoveryProfile, desired, newSession, automaticRecovery)) {
+            if (serviceRestart) {
+                acknowledgeForegroundStart()
+                stopIdleRecovery()
+                return
+            }
             sessionNetworkRecovery.cancel()
             foreground.promote(AndroidLocaleController.getString(this, R.string.vpn_notif_recovery_unavailable))
             snapshotState.retainFailure(
@@ -946,8 +981,8 @@ class UsqueVpnService : VpnService() {
                 if (staleDescriptor != null) closeOwnedTun(generation, staleDescriptor)
                 // Only a fresh user intent may reselect a Proton node. Network
                 // recovery and settings restarts retain the process-local pin.
-                if (newSession) NativeEngine.resetProtonSelection()
-                startConnection(generation, profileJson, networkRecovery)
+                if (newSession) NativeEngine.resetExitSelection()
+                startConnection(generation, profileJson, networkRecovery, recovering)
             } catch (error: Exception) {
                 fail(
                     generation,
@@ -1107,7 +1142,12 @@ class UsqueVpnService : VpnService() {
                 return
             }
         if (!retainControlConnection(request)) return
-        val recovery = if (settingsRequest) confirmedSettingsProfile else profileJson
+        val recovery =
+            if (settingsRequest) {
+                RecoveryProfilePolicy.retained(confirmedSettingsProfile, profileJson)
+            } else {
+                profileJson
+            }
         if (!admitConnection(profileJson, recovery, desiredProfileJson, explicit = false)) {
             replyControlError(
                 request,
@@ -1196,12 +1236,13 @@ class UsqueVpnService : VpnService() {
                                 activeProfileJson,
                                 activeMode,
                             )
-                        val recoveryRestored =
+                        val retained = RecoveryProfilePolicy.retained(previousRecoveryProfile, profileJson)
+                        val recoverySaved =
                             if (restored) {
                                 recoveryPreferences
                                     .edit()
                                     .protectProfiles(previousProfile, previousRecoveryProfile)
-                                    .putString(RECOVERY_PROFILE, previousRecoveryProfile)
+                                    .putString(RECOVERY_PROFILE, retained)
                                     .commit()
                             } else {
                                 true
@@ -1213,7 +1254,7 @@ class UsqueVpnService : VpnService() {
                                     previousProfile = previousProfile,
                                     confirmedProfile = confirmedSettingsProfile,
                                     metadataRestored = restored,
-                                    recoveryRestored = recoveryRestored,
+                                    recoveryRestored = recoverySaved && retained == previousProfile,
                                     nativeActive = nativeRuntimeActive.get(),
                                     tunnelOwned = tunnel.get()?.fileDescriptor?.valid() == true,
                                     nativeSnapshot = rejectedSnapshot,
@@ -1228,8 +1269,8 @@ class UsqueVpnService : VpnService() {
                         }
                         replyControlError(
                             request,
-                            if (recoveryRestored) "ROUTING_UPDATE_FAILED" else "RECOVERY_UNAVAILABLE",
-                            if (recoveryRestored) {
+                            if (recoverySaved) "ROUTING_UPDATE_FAILED" else "RECOVERY_UNAVAILABLE",
+                            if (recoverySaved) {
                                 "The settings could not be applied; the previous connection remains active."
                             } else {
                                 "The previous connection remains active, but its recovery settings could not be restored."
@@ -1572,7 +1613,8 @@ class UsqueVpnService : VpnService() {
     private fun startConnection(
         generation: Long,
         profileJson: String,
-        networkRecovery: Boolean = false,
+        networkRecovery: Boolean,
+        recovering: Boolean,
     ) {
         if (!NativeEngine.isReady()) {
             fail(generation, "The Rust data channel is unavailable; no VPN interface was created.")
@@ -1587,7 +1629,7 @@ class UsqueVpnService : VpnService() {
             }
         activeMode.set(if (tunnelEnabled) "vpn" else "socks5")
         if (!tunnelEnabled) {
-            startProxyConnection(generation, profileJson)
+            startProxyConnection(generation, profileJson, recovering)
             return
         }
         val permissionRequired =
@@ -1708,12 +1750,13 @@ class UsqueVpnService : VpnService() {
             val proxyPassword = loadProxyPassword(profile.id, profileJson)
             val startResult =
                 try {
+                    val nativeProfile = ContinuousConnectionIntent.native(profileJson, recovering)
                     if (profile.vpnGateEnabled) {
-                        NativeEngine.startProxy(profileJson, secret, proxyPassword, this)
+                        NativeEngine.startProxy(nativeProfile, secret, proxyPassword, this)
                     } else {
                         NativeEngine.start(
                             descriptor.fd,
-                            profileJson,
+                            nativeProfile,
                             secret,
                             proxyPassword,
                             this,
@@ -1803,6 +1846,7 @@ class UsqueVpnService : VpnService() {
     private fun startProxyConnection(
         generation: Long,
         profileJson: String,
+        recovering: Boolean,
     ) {
         val profileId =
             try {
@@ -1838,7 +1882,12 @@ class UsqueVpnService : VpnService() {
             val proxyPassword = loadProxyPassword(profileId, profileJson)
             val result =
                 try {
-                    NativeEngine.startProxy(profileJson, secret, proxyPassword, this)
+                    NativeEngine.startProxy(
+                        ContinuousConnectionIntent.native(profileJson, recovering),
+                        secret,
+                        proxyPassword,
+                        this,
+                    )
                 } finally {
                     proxyPassword.fill(0)
                 }
@@ -2778,7 +2827,9 @@ class UsqueVpnService : VpnService() {
                 confirmedSettingsProfile?.let {
                     ChainProfileFields.selection(JSONObject(it))
                 }
-            if (requestedGate == confirmedGate) activeProfileJson.set(confirmedSettingsProfile)
+            if (requestedGate == confirmedGate && profile != null) {
+                RecoveryProfilePolicy.retained(confirmedSettingsProfile, profile)?.let(activeProfileJson::set)
+            }
         } else if (needsConfirmation) {
             val saved =
                 runCatching {
@@ -3139,6 +3190,7 @@ class UsqueVpnService : VpnService() {
             )
         ) {
             sessionNetworkRecovery.connected()
+            connectedProfileJson = activeProfileJson.get()
             snapshotState.killSwitchEnabled = tunnelEnabled && flags.killSwitch
             if (!tunnelEnabled && accountHandoff.retained) {
                 tunnel.get()?.let { closeOwnedTun(connectionGeneration.get(), it) }

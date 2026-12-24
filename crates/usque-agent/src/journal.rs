@@ -536,15 +536,11 @@ fn validate_receipt(
             sublayer_key,
         } => {
             let plan = tunnel_plan.expect("validated tunnel operation");
-            if (plan.automatic_endpoint_policy.is_none()
-                && plan.preset_endpoint_policy.is_none()
-                && plan.hostname_endpoint_policy.is_none())
+            if !plan.needs_wfp_metadata()
                 || *provider_key != WFP_PROVIDER_KEY
                 || *sublayer_key != WFP_SUBLAYER_KEY
             {
-                return Err(unsafe_receipt(
-                    "invalid automatic endpoint WFP metadata identity",
-                ));
+                return Err(unsafe_receipt("invalid endpoint WFP metadata identity"));
             }
         }
         MutationReceipt::WintunAdapter {
@@ -831,14 +827,19 @@ impl JournalStore {
     }
 
     pub fn load_or_clean(&self) -> Result<RecoveryJournal, JournalError> {
-        if !self.path.exists() {
-            return Ok(RecoveryJournal::default());
-        }
-        let metadata = fs::metadata(&self.path)?;
+        // Only a missing journal permits first-run state. In particular an
+        // unreadable file must never discard the current policy's receipts.
+        let file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(RecoveryJournal::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
         if metadata.len() > MAX_JOURNAL_BYTES {
             return Err(JournalError::TooLarge(metadata.len()));
         }
-        let file = File::open(&self.path)?;
         let mut reader = BufReader::new(file).take(MAX_JOURNAL_BYTES + 1);
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes)?;
@@ -904,14 +905,14 @@ impl JournalStore {
             return Err(JournalError::InvalidDevice);
         }
         if matches!(journal.schema_version, 2 | 3) {
-            if journal.plan.as_ref().is_some_and(|plan| {
-                plan.automatic_endpoint_policy.is_some()
-                    || plan.preset_endpoint_policy.is_some()
-                    || plan.hostname_endpoint_policy.is_some()
-            }) || journal
-                .steps
-                .iter()
-                .any(|step| step.kind == MutationKind::WfpMetadata)
+            if journal
+                .plan
+                .as_ref()
+                .is_some_and(ValidatedTunnelPlan::needs_endpoint_metadata)
+                || journal
+                    .steps
+                    .iter()
+                    .any(|step| step.kind == MutationKind::WfpMetadata)
             {
                 return Err(JournalError::Schema {
                     found: journal.schema_version,
@@ -1403,7 +1404,23 @@ mod tests {
             sublayer_key: WFP_SUBLAYER_KEY,
         };
         journal.plan.as_mut().unwrap().automatic_endpoint_policy = None;
+        // Numeric Windows sessions require the same owned metadata to
+        // enforce DNS even without an automatic endpoint.
+        assert_eq!(journal.validate().is_ok(), cfg!(windows));
+        journal.plan.as_mut().unwrap().dns_servers.clear();
         assert!(journal.validate().is_err());
+    }
+
+    #[test]
+    fn unreadable_journal_path_cannot_authorize_a_clean_start_or_uninstall() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(directory.path().join("invalid\0name"));
+        assert!(matches!(store.load_or_clean(), Err(JournalError::Io(_))));
+        assert_eq!(
+            store.uninstall_disposition(),
+            UninstallDisposition::RetainUnreadable
+        );
+        assert!(store.remove_if_clean().is_err());
     }
 
     #[test]

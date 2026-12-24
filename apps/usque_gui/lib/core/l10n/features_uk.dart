@@ -35,6 +35,8 @@ const Map<String, String> kUiWorkflowUk = <String, String>{
   'discard_changes_body': 'Незастосовані правки буде втрачено.',
   'keep_editing': 'Лишатися в редакторі',
   'discard_changes': 'Відкинути зміни',
+  'listener_port_conflict':
+      '{protocol} уже використовує порт {port} на цій адресі.',
   'invalid_port': 'Укажіть порт у межах від 1 до 65535.',
   'listener_exposure': 'Адреси слухача відкривають доступ із локальної мережі',
   'invalid_ipv4': 'Укажіть чинну адресу IPv4, наприклад 127.0.0.1.',
@@ -500,9 +502,6 @@ const Map<String, String> kChainUk = <String, String>{
   'reconnecting_node': 'Повторне з’єднання з проксі-вузлом',
   'warp_failed': 'Не вдалося підключитися до WARP',
   'node_failed': 'Не вдалося підключитися до проксі-вузла',
-  'node_progress': 'WARP підключено · З’єднання з проксі-вузлом',
-  'node_retry': 'WARP підключено · Повторне з’єднання з проксі-вузлом',
-  'node_failure_summary': 'З’єднання з WARP успішне · Помилка проксі-вузла',
   'node_error':
       'Вдалося підключитися до WARP, але не до проксі-вузла. Перевірте налаштування вузла або виберіть інший.',
   'node_auth_error':
@@ -535,6 +534,8 @@ const Map<String, String> kChainUk = <String, String>{
   'stale_revision': 'Конфігурація змінилася. Оновіть список і спробуйте знову.',
   'secure_storage_failed':
       'Не вдалося прочитати або зберегти зашифровану конфігурацію.',
+  'invalid_syntax':
+      'Перевірте заголовок розділу або вкажіть «ключ = значення».',
   'invalid_configuration':
       'Конфігурація недійсна або містить непідтримувані параметри.',
   'looks_like_wireguard':

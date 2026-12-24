@@ -68,5 +68,10 @@ const kMacDesktopIt = <String, String>{
   "macos_agent_quit_failed":
       "Impossibile confermare la pulizia. In Impostazioni → Servizio in background di macOS, ripara il servizio se non è disponibile oppure ripristina la rete se il ripristino è in sospeso. Poi riprova con «Disconnetti e chiudi».",
   "macos_onboarding_permissions_body":
-      "Puoi installare il servizio in background ora oppure in seguito dalle Impostazioni.",
+      "Puoi installare il servizio in background ora oppure in seguito dalle Impostazioni. macOS mostra osascript quando Usque richiede l’autorizzazione di un amministratore.",
+  "macos_service_continue":
+      "Il servizio è installato. Puoi proseguire con la configurazione.",
+  "macos_service_checking": "Verifica dello stato del servizio…",
+  "macos_service_working":
+      "In attesa dell’autorizzazione e della verifica del risultato…",
 };

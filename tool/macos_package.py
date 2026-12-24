@@ -21,6 +21,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import macos_dmg
+
 ROOT = Path(__file__).resolve().parents[1]
 IDENTIFIER = "io.github.georgexie2333.usque"
 ARCHITECTURES = {"arm64": (0x0100000C, 0), "x86_64": (0x01000007, 3)}
@@ -579,65 +581,17 @@ def package(
         manifest = development_manifest(app, architecture, version, machos)
         test_tun = manifest["components"]["root_agent"] == "included_tun_test_enabled"
         name = artifact_name(version, architecture, test_tun=test_tun)
-        tun_note = (
-            "System TUN is enabled for testing and uses the same background service. "
-            "A compatible Agent, successful network preflight and clean recovery state are required.\n"
-            if test_tun
-            else "System TUN uses the same background service. "
-            "A compatible Agent, successful network preflight and clean recovery state are required.\n"
-        )
-        (volume / "Applications").symlink_to("/Applications")
-        (volume / "DEVELOPMENT - READ ME.txt").write_text(
-            "Usque macOS development build\n\nDrag Usque.app to Applications to install.\n"
-            "This ad-hoc build is not notarized. Production automatic installation is disabled.\n"
-            "For system-wide TUN and the system proxy, authorize the macOS background service on the setup permissions page or install it later in Settings. Usque reopens automatically after the first installation.\n"
-            "After repairing or updating an existing service, reopen Usque manually.\n"
-            "Only service maintenance needs administrator approval during normal use.\n"
-            f"{tun_note}"
-            "Administrator recovery: /Library/PrivilegedHelperTools/com.usque.agent/usque-agent --recover-state\n"
-            "Stop its launchd job before running recovery. See docs/MACOS_TUN_AGENT.md.\n",
-            encoding="utf-8",
-        )
         if create_dmg:
             image = work / name
-            volume_name = f"Usque Development {version} {architecture}"
-            try:
-                image_help = run(["diskutil", "image", "create", "from", "--help"])
-            except subprocess.CalledProcessError:
-                image_help = ""
-            if "--volumeName" in image_help:
-                # Current macOS creates an APFS image directly from the signed bundle.
-                run(
-                    [
-                        "diskutil",
-                        "image",
-                        "create",
-                        "from",
-                        "--format",
-                        DMG_FORMAT,
-                        "--volumeName",
-                        volume_name,
-                        volume,
-                        image,
-                    ]
-                )
-            else:
-                run(
-                    [
-                        "hdiutil",
-                        "create",
-                        "-srcfolder",
-                        volume,
-                        "-volname",
-                        volume_name,
-                        "-format",
-                        DMG_FORMAT,
-                        "-fs",
-                        "HFS+",
-                        image,
-                    ]
-                )
-            run(["hdiutil", "verify", image])
+            macos_dmg.create_disk_image(
+                volume,
+                image,
+                f"Usque Development {version} {architecture}",
+                DMG_FORMAT,
+                inspect_app=lambda shipped: run(
+                    ["codesign", "--verify", "--strict", "--deep", shipped]
+                ),
+            )
             manifest["artifact"] = {
                 "name": name,
                 "size": image.stat().st_size,
@@ -673,6 +627,9 @@ def build(
         raise ValueError("Flutter version/build number is missing")
     version, build_number = match.groups()
     artifact_name(version, architecture)
+    if create_dmg:
+        # Fail before the long native and Flutter builds.
+        macos_dmg.require_layout_libraries()
     target = RUST_TARGETS[architecture]
     env = os.environ.copy()
     env.update(MACOSX_DEPLOYMENT_TARGET="13.0", CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP="none")

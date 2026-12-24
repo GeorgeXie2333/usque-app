@@ -11,6 +11,9 @@ const MAX_AGE: Duration = Duration::from_secs(10);
 #[derive(Default)]
 pub(crate) struct LinuxObservationCache {
     latest: Option<LinuxPlatformObservation>,
+    // Startup and protected handoff temporarily own operations outside
+    // data_plane. A dropped owner must not hide an orphan observation.
+    unpublished: std::sync::Weak<[Option<uuid::Uuid>; 3]>,
     // A shutdown owner may be waiting on the Agent or retained after failure.
     // Its observations are not evidence of a separate orphan transaction.
     cleaning: std::collections::HashSet<uuid::Uuid>,
@@ -20,6 +23,16 @@ pub(crate) struct LinuxObservationCache {
 }
 
 impl LinuxObservationCache {
+    #[must_use = "keep ownership alive until the runtime is published or rolled back"]
+    pub(super) fn track_unpublished(
+        &mut self,
+        operations: [Option<uuid::Uuid>; 3],
+    ) -> Arc<[Option<uuid::Uuid>; 3]> {
+        let owner = Arc::new(operations);
+        self.unpublished = Arc::downgrade(&owner);
+        owner
+    }
+
     pub(super) fn begin_cleanup(&mut self, operations: [Option<uuid::Uuid>; 3]) {
         self.cleaning.extend(operations.into_iter().flatten());
     }
@@ -70,13 +83,18 @@ impl ControlService {
             .await
             .latest
             .as_ref()
-            .is_some_and(|v| v.state.phase != AgentPhase::Clean as i32);
+            .is_some_and(|v| {
+                v.state.phase != AgentPhase::Clean as i32 && !other_user_session(&v.state)
+            });
         if !pending {
             return Ok(());
         }
         let attempt = async {
             let client = LinuxAgentClient::connect().await?;
             let state = client.state().await?;
+            if other_user_session(&state) {
+                return Ok(());
+            }
             if state.phase != AgentPhase::Clean as i32 {
                 client.recover(&state).await?;
             }
@@ -100,9 +118,14 @@ impl ControlService {
 
     pub(crate) async fn project_linux_active_recovery(
         &self,
-        operation: uuid::Uuid,
+        runtime: &crate::linux_runtime::LinuxVpnRuntime,
         snapshot: &mut ConnectionSnapshot,
     ) {
+        if runtime.agent_unconfirmed() {
+            project_unconfirmed_agent(snapshot);
+            return;
+        }
+        let operation = runtime.operation_id();
         let observed = self.linux_platform.lock().await;
         let Some(observed) = observed
             .latest
@@ -119,9 +142,83 @@ impl ControlService {
         }
     }
 
+    // The socket monitor can resume a live operation after a crash. If that
+    // window expires, stop the entire frontend set even without a GUI poll.
+    // Keep the normal shutdown owner until the Agent confirms restoration.
+    async fn stop_lost_linux_session(&self) {
+        let Ok(_mutation) = self.mutation_lock.try_lock() else {
+            return;
+        };
+        let lost = self.data_plane.try_lock().is_ok_and(|slot| {
+            matches!(slot.as_ref().map(|active| &active.runtime),
+                Some(crate::ActiveRuntime::Vpn(vpn)) if vpn.agent_resume_exhausted())
+        });
+        if lost && self.disconnect_locked().await.is_err() {
+            tracing::warn!("Linux Agent loss requires explicit disconnect recovery");
+        }
+    }
+
+    // A protected replacement can publish its runtime while continuous
+    // transport is reconnecting. The settings worker correctly withholds
+    // confirmation then. Complete only that session's pending receipt once
+    // both the live transport and the Agent agree, even without a GUI poll.
+    fn confirm_reconnected_settings(&self) {
+        use usque_core::network_settings::ApplyStatus;
+        let (Ok(_lifecycle), Ok(_submission), Ok(mut settings)) = (
+            self.mutation_lock.try_lock(),
+            self.settings_submission.try_lock(),
+            self.settings.try_lock(),
+        ) else {
+            return;
+        };
+        if settings.apply_status != ApplyStatus::Applying
+            || settings.error_code.as_deref() != Some("NETWORK_SETTINGS_RUNTIME_PENDING")
+        {
+            return;
+        }
+        let (Ok(slot), Ok(cache)) = (self.data_plane.try_lock(), self.linux_platform.try_lock())
+        else {
+            return;
+        };
+        let (Some(active), Some(observed)) = (slot.as_ref(), cache.latest.as_ref()) else {
+            return;
+        };
+        if observed.state.phase != AgentPhase::Active as i32
+            || observed.captured_at.elapsed() > MAX_AGE
+            || observed.session_generation != active.session_generation
+            || settings
+                .session_id
+                .as_deref()
+                .and_then(|id| id.parse::<u64>().ok())
+                != Some(active.session_generation)
+            || settings.stored_profile.as_ref().map(|p| p.id) != Some(active.profile_id)
+            || active.runtime.failure_retained()
+            || active.runtime.replacement_pending()
+            || matches!(&active.runtime, crate::ActiveRuntime::Vpn(vpn) if vpn.agent_unconfirmed())
+            || !matches!(
+                active.runtime.health(),
+                usque_transport::RuntimeHealth::Connected { .. }
+            )
+        {
+            return;
+        }
+        let Some(operation) = active.runtime.linux_cleanup_operations()[0] else {
+            return;
+        };
+        if observed.state.operation_id != operation.to_string() {
+            return;
+        }
+        settings.applied_profile = Some(active.profile.clone());
+        settings.apply_status = ApplyStatus::Applied;
+        settings.error_code = None;
+        settings.advance();
+        self.settings_tx.send_replace(settings.sequence);
+    }
+
     pub async fn run_linux_observation_monitor(self: Arc<Self>) {
         let mut client = None;
         loop {
+            self.stop_lost_linux_session().await;
             let epoch = self.linux_platform.lock().await.cleanup_epoch;
             let result = tokio::time::timeout(Duration::from_secs(5), async {
                 if client.is_none() {
@@ -140,6 +237,7 @@ impl ControlService {
                     // Cleanup overtook this sample. Read the current owner immediately.
                     continue;
                 }
+                self.confirm_reconnected_settings();
             } else {
                 // Retain evidence when the service disappears. Old guard
                 // observations become unknown instead of claiming safety.
@@ -180,8 +278,13 @@ impl ControlService {
         }
         let cache = self.linux_platform.lock().await;
         if let Some(observation) = &cache.latest
-            && !uuid::Uuid::parse_str(&observation.state.operation_id)
-                .is_ok_and(|id| cache.cleaning.contains(&id))
+            && !uuid::Uuid::parse_str(&observation.state.operation_id).is_ok_and(|id| {
+                cache.cleaning.contains(&id)
+                    || cache
+                        .unpublished
+                        .upgrade()
+                        .is_some_and(|ops| ops.contains(&Some(id)))
+            })
         {
             project(observation, snapshot);
         }
@@ -223,8 +326,41 @@ async fn capture(
     })
 }
 
+fn project_unconfirmed_agent(snapshot: &mut ConnectionSnapshot) {
+    snapshot.kill_switch_state = KillSwitchState::Error;
+    if matches!(
+        snapshot.phase,
+        ConnectionPhase::Connected | ConnectionPhase::Degraded
+    ) {
+        snapshot.phase = ConnectionPhase::Reconnecting;
+        for frontend in &mut snapshot.frontends {
+            if matches!(
+                frontend.phase,
+                usque_core::FrontendPhase::Active | usque_core::FrontendPhase::Degraded
+            ) {
+                frontend.phase = usque_core::FrontendPhase::Reconnecting;
+            }
+        }
+    }
+}
+
+// The Agent redacts another user's session. It still blocks new TUNs and
+// disconnected network probes, but is not an orphan this user can recover.
+fn other_user_session(state: &usque_ipc::agent_v1::AgentState) -> bool {
+    state.operation_id.is_empty()
+        && state
+            .warnings
+            .iter()
+            .any(|w| w == "linux_owned_by_another_user")
+        && matches!(
+            AgentPhase::try_from(state.phase),
+            Ok(AgentPhase::Preparing | AgentPhase::Prepared | AgentPhase::Active)
+        )
+}
+
 fn project(observation: &LinuxPlatformObservation, snapshot: &mut ConnectionSnapshot) {
-    if observation.state.phase == AgentPhase::Clean as i32 {
+    if observation.state.phase == AgentPhase::Clean as i32 || other_user_session(&observation.state)
+    {
         return;
     }
     snapshot.phase = ConnectionPhase::Error;
@@ -248,6 +384,96 @@ fn project(observation: &LinuxPlatformObservation, snapshot: &mut ConnectionSnap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_users_session_is_not_our_orphan_or_a_clean_agent() {
+        let mut observation = LinuxPlatformObservation {
+            session_generation: 0,
+            state: usque_ipc::agent_v1::AgentState {
+                phase: AgentPhase::Active as i32,
+                warnings: vec!["linux_owned_by_another_user".into()],
+                ..Default::default()
+            },
+            physical: None,
+            captured_at: tokio::time::Instant::now(),
+        };
+        let mut status = ConnectionSnapshot::default();
+        project(&observation, &mut status);
+        assert_eq!(status.phase, ConnectionPhase::Disconnected);
+        assert!(status.error.is_none());
+        assert_ne!(observation.state.phase, AgentPhase::Clean as i32);
+        observation.state.phase = AgentPhase::RecoveryRequired as i32;
+        project(&observation, &mut status);
+        assert_eq!(status.phase, ConnectionPhase::Error);
+        observation.state.phase = AgentPhase::Active as i32;
+        observation.state.operation_id = uuid::Uuid::new_v4().to_string();
+        assert!(!other_user_session(&observation.state));
+        observation.state.operation_id.clear();
+        observation.state.warnings.clear();
+        assert!(!other_user_session(&observation.state));
+    }
+
+    #[tokio::test]
+    async fn only_the_live_startup_owns_its_unpublished_agent_observation() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = ControlService::open_with_vault(
+            usque_core::storage::ConfigStore::new(dir.path().join("config.json")),
+            Arc::new(crate::tests::MemoryVault::default()),
+        )
+        .unwrap();
+        let operation = uuid::Uuid::new_v4();
+        let target = uuid::Uuid::new_v4();
+        let sample = LinuxPlatformObservation {
+            state: usque_ipc::agent_v1::AgentState {
+                phase: AgentPhase::Active as i32,
+                operation_id: operation.to_string(),
+                kill_switch_active: true,
+                ..Default::default()
+            },
+            physical: None,
+            captured_at: tokio::time::Instant::now(),
+            session_generation: 1,
+        };
+        let owner = {
+            let mut cache = service.linux_platform.lock().await;
+            let owner = cache.track_unpublished([Some(operation), Some(target), None]);
+            assert!(cache.publish(0, sample.clone()));
+            owner
+        };
+        assert!(service.status_snapshot().await.error.is_none());
+        let mut other = sample.clone();
+        other.state.operation_id = target.to_string();
+        other.state.phase = AgentPhase::Prepared as i32;
+        service
+            .linux_platform
+            .lock()
+            .await
+            .publish(0, other.clone());
+        assert!(service.status_snapshot().await.error.is_none());
+        other.state.operation_id = uuid::Uuid::new_v4().to_string();
+        service.linux_platform.lock().await.publish(0, other);
+        assert_eq!(
+            service.status_snapshot().await.phase,
+            ConnectionPhase::Error
+        );
+        service
+            .linux_platform
+            .lock()
+            .await
+            .publish(0, sample.clone());
+        drop(owner);
+        assert_eq!(
+            service.status_snapshot().await.phase,
+            ConnectionPhase::Error
+        );
+        {
+            let mut cache = service.linux_platform.lock().await;
+            cache.retire([Some(operation), None, None]);
+            assert!(!cache.publish(0, sample));
+        }
+        assert!(service.status_snapshot().await.error.is_none());
+    }
+
     struct LockedVault(tokio::sync::Notify);
     #[async_trait::async_trait]
     impl usque_platform::SecretVault for LockedVault {
@@ -391,6 +617,31 @@ mod tests {
         assert!(!catalog.profiles.is_empty());
     }
     #[test]
+    fn lost_agent_never_projects_cached_protection_or_hides_a_terminal_error() {
+        let mut snapshot = ConnectionSnapshot {
+            phase: ConnectionPhase::Connected,
+            kill_switch_state: KillSwitchState::Active,
+            frontends: vec![usque_core::FrontendStatus {
+                kind: usque_core::FrontendKind::Tunnel,
+                phase: usque_core::FrontendPhase::Active,
+                listeners: Vec::new(),
+                error: None,
+            }],
+            ..Default::default()
+        };
+        project_unconfirmed_agent(&mut snapshot);
+        assert_eq!(snapshot.phase, ConnectionPhase::Reconnecting);
+        assert_eq!(
+            snapshot.frontends[0].phase,
+            usque_core::FrontendPhase::Reconnecting
+        );
+        assert_eq!(snapshot.kill_switch_state, KillSwitchState::Error);
+        snapshot.phase = ConnectionPhase::Error;
+        project_unconfirmed_agent(&mut snapshot);
+        assert_eq!(snapshot.phase, ConnectionPhase::Error);
+    }
+
+    #[test]
     fn cold_recovery_and_stale_protection_do_not_appear_disconnected_or_safe() {
         let mut observation = LinuxPlatformObservation {
             session_generation: 0,
@@ -413,6 +664,71 @@ mod tests {
         let mut clean = ConnectionSnapshot::default();
         project(&observation, &mut clean);
         assert_eq!(clean.phase, ConnectionPhase::Disconnected);
+    }
+
+    #[tokio::test]
+    async fn continuous_settings_confirmation_requires_current_healthy_agent_owner() {
+        use usque_core::network_settings::ApplyStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let service = ControlService::open_with_vault(
+            usque_core::storage::ConfigStore::new(dir.path().join("config.json")),
+            Arc::new(crate::tests::MemoryVault::default()),
+        )
+        .unwrap();
+        let mut profile = service.config_snapshot().await.active_profile().unwrap();
+        profile.frontends.tunnel = true;
+        profile.canonicalize_mode();
+        service
+            .install_test_session(profile, true, 0)
+            .await
+            .unwrap();
+        let (generation, operation, applied) = {
+            let slot = service.data_plane.lock().await;
+            let active = slot.as_ref().unwrap();
+            (
+                active.session_generation,
+                active.runtime.linux_cleanup_operations()[0].unwrap(),
+                active.profile.clone(),
+            )
+        };
+        {
+            let mut settings = service.settings.lock().await;
+            settings.stored_profile = Some(applied);
+            settings.applied_profile = None;
+            settings.apply_status = ApplyStatus::Applying;
+            settings.error_code = Some("NETWORK_SETTINGS_RUNTIME_PENDING".into());
+            settings.advance();
+        }
+        let mut observed = LinuxPlatformObservation {
+            session_generation: generation,
+            state: usque_ipc::agent_v1::AgentState {
+                phase: AgentPhase::Active as i32,
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                ..Default::default()
+            },
+            physical: None,
+            captured_at: tokio::time::Instant::now(),
+        };
+        for (id, sample_generation, phase) in [
+            (uuid::Uuid::new_v4(), generation, AgentPhase::Active),
+            (operation, generation.wrapping_add(1), AgentPhase::Active),
+            (operation, generation, AgentPhase::Recovering),
+        ] {
+            observed.state.operation_id = id.to_string();
+            observed.session_generation = sample_generation;
+            observed.state.phase = phase as i32;
+            service.linux_platform.lock().await.latest = Some(observed.clone());
+            service.confirm_reconnected_settings();
+            assert!(service.settings.lock().await.applied_profile.is_none());
+        }
+        observed.state.phase = AgentPhase::Active as i32;
+        service.linux_platform.lock().await.latest = Some(observed);
+        service.confirm_reconnected_settings();
+        let settings = service.settings.lock().await;
+        assert_eq!(settings.apply_status, ApplyStatus::Applied);
+        assert!(settings.applied_profile.is_some());
+        assert!(settings.deferred_fields.is_empty());
+        assert!(settings.error_code.is_none());
     }
 
     #[tokio::test]

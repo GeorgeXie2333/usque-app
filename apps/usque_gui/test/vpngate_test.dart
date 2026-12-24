@@ -181,7 +181,7 @@ Future<AppController> host(
   Size size = const Size(980, 1000),
   DataPlaneMode dataPlane = DataPlaneMode.connectIp,
 }) async {
-  SharedPreferences.setMockInitialValues({});
+  SharedPreferences.setMockInitialValues({'exit_chain_notice_seen': true});
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -231,6 +231,17 @@ void main() {
       'failed Gate keeps its status without the blocking copy: $protection',
       (tester) async {
         final app = await host(tester, GateEngine());
+        app.sharedNetwork = app.sharedNetwork.copyWith(
+          vpnGate: VpnGateSettings(
+            enabled: true,
+            serverId: server.id,
+            configSha256: server.configSha256,
+          ),
+          chainExit: const ChainExitSettings(
+            enabled: true,
+            source: ChainSource.vpnGate,
+          ),
+        );
         app.snapshot = EngineSnapshot(
           phase: ConnectionPhase.error,
           killSwitchState: protection,
@@ -252,14 +263,12 @@ void main() {
               workflowHost(app, home: HomeScreen(controller: app)),
             );
             await tester.pumpAndSettle();
-            final mobile = platform == TargetPlatform.android;
             expect(
-              find.text('WARP: ${app.strings.get('disconnected')}'),
-              mobile ? findsOneWidget : findsNothing,
-            );
-            expect(
-              find.byKey(const ValueKey('home-vpn-gate-settings')),
-              mobile ? findsOneWidget : findsNothing,
+              find.descendant(
+                of: find.byKey(const ValueKey('home-exit-badge')),
+                matching: find.text('VPN Gate'),
+              ),
+              findsOneWidget,
             );
             expect(
               tester.widget<ConnectionRing>(find.byType(ConnectionRing)).phase,

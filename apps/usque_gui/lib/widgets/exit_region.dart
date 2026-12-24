@@ -6,14 +6,17 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/app_strings.dart';
 import '../core/chain_strings.dart';
 import '../core/country_strings.dart';
+import '../core/usque_motion.dart';
 import '../models/app_models.dart';
 import '../state/app_controller.dart';
+import '../state/exit_choice.dart';
 import 'common.dart';
+import 'exit_region_explainer.dart';
 import 'usque_dialog.dart';
 
 String regionLabel(AppStrings strings, ExitRegionSettings? region) {
   if (region == null || !region.enabled) return strings.get('off');
-  if (region.automatic) return '${strings.countryName(region.country)} · Smart';
+  if (region.automatic) return strings.countryName(region.country);
   final helper = region.custom?.source.label ?? 'VPN Gate';
   return "${strings.get('region_manual')} · $helper";
 }
@@ -52,141 +55,254 @@ String regionSourceLabel(String kind) => switch (kind) {
   _ => kind,
 };
 
-/// Turning the region off returns to a retained proxy when the saved
-/// CONNECT-IP DNS mode depends on it.
-bool regionRestoresProxy(UsqueProfile base, ExitRegionSettings? next) =>
-    next?.enabled != true &&
-    base.exitRegion?.enabled == true &&
-    base.dataPlane != DataPlaneMode.l4Proxy &&
-    base.proxy.dnsMode == ProxyDnsMode.edgeResolved &&
-    base.chainExit?.source.isProxy == true;
+bool needsSmartRegionNotice(AppController app, ExitRegionSettings? next) =>
+    next != null && next.enabled && next.automatic && !app.regionNoticeSeen;
 
-/// The fields a region or exit change was confirmed against. Profiles are
-/// rebuilt on every read, so compare values rather than identity.
-bool sameExitInputs(UsqueProfile a, UsqueProfile b) =>
-    a.id == b.id &&
-    a.exitRegion == b.exitRegion &&
-    a.chainExit == b.chainExit &&
-    a.vpnGate == b.vpnGate &&
-    a.dataPlane == b.dataPlane &&
-    a.transport == b.transport &&
-    a.masqueConnections == b.masqueConnections &&
-    a.proxy.dnsMode == b.proxy.dnsMode;
-
-/// What a region change must explain before it is saved. Changing only the
-/// country keeps the temporary transport already in effect, so it needs no
-/// confirmation of its own.
-List<String> regionChangeNotices(
+/// The first chain exit explains who relays the traffic. WARP via WireGuard
+/// stays with Cloudflare, and a chain already in use needs no introduction.
+bool needsChainNotice(
   AppController app,
   UsqueProfile base,
-  ExitRegionSettings? next, {
+  ChainExitSettings? next,
+) =>
+    next != null &&
+    next.enabled &&
+    next.source != ChainSource.warpWireguard &&
+    !base.chainEnabled &&
+    !app.chainNoticeSeen;
+
+ExitRegionSettings? _regionOf(ExitChoice next) =>
+    next is RegionExit ? next.region : null;
+
+ChainExitSettings? _chainOf(ExitChoice next) =>
+    next is ChainExit ? next.chain : null;
+
+/// What an exit change must explain before it is saved. Picking one exit
+/// plainly replaces the previous one, and changing only the country keeps the
+/// temporary transport already in effect, so neither needs a confirmation.
+/// The first Smart choice is explained separately by [RegionExplainer] in the
+/// same confirmation.
+List<String> exitChangeNotices(
+  AppController app,
+  UsqueProfile base,
+  ExitChoice next, {
   bool scene = false,
 }) {
   final s = app.strings;
-  final enabled = next?.enabled == true;
-  final enabling = enabled && base.exitRegion?.enabled != true;
+  final region = _regionOf(next);
+  final enabling = region != null && base.exitRegion?.enabled != true;
   return [
-    if (enabled && base.chainEnabled) replaceChainHint(s),
-    if (regionRestoresProxy(base, next)) s.get('region_disable'),
     if (enabling && !scene && regionTransportChanges(s, base).isNotEmpty)
       regionRuntimeHint(s, base),
-    if (enabled && next!.direct) s.get('region_direct_warning'),
-    if (enabled && next!.automatic && !scene && !app.regionNoticeSeen)
-      s.get('region_privacy'),
+    if (region?.direct == true) s.get('region_direct_warning'),
+    if (!scene && needsChainNotice(app, base, _chainOf(next)))
+      s.get('exit_chain_notice'),
+    // A chain brings its own DNS settings page. The default exit has none, so
+    // say that resolving at the proxy server ends with the proxy.
+    if (!scene &&
+        next is DefaultExit &&
+        exitChange(base, next).fields.contains('proxy.dns_mode'))
+      "DNS · ${s.get('proxy_dns_edge_resolved')} → "
+          "${s.get('proxy_dns_remote')}",
   ];
 }
 
-/// The profile and changed fields that apply [next] to [base].
-({UsqueProfile profile, List<String> fields}) regionChange(
+/// Asks only when [next] needs explaining. The caller still revalidates its
+/// inputs afterwards and calls [acknowledgeExitChoice] once it proceeds.
+Future<bool> confirmExitChoice(
+  BuildContext context,
+  AppController app,
   UsqueProfile base,
-  ExitRegionSettings? next,
-) {
-  final switchExit = next?.enabled == true && base.chainEnabled;
-  final restoreProxy = regionRestoresProxy(base, next);
-  return (
-    profile: base.copyWith(
-      exitRegion: next,
-      chainExit: switchExit || restoreProxy
-          ? base.chainExit?.copyWith(enabled: restoreProxy)
-          : null,
-      vpnGate: switchExit ? base.vpnGate.copyWith(enabled: false) : null,
-    ),
-    fields: [
-      'exit_region',
-      if (switchExit || restoreProxy) ...['vpn_gate', 'chain_exit'],
-    ],
+  ExitChoice next, {
+  bool scene = false,
+}) async {
+  final s = app.strings;
+  final explainSmart = !scene && needsSmartRegionNotice(app, _regionOf(next));
+  final notices = exitChangeNotices(app, base, next, scene: scene);
+  if (notices.isEmpty && !explainSmart) return true;
+  return confirmExitChange(
+    context,
+    s,
+    notices.join('\n\n'),
+    explainSmart: explainSmart,
+    title: switch (next) {
+      DefaultExit() => s.get('region_home_default'),
+      RegionExit() => null,
+      ChainExit() => s.chain('title'),
+    },
+    icon: switch (next) {
+      DefaultExit() => LucideIcons.globe,
+      RegionExit() => LucideIcons.mapPin,
+      ChainExit() => LucideIcons.link,
+    },
   );
 }
 
-/// Saves a Smart country, or turns the region off with a null [country],
-/// through the same confirmed transaction as the full editor. Manual helpers
-/// stay on the editor. Returns whether a change was saved.
-Future<bool> applyQuickRegion(
+/// Records the one-time explanations shown for [next].
+void acknowledgeExitChoice(
+  AppController app,
+  UsqueProfile base,
+  ExitChoice next,
+) {
+  if (needsSmartRegionNotice(app, _regionOf(next))) {
+    unawaited(app.acknowledgeRegionNotice());
+  }
+  if (needsChainNotice(app, base, _chainOf(next))) {
+    unawaited(app.acknowledgeChainNotice());
+  }
+}
+
+/// Applies one tap in the exit picker through the same confirmed transaction
+/// as the full editors. Returns whether a change was saved.
+Future<bool> applyExitChoice(
   BuildContext context,
   AppController app,
-  String? country,
+  ExitChoice next,
 ) async {
   final s = app.strings;
   void tell(String message) => ScaffoldMessenger.maybeOf(context)
     ?..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message)));
   if (app.networkShortcutsLocked ||
-      app.engineCapabilities?.exitRegion != true) {
+      next is RegionExit && app.engineCapabilities?.exitRegion != true) {
     tell(s.get('region_locked'));
     return false;
   }
   final base = app.activeProfile;
   final intent = app.connectionIntent;
-  final saved = base.exitRegion;
-  final ExitRegionSettings next;
-  if (country == null) {
-    if (saved == null || !saved.enabled) return false;
-    next = saved.withEnabled(false);
-  } else {
-    next = ExitRegionSettings(country: country);
-    if (saved == next) return false;
-  }
-  final notices = regionChangeNotices(app, base, next);
-  if (notices.isNotEmpty &&
-      !await confirmExitChange(context, s, notices.join('\n\n'))) {
-    return false;
-  }
+  final change = exitChange(base, next);
+  if (change.fields.isEmpty) return false;
+  if (!await confirmExitChoice(context, app, base, next)) return false;
   if (!sameExitInputs(app.activeProfile, base) ||
       app.connectionIntent != intent ||
       app.networkShortcutsLocked) {
     if (context.mounted) tell(s.get('region_changed'));
     return false;
   }
-  if (next.enabled) unawaited(app.acknowledgeRegionNotice());
-  final change = regionChange(base, next);
-  return app.saveNetwork(change.profile, changedFields: change.fields);
+  acknowledgeExitChoice(app, base, next);
+  final previousError = app.lastError;
+  final saved = await app.saveNetwork(
+    change.profile,
+    changedFields: change.fields,
+  );
+  // Home shows a new general error itself. A rejected save has no other
+  // place on phones, where the old exit would just stay selected.
+  if (!saved &&
+      context.mounted &&
+      (app.lastError == null || app.lastError == previousError)) {
+    tell(app.networkSettingsMessage ?? s.get('settings_save_failed'));
+  }
+  return saved;
 }
 
+/// [explainSmart] adds the full explanation of how a region stays on WARP,
+/// shown the first time Smart is chosen.
 Future<bool> confirmExitChange(
   BuildContext context,
   AppStrings strings,
-  String message,
-) async {
-  final result = await showDialog<bool>(
-    context: context,
-    builder: (context) => UsqueDialog(
-      title: strings.get('region_title'),
-      icon: LucideIcons.mapPin,
-      content: Text(message),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: Text(strings.get('cancel')),
+  String message, {
+  bool explainSmart = false,
+  String? title,
+  IconData icon = LucideIcons.mapPin,
+}) async {
+  title ??= strings.get('region_title');
+  final content = Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (explainSmart) RegionExplainer(strings: strings, collapsible: false),
+      if (explainSmart && message.isNotEmpty) const SizedBox(height: 16),
+      if (message.isNotEmpty) Text(message),
+    ],
+  );
+  Widget cancel(BuildContext context) => TextButton(
+    onPressed: () => Navigator.pop(context, false),
+    child: Text(strings.get('cancel')),
+  );
+  Widget proceed(BuildContext context) => FilledButton(
+    key: const ValueKey('region-confirm'),
+    onPressed: () => Navigator.pop(context, true),
+    child: Text(strings.get('continue')),
+  );
+  // The full explanation needs the whole width of a phone. It follows the
+  // picker, which is a sheet there as well.
+  final result = explainSmart && MediaQuery.sizeOf(context).width < 600
+      ? await showModalBottomSheet<bool>(
+          context: context,
+          useSafeArea: true,
+          isScrollControlled: true,
+          showDragHandle: true,
+          sheetAnimationStyle: UsqueMotion.reduced(context)
+              ? AnimationStyle.noAnimation
+              : null,
+          builder: (context) => _ConfirmSheet(
+            title: title!,
+            content: content,
+            cancel: cancel(context),
+            proceed: proceed(context),
+          ),
+        )
+      : await showDialog<bool>(
+          context: context,
+          builder: (context) => UsqueDialog(
+            title: title!,
+            icon: icon,
+            width: explainSmart ? 560 : 480,
+            content: content,
+            actions: [cancel(context), proceed(context)],
+          ),
+        );
+  return result == true;
+}
+
+/// A long confirmation on a phone. The text scrolls when it has to, and the
+/// two answers always stay in reach below it.
+class _ConfirmSheet extends StatelessWidget {
+  const _ConfirmSheet({
+    required this.title,
+    required this.content,
+    required this.cancel,
+    required this.proceed,
+  });
+
+  final String title;
+  final Widget content;
+  final Widget cancel;
+  final Widget proceed;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+          child: Semantics(
+            header: true,
+            child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+          ),
         ),
-        FilledButton(
-          key: const ValueKey('region-confirm'),
-          onPressed: () => Navigator.pop(context, true),
-          child: Text(strings.get('continue')),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: content,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
+          child: Row(
+            children: [
+              Expanded(child: cancel),
+              const SizedBox(width: 12),
+              Expanded(child: proceed),
+            ],
+          ),
         ),
       ],
     ),
   );
-  return result == true;
 }
 
 class ExitRegionEntry extends StatelessWidget {
@@ -205,7 +321,7 @@ class ExitRegionEntry extends StatelessWidget {
     key: const ValueKey('exit-region-entry'),
     icon: LucideIcons.mapPin,
     title: strings.get('region_title'),
-    subtitle: profile.regionEnabled ? strings.get('region_transport') : null,
+    subtitle: strings.get('region_entry_hint'),
     value: regionLabel(strings, profile.exitRegion),
     onTap: onTap,
   );

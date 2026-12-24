@@ -27,6 +27,15 @@ const kProtonKo = <String, String>{
   'connection_retry': 'Proton 연결을 다시 시도하거나 다른 서버를 선택하세요.',
   'title': 'Proton VPN',
   'guest': '게스트로 계속',
+  'guest_explanation':
+      'Usque가 Proton VPN 게스트 계정을 만듭니다. 이메일 주소나 비밀번호는 필요하지 않습니다.',
+  'independent_client':
+      'Proton VPN은 Proton AG가 제공합니다. Usque는 Proton AG와 제휴 관계가 없는 타사 클라이언트입니다.',
+  'terms': 'Proton 서비스 약관',
+  'privacy_policy': 'Proton 개인정보 처리방침',
+  'vpn_privacy': 'Proton VPN 개인정보 처리방침',
+  'consent': 'Proton 서비스 약관과 개인정보 처리방침을 읽고 동의하며, Proton VPN 개인정보 처리방침도 확인했습니다.',
+  'agree_continue': '동의하고 계속',
   'login': 'Proton 로그인',
   'username': '사용자 이름',
   'password': '비밀번호',

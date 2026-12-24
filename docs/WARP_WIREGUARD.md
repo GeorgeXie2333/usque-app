@@ -127,9 +127,10 @@ Technical provenance: [upstream reference](WARP_WIREGUARD_UPSTREAM.md).
   through the outer MASQUE network. It bypasses frontend direct rules and has
   no operating-system DNS, TCP or UDP fallback. The connected user's independent
   WireGuard session remains in place.
-- The former endpoint probe and Cloudflare trace/metadata observation pipeline
-  have been removed, including status payloads and UI fields. Home keeps its
-  existing ip.sb geolocation.
+- The former endpoint probe and its Cloudflare metadata observation pipeline
+  have been removed, including status payloads and UI fields. Home shows the
+  exit address and country from Cloudflare's trace endpoint, as for every other
+  exit.
 
 Historical validation: [implementation validation](WARP_WIREGUARD_VALIDATION.md),
 [registration fix](WARP_WIREGUARD_REGISTRATION_FIX.md), and

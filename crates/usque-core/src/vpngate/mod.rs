@@ -1,5 +1,6 @@
 //! Public directory validation and pinned VPN Gate selection. Downloaded
 //! configuration bytes remain in the engine; UI responses contain metadata.
+pub mod country;
 mod download;
 mod favorites;
 mod pool;
@@ -69,10 +70,23 @@ pub struct VpnGateSettings {
     pub enabled: bool,
     #[serde(default)]
     pub selection: Option<Selection>,
+    /// Any working node in this country. Excludes `selection`, which pins one
+    /// server and configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
 }
 impl VpnGateSettings {
+    pub fn configured(&self) -> bool {
+        self.selection.is_some() || self.country.is_some()
+    }
     pub fn validate(&self) -> Result<(), DirectoryError> {
-        if self.enabled && self.selection.is_none() {
+        if self.enabled && !self.configured()
+            || self.selection.is_some() && self.country.is_some()
+            || self
+                .country
+                .as_deref()
+                .is_some_and(|code| !valid_country(code))
+        {
             return Err(DirectoryError::StaleSelection);
         }
         if let Some(selection) = &self.selection
@@ -141,12 +155,29 @@ pub enum GateFailure {
     AddressChanged,
     Protocol,
     Cleanup,
+    /// The selected country has no usable node, even in a current list.
+    NoNodes,
+    /// No list has been downloaded and it cannot be fetched now.
+    DirectoryUnavailable,
+    /// The chosen node did not connect while its startup retries lasted.
+    Unreachable,
     Proton(crate::proton_vpn::ConnectionFailure),
 }
 impl GateFailure {
+    /// The terminal form of a retryable failure, once its retries are used up.
+    pub fn exhausted(self) -> Self {
+        match self {
+            Self::Proton(failure) => Self::Proton(failure.exhausted()),
+            reason if reason.retryable() => Self::Unreachable,
+            reason => reason,
+        }
+    }
+
     pub fn retryable(self) -> bool {
-        matches!(self, Self::Transport | Self::AddressChanged)
-            || matches!(self, Self::Proton(failure) if failure.retryable())
+        matches!(
+            self,
+            Self::Transport | Self::AddressChanged | Self::DirectoryUnavailable
+        ) || matches!(self, Self::Proton(failure) if failure.retryable())
     }
 }
 
@@ -169,6 +200,9 @@ pub struct GateStatus {
     pub warp_stage: Option<String>,
     #[serde(default)]
     pub current_profile: Option<Box<crate::chain_exit::ChainProfileSummary>>,
+    /// The Proton server in use, which an automatic choice only knows now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_node: Option<Box<crate::proton_vpn::NodeLocation>>,
     #[serde(default)]
     pub dns_unavailable: bool,
     #[serde(default)]
@@ -532,14 +566,13 @@ fn validate_server_metadata(server: &WireServer) -> Result<IpAddr, DirectoryErro
     if server.id != expected_id {
         return Err(invalid);
     }
-    if server.country_code.as_ref().is_some_and(|s| {
-        s.len() != 2
-            || !s.bytes().all(|c| c.is_ascii_uppercase())
-            || matches!(s.as_str(), "XX" | "ZZ")
-    }) || server
-        .country_name
-        .as_ref()
-        .is_some_and(|s| s.trim().is_empty() || s.len() > 256 || s.chars().any(char::is_control))
+    if server
+        .country_code
+        .as_deref()
+        .is_some_and(|code| !valid_country(code))
+        || server.country_name.as_ref().is_some_and(|s| {
+            s.trim().is_empty() || s.len() > 256 || s.chars().any(char::is_control)
+        })
         || [
             server.score,
             server.ping_ms,
@@ -578,6 +611,9 @@ fn server_summary(
     }
 }
 
+fn valid_country(code: &str) -> bool {
+    code.len() == 2 && code.bytes().all(|c| c.is_ascii_uppercase()) && !matches!(code, "XX" | "ZZ")
+}
 pub fn valid_hash(value: &str) -> bool {
     value.len() == 64
         && value

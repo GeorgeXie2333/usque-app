@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:usque/core/diagnostics_presentation.dart';
+import 'package:usque/core/diagnostics_strings.dart';
 import 'package:usque/core/usque_theme.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/models/diagnostics_models.dart';
@@ -8,6 +10,7 @@ import 'package:usque/screens/diagnostics_screen.dart';
 import 'package:usque/screens/network_quality_screen.dart';
 import 'package:usque/state/app_controller.dart';
 import 'package:usque/widgets/clear_data_panel.dart';
+import 'package:usque/widgets/common.dart';
 
 import 'diagnostics_controller_test.dart' show DiagnosticsEngineStub;
 import 'quality_test_support.dart';
@@ -78,6 +81,132 @@ const _passed = [
 ];
 
 void main() {
+  testWidgets(
+    'skipped and mixed groups distinguish untested checks from passes',
+    (tester) async {
+      final app = await _diagnostics(
+        tester,
+        _completed(const [
+          DiagnosticFinding(
+            checkId: 'physical.network_present',
+            category: DiagnosticCategory.physicalNetwork,
+            status: DiagnosticCheckStatus.skipped,
+            dependencyReason: 'no_active_runtime',
+          ),
+          DiagnosticFinding(
+            checkId: 'tunnel.routes',
+            category: DiagnosticCategory.tunnel,
+            status: DiagnosticCheckStatus.skipped,
+          ),
+          DiagnosticFinding(
+            checkId: 'tunnel.dns',
+            category: DiagnosticCategory.tunnel,
+            status: DiagnosticCheckStatus.passed,
+          ),
+        ]),
+      );
+      final skipped = app.strings
+          .get('diag_summary_skipped')
+          .replaceAll('{count}', '1');
+      final passed = app.strings
+          .get('diag_summary_passed')
+          .replaceAll('{count}', '1');
+      Finder group(String key) =>
+          find.byKey(PageStorageKey('diagnostic-category-$key'));
+      expect(find.text('Passed 0'), findsNothing);
+      final allSkipped = group('physicalNetwork');
+      expect(
+        tester
+            .widget<InlineStatus>(
+              find.descendant(
+                of: allSkipped,
+                matching: find.byType(InlineStatus),
+              ),
+            )
+            .tone,
+        StatusTone.neutral,
+      );
+      for (final value in [skipped, passed]) {
+        expect(
+          find.descendant(of: group('tunnel'), matching: find.text(value)),
+          findsOneWidget,
+        );
+      }
+      await tester.ensureVisible(allSkipped);
+      await tester.tap(allSkipped);
+      await tester.pumpAndSettle();
+      expect(find.text(app.strings.get('diag_status_skipped')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'inference explains the evidence limit without hiding real warnings',
+    (tester) async {
+      const inferred = DiagnosticFinding(
+        checkId: 'physical.network_present',
+        category: DiagnosticCategory.physicalNetwork,
+        status: DiagnosticCheckStatus.warning,
+        summaryKey: 'diagnostic_physical_network_present',
+        remediationKey: 'none',
+        sanitizedEvidence: ['runtime_path'],
+      );
+      final app = await _diagnostics(tester, _completed([inferred]));
+      expect(
+        find.text(app.strings.get('diag_physical_inferred')),
+        findsWidgets,
+      );
+      expect(
+        find.text(app.strings.get('diag_finding_attention')),
+        findsNothing,
+      );
+      expect(
+        diagnosticFindingSummary(
+          app.strings,
+          const DiagnosticFinding(
+            checkId: 'physical.network_present',
+            category: DiagnosticCategory.physicalNetwork,
+            status: DiagnosticCheckStatus.warning,
+            summaryKey: 'diagnostic_physical_network_present',
+            remediationKey: 'inspect_platform_state',
+            sanitizedEvidence: ['runtime_path'],
+          ),
+        ),
+        app.strings.get('diag_finding_attention'),
+      );
+    },
+  );
+
+  testWidgets('skipped labels remain readable on both canvases', (
+    tester,
+  ) async {
+    for (final theme in [UsqueTheme.light(), UsqueTheme.dark()]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey(theme.brightness),
+          theme: theme,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) {
+                final fg = diagnosticCheckStatusColor(
+                  context,
+                  DiagnosticCheckStatus.skipped,
+                ).computeLuminance();
+                final bg = UsqueTokens.of(context).canvas.computeLuminance();
+                final ratio = fg > bg
+                    ? (fg + .05) / (bg + .05)
+                    : (bg + .05) / (fg + .05);
+                expect(ratio, greaterThanOrEqualTo(4.5));
+                return const SizedBox();
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('a completed run concludes and leads to its problem', (
     tester,
   ) async {

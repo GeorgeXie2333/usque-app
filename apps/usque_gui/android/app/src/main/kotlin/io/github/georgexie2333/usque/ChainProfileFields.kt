@@ -40,6 +40,8 @@ internal object ChainProfileFields {
                 .put(custom?.optString("profile_id"))
                 .put(custom?.optString("revision"))
                 .put(custom?.opt("proton_server_id"))
+                .put(custom?.optJSONObject("endpoint_override")?.optString("host"))
+                .put(custom?.optJSONObject("endpoint_override")?.optInt("port"))
                 .toString()
         }
         val chain = profile.optJSONObject("chain_exit")
@@ -61,6 +63,9 @@ internal object ChainProfileFields {
                 "vpn_gate",
                 selected?.optString("server_id"),
                 selected?.optString("config_sha256"),
+                // Recovery inside one country may use another node, but a
+                // different country is a different exit.
+                gate.optString("country"),
             ).joinToString("|")
         }
     }

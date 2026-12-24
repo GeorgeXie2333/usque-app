@@ -61,6 +61,42 @@ fn replacement_matches(
         && replacement.target_plan.as_deref() == request.plan.as_ref()
 }
 
+/// The replacement guard owns the transition. Only a real chain needs to
+/// negotiate its final assignment. A synthetic chain flag would invalidate
+/// both regional helper permissions and subsequent application ingress.
+pub(super) fn replacement_plan(
+    profile: &Profile,
+    identity: &MasqueTlsIdentity,
+    registration_api: &[SocketAddr],
+) -> agent_v1::TunnelPlan {
+    canonical_plan(tunnel_plan(profile, identity, registration_api, true))
+}
+
+pub(super) fn verify_warp_preparation(
+    state: &AgentState,
+    operation: Uuid,
+    request: Option<&agent_v1::ReplaceTunnelRequest>,
+) -> Result<(), WindowsVpnError> {
+    let request = request.ok_or(WindowsVpnError::RecoveryConflict)?;
+    if state.operation_id != operation.to_string()
+        || state.phase != agent_v1::AgentPhase::Prepared as i32
+        || request.operation_id != state.operation_id
+        || !pending_replacement(state)?.is_some_and(|r| {
+            r.phase == agent_v1::TunnelReplacementPhase::Prepared as i32
+                && r.guard_active
+                && replacement_matches(r, request)
+        })
+        || state.plan.as_deref() != request.plan.as_ref()
+        || state
+            .plan
+            .as_ref()
+            .is_none_or(|p| p.vpn_chain || p.defer_network_configuration)
+    {
+        return Err(WindowsVpnError::RecoveryConflict);
+    }
+    Ok(())
+}
+
 pub(super) fn canonical_plan(mut plan: agent_v1::TunnelPlan) -> agent_v1::TunnelPlan {
     // Match Agent validation's set ordering before recording the immutable
     // request. Otherwise an automatic IPv6 preference can make its own reply
@@ -268,22 +304,9 @@ impl WindowsVpnRuntime {
 
     /// Rebuild stopped transports with fresh Vault inputs, retaining the same
     /// Agent operation. No identity material is accepted from IPC status.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "restart binds profile, identity, policy and cancellation to one retained transaction"
-    )]
     pub(crate) async fn retry_protected_chain(
         &mut self,
-        profile: &Profile,
-        identity: MasqueTlsIdentity,
-        refresher: Arc<dyn EndpointPinRefresher>,
-        policy: Arc<GeoDirectPolicy>,
-        selected: Option<(
-            usque_core::vpngate::ServerSummary,
-            usque_core::vpngate::PreparedProfile,
-        )>,
-        status: watch::Sender<usque_core::vpngate::GateStatus>,
-        cancellation: &CancellationToken,
+        start: ProtectedStart<'_>,
         device: &WindowsDeviceOwner,
     ) -> Result<(), WindowsVpnError> {
         if self.target_committed {
@@ -302,23 +325,20 @@ impl WindowsVpnRuntime {
             || startup_lost
             || self.lifetime.is_cancelled()
         {
-            return Box::pin(self.replace_protected_connection(
-                profile,
-                identity,
-                refresher,
-                policy,
-                selected,
-                status,
-                cancellation,
-                device,
-            ))
-            .await;
+            return Box::pin(self.replace_protected_connection(start, device)).await;
         }
+        let ProtectedStart {
+            profile,
+            identity,
+            refresher,
+            policy,
+            gate,
+        } = start;
         if state.operation_id != self.operation_id.to_string() {
             return Err(WindowsVpnError::RecoveryConflict);
         }
         let registration_api = self
-            .retained_bootstrap_candidates(&state, cancellation)
+            .retained_bootstrap_candidates(&state, &gate.cancellation)
             .await?;
         self.quiesce_final();
         self.stop_packet_pumps().await;
@@ -336,11 +356,9 @@ impl WindowsVpnRuntime {
             identity,
             refresher,
             registration_api,
-            status: super::pending_chain_status(selected.as_ref()),
+            status: super::pending_chain_status(gate.selected.as_ref()),
         });
-        let result = self
-            .replace_gate(profile, selected, policy, status, cancellation)
-            .await;
+        let result = self.replace_gate(profile, policy, gate).await;
         self.held_failure = result.is_err();
         if self.target_committed {
             self.handoff_intent = false;
@@ -349,24 +367,19 @@ impl WindowsVpnRuntime {
         result
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "replacement binds target transport inputs while preserving Agent ownership"
-    )]
     pub(crate) async fn replace_protected_connection(
         &mut self,
-        profile: &Profile,
-        identity: MasqueTlsIdentity,
-        refresher: Arc<dyn EndpointPinRefresher>,
-        policy: Arc<GeoDirectPolicy>,
-        selected: Option<(
-            usque_core::vpngate::ServerSummary,
-            usque_core::vpngate::PreparedProfile,
-        )>,
-        status: watch::Sender<usque_core::vpngate::GateStatus>,
-        cancellation: &CancellationToken,
+        start: ProtectedStart<'_>,
         device: &WindowsDeviceOwner,
     ) -> Result<(), WindowsVpnError> {
+        let ProtectedStart {
+            profile,
+            identity,
+            refresher,
+            policy,
+            gate,
+        } = start;
+        let cancellation = &gate.cancellation;
         self.applications.stop().await?;
         self.protection_committed |= self.target_committed;
         self.target_committed = false;
@@ -390,10 +403,7 @@ impl WindowsVpnRuntime {
             .await?;
         let grant = device.acquire(&self.agent, &capabilities).await?;
         state = self.agent.get_state().await?;
-        let mut plan = tunnel_plan(profile, &identity, &registration_api, true);
-        plan.vpn_chain = true;
-        plan.defer_network_configuration = true;
-        let plan = canonical_plan(plan);
+        let plan = replacement_plan(profile, &identity, &registration_api);
         let pending = pending_replacement(&state)?;
         let same = pending.filter(|r| r.target_plan.as_deref() == Some(&plan));
         let retained = self.replacement_request.as_ref().filter(|request| {
@@ -439,7 +449,7 @@ impl WindowsVpnRuntime {
             identity,
             refresher,
             registration_api,
-            status: super::pending_chain_status(selected.as_ref()),
+            status: super::pending_chain_status(gate.selected.as_ref()),
         });
         // Keep old liveness/startup pipes until acknowledgement. Premature EOF
         // can otherwise run the old operation's orphan cleanup before install.
@@ -483,9 +493,7 @@ impl WindowsVpnRuntime {
         if cancellation.is_cancelled() {
             return Err(TransportError::TunnelClosed.into());
         }
-        let result = self
-            .replace_gate(profile, selected, policy, status, cancellation)
-            .await;
+        let result = self.replace_gate(profile, policy, gate).await;
         self.held_failure = result.is_err();
         if self.target_committed {
             self.handoff_intent = false;

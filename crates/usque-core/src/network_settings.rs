@@ -1015,6 +1015,34 @@ mod tests {
     }
 
     #[test]
+    fn ipv4_exit_patch_rejects_incompatible_stored_bootstrap_atomically() {
+        let mut config = AppConfig::default();
+        config.network.warp_dns = crate::WarpDnsSettings {
+            mode: crate::WarpDnsMode::Doh,
+            server_name: "dns.example".into(),
+            bootstrap_ips: vec!["2606:4700:4700::1111".parse().unwrap()],
+            ..Default::default()
+        };
+        config.network.warp_dns.canonicalize();
+        let before = config.clone();
+        let mut edit = patch(&config, &["warp_ipv4_only"]);
+        edit.values.warp_ipv4_only = true;
+        assert!(matches!(
+            merge_patch(&mut config, &edit),
+            Err(SettingsError::Configuration(
+                crate::ConfigError::WarpDnsRequiresIpv4
+            ))
+        ));
+        assert_eq!(config, before);
+        edit.changed_fields.push("warp_dns".into());
+        edit.values
+            .warp_dns
+            .bootstrap_ips
+            .push("1.1.1.1".parse().unwrap());
+        assert!(merge_patch(&mut config, &edit).unwrap().warp_ipv4_only);
+    }
+
+    #[test]
     fn warp_dns_patch_is_canonical_field_scoped_and_cold() {
         let mut config = AppConfig::default();
         let previous = config.active_profile().unwrap();
