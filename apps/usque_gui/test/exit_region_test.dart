@@ -257,6 +257,9 @@ void main() {
       await _tap(tester, 'region-proton-setup');
       await tester.tap(find.text(app.strings.proton('guest')));
       await tester.pumpAndSettle();
+      expect(engine.protonCalls, isNot(contains('guest')));
+      await _tap(tester, 'proton-consent');
+      await _tap(tester, 'proton-auth-submit');
       await _tap(tester, 'region-proton-continue');
       expect(_key('region-auto'), findsOneWidget);
       await _tap(tester, 'region-auto');

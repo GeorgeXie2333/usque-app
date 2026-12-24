@@ -12,6 +12,7 @@ import '../services/engine_client.dart' show EngineException;
 import '../state/app_controller.dart';
 import 'chain_editor_layout.dart';
 import 'common.dart';
+import 'external_link.dart';
 import 'proton_server_list.dart';
 import 'tv_text_input.dart';
 import 'usque_dialog.dart';
@@ -29,6 +30,7 @@ class ProtonVpnPanel extends StatefulWidget {
     this.beforeRemove,
     this.selectionEnabled = true,
     this.accountsOnly = false,
+    this.externalLinkLauncher,
     this.selectedServerId,
     this.onSelectServer,
     super.key,
@@ -47,6 +49,7 @@ class ProtonVpnPanel extends StatefulWidget {
   /// Region setup shares the authentication flow without editing the
   /// long-lived chain or its saved server preference.
   final bool accountsOnly;
+  final Future<bool> Function(Uri)? externalLinkLauncher;
   final String? selectedServerId;
   final void Function(String profileId, String serverId)? onSelectServer;
 
@@ -407,17 +410,26 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
     unawaited(_command({'action': 'totp', 'job_id': _job['id']}, input: input));
   }
 
-  Future<void> _login({String? profileId}) async {
-    final input = await showDialog<Uint8List>(
+  Future<void> _authenticate({bool guest = false, String? profileId}) async {
+    final result = await showDialog<({Uint8List? input})>(
       context: context,
-      builder: (_) => _ProtonLoginDialog(controller: _app),
+      builder: (_) => _ProtonAuthDialog(
+        controller: _app,
+        guest: guest,
+        externalLinkLauncher: widget.externalLinkLauncher,
+      ),
     );
-    if (input == null) return;
+    // Dismissal is distinct from an accepted guest setup with no credentials.
+    if (result == null) return;
+    final input = result.input;
     if (!mounted || _blocked) {
-      input.fillRange(0, input.length, 0);
+      input?.fillRange(0, input.length, 0);
       return;
     }
-    await _command({'action': 'login', 'profile_id': ?profileId}, input: input);
+    await _command({
+      'action': guest ? 'guest' : 'login',
+      'profile_id': ?profileId,
+    }, input: input);
   }
 
   List<String> _related(Map<Object?, Object?> profile) {
@@ -601,7 +613,7 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
               ? null
               : () => unawaited(
                   needsLogin
-                      ? _login(profileId: id)
+                      ? _authenticate(profileId: id)
                       : _command({'action': 'refresh', 'profile_id': id}),
                 ),
         ),
@@ -656,7 +668,7 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
             enabled: !waiting,
             onSelected: (action) => unawaited(switch (action) {
               'refresh' => _command({'action': 'refresh', 'profile_id': id}),
-              'login' => _login(profileId: id),
+              'login' => _authenticate(profileId: id),
               _ => _removeAccount(profile),
             }),
             itemBuilder: (_) => [
@@ -830,8 +842,8 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
     final nodes = (_job['nodes'] as List? ?? const [])
         .whereType<Map<Object?, Object?>>();
     final canAdd = !_blocked;
-    void guest() => unawaited(_command({'action': 'guest'}));
-    void login() => unawaited(_login());
+    void guest() => unawaited(_authenticate(guest: true));
+    void login() => unawaited(_authenticate());
     return ContentSection(
       title: p('accounts'),
       gap: 12,
@@ -858,6 +870,7 @@ class ProtonVpnPanelState extends State<ProtonVpnPanel> {
                 ),
               ] else
                 MenuAnchor(
+                  crossAxisUnconstrained: false,
                   menuChildren: [
                     if (_app.protonGuestLoginSupported)
                       MenuItemButton(onPressed: guest, child: Text(p('guest'))),
@@ -1134,16 +1147,35 @@ Future<List<Map<Object?, Object?>>> loadCachedProtonServers(
   return nodes;
 }
 
-class _ProtonLoginDialog extends StatefulWidget {
-  const _ProtonLoginDialog({required this.controller});
+class _ProtonAuthDialog extends StatefulWidget {
+  const _ProtonAuthDialog({
+    required this.controller,
+    required this.guest,
+    required this.externalLinkLauncher,
+  });
   final AppController controller;
+  final bool guest;
+  final Future<bool> Function(Uri)? externalLinkLauncher;
   @override
-  State<_ProtonLoginDialog> createState() => _ProtonLoginDialogState();
+  State<_ProtonAuthDialog> createState() => _ProtonAuthDialogState();
 }
 
-class _ProtonLoginDialogState extends State<_ProtonLoginDialog> {
+class _ProtonAuthDialogState extends State<_ProtonAuthDialog> {
   final _username = TextEditingController();
   final _password = TextEditingController();
+  bool _accepted = false;
+  String? _unopenedUrl;
+
+  Future<void> _open(String url) async {
+    final opened = await openExternalLink(
+      context,
+      widget.controller.strings,
+      url,
+      launcher: widget.externalLinkLauncher,
+    );
+    if (mounted) setState(() => _unopenedUrl = opened ? null : url);
+  }
+
   @override
   void dispose() {
     _username.clear();
@@ -1154,6 +1186,11 @@ class _ProtonLoginDialogState extends State<_ProtonLoginDialog> {
   }
 
   void _submit() {
+    if (!_accepted) return;
+    if (widget.guest) {
+      Navigator.pop(context, (input: null));
+      return;
+    }
     if (_username.text.isEmpty || _password.text.isEmpty) return;
     final input = Uint8List.fromList(
       utf8.encode(
@@ -1163,35 +1200,80 @@ class _ProtonLoginDialogState extends State<_ProtonLoginDialog> {
     _username.clear();
     _password.clear();
     FocusScope.of(context).unfocus();
-    Navigator.pop(context, input);
+    Navigator.pop(context, (input: input));
   }
 
   @override
   Widget build(BuildContext context) {
     final strings = widget.controller.strings;
+    final p = strings.proton;
     return UsqueDialog(
       icon: LucideIcons.user,
-      title: strings.proton('login'),
+      title: p(widget.guest ? 'guest' : 'login'),
+      scrollTitle: true,
       content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          tvTextField(
-            controller: _username,
-            autofocus: true,
-            autofillHints: const [],
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: InputDecoration(labelText: strings.proton('username')),
-          ),
+          if (widget.guest)
+            Text(p('guest_explanation'))
+          else ...[
+            tvTextField(
+              controller: _username,
+              autofocus: true,
+              autofillHints: const [],
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: strings.proton('username'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            tvTextField(
+              controller: _password,
+              obscureText: true,
+              autofillHints: const [],
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: strings.proton('password'),
+              ),
+              onSubmitted: (_) => _submit(),
+            ),
+          ],
           const SizedBox(height: 12),
-          tvTextField(
-            controller: _password,
-            obscureText: true,
-            autofillHints: const [],
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: InputDecoration(labelText: strings.proton('password')),
-            onSubmitted: (_) => _submit(),
+          HintText(p('independent_client')),
+          const SizedBox(height: 8),
+          for (final (key, url) in const [
+            ('terms', 'https://proton.me/legal/terms'),
+            ('privacy_policy', 'https://proton.me/legal/privacy'),
+            ('vpn_privacy', 'https://protonvpn.com/privacy-policy'),
+          ]) ...[
+            ActionRow(
+              onTap: () => _open(url),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      p(key),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Icon(LucideIcons.externalLink, size: 20),
+                ],
+              ),
+            ),
+            if (_unopenedUrl == url)
+              SelectableText(url, textDirection: TextDirection.ltr),
+          ],
+          CheckboxListTile(
+            key: const ValueKey('proton-consent'),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: _accepted,
+            onChanged: (value) => setState(() => _accepted = value ?? false),
+            title: Text(p('consent')),
           ),
         ],
       ),
@@ -1200,7 +1282,11 @@ class _ProtonLoginDialogState extends State<_ProtonLoginDialog> {
           onPressed: () => Navigator.pop(context),
           child: Text(strings.get('cancel')),
         ),
-        FilledButton(onPressed: _submit, child: Text(strings.proton('submit'))),
+        FilledButton(
+          key: const ValueKey('proton-auth-submit'),
+          onPressed: _accepted ? _submit : null,
+          child: Text(p(widget.guest ? 'agree_continue' : 'submit')),
+        ),
       ],
     );
   }

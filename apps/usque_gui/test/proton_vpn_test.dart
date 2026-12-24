@@ -15,6 +15,7 @@ import 'package:usque/state/app_controller.dart';
 import 'package:usque/widgets/common.dart';
 import 'package:usque/widgets/country_flag.dart';
 import 'package:usque/widgets/proton_vpn_panel.dart';
+import 'package:usque/widgets/tv_input_scope.dart';
 
 import 'chain_proxy_test.dart' show ChainEngine, hostChain;
 import 'ui_workflow_test.dart' show workflowHost;
@@ -553,15 +554,147 @@ Future<void> _startProtonAuthentication(
   await tester.tap(
     find.text(action == 'guest' ? 'Continue as guest' : 'Sign in to Proton'),
   );
+  await tester.pumpAndSettle();
   if (action == 'login') {
-    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).at(0), 'synthetic-user');
     await tester.enterText(find.byType(TextField).at(1), 'synthetic-password');
-    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
   }
+  await _acceptProtonTerms(tester);
+}
+
+Future<void> _acceptProtonTerms(WidgetTester tester) async {
+  await _tapKey(tester, 'proton-consent');
+  await tester.tap(find.byKey(const ValueKey('proton-auth-submit')));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
 }
 
 void main() {
+  _protonWidgetTest(
+    'guest consent is explicit and resets after dismissal',
+    (tester) async {
+      final engine = ProtonEngine();
+      final app = await hostChain(tester, engine);
+      final tv = TvInputController(isTv: true);
+      final links = <Uri>[];
+      addTearDown(tv.dispose);
+      await tester.pumpWidget(
+        TvInputScope(
+          controller: tv,
+          child: workflowHost(
+            app,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ProtonVpnPanel(
+                  controller: app,
+                  onChanged: () {},
+                  externalLinkLauncher: (uri) async {
+                    links.add(uri);
+                    return false;
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue as guest'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(app.strings.proton('guest_explanation')),
+        findsOneWidget,
+      );
+      expect(find.byType(TextField), findsNothing);
+      expect(_action(tester, 'Agree and continue'), isNull);
+      for (final key in ['terms', 'privacy_policy', 'vpn_privacy']) {
+        expect(
+          find.widgetWithText(ActionRow, app.strings.proton(key)),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(
+          Focus.of(tester.element(find.text(app.strings.proton(key)))).hasFocus,
+          isTrue,
+        );
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(_action(tester, 'Agree and continue'), isNotNull);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue as guest'));
+      await tester.pumpAndSettle();
+      expect(_action(tester, 'Agree and continue'), isNull);
+      // The test host has no browser. Each document must remain accessible
+      // by its address without changing consent or starting registration.
+      for (final (key, address) in const [
+        ('terms', 'https://proton.me/legal/terms'),
+        ('privacy_policy', 'https://proton.me/legal/privacy'),
+        ('vpn_privacy', 'https://protonvpn.com/privacy-policy'),
+      ]) {
+        await tester.tap(find.text(app.strings.proton(key)));
+        await tester.pumpAndSettle();
+        expect(links.last, Uri.parse(address));
+        expect(
+          tester.widget<SelectableText>(find.byType(SelectableText)).data,
+          address,
+        );
+        expect(_action(tester, 'Agree and continue'), isNull);
+      }
+      await _tapKey(tester, 'proton-consent');
+      await _tapKey(tester, 'proton-consent');
+      expect(_action(tester, 'Agree and continue'), isNull);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(engine.requests.where((r) => r['action'] != 'get'), isEmpty);
+      expect(engine.inputs, isEmpty);
+    },
+    platform: TargetPlatform.android,
+  );
+
+  _protonWidgetTest(
+    'signing in again requires fresh consent for the saved profile',
+    (tester) async {
+      final engine = ProtonEngine()
+        ..profiles = [
+          {'id': 'saved', 'name': 'Saved Proton', 'needs_login': true},
+        ];
+      final app = await hostChain(tester, engine);
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ProtonVpnPanel(controller: app, onChanged: () {}),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _accountAction(tester, 'Sign in again');
+      expect(_action(tester, 'Continue'), isNull);
+      await tester.enterText(find.byType(TextField).at(0), 'synthetic-user');
+      await tester.enterText(
+        find.byType(TextField).at(1),
+        'synthetic-password',
+      );
+      await _acceptProtonTerms(tester);
+      await tester.pumpAndSettle();
+      expect(
+        engine.requests.singleWhere(
+          (r) => r['action'] == 'login',
+        )['profile_id'],
+        'saved',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    platform: TargetPlatform.linux,
+  );
+
   _protonWidgetTest(
     'polling runs only during active jobs and restarts after terminal states',
     (tester) async {
@@ -1004,7 +1137,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Complete verification'));
       await tester.pumpAndSettle();
@@ -1075,7 +1208,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       expect(
         engine.requests.singleWhere(
@@ -1549,6 +1682,19 @@ void main() {
         final automatic = find.text(app.strings.proton('automatic_server'));
         expect(automatic, findsOneWidget);
         expect(find.text(app.strings.proton('automatic_hint')), findsOneWidget);
+        for (final action in ['guest', 'login']) {
+          await _tapKey(tester, 'proton-add-account');
+          await tester.tap(find.text(app.strings.proton(action)));
+          await tester.pumpAndSettle();
+          expect(find.text(app.strings.proton('consent')), findsOneWidget);
+          final submit = find.byKey(const ValueKey('proton-auth-submit'));
+          expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+          await _tapKey(tester, 'proton-consent');
+          expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
         expect(
           Directionality.of(tester.element(automatic)),
           [LocalePreference.arabic, LocalePreference.persian].contains(locale)
@@ -2142,7 +2288,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pumpAndSettle();
         expect(engine.requests.where((r) => r['action'] == 'verify').length, 1);
         expect(engine.requests.where((r) => r['action'] == 'cancel'), isEmpty);
@@ -2177,7 +2323,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pump();
         engine.answer.completeError(
           EngineException(
@@ -2242,7 +2388,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pump();
       expect(engine.requests.where((r) => r['action'] == 'handoff').length, 1);
       await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
@@ -2277,7 +2423,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pump();
       expect(engine.requests.where((r) => r['action'] == 'handoff').length, 1);
       await tester.pump(const Duration(seconds: 2));
@@ -2354,7 +2500,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       expect(find.text('Verification required'), findsOneWidget);
       await tester.tap(find.text('Complete verification'));
@@ -2397,7 +2543,12 @@ void main() {
       await tester.enterText(fields.at(0), 'synthetic-private-user');
       await tester.enterText(fields.at(1), 'synthetic-private-password');
       expect(tester.widget<TextField>(fields.at(1)).obscureText, isTrue);
-      await tester.tap(find.text('Continue'));
+      expect(_action(tester, 'Continue'), isNull);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(engine.inputs, isEmpty);
+      expect(engine.requests.where((r) => r['action'] == 'login'), isEmpty);
+      await _acceptProtonTerms(tester);
       await tester.pumpAndSettle();
       expect(jsonDecode(engine.inputs.single), {
         'username': 'synthetic-private-user',
@@ -2438,7 +2589,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Complete verification'));
       await tester.pumpAndSettle();
@@ -2578,7 +2729,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       expect(find.widgetWithText(TextButton, 'Cancel'), findsNothing);
-      await tester.tap(find.text('Continue as guest'));
+      await _startProtonAuthentication(tester, 'guest');
       await tester.pumpAndSettle();
       expect(
         engine.requests.where((r) => r['action'] == 'guest'),
@@ -2606,7 +2757,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pump();
         expect(
           engine.requests.where((r) => r['action'] == 'guest'),
@@ -2926,7 +3077,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pumpAndSettle();
         await tester.tap(find.text('Complete verification'));
         await tester.pump();
@@ -2949,7 +3100,7 @@ void main() {
           engine.requests.where((r) => r['action'] == 'cancel').length,
           closeFromEngine ? 0 : 1,
         );
-        await tester.tap(find.text('Continue as guest'));
+        await _startProtonAuthentication(tester, 'guest');
         await tester.pump();
         engine.answer.complete(
           Uint8List.fromList(utf8.encode(ProtonEngine.success)),

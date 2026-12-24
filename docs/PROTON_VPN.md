@@ -60,6 +60,14 @@ Android、Windows 和 Linux。
    the application dialog. Passwords are used for authentication and are not
    saved. This implementation accepts Proton SRP v4 and passwords of 1–72 UTF-8
    bytes; other versions or longer passwords stop with an error.
+   Guest setup creates a Proton VPN guest account without an email address or
+   password. For either option, including signing in again, review the
+   [Proton Terms of Service](https://proton.me/legal/terms),
+   [Proton Privacy Policy](https://proton.me/legal/privacy) and
+   [Proton VPN Privacy Policy](https://protonvpn.com/privacy-policy).
+   Select the checkbox to enable **Continue** or **Agree and continue**.
+   Cancelling sends no sign-in or registration request. Routine connections
+   and session renewals do not prompt again.
 3. If requested, enter the six-digit **Authenticator code**. The implemented
    second factor is TOTP. Other required sign-in methods are reported as
    unsupported rather than silently skipped.
@@ -110,7 +118,10 @@ Android、Windows 和 Linux。
 
 准备 Proton 账号不要求 WARP 身份或已连接的 WARP。
 在“Proton 账号”下选择“以游客身份继续”或“登录 Proton”（已有账号后两者位于
-“添加账号”中），按提示输入密码、六位身份验证器验证码，
+“添加账号”中）。游客注册会创建 Proton VPN 游客账号，无需邮箱或密码。
+注册、登录或重新登录时，请查看 Proton 服务条款、隐私政策和 Proton VPN 隐私政策，
+勾选确认框后再继续。取消不会发起注册或登录请求。日常连接和会话续期无需重复确认。
+如有提示，请输入密码、六位身份验证器验证码，
 由本人完成官方窗口的拼图。Android 自动打开固定全屏验证窗口，右上角 **X** 或
 返回键会终止任务；Windows 和 Linux 点击“完成人机验证”，可用“取消”退出。窗口失败单独显示错误。
 挑战绑定本次任务、会话和当前挑战，最多五分钟、使用一次。12087 表示验证结果被拒，应用清除该结果，
