@@ -5,9 +5,10 @@ record that the current checkout has been published. The authoritative
 executable contracts are [release.yml](../.github/workflows/release.yml) and
 [release_contract.py](../tool/release_contract.py).
 
-The checked-in application metadata and workflow target `v0.4.0` /
-`0.4.0+33`. The current stable release is [v0.3.5](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.5),
-followed by the [v0.3.6-beta.1](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.6-beta.1) prerelease.
+The checked-in application metadata and workflow still target `v0.4.0` /
+`0.4.0+33`. The [v0.4.0 tag](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.4.0)
+is the baseline for the next stable release notes. Updating the template does
+not change the release target or authorize a new release.
 [v0.3.3](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.3) was
 published as the stable Latest on 2026-10-26 (UTC) from
 `1d44597ddb6dee7fca6700c0442e0d3856eea31b` with 34 public assets.
@@ -444,30 +445,47 @@ cleanup steps, and publication retains its separate review.
 
 ## Release-note format
 
-`.github/RELEASE_NOTES_TEMPLATE.md` is the publication source for the GitHub
-Release body. Before creating a new release tag, replace the **Highlights**
-items and version summary with that release's user-visible changes. Keep the
-upgrade notes and folded technical and DNS details in sync with that version,
-and recheck versioned facts such as configuration schema, Agent protocol, and
-recovery journal and export schema numbers against the source. Every statement is written in
-English first, followed immediately by its Simplified Chinese translation.
-Separate each bilingual list item from the next with a blank line so GitHub
-renders paragraph spacing after the Chinese text as well as before it.
-Keep the standard sections for official downloads, installation requirements,
-signature and evidence verification, and issue feedback.
-Keep the short format: summary, highlights, fourteen download entries, EXE
-guidance, upgrade warnings, verification and feedback remain visible. Fold
-supplementary technical/privacy detail in a default-collapsed `details` block
-with an English-first bilingual summary. Do not restore the older long format.
+[The release template](../.github/RELEASE_NOTES_TEMPLATE.md) is the source of
+the GitHub Release body. Review it before creating a tag.
+
+1. Compare the candidate with the **previous stable release**. Review the
+   tagged behavior and the final diff alongside the commit log. Write about
+   what users gain when they upgrade. Include fixes only for problems users
+   could encounter in the previous stable version. For features introduced
+   during this cycle, describe the final behavior once. Omit bugs introduced
+   and fixed during development, intermediate designs and internal changes.
+2. Update the English summary, upgrade warning and Full changelog comparison
+   base. Verify migration and rollback advice, compatibility, platform limits,
+   privacy implications and any optional components against the candidate.
+   Check any configuration schema, Agent protocol, recovery journal and
+   export version numbers against the source.
+3. Keep the four headings in order with the emoji first.
+   `## ✨ Highlights`, `## 📥 Downloads`, `## 🔐 Verify before installing`
+   and `## 💬 Feedback`. Use English throughout except for the single
+   collapsed Simplified Chinese translation at the end of Highlights.
+4. Group detailed changes under `###` headings by feature, fix or platform.
+   Describe one change per line, beginning with a relevant emoji and a space.
+   Bold the key phrase. End each line except the last in a group with
+   `<br>` so GitHub preserves line breaks. Leave a blank line around each
+   heading. Cover new features, improvements and fixes without a fixed quota.
+5. Mirror every group and item in the Chinese `<details>` block, keeping
+   the same order and emoji. Leave the block closed by default. Check the
+   translations by hand. The renderer checks structure and character usage,
+   but cannot verify meaning or whether a bug affected the previous release.
+6. Keep the installer table, EXE guidance, verification and feedback visible.
+   Keep additional connection and privacy information in a separate collapsed
+   English section. Update release-specific assertions in
+   `tool/test_release_contract.py` and run the
+   [required checks](../CONTRIBUTING.md#markdown-only-changes).
 
 The release renderer accepts only the version, official repository URL, and
 the three validated certificate fingerprints (Windows, macOS, Android) and the checked-in Linux Ed25519 public key as template values. It rejects missing
 or unknown template values and links outside this repository. This keeps the
 published body free of community-group links, sponsorships, advertisements,
-affiliate links, and referral codes. GitHub-generated release notes stay off
-because an automatically appended monolingual changelog would break the
-bilingual ordering. The publish job fails instead of falling back to an
-unrendered or partially rendered body.
+affiliate links, and referral codes. The release gate runs the release-note
+tests before signing. The publish job renders the checked-in template again
+and fails if validation fails. GitHub-generated notes stay disabled to avoid
+appending an unreviewed changelog.
 
 Download badges and platform icons live in `docs/assets/release/` and use
 repository image URLs pinned to the release tag. Keep all fourteen installer links,
@@ -475,7 +493,6 @@ accurate system requirements, and descriptive image alt text when updating the
 table. All download buttons use one SVG size (168×40) so they scale evenly on
 narrow screens; the release tests enforce it. Do not add third-party badge
 services or update-only MSI download buttons.
-Keep the four required bilingual section names; decorative emoji may follow them.
 
 The current workflow's primary files, shown with a `vX.Y.Z` placeholder for the
 next reviewed version (official only after approved publication):

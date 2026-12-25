@@ -288,74 +288,104 @@ class ReleaseNotesContractTests(unittest.TestCase):
             "c" * 64,
         )
 
-    def test_checked_in_template_renders_bilingual_official_links(self) -> None:
+    def test_checked_in_template_renders_official_links_and_signers(self) -> None:
         rendered = self.render()
-
         self.assertNotIn("{{", rendered)
-        self.assertIn("Usque v9.8.7 official release", rendered)
+        self.assertIn("## Usque v9.8.7\n", rendered)
         self.assertIn("usque-v9.8.7-windows-x64-v2.exe", rendered)
         self.assertNotIn("usque-v9.8.7-windows-x64-v2.msi", rendered)
         self.assertIn("usque-v9.8.7-android-universal.apk", rendered)
         self.assertIn("`" + "b" * 64 + "`", rendered)
         self.assertIn("`" + "c" * 64 + "`", rendered)
-        self.assertLess(rendered.index("Download packages only"), rendered.index("请仅从此"))
+        self.assertIn("Download packages only", rendered)
+        self.assertIn("SHA256SUMS", rendered)
+        self.assertIn("release-manifest.json", rendered)
+        self.assertIn("security/advisories/new", rendered)
 
-    def test_release_notes_cover_user_visible_changes_since_previous_stable(self) -> None:
+    def test_release_notes_cover_changes_since_previous_stable(self) -> None:
         rendered = self.render()
-        main = rendered[: rendered.index("## Download / 下载")]
-        self.assertIn("official release", main)
-        self.assertIn("正式版发布", main)
-        self.assertNotIn("pre-release", main.lower())
+        main = rendered.split("## 📥 Downloads")[0]
         for phrase in (
-            "System-wide VPN on macOS",
-            "WARP endpoint subscriptions",
-            "Import and export WARP accounts",
-            "Per-app VPN and more routing rules",
-            "4,096 custom routing rules",
-            "More VPN Gate choices",
-            "quicker disconnects on Android when a network lookup stalls",
-            "macOS 系统级 VPN",
-            "WARP 端点订阅",
-            "导入和导出 WARP 账号",
-            "按应用选择 VPN，分流规则更多",
-            "4,096 条，并支持搜索",
-            "更多 VPN Gate 节点选择",
-            "减少 Android 在网络查询卡住时断开的等待",
+            "Choose a WARP exit country",
+            "Windows per-app routing",
+            "Choose a VPN Gate country",
+            "SOCKS5 UDP sessions survive idle periods",
+            "自选 WARP 出口国家或地区",
+            "Windows 新增分应用直连",
+            "VPN Gate 链式代理支持按国家选节点",
+            "修复 SOCKS5 UDP 会话空闲后失效的问题",
+            "v0.4.0 and earlier cannot read the new format",
         ):
             self.assertIn(phrase, main)
-        self.assertNotRegex(main.lower(), r"unverified|not tested|cannot prove")
-        self.assertIn("v0.3.5 无法直接读取 v9.8.7 保存的设置", rendered)
+        self.assertIn("/compare/v0.4.0...v9.8.7", rendered)
         self.assertIn("system-wide VPN (TUN)", rendered)
-        self.assertIn("not Apple-notarized", rendered)
-        self.assertIn("系统级 VPN（TUN）", rendered)
-        self.assertIn("apps excluded from the VPN are blocked from going online", rendered)
+        self.assertIn("Apple notarization is unavailable", rendered)
+        self.assertIn("Block connections without VPN", rendered)
+        self.assertIn("uses your current network for account setup", rendered)
 
-    def test_notes_preserve_download_badges_and_folded_bilingual_structure(self) -> None:
+    def test_english_notes_with_only_chinese_highlights_folded(self) -> None:
         rendered = self.render()
-        # Release-specific prose changes every release; assert only the structure.
-        headings = release_contract.RELEASE_NOTES_REQUIRED_HEADINGS
-        positions = [rendered.index(heading) for heading in headings]
-        self.assertEqual(positions, sorted(positions))
-        download_start = rendered.index("## Download / 下载")
+        self.assertEqual(
+            re.findall(r"^## .*", rendered, re.MULTILINE),
+            [
+                "## Usque v9.8.7",
+                "## ✨ Highlights",
+                "## 📥 Downloads",
+                "## 🔐 Verify before installing",
+                "## 💬 Feedback",
+            ],
+        )
+        intro, english = rendered.split("## ✨ Highlights")
+        english, rest = english.split("## 📥 Downloads")
+        english, chinese = english.split(
+            "<details>\n<summary>🇨🇳 中文版更新亮点（点击展开）</summary>"
+        )
+        self.assertTrue(chinese.strip().endswith("</details>"))
+        self.assertRegex(chinese, CJK)
+        self.assertNotRegex(intro + english + rest, CJK)
+        self.assertEqual(rendered.count("<details>"), 2)
+        self.assertEqual(rendered.count("</details>"), 2)
+        self.assertIn("<details>\n<summary>Connection behavior and privacy</summary>", rest)
+        self.assertLess(rest.index("</details>"), rest.index("## 🔐 Verify before installing"))
+
+    def test_rejects_broken_layouts_and_mismatched_translations(self) -> None:
+        text = self.template.read_text(encoding="utf-8")
+        # Keep layout checks independent of the current release's feature list.
+        start = text.index("## ✨ Highlights")
+        end = text.index("## 📥 Downloads")
+        text = (
+            text[:start]
+            + "## ✨ Highlights\n\n### Connections\n\n🌍 New option<br>\n🛠️ Fix\n\n"
+            + release_contract.CHINESE_HIGHLIGHTS
+            + "### 连接\n\n🌍 新选项<br>\n🛠️ 修复\n\n</details>\n\n"
+            + text[end:]
+        )
+        invalid = Path(self.temporary.name) / "invalid.md"
+        invalid.write_text(text, encoding="utf-8")
+        self.render(invalid)
+        for original, replacement in (
+            ("## ✨ Highlights", "## Highlights ✨"),
+            ("## 💬 Feedback", "## 💬 Feedback\n## 💬 Feedback"),
+            ("## 📥 Downloads", "## 📥 Downloads\n下载"),
+            ("<details>", "<details open>"),
+            ("</details>", ""),
+            ("🌍 ", "- "),
+            ("🌍 ", "🌐 "),
+            ("<br>\n🛠️", "\n🛠️"),
+            ("🌍 新选项", "🌍 English only"),
+            ("🌍 新选项<br>\n", ""),
+            ("🌍 新选项<br>\n", "🌍 新选项\n\n### 修复\n\n"),
+        ):
+            with self.subTest(replacement=replacement):
+                self.assertIn(original, text)
+                invalid.write_text(text.replace(original, replacement, 1), encoding="utf-8")
+                with self.assertRaises(release_contract.ContractError):
+                    self.render(invalid)
+
+    def test_notes_preserve_download_badges(self) -> None:
+        rendered = self.render()
+        download_start = rendered.index("## 📥 Downloads")
         download_end = rendered.index("\n<details>", download_start)
-        detail_tags = list(re.finditer(r"<details\b[^>]*>", rendered))
-        self.assertTrue(all(match.group() == "<details>" for match in detail_tags))
-        details = [match.start() for match in detail_tags]
-        closings = [match.start() for match in re.finditer("</details>", rendered)]
-        self.assertTrue(details)
-        self.assertEqual(len(details), len(closings))
-        for start, end in zip(details, closings, strict=True):
-            self.assertLess(download_end, start)
-            self.assertLess(start, end)
-            block = rendered[start:end]
-            summaries = re.findall(r"<summary>([^<]+)</summary>", block)
-            self.assertEqual(len(summaries), 1, block[:80])
-            english, separator, chinese = summaries[0].partition(" / ")
-            self.assertTrue(separator and english.strip(), summaries[0])
-            self.assertRegex(chinese, CJK)
-            self.assertNotRegex(english, CJK)
-        for start, end in zip(closings, details[1:], strict=False):
-            self.assertLess(start, end)
         download = rendered[download_start:download_end]
         expected = release_contract.expected_artifact_names(
             "v9.8.7", include_linux=True, include_macos=True
@@ -386,33 +416,6 @@ class ReleaseNotesContractTests(unittest.TestCase):
             self.assertTrue(url.endswith(".svg?raw=true"))
         self.assertIn("Android 8.0+ (API 26)", download)
         self.assertIn("Windows 10 2004+ (build 19041)", download)
-        lines = rendered.splitlines()
-        for index, line in enumerate(lines):
-            if line.startswith("- ") and " / " not in line:
-                self.assertTrue(lines[index + 1].startswith("  <br>"), line)
-                self.assertEqual(lines[index + 2], "", "Separate bilingual list items: " + line)
-
-    def test_version_summary_puts_each_english_paragraph_before_its_chinese(self) -> None:
-        rendered = self.render()
-        title = "## Usque v9.8.7 official release / Usque v9.8.7 正式版发布"
-        self.assertEqual(rendered.count(title), 1)
-        summary_start = rendered.index(title) + len(title)
-        summary = rendered[summary_start : rendered.index("## Highlights / 更新亮点")]
-        paragraphs = [part.strip() for part in summary.split("\n\n") if part.strip()]
-        self.assertTrue(paragraphs)
-        self.assertEqual(len(paragraphs) % 2, 0, paragraphs)
-        for english, chinese in zip(paragraphs[::2], paragraphs[1::2], strict=True):
-            self.assertTrue(english.startswith("Usque v9.8.7 "), english)
-            self.assertNotRegex(english, CJK)
-            self.assertTrue(chinese.startswith("Usque v9.8.7 "), chinese)
-            self.assertRegex(chinese, CJK)
-
-    def test_current_notes_describe_shipped_chain_features_without_retired_scanning(self) -> None:
-        rendered = self.render()
-        self.assertIn("Proton account setup uses your current network", rendered)
-        self.assertIn("Proton 账号设置使用当前网络", rendered)
-        self.assertNotRegex(rendered.lower(), r"endpoint scan|pause and resume|smaller downloads")
-        self.assertNotIn("端点扫描", rendered)
 
     def test_rejects_missing_or_unknown_template_tokens(self) -> None:
         invalid = Path(self.temporary.name) / "invalid.md"
@@ -453,6 +456,13 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIsNotNone(match, f"release workflow job is missing: {name}")
         assert match is not None
         return match.group(0)
+
+    def test_release_checks_curated_notes_before_signing_and_uses_only_rendered_body(self) -> None:
+        self.assertIn("-k ReleaseNotesContractTests", self.job("release-gate"))
+        publish = self.job("publish")
+        self.assertIn("render-release-notes", publish)
+        self.assertIn("generate_release_notes: false", publish)
+        self.assertIn("body_path: ${{ runner.temp }}/release-notes.md", publish)
 
     def test_protected_validation_requires_a_private_repository_and_opt_in(self) -> None:
         for name in (

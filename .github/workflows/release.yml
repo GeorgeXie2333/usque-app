@@ -67,6 +67,9 @@ jobs:
             fi
           done
 
+      - name: Check release notes and download links before signing
+        run: python -m unittest discover -s tool -p "test_release_contract.py" -k ReleaseNotesContractTests -v
+
       - name: Require exact source branch tip and successful push CI and CodeQL
         shell: bash
         env:
@@ -1475,7 +1478,7 @@ jobs:
           )
           test "$(find "$publish" -maxdepth 1 -type f | wc -l)" -eq 38
 
-      - name: Render English-first bilingual release notes
+      - name: Render English release notes with collapsed Chinese highlights
         env:
           WINDOWS_SIGNER_SHA256: ${{ vars.WINDOWS_SIGNER_SHA256 }}
           ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNER_SHA256 }}
@@ -1499,5 +1502,6 @@ jobs:
           draft: false
           make_latest: true
           fail_on_unmatched_files: true
+          generate_release_notes: false
           body_path: ${{ runner.temp }}/release-notes.md
           files: ${{ runner.temp }}/publish/*

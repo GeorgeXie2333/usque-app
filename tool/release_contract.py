@@ -58,11 +58,14 @@ RELEASE_TEMPLATE_TOKENS = {
     "macos_signer_sha256",
 }
 RELEASE_NOTES_REQUIRED_HEADINGS = (
-    "## Highlights / 更新亮点",
-    "## Download / 下载",
-    "## Verify before installing / 安装前验证",
-    "## Feedback / 问题反馈",
+    "## ✨ Highlights",
+    "## 📥 Downloads",
+    "## 🔐 Verify before installing",
+    "## 💬 Feedback",
 )
+CHINESE_HIGHLIGHTS = "<details>\n<summary>🇨🇳 中文版更新亮点（点击展开）</summary>\n\n"
+HAN_CHARACTER = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
+HIGHLIGHT_EMOJI = re.compile(r"[\u231a-\u23ff\u2600-\u27bf\U0001f300-\U0001faff]\ufe0f?")
 
 
 class ContractError(ValueError):
@@ -215,6 +218,52 @@ def verify_beta_ci(runs: dict[str, Any], commit: str, tag: str, workflow: str = 
     verify_push_run(runs, commit, f"release/{tag}", workflow)
 
 
+def _highlight_layout(text: str, *, chinese: bool) -> list[list[str]]:
+    """Record group boundaries and emoji order for translation checks."""
+    groups: list[list[str]] = []
+    for block in text.strip().split("\n\n"):
+        if block.startswith("### ") and "\n" not in block and block[4:].strip():
+            groups.append([])
+            continue
+        if not groups or groups[-1]:
+            raise ContractError("each Highlights group needs a heading and one list of changes")
+        for line in block.split("<br>\n"):
+            if "\n" in line or "<br>" in line:
+                raise ContractError("separate adjacent highlight lines with <br>")
+            emoji, _, description = line.partition(" ")
+            if not HIGHLIGHT_EMOJI.fullmatch(emoji) or not description.strip():
+                raise ContractError("each highlight must start with an emoji and a description")
+            if chinese and not HAN_CHARACTER.search(description):
+                raise ContractError("expected Chinese text in each translated highlight")
+            groups[-1].append(emoji)
+    if not groups or not all(groups):
+        raise ContractError("Highlights groups cannot be empty")
+    return groups
+
+
+def _validate_release_notes(text: str) -> None:
+    headings = tuple(line for line in text.splitlines() if line.startswith("## "))
+    if headings != ("## Usque {{release_tag}}", *RELEASE_NOTES_REQUIRED_HEADINGS):
+        raise ContractError("release-note headings must appear exactly once in the required order")
+
+    highlights, downloads, *_ = RELEASE_NOTES_REQUIRED_HEADINGS
+    intro, _, body = text.partition(highlights + "\n")
+    changes, _, rest = body.partition(downloads + "\n")
+    english, marker, folded = changes.partition(CHINESE_HIGHLIGHTS)
+    chinese, closing, trailing = folded.partition("\n</details>")
+    if (
+        not marker
+        or not closing
+        or trailing.strip()
+        or re.search(r"</?details\b", intro + english + chinese, re.IGNORECASE)
+    ):
+        raise ContractError("end Highlights with one collapsed Simplified Chinese translation")
+    if HAN_CHARACTER.search(intro + english + rest):
+        raise ContractError("Chinese text is allowed only in the folded Highlights translation")
+    if _highlight_layout(english, chinese=False) != _highlight_layout(chinese, chinese=True):
+        raise ContractError("Highlights translations must match group sizes and emoji order")
+
+
 def render_release_notes(
     template: Path,
     tag: str,
@@ -222,7 +271,7 @@ def render_release_notes(
     windows_signer: str,
     android_signer: str,
 ) -> str:
-    """Render the curated bilingual release body without external links."""
+    """Render English release notes with a folded Simplified Chinese translation."""
 
     if not TAG_PATTERN.fullmatch(tag):
         raise ContractError(f"unsupported release tag: {tag}")
@@ -245,14 +294,7 @@ def render_release_notes(
     )
     if malformed_delimiters:
         raise ContractError("release-note template contains a malformed token")
-    invalid_headings = [
-        heading for heading in RELEASE_NOTES_REQUIRED_HEADINGS if template_text.count(heading) != 1
-    ]
-    if invalid_headings:
-        raise ContractError(
-            "release-note template must contain each required bilingual heading exactly once: "
-            + ", ".join(invalid_headings)
-        )
+    _validate_release_notes(template_text)
 
     repository_url = f"https://github.com/{repository}"
     replacements = {
