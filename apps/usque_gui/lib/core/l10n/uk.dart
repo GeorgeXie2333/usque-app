@@ -716,7 +716,7 @@ const Map<String, String> kUkCatalog = <String, String>{
   'tunnelInstall': "Завантажити підписаний конектор",
   'tunnelImport': "Імпортувати підписаний конектор",
   'tunnelPath': "Шлях до локального пакета",
-  'tunnelMissing': "Конектор недоступний",
+  'tunnelMissing': "Конектор не завантажено",
   'tunnelHost': "Новий хост",
   'tunnelPrivate': "Приватна мережа",
   'tunnelPublic': "Публічний сайт",

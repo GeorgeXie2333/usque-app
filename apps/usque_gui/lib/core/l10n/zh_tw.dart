@@ -616,7 +616,7 @@ const Map<String, String> kZhTwCatalog = <String, String>{
   'tunnelInstall': "下載已簽署的連接器",
   'tunnelImport': "匯入已簽署的連接器",
   'tunnelPath': "本機套件路徑",
-  'tunnelMissing': "連接器無法使用",
+  'tunnelMissing': "尚未下載連接器",
   'tunnelHost': "新增主機",
   'tunnelPrivate': "私人網路",
   'tunnelPublic': "公開網站",

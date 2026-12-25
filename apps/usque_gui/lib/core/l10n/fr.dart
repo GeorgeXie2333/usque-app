@@ -729,7 +729,7 @@ const Map<String, String> kFrCatalog = <String, String>{
   'tunnelInstall': "Télécharger le connecteur signé",
   'tunnelImport': "Importer le connecteur signé",
   'tunnelPath': "Chemin du paquet local",
-  'tunnelMissing': "Connecteur indisponible",
+  'tunnelMissing': "Connecteur non téléchargé",
   'tunnelHost': "Nouvel hôte",
   'tunnelPrivate': "Réseau privé",
   'tunnelPublic': "Site web public",

@@ -705,7 +705,7 @@ const Map<String, String> kFaCatalog = <String, String>{
   'tunnelInstall': "دانلود رابط امضاشده",
   'tunnelImport': "وارد کردن رابط امضاشده",
   'tunnelPath': "مسیر بستهٔ محلی",
-  'tunnelMissing': "رابط در دسترس نیست",
+  'tunnelMissing': "رابط هنوز دانلود نشده است",
   'tunnelHost': "میزبان جدید",
   'tunnelPrivate': "شبکهٔ خصوصی",
   'tunnelPublic': "وب‌سایت عمومی",

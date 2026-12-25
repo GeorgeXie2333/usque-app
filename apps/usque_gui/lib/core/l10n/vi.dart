@@ -704,7 +704,7 @@ const Map<String, String> kViCatalog = <String, String>{
   'tunnelInstall': "Tải trình kết nối đã ký",
   'tunnelImport': "Nhập trình kết nối đã ký",
   'tunnelPath': "Đường dẫn gói cục bộ",
-  'tunnelMissing': "Không dùng được trình kết nối",
+  'tunnelMissing': "Chưa tải trình kết nối",
   'tunnelHost': "Máy chủ mới",
   'tunnelPrivate': "Mạng riêng",
   'tunnelPublic': "Trang web công khai",

@@ -711,7 +711,7 @@ const Map<String, String> kTrCatalog = <String, String>{
   'tunnelInstall': "İmzalı bağlayıcıyı indir",
   'tunnelImport': "İmzalı bağlayıcıyı içe aktar",
   'tunnelPath': "Yerel paket yolu",
-  'tunnelMissing': "Bağlayıcı kullanılamıyor",
+  'tunnelMissing': "Bağlayıcı indirilmedi",
   'tunnelHost': "Yeni ana makine",
   'tunnelPrivate': "Özel ağ",
   'tunnelPublic': "Herkese açık web sitesi",

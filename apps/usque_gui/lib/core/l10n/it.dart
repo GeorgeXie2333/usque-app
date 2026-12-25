@@ -729,7 +729,7 @@ const Map<String, String> kItCatalog = <String, String>{
   'tunnelInstall': "Scarica connettore firmato",
   'tunnelImport': "Importa connettore firmato",
   'tunnelPath': "Percorso del pacchetto locale",
-  'tunnelMissing': "Connettore non disponibile",
+  'tunnelMissing': "Connettore non scaricato",
   'tunnelHost': "Nuovo host",
   'tunnelPrivate': "Rete privata",
   'tunnelPublic': "Sito web pubblico",

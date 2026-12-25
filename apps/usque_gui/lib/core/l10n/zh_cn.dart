@@ -613,7 +613,7 @@ const Map<String, String> kZhCnCatalog = <String, String>{
   'tunnelInstall': "下载已签名的连接器",
   'tunnelImport': "导入已签名的连接器",
   'tunnelPath': "本地软件包路径",
-  'tunnelMissing': "连接器不可用",
+  'tunnelMissing': "尚未下载连接器",
   'tunnelHost': "新建主机",
   'tunnelPrivate': '私网',
   'tunnelPublic': "公开网站",

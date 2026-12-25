@@ -719,7 +719,7 @@ const Map<String, String> kNlCatalog = <String, String>{
   'tunnelInstall': "Ondertekende connector downloaden",
   'tunnelImport': "Ondertekende connector importeren",
   'tunnelPath': "Pad naar lokaal pakket",
-  'tunnelMissing': "Connector niet beschikbaar",
+  'tunnelMissing': "Connector niet gedownload",
   'tunnelHost': "Nieuwe host",
   'tunnelPrivate': "Privénetwerk",
   'tunnelPublic': "Openbare website",

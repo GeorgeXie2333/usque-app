@@ -708,7 +708,7 @@ const Map<String, String> kIdCatalog = <String, String>{
   'tunnelInstall': "Unduh konektor bertanda tangan digital",
   'tunnelImport': "Impor konektor bertanda tangan digital",
   'tunnelPath': "Lokasi paket lokal",
-  'tunnelMissing': "Konektor tidak tersedia",
+  'tunnelMissing': "Konektor belum diunduh",
   'tunnelHost': "Host baru",
   'tunnelPrivate': "Jaringan privat",
   'tunnelPublic': "Situs web publik",

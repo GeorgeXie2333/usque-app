@@ -714,7 +714,7 @@ const Map<String, String> kRuCatalog = <String, String>{
   'tunnelInstall': "Скачать подписанный коннектор",
   'tunnelImport': "Импортировать подписанный коннектор",
   'tunnelPath': "Путь к локальному пакету",
-  'tunnelMissing': "Коннектор недоступен",
+  'tunnelMissing': "Коннектор не скачан",
   'tunnelHost': "Новый хост",
   'tunnelPrivate': "Частная сеть",
   'tunnelPublic': "Общедоступный сайт",

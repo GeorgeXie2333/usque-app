@@ -697,7 +697,7 @@ const Map<String, String> kThCatalog = <String, String>{
   'tunnelInstall': "ดาวน์โหลดตัวเชื่อมต่อที่ลงลายมือชื่อแล้ว",
   'tunnelImport': "นำเข้าตัวเชื่อมต่อที่ลงลายมือชื่อแล้ว",
   'tunnelPath': "เส้นทางแพ็กเกจในเครื่อง",
-  'tunnelMissing': "ตัวเชื่อมต่อไม่พร้อมใช้งาน",
+  'tunnelMissing': "ยังไม่ได้ดาวน์โหลดตัวเชื่อมต่อ",
   'tunnelHost': "โฮสต์ใหม่",
   'tunnelPrivate': "เครือข่ายส่วนตัว",
   'tunnelPublic': "เว็บไซต์สาธารณะ",

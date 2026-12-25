@@ -720,7 +720,7 @@ const Map<String, String> kPtCatalog = <String, String>{
   'tunnelInstall': "Baixar conector assinado",
   'tunnelImport': "Importar conector assinado",
   'tunnelPath': "Caminho do pacote local",
-  'tunnelMissing': "Conector indisponível",
+  'tunnelMissing': "Conector não baixado",
   'tunnelHost': "Novo host",
   'tunnelPrivate': "Rede privada",
   'tunnelPublic': "Site público",

@@ -720,7 +720,7 @@ const Map<String, String> kPlCatalog = <String, String>{
   'tunnelInstall': "Pobierz podpisany łącznik",
   'tunnelImport': "Importuj podpisany łącznik",
   'tunnelPath': "Ścieżka do pakietu lokalnego",
-  'tunnelMissing': "Łącznik niedostępny",
+  'tunnelMissing': "Łącznik nie został pobrany",
   'tunnelHost': "Nowy host",
   'tunnelPrivate': "Sieć prywatna",
   'tunnelPublic': "Publiczna witryna",

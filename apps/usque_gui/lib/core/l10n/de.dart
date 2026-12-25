@@ -726,7 +726,7 @@ const Map<String, String> kDeCatalog = <String, String>{
   'tunnelInstall': "Signierten Connector herunterladen",
   'tunnelImport': "Signierten Connector importieren",
   'tunnelPath': "Pfad zum lokalen Paket",
-  'tunnelMissing': "Connector nicht verfügbar",
+  'tunnelMissing': "Connector noch nicht heruntergeladen",
   'tunnelHost': "Neuer Host",
   'tunnelPrivate': "Privates Netzwerk",
   'tunnelPublic': "Öffentliche Website",

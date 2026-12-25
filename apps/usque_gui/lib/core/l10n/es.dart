@@ -728,7 +728,7 @@ const Map<String, String> kEsCatalog = <String, String>{
   'tunnelInstall': "Descargar conector firmado",
   'tunnelImport': "Importar conector firmado",
   'tunnelPath': "Ruta del paquete local",
-  'tunnelMissing': "Conector no disponible",
+  'tunnelMissing': "Conector no descargado",
   'tunnelHost': "Nuevo host",
   'tunnelPrivate': "Red privada",
   'tunnelPublic': "Sitio web público",

@@ -651,7 +651,7 @@ const Map<String, String> kJaCatalog = <String, String>{
   'tunnelInstall': "署名済みコネクタをダウンロード",
   'tunnelImport': "署名済みコネクタをインポート",
   'tunnelPath': "ローカルパッケージのパス",
-  'tunnelMissing': "コネクタを利用できません",
+  'tunnelMissing': "コネクタ未ダウンロード",
   'tunnelHost': "ホストを追加",
   'tunnelPrivate': "プライベートネットワーク",
   'tunnelPublic': "公開ウェブサイト",

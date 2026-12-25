@@ -649,7 +649,7 @@ const Map<String, String> kKoCatalog = <String, String>{
   'tunnelInstall': "서명된 커넥터 다운로드",
   'tunnelImport': "서명된 커넥터 가져오기",
   'tunnelPath': "로컬 패키지 경로",
-  'tunnelMissing': "커넥터를 사용할 수 없음",
+  'tunnelMissing': "커넥터가 다운로드되지 않음",
   'tunnelHost': "새 호스트",
   'tunnelPrivate': "사설 네트워크",
   'tunnelPublic': "공개 웹사이트",

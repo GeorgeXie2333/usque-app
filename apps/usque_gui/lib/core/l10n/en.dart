@@ -703,7 +703,7 @@ const Map<String, String> kEnCatalog = <String, String>{
   'tunnelInstall': "Download signed connector",
   'tunnelImport': "Import signed connector",
   'tunnelPath': "Local package path",
-  'tunnelMissing': "Connector unavailable",
+  'tunnelMissing': "Connector not downloaded",
   'tunnelHost': "New host",
   'tunnelPrivate': "Private network",
   'tunnelPublic': "Public website",

@@ -692,7 +692,7 @@ const Map<String, String> kArCatalog = <String, String>{
   'tunnelInstall': "تنزيل موصّل موقّع",
   'tunnelImport': "استيراد موصّل موقّع",
   'tunnelPath': "مسار الحزمة المحلية",
-  'tunnelMissing': "الموصّل غير متاح",
+  'tunnelMissing': "لم يتم تنزيل الموصّل بعد",
   'tunnelHost': "مضيف جديد",
   'tunnelPrivate': "شبكة خاصة",
   'tunnelPublic': "موقع ويب عام",
