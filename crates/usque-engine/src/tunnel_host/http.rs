@@ -142,7 +142,7 @@ async fn direct(
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(if max > 2 * 1024 * 1024 {
-            Duration::from_secs(120)
+            Duration::from_secs(180)
         } else {
             DEADLINE
         })

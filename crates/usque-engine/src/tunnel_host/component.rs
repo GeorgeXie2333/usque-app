@@ -112,6 +112,32 @@ impl Package {
         })
     }
     pub fn image(&self, root: &Path) -> Result<Image, String> {
+        let image = self.unpack(root)?;
+        #[cfg(windows)]
+        usque_platform::windows_authenticode::verify_same_signer(
+            &std::env::current_exe().map_err(|_| INVALID)?,
+            &image.path,
+        )
+        .map_err(|_| INVALID)?;
+        #[cfg(target_os = "macos")]
+        {
+            let fingerprint =
+                include_str!("../../../../packaging/macos/release-certificate.sha256").trim();
+            let check = std::process::Command::new("/usr/bin/codesign")
+                .args(["--verify", "--strict"])
+                .arg(&image.path)
+                .output()
+                .map_err(|_| INVALID)?;
+            if !check.status.success()
+                || !leaf_certificate(root, &image.path)?.eq_ignore_ascii_case(fingerprint)
+            {
+                return Err(INVALID.into());
+            }
+        }
+        Ok(image)
+    }
+    // Only `image` may hand the result to a caller: this checks no platform signature.
+    fn unpack(&self, root: &Path) -> Result<Image, String> {
         let mut file = tempfile::Builder::new()
             .prefix("usque-tunnel-")
             .suffix(std::env::consts::EXE_SUFFIX)
@@ -144,34 +170,8 @@ impl Package {
             if sha256(&bytes) != self.hash {
                 return Err(INVALID.into());
             }
-            usque_platform::windows_authenticode::verify_same_signer(
-                &std::env::current_exe().map_err(|_| INVALID)?,
-                &path,
-            )
-            .map_err(|_| INVALID)?;
             lock
         };
-        #[cfg(target_os = "macos")]
-        {
-            let fingerprint =
-                include_str!("../../../../packaging/macos/release-certificate.sha256").trim();
-            let check = std::process::Command::new("/usr/bin/codesign")
-                .args(["--verify", "--strict"])
-                .arg(&path)
-                .output()
-                .map_err(|_| INVALID)?;
-            let cert = std::process::Command::new("/usr/bin/codesign")
-                .args(["-d", "--extract-certificates", "-"])
-                .arg(&path)
-                .output()
-                .map_err(|_| INVALID)?;
-            if !check.status.success()
-                || !cert.status.success()
-                || !sha256(&cert.stdout).eq_ignore_ascii_case(fingerprint)
-            {
-                return Err(INVALID.into());
-            }
-        }
         Ok(Image {
             path,
             #[cfg(windows)]
@@ -190,6 +190,26 @@ impl Package {
         .map_err(|_| INVALID)?;
         super::persist(root, &name(), &self.data)
     }
+}
+
+// codesign writes DER certificates to `<prefix>0`, `<prefix>1` and so on, leaf
+// first. It never writes them to stdout.
+#[cfg(target_os = "macos")]
+fn leaf_certificate(root: &Path, image: &Path) -> Result<String, String> {
+    let directory = tempfile::tempdir_in(root).map_err(|_| INVALID)?;
+    let mut option = std::ffi::OsString::from("--extract-certificates=");
+    option.push(directory.path().join("cert"));
+    let result = std::process::Command::new("/usr/bin/codesign")
+        .arg("--display")
+        .arg(option)
+        .arg(image)
+        .output()
+        .map_err(|_| INVALID)?;
+    if !result.status.success() {
+        return Err(INVALID.into());
+    }
+    let leaf = fs::read(directory.path().join("cert0")).map_err(|_| INVALID)?;
+    Ok(sha256(&leaf))
 }
 
 #[cfg(test)]
@@ -220,5 +240,40 @@ mod tests {
             b[i] ^= 1;
             assert!(Package::verify(b, keys.public_key().as_ref()).is_err());
         }
+    }
+    // The release certificate cannot sign a test file, so read Apple's instead.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_the_signing_certificate_of_a_signed_file() {
+        let root = tempfile::tempdir().unwrap();
+        let leaf = leaf_certificate(root.path(), Path::new("/usr/bin/true")).unwrap();
+        assert_eq!(leaf.len(), 64);
+        assert_ne!(leaf, sha256(b""));
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        let unsigned = root.path().join("unsigned");
+        fs::write(&unsigned, b"not a signed program").unwrap();
+        assert!(leaf_certificate(root.path(), &unsigned).is_err());
+    }
+    // Release signatures are the only part of installation this leaves out.
+    #[tokio::test]
+    #[ignore = "set USQUE_TUNNEL_HOST_IMAGE to a connector built for this machine"]
+    async fn a_real_connector_starts_inside_the_platform_sandbox() {
+        let image = std::env::var_os("USQUE_TUNNEL_HOST_IMAGE").expect("connector path");
+        let data = fs::read(image).unwrap();
+        let package = Package {
+            hash: sha256(&data),
+            offset: 0,
+            data,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let image = package.unpack(root.path()).unwrap();
+        let mut process = sandbox::spawn(&image).unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            bridge::check(&mut process),
+        )
+        .await
+        .expect("connector did not answer")
+        .unwrap();
     }
 }

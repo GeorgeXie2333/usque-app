@@ -14,12 +14,15 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::*,
-        Security::{Authorization::*, Isolation::DeriveAppContainerSidFromAppContainerName, *},
+        Security::{Authorization::*, Isolation::*, *},
         Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
         System::{JobObjects::*, Threading::*},
     },
-    core::w,
+    core::{HRESULT, PCWSTR, w},
 };
+
+const CONTAINER: PCWSTR = w!("Usque.TunnelHost.v1");
+const REGISTERED: HRESULT = (ERROR_ALREADY_EXISTS | 0x8007_0000) as HRESULT;
 
 fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
@@ -31,11 +34,43 @@ fn check(ok: i32) -> io::Result<()> {
 struct Sid(PSID);
 impl Drop for Sid {
     fn drop(&mut self) {
-        // SAFETY: allocated exclusively by DeriveAppContainerSidFromAppContainerName.
+        // SAFETY: allocated exclusively by the two AppContainer calls in `container`.
         unsafe {
             FreeSid(self.0);
         }
     }
+}
+// Windows starts a process only in a registered container. The registration is
+// per user and shared by every connector, so it stays until user data is purged.
+fn container() -> io::Result<Sid> {
+    let mut sid = null_mut();
+    // SAFETY: constant strings and a live output pointer. A SID is returned
+    // only on success, and `Sid` then owns it.
+    let result = unsafe {
+        let created = CreateAppContainerProfile(
+            CONTAINER,
+            w!("Usque Cloudflare Tunnel"),
+            w!("Runs the Cloudflare Tunnel connector without network access"),
+            null(),
+            0,
+            &mut sid,
+        );
+        if created == REGISTERED {
+            DeriveAppContainerSidFromAppContainerName(CONTAINER, &mut sid)
+        } else {
+            created
+        }
+    };
+    if result < 0 || sid.is_null() {
+        return Err(io::Error::from_raw_os_error(result));
+    }
+    Ok(Sid(sid))
+}
+/// Best effort. The registration holds no user data, because the connector
+/// writes no files, so a leftover must not roll back an uninstall.
+pub fn remove_container() {
+    // SAFETY: the name is a constant string. A missing registration is success.
+    unsafe { DeleteAppContainerProfile(CONTAINER) };
 }
 struct Attributes(LPPROC_THREAD_ATTRIBUTE_LIST);
 impl Drop for Attributes {
@@ -124,14 +159,10 @@ pub fn spawn(image: &Image) -> io::Result<Process> {
         child_out.as_raw_handle(),
         err.as_raw_handle(),
     ];
-    let mut sid = null_mut();
+    let sid = container()?;
     // SAFETY: all startup structures and handle arrays have stable storage in
     // this scope. Each successfully returned handle is owned exactly once.
     unsafe {
-        if DeriveAppContainerSidFromAppContainerName(w!("Usque.TunnelHost.v1"), &mut sid) < 0 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        let sid = Sid(sid);
         grant_image(path.as_ptr(), sid.0)?;
         let caps = SECURITY_CAPABILITIES {
             AppContainerSid: sid.0,
@@ -186,13 +217,14 @@ pub fn spawn(image: &Image) -> io::Result<Process> {
             ))?;
         }
         let mut command: Vec<_> = "usque-cloudflared".encode_utf16().chain([0]).collect();
+        // The job admits one process, which leaves no room for a console host.
         check(CreateProcessW(
             path.as_ptr(),
             command.as_mut_ptr(),
             null(),
             null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ptr().cast(),
             null(),
             &start.StartupInfo,

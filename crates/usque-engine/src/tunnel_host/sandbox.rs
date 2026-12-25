@@ -15,7 +15,7 @@ pub struct Process {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::spawn;
+pub use windows::{remove_container, spawn};
 
 #[cfg(unix)]
 pub fn spawn(image: &Image) -> io::Result<Process> {

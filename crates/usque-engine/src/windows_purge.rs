@@ -36,6 +36,7 @@ pub fn purge_current_user_data(
     remove_directory_if_present(&paths.engine_data_directory)?;
     remove_directory_if_present(&paths.preferences_directory)?;
     remove_empty_directory(&paths.preferences_company_directory)?;
+    crate::tunnel_host::remove_sandbox_container();
     Ok(())
 }
 

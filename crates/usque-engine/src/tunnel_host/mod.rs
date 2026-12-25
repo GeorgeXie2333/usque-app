@@ -7,6 +7,8 @@ mod http;
 mod network;
 mod policy;
 mod sandbox;
+#[cfg(windows)]
+pub(crate) use sandbox::remove_container as remove_sandbox_container;
 #[cfg(test)]
 mod tests;
 
