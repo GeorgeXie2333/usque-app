@@ -325,11 +325,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
         _fetchError = null;
         if (!startedDuringRefreshRequest &&
             _refreshRequest == null &&
-            const [
-              'complete',
-              'failed',
-              'cancelled',
-            ].contains(value.refreshStage)) {
+            value.refreshFinished) {
           _ownsRefresh = false;
         }
         if (_draftServer == null &&

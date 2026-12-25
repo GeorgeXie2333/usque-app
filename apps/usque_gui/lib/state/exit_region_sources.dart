@@ -216,6 +216,7 @@ class ExitRegionSources extends ChangeNotifier {
     refreshing = true;
     gateFailed = false;
     _publish();
+    VpnGateDirectory? previous;
     try {
       final directory = await app.listVpnGate(limit: 1);
       if (_closed) return;
@@ -234,6 +235,7 @@ class ExitRegionSources extends ChangeNotifier {
         _publish();
         return;
       }
+      previous = directory;
     } on Object {
       if (_closed) return;
       _gate = const {};
@@ -255,17 +257,30 @@ class ExitRegionSources extends ChangeNotifier {
     _publish();
     try {
       await app.refreshVpnGate();
-      if (!_closed) await _progress(0);
+      if (!_closed) await _progress(0, previous: previous);
     } on Object {
       _fail();
     }
   }
 
-  Future<void> _progress(int attempt) async {
+  Future<void> _progress(int attempt, {VpnGateDirectory? previous}) async {
     try {
       final status = await app.listVpnGate(statusOnly: true, limit: 1);
       if (_closed) return;
-      if (status.refreshing) {
+      // Dispatch does not wait for the worker to leave idle. Only reload the
+      // catalogue after a terminal status, and recheck it in case a new job
+      // started between the two reads.
+      final directory = status.refreshFinished
+          ? await app.listVpnGate(limit: 1)
+          : null;
+      if (_closed) return;
+      // A retry can still see the previous job's result on the first poll.
+      // Recheck once since a fast refresh can also return the same result.
+      if (directory == null ||
+          !directory.refreshFinished ||
+          (previous != null &&
+              directory.refreshStage == previous.refreshStage &&
+              directory.fetchedAt == previous.fetchedAt)) {
         if (attempt >= 120) {
           _fail();
           return;
@@ -276,12 +291,12 @@ class ExitRegionSources extends ChangeNotifier {
         );
         return;
       }
-      final directory = await app.listVpnGate(limit: 1);
-      if (_closed) return;
       _show(directory);
       refreshing = false;
       gateFailed =
-          directory.refreshStage == 'failed' || status.refreshStage == 'failed';
+          status.refreshStage != 'complete' ||
+          directory.refreshStage != 'complete' ||
+          directory.fetchedAt == null;
       _publish();
     } on Object {
       _fail();

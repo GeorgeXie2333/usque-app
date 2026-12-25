@@ -265,8 +265,10 @@ class VpnGateDirectory {
   final int favoriteCount;
   final DateTime? sourceFetchedAt;
   final VpnGateNodeProgress nodeProgress;
-  bool get refreshing =>
-      !const ['idle', 'complete', 'failed', 'cancelled'].contains(refreshStage);
+  // A refresh can be acknowledged while the worker is still idle.
+  bool get refreshFinished =>
+      const ['complete', 'failed', 'cancelled'].contains(refreshStage);
+  bool get refreshing => refreshStage != 'idle' && !refreshFinished;
   factory VpnGateDirectory.fromMap(Map<Object?, Object?> map) =>
       VpnGateDirectory(
         regionIpv6Available: map['region_ipv6_available'] == true,

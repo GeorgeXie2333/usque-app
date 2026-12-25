@@ -112,6 +112,7 @@ class _Engine extends WorkflowEngine implements VpnGateClient, ProtonVpnClient {
   int refreshes = 0;
   int polls = 0;
   bool cold = false;
+  List<String> refreshStages = const [];
   bool failRefresh = false;
   @override
   Future<VpnGateDirectory> listVpnGate({
@@ -123,12 +124,13 @@ class _Engine extends WorkflowEngine implements VpnGateClient, ProtonVpnClient {
     bool statusOnly = false,
     VpnGateSort sort = VpnGateSort.status,
   }) async {
-    if (statusOnly && polls++ == 0 && cold) {
-      return const VpnGateDirectory(refreshStage: 'downloading');
-    }
+    if (statusOnly) polls++;
     if (directoryError && !statusOnly) throw StateError('unavailable');
     if (cold && refreshes == 0) {
       return VpnGateDirectory(regionIpv6Available: localIpv6);
+    }
+    if (polls > 0 && polls <= refreshStages.length) {
+      return VpnGateDirectory(refreshStage: refreshStages[polls - 1]);
     }
     return VpnGateDirectory(
       regionIpv6Available: localIpv6,
@@ -875,6 +877,7 @@ void main() {
     (tester) async {
       final engine = _Engine()
         ..cold = true
+        ..refreshStages = const ['idle', 'primary_raw']
         ..countries = const [
           VpnGateCountry(code: 'US', count: 179, verifiedCount: 26),
           VpnGateCountry(code: 'VN', count: 89, verifiedCount: 15),
@@ -887,18 +890,20 @@ void main() {
         workflowHost(app, home: ExitRegionScreen(controller: app)),
       );
       await tester.pumpAndSettle();
+      expect(app.snapshot.phase, ConnectionPhase.disconnected);
       expect(engine.refreshes, 0);
       expect(_key('region-auto'), findsNothing);
       // Before any source exists, the page says what the sources are for.
       expect(_key('region-explainer-details'), findsOneWidget);
       expect(find.text(app.strings.get('region_entry_hint')), findsOneWidget);
       await _tap(tester, 'region-gate-setup');
+      expect(engine.polls, 3);
+      expect(_key('region-auto'), findsOneWidget);
       expect(_modeHint(tester), app.strings.get('region_default_hint'));
       await _tap(tester, 'region-auto');
       expect(_modeHint(tester), app.strings.get('region_mode_smart_hint'));
       await _tap(tester, 'region-country');
       expect(engine.refreshes, 1);
-      expect(engine.polls, 2);
       expect(_key('region-country-US'), findsOneWidget);
       expect(_key('region-country-VN'), findsOneWidget);
       expect(find.text('Temporary servers: 26 · VPN Gate'), findsOneWidget);
@@ -923,6 +928,53 @@ void main() {
       expect(_key('region-country-JP'), findsOneWidget);
     },
   );
+
+  for (final stage in ['cancelled', 'failed', 'complete']) {
+    testWidgets('first download ending in $stage without a list can retry', (
+      tester,
+    ) async {
+      final engine = _Engine()
+        ..cold = true
+        // The first poll of the retry still sees the old result.
+        ..refreshStages = ['idle', stage, stage, 'primary_raw'];
+      final app = await pumpWorkflow(tester, engine);
+      app.engineCapabilities = _capabilities;
+      await tester.pumpWidget(
+        workflowHost(app, home: ExitRegionScreen(controller: app)),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, 'region-gate-setup');
+      expect(find.text(app.strings.get('gate_fetch_error')), findsOneWidget);
+      expect(_key('region-auto'), findsNothing);
+      await _tap(tester, 'region-gate-setup');
+      expect(engine.refreshes, 2);
+      expect(find.text(app.strings.get('gate_fetch_error')), findsNothing);
+      expect(_key('region-auto'), findsOneWidget);
+    });
+  }
+
+  testWidgets('first download cannot wait indefinitely for an idle worker', (
+    tester,
+  ) async {
+    final engine = _Engine()
+      ..cold = true
+      ..refreshStages = List.filled(130, 'idle');
+    final app = await pumpWorkflow(tester, engine);
+    app.engineCapabilities = _capabilities;
+    final sources = ExitRegionSources(app, app.activeProfile.id);
+    addTearDown(sources.dispose);
+    await sources.load();
+    await sources.readGate(refresh: true);
+    expect(sources.refreshing, isTrue);
+    await sources.readGate(refresh: true);
+    expect(engine.refreshes, 1);
+    for (var i = 0; i < 120; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(sources.refreshing, isFalse);
+    expect(sources.gateFailed, isTrue);
+    expect(sources.gateDownloaded, isFalse);
+  });
 
   testWidgets(
     'a Proton helper stages a logical server without changing the long-lived chain',
