@@ -168,6 +168,8 @@ Windows x64 には **x86-64-v2** 対応 CPU が必要で、ARM64 Windows には�
 - **更新** のダウンロードには確認が必要で、インストールには各プラットフォームのインストーラーを使用します。無人での自動インストールは行いません。
 - アップグレード、アンインストール、復旧、Android の開発者確認については[インストールと削除](docs/INSTALLATION.md)、正式な署名に使う証明書については[コード署名](docs/CODE_SIGNING.md)を参照してください。
 
+**[Usque の iOS 版](https://github.com/huangyebiaoke/usque-ios)** は、コミュニティメンバーの @huangyebiaoke が独自にメンテナンスしています。インストール前に IPA ファイルにご自身で署名する必要があります。ビルドと署名の手順はリンク先のリポジトリをご覧ください。
+
 ## クイックスタート
 
 1. [検証済みの正式パッケージ](docs/INSTALLATION.md#verify-before-installing)をインストールし、Usque を開きます。

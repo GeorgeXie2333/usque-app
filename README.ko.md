@@ -168,6 +168,8 @@ Windows x64에는 **x86-64-v2**를 지원하는 CPU가 필요하며, ARM64 Windo
 - **업데이트**는 다운로드 전에 확인이 필요하며, 플랫폼 설치 프로그램으로 설치합니다. 사용자 확인 없이 자동으로 설치하지 않습니다.
 - 업그레이드, 제거, 복구, Android 개발자 인증에 관한 설명은 [설치 및 제거](docs/INSTALLATION.md)를, 공식 서명에 사용하는 인증서 정보는 [코드 서명](docs/CODE_SIGNING.md)을 참고하세요.
 
+**[iOS용 Usque](https://github.com/huangyebiaoke/usque-ios)**는 커뮤니티 구성원 @huangyebiaoke 님이 독립적으로 관리합니다. 설치하기 전에 IPA 파일에 직접 서명해야 합니다. 빌드 및 서명 방법은 해당 저장소를 참고하세요.
+
 ## 빠른 시작
 
 1. [검증된 공식 패키지](docs/INSTALLATION.md#verify-before-installing)를 설치하고 Usque를 엽니다.

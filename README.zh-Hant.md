@@ -168,6 +168,8 @@ Windows x64 需要支援 **x86-64-v2** 的 CPU；ARM64 Windows 使用原生 ARM6
 - **更新**下載需要使用者確認，安裝透過平台安裝程式完成，不會未經確認自動安裝。
 - 升級、解除安裝、復原及 Android 開發者驗證說明請參閱[安裝指南](docs/INSTALLATION.md)，官方簽署身分請參閱[程式碼簽署策略](docs/CODE_SIGNING.md)。
 
+**[Usque iOS 版](https://github.com/huangyebiaoke/usque-ios)** 由社群成員 @huangyebiaoke 獨立維護。建置及簽署說明請參閱該儲存庫。安裝前須自行簽署 IPA 檔案。
+
 ## 快速上手
 
 1. 按[安裝指南](docs/INSTALLATION.md#verify-before-installing)驗證正式安裝套件，安裝後開啟 Usque。
@@ -247,7 +249,7 @@ Windows、Linux、Android（以及安裝背景服務後的 macOS）預設開啟 
 
 [Zero Trust 註冊](docs/ZERO_TRUST_EXPERIMENTAL.md)仍屬實驗性功能：可以用組織身分建立 MASQUE 公開網際網路通道，
 但不提供完整的 Cloudflare One™ Client 功能。
-目前也不提供 iOS 版本、應用程式商店分發或公開命令列工具。
+主儲存庫目前不發布 iOS 版，也不透過應用程式商店散布或提供公開命令列工具。
 
 Zero Trust 帳號可在進階網路設定中啟用私人 CIDR 和依網域分流的 DNS，主動存取遠端資源。WARP-to-WARP 連入預設關閉，可在每台接收裝置上為目前帳號單獨啟用。
 

@@ -168,6 +168,8 @@ Windows x64 requires a CPU supporting **x86-64-v2**; ARM64 Windows uses the nati
 - **Updates** require confirmation before downloading and use the platform installer; there is no unattended installation.
 - [Installation and removal](docs/INSTALLATION.md) covers upgrades, uninstall, recovery and Android developer verification; [Code signing](docs/CODE_SIGNING.md) lists the official identities.
 
+**[Usque for iOS](https://github.com/huangyebiaoke/usque-ios)** is a community port maintained independently by @huangyebiaoke. See that repository for build and signing instructions. You’ll need to sign the IPA yourself before installing it.
+
 ## Quick start
 
 1. Install a [verified official package](docs/INSTALLATION.md#verify-before-installing) and open Usque.

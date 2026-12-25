@@ -168,6 +168,8 @@ Windows x64, **x86-64-v2** destekleyen bir CPU gerektirir; ARM64 Windows yerel A
 - **Güncellemeler** indirmeden önce onay gerektirir ve platform yükleyicisini kullanır; katılımsız kurulum yoktur.
 - [Kurulum ve kaldırma](docs/INSTALLATION.md) yükseltmeleri, kaldırmayı, kurtarmayı ve Android geliştirici doğrulamasını kapsar; [Kod imzalama](docs/CODE_SIGNING.md) resmi kimlikleri listeler.
 
+**[iOS için Usque](https://github.com/huangyebiaoke/usque-ios)** sürümünün bakımını topluluk üyesi @huangyebiaoke bağımsız olarak yürütür. Kurulumdan önce IPA dosyasını kendiniz imzalamanız gerekir. Derleme ve imzalama adımları için bağlantıdaki depoya bakın.
+
 ## Hızlı başlangıç
 
 1. [Doğrulanmış bir resmi paket](docs/INSTALLATION.md#verify-before-installing) kurun ve Usque'yi açın.
