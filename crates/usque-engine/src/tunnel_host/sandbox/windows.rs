@@ -149,7 +149,22 @@ fn grant_image(path: *const u16, sid: PSID) -> io::Result<()> {
     }
     Ok(())
 }
+// CreateProcessW needs LOCALAPPDATA to initialize an AppContainer (error 203
+// with an empty block). Never inherit the parent's full environment.
+fn child_environment(local: &std::path::Path) -> io::Result<Vec<u16>> {
+    if !local.is_absolute() || local.as_os_str().encode_wide().any(|unit| unit == 0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok("LOCALAPPDATA="
+        .encode_utf16()
+        .chain(local.as_os_str().encode_wide())
+        .chain([0, 0])
+        .collect())
+}
+
 pub fn spawn(image: &Image) -> io::Result<Process> {
+    let local = std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?;
+    let environment = child_environment(std::path::Path::new(&local))?;
     let path: Vec<u16> = image.path.as_os_str().encode_wide().chain([0]).collect();
     let (child_in, input) = io::pipe()?;
     let (output, child_out) = io::pipe()?;
@@ -208,7 +223,6 @@ pub fn spawn(image: &Image) -> io::Result<Process> {
             lpAttributeList: list,
         };
         let mut info = PROCESS_INFORMATION::default();
-        let environment = [0u16; 2];
         for h in handles {
             check(SetHandleInformation(
                 h,
@@ -238,5 +252,20 @@ pub fn spawn(image: &Image) -> io::Result<Process> {
             input: Box::pin(file(input.into())),
             output: Box::pin(file(output.into())),
         })
+    }
+}
+
+#[test]
+fn appcontainer_environment_contains_only_local_app_data() {
+    use std::path::Path;
+    let path = Path::new(r"C:\Users\测试 User\AppData\Local");
+    assert_eq!(
+        child_environment(path).unwrap(),
+        "LOCALAPPDATA=C:\\Users\\测试 User\\AppData\\Local\0\0"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+    for invalid in ["", "relative", "C:\\Local\0OTHER=value"] {
+        assert!(child_environment(Path::new(invalid)).is_err());
     }
 }

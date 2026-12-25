@@ -1,7 +1,8 @@
 """Start a connector built for this machine and wait until it reports ready.
 
-The check needs no credentials and opens no network connection. Like the Engine,
-it gives the connector an empty environment. It does not test the Engine sandbox.
+The check needs no credentials and opens no network connection. It uses an empty
+environment outside the Engine sandbox. Windows AppContainer startup in the
+Engine requires LOCALAPPDATA.
 """
 
 import json
