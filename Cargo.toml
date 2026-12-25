@@ -13,6 +13,7 @@ members = [
     "crates/usque-core",
     "crates/usque-engine",
     "crates/usque-geo",
+    "crates/usque-http-body",
     "crates/usque-ipc",
     "crates/usque-macos-runtime",
     "crates/usque-openvpn",
@@ -28,6 +29,7 @@ default-members = [
     "crates/usque-core",
     "crates/usque-engine",
     "crates/usque-geo",
+    "crates/usque-http-body",
     "crates/usque-ipc",
     "crates/usque-macos-runtime",
     "crates/usque-openvpn",
@@ -39,7 +41,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.97.1"
 license = "MIT"

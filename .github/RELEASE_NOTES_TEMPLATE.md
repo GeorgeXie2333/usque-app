@@ -22,7 +22,8 @@ Choose where WARP traffic exits, switch to a Proton VPN server by city, or let V
 🎯 **Pick a helper manually** from Proton VPN, VPN Gate or a compatible OpenVPN or WireGuard profile. You can see where the helper was located at setup.<br>
 ⏱️ **Follow each attempt on Home** with the target country, current attempt number and time remaining.<br>
 🔎 **Country checks run after traffic starts.** Traffic may briefly exit elsewhere through WARP. Usque retries on a mismatch and stays connected if the check gets no answer.<br>
-🌐 **New IPv6 presets** add the Netherlands, the United Kingdom and Malaysia.
+🌐 **New IPv6 presets** add the Netherlands, the United Kingdom and Malaysia.<br>
+🙏 Special thanks to @FrgfA4ftfzTdfyyyr5f6tESD3 for sharing [warp-migration-engine-luajit](https://github.com/FrgfA4ftfzTdfyyyr5f6tESD3/warp-migration-engine-luajit) in [#228](https://github.com/{{repository}}/issues/228), which inspired WARP exit region selection.
 
 ### Home, Proton VPN and VPN Gate
 
@@ -38,6 +39,7 @@ Choose where WARP traffic exits, switch to a Proton VPN server by city, or let V
 ### Routing, accounts and advanced settings
 
 🪟 **Windows per-app routing** lets you approve desktop programs for direct access during the current VPN session. Unlisted programs stay in the tunnel.<br>
+📦 **Smaller rule downloads** — Usque can now download compressed routing and ad-blocking rules. If an update fails, your existing rules stay in place.<br>
 🧩 **IPv4-only WARP** is now available in Advanced network settings. Dual stack remains the default, and direct rules and chain exits keep their own settings.<br>
 🏢 **Experimental Zero Trust private routing** lets each account specify private network ranges and send DNS queries for selected domains to private resolvers.<br>
 🔗 **Incoming WARP-to-WARP connections** can be enabled separately on each receiving device for the selected Zero Trust account. They’re off by default.<br>
@@ -104,7 +106,8 @@ Choose where WARP traffic exits, switch to a Proton VPN server by city, or let V
 🎯 <strong>手动指定辅助节点</strong>，可选 Proton VPN、VPN Gate 或兼容的 OpenVPN、WireGuard 配置，并查看建连时辅助节点所在的地区。<br>
 ⏱️ <strong>首页实时显示选区进度</strong>，包括目标地区、当前尝试次数和剩余时间。<br>
 🔎 <strong>先通流，再核验出口国家</strong>。核验期间，流量可能短暂从其他地区的 WARP 出口发出。若地区不符，Usque 会换节点重试，若查询无响应则保持连接。<br>
-🌐 <strong>新增 3 个 IPv6 预设</strong>，覆盖荷兰、英国和马来西亚。
+🌐 <strong>新增 3 个 IPv6 预设</strong>，覆盖荷兰、英国和马来西亚。<br>
+🙏 特别感谢 @FrgfA4ftfzTdfyyyr5f6tESD3 在 [#228](https://github.com/{{repository}}/issues/228) 中分享参考项目 [warp-migration-engine-luajit](https://github.com/FrgfA4ftfzTdfyyyr5f6tESD3/warp-migration-engine-luajit)，为 WARP 出口地区选择功能提供了灵感。
 
 ### 首页、Proton VPN 与 VPN Gate
 
@@ -120,6 +123,7 @@ Choose where WARP traffic exits, switch to a Proton VPN server by city, or let V
 ### 分流、账号与高级设置
 
 🪟 <strong>Windows 新增分应用直连</strong>，可为本次 VPN 连接批准指定桌面程序直连，未列出的程序继续走隧道。<br>
+📦 <strong>减少规则下载量</strong>。分流和广告拦截规则现已支持压缩下载，更新失败时继续使用原有规则。<br>
 🧩 <strong>高级网络设置新增 WARP 仅 IPv4 出口</strong>。默认仍为双栈，直连规则和链式出口继续使用各自的设置。<br>
 🏢 <strong>实验性 Zero Trust 私网分流</strong>支持按账号指定私网网段，并将指定域名的查询交给私有 DNS 服务器。<br>
 🔗 <strong>新增 WARP 到 WARP 的 Mesh 入站连接</strong>，默认关闭，需要在每台接收设备上为相应的 Zero Trust 账号单独开启。<br>

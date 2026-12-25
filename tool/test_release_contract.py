@@ -462,6 +462,26 @@ class ReleaseNotesContractTests(unittest.TestCase):
         with self.assertRaises(release_contract.ContractError):
             self.render(invalid)
 
+    def test_reference_project_link_is_scoped_to_warp_credits(self) -> None:
+        author = "FrgfA4ftfzTdfyyyr5f6tESD3"
+        project = "warp-migration-engine-luajit"
+        url = f"https://github.com/{author}/{project}"
+        text = self.template.read_text(encoding="utf-8")
+        rendered = self.render()
+        self.assertEqual(rendered.count(url), 2)
+        self.assertEqual(rendered.count("[#228](https://github.com/Example/Usque/issues/228)"), 2)
+        invalid = Path(self.temporary.name) / "invalid-credit.md"
+        for change in (
+            text.replace(url, url + "/other", 1),
+            text.replace("### WARP exit regions", "### Other changes"),
+            text.replace("/issues/228", "/issues/229", 1),
+            text.replace(f"@{author}", "@other", 1),
+            text + f"\n[{project}]({url})\n",
+        ):
+            invalid.write_text(change, encoding="utf-8")
+            with self.assertRaises(release_contract.ContractError):
+                self.render(invalid)
+
     def test_rejects_links_outside_the_official_repository(self) -> None:
         invalid = Path(self.temporary.name) / "external.md"
         invalid.write_text(
@@ -695,15 +715,15 @@ class ReleaseVersionContractTests(unittest.TestCase):
             "import 'en.dart';\nimport 'zh_cn.dart';\n", encoding="utf-8"
         )
         (self.root / "Cargo.toml").write_text(
-            '[workspace]\n[workspace.package]\nversion = "0.4.0"\n',
+            '[workspace]\n[workspace.package]\nversion = "0.4.1"\n',
             encoding="utf-8",
         )
         (self.root / "apps" / "usque_gui" / "pubspec.yaml").write_text(
-            "name: usque\nversion: 0.4.0+33\n", encoding="utf-8"
+            "name: usque\nversion: 0.4.1+34\n", encoding="utf-8"
         )
         for name in ("en.dart", "zh_cn.dart"):
             (self.locale_directory / name).write_text(
-                "const catalog = <String, String>{\n  'app_version': 'Usque 0.4.0',\n};\n",
+                "const catalog = <String, String>{\n  'app_version': 'Usque 0.4.1',\n};\n",
                 encoding="utf-8",
             )
         self.workflow_path = self.root / ".github" / "workflows" / "release.yml"
@@ -711,10 +731,10 @@ class ReleaseVersionContractTests(unittest.TestCase):
             "on:\n"
             "  push:\n"
             "    tags:\n"
-            '      - "v0.4.0"\n'
+            '      - "v0.4.1"\n'
             "env:\n"
-            "  RELEASE_TAG: v0.4.0\n"
-            '  ANDROID_VERSION_CODE: "33"\n',
+            "  RELEASE_TAG: v0.4.1\n"
+            '  ANDROID_VERSION_CODE: "34"\n',
             encoding="utf-8",
         )
 
@@ -722,17 +742,17 @@ class ReleaseVersionContractTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_accepts_consistent_release_version_surfaces(self) -> None:
-        release_contract.verify_release_version(self.root, "v0.4.0", 33)
+        release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
     def test_accepts_supplemental_feature_translations(self) -> None:
         (self.locale_directory / "network_quality.dart").write_text(
             "const quality = <String, String>{\n  'nq_range': 'Range',\n};\n",
             encoding="utf-8",
         )
-        release_contract.verify_release_version(self.root, "v0.4.0", 33)
+        release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
     def test_rejects_supplemental_version_overrides(self) -> None:
-        for version in ("0.4.0", "0.2.1"):
+        for version in ("0.4.1", "0.2.1"):
             with self.subTest(version=version):
                 (self.locale_directory / "network_quality.dart").write_text(
                     "const quality = <String, String>{\n"
@@ -741,16 +761,16 @@ class ReleaseVersionContractTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 with self.assertRaisesRegex(release_contract.ContractError, "network_quality.dart"):
-                    release_contract.verify_release_version(self.root, "v0.4.0", 33)
+                    release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
     def test_rejects_missing_or_duplicate_registered_locale_versions(self) -> None:
-        for entries in ("", "  'app_version': 'Usque 0.4.0',\n" * 2):
+        for entries in ("", "  'app_version': 'Usque 0.4.1',\n" * 2):
             with self.subTest(entries=entries):
                 (self.locale_directory / "en.dart").write_text(
                     "const catalog = <String, String>{\n" + entries + "};\n", encoding="utf-8"
                 )
                 with self.assertRaisesRegex(release_contract.ContractError, "en.dart"):
-                    release_contract.verify_release_version(self.root, "v0.4.0", 33)
+                    release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
     def test_rejects_inline_supplemental_version_overrides(self) -> None:
         for quote in ("'", '"'):
@@ -762,17 +782,17 @@ class ReleaseVersionContractTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 with self.assertRaisesRegex(release_contract.ContractError, "network_quality.dart"):
-                    release_contract.verify_release_version(self.root, "v0.4.0", 33)
+                    release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
     def test_rejects_missing_registered_locale(self) -> None:
         (self.locale_directory / "en.dart").unlink()
         with self.assertRaisesRegex(release_contract.ContractError, "en.dart"):
-            release_contract.verify_release_version(self.root, "v0.4.0", 33)
+            release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
     def test_rejects_missing_catalog_registry(self) -> None:
         (self.locale_directory / "catalogs.dart").unlink()
         with self.assertRaisesRegex(release_contract.ContractError, "catalogs.dart"):
-            release_contract.verify_release_version(self.root, "v0.4.0", 33)
+            release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
     def test_rejects_empty_duplicate_or_unsupported_catalog_imports(self) -> None:
         for imports in (
@@ -784,25 +804,25 @@ class ReleaseVersionContractTests(unittest.TestCase):
             with self.subTest(imports=imports):
                 (self.locale_directory / "catalogs.dart").write_text(imports, encoding="utf-8")
                 with self.assertRaises(release_contract.ContractError):
-                    release_contract.verify_release_version(self.root, "v0.4.0", 33)
+                    release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
     def test_rejects_cargo_or_flutter_version_drift(self) -> None:
+        (self.root / "Cargo.toml").write_text(
+            '[workspace]\n[workspace.package]\nversion = "0.4.2"\n',
+            encoding="utf-8",
+        )
+        with self.assertRaises(release_contract.ContractError):
+            release_contract.verify_release_version(self.root, "v0.4.1", 34)
+
         (self.root / "Cargo.toml").write_text(
             '[workspace]\n[workspace.package]\nversion = "0.4.1"\n',
             encoding="utf-8",
         )
-        with self.assertRaises(release_contract.ContractError):
-            release_contract.verify_release_version(self.root, "v0.4.0", 33)
-
-        (self.root / "Cargo.toml").write_text(
-            '[workspace]\n[workspace.package]\nversion = "0.4.0"\n',
-            encoding="utf-8",
-        )
         (self.root / "apps" / "usque_gui" / "pubspec.yaml").write_text(
-            "name: usque\nversion: 0.4.1+33\n", encoding="utf-8"
+            "name: usque\nversion: 0.4.2+34\n", encoding="utf-8"
         )
         with self.assertRaises(release_contract.ContractError):
-            release_contract.verify_release_version(self.root, "v0.4.0", 33)
+            release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
     def test_rejects_locale_or_workflow_version_drift(self) -> None:
         locale = self.root / "apps" / "usque_gui" / "lib" / "core" / "l10n" / "en.dart"
@@ -811,20 +831,20 @@ class ReleaseVersionContractTests(unittest.TestCase):
             encoding="utf-8",
         )
         with self.assertRaises(release_contract.ContractError):
-            release_contract.verify_release_version(self.root, "v0.4.0", 33)
+            release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
         locale.write_text(
-            "const catalog = <String, String>{\n  'app_version': 'Usque 0.4.0',\n};\n",
+            "const catalog = <String, String>{\n  'app_version': 'Usque 0.4.1',\n};\n",
             encoding="utf-8",
         )
         self.workflow_path.write_text(
             self.workflow_path.read_text(encoding="utf-8").replace(
-                "RELEASE_TAG: v0.4.0", "RELEASE_TAG: v0.4.1"
+                "RELEASE_TAG: v0.4.1", "RELEASE_TAG: v0.4.2"
             ),
             encoding="utf-8",
         )
         with self.assertRaises(release_contract.ContractError):
-            release_contract.verify_release_version(self.root, "v0.4.0", 33)
+            release_contract.verify_release_version(self.root, "v0.4.1", 34)
 
 
 if __name__ == "__main__":

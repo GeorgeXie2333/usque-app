@@ -1,0 +1,1 @@
+v0.4.1: Choose a WARP exit country, browse Proton VPN servers by city, and let VPN Gate switch servers automatically. Rule updates now support compressed downloads. Back up your data before upgrading.

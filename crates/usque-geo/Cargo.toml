@@ -9,7 +9,6 @@ repository.workspace = true
 
 [dependencies]
 bytes.workspace = true
-futures.workspace = true
 ipnet.workspace = true
 prost.workspace = true
 regex.workspace = true
@@ -18,11 +17,14 @@ sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+usque-http-body = { path = "../usque-http-body" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
+http.workspace = true
 proptest.workspace = true
 bytes.workspace = true
 tempfile.workspace = true

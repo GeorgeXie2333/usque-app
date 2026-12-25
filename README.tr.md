@@ -145,7 +145,7 @@ flowchart LR
 
 ## İndirme
 
-**v0.4.0** sürümü macOS'ta sistem genelinde VPN (TUN) desteğini açar, WARP uç nokta abonelikleri ve `config.json` içe/dışa aktarma ekler, Android uygulama başına VPN ve aranabilir yönlendirme listelerini (tür başına 4.096 kurala kadar) genişletir, VPN Gate UDP düğümleri ile tünel testi sıralaması ekler ve yükleme aktarım hızını artırır. Kurulu bir sürüm için sürüm notlarını ve ilgili etiketteki belgeleri takip edin.
+**v0.4.1** — WARP çıkış bölgesini seçin, Proton VPN sunucularını şehre göre inceleyin veya VPN Gate’in seçtiğiniz ülkede bir sunucu bulmasını sağlayın. Windows’ta uygulama bazında yönlendirme eklendi. Güncellemeden önce verilerinizi ve kimlik bilgilerinizi yedekleyin. Eski sürümler yeni ayarları okuyamaz.
 
 | Platform | Minimum sistem | Paket |
 | --- | --- | --- |

@@ -8,7 +8,7 @@ pub mod exit_probe;
 pub mod exit_region;
 pub mod failure;
 pub mod geo_rules;
-pub mod http_body;
+pub use usque_http_body as http_body;
 pub mod identity;
 pub mod l4;
 pub mod linux_release;

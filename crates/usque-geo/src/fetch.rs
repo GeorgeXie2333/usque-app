@@ -2,9 +2,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures::StreamExt;
 use reqwest::Client;
+use reqwest::header::ACCEPT_ENCODING;
 use reqwest::redirect::{Attempt, Policy};
+use usque_http_body::{AcceptEncoding, BodyError, BoundedBody};
 
 use crate::country::CountryCode;
 use crate::error::GeoError;
@@ -17,6 +18,7 @@ pub const ALLOWED_HOSTS: [&str; 3] = [
 
 const GEOIP_PATH_PREFIX: &str = "/gh/v2fly/geoip@";
 const GEOSITE_PATH_PREFIX: &str = "/gh/v2fly/domain-list-community@";
+const RULE_ENCODINGS: AcceptEncoding = AcceptEncoding::BrotliThenGzip;
 
 pub const MAX_GEOIP_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_GLOBAL_GEOIP_BYTES: usize = 32 * 1024 * 1024;
@@ -31,6 +33,7 @@ pub struct FetchedBody {
 }
 
 pub trait HttpFetch: Send + Sync {
+    /// Limit both wire and decoded sizes. Return decoded bytes for SHA-256 verification.
     fn get_capped(
         &self,
         url: &str,
@@ -54,15 +57,28 @@ impl ReqwestFetch {
 
     pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, GeoError> {
         Ok(Self {
-            client: builder.redirect(jsdelivr_redirect_policy()).build()?,
+            // Keep the wire limit effective even if Cargo enables automatic decoding.
+            client: builder
+                .no_gzip()
+                .no_brotli()
+                .no_deflate()
+                .no_zstd()
+                .redirect(jsdelivr_redirect_policy())
+                .build()?,
         })
     }
-}
 
-impl HttpFetch for ReqwestFetch {
-    async fn get_capped(&self, url: &str, max_bytes: usize) -> Result<FetchedBody, GeoError> {
-        let parsed = parse_allowed_url(url)?;
-        let response = self.client.get(parsed).send().await?;
+    fn request(&self, url: &str) -> Result<reqwest::RequestBuilder, GeoError> {
+        Ok(self
+            .client
+            .get(parse_allowed_url(url)?)
+            .header(ACCEPT_ENCODING, RULE_ENCODINGS.as_str()))
+    }
+
+    async fn read_response(
+        mut response: reqwest::Response,
+        max_bytes: usize,
+    ) -> Result<FetchedBody, GeoError> {
         let final_url = response.url().to_string();
         parse_allowed_url(&final_url)?;
         let status = response.status().as_u16();
@@ -72,16 +88,28 @@ impl HttpFetch for ReqwestFetch {
         {
             return Err(GeoError::PayloadTooLarge(max_bytes));
         }
-        let mut body = Vec::new();
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            extend_capped(&mut body, &chunk?, max_bytes)?;
+        let body_error = |error| match error {
+            BodyError::SizeLimit => GeoError::PayloadTooLarge(max_bytes),
+            BodyError::Encoding => GeoError::InvalidContentEncoding,
+        };
+        let mut body =
+            BoundedBody::new(response.headers(), RULE_ENCODINGS, max_bytes).map_err(body_error)?;
+        while let Some(chunk) = response.chunk().await? {
+            body.push(&chunk).await.map_err(body_error)?;
         }
+        let mut decoded = body.finish().map_err(body_error)?;
         Ok(FetchedBody {
             status,
             url: final_url,
-            body: Bytes::from(body),
+            body: Bytes::from(std::mem::take(&mut *decoded)),
         })
+    }
+}
+
+impl HttpFetch for ReqwestFetch {
+    async fn get_capped(&self, url: &str, max_bytes: usize) -> Result<FetchedBody, GeoError> {
+        let response = self.request(url)?.send().await?;
+        Self::read_response(response, max_bytes).await
     }
 }
 
@@ -176,18 +204,6 @@ fn allowlisted_host(host: &str) -> Result<(), GeoError> {
     }
 }
 
-pub(crate) fn extend_capped(
-    body: &mut Vec<u8>,
-    chunk: &[u8],
-    max_bytes: usize,
-) -> Result<(), GeoError> {
-    if body.len().saturating_add(chunk.len()) > max_bytes {
-        return Err(GeoError::PayloadTooLarge(max_bytes));
-    }
-    body.extend_from_slice(chunk);
-    Ok(())
-}
-
 pub(crate) async fn fetch_first_ok<F: HttpFetch>(
     fetch: &F,
     urls: impl IntoIterator<Item = String>,
@@ -220,10 +236,12 @@ async fn try_fetch_ok<F: HttpFetch>(
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
+    use reqwest::ResponseBuilderExt;
+    use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
 
     use super::{
-        ALLOWED_HOSTS, FetchedBody, HttpFetch, MAX_GEOIP_BYTES, extend_capped, fetch_first_ok,
-        geoip_dat_url, geoip_sha256_url, parse_allowed_url,
+        ALLOWED_HOSTS, FetchedBody, HttpFetch, ReqwestFetch, fetch_first_ok, geoip_dat_url,
+        geoip_sha256_url, parse_allowed_url,
     };
     use crate::country::CountryCode;
     use crate::error::GeoError;
@@ -280,13 +298,82 @@ mod tests {
         assert!(geoip_dat_url("evil.example", &cn).is_err());
     }
 
-    #[test]
-    fn aborts_when_the_body_exceeds_the_cap() {
-        let mut body = vec![0; MAX_GEOIP_BYTES];
-        assert!(matches!(
-            extend_capped(&mut body, &[0], MAX_GEOIP_BYTES),
-            Err(GeoError::PayloadTooLarge(MAX_GEOIP_BYTES))
-        ));
+    // Node zlib.brotliCompressSync and gzipSync of the checksum and data in tests/fixtures.
+    const BR_SUM: &[u8] = &[
+        27, 72, 0, 248, 197, 214, 102, 183, 36, 67, 218, 1, 40, 66, 139, 8, 191, 184, 180, 146, 4,
+        166, 56, 225, 16, 74, 17, 246, 80, 98, 205, 78, 119, 227, 232, 190, 247, 208, 14, 41, 39,
+        112, 185, 30, 113, 52, 154, 58, 13, 136, 218, 203, 22, 19, 80, 7, 239, 156, 245, 61, 254,
+        1,
+    ];
+    const GZIP_DAT: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 0, 10, 227, 82, 225, 98, 114, 246, 19, 226, 224, 98, 97, 100,
+        98, 102, 16, 144, 16, 18, 225, 18, 80, 96, 228, 221, 193, 128, 4, 4, 20, 0, 230, 163, 150,
+        16, 38, 0, 0, 0,
+    ];
+
+    fn response(url: &str, coding: &str, wire: &'static [u8]) -> reqwest::Response {
+        let chunks = wire.chunks(3).map(Ok::<_, std::io::Error>);
+        http::Response::builder()
+            .url(url.parse().unwrap())
+            .header(CONTENT_ENCODING, coding)
+            .body(reqwest::Body::wrap_stream(futures::stream::iter(chunks)))
+            .unwrap()
+            .into()
+    }
+
+    struct CompressedFetch(ReqwestFetch);
+
+    impl HttpFetch for CompressedFetch {
+        async fn get_capped(&self, url: &str, max_bytes: usize) -> Result<FetchedBody, GeoError> {
+            let request = self.0.request(url)?.build()?;
+            assert_eq!(request.headers()[ACCEPT_ENCODING], "br, gzip;q=0.8");
+            let reply = if url.ends_with(".sha256sum") {
+                response(url, "br", BR_SUM)
+            } else {
+                response(url, "gzip", GZIP_DAT)
+            };
+            ReqwestFetch::read_response(reply, max_bytes).await
+        }
+    }
+
+    #[tokio::test]
+    async fn verifies_and_caches_decoded_rules_from_compressed_responses() {
+        let dir = tempfile::tempdir().unwrap();
+        let fetch = CompressedFetch(ReqwestFetch::new().unwrap());
+        let downloader = crate::GeoDownloader::new(fetch, dir.path());
+        let cn = CountryCode::parse("CN").unwrap();
+        downloader.download_geoip(&cn).await.unwrap();
+        assert_eq!(
+            std::fs::read(crate::geoip_cache_path(dir.path(), &cn)).unwrap(),
+            include_bytes!("../tests/fixtures/geoip-cn.dat")
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_and_oversized_streams_before_verification() {
+        let url = "https://cdn.jsdelivr.net/gh/v2fly/geoip@release/cn.dat";
+        for (coding, wire) in [
+            ("br", &BR_SUM[..BR_SUM.len() - 1]),
+            ("gzip", &GZIP_DAT[..GZIP_DAT.len() - 1]),
+            ("gzip, br", GZIP_DAT),
+            ("deflate", GZIP_DAT),
+        ] {
+            assert!(matches!(
+                ReqwestFetch::read_response(response(url, coding, wire), 128).await,
+                Err(GeoError::InvalidContentEncoding)
+            ));
+        }
+        // No Content-Length. Check decoded, wire and uncompressed limits respectively.
+        for (coding, wire, cap) in [
+            ("br", BR_SUM, BR_SUM.len()),
+            ("gzip", GZIP_DAT, GZIP_DAT.len() - 1),
+            ("identity", GZIP_DAT, GZIP_DAT.len() - 1),
+        ] {
+            assert!(matches!(
+                ReqwestFetch::read_response(response(url, coding, wire), cap).await,
+                Err(GeoError::PayloadTooLarge(limit)) if limit == cap
+            ));
+        }
     }
 
     struct PoisonedFetch;

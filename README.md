@@ -145,7 +145,7 @@ flowchart LR
 
 ## Download
 
-Version **v0.4.0** enables system-wide VPN (TUN) on macOS, adds WARP endpoint subscriptions and `config.json` import/export, expands Android per-app VPN and searchable routing lists (up to 4,096 rules per kind), adds VPN Gate UDP nodes and tunnel-test sorting, and improves uplink throughput. For an installed version, follow its release notes and the documentation at its tag.
+**v0.4.1** — Choose a WARP exit region, browse Proton VPN servers by city, or let VPN Gate choose a server in your preferred country. Windows adds per-app routing. Back up your data and credentials before upgrading. Older versions cannot read the new settings.
 
 | Platform | Minimum system | Package |
 | --- | --- | --- |

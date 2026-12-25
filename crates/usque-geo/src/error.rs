@@ -27,6 +27,8 @@ pub enum GeoError {
     HttpStatus(u16),
     #[error("HTTP request failed: {0}")]
     Http(String),
+    #[error("unsupported or invalid HTTP content encoding")]
+    InvalidContentEncoding,
     #[error("checksum mismatch")]
     ChecksumMismatch,
     #[error("invalid checksum file")]

@@ -653,7 +653,7 @@ class MacOSPackageTests(unittest.TestCase):
                     macos_release,
                     "check_source",
                     side_effect=lambda candidate, *_: (
-                        events.append(f"check {label(candidate)}") or "usque-v0.4.0-macos-arm64.dmg"
+                        events.append(f"check {label(candidate)}") or "usque-v0.4.1-macos-arm64.dmg"
                     ),
                 ),
                 patch.object(
@@ -663,7 +663,7 @@ class MacOSPackageTests(unittest.TestCase):
                 ),
             ):
                 macos_release.create_image(
-                    app, "arm64", "v0.4.0", "33", root / "out", root / "kc", "id", "f" * 64
+                    app, "arm64", "v0.4.1", "34", root / "out", root / "kc", "id", "f" * 64
                 )
             self.assertEqual(
                 events,
@@ -679,7 +679,7 @@ class MacOSPackageTests(unittest.TestCase):
                     "identity image",
                 ],
             )
-            self.assertEqual((root / "out/usque-v0.4.0-macos-arm64.dmg").read_bytes(), b"image")
+            self.assertEqual((root / "out/usque-v0.4.1-macos-arm64.dmg").read_bytes(), b"image")
 
 
 if __name__ == "__main__":

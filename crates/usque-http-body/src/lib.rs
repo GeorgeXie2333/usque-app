@@ -3,7 +3,7 @@ mod brotli;
 
 use brotli::BrotliDecoder;
 use flate2::write::GzDecoder;
-use reqwest::header::{CONTENT_ENCODING, HeaderMap};
+use http::header::{CONTENT_ENCODING, HeaderMap};
 use std::io::{self, Write};
 use zeroize::Zeroizing;
 
@@ -204,7 +204,7 @@ mod tests {
 
     #[tokio::test]
     async fn wire_and_output_limits_are_independent_across_chunks() {
-        let limit = crate::vpngate::MAX_CONFIG_JSON_BYTES;
+        let limit = 256 * 1024;
         let original = vec![b'a'; limit];
         for (coding, compressed, tiny) in [
             ("GZip", gzip(&original), gzip(b"{}")),
@@ -235,7 +235,7 @@ mod tests {
         let wire = [
             27, 231, 253, 248, 37, 0, 42, 152, 195, 170, 1, 10, 188, 178, 30, 0,
         ];
-        let limit = crate::vpngate::MAX_INDEX_BYTES;
+        let limit = 64 * 1024;
         let original = b"configuration".repeat(5000);
         for chunk in [1, 5, wire.len()] {
             assert_eq!(*decode("br", &wire, limit, chunk).await.unwrap(), original);

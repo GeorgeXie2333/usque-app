@@ -5,8 +5,8 @@ record that the current checkout has been published. The authoritative
 executable contracts are [release.yml](../.github/workflows/release.yml) and
 [release_contract.py](../tool/release_contract.py).
 
-The checked-in application metadata and workflow still target `v0.4.0` /
-`0.4.0+33`. The [v0.4.0 tag](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.4.0)
+The checked-in application metadata and workflow target `v0.4.1` /
+`0.4.1+34`. The [v0.4.0 tag](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.4.0)
 is the baseline for the next stable release notes. Updating the template does
 not change the release target or authorize a new release.
 [v0.3.3](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.3) was
@@ -14,7 +14,7 @@ published as the stable Latest on 2026-10-26 (UTC) from
 `1d44597ddb6dee7fca6700c0442e0d3856eea31b` with 34 public assets.
 [v0.3.2](https://github.com/GeorgeXie2333/usque-app/releases/tag/v0.3.2) was
 published on 2026-10-17 from `02685ee399debf93731751f59b33cdfaef49dcdf`.
-See [Preparing v0.4.0](#preparing-v040). Published release tags must not
+See [Preparing v0.4.1](#preparing-v041). Published release tags must not
 be moved or reused. A stable tag must match the current main tip and its
 successful CI and CodeQL push runs. On promotion, those runs can verify
 completed dev checks for the same commit. Only the maintainer creates the tag.
@@ -31,6 +31,19 @@ This guide does not authorize moving or reusing a
 published tag; a subsequent release needs a separately reviewed version and
 workflow update and the existing approval gates. Static and compile-only
 checks are not evidence of a successful real-machine upgrade.
+
+## Preparing v0.4.1
+
+The 14 workspace packages use `0.4.1` and the 21 catalogs show Usque 0.4.1.
+Android universal/ARMv7/ARM64/x86_64 use 34000/34001/34002/34004. The MSI
+version is `0.4.199`, the Agent PE version is `0.4.199.0`, and macOS uses build
+34. Back up data before migrating to schema 31. See the
+[upgrade guide](INSTALLATION.md#configuration-compatibility-when-upgrading).
+
+Require successful candidate CI, CodeQL and the regular Build gate, followed
+by the main push checks. Verify the seven platform jobs, the second signing
+review for the six connectors, and all 51 staged files before approving
+publication. Keep symbols in `dist/flutter-symbols/0.4.1+34/<SHA>/`.
 
 ## Preparing v0.4.0
 
@@ -493,7 +506,9 @@ the GitHub Release body. Review it before creating a tag.
 
 The release renderer accepts only the version, official repository URL, and
 the three validated certificate fingerprints (Windows, macOS, Android) and the checked-in Linux Ed25519 public key as template values. It rejects missing
-or unknown template values and links outside this repository. This keeps the
+or unknown template values. Links must stay in this repository except for the
+exact reference project credited alongside issue #228 in the English and
+Chinese WARP exit region highlights. This keeps the
 published body free of community-group links, sponsorships, advertisements,
 affiliate links, and referral codes. The release gate runs the release-note
 tests before signing. The publish job renders the checked-in template again

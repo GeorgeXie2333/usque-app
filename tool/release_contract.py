@@ -313,10 +313,33 @@ def render_release_notes(
     rendered = RELEASE_TEMPLATE_TOKEN_PATTERN.sub(
         lambda match: replacements[match.group(1)], template_text
     )
+    # Only the two WARP credits may link to the reference implementation.
+    project = "warp-migration-engine-luajit"
+    author = "FrgfA4ftfzTdfyyyr5f6tESD3"
+    credit_link = f"[{project}](https://github.com/{author}/{project})"
+    issue_link = f"[#228]({repository_url}/issues/228)"
+    checked_lines = []
+    heading = ""
+    credited = set()
+    for line in rendered.splitlines():
+        if line.startswith("#"):
+            heading = line
+        if (
+            heading in {"### WARP exit regions", "### WARP 出口地区"}
+            and heading not in credited
+            and line.startswith("🙏 ")
+            and f"@{author}" in line
+            and issue_link in line
+            and credit_link in line
+            and f"!{credit_link}" not in line
+        ):
+            credited.add(heading)
+            line = line.replace(credit_link, "", 1)
+        checked_lines.append(line)
     external_urls = sorted(
         {
             url
-            for url in HTTP_URL_PATTERN.findall(rendered)
+            for url in HTTP_URL_PATTERN.findall("\n".join(checked_lines))
             if url != repository_url and not url.startswith(f"{repository_url}/")
         }
     )

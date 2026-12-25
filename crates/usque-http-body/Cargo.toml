@@ -1,0 +1,22 @@
+[package]
+name = "usque-http-body"
+description = "Bounded HTTP response decoding for Usque downloads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+brotli-decompressor.workspace = true
+flate2.workspace = true
+http.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

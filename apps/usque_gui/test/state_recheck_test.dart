@@ -26,7 +26,7 @@ class RecheckEngine extends EventEngineClient implements TunnelHostClient {
 void prepareUpdate(AppController app) {
   app.updateResult = const UpdateCheckResult(
     available: true,
-    version: 'v0.4.1',
+    version: 'v0.4.2',
     package: UpdatePackage(
       name: 'test-only.msi',
       downloadUrl: 'https://example.invalid/test-only.msi',
@@ -157,7 +157,7 @@ void main() {
     app.snapshot = const EngineSnapshot(phase: ConnectionPhase.connected);
     app.updateResult = const UpdateCheckResult(
       available: true,
-      version: "v0.4.1",
+      version: "v0.4.2",
       package: UpdatePackage(
         name: "test-only.apk",
         downloadUrl: "https://example.invalid/test-only.apk",

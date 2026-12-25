@@ -120,7 +120,7 @@ mod tests {
         ];
         let mut decoder = BrotliDecoder::new(LimitedOutput {
             bytes: Zeroizing::new(Vec::new()),
-            limit: crate::vpngate::MAX_INDEX_BYTES,
+            limit: 64 * 1024,
         });
         assert_eq!(decoder.push(&wire).await, Err(BodyError::SizeLimit));
         assert!(decoder.state.alloc_u8.rejected);

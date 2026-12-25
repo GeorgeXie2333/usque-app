@@ -131,9 +131,14 @@ and corrupt GeoSite when present, prevent applying or starting the configuration
 CN uses the upstream checksummed `cn.dat`. Other countries are extracted from
 the checksummed `geoip.dat` aggregate, cached once and rechecked against its
 upstream SHA-256 before reuse. Only the requested country is written into its
-country cache. Downloads retain the HTTPS/source allowlist, atomic replacement
-and last-good-cache behavior, with an 8 MiB country limit and a 32 MiB aggregate
-limit. A failed download leaves existing country data intact.
+country cache. Downloads use allowlisted HTTPS sources and replace the cache
+atomically. A failed download leaves existing country data intact.
+
+GeoIP, GeoSite (including Ads) and checksum downloads automatically accept
+Brotli (preferred), gzip or uncompressed responses. Usque verifies SHA-256
+against the decoded rule bytes. Size limits apply separately to the transferred
+and decoded data, with 8 MiB for a single country, 32 MiB for the GeoIP
+aggregate, 16 MiB for GeoSite and 8 KiB for each checksum file.
 
 ## Ads
 
@@ -264,8 +269,13 @@ DNS 路由提示同时绑定网络代次与规则版本，旧查询在版本切�
 启用需要有效 GeoIP，GeoSite 国家域名分类为可选；没有域名分类时，仍可按 IP 目标
 匹配国家，域名目标及未匹配的地址沿用隧道路由。缺少或损坏的 GeoIP，以及已存在但损坏的 GeoSite
 会阻止应用设置或连接。CN 使用带校验的 `cn.dat`，其他国家从带 SHA-256 校验的 `geoip.dat`
-总库提取；总库共用缓存，每次复用前重新对照上游校验值。单国上限 8 MiB，总库上限 32 MiB，
-保留 HTTPS、来源白名单、原子替换和下载失败保留旧数据的保护。
+总库提取。总库共用缓存，每次复用前重新对照上游校验值。下载仅使用白名单内的 HTTPS 来源，
+验证成功后原子替换缓存，下载失败时保留旧数据。
+
+下载 GeoIP、GeoSite（含广告拦截规则）和校验文件时，应用自动协商压缩格式，优先使用
+Brotli，也支持 gzip 和未压缩响应。应用对解压后的规则数据进行 SHA-256 校验。
+传输和解压后的数据分别受相同的大小限制。单国 GeoIP 上限为 8 MiB，GeoIP 总库为
+32 MiB，GeoSite 为 16 MiB，每个校验文件为 8 KiB。
 
 **高级网络设置 → 路由与保护 → 允许访问局域网** 对所有输出生效：VPN/TUN、HTTP 转发及 CONNECT
 （包括 Windows、Linux 与 macOS 桌面系统代理）、SOCKS5 TCP/UDP；UDP 仍受所选数据平面能力限制。

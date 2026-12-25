@@ -3064,7 +3064,7 @@ dependencies = [
 
 [[package]]
 name = "usque-agent"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3092,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "usque-android"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3115,11 +3115,10 @@ dependencies = [
 
 [[package]]
 name = "usque-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
- "brotli-decompressor",
  "bytes",
  "flate2",
  "futures",
@@ -3142,6 +3141,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "usque-geo",
+ "usque-http-body",
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "usque-engine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3185,10 +3185,11 @@ dependencies = [
 
 [[package]]
 name = "usque-geo"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "futures",
+ "http",
  "ipnet",
  "proptest",
  "prost",
@@ -3198,12 +3199,26 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "usque-http-body",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
+name = "usque-http-body"
+version = "0.4.1"
+dependencies = [
+ "brotli-decompressor",
+ "flate2",
+ "futures",
+ "http",
+ "proptest",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "usque-ipc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "libc",
@@ -3216,7 +3231,7 @@ dependencies = [
 
 [[package]]
 name = "usque-macos-runtime"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3236,7 +3251,7 @@ dependencies = [
 
 [[package]]
 name = "usque-openvpn"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "cmake",
@@ -3247,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "usque-platform"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "core-foundation",
@@ -3267,7 +3282,7 @@ dependencies = [
 
 [[package]]
 name = "usque-protocol"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "proptest",
@@ -3278,7 +3293,7 @@ dependencies = [
 
 [[package]]
 name = "usque-transport"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3329,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "usque-uninstall"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "cc",
  "serde_json",
@@ -3341,7 +3356,7 @@ dependencies = [
 
 [[package]]
 name = "usque-update"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
  "libc",
