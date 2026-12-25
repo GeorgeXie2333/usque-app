@@ -2,7 +2,9 @@
 
 import argparse
 import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -13,8 +15,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CACHE = HERE / ".build"
 COMMIT = "95a2e917c062e198555acd6c3f541636cbf0010a"  # cloudflared 2026.12.1
-TOOLCHAIN = "go1.27.4"
+TOOLCHAIN = "go1.27.5"
+SCANNER = "golang.org/x/vuln/cmd/govulncheck@v1.11.0"
 PACKAGE = "./cmd/usque-cloudflared"
+NOTICES = HERE.parents[1] / "apps/usque_gui/assets/licenses/cloudflared.txt"
 INPUTS = {
     "cloudflared.tar.gz": (
         f"https://codeload.github.com/cloudflare/cloudflared/tar.gz/{COMMIT}",
@@ -210,9 +214,98 @@ def adapt(root: Path) -> None:
     )
 
 
+def linked_packages(root: Path, env: dict[str, str]):
+    """Yield each module name, module directory and package directory in the six executables."""
+    command = ["go", "list", "-mod=readonly", "-deps", "-json=Dir,Standard,Module", PACKAGE]
+    decoder = json.JSONDecoder()
+    for os_name in ("linux", "windows", "darwin"):
+        for arch in ("amd64", "arm64"):
+            output = subprocess.run(  # noqa: S603 - fixed arguments and constant targets
+                command,
+                cwd=root,
+                env={**env, "GOOS": os_name, "GOARCH": arch},
+                check=True,
+                stdout=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            ).stdout.rstrip()
+            position = 0
+            while position < len(output):
+                package, end = decoder.raw_decode(output, position)
+                position = end + 1
+                if package.get("Standard"):
+                    continue
+                module = package["Module"]
+                # Name the source that was compiled, which a replacement can change.
+                module = module.get("Replace", module)
+                name = f"{module['Path']} {module.get('Version', '')}"
+                if module.get("Main"):
+                    name = "cloudflared 2026.12.1"
+                yield name, Path(module["Dir"]), Path(package["Dir"])
+
+
+def notices(root: Path, env: dict[str, str]) -> str:
+    """Collect the license of everything linked into any of the six executables."""
+    texts: dict[str, set[str]] = {}
+    names: set[str] = set()
+    for name, base, directory in linked_packages(root, env):
+        names.add(name)
+        # A package can have its own license below the one of its module.
+        while True:
+            for path in sorted(directory.iterdir()):
+                if re.match(r"(licen[cs]e|copying|notice)\b", path.name, re.I) and path.is_file():
+                    text = path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+                    texts.setdefault(text, set()).add(name)
+            if directory == base:
+                break
+            directory = directory.parent
+    unlicensed = names.difference(*texts.values())
+    if unlicensed:
+        raise ValueError(f"no license file: {sorted(unlicensed)}")
+    # The Go runtime and standard library are linked in as well.
+    goroot = subprocess.run(
+        ["go", "env", "GOROOT"],  # noqa: S607 - the same compiler that builds the connector
+        cwd=root,
+        env=env,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+    text = (Path(goroot) / "LICENSE").read_text(encoding="utf-8").strip()
+    texts.setdefault(text, set()).add(f"Go {TOOLCHAIN.removeprefix('go')}")
+    parts = [
+        "Usque's Cloudflare Tunnel connector is a modified build of cloudflared.\n"
+        "It is a separate download and is not made or endorsed by Cloudflare.\n"
+        f"Source: https://github.com/cloudflare/cloudflared/tree/{COMMIT}\n"
+        "Changes: https://github.com/GeorgeXie2333/usque-app/tree/main/companions/cloudflared\n\n"
+        f"It contains the Mozilla CA certificates from {INPUTS['roots.pem'][0]}\n"
+        "under the Mozilla Public License 2.0, https://www.mozilla.org/MPL/2.0/."
+    ]
+    sections = sorted((sorted(users), text) for text, users in texts.items())
+    parts.extend("\n".join(users) + "\n\n" + text for users, text in sections)
+    lines = ("\n\n" + "-" * 72 + "\n\n").join(parts).splitlines()
+    return "\n".join(line.rstrip() for line in lines) + "\n"
+
+
+def audit(root: Path, env: dict[str, str]) -> None:
+    """Fail when a known vulnerable function is linked into the connector."""
+    tools = root / ".tools"
+    image = tools / "connector"
+    # The scanner runs here, whatever GOOS and GOARCH select for the connector.
+    host = {name: value for name, value in env.items() if name not in ("GOOS", "GOARCH")}
+    # Fixed arguments. The Go checksum database verifies the pinned scanner.
+    for command, environment in (
+        (["go", "install", SCANNER], {**host, "GOBIN": str(tools)}),
+        # Unlike the shipped build, keep the symbol table that the scanner reads.
+        (["go", "build", "-mod=readonly", "-trimpath", "-o", str(image), PACKAGE], env),
+        ([str(tools / "govulncheck"), "-mode=binary", str(image)], host),
+    ):
+        subprocess.run(command, cwd=root, env=environment, check=True)  # noqa: S603
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("build", "test", "vet", "fuzz"))
+    parser.add_argument("action", choices=("build", "test", "vet", "fuzz", "notices", "audit"))
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--race", action="store_true")
@@ -233,8 +326,18 @@ def main() -> None:
         parser.error("--race only applies to test")
     with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
         root = stage(Path(tmp), args.offline)
+        if args.action == "notices":
+            output = args.output or NOTICES
+            output.write_text(notices(root, env), encoding="utf-8", newline="\n")
+            return
+        if args.action == "audit":
+            audit(root, env)
+            return
         action = "test" if args.action == "fuzz" else args.action
         flags = ["go", action, "-mod=readonly", "-trimpath", "-buildvcs=false"]
+        if args.action == "build":
+            # Symbols and DWARF are a third of the download. Panics keep function names.
+            flags.append("-ldflags=-s -w")
         if args.action == "fuzz":
             flags.extend(["-run=^$", "-fuzz=FuzzWire", "-fuzztime=10s", "-parallel=2"])
         if args.action == "build":

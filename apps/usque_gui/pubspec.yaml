@@ -34,6 +34,7 @@ flutter:
     - assets/licenses/x25519-dalek.txt
     - assets/licenses/wgcf.txt
     - assets/licenses/proton-srp.txt
+    - assets/licenses/cloudflared.txt
     - assets/icons/openvpn.svg
     - assets/icons/wireguard.svg
     - assets/icons/warp-wireguard.svg

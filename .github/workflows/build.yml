@@ -242,6 +242,30 @@ jobs:
         shell: pwsh
         run: ./tool/build_windows_rust_release.ps1 -Variant "${{ matrix.variant }}" -CargoAction test
 
+      - name: Install Go for the Cloudflare Tunnel connector
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Build the connector and check that it starts
+        shell: pwsh
+        run: |
+          $connector = Join-Path $env:RUNNER_TEMP "connector.exe"
+          python companions/cloudflared/build.py build --output $connector
+          if ($LASTEXITCODE -ne 0) { throw "Connector build failed." }
+          python companions/cloudflared/check.py $connector
+          if ($LASTEXITCODE -ne 0) { throw "The connector did not start." }
+
+      - name: Start the connector inside the Engine sandbox
+        if: matrix.variant == 'x64-v2'
+        shell: pwsh
+        env:
+          USQUE_TUNNEL_HOST_IMAGE: ${{ runner.temp }}/connector.exe
+        run: |
+          ./tool/build_windows_rust_release.ps1 -Variant "${{ matrix.variant }}" -CargoAction test `
+            -IgnoredTest tunnel_host::component::tests::a_real_connector_starts_inside_the_platform_sandbox
+
       - name: Build Windows engine and Agent through pinned helper
         shell: pwsh
         run: ./tool/build_windows_rust_release.ps1 -Variant "${{ matrix.variant }}"

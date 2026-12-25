@@ -64,12 +64,25 @@ jobs:
         timeout-minutes: 3
         run: bash tool/sign_macos_release.sh "$ARCH" fixture fixture-probe
       - run: bash tool/build_macos_release_app.sh "$ARCH"
+      - name: Install Go for the Cloudflare Tunnel connector
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build the Cloudflare Tunnel connector
+        run: python3 companions/cloudflared/build.py build --output "$RUNNER_TEMP/connector"
       - name: Exercise signing and verify the native DMG without release credentials
         timeout-minutes: 10
         run: |
           set -euo pipefail
           version=$(sed -nE 's/^version: ([^+]+)\+[0-9]+$/\1/p' apps/usque_gui/pubspec.yaml)
           bash tool/sign_macos_release.sh "$ARCH" "v$version" fixture
+
+  connector:
+    name: Cloudflare Tunnel connector
+    needs: promotion
+    if: *run-ci
+    uses: ./.github/workflows/tunnel-host.yml
 
   linux:
     name: Linux desktop and six package contracts
@@ -629,6 +642,7 @@ jobs:
       - macos-package
       - windows-installer-authoring
       - linux
+      - connector
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -648,6 +662,7 @@ jobs:
           MACOS_PACKAGE: ${{ needs.macos-package.result }}
           WINDOWS_AUTHORING: ${{ needs.windows-installer-authoring.result }}
           LINUX: ${{ needs.linux.result }}
+          CONNECTOR: ${{ needs.connector.result }}
         run: |
           set -euo pipefail
           expected=success
@@ -667,6 +682,7 @@ jobs:
             "$RELEASE_CONTRACT" \
             "$MACOS_PACKAGE" \
             "$LINUX" \
+            "$CONNECTOR" \
             "$WINDOWS_AUTHORING"; do
             test "$result" = "$expected"
           done

@@ -7,6 +7,9 @@ param(
     # Optional scoped iteration; omission retains the complete documented gates.
     [ValidatePattern('^usque-[a-z0-9-]+$')]
     [string]$Package,
+    # Run one ignored library test by its exact name, reusing the workspace test build.
+    [ValidatePattern('^[a-z0-9_]+(::[a-z0-9_]+)+$')]
+    [string]$IgnoredTest,
     # Matched release A/B measurement; shipped builds retain the default feature.
     [switch]$DisableWireGuard
 )
@@ -15,6 +18,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 if ($DisableWireGuard -and $CargoAction -ne "build") {
     throw "DisableWireGuard is only supported for compile-only release builds."
+}
+if ($IgnoredTest -and ($CargoAction -ne "test" -or $Package)) {
+    throw "IgnoredTest needs CargoAction test and no Package."
 }
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -257,9 +263,22 @@ try {
     if ($DisableWireGuard) {
         $cargoArguments += "--no-default-features"
     }
-    & cargo @cargoArguments
+    if ($IgnoredTest) {
+        $cargoArguments = @(
+            "test", "--locked", "--workspace", "--lib", $IgnoredTest,
+            "--", "--ignored", "--exact", "--color=never"
+        )
+        & cargo @cargoArguments | Tee-Object -Variable cargoOutput
+    }
+    else {
+        & cargo @cargoArguments
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Windows Cargo $CargoAction failed with exit code $LASTEXITCODE."
+    }
+    # Cargo also succeeds when the name matches nothing.
+    if ($IgnoredTest -and $cargoOutput -notcontains "test $IgnoredTest ... ok") {
+        throw "The requested test did not run: $IgnoredTest"
     }
 }
 finally {

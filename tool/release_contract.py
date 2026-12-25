@@ -2,11 +2,9 @@
 """Fail-closed signed-artifact manifest contract for Usque releases.
 
 Tunnel Host validation is opt-in and offline. The protected release workflow
-still stages and publishes the existing 16 installers and packages only.
-The manual cross-build has no signing credentials or upload step. Before
-official distribution, the protected native jobs must sign and verify Windows
-and macOS images, followed by approved Ed25519 header signing and a revised
-staging, SBOM, attestation and publication allowlist for all six bundles.
+opts in: it stages and publishes 16 installers and packages plus six Tunnel Host
+packages. The native jobs sign and verify the Windows and macOS images first. A
+separately approved job then signs the six headers with the Linux release key.
 """
 
 from __future__ import annotations
@@ -158,6 +156,8 @@ def verify_tunnel_set(directory: Path, expected: dict[str, tuple[str, str]]) -> 
         for p in directory.iterdir()
         if p.suffix.lower() == ".utb" or p.name.lower().startswith("usque-tunnel-host-")
     }
+    # Staging writes one SBOM beside each package. Every other sidecar is rejected.
+    actual -= {f"{name}.spdx.json" for name in names}
     if actual != names:
         raise ContractError("Tunnel Host packages differ from the exact candidate set")
     for name in sorted(names):

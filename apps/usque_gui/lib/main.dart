@@ -52,6 +52,11 @@ void main() {
       'Proton go-srp algorithm and interoperability vectors',
     ], await rootBundle.loadString('assets/licenses/proton-srp.txt'));
   });
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(const [
+      'Cloudflare Tunnel connector (cloudflared)',
+    ], await rootBundle.loadString('assets/licenses/cloudflared.txt'));
+  });
   // Desktop runners leave the caption content to Flutter.
   if (!kIsWeb && (Platform.isWindows || Platform.isMacOS)) {
     WindowFrame.instance.enable();

@@ -9,13 +9,16 @@ configuration loader, system DNS discovery, ICMP forwarding or management API.
 
 ## Build and test
 
-Use Python 3.10+ and Go 1.27.4. From the workspace root run
+Use Python 3.10+ and Go 1.27.5. From the workspace root run
 
 ```sh
 python companions/cloudflared/build.py test
 python companions/cloudflared/build.py fuzz
 python companions/cloudflared/build.py vet
 python companions/cloudflared/build.py build
+python companions/cloudflared/build.py audit
+python companions/cloudflared/build.py notices
+python companions/cloudflared/check.py companions/cloudflared/.build/usque-cloudflared
 python -m unittest discover -s companions/cloudflared -p 'test_*.py'
 ```
 
@@ -28,6 +31,21 @@ and supply `--output` for the destination. Subsequent invocations can use
 `test --race` additionally needs a suitable C compiler. The default binary
 lands in `companions/cloudflared/.build/`. Local outputs are unsigned.
 
+`notices` rewrites the [license text](../../apps/usque_gui/assets/licenses/cloudflared.txt)
+the app shows for the Go modules in all six targets. Run it after changing the
+source pin or toolchain. CI rejects a stale copy. `audit` runs the pinned
+[govulncheck](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck) on a build
+for `GOOS` and `GOARCH`, and fails when a known vulnerable function is linked in.
+It downloads the scanner and the Go vulnerability database. `check.py` starts a connector
+built for the current machine and waits for its ready event. It uses no
+credentials or network. To start the same connector inside the Engine's
+sandbox, run:
+
+```sh
+USQUE_TUNNEL_HOST_IMAGE="$PWD/companions/cloudflared/.build/usque-cloudflared" \
+  cargo test --locked -p usque-engine --lib a_real_connector_starts -- --ignored
+```
+
 Tests simulate both sides of a private pipe. They exercise the real pinned
 supervisor through its first TLS or QUIC flight, remote configuration
 validation and local relay behavior. They do not register a tunnel, modify
@@ -38,13 +56,14 @@ a VPN, or establish real network compatibility.
 Use the platform-signed image for platforms requiring a code signature.
 `bundle.py manifest IMAGE` creates a canonical header for that exact image
 using the workspace version and the executable's target architecture.
-An authorized external release process supplies a raw 64-byte Ed25519
-signature over the header bytes. The tool cannot produce signatures.
+The [release workflow](../../docs/RELEASE.md#artifact-flow) supplies a raw
+64-byte Ed25519 signature over the header bytes. The tool cannot produce signatures.
 
 ```sh
 python companions/cloudflared/bundle.py manifest IMAGE
 python companions/cloudflared/bundle.py bundle IMAGE --manifest HEADER --signature SIGNATURE
 python companions/cloudflared/bundle.py verify PACKAGE.utb
+python companions/cloudflared/bundle.py extract PACKAGE.utb --output IMAGE
 ```
 
 Manifest creation and assembly accept `--output` and refuse to overwrite

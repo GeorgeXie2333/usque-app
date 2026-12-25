@@ -85,6 +85,33 @@ jobs:
           cargo test --workspace --all-targets --locked
           cargo build --release --locked --target "${{ matrix.rust_target }}" -p usque-engine -p usque-agent -p usque-update
 
+      - name: Install Go for the Cloudflare Tunnel connector
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Build the connector and start it inside the Engine sandbox
+        run: |
+          set -euo pipefail
+          connector="$RUNNER_TEMP/connector/usque-connector-linux-${{ matrix.architecture }}"
+          mkdir "$RUNNER_TEMP/connector"
+          python3 companions/cloudflared/build.py build --output "$connector"
+          test_name=tunnel_host::component::tests::a_real_connector_starts_inside_the_platform_sandbox
+          USQUE_TUNNEL_HOST_IMAGE="$connector" \
+            cargo test --workspace --lib --locked "$test_name" -- --ignored --exact --color=never |
+            tee "$RUNNER_TEMP/connector-test.txt"
+          grep -Fx "test $test_name ... ok" "$RUNNER_TEMP/connector-test.txt"
+
+      - name: Keep the connector for the job that signs all six package headers
+        if: ${{ inputs.release }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: usque-connector-linux-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/connector
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Build real desktop and separate debug preview
         working-directory: apps/usque_gui
         run: |

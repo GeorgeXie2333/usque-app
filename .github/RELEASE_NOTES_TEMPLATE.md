@@ -41,7 +41,7 @@ Choose where WARP traffic exits, switch to a Proton VPN server by city, or let V
 🧩 **IPv4-only WARP** is now available in Advanced network settings. Dual stack remains the default, and direct rules and chain exits keep their own settings.<br>
 🏢 **Experimental Zero Trust private routing** lets each account specify private network ranges and send DNS queries for selected domains to private resolvers.<br>
 🔗 **Incoming WARP-to-WARP connections** can be enabled separately on each receiving device for the selected Zero Trust account. They’re off by default.<br>
-🖥️ **Cloudflare Tunnel configuration preview** lets desktop users prepare website and private network configurations. Starting a tunnel requires a matching signed connector, unavailable in this release.<br>
+🖥️ **Experimental Cloudflare Tunnel hosting** lets desktop users share a website or private network through their own Cloudflare account. Download the signed connector in Settings before the first start.<br>
 🔐 **Optional hybrid-only TLS** requires MASQUE connections to negotiate X25519MLKEM768 and stops the connection if the peer only supports classical key exchange.<br>
 🔑 **Experimental P-384 device keys** are available for new registrations and survive `config.json` import and export. P-256 remains the default and existing keys stay unchanged.
 
@@ -123,7 +123,7 @@ Choose where WARP traffic exits, switch to a Proton VPN server by city, or let V
 🧩 <strong>高级网络设置新增 WARP 仅 IPv4 出口</strong>。默认仍为双栈，直连规则和链式出口继续使用各自的设置。<br>
 🏢 <strong>实验性 Zero Trust 私网分流</strong>支持按账号指定私网网段，并将指定域名的查询交给私有 DNS 服务器。<br>
 🔗 <strong>新增 WARP 到 WARP 的 Mesh 入站连接</strong>，默认关闭，需要在每台接收设备上为相应的 Zero Trust 账号单独开启。<br>
-🖥️ <strong>桌面端新增 Cloudflare Tunnel 配置预览</strong>，可预先保存网站和私网共享配置。本版未提供配套的签名连接器，暂时无法启动共享。<br>
+🖥️ <strong>桌面端新增实验性 Cloudflare Tunnel 共享</strong>，可通过自己的 Cloudflare 账号共享网站或私网。首次启动前，需在设置中下载签名连接器。<br>
 🔐 <strong>MASQUE 可选强制混合密钥交换</strong>，开启后必须协商出 X25519MLKEM768。若对端仅支持传统密钥交换，连接将终止。<br>
 🔑 <strong>新增实验性 P-384 设备密钥</strong>，注册时可选，导入和导出 `config.json` 时会保留原密钥。默认仍使用 P-256，升级不会替换已有密钥。
 
@@ -186,7 +186,7 @@ Choose where WARP traffic exits, switch to a Proton VPN server by city, or let V
 | ![Android](https://github.com/{{repository}}/blob/{{release_tag}}/docs/assets/release/android.svg?raw=true)<br>**Android 8.0+ (API 26)**<br><sub>Android TV supported</sub> | [![APK ARMv8 (arm64-v8a)](https://github.com/{{repository}}/blob/{{release_tag}}/docs/assets/release/android-arm64-v8a.svg?raw=true)](https://github.com/{{repository}}/releases/download/{{release_tag}}/usque-{{release_tag}}-android-arm64-v8a.apk) [![APK x64 (x86_64)](https://github.com/{{repository}}/blob/{{release_tag}}/docs/assets/release/android-x86_64.svg?raw=true)](https://github.com/{{repository}}/releases/download/{{release_tag}}/usque-{{release_tag}}-android-x86_64.apk)<br>[![APK ARMv7 (armeabi-v7a)](https://github.com/{{repository}}/blob/{{release_tag}}/docs/assets/release/android-armeabi-v7a.svg?raw=true)](https://github.com/{{repository}}/releases/download/{{release_tag}}/usque-{{release_tag}}-android-armeabi-v7a.apk) [![APK Universal](https://github.com/{{repository}}/blob/{{release_tag}}/docs/assets/release/android-universal.svg?raw=true)](https://github.com/{{repository}}/releases/download/{{release_tag}}/usque-{{release_tag}}-android-universal.apk) |
 
 > [!TIP]
-> Download packages only from this release. Use the **EXE** on Windows. The MSI packages are for in-app updates. On Android, choose **Universal** if you’re unsure which APK to use.
+> Download packages only from this release. Use the **EXE** on Windows. The MSI packages are for in-app updates, and the app downloads the `.utb` Tunnel connectors itself. On Android, choose **Universal** if you’re unsure which APK to use.
 
 <details>
 <summary>Connection behavior and privacy</summary>

@@ -14,9 +14,11 @@ import macos_dmg
 from macos_package import (
     ARCHITECTURES,
     DMG_FORMAT,
+    IDENTIFIER,
     artifact_name,
     digest,
     inspect_bundle,
+    inspect_macho,
     macho_files,
     run,
     sign_app,
@@ -32,6 +34,25 @@ def verify_signature(path: Path, fingerprint: str) -> None:
         run(["codesign", "--display", f"--extract-certificates={prefix}", path])
         if digest(Path(directory) / "cert0") != fingerprint:
             raise ValueError(f"Incorrect macOS signing certificate on {path.name}")
+
+
+def sign_connector(
+    connector: Path, arch: str, output: Path, keychain: Path, identity: str, fingerprint: str
+) -> Path:
+    """Sign the Cloudflare Tunnel connector, a separate download the Engine starts itself."""
+    inspect_macho(connector, arch)
+    output.mkdir(parents=True, exist_ok=True)
+    signed = output / f"usque-connector-macos-{arch}"
+    with tempfile.TemporaryDirectory(dir=output) as directory:
+        candidate = Path(directory) / signed.name
+        shutil.copy2(connector, candidate)
+        command = ["codesign", "--force", "--sign", identity, "--timestamp=none"]
+        command += ["--keychain", keychain, "--options", "runtime"]
+        run([*command, "--identifier", IDENTIFIER + ".tunnel-host", candidate])
+        verify_signature(candidate, fingerprint)
+        inspect_macho(candidate, arch)
+        candidate.replace(signed)
+    return signed
 
 
 def check_source(app: Path, arch: str, tag: str, build_number: str) -> str:
@@ -95,6 +116,7 @@ def create_image(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, type=Path)
+    parser.add_argument("--connector", required=True, type=Path)
     parser.add_argument("--arch", required=True, choices=ARCHITECTURES)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--build-number", required=True)
@@ -104,6 +126,14 @@ if __name__ == "__main__":
     parser.add_argument("--fingerprint", required=True)
     args = parser.parse_args()
     try:
+        sign_connector(
+            args.connector,
+            args.arch,
+            args.output,
+            args.keychain,
+            args.identity,
+            args.fingerprint,
+        )
         create_image(
             args.app,
             args.arch,

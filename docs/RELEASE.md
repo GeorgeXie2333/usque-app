@@ -54,7 +54,8 @@ python tool/release_contract.py verify-version --root . --tag v0.4.0 --android-v
 Require exact-candidate CI, Build and CodeQL and then `main` push CI and
 CodeQL (which can reuse verified `dev` checks for the same commit). Publish a
 non-draft stable Latest release with 16 packages and 38 public assets (39 staged
-files including the two internal Linux ELF reports). Reuse the attested Windows
+files including the two internal Linux ELF reports). Later releases add six
+connector packages; see [Artifact flow](#artifact-flow). Reuse the attested Windows
 engine producer when its inputs match, retain both engine restore receipts, PDBs
 and the three Flutter symbol archives under `dist/flutter-symbols/0.4.0+33/<SHA>/`,
 batch the seven-job `release-signing` review, and keep `release-publish` as a
@@ -328,7 +329,7 @@ dependencies of publication.
 
 ### Batch the signing review
 
-For the next tag, wait until **all seven** signing
+For the next tag, wait until **all seven** platform signing
 jobs (Windows x64-v2/ARM64, macOS arm64/x86_64, Linux amd64/arm64 and Android) are awaiting review, then
 approve `release-signing` together. Do not approve the first arriving job and
 then repeatedly approve later platforms. The release-gate summary supplies a
@@ -352,6 +353,14 @@ It expects seven distinct approved deployments for the same candidate. A changed
 snapshot, uncertain response, timeout or partial approval must be inspected in
 GitHub; do not automatically retry or approve the remaining jobs one by one.
 Reruns must use the explicitly reviewed attempt number, not earlier evidence.
+
+The Cloudflare Tunnel connector job needs a second `release-signing` review. Its
+package headers contain the hashes of the signed Windows and macOS images, so it
+can start only after all seven platform jobs succeed. Run the same command with
+`--stage connector`. This stage requires those seven successes and exactly one
+waiting job, and `--approve` expects one deployment. The job signs the six
+headers with the Linux release key on a Linux runner, which keeps that key off
+the Windows and macOS runners.
 
 GitHub still protects each job individually, so this targets a single review
 batch rather than promising a single deployment object. See GitHub's
@@ -414,12 +423,16 @@ bypasses the fingerprint check.
    extraction, 64-bit ELF LOAD segments must support 16 KiB alignment, and ZIP
    alignment must pass. Wrong ABIs, duplicate entries, shipped symbols and native
    debug information are rejected before candidate upload. No APK is installed.
-3. The two native Mac jobs sign and verify the app and DMG with the pinned project certificate. Staging checks each DMG's GitHub provenance against the exact tag, workflow and commit, requires all sixteen packages and generates their SPDX SBOM attestations. See [macOS verification](CODE_SIGNING.md#configure-and-verify-macos-release-signing).
-4. The publish job rechecks the staged manifest, calculates final checksums and publishes fourteen user-facing installers, two update-only MSIs, the manifest, checksums, sixteen SPDX SBOMs and four Linux signature metadata files.
+   Each desktop job also builds the [Cloudflare Tunnel connector](../companions/cloudflared/README.md)
+   for its own architecture. Windows and macOS sign it with the platform identity
+   and check that it still starts. Linux starts it inside the Engine's sandbox.
+   The connector job then signs six headers and assembles six `.utb` packages.
+3. The two native Mac jobs sign and verify the app and DMG with the pinned project certificate. Staging checks each DMG's GitHub provenance against the exact tag, workflow and commit, requires all 22 packages and generates their SPDX SBOM attestations. See [macOS verification](CODE_SIGNING.md#configure-and-verify-macos-release-signing).
+4. The publish job rechecks the staged manifest, calculates final checksums and publishes fourteen user-facing installers, two update-only MSIs, six connector packages, the manifest, checksums, 22 SPDX SBOMs and four Linux signature metadata files: 50 public assets from 51 staged files. The staged candidate also holds two internal Linux ELF reports, and the checksums are written at publication.
    Separately retain the three matching Flutter symbol artifacts for the
    supported lifetime of this release, following [Flutter release symbols](FLUTTER_SYMBOLS.md).
    Verify their source SHA, version, AOT/build-ID and symbol hashes against the
-   actual packages. Symbols stay outside the 38 public Release assets and must
+   actual packages. Symbols stay outside the 50 public Release assets and must
    not be deleted with temporary package-verification downloads.
 5. Only in a private repository, and when repository variable `RUN_PROTECTED_RELEASE_VALIDATION` is exactly `true`, five protected self-hosted runner classes separately exercise the staged candidate: separate Windows and Linux snapshot VMs, a dedicated Android device, an independent network observer, and a controlled performance lab. The public repository skips these jobs even if the variable is enabled; its Actions artifacts cannot provide a restricted evidence store.
 6. Protected validation is supplemental and does not gate publication. In the private execution context, the aggregator emits `reliability-report.json` and `device-matrix.md` only when every required report and evidence file passes its exact-candidate and isolation checks. These artifacts inherit the private repository's read permissions. Skipped or unavailable validation is `not_run`, not a pass. Missing infrastructure, `failed`, and `not_run` never become release approval.
@@ -513,10 +526,12 @@ next reviewed version (official only after approved publication):
 - `usque-vX.Y.Z-android-x86_64.apk`
 - `usque-vX.Y.Z-android-armeabi-v7a.apk`
 - `usque-vX.Y.Z-android-universal.apk`
+- `usque-tunnel-host-vX.Y.Z-{linux,windows,macos}-{x86_64,aarch64}.utb`
 
 The two EXEs, two Mac DMGs, six Linux files and four APKs are user-facing packages; the two MSIs are
-update payloads consumed by the signed Windows updater. In addition to these
-sixteen primary artifacts, the public release includes `release-manifest.json`,
+update payloads consumed by the signed Windows updater. Desktop apps download
+their own `.utb` connector when a user asks for it. In addition to these 22
+primary artifacts, the public release includes `release-manifest.json`,
 `SHA256SUMS`, each artifact's SPDX SBOM, and two Linux manifests with detached
 Ed25519 signatures. Common release-manifest schema 1 is preserved for existing
 Windows/Android updaters; Linux entries and the public key are appended. A public

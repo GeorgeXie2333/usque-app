@@ -1,16 +1,18 @@
 # Desktop Cloudflare Tunnel hosting
 
-**Development status.** Host sharing is off by default. The desktop editor
-can save a host without starting it. Starting and automatic provisioning
-require a signed companion matching the installed Usque version, OS and CPU.
-No such package is bundled. The current tag workflow does not yet sign or
-publish the optional packages. Download will fail until matching release
-assets exist. An unsigned development binary or a stock cloudflared
-executable cannot be imported.
+**Experimental.** Host sharing is off by default. The desktop editor can save
+a host without starting it. Starting and automatic provisioning require a
+signed connector matching the installed Usque version, OS and CPU. It is a
+separate download of about 25 MB, published with each release after v0.4.0.
+Download it again after updating Usque. Development builds between releases
+have no matching package, so their download fails. An unsigned development
+binary or a stock cloudflared executable cannot be imported.
 
-桌面端在 **设置 → Cloudflare Tunnel** 管理共享。可先保存配置，保存不会启动。
-要启动或自动创建云端资源，必须使用与应用版本、系统和架构匹配的签名组件。
-当前正式流程尚未发布该组件，本地编译的未签名文件无法导入。关闭窗口并保留
+桌面端在 **设置 → Cloudflare Tunnel** 管理共享，目前属于实验性功能。可先保存
+配置，保存不会启动。要启动或自动创建云端资源，需先下载与应用版本、系统和架构
+匹配的签名连接器，大小约 25 MB。v0.4.0 之后发布的每个版本都会提供，更新 Usque
+后需重新下载。两次发布之间的开发版没有对应的连接器，下载会失败。本地编译的
+未签名文件无法导入。关闭窗口并保留
 托盘会维持共享，退出应用会停止共享。停止共享会保留云端配置。删除云端资源
 是单独的操作。通过 Cloudflare 转发流量，设备之间没有直接建立点对点连接。
 
@@ -139,18 +141,20 @@ Host metadata under `tunnel-hosts` can include local IPs, account IDs,
 hostnames and email addresses. Treat it as private. Tunnel credentials use
 dedicated system vault records. API tokens are not persisted. Neither
 credential is passed to a command line or process environment. The connector
-uses inherited pipes and its stderr is discarded. No public diagnostics
+uses inherited pipes and its stderr is discarded. On Windows the first start
+registers an empty AppContainer named `Usque.TunnelHost.v1` for your user.
+Uninstalling with user-data removal deletes it. No public diagnostics
 should include raw IPC, the host directory, request data or credentials.
 
 ## Developer verification
 
 See the [restricted companion](../companions/cloudflared/README.md) for
-the source pin, build tools, test modes, package and wire format. The
-[manual workflow](../.github/workflows/tunnel-host.yml) checks the six
-desktop targets without signing or uploading artifacts. The optional
-release contract requires the full target set, candidate tag and commit,
-and verifies signed packages. The existing official release flow remains
-unchanged. Use the [contribution checks](../CONTRIBUTING.md) before merging.
+the source pin, build tools, test modes, package and wire format. CI runs the
+[connector workflow](../.github/workflows/tunnel-host.yml), which checks the six
+desktop targets without signing or uploading artifacts. Native Linux, macOS and
+x64 Windows jobs also start an unsigned connector inside the Engine's sandbox.
+The [release workflow](RELEASE.md#artifact-flow) signs and publishes all six
+packages. Use the [contribution checks](../CONTRIBUTING.md) before merging.
 
 Run live tests only on isolated systems. Cover both egress modes, loss
 of WARP, Kill Switch retention, network changes, unapproved LAN targets,

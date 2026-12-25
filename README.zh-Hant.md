@@ -253,7 +253,7 @@ Windows、Linux、Android（以及安裝背景服務後的 macOS）預設開啟 
 
 Zero Trust 帳號可在進階網路設定中啟用私人 CIDR 和依網域分流的 DNS，主動存取遠端資源。WARP-to-WARP 連入預設關閉，可在每台接收裝置上為目前帳號單獨啟用。
 
-桌面版可在設定 → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) 中設定私人網路或網站分享。分享預設關閉，結束程式時停止。啟動需要與目前版本相符的已簽署元件，應用程式未內建此元件。
+桌面版可在設定 → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) 中分享私人網路或網站。首次啟動分享前，請先在該頁面下載已簽署的連接器。分享預設關閉，結束程式時停止。
 
 ### macOS
 

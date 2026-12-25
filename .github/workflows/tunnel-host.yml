@@ -1,6 +1,7 @@
-name: Tunnel Host compile checks
+name: Tunnel Host checks
 
 on:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -26,15 +27,17 @@ jobs:
           python-version: '3.12.14'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
-      - name: Run native tests and race detector
+      - name: Run native tests and race detector and compare the license notices
         if: matrix.os == 'linux' && matrix.arch == 'amd64'
         run: |
           set -euo pipefail
           python -m unittest discover -s companions/cloudflared -p 'test_*.py' -v
           python companions/cloudflared/build.py test --race
           python companions/cloudflared/build.py vet --offline
+          python companions/cloudflared/build.py notices --output "$RUNNER_TEMP/notices.txt"
+          diff "$RUNNER_TEMP/notices.txt" apps/usque_gui/assets/licenses/cloudflared.txt
       - name: Build and inspect unsigned executable
         env:
           GOOS: ${{ matrix.os }}
@@ -52,3 +55,44 @@ jobs:
           if (header["os"], header["arch"]) != (target, arch):
               raise SystemExit("Unexpected connector target")
           PY
+          python companions/cloudflared/build.py audit
+
+  # Linux packages and the Windows Build run the same Engine test beside their
+  # other native Rust tests. No other hosted job compiles Engine tests on macOS.
+  macos:
+    name: Engine sandbox on macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.10'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Start the connector inside the Engine sandbox and read a real certificate
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          rustup toolchain install 1.97.1 --profile minimal
+          python3 companions/cloudflared/build.py build --output "$RUNNER_TEMP/connector"
+          USQUE_TUNNEL_HOST_IMAGE="$RUNNER_TEMP/connector" \
+            cargo +1.97.1 test --locked --no-default-features -p usque-engine --lib \
+            tunnel_host::component::tests:: -- --include-ignored --color=never | tee "$RUNNER_TEMP/result.txt"
+          for name in a_real_connector_starts_inside_the_platform_sandbox reads_the_signing_certificate_of_a_signed_file; do
+            grep -Fx "test tunnel_host::component::tests::$name ... ok" "$RUNNER_TEMP/result.txt"
+          done

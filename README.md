@@ -254,7 +254,7 @@ are outside this release's scope.
 
 In Advanced network settings, Zero Trust accounts can opt into private CIDRs and per-domain DNS for outbound access. Incoming WARP-to-WARP connections are off by default. Enable them separately on each receiving device for the selected Zero Trust account.
 
-On desktop, Settings → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) lets you prepare a private network or website for sharing. Starting requires a signed connector for this version. No connector is bundled. Sharing is off by default and stops when you quit.
+On desktop, Settings → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) lets you share a private network or website. Before the first start, choose **Download signed connector** on that page. Sharing is off by default and stops when you quit.
 
 ### macOS
 

@@ -1,4 +1,4 @@
-"""Create the unsigned header or verify and assemble an externally signed UTB.
+"""Create the unsigned header, or assemble, verify and unpack an externally signed UTB.
 
 This offline tool never executes a candidate and cannot sign anything.
 """
@@ -129,7 +129,7 @@ def package_name(image: bytes) -> str:
     return f"usque-tunnel-host-v{version()}-{os_name}-{arch}"
 
 
-def verify_package(data: bytes, name: str) -> None:
+def verify_package(data: bytes, name: str) -> bytes:
     if not 70 <= len(data) <= LIMIT:
         raise ValueError("package size out of range")
     length = int.from_bytes(data[:4], "big")
@@ -142,11 +142,12 @@ def verify_package(data: bytes, name: str) -> None:
     if header != manifest(image):
         raise ValueError("header does not match executable, platform, source or version")
     verify(header, data[4:68])
+    return image
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("manifest", "bundle", "verify"))
+    parser.add_argument("action", choices=("manifest", "bundle", "verify", "extract"))
     parser.add_argument("image", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--signature", type=Path)
@@ -158,6 +159,13 @@ def main() -> None:
             parser.error("verify accepts only the package path")
         verify_package(image, args.image.name)
         print(args.image.name)
+        return
+    if args.action == "extract":
+        if args.signature or args.manifest or not args.output:
+            parser.error("extract requires the package path and --output")
+        executable = verify_package(image, args.image.name)
+        with args.output.open("xb") as dest:
+            dest.write(executable)
         return
     name = package_name(image)
     if args.action == "manifest":

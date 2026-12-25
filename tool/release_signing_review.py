@@ -1,4 +1,9 @@
-"""Wait for one complete signing-review batch; never review publication or bypass protection."""
+"""Wait for one complete signing-review batch; never review publication or bypass protection.
+
+The seven platform jobs form the first batch. The connector job starts after they
+succeed, because its package headers commit to the images they signed, so it is a
+second review with --stage connector.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +27,13 @@ SIGNING_JOBS = (
     "macOS arm64",
     "macOS x86_64",
 )
+CONNECTOR_JOB = "Cloudflare Tunnel connector packages"
+GATE = "Validate protected release inputs"
+# Jobs that must have succeeded, then the jobs that must all be waiting together.
+STAGES = {
+    "platform": ((GATE,), SIGNING_JOBS),
+    "connector": ((GATE, *SIGNING_JOBS), (CONNECTOR_JOB,)),
+}
 TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-beta\.[1-9][0-9]*)?")
 
 
@@ -43,6 +55,7 @@ class Candidate:
     tag: str
     commit: str
     tag_object: str | None = None
+    stage: str = "platform"
 
     def __post_init__(self) -> None:
         if not REPOSITORY_PATTERN.fullmatch(self.repository) or any(
@@ -61,6 +74,8 @@ class Candidate:
             self.tag_object is not None and not COMMIT_PATTERN.fullmatch(self.tag_object)
         ):
             raise ContractError("full lowercase candidate/tag-object SHA required")
+        if self.stage not in STAGES:
+            raise ContractError("unknown signing stage")
 
 
 def gh_json(endpoint: str, body: dict | None = None) -> Any:
@@ -134,7 +149,7 @@ def verify_identity(
         run.get("status") not in {"queued", "waiting", "pending", "requested", "in_progress"}
         or run.get("conclusion") is not None
     ):
-        raise ContractError("release run is not awaiting an initial signing batch")
+        raise ContractError("release run is not awaiting a signing batch")
     object_ref = object_value(tag_ref.get("object"), "tag ref object")
     object_sha = object_ref.get("sha", "")
     tagged_commit = object_value(tag.get("object"), "tagged commit")
@@ -164,6 +179,7 @@ def verify_identity(
 
 
 def signing_batch(candidate: Candidate, jobs: list[dict], pending: list[dict]) -> dict:
+    finished, batch = STAGES[candidate.stage]
     ids = set()
     names: dict[str, dict] = {}
     for job in jobs:
@@ -182,19 +198,20 @@ def signing_batch(candidate: Candidate, jobs: list[dict], pending: list[dict]) -
             raise ContractError("invalid or duplicate job ID")
         ids.add(identifier)
         name = job.get("name")
-        if name in SIGNING_JOBS or name == "Validate protected release inputs":
+        if name in finished or name in batch:
             if name in names:
                 raise ContractError(
                     "duplicate signing/gate job; inspect the run instead of approving"
                 )
             names[name] = job
-    gate = names.get("Validate protected release inputs", {})
-    if gate.get("status") != "completed" or gate.get("conclusion") != "success":
-        if gate.get("status") == "completed":
-            raise ContractError("release-gate did not succeed")
-        raise NotReady("waiting for successful release-gate")
+    for name in finished:
+        job = names.get(name, {})
+        if job.get("status") != "completed":
+            raise NotReady(f"waiting for {name} to succeed")
+        if job.get("conclusion") != "success":
+            raise ContractError(f"{name} did not succeed")
     waiting = []
-    for name in SIGNING_JOBS:
+    for name in batch:
         job = names.get(name)
         if job is None or job.get("status") in {"queued", "requested", "pending"}:
             waiting.append(name)
@@ -230,7 +247,7 @@ def signing_batch(candidate: Candidate, jobs: list[dict], pending: list[dict]) -
         "attempt": candidate.attempt,
         "environment": "release-signing",
         "environment_id": identifier,
-        "jobs": [{"name": name, "id": names[name]["id"]} for name in SIGNING_JOBS],
+        "jobs": [{"name": name, "id": names[name]["id"]} for name in batch],
     }
 
 
@@ -288,6 +305,7 @@ def review(candidate: Candidate, *, approve: bool = False, wait_seconds: int = 0
             time.sleep(min(15, max(0, deadline - time.monotonic())))
     if not approve:
         return ready
+    count = len(STAGES[candidate.stage][1])
     # Re-read identities and every waiting job immediately before one POST.
     # No automatic retry after a changed snapshot or any approval-side error.
     if snapshot(candidate) != ready:
@@ -297,12 +315,12 @@ def review(candidate: Candidate, *, approve: bool = False, wait_seconds: int = 0
         {
             "environment_ids": [ready["environment_id"]],
             "state": "approved",
-            "comment": f"Maintainer-authorized {candidate.tag} signing batch: all {len(SIGNING_JOBS)} jobs ready for {candidate.commit}.",
+            "comment": f"Maintainer-authorized {candidate.tag} {candidate.stage} signing batch: all {count} jobs ready for {candidate.commit}.",
         },
     )
     if (
         not isinstance(deployments, list)
-        or len(deployments) != len(SIGNING_JOBS)
+        or len(deployments) != count
         or any(
             not isinstance(item, dict)
             or type(item.get("id")) is not int
@@ -316,7 +334,7 @@ def review(candidate: Candidate, *, approve: bool = False, wait_seconds: int = 0
         raise ContractError(
             "unexpected approval response; inspect history and do not repeat approval"
         )
-    if len({item["id"] for item in deployments}) != len(SIGNING_JOBS):
+    if len({item["id"] for item in deployments}) != count:
         raise ContractError(
             "duplicate approved deployment; inspect history and do not repeat approval"
         )
@@ -331,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--tag-object")
+    parser.add_argument("--stage", choices=STAGES, default="platform")
     parser.add_argument("--wait-seconds", type=int, default=0)
     parser.add_argument(
         "--approve",
@@ -348,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
             args.tag,
             normalize_commit(args.commit),
             args.tag_object,
+            args.stage,
         )
         result = review(candidate, approve=args.approve, wait_seconds=args.wait_seconds)
     except ContractError as error:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import plistlib
 import struct
@@ -110,6 +111,41 @@ class MacOSPackageTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "Incorrect macOS signing certificate"),
         ):
             macos_release.verify_signature(Path("fixture.dmg"), "f" * 64)
+
+    def test_connector_is_signed_with_the_pinned_identity_before_it_is_kept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "connector"
+            write(source, macho())
+            leaf = b"release certificate"
+
+            def codesign(arguments):
+                events.append(arguments[1])
+                if arguments[1] == "--force":
+                    self.assertEqual(arguments[2:5], ["--sign", "id", "--timestamp=none"])
+                    self.assertIn("runtime", arguments)
+                    self.assertIn(macos_package.IDENTIFIER + ".tunnel-host", arguments)
+                if arguments[1] == "--display":
+                    prefix = arguments[2].removeprefix("--extract-certificates=")
+                    Path(prefix + "0").write_bytes(leaf)
+                return ""
+
+            def sign(arch, fingerprint):
+                return macos_release.sign_connector(
+                    source, arch, root / "out", root / "kc", "id", fingerprint
+                )
+
+            with patch.object(macos_release, "run", side_effect=codesign):
+                events = []
+                signed = sign("arm64", hashlib.sha256(leaf).hexdigest())
+                self.assertEqual(events, ["--force", "--verify", "--display"])
+                self.assertEqual(signed.name, "usque-connector-macos-arm64")
+                self.assertEqual(signed.read_bytes(), source.read_bytes())
+                signed.unlink()
+                for arch, fingerprint in (("arm64", "f" * 64), ("x86_64", "f" * 64)):
+                    with self.assertRaises(ValueError):
+                        sign(arch, fingerprint)
+                self.assertEqual(list((root / "out").iterdir()), [])
 
     def test_symlink_capability_guard_skips_permission_errors_only(self) -> None:
         with patch.object(Path, "symlink_to", side_effect=PermissionError(errno.EPERM, "denied")):

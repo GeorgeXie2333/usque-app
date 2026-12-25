@@ -150,6 +150,61 @@ class SigningReviewTests(unittest.TestCase):
             with self.subTest(gate=state), self.assertRaises(ContractError):
                 review.signing_batch(self.candidate, jobs, self.pending)
 
+    def connector(self, **changes):
+        """The second stage: seven signed platform jobs, one waiting connector job."""
+        self.candidate = replace(self.candidate, stage="connector")
+        for job in self.jobs:
+            job.update(status="completed", conclusion="success")
+        waiting = {"id": 99, "name": review.CONNECTOR_JOB, "status": "waiting", "conclusion": None}
+        self.jobs.append({**self.jobs[0], **waiting, **changes})
+
+    def test_connector_stage_requires_every_platform_job_to_have_succeeded(self):
+        self.connector()
+        self.assertEqual([job["name"] for job in self.ready()["jobs"]], [review.CONNECTOR_JOB])
+        for index in range(len(review.SIGNING_JOBS) + 1):
+            for changes, error in (
+                ({"conclusion": "failure"}, ContractError),
+                ({"conclusion": "skipped"}, ContractError),
+                ({"status": "in_progress", "conclusion": None}, review.NotReady),
+                ({"status": "waiting", "conclusion": None}, review.NotReady),
+            ):
+                jobs = copy.deepcopy(self.jobs)
+                jobs[index].update(changes)
+                with self.subTest(index=index, changes=changes), self.assertRaises(error):
+                    review.signing_batch(self.candidate, jobs, self.pending)
+        with self.assertRaises(review.NotReady):
+            review.signing_batch(self.candidate, self.jobs[:-1], self.pending)
+        # The finished platform batch cannot be reviewed again as the first stage.
+        with self.assertRaises(ContractError):
+            review.signing_batch(replace(self.candidate, stage="platform"), self.jobs, self.pending)
+
+    def test_connector_stage_approves_exactly_one_deployment(self):
+        self.connector()
+        deployment = {
+            "id": 1,
+            "environment": "release-signing",
+            "sha": self.candidate.commit,
+            "ref": self.candidate.tag,
+        }
+        for response, approved in (
+            ([deployment], True),
+            ([deployment, {**deployment, "id": 2}], False),
+        ):
+            with (
+                self.subTest(approved=approved),
+                patch.object(review, "snapshot", return_value=self.ready()),
+                patch.object(review, "gh_json", return_value=response) as api,
+            ):
+                if approved:
+                    result = review.review(self.candidate, approve=True)
+                    self.assertEqual(result["deployments"], 1)
+                else:
+                    with self.assertRaises(ContractError):
+                        review.review(self.candidate, approve=True)
+                api.assert_called_once()
+        with self.assertRaises(ContractError):
+            replace(self.candidate, stage="publish")
+
     def test_started_finished_wrong_candidate_and_duplicate_jobs_fail_closed(self):
         for changes in (
             {"status": "in_progress"},
@@ -403,6 +458,8 @@ class SigningReviewTests(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             self.assertIn(f"macOS {arch}", review.SIGNING_JOBS)
             self.assertIn(f"arch: {arch}", workflow)
+        self.assertIn(f"name: {review.CONNECTOR_JOB}\n", workflow)
+        self.assertIn(f"name: {review.GATE}\n", workflow)
         self.assertIn("name: Linux signed packages", workflow)
         self.assertIn("name: Linux ${{ matrix.architecture }} AppImage deb rpm", linux)
         for name in review.SIGNING_JOBS[:2]:

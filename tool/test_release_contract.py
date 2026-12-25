@@ -173,8 +173,17 @@ class ReleaseContractTests(unittest.TestCase):
             args = self.root, self.tag, self.commit, "b" * 64, "c" * 64
             manifest = release_contract.create_manifest(*args, **options)
             self.assertEqual(check.call_count, 6)
+            (self.root / f"{package.name}.spdx.json").write_bytes(b"{}")
             verify(manifest)
-            self.assertEqual(check.call_count, 12)
+            check.reset_mock()
+            for extra in (f"{package.name}.json", "usque-tunnel-host-other.utb.spdx.json"):
+                (self.root / extra).write_bytes(b"unlisted")
+                with self.assertRaises(release_contract.ContractError):
+                    verify(manifest)
+                (self.root / extra).unlink()
+            check.assert_not_called()
+            verify(manifest)
+            self.assertEqual(check.call_count, 6)
             with self.assertRaises(release_contract.ContractError):
                 release_contract.verify_artifacts(self.root, manifest)
             with self.assertRaises(release_contract.ContractError):
@@ -197,10 +206,15 @@ class ReleaseContractTests(unittest.TestCase):
             with self.assertRaises(release_contract.ContractError):
                 release_contract.create_manifest(*args, **options)
 
-    def test_tunnel_host_workflow_remains_manual_read_only_and_unsigned(self) -> None:
+    def test_tunnel_host_checks_run_in_ci_without_secrets_or_uploads(self) -> None:
         root = Path(__file__).resolve().parent.parent
-        workflow = (root / ".github/workflows/tunnel-host.yml").read_text(encoding="utf-8")
-        self.assertIn("on:\n  workflow_dispatch:\n", workflow)
+        workflows = root / ".github/workflows"
+        workflow = (workflows / "tunnel-host.yml").read_text(encoding="utf-8")
+        self.assertIn("on:\n  workflow_call:\n  workflow_dispatch:\n\n", workflow)
+        ci = (workflows / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("uses: ./.github/workflows/tunnel-host.yml", ci)
+        self.assertIn("CONNECTOR: ${{ needs.connector.result }}", ci)
+        self.assertIn('"$CONNECTOR"', ci)
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertIn("os: [linux, darwin, windows]", workflow)
         self.assertIn("arch: [amd64, arm64]", workflow)
@@ -209,7 +223,26 @@ class ReleaseContractTests(unittest.TestCase):
         build = (root / "companions/cloudflared/build.py").read_text(encoding="utf-8")
         version = re.search(r'^TOOLCHAIN = "go([0-9.]+)"', build, re.MULTILINE)
         self.assertIsNotNone(version)
-        self.assertIn(f"go-version: '{version[1]}'", workflow)
+        assert version is not None
+        # Every job that builds a connector uses the compiler the builder pins.
+        for name in ("tunnel-host.yml", "linux.yml", "build.yml", "ci.yml", "release.yml"):
+            text = (workflows / name).read_text(encoding="utf-8")
+            jobs = re.split(r"(?m)^  (?=[a-z-]+:$)", text)
+            builders = [job for job in jobs if "cloudflared/build.py" in job]
+            self.assertTrue(builders, name)
+            for job in builders:
+                self.assertEqual(re.findall(r"go-version: '([0-9.]+)'", job), [version[1]], name)
+
+    def test_native_workflows_start_a_real_connector_in_the_engine_sandbox(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        component = root / "crates/usque-engine/src/tunnel_host/component.rs"
+        source = component.read_text(encoding="utf-8")
+        name = "a_real_connector_starts_inside_the_platform_sandbox"
+        self.assertIn(f"async fn {name}()", source)
+        for workflow in ("tunnel-host.yml", "linux.yml", "build.yml"):
+            text = (root / ".github/workflows" / workflow).read_text(encoding="utf-8")
+            self.assertIn(name, text, workflow)
+            self.assertIn("USQUE_TUNNEL_HOST_IMAGE", text, workflow)
 
     def test_artifact_tampering_is_rejected(self) -> None:
         manifest = release_contract.create_manifest(
@@ -517,16 +550,51 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("needs: stage-candidate", publish)
         self.assertNotIn("protected-reliability-summary", publish)
         self.assertIn(
-            "sha256sum -- *.exe *.msi *.apk *.AppImage *.deb *.rpm *.dmg *.manifest.json *.manifest.json.sig > SHA256SUMS",
+            "sha256sum -- *.exe *.msi *.apk *.AppImage *.deb *.rpm *.dmg *.utb *.manifest.json *.manifest.json.sig > SHA256SUMS",
             publish,
         )
-        self.assertIn('wc -l)" -eq 38', publish)
-        self.assertIn("verify-artifacts --require-macos", publish)
+        self.assertIn('wc -l)" -eq 50', publish)
         stage = self.job("stage-candidate")
-        self.assertIn("--include-linux --include-macos", stage)
+        self.assertIn("--include-linux --include-macos --include-tunnel-hosts", stage)
+        for job in (stage, publish):
+            self.assertIn("verify-artifacts --require-macos --require-tunnel-hosts", job)
+            self.assertIn(
+                '--candidate-tag "$RELEASE_TAG" --candidate-commit "$GITHUB_SHA"',
+                job,
+            )
+            self.assertIn("-o -name '*.utb'", job)
         self.assertIn("--predicate-type https://slsa.dev/provenance/v1", stage)
         for arch in ("arm64", "x86_64"):
             self.assertIn("macos-" + arch + ".dmg.spdx.json", stage)
+        for name in release_contract.expected_artifact_names(
+            "v1.2.3", include_linux=True, include_macos=True, include_tunnel_hosts=True
+        ):
+            staged = name.replace("v1.2.3", "${{ env.RELEASE_TAG }}")
+            self.assertIn(f"subject-path: ${{{{ runner.temp }}}}/candidate/{staged}\n", stage)
+            self.assertIn(f"/candidate/{staged}.spdx.json\n", stage)
+
+    def test_connector_headers_are_signed_after_the_platform_images(self) -> None:
+        connector = self.job("connector")
+        self.assertIn("needs: [windows, android, linux, macos]", connector)
+        self.assertIn("environment: release-signing", connector)
+        self.assertIn("pattern: usque-connector-*", connector)
+        self.assertIn("trap 'rm -f -- \"$key\"' EXIT", connector)
+        self.assertIn("name: usque-release-connector", connector)
+        self.assertNotIn(": write", connector)
+        self.assertIn("macos, connector]", self.job("stage-candidate"))
+        windows, macos = self.job("windows"), self.job("macos")
+        for job in (windows, macos):
+            self.assertNotIn("LINUX_SIGNING_KEY", job)
+            self.assertIn("name: usque-connector-", job)
+        # Building the connector must not see the Windows signing identity.
+        build = windows.split("- name: Build the Cloudflare Tunnel connector", 1)[1]
+        build = build.split("- name:", 1)[0]
+        self.assertIn('WINDOWS_SIGNING_PFX_BASE64: ""', build)
+        self.assertIn('WINDOWS_SIGNING_PFX_PASSWORD: ""', build)
+        self.assertLess(
+            windows.index("signed connector did not start"),
+            windows.index("name: usque-connector-windows"),
+        )
 
     def test_signing_batch_retains_per_platform_protection_and_separate_publish(self) -> None:
         for name in ("windows", "android", "macos"):

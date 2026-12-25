@@ -4,10 +4,14 @@ import hashlib
 import json
 import shutil
 import struct
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import bundle
+import check
 
 
 def fake_pe() -> bytes:
@@ -57,8 +61,20 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(data, struct.pack(">I", len(header)) + signature + header + image)
         name = bundle.package_name(image) + ".utb"
         with patch.object(bundle, "verify") as verify:
-            bundle.verify_package(data, name)
+            self.assertEqual(bundle.verify_package(data, name), image)
             verify.assert_called_once_with(header, signature)
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / name
+            package.write_bytes(data)
+            output = Path(directory) / "image"
+            command = ["bundle.py", "extract", str(package), "--output", str(output)]
+            # An unsigned package leaves nothing behind that could be scanned or run.
+            with patch.object(sys, "argv", command), self.assertRaises(ValueError):
+                bundle.main()
+            self.assertFalse(output.exists())
+            with patch.object(sys, "argv", command), patch.object(bundle, "verify"):
+                bundle.main()
+            self.assertEqual(output.read_bytes(), image)
         for invalid, filename in [
             (data, "unexpected.utb"),
             (data + b"x", name),
@@ -86,6 +102,20 @@ class PackageTests(unittest.TestCase):
         image = fake_pe()
         with self.assertRaisesRegex(ValueError, "signature rejected"):
             bundle.bundle(image, bundle.manifest(image), bytes(64))
+
+    def test_start_check_accepts_only_a_ready_event(self):
+        ready = struct.pack(">IBI", 22, 3, 0) + b'{"state":"ready"}'
+        connector = "import sys; sys.stdin.buffer.read({}); sys.stdout.buffer.write({!r})"
+        check.check([sys.executable, "-c", connector.format(35, ready)])
+        for reply in (
+            b"",
+            ready[:-1],
+            ready + b"x",
+            ready.replace(b"\x03", b"\x07", 1),
+            ready.replace(b"ready", b"error"),
+        ):
+            with self.subTest(reply=reply), self.assertRaises(ValueError):
+                check.check([sys.executable, "-c", connector.format(35, reply)])
 
 
 if __name__ == "__main__":

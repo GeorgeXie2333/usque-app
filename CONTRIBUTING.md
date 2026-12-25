@@ -211,6 +211,21 @@ cargo clippy -p usque-openvpn --all-targets --features interop-test --locked -- 
 cargo test -p usque-openvpn --features interop-test --locked
 ```
 
+Changes under `companions/cloudflared` or `crates/usque-engine/src/tunnel_host`
+also run the connector tests and start a real connector inside the Engine's
+sandbox. These commands need Go 1.27.5, use no credentials and register no
+tunnel. The Rust test is ignored in the generic suite. See the
+[connector guide](companions/cloudflared/README.md) for the license notice.
+
+```shell
+python -m unittest discover -s companions/cloudflared -p "test_*.py"
+python companions/cloudflared/build.py test
+python companions/cloudflared/build.py vet
+python companions/cloudflared/build.py build
+USQUE_TUNNEL_HOST_IMAGE="$PWD/companions/cloudflared/.build/usque-cloudflared" \
+  cargo test --locked -p usque-engine --lib a_real_connector_starts -- --ignored
+```
+
 ### Flutter and Dart
 
 Analyzer settings live in `apps/usque_gui/analysis_options.yaml`.

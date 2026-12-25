@@ -73,4 +73,6 @@ if [[ "$mode" == fixture-probe ]]; then
 fi
 python3 tool/macos_release.py --app "$RUNNER_TEMP/mac-app/Usque.app" --arch "$arch" \
   --tag "$tag" --build-number "$build_number" --output "$RUNNER_TEMP/mac-dmg" --keychain "$keychain" \
-  --identity "$identity" --fingerprint "$expected"
+  --identity "$identity" --fingerprint "$expected" --connector "$RUNNER_TEMP/connector"
+# Installation starts the signed connector, so a signature that stops it must fail here.
+python3 companions/cloudflared/check.py "$RUNNER_TEMP/mac-dmg/usque-connector-macos-$arch"

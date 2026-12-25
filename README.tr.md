@@ -251,7 +251,7 @@ VPN/TUN (Windows, Linux, Android ve arka plan servisi kurulduktan sonra macOS'ta
 
 Zero Trust hesapları, gelişmiş ağ ayarlarında giden bağlantılar için özel CIDR ve alan adına göre DNS kullanabilir. Gelen WARP-to-WARP bağlantıları varsayılan olarak kapalıdır. Her alıcı cihazda seçili hesap için ayrıca açılabilir.
 
-Masaüstünde Ayarlar → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) bölümünden özel ağ veya web sitesi paylaşımını yapılandırabilirsiniz. Paylaşım varsayılan olarak kapalıdır ve uygulamadan çıkınca durur. Başlatmak için bu sürüme uygun imzalı bağlayıcıyı ayrıca edinmeniz gerekir.
+Masaüstünde Ayarlar → [Cloudflare Tunnel](docs/CLOUDFLARE_TUNNEL.md) bölümünden özel ağ veya web sitesi paylaşımını yapılandırabilirsiniz. Paylaşım varsayılan olarak kapalıdır ve uygulamadan çıkınca durur. İlk kez başlatmadan önce aynı sayfada **İmzalı bağlayıcıyı indir** seçeneğini kullanın.
 
 ### macOS
 
