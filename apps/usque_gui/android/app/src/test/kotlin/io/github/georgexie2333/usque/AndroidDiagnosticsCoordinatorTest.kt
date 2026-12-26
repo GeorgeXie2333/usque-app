@@ -13,6 +13,68 @@ import java.util.concurrent.TimeUnit
 
 class AndroidDiagnosticsCoordinatorTest {
     @Test
+    fun stalledUiHasOnePendingProgressDeliveryAndStillReceivesTheTerminalCatalog() {
+        val posts = ArrayDeque<() -> Unit>()
+        val delivered = mutableListOf<Map<String, Any?>>()
+        val publisher = DiagnosticProgressPublisher(posts::addLast, delivered::add)
+        val coordinator =
+            AndroidDiagnosticsCoordinator(
+                executor = Executor(Runnable::run),
+                publish = publisher::publish,
+            )
+
+        coordinator.start("standard", snapshot(), true, true, true, true)
+
+        assertEquals(2, posts.size)
+        posts.removeFirst().invoke()
+        posts.removeFirst().invoke()
+        val lastProgress = delivered.first()["diagnostic_session"] as Map<*, *>
+        assertEquals("running", lastProgress["state"])
+        assertTrue((lastProgress["progress_percent"] as Int) >= 95)
+        assertEquals(coordinator.current(), delivered.last()["diagnostic_session"])
+        assertEquals("completed", coordinator.current()?.get("state"))
+    }
+
+    @Test
+    fun diagnosticDeliveryPreservesCancellationAndNeverMergesDifferentSessions() {
+        val posts = ArrayDeque<() -> Unit>()
+        val actual = mutableListOf<Map<String, Any?>>()
+        val publisher = DiagnosticProgressPublisher(posts::addLast, actual::add)
+
+        fun event(
+            id: String,
+            state: String,
+            step: Int,
+        ) = mapOf("diagnostic_session" to mapOf("session_id" to id, "state" to state, "progress_percent" to step))
+
+        publisher.publish(event("one", "running", 1))
+        publisher.publish(event("one", "running", 12))
+        posts.removeFirst().invoke()
+        publisher.publish(event("one", "running", 30))
+        publisher.publish(event("one", "running", 35))
+        publisher.publish(event("one", "cancelling", 35))
+        publisher.publish(event("one", "cancelled", 100))
+        publisher.publish(event("two", "running", 0))
+        publisher.publish(event("two", "running", 23))
+        publisher.publish(event("three", "running", 1))
+        publisher.publish(event("three", "failed", 100))
+        while (posts.isNotEmpty()) posts.removeFirst().invoke()
+
+        assertEquals(
+            listOf(
+                event("one", "running", 12),
+                event("one", "running", 35),
+                event("one", "cancelling", 35),
+                event("one", "cancelled", 100),
+                event("two", "running", 23),
+                event("three", "running", 1),
+                event("three", "failed", 100),
+            ),
+            actual,
+        )
+    }
+
+    @Test
     fun cancellationCannotBecomeCancelledWhileActualProbeCleanupIsUnknown() {
         val executor = Executors.newFixedThreadPool(2)
         val entered = CountDownLatch(1)

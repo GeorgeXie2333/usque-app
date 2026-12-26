@@ -39,8 +39,17 @@ internal class VpnControlClient(
         private const val SUBSCRIPTION_PROBE_JOB = "endpoint-subscription-probe"
 
         const val SNAPSHOT_TIMEOUT_MILLIS = 2_000L
+
+        // Explicit control can require starting the :vpn process after an upgrade.
+        // Snapshot and diagnostic reads keep their own short deadlines.
+        private const val CONTROL_BIND_TIMEOUT_MILLIS = 30_000L
+
+        // Includes service-side profile validation and foreground promotion,
+        // not the subsequent network handshake.
+        private const val CONNECT_RECEIPT_TIMEOUT_MILLIS = 10_000L
         const val CLEAR_ALL_TIMEOUT_MILLIS = 45_000L
         const val EVENT_REFRESH_INTERVAL_MILLIS = 5_000L
+        private const val SERVICE_RECHECK_MILLIS = 1_750L
         private const val PROBE_OPERATION_NANOS = 3_850_000_000L
         private const val PROBE_TOTAL_NANOS = 4_000_000_000L
         private const val PROBE_CLEANUP_NANOS = 500_000_000L
@@ -181,10 +190,15 @@ internal class VpnControlClient(
         requestVpnGateOwned(json, creatingResult(result))
     }
 
+    fun requestConnect(
+        profileJson: String,
+        result: MethodChannel.Result,
+    ) = requestConnection(PendingConnection(creatingResult(result), profileJson = profileJson))
+
     fun requestRetry(
         result: MethodChannel.Result,
         continuous: Boolean = false,
-    ) = requestRetryOwned(creatingResult(result), continuous)
+    ) = requestConnection(PendingConnection(creatingResult(result), continuous = continuous))
 
     fun requestReconfigure(
         profileJson: String,
@@ -794,8 +808,7 @@ internal class VpnControlClient(
     private val eventRefreshToken = Any()
     private var eventRefreshGeneration = 0L
     private var pendingDisconnectResult: MethodChannel.Result? = null
-    private var pendingRetryResult: MethodChannel.Result? = null
-    private var pendingRetryContinuous = false
+    private var pendingConnection: PendingConnection? = null
     private var pendingReconfigure: PendingReconfigure? = null
     private var desiredLocaleCatalog: String? = null
     private var pendingPerAppRevision: Long? = null
@@ -854,6 +867,9 @@ internal class VpnControlClient(
                 }
                 if (unexpected) {
                     retireServiceEndpoint()
+                    // The system may have restarted the session without notifying
+                    // an existing non-creating observer. Retry that read once early.
+                    scheduleEventRefresh(SERVICE_RECHECK_MILLIS)
                 }
                 if (unexpected || mayRebind) reconcileBindings()
             },
@@ -867,6 +883,12 @@ internal class VpnControlClient(
         jobs.clear()
         scheduler.cancel(jobRefreshToken)
         jobRefreshInFlight = false
+        // The old process owned the TUN and listeners. Its last snapshot cannot
+        // attest to any of them after Binder death. This is not a stop reply or
+        // an acknowledgement of pending native cleanup.
+        val previous = lastSnapshot
+        lastSnapshot = disconnectedSnapshot()
+        if (eventDeliveryWanted && previous != lastSnapshot) eventListener?.onEvent(lastSnapshot)
     }
 
     private fun receiverForCurrentService(): (Int, Int, Bundle) -> Boolean {
@@ -1005,7 +1027,7 @@ internal class VpnControlClient(
             scheduler.cancel(disconnectPendingToken(result))
             requestDisconnect(result)
         }
-        flushPendingRetry()
+        flushPendingConnection()
         flushPendingReconfigure()
         pendingClearAllBind?.let { result ->
             pendingClearAllBind = null
@@ -1047,6 +1069,13 @@ internal class VpnControlClient(
     }
 
     fun beginControlOperation(result: MethodChannel.Result) {
+        acquireControlOwner(result, CONTROL_BIND_TIMEOUT_MILLIS)
+    }
+
+    private fun acquireControlOwner(
+        result: MethodChannel.Result,
+        bindTimeoutMillis: Long,
+    ) {
         if (destroyed || controlOwners.size >= 64) {
             result.error("ENGINE_IPC_UNAVAILABLE", "The control operation is unavailable.", null)
             return
@@ -1056,7 +1085,7 @@ internal class VpnControlClient(
                 .randomUUID()
                 .toString()
         controlOwners[token] = ControlOwner(result)
-        postDelayed(snapshotTimeoutMillis, "control-owner-$token") {
+        postDelayed(bindTimeoutMillis, "control-owner-$token") {
             controlOwners
                 .remove(
                     token,
@@ -1064,6 +1093,14 @@ internal class VpnControlClient(
                 ?.error("ENGINE_IPC_TIMEOUT", "The control service did not become ready.", null)
         }
         reconcileBindings()
+        // A rejected creating bind cannot deliver the requested owner. Don't
+        // wait for a cold-start deadline or retain an unrelated observer.
+        if (!bindings.createsService && controlOwners[token]?.reply != null) {
+            scheduler.cancel("control-owner-$token")
+            controlOwners.remove(token)
+            result.error("ENGINE_IPC_UNAVAILABLE", "The control service could not be bound.", null)
+            return
+        }
         completeControlOwners()
     }
 
@@ -1347,6 +1384,33 @@ internal class VpnControlClient(
         }
     }
 
+    /** Only an explicit diagnostic session may start a cold control process.
+     * Keep its existing bounded control lease until the probe worker releases
+     * it, including cancellation. No connection command is issued. */
+    fun withDiagnosticSnapshot(callback: (SnapshotProbe, release: () -> Unit) -> Unit) {
+        acquireControlOwner(
+            object : MethodChannel.Result {
+                override fun success(result: Any?) {
+                    val token = (result as Map<*, *>)["owner_token"] as String
+                    probeSnapshot { probe ->
+                        callback(probe) { scheduler.post { endControlOperation(token) } }
+                    }
+                }
+
+                override fun error(
+                    code: String,
+                    message: String?,
+                    details: Any?,
+                ) = unavailable()
+
+                override fun notImplemented() = unavailable()
+
+                private fun unavailable() = callback(SnapshotProbe(lastSnapshot.toMap(), false)) {}
+            },
+            snapshotTimeoutMillis,
+        )
+    }
+
     /** Performs one bounded, read-only snapshot round trip for diagnostics. */
     fun probeSnapshot(callback: (SnapshotProbe) -> Unit) {
         if (destroyed) {
@@ -1362,7 +1426,7 @@ internal class VpnControlClient(
         }
         val requestId = allocateRequestId()
         pendingDiagnosticProbes[requestId] = callback
-        if (!service.send(UsqueVpnService.MSG_SNAPSHOT, requestId)) {
+        if (!service.send(UsqueVpnService.MSG_SNAPSHOT, requestId, mapOf("diagnostic_snapshot" to true))) {
             pendingDiagnosticProbes.remove(requestId)
             endpoint = null
             eventSubscriptionReachable = false
@@ -1552,71 +1616,81 @@ internal class VpnControlClient(
         pendingNetworkProbe?.second?.complete(NetworkProbeReply(null, false))
     }
 
-    private fun requestRetryOwned(
-        result: MethodChannel.Result,
-        continuous: Boolean = false,
-    ) {
+    private class PendingConnection(
+        val result: MethodChannel.Result,
+        val profileJson: String? = null,
+        val continuous: Boolean = false,
+    )
+
+    private fun requestConnection(request: PendingConnection) {
+        val result = request.result
         if (destroyed) {
-            result.error(
-                "ENGINE_IPC_CLOSED",
-                "The Android UI closed before the connection could be retried.",
-                null,
-            )
+            result.error("ENGINE_IPC_CLOSED", "The Android UI closed before connecting.", null)
             return
         }
         val service = endpoint
         if (service == null) {
-            pendingRetryResult?.let { previous ->
-                scheduler.cancel(previous)
-                previous.error("ENGINE_REQUEST_CANCELLED", "A newer retry superseded this request.", null)
+            if (!bindings.createsService) {
+                result.error("ENGINE_IPC_UNAVAILABLE", "The VPN service could not be bound.", null)
+                return
             }
-            pendingRetryResult = result
-            pendingRetryContinuous = continuous
+            cancelUnsentConnection("ENGINE_REQUEST_CANCELLED")
+            pendingConnection = request
             bind()
-            postDelayed(snapshotTimeoutMillis, result) {
-                if (pendingRetryResult === result) {
-                    pendingRetryResult = null
-                    result.error("ENGINE_IPC_TIMEOUT", "The VPN process did not accept retry in time.", null)
+            val timeout = if (request.profileJson == null) snapshotTimeoutMillis else CONTROL_BIND_TIMEOUT_MILLIS
+            postDelayed(timeout, result) {
+                if (pendingConnection === request) {
+                    pendingConnection = null
+                    result.error("ENGINE_IPC_TIMEOUT", "The VPN service did not become ready.", null)
                 }
             }
             return
         }
+
+        val profile = request.profileJson
+        val what = if (profile == null) UsqueVpnService.MSG_RETRY else UsqueVpnService.MSG_CONNECT
+        val extras =
+            if (profile == null) {
+                mapOf("continuous" to request.continuous)
+            } else {
+                mapOf(UsqueVpnService.EXTRA_PROFILE_JSON to profile)
+            }
         val requestId = allocateRequestId()
         pendingSnapshots[requestId] = result
         markSent(result)
-        if (!service.send(UsqueVpnService.MSG_RETRY, requestId, mapOf("continuous" to continuous))) {
+        if (!service.send(what, requestId, extras)) {
             pendingSnapshots.remove(requestId)
             endpoint = null
-            result.error(
-                "ENGINE_IPC_UNAVAILABLE",
-                "The Android VPN process could not receive the retry request.",
-                null,
-            )
+            result.error("ENGINE_IPC_UNAVAILABLE", "The VPN process could not receive the connection request.", null)
             return
         }
-        postDelayed(snapshotTimeoutMillis, snapshotTimeoutToken(requestId)) {
+        val timeout = if (profile == null) snapshotTimeoutMillis else CONNECT_RECEIPT_TIMEOUT_MILLIS
+        postDelayed(timeout, snapshotTimeoutToken(requestId)) {
             pendingSnapshots.remove(requestId)?.error(
                 "ENGINE_IPC_TIMEOUT",
-                "The Android VPN process did not retry in time.",
+                "The Android VPN process did not acknowledge the connection request in time.",
                 null,
             )
         }
     }
 
-    private fun flushPendingRetry() {
-        val result = pendingRetryResult ?: return
+    private fun flushPendingConnection() {
+        val request = pendingConnection ?: return
         if (endpoint == null) return
-        pendingRetryResult = null
-        scheduler.cancel(result)
-        requestRetry(result, pendingRetryContinuous)
+        pendingConnection = null
+        scheduler.cancel(request.result)
+        requestConnection(request)
+    }
+
+    private fun cancelUnsentConnection(code: String) {
+        val request = pendingConnection ?: return
+        pendingConnection = null
+        scheduler.cancel(request.result)
+        request.result.error(code, "The connection request was cancelled.", null)
     }
 
     private fun cancelPendingConnections(code: String = "ENGINE_REQUEST_CANCELLED") {
-        pendingRetryResult?.let {
-            pendingRetryResult = null
-            scheduler.cancel(it)
-            it.error(code, "The connection request was cancelled.", null)
-        }
+        cancelUnsentConnection(code)
         pendingReconfigure?.let {
             pendingReconfigure = null
             scheduler.cancel(reconfigurePendingToken(it.result))
@@ -2272,6 +2346,9 @@ internal class VpnControlClient(
 
     private fun registerForEvents() {
         if (!eventDeliveryWanted) return
+        // While hidden there is no observer to receive onServiceDisconnected.
+        // A temporarily absent endpoint alone does not prove process death.
+        if (endpoint == null && serviceBinderIdentity?.isBinderAlive == false) retireServiceEndpoint()
         eventSubscriptionReachable = false
         scheduleEventRefresh()
         sendEventControlMessage(UsqueVpnService.MSG_REGISTER_EVENTS)
@@ -2288,11 +2365,11 @@ internal class VpnControlClient(
         scheduler.cancel(eventRefreshToken)
     }
 
-    private fun scheduleEventRefresh() {
+    private fun scheduleEventRefresh(delayMillis: Long = EVENT_REFRESH_INTERVAL_MILLIS) {
         cancelEventRefresh()
         if (!eventDeliveryWanted) return
         val generation = eventRefreshGeneration
-        postDelayed(EVENT_REFRESH_INTERVAL_MILLIS, eventRefreshToken) {
+        postDelayed(delayMillis, eventRefreshToken) {
             if (!eventDeliveryWanted || generation != eventRefreshGeneration) return@postDelayed
             if (endpoint == null) {
                 // A failed send or a missing service callback can leave controlBound
@@ -2349,6 +2426,8 @@ internal class VpnControlClient(
     )
 
     private fun snapshotFromBundle(bundle: Bundle): Map<String, Any?> {
+        fun strings(key: String) = bundle.getStringArrayList(key).orEmpty()
+
         val failure =
             bundle.getString(ServiceSnapshotState.WireKeys.FAILURE_CODE)?.let { code ->
                 mapOf(
@@ -2403,13 +2482,10 @@ internal class VpnControlClient(
                         it in
                             setOf("valid", "invalid", "unavailable", "unsupported")
                     },
-                "active_listeners" to
-                    (bundle.getStringArrayList("active_listeners") ?: arrayListOf<String>()),
-                "active_frontends" to
-                    (
-                        bundle.getStringArrayList(ServiceSnapshotState.WireKeys.ACTIVE_FRONTENDS)
-                            ?: arrayListOf<String>()
-                    ),
+                "active_listeners" to strings(ServiceSnapshotState.WireKeys.ACTIVE_LISTENERS),
+                "active_socks5_listeners" to strings(ServiceSnapshotState.WireKeys.ACTIVE_SOCKS5_LISTENERS),
+                "active_http_listeners" to strings(ServiceSnapshotState.WireKeys.ACTIVE_HTTP_LISTENERS),
+                "active_frontends" to strings(ServiceSnapshotState.WireKeys.ACTIVE_FRONTENDS),
                 "ads_rule_revision" to bundle.getString(ServiceSnapshotState.WireKeys.ADS_RULE_REVISION),
                 "session_congestion_control" to
                     CongestionControlSettings.token(

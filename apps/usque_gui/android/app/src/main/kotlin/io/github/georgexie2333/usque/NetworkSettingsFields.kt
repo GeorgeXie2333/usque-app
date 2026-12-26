@@ -4,6 +4,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object NetworkSettingsFields {
+    const val VPN_PERMISSION_REQUIRED = "VPN_PERMISSION_REQUIRED"
+
+    fun enablesVpn(request: JSONObject): Boolean {
+        val changed = request.optJSONArray("changed_fields") ?: return false
+        return (0 until changed.length()).any { changed.optString(it) == "frontends.tunnel" } &&
+            request.optJSONObject("values")?.optJSONObject("frontends")?.opt("tunnel") == true
+    }
+
     /** A UI-process configuration read is not an observation of the VPN owner. */
     fun persistedOnly(value: String): Map<String, Any?> {
         require(value.length <= LargeIpcPayload.MAX_SETTINGS_CHARS)

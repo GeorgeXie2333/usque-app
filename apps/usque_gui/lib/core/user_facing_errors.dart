@@ -197,6 +197,7 @@ String userFacingFailure(
     'INITIAL_IDENTITY_UNSUPPORTED' => 'onboarding_unavailable',
     'INITIAL_IDENTITY_INTERRUPTED' => 'onboarding_interrupted',
     'INITIAL_IDENTITY_CLEANUP_REQUIRED' => 'onboarding_cleanup_required',
+    'ANDROID_PER_APP_EMPTY' => 'per_app_missing_selection',
     'VPN_PERMISSION_DENIED' => 'onboarding_vpn_required',
     'VPN_PERMISSION_LAUNCH_FAILED' => 'vpn_permission_request_failed',
     'VPN_PERMISSION_IN_PROGRESS' => 'vpn_permission_request_busy',

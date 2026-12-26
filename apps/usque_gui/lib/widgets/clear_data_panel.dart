@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -33,7 +34,24 @@ class _ClearDataPanelState extends State<ClearDataPanel> {
         subtitle: strings.get('clear_all_data_help'),
         danger: true,
         width: 420,
-        content: Text(strings.get('clear_all_data_confirm')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(strings.get('clear_all_data_confirm')),
+            // The last VPN snapshot may be unavailable when clearing from idle.
+            // Explain Android's independent policy even without an active binder.
+            if (defaultTargetPlatform == TargetPlatform.android) ...[
+              const SizedBox(height: 12),
+              Text(strings.get('clear_all_vpn_warning')),
+              TextButton.icon(
+                onPressed: controller.openAlwaysOnVpnSettings,
+                icon: const Icon(LucideIcons.externalLink),
+                label: Text(strings.get('always_on_vpn')),
+              ),
+            ],
+          ],
+        ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),

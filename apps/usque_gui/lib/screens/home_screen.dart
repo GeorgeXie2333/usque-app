@@ -21,6 +21,7 @@ import '../widgets/home/home_traffic.dart';
 import '../widgets/home_desktop_controls.dart';
 import '../widgets/setup_handoff.dart';
 import 'diagnostics_screen.dart';
+import 'per_app_proxy_screen.dart';
 
 export '../widgets/home/home_details.dart' show killSwitchStatusKey;
 
@@ -385,13 +386,19 @@ class _ErrorSlot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ControllerSelector<
-      ({String? error, bool failed, ({bool region, bool chain}) exit})
+      ({
+        String? error,
+        bool failed,
+        bool missingApps,
+        ({bool region, bool chain}) exit,
+      })
     >(
       controller: controller,
       active: (controller) => controller.section == AppSection.home,
       selector: (controller) => (
         error: controller.lastError,
         failed: controller.snapshot.phase == ConnectionPhase.error,
+        missingApps: controller.snapshot.errorCode == 'ANDROID_PER_APP_EMPTY',
         exit: _exitFailure(controller),
       ),
       builder: (context, view) {
@@ -452,7 +459,19 @@ class _ErrorSlot extends StatelessWidget {
                   onDismiss: controller.clearError,
                   // A failed connection gets a next step beyond Retry; other
                   // operations sharing this slot report their own outcome.
-                  action: exit ?? diagnose,
+                  action: view.failed && view.missingApps
+                      ? TextButton.icon(
+                          key: const ValueKey('home-error-per-app'),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  PerAppProxyScreen(controller: controller),
+                            ),
+                          ),
+                          icon: const Icon(LucideIcons.layers3),
+                          label: Text(strings.get('per_app_proxy')),
+                        )
+                      : exit ?? diagnose,
                 ),
         );
       },

@@ -348,6 +348,13 @@ const Map<String, String> kEsCatalog = <String, String>{
   'per_app_proxy': 'Proxy por aplicación',
   'per_app_proxy_off': 'Todas las aplicaciones usan la VPN',
   'per_app_proxy_on': 'Proxy de {count} aplicaciones',
+  'per_app_proxy_one': 'Proxy de {count} aplicación',
+  'per_app_bypass_one': 'Excluyendo {count} aplicación',
+  'per_app_unavailable': 'No instalada o no disponible',
+  'per_app_missing_selection':
+      'Ninguna de las aplicaciones seleccionadas está disponible. Vuelve a instalar una o elige otra y vuelve a intentarlo.',
+  'clear_all_vpn_warning':
+      'Se conservarán los ajustes de VPN de Android. Si se bloquean las conexiones sin VPN, las demás aplicaciones seguirán sin conexión hasta que vuelvas a configurar y conectar Usque o cambies los ajustes de VPN del sistema.',
   'per_app_proxy_enable': 'Usar proxy solo en las aplicaciones seleccionadas',
   'per_app_proxy_help':
       'Solo las aplicaciones marcadas usan la VPN. Las aplicaciones recién instaladas deben marcarse para usarla.',

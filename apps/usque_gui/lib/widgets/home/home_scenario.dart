@@ -69,10 +69,10 @@ class ScenarioHomeLink extends StatelessWidget {
             child: scene.id == state!.selectedId
                 ? entry(
                     LucideIcons.circleDot,
-                    scene.name,
+                    state.displayName(scene),
                     color: theme.colorScheme.primary,
                   )
-                : entry(LucideIcons.circle, scene.name),
+                : entry(LucideIcons.circle, state.displayName(scene)),
           ),
         const PopupMenuDivider(),
         PopupMenuItem<Object>(
@@ -107,9 +107,11 @@ class ScenarioHomeLink extends StatelessWidget {
       final strings = controller.strings;
       final theme = Theme.of(context);
       final label = strings.get('scenario_current');
-      final name =
-          controller.scenarios.catalog?.selected?.name ??
-          strings.get('scenario_custom');
+      final catalog = controller.scenarios.catalog;
+      final selected = catalog?.selected;
+      final name = selected == null
+          ? strings.get('scenario_custom')
+          : catalog!.displayName(selected);
       final muted = theme.colorScheme.onSurfaceVariant;
       return ActionRow(
         key: const ValueKey('home-scene-link'),

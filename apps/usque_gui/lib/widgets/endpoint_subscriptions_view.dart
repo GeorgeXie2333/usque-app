@@ -148,7 +148,7 @@ class _EndpointSubscriptionsViewState extends State<EndpointSubscriptionsView> {
                   ),
                   title: Text(sub.name),
                   subtitle: Text(
-                    '${strings.subscriptionTierLabel(sub.accountTier)} · ${strings.get('sub_count').replaceAll('{count}', '${sub.endpoints.length}')}',
+                    '${strings.subscriptionTierLabel(sub.accountTier)} · ${strings.subscriptionEndpointCount(sub.endpoints.length)}',
                   ),
                   trailing: activeTier != null && sub.accountTier != activeTier
                       ? Icon(
@@ -791,9 +791,7 @@ class _EndpointSubscriptionsViewState extends State<EndpointSubscriptionsView> {
               runSpacing: 4,
               children: [
                 HintText(
-                  strings
-                      .get('sub_count')
-                      .replaceAll('{count}', '${focused.endpoints.length}'),
+                  strings.subscriptionEndpointCount(focused.endpoints.length),
                 ),
                 HintText(
                   _relativeUpdated(strings, focused.lastRefreshedAtUnixMs),
@@ -801,9 +799,7 @@ class _EndpointSubscriptionsViewState extends State<EndpointSubscriptionsView> {
                 HintText(_refreshLabel(strings, focused.autoRefresh)),
                 if (focused.skippedLineCount > 0)
                   HintText(
-                    strings
-                        .get('sub_skipped_lines')
-                        .replaceAll('{count}', '${focused.skippedLineCount}'),
+                    strings.subscriptionSkippedLines(focused.skippedLineCount),
                   ),
               ],
             ),

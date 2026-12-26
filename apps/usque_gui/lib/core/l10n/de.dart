@@ -347,6 +347,13 @@ const Map<String, String> kDeCatalog = <String, String>{
   'per_app_proxy': 'Proxy pro App',
   'per_app_proxy_off': 'Alle Apps nutzen das VPN',
   'per_app_proxy_on': 'Proxy für {count} Apps',
+  'per_app_proxy_one': 'Proxy für {count} App',
+  'per_app_bypass_one': '{count} App ausgenommen',
+  'per_app_unavailable': 'Nicht installiert oder nicht verfügbar',
+  'per_app_missing_selection':
+      'Keine der ausgewählten Apps ist verfügbar. Installieren Sie eine App erneut oder wählen Sie eine andere aus und versuchen Sie es erneut.',
+  'clear_all_vpn_warning':
+      'Die VPN-Einstellungen von Android bleiben erhalten. Wenn Android Verbindungen ohne VPN blockiert, bleiben andere Apps offline, bis Sie Usque erneut einrichten und verbinden oder die VPN-Einstellungen des Systems ändern.',
   'per_app_proxy_enable': 'Nur ausgewählte Apps über Proxy',
   'per_app_proxy_help':
       'Nur markierte Apps nutzen das VPN. Neu installierte Apps müssen erst markiert werden, bevor sie es nutzen.',

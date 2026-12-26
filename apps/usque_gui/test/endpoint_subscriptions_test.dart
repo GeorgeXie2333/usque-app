@@ -691,6 +691,25 @@ void main() {
   );
 
   testWidgets(
+    'subscription counts include skipped duplicates and inflect single entries',
+    (tester) async {
+      final engine = SubscriptionTestEngine();
+      addTearDown(engine.closeEvents);
+      engine.subscriptions[1]['skipped_line_count'] = 2;
+      await _pumpSubApp(tester, engine, tab: ProfilesTab.subscriptions);
+      expect(find.text('3 endpoints'), findsOneWidget);
+      expect(find.text('1 line skipped'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('subscription-chip-sub-free-b')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1 endpoint'), findsOneWidget);
+      expect(find.text('2 lines skipped'), findsOneWidget);
+      expect(find.textContaining('invalid lines'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'Consumer subscription binding hydrates as Custom while shared storage keeps Automatic',
     (tester) async {
       // The Engine keeps the shared Automatic fallback and reports the active

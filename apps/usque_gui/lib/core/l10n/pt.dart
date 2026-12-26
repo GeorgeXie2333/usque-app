@@ -345,6 +345,13 @@ const Map<String, String> kPtCatalog = <String, String>{
   'per_app_proxy': 'Proxy por aplicativo',
   'per_app_proxy_off': 'Todos os aplicativos usam a VPN',
   'per_app_proxy_on': 'Aplicando proxy a {count} aplicativos',
+  'per_app_proxy_one': 'Aplicando proxy a {count} aplicativo',
+  'per_app_bypass_one': 'Ignorando {count} aplicativo',
+  'per_app_unavailable': 'Não instalado ou indisponível',
+  'per_app_missing_selection':
+      'Nenhum dos aplicativos selecionados está disponível. Reinstale um aplicativo ou selecione outro e tente novamente.',
+  'clear_all_vpn_warning':
+      'As configurações de VPN do Android serão mantidas. Se o Android bloquear conexões sem VPN, os outros aplicativos ficarão sem acesso à internet até você configurar e conectar o Usque novamente ou alterar as configurações de VPN do sistema.',
   'per_app_proxy_enable': 'Aplicar proxy somente aos aplicativos selecionados',
   'per_app_proxy_help':
       'Somente os aplicativos marcados usam a VPN. Aplicativos recém-instalados precisam ser marcados para usá-la.',

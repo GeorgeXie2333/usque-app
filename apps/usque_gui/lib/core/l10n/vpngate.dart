@@ -90,6 +90,8 @@ const kVpnGateEn = <String, String>{
       "This configuration is no longer available. Refresh and select again.",
   'gate_score': 'Rating',
   'gate_no_cache': 'No saved server list',
+  'gate_download_help':
+      'Check your connection and refresh the list. If the download still fails, connect to WARP and try again.',
   "gate_save_error":
       "Selection could not be applied. Review the connection error.",
   "gate_connecting_warp": "Connecting to WARP",
@@ -185,6 +187,7 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
     "gate_select_again": "该配置已失效，请刷新并重新选择。",
     'gate_score': '评分',
     'gate_no_cache': '尚未保存服务器列表',
+    'gate_download_help': '请检查网络连接并刷新列表。若仍下载失败，请先连接 WARP 再重试。',
     "gate_save_error": "无法应用选择，请查看连接错误。",
     "gate_connecting_warp": "正在连接 WARP",
     "gate_connecting_server": "正在连接 VPN Gate",
@@ -276,6 +279,7 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
     "gate_select_again": "此設定已失效，請重新整理並再次選擇。",
     'gate_score': '評分',
     'gate_no_cache': '尚無已儲存的伺服器清單',
+    'gate_download_help': '請檢查網路連線並重新整理清單。若仍無法下載，請先連線至 WARP 再試一次。',
     "gate_save_error": "無法套用選擇，請查看連線錯誤。",
     "gate_connecting_warp": "正在連線 WARP",
     "gate_connecting_server": "正在連線 VPN Gate",
@@ -367,6 +371,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
     "gate_select_again": "この設定は利用できません。更新して選び直してください。",
     'gate_score': '評価',
     'gate_no_cache': '保存済みのサーバー一覧はありません',
+    'gate_download_help':
+        'ネットワーク接続を確認し、一覧を更新してください。ダウンロードできない場合は WARP に接続してからもう一度お試しください。',
     "gate_save_error": "選択を適用できません。接続エラーを確認してください。",
     "gate_connecting_warp": "WARP に接続中",
     "gate_connecting_server": "VPN Gate に接続中",
@@ -459,6 +465,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
     "gate_select_again": "이 설정을 사용할 수 없습니다. 새로고침 후 다시 선택하세요.",
     'gate_score': '평점',
     'gate_no_cache': '저장된 서버 목록 없음',
+    'gate_download_help':
+        '네트워크 연결을 확인하고 목록을 새로 고치세요. 여전히 다운로드할 수 없으면 WARP에 연결한 후 다시 시도하세요.',
     "gate_save_error": "선택을 적용하지 못했습니다. 연결 오류를 확인하세요.",
     "gate_connecting_warp": "WARP 연결 중",
     "gate_connecting_server": "VPN Gate 연결 중",
@@ -556,6 +564,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Esta configuración ya no está disponible. Actualiza y vuelve a elegir.",
     'gate_score': 'Valoración',
     'gate_no_cache': 'No hay una lista de servidores guardada',
+    'gate_download_help':
+        'Comprueba la conexión y actualiza la lista. Si sigue fallando la descarga, conéctate a WARP e inténtalo de nuevo.',
     "gate_save_error":
         "No se pudo aplicar la selección. Revisa el error de conexión.",
     "gate_connecting_warp": "Conectando a WARP",
@@ -654,6 +664,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Esta configuração não está mais disponível. Atualize e selecione novamente.",
     'gate_score': 'Avaliação',
     'gate_no_cache': 'Nenhuma lista de servidores salva',
+    'gate_download_help':
+        'Verifique a conexão e atualize a lista. Se o download continuar falhando, conecte-se ao WARP e tente de novo.',
     "gate_save_error":
         "Não foi possível aplicar a seleção. Consulte o erro de conexão.",
     "gate_connecting_warp": "Conectando ao WARP",
@@ -752,6 +764,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Cette configuration est indisponible. Actualisez et choisissez à nouveau.",
     'gate_score': 'Note',
     'gate_no_cache': 'Aucune liste de serveurs enregistrée',
+    'gate_download_help':
+        'Vérifiez votre connexion et actualisez la liste. Si le téléchargement échoue encore, connectez-vous à WARP et réessayez.',
     "gate_save_error":
         "Impossible d’appliquer la sélection. Consultez l’erreur de connexion.",
     "gate_connecting_warp": "Connexion à WARP",
@@ -851,6 +865,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Deze configuratie is niet meer beschikbaar. Vernieuw en kies opnieuw.",
     'gate_score': 'Beoordeling',
     'gate_no_cache': 'Geen opgeslagen serverlijst',
+    'gate_download_help':
+        'Controleer je verbinding en vernieuw de lijst. Lukt het downloaden nog steeds niet, maak dan verbinding met WARP en probeer het opnieuw.',
     "gate_save_error":
         "De keuze kon niet worden toegepast. Bekijk de verbindingsfout.",
     "gate_connecting_warp": "Verbinden met WARP",
@@ -949,6 +965,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Bu yapılandırma artık kullanılamıyor. Yenileyip tekrar seçin.",
     'gate_score': 'Puan',
     'gate_no_cache': 'Kayıtlı sunucu listesi yok',
+    'gate_download_help':
+        'Bağlantınızı kontrol edip listeyi yenileyin. İndirme yine başarısız olursa WARP’a bağlanıp tekrar deneyin.',
     "gate_save_error": "Seçim uygulanamadı. Bağlantı hatasını inceleyin.",
     "gate_connecting_warp": "WARP bağlantısı kuruluyor",
     "gate_connecting_server": "VPN Gate bağlantısı kuruluyor",
@@ -1046,6 +1064,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Эта конфигурация недоступна. Обновите список и выберите заново.",
     'gate_score': 'Оценка',
     'gate_no_cache': 'Нет сохранённого списка серверов',
+    'gate_download_help':
+        'Проверьте подключение и обновите список. Если загрузка снова не удастся, подключитесь к WARP и повторите попытку.',
     "gate_save_error":
         "Не удалось применить выбор. Проверьте ошибку подключения.",
     "gate_connecting_warp": "Подключение к WARP",
@@ -1146,6 +1166,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Diese Konfiguration ist nicht mehr verfügbar. Aktualisieren und erneut auswählen.",
     'gate_score': 'Bewertung',
     'gate_no_cache': 'Keine gespeicherte Serverliste',
+    'gate_download_help':
+        'Prüfen Sie die Verbindung und aktualisieren Sie die Liste. Falls der Download erneut fehlschlägt, verbinden Sie sich mit WARP und versuchen Sie es erneut.',
     "gate_save_error":
         "Auswahl konnte nicht angewendet werden. Verbindungsfehler prüfen.",
     "gate_connecting_warp": "Verbindung mit WARP wird hergestellt",
@@ -1244,6 +1266,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Konfigurasi ini tidak tersedia lagi. Segarkan dan pilih kembali.",
     'gate_score': 'Nilai',
     'gate_no_cache': 'Belum ada daftar server tersimpan',
+    'gate_download_help':
+        'Periksa koneksi dan muat ulang daftar. Jika unduhan masih gagal, hubungkan ke WARP dan coba lagi.',
     "gate_save_error":
         "Pilihan tidak dapat diterapkan. Periksa kesalahan koneksi.",
     "gate_connecting_warp": "Menghubungkan ke WARP",
@@ -1342,6 +1366,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Questa configurazione non è disponibile. Aggiorna e scegli di nuovo.",
     'gate_score': 'Valutazione',
     'gate_no_cache': 'Nessun elenco di server salvato',
+    'gate_download_help':
+        'Controlla la connessione e aggiorna l’elenco. Se il download non riesce ancora, connettiti a WARP e riprova.',
     "gate_save_error":
         "Impossibile applicare la selezione. Controlla l’errore di connessione.",
     "gate_connecting_warp": "Connessione a WARP",
@@ -1440,6 +1466,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Ta konfiguracja jest niedostępna. Odśwież i wybierz ponownie.",
     'gate_score': 'Ocena',
     'gate_no_cache': 'Brak zapisanej listy serwerów',
+    'gate_download_help':
+        'Sprawdź połączenie i odśwież listę. Jeśli pobieranie nadal się nie udaje, połącz się z WARP i spróbuj ponownie.',
     "gate_save_error":
         "Nie udało się zastosować wyboru. Sprawdź błąd połączenia.",
     "gate_connecting_warp": "Łączenie z WARP",
@@ -1538,6 +1566,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Ця конфігурація недоступна. Оновіть список і виберіть знову.",
     'gate_score': 'Оцінка',
     'gate_no_cache': 'Немає збереженого списку серверів',
+    'gate_download_help':
+        'Перевірте з’єднання й оновіть список. Якщо завантажити його все ще не вдається, підключіться до WARP і повторіть спробу.',
     "gate_save_error":
         "Не вдалося застосувати вибір. Перевірте помилку з’єднання.",
     "gate_connecting_warp": "Підключення до WARP",
@@ -1636,6 +1666,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "Cấu hình này không còn khả dụng. Hãy làm mới và chọn lại.",
     'gate_score': 'Điểm đánh giá',
     'gate_no_cache': 'Chưa có danh sách máy chủ đã lưu',
+    'gate_download_help':
+        'Kiểm tra kết nối rồi làm mới danh sách. Nếu vẫn không tải được, hãy kết nối với WARP và thử lại.',
     "gate_save_error": "Không thể áp dụng lựa chọn. Hãy xem lỗi kết nối.",
     "gate_connecting_warp": "Đang kết nối WARP",
     "gate_connecting_server": "Đang kết nối VPN Gate",
@@ -1731,6 +1763,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
     "gate_select_again": "การกำหนดค่านี้ใช้ไม่ได้แล้ว โปรดรีเฟรชและเลือกใหม่",
     'gate_score': 'คะแนน',
     'gate_no_cache': 'ไม่มีรายการเซิร์ฟเวอร์ที่บันทึกไว้',
+    'gate_download_help':
+        'ตรวจสอบการเชื่อมต่อแล้วรีเฟรชรายการ หากยังดาวน์โหลดไม่ได้ ให้เชื่อมต่อ WARP แล้วลองอีกครั้ง',
     "gate_save_error": "ใช้ตัวเลือกไม่สำเร็จ โปรดดูข้อผิดพลาดการเชื่อมต่อ",
     "gate_connecting_warp": "กำลังเชื่อมต่อ WARP",
     "gate_connecting_server": "กำลังเชื่อมต่อ VPN Gate",
@@ -1827,6 +1861,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "لم يعد هذا التكوين متاحًا. حدّث القائمة واختر مجددًا.",
     'gate_score': 'التقييم',
     'gate_no_cache': 'لا توجد قائمة خوادم محفوظة',
+    'gate_download_help':
+        'تحقق من اتصالك وحدّث القائمة. إذا استمر تعذّر التنزيل، فاتصل بـ WARP ثم أعد المحاولة.',
     "gate_save_error": "تعذر تطبيق الاختيار. راجع خطأ الاتصال.",
     "gate_connecting_warp": "جارٍ الاتصال بـ WARP",
     "gate_connecting_server": "جارٍ الاتصال بـ VPN Gate",
@@ -1924,6 +1960,8 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
         "این پیکربندی دیگر در دسترس نیست. تازه‌سازی کنید و دوباره انتخاب کنید.",
     'gate_score': 'امتیاز',
     'gate_no_cache': 'فهرست ذخیره‌شده‌ای از سرورها وجود ندارد',
+    'gate_download_help':
+        'اتصال را بررسی و فهرست را تازه‌سازی کنید. اگر دریافت همچنان ناموفق بود، به WARP متصل شوید و دوباره تلاش کنید.',
     "gate_save_error": "اعمال انتخاب ناموفق بود. خطای اتصال را بررسی کنید.",
     "gate_connecting_warp": "در حال اتصال به WARP",
     "gate_connecting_server": "در حال اتصال به VPN Gate",
@@ -2015,6 +2053,7 @@ const kVpnGateCatalogs = <String, Map<String, String>>{
     "gate_select_again": "此設定已失效，請重新整理並再次選擇。",
     'gate_score': '評分',
     'gate_no_cache': '尚無已儲存的伺服器清單',
+    'gate_download_help': '請檢查網絡連線並重新整理清單。如仍然無法下載，請先連接 WARP 再試。',
     "gate_save_error": "無法套用選擇，請查看連線錯誤。",
     "gate_connecting_warp": "正在連線 WARP",
     "gate_connecting_server": "正在連線 VPN Gate",

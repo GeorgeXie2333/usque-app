@@ -301,8 +301,23 @@ internal fun familyMask(linkProperties: LinkProperties?): Int {
             is Inet6Address -> mask = mask or FAMILY_IPV6
         }
     }
-    return mask
+    return internetFamilyMask(mask, linkProperties.linkAddresses.map { it.address })
 }
+
+// A router advertisement can give an IPv4 uplink an IPv6 default route
+// with only link/site-local sources. Public DIRECT destinations cannot use
+// those sources. Keep unknown links and IPv6-only discovery unchanged.
+internal fun internetFamilyMask(
+    routes: Int,
+    addresses: List<InetAddress>,
+): Int =
+    if (routes == (FAMILY_IPV4 or FAMILY_IPV6) &&
+        addresses.any { it is Inet4Address } && !usableRegionIpv6(routes, addresses)
+    ) {
+        FAMILY_IPV4
+    } else {
+        routes
+    }
 
 // allNetworks can include a validated standby cellular network that ordinary
 // apps cannot bind yet. FOREGROUND describes the network, even with the screen

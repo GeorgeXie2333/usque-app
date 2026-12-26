@@ -45,6 +45,12 @@ The long-lived chain behavior described below applies when **Chain proxy** is on
    edits a draft; it does not reconnect.
 4. Check the live connection status to see which server is actually in use.
 
+On Android a first download can finish while the VPN is disconnected. If
+refresh fails, check **List update details** for the last successful download.
+The previous verified list remains usable. If no list is saved, check your
+connection and choose **Refresh list**. Connecting to WARP first can help when
+the directory sources are unreachable on your network.
+
 On **Home**, select the exit under the connection status and choose **Chain
 proxy** to switch between VPN Gate countries and saved configurations directly.
 The first time you choose a chain exit there, Usque explains that the server's

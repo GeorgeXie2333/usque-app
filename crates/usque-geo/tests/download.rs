@@ -231,6 +231,68 @@ async fn downloads_verified_global_geosite_catalog() {
 }
 
 #[tokio::test]
+async fn stale_first_mirror_does_not_end_a_verified_download_or_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fetch = MockFetch::new().with_global_geosite().with_cn_geoip();
+    fetch.insert(
+        geosite_dat_url(ALLOWED_HOSTS[0]),
+        MockRoute::Ok(b"stale".to_vec()),
+    );
+    fetch.insert(
+        geoip_dat(ALLOWED_HOSTS[0], "cn"),
+        MockRoute::Ok(b"stale".to_vec()),
+    );
+    let requests = Arc::new(fetch);
+    let downloader = GeoDownloader::new(SharedFetch(requests.clone()), dir.path());
+    downloader.download_geoip(&cn()).await.unwrap();
+    assert_eq!(
+        downloader.update_geosite().await.status,
+        UpdateStatus::Updated
+    );
+    assert_eq!(
+        std::fs::read(global_geosite_cache_path(dir.path())).unwrap(),
+        geosite_fixture()
+    );
+    assert_eq!(
+        std::fs::read(geoip_cache_path(dir.path(), &cn())).unwrap(),
+        GEOIP_CN
+    );
+    let hits = requests.hits();
+    assert!(hits.contains(&geosite_dat_url(ALLOWED_HOSTS[1])));
+    assert!(hits.contains(&geoip_dat(ALLOWED_HOSTS[1], "cn")));
+    assert!(!hits.contains(&geosite_dat_url(ALLOWED_HOSTS[2])));
+}
+
+#[tokio::test]
+async fn stale_mirrors_cannot_replace_the_pinned_checksum_or_last_good_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let downloader = GeoDownloader::new(MockFetch::new().with_global_geosite(), dir.path());
+    downloader.download_geosite().await.unwrap();
+    let mut stale = MockFetch::new().with_global_geosite();
+    stale.insert(
+        geosite_sum_url(ALLOWED_HOSTS[0]),
+        MockRoute::Ok(checksum(b"new release")),
+    );
+    // All three bodies match the older checksum on the secondary hosts.
+    let requests = Arc::new(stale);
+    let downloader = GeoDownloader::new(SharedFetch(requests.clone()), dir.path());
+    assert!(matches!(
+        downloader.download_geosite().await,
+        Err(GeoError::ChecksumMismatch)
+    ));
+    assert_eq!(
+        std::fs::read(global_geosite_cache_path(dir.path())).unwrap(),
+        geosite_fixture()
+    );
+    let hits = requests.hits();
+    assert_eq!(
+        hits.iter().filter(|url| url.ends_with("sha256sum")).count(),
+        1
+    );
+    assert_eq!(hits.len(), ALLOWED_HOSTS.len() + 2);
+}
+
+#[tokio::test]
 async fn checksum_mismatch_does_not_write() {
     let directory = tempfile::tempdir().unwrap();
     let mut fetch = MockFetch::new();

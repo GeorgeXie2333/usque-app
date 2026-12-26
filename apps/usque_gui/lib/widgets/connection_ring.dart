@@ -420,23 +420,16 @@ class _RingPainter extends CustomPainter {
       case RingMode.scan:
         canvas.drawCircle(center, radius, base);
         final double head = -math.pi / 2 + t * 2 * math.pi;
-        canvas.drawCircle(
-          center,
-          radius,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.8
-            ..strokeCap = StrokeCap.round
-            ..shader = SweepGradient(
-              colors: <Color>[
-                accent.withValues(alpha: 0),
-                accent.withValues(alpha: 0),
-                accent,
-              ],
-              stops: const <double>[0, 1 - _tail, 1],
-              transform: GradientRotation(head),
-            ).createShader(bounds),
-        );
+        // Impeller's sweep shader can terminate the SwiftShader emulator
+        // when scanning starts. Shade only the visible arc along its chord.
+        const sweep = _tail * 2 * math.pi;
+        final start = head - sweep;
+        lit.shader = LinearGradient(
+          begin: Alignment(math.cos(start), math.sin(start)),
+          end: Alignment(math.cos(head), math.sin(head)),
+          colors: <Color>[accent.withValues(alpha: 0), accent],
+        ).createShader(bounds);
+        canvas.drawArc(bounds, start, sweep, false, lit);
       case RingMode.steady:
         canvas.drawCircle(center, radius, base);
         canvas.drawArc(bounds, -math.pi / 2, 2 * math.pi * closed, false, lit);

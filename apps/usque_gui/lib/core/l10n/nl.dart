@@ -344,6 +344,13 @@ const Map<String, String> kNlCatalog = <String, String>{
   'per_app_proxy': 'Proxy per app',
   'per_app_proxy_off': 'Alle apps gebruiken de VPN',
   'per_app_proxy_on': 'Proxy voor {count} apps',
+  'per_app_proxy_one': 'Proxy voor {count} app',
+  'per_app_bypass_one': '{count} app uitgesloten',
+  'per_app_unavailable': 'Niet geïnstalleerd of niet beschikbaar',
+  'per_app_missing_selection':
+      'Geen van de geselecteerde apps is beschikbaar. Installeer een app opnieuw of selecteer een andere app en probeer het opnieuw.',
+  'clear_all_vpn_warning':
+      'De VPN-instellingen van Android blijven behouden. Als Android verbindingen zonder VPN blokkeert, blijven andere apps offline totdat je Usque opnieuw instelt en verbindt of de VPN-instellingen van het systeem wijzigt.',
   'per_app_proxy_enable': 'Alleen geselecteerde apps via proxy',
   'per_app_proxy_help':
       'Alleen aangevinkte apps gebruiken de VPN. Nieuw geïnstalleerde apps moet je eerst aanvinken voordat ze de VPN gebruiken.',

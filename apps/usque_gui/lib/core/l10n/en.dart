@@ -335,6 +335,13 @@ const Map<String, String> kEnCatalog = <String, String>{
   'per_app_proxy': 'Per-app proxy',
   'per_app_proxy_off': 'All apps use the VPN',
   'per_app_proxy_on': 'Proxying {count} apps',
+  'per_app_proxy_one': 'Proxying {count} app',
+  'per_app_bypass_one': 'Bypassing {count} app',
+  'per_app_unavailable': 'Not installed or unavailable',
+  'per_app_missing_selection':
+      'None of the selected apps are available. Reinstall an app or select another in Per-app proxy, then retry.',
+  'clear_all_vpn_warning':
+      'Clearing Usque keeps Android’s VPN settings. If Android blocks connections without a VPN, other apps will stay offline until you set up Usque and reconnect or change the system VPN settings.',
   'per_app_proxy_enable': 'Proxy only selected apps',
   'per_app_proxy_help':
       'Only checked apps use the VPN. Newly installed apps must be checked before they use it.',

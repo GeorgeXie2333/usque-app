@@ -105,6 +105,7 @@ internal class AndroidDiagnosticsCoordinator(
         eventStreamReachable: Boolean,
         nativeLinked: Boolean,
         nativeReady: Boolean,
+        onFinished: () -> Unit = {},
     ): Map<String, Any?> {
         val normalizedMode = mode.lowercase()
         if (normalizedMode !in setOf("standard", "deep")) {
@@ -154,11 +155,19 @@ internal class AndroidDiagnosticsCoordinator(
                     failRunner(runGeneration, sessionId)
                 } finally {
                     synchronized(lock) { if (activeWorkerSessionId == sessionId) activeWorkerSessionId = null }
-                    finishCancellation(sessionId)
+                    try {
+                        finishCancellation(sessionId)
+                    } finally {
+                        onFinished()
+                    }
                 }
             }
         } catch (_: Exception) {
-            failRunner(runGeneration, sessionId)
+            try {
+                failRunner(runGeneration, sessionId)
+            } finally {
+                onFinished()
+            }
         }
         return requireNotNull(current())
     }

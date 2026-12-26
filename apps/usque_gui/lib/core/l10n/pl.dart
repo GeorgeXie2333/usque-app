@@ -345,6 +345,13 @@ const Map<String, String> kPlCatalog = <String, String>{
   'per_app_proxy': 'Proxy według aplikacji',
   'per_app_proxy_off': 'Wszystkie aplikacje korzystają z VPN',
   'per_app_proxy_on': 'Proxy dla {count} aplikacji',
+  'per_app_proxy_one': 'Proxy dla {count} aplikacji',
+  'per_app_bypass_one': 'Pominięto {count} aplikację',
+  'per_app_unavailable': 'Niezainstalowana lub niedostępna',
+  'per_app_missing_selection':
+      'Żadna z wybranych aplikacji nie jest dostępna. Zainstaluj ponownie aplikację lub wybierz inną i spróbuj jeszcze raz.',
+  'clear_all_vpn_warning':
+      'Ustawienia VPN systemu Android pozostaną bez zmian. Jeśli Android blokuje połączenia bez VPN, inne aplikacje pozostaną bez dostępu do sieci, dopóki ponownie nie skonfigurujesz i nie połączysz Usque lub nie zmienisz ustawień VPN systemu.',
   'per_app_proxy_enable': 'Proxy tylko dla wybranych aplikacji',
   'per_app_proxy_help':
       'Tylko zaznaczone aplikacje korzystają z VPN. Nowo zainstalowane aplikacje trzeba zaznaczyć, zanim zaczną z niego korzystać.',

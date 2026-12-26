@@ -11,7 +11,7 @@ use crate::country::CountryCode;
 use crate::error::{ArtifactKind, GeoError};
 use crate::fetch::{
     ALLOWED_HOSTS, HttpFetch, MAX_CHECKSUM_BYTES, MAX_GEOIP_BYTES, MAX_GEOSITE_BYTES,
-    MAX_GLOBAL_GEOIP_BYTES, fetch_first_ok, geoip_dat_url, geoip_sha256_url, geosite_dat_url,
+    MAX_GLOBAL_GEOIP_BYTES, fetch_first_valid, geoip_dat_url, geoip_sha256_url, geosite_dat_url,
     geosite_sha256_url,
 };
 use crate::geoip::GeoIpSet;
@@ -162,10 +162,7 @@ impl<F: HttpFetch> GeoDownloader<F> {
             GeoIpSet::from_v2ray_dat(&existing, country)?;
             return Ok(UpdateStatus::UpToDate);
         }
-        let bytes = self.fetch_geoip_dat(country).await?;
-        if sha256_digest(&bytes) != expected {
-            return Err(GeoError::ChecksumMismatch);
-        }
+        let bytes = self.fetch_geoip_dat(country, expected).await?;
         GeoIpSet::from_v2ray_dat(&bytes, country)?;
         atomic_write(&path, &bytes)?;
         Ok(UpdateStatus::Updated)
@@ -183,10 +180,7 @@ impl<F: HttpFetch> GeoDownloader<F> {
             }
             return Ok(UpdateStatus::UpToDate);
         }
-        let bytes = self.fetch_geosite_dat().await?;
-        if sha256_digest(&bytes) != expected {
-            return Err(GeoError::ChecksumMismatch);
-        }
+        let bytes = self.fetch_geosite_dat(expected).await?;
         GeoSiteSet::validate_v2ray_dat(&bytes)?;
         if require_ads {
             crate::AdsRules::parse(&bytes)?;
@@ -213,74 +207,79 @@ impl<F: HttpFetch> GeoDownloader<F> {
             {
                 return crate::geoip::extract_country(&existing, country);
             }
-            let bytes = self.fetch_geoip_dat(country).await?;
-            if sha256_digest(&bytes) != expected {
-                return Err(GeoError::ChecksumMismatch);
-            }
+            let bytes = self.fetch_geoip_dat(country, expected).await?;
             let selected = crate::geoip::extract_country(&bytes, country)?;
             atomic_write(&path, &bytes)?;
             return Ok(selected);
         }
         let expected = self.fetch_geoip_digest(country).await?;
-        let bytes = self.fetch_geoip_dat(country).await?;
-        if sha256_digest(&bytes) != expected {
-            return Err(GeoError::ChecksumMismatch);
-        }
+        let bytes = self.fetch_geoip_dat(country, expected).await?;
         GeoIpSet::from_v2ray_dat(&bytes, country)?;
         Ok(bytes)
     }
 
     async fn fetch_geoip_digest(&self, country: &CountryCode) -> Result<[u8; 32], GeoError> {
         let urls = url_fallbacks(|host| geoip_sha256_url(host, country))?;
-        let body = fetch_first_ok(&self.fetch, urls, MAX_CHECKSUM_BYTES)
+        self.fetch_digest(urls)
             .await
-            .map_err(|error| map_geoip_404(country, error))?;
-        let text = std::str::from_utf8(&body).map_err(|_| GeoError::InvalidChecksum)?;
-        parse_sha256sum(text)
+            .map_err(|error| map_geoip_404(country, error))
     }
 
-    async fn fetch_geoip_dat(&self, country: &CountryCode) -> Result<Vec<u8>, GeoError> {
+    async fn fetch_geoip_dat(
+        &self,
+        country: &CountryCode,
+        expected: [u8; 32],
+    ) -> Result<Vec<u8>, GeoError> {
         let urls = url_fallbacks(|host| geoip_dat_url(host, country))?;
         let max_bytes = if country.as_str() == "CN" {
             MAX_GEOIP_BYTES
         } else {
             MAX_GLOBAL_GEOIP_BYTES
         };
-        let body = fetch_first_ok(&self.fetch, urls, max_bytes)
+        self.fetch_verified(urls, max_bytes, expected)
             .await
-            .map_err(|error| map_geoip_404(country, error))?;
-        Ok(body.into())
+            .map_err(|error| map_geoip_404(country, error))
     }
 
     async fn fetch_verified_geosite(&self) -> Result<Vec<u8>, GeoError> {
         let expected = self.fetch_geosite_digest().await?;
-        let bytes = self.fetch_geosite_dat().await?;
-        if sha256_digest(&bytes) != expected {
-            return Err(GeoError::ChecksumMismatch);
-        }
+        let bytes = self.fetch_geosite_dat(expected).await?;
         GeoSiteSet::validate_v2ray_dat(&bytes)?;
         Ok(bytes)
     }
 
     async fn fetch_geosite_digest(&self) -> Result<[u8; 32], GeoError> {
-        let body = fetch_first_ok(
-            &self.fetch,
-            url_fallbacks(geosite_sha256_url)?,
-            MAX_CHECKSUM_BYTES,
-        )
-        .await?;
-        let text = std::str::from_utf8(&body).map_err(|_| GeoError::InvalidChecksum)?;
-        parse_sha256sum(text)
+        self.fetch_digest(url_fallbacks(geosite_sha256_url)?).await
     }
 
-    async fn fetch_geosite_dat(&self) -> Result<Vec<u8>, GeoError> {
-        let body = fetch_first_ok(
-            &self.fetch,
-            url_fallbacks(geosite_dat_url)?,
-            MAX_GEOSITE_BYTES,
-        )
-        .await?;
-        Ok(body.into())
+    async fn fetch_geosite_dat(&self, expected: [u8; 32]) -> Result<Vec<u8>, GeoError> {
+        self.fetch_verified(url_fallbacks(geosite_dat_url)?, MAX_GEOSITE_BYTES, expected)
+            .await
+    }
+
+    async fn fetch_digest(&self, urls: Vec<String>) -> Result<[u8; 32], GeoError> {
+        fetch_first_valid(&self.fetch, urls, MAX_CHECKSUM_BYTES, |body| {
+            let text = std::str::from_utf8(&body).map_err(|_| GeoError::InvalidChecksum)?;
+            parse_sha256sum(text)
+        })
+        .await
+    }
+
+    async fn fetch_verified(
+        &self,
+        urls: Vec<String>,
+        max_bytes: usize,
+        expected: [u8; 32],
+    ) -> Result<Vec<u8>, GeoError> {
+        // Pin the digest across encodings and mirrors. A stale mirror's own
+        // matching checksum must not authorize older bytes during a retry.
+        fetch_first_valid(&self.fetch, urls, max_bytes, |body| {
+            if sha256_digest(&body) != expected {
+                return Err(GeoError::ChecksumMismatch);
+            }
+            Ok(body.into())
+        })
+        .await
     }
 }
 

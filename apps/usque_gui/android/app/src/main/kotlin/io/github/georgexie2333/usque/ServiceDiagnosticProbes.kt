@@ -27,8 +27,8 @@ internal class ServiceDiagnosticProbes(
     private var cachedProfile: String? = null
     private var cachedValid: Boolean? = null
 
-    fun configuration(): Pair<String, String> {
-        val json = profile() ?: return "unknown" to "unavailable"
+    fun configuration(json: String?): Pair<String, String> {
+        if (json == null) return "unknown" to "unavailable"
         if (json.length > 256 * 1024) return "unknown" to "invalid"
         if (json != cachedProfile) {
             cachedProfile = json
@@ -66,8 +66,7 @@ internal class ServiceDiagnosticProbes(
                     )
                 }
         }
-        val json = profile()
-        if (id <= 0 || kind !in setOf("dns", "h3") || json == null || json.length > 256 * 1024 ||
+        if (id <= 0 || kind !in setOf("dns", "h3") ||
             (kind == "h3" && runtimeBusy())
         ) {
             respond(null)
@@ -90,7 +89,10 @@ internal class ServiceDiagnosticProbes(
                 var secret = ByteArray(0)
                 var result: String? = null
                 try {
-                    if (!operation.cancelled.get() && (kind != "h3" || !runtimeBusy())) {
+                    val json = if (operation.cancelled.get()) null else profile()
+                    if (json != null && json.length <= 256 * 1024 &&
+                        !operation.cancelled.get() && (kind != "h3" || !runtimeBusy())
+                    ) {
                         if (kind == "h3") {
                             val profileId = JSONObject(json).optString("id")
                             secret = loadSecret(profileId, json) ?: ByteArray(0)

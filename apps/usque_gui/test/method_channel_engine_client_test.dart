@@ -145,13 +145,35 @@ void main() {
       expect(snapshot.transport, 'h3');
       expect(snapshot.activeListeners, hasLength(2));
       expect(_outputLabels(snapshot), List.filled(3, 'output_running'));
-      // Android reports a shared address list, not per-protocol addresses.
+      // A legacy shared address list cannot identify per-protocol addresses.
       expect(
         snapshot.frontends.every((status) => status.listeners.isEmpty),
         isTrue,
       );
     });
   }
+
+  test(
+    'Android maps bound addresses by protocol even on swapped ports',
+    () async {
+      final snapshot = await _readSnapshot({
+        ..._connectedAndroidSnapshot,
+        'active_socks5_listeners': ['127.0.0.1:8080'],
+        'active_http_listeners': ['127.0.0.1:1080'],
+      });
+      expect(snapshot.boundListeners(FrontendKind.socks5), ['127.0.0.1:8080']);
+      expect(snapshot.boundListeners(FrontendKind.http), ['127.0.0.1:1080']);
+      expect(snapshot.frontendStatus(FrontendKind.tunnel)!.listeners, isEmpty);
+      final removed = await _readSnapshot({
+        ..._connectedAndroidSnapshot,
+        'active_frontends': ['socks5'],
+        'active_socks5_listeners': ['127.0.0.1:1080', 1],
+        'active_http_listeners': ['127.0.0.1:8080'],
+      });
+      expect(removed.boundListeners(FrontendKind.socks5), isEmpty);
+      expect(removed.boundListeners(FrontendKind.http), isEmpty);
+    },
+  );
 
   test(
     'Android events update outputs when TUN and listeners disappear',

@@ -4164,6 +4164,8 @@ struct NativeSnapshot {
     reconnect_count: u32,
     active_listeners: Vec<String>,
     active_frontends: Vec<String>,
+    active_socks5_listeners: Vec<SocketAddr>,
+    active_http_listeners: Vec<SocketAddr>,
     tunnel_ipv4_available: bool,
     tunnel_ipv6_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4225,6 +4227,8 @@ impl NativeSnapshot {
         self.region = None;
         self.active_frontends.clear();
         self.active_listeners.clear();
+        self.active_socks5_listeners.clear();
+        self.active_http_listeners.clear();
         self.final_network = None;
         self.tunnel_ipv4_available = false;
         self.tunnel_ipv6_available = false;
@@ -4270,6 +4274,8 @@ impl NativeSnapshot {
             reconnect_count: 0,
             active_listeners: Vec::new(),
             active_frontends: Vec::new(),
+            active_socks5_listeners: Vec::new(),
+            active_http_listeners: Vec::new(),
             tunnel_ipv4_available: false,
             tunnel_ipv6_available: false,
             exit_ipv4: None,
@@ -4891,6 +4897,8 @@ mod tests {
             snapshot.error_code = Some("PACKET_RECEIVE_FAILED".into());
             snapshot.active_frontends = vec!["socks5".into(), "http".into()];
             snapshot.active_listeners = vec!["127.0.0.1:1080".into()];
+            snapshot.active_socks5_listeners = vec!["127.0.0.1:1080".parse().unwrap()];
+            snapshot.active_http_listeners = vec!["[::1]:8080".parse().unwrap()];
             snapshot.tunnel_ipv4_available = true;
             snapshot.download_bytes_per_second = 123;
             let mut quality =
@@ -4920,6 +4928,8 @@ mod tests {
             );
             assert_eq!(wire["active_frontends"], serde_json::json!([]));
             assert_eq!(wire["active_listeners"], serde_json::json!([]));
+            assert_eq!(wire["active_socks5_listeners"], serde_json::json!([]));
+            assert_eq!(wire["active_http_listeners"], serde_json::json!([]));
             assert_eq!(wire["tunnel_ipv4_available"], false);
             assert_eq!(wire["download_bytes_per_second"], 0);
             assert!(wire.get("final_network").is_none());

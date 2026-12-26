@@ -1991,9 +1991,57 @@ void main() {
     );
   }
 
-  testWidgets('editing and duplicating a scene start from its row menu', (
-    tester,
-  ) async {
+  testWidgets(
+    'duplicating a full length name preserves characters and skips occupied suffixes',
+    (tester) async {
+      final engine = SceneEngine();
+      final name = '🚀' * 64;
+      engine.entries.single['name'] = name;
+      engine.entries.add({
+        ...engine.entries.single,
+        'name': '${'🚀' * 62} 2',
+        'id': 'scene-b',
+      });
+      final app = await pumpWorkflow(
+        tester,
+        engine,
+        section: AppSection.profiles,
+      );
+      app.engineCapabilities = await engine.getCapabilities();
+      await app.scenarios.refresh();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('scenario-menu-scene-a')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(app.strings.get('scenario_duplicate')));
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextFormField>(
+        find.byKey(const ValueKey('scenario-name')),
+      );
+      expect(field.controller!.text, '${'🚀' * 62} 3');
+      expect(engine.entries.first['name'], name);
+    },
+  );
+
+  test('existing same-name scenes are distinguishable without renaming', () {
+    final first = SceneEngine().entries.single;
+    final catalog = ScenarioCatalog.fromMap(
+      fixture(
+        scenes: [
+          first,
+          {...first, 'id': 'scene-b'},
+          {...first, 'id': 'scene-c', 'name': 'Other'},
+        ],
+      ),
+    );
+    expect(catalog.scenarios.map(catalog.displayName), [
+      '1/2 · Daily',
+      '2/2 · Daily',
+      'Other',
+    ]);
+    expect(catalog.scenarios.first.name, 'Daily');
+  });
+
+  testWidgets('editing a scene starts from its row menu', (tester) async {
     final engine = SceneEngine();
     final app = await pumpWorkflow(
       tester,

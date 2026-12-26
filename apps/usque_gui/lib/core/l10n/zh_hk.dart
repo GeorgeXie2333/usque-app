@@ -297,6 +297,12 @@ const Map<String, String> kZhHkCatalog = <String, String>{
   'per_app_proxy': '按應用程式代理',
   'per_app_proxy_off': '所有應用程式都會使用 VPN',
   'per_app_proxy_on': '正在代理 {count} 個應用程式',
+  'per_app_proxy_one': '正在代理 {count} 個應用程式',
+  'per_app_bypass_one': '正在略過 {count} 個應用程式',
+  'per_app_unavailable': '未安裝或無法使用',
+  'per_app_missing_selection': '所選應用程式均無法使用。請重新安裝或改選其他應用程式後再試。',
+  'clear_all_vpn_warning':
+      '清除資料不會更改 Android 的 VPN 設定。如果系統封鎖不經 VPN 的連線，其他應用程式將無法上網，直至你重新設定並連接 Usque，或更改系統 VPN 設定。',
   'per_app_proxy_enable': '只代理所選應用程式',
   'per_app_proxy_help': '只有已勾選的應用程式會使用 VPN。新安裝的應用程式須勾選後才會使用。',
   'per_app_proxy_lockdown_help':

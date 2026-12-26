@@ -28,6 +28,10 @@ class ExitRegionSources extends ChangeNotifier {
   bool loading = true;
   bool refreshing = false;
   bool gateFailed = false;
+  String? _failedGateSource;
+
+  String gateFailureLabel(AppStrings strings) =>
+      [strings.get('gate_fetch_error'), ?_failedGateSource].join(' · ');
   bool protonFailed = false;
   bool gateDownloaded = false;
   bool _admitted = false;
@@ -198,6 +202,7 @@ class ExitRegionSources extends ChangeNotifier {
   void _show(VpnGateDirectory directory) {
     _ipv6 = directory.regionIpv6Available;
     gateDownloaded = directory.fetchedAt != null;
+    _failedGateSource = directory.failedSource;
     savedServer = directory.savedServer;
     _gate = verifiedGateCountries(directory);
   }
@@ -215,6 +220,7 @@ class ExitRegionSources extends ChangeNotifier {
     if (refreshing || _closed) return;
     refreshing = true;
     gateFailed = false;
+    _failedGateSource = null;
     _publish();
     VpnGateDirectory? previous;
     try {
@@ -231,6 +237,7 @@ class ExitRegionSources extends ChangeNotifier {
         return;
       }
       if (!refresh && !stale) {
+        gateFailed = directory.refreshFailed;
         refreshing = false;
         _publish();
         return;

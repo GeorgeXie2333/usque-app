@@ -339,6 +339,13 @@ const Map<String, String> kIdCatalog = <String, String>{
   'per_app_proxy': 'Proksi per aplikasi',
   'per_app_proxy_off': 'Semua aplikasi menggunakan VPN',
   'per_app_proxy_on': 'Memproksi {count} aplikasi',
+  'per_app_proxy_one': 'Memproksi {count} aplikasi',
+  'per_app_bypass_one': 'Melewati {count} aplikasi',
+  'per_app_unavailable': 'Tidak terpasang atau tidak tersedia',
+  'per_app_missing_selection':
+      'Tidak ada aplikasi terpilih yang tersedia. Pasang ulang aplikasi atau pilih aplikasi lain, lalu coba lagi.',
+  'clear_all_vpn_warning':
+      'Setelan VPN Android tidak berubah. Jika Android memblokir koneksi tanpa VPN, aplikasi lain tetap tidak dapat terhubung hingga Anda menyiapkan dan menghubungkan kembali Usque atau mengubah setelan VPN sistem.',
   'per_app_proxy_enable': 'Proksi hanya aplikasi yang dipilih',
   'per_app_proxy_help':
       'Hanya aplikasi yang dicentang yang menggunakan VPN. Aplikasi yang baru diinstal harus dicentang agar dapat menggunakannya.',

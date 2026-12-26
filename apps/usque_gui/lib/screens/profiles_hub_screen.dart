@@ -417,7 +417,7 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    scene.name,
+                    state?.displayName(scene) ?? scene.name,
                     key: selected
                         ? const ValueKey('profiles-selected-scene')
                         : null,

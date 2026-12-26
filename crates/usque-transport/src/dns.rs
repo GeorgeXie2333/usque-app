@@ -477,12 +477,9 @@ impl Resolver {
                     QuerySocket::bind(channel.clone(), SocketAddr::new(local_ip, next_udp_port()))
                         .await
                         .map_err(|error| TransportError::Dns(error.to_string()))?;
-                socket
-                    .send_to(remote, query)
-                    .await
-                    .map_err(|error| TransportError::Dns(error.to_string()))?;
+                let retry = (private.is_none() && !self.final_exit).then_some(deadline);
                 let (source, response) = socket
-                    .recv_from_bytes()
+                    .exchange_dns(remote, query, retry)
                     .await
                     .map_err(|error| TransportError::Dns(error.to_string()))?;
                 if !crate::socket::connected_peer_matches(source, remote) {
@@ -520,18 +517,16 @@ impl Resolver {
             })
             .await
             .map_err(TransportError::Dns)
+        } else if let Some(private) = private {
+            // A private suffix never falls through to public resolvers.
+            query_server(private, crate::final_dns::Transport::Udp, deadline).await
         } else {
-            let servers = private.as_slice();
-            query_servers(
-                if private.is_some() {
-                    servers
-                } else {
-                    &self.servers
-                },
-                deadline,
-                |server| query_server(server, crate::final_dns::Transport::Udp, deadline),
-            )
+            crate::final_dns::query_warp_udp(&self.servers, deadline, |server, deadline| {
+                let future = query_server(server, crate::final_dns::Transport::Udp, deadline);
+                async move { future.await.map_err(|error| error.to_string()) }
+            })
             .await
+            .map_err(TransportError::Dns)
         }?;
         self.decode_routed(&query, &response, query_type)
     }
@@ -622,6 +617,24 @@ impl QuerySocket {
     ) -> Result<(), ts_netstack_smoltcp::netcore::Error> {
         self.send_to_owned(endpoint, bytes::Bytes::copy_from_slice(bytes))
             .await
+    }
+
+    /// Keep one socket and transaction ID for a DNS question. The caller
+    /// supplies the original deadline only for ordinary WARP packet DNS.
+    pub(crate) async fn exchange_dns(
+        &self,
+        remote: SocketAddr,
+        query: &[u8],
+        retry_before: Option<Instant>,
+    ) -> Result<(SocketAddr, bytes::Bytes), ts_netstack_smoltcp::netcore::Error> {
+        self.send_to(remote, query).await?;
+        let receive = self.recv_from_bytes();
+        match retry_before {
+            Some(deadline) => {
+                receive_with_udp_retry(receive, deadline, || self.send_to(remote, query)).await
+            }
+            None => receive.await,
+        }
     }
 
     pub(crate) async fn send_to_owned(
@@ -821,6 +834,34 @@ fn bounded_query(
         values.truncate(MAX_RESULTS);
         Ok(values)
     })
+}
+
+// The caller bounds the entire exchange with the question deadline. Keep the
+// original receive alive and retry the identical packet at most once. A lost
+// retransmission or a full send queue cannot mask the first reply.
+async fn receive_with_udp_retry<T, R: Future>(
+    receive: impl Future<Output = T>,
+    deadline: Instant,
+    resend: impl FnOnce() -> R,
+) -> T {
+    let retry_at = Instant::now() + Duration::from_secs(1);
+    if retry_at >= deadline {
+        return receive.await;
+    }
+    tokio::pin!(receive);
+    tokio::select! {
+        biased;
+        value = &mut receive => return value,
+        _ = tokio::time::sleep_until(retry_at) => {}
+    }
+    if Instant::now() < deadline {
+        tokio::select! {
+            biased;
+            value = &mut receive => return value,
+            _ = resend() => {}
+        }
+    }
+    receive.await
 }
 
 async fn query_servers<T, F, Fut>(
@@ -1448,6 +1489,43 @@ mod tests {
         assert!(resolution.next().await.unwrap().is_err());
         assert!(resolution.next().await.is_none());
         assert_eq!(started.elapsed(), DNS_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_silent_udp_exchange_is_retried_once_while_the_original_read_remains_live() {
+        let start = Instant::now();
+        let calls = AtomicUsize::new(0);
+        let retry = || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>()
+        };
+        for answer in [true, false] {
+            assert_eq!(
+                receive_with_udp_retry(std::future::ready(answer), start + DNS_TIMEOUT, retry)
+                    .await,
+                answer
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let reply = async {
+            tokio::time::sleep(Duration::from_millis(1400)).await;
+            42
+        };
+        assert_eq!(
+            receive_with_udp_retry(reply, start + DNS_TIMEOUT, retry).await,
+            42
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let deadline = Instant::now() + Duration::from_millis(950);
+        assert!(
+            timeout_at(
+                deadline,
+                receive_with_udp_retry(std::future::pending::<()>(), deadline, retry)
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(start_paused = true)]

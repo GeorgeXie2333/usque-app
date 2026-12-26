@@ -336,6 +336,13 @@ const Map<String, String> kThCatalog = <String, String>{
   'per_app_proxy': 'พร็อกซีรายแอป',
   'per_app_proxy_off': 'ทุกแอปใช้ VPN',
   'per_app_proxy_on': 'พร็อกซี {count} แอป',
+  'per_app_proxy_one': 'พร็อกซี {count} แอป',
+  'per_app_bypass_one': 'ข้าม {count} แอป',
+  'per_app_unavailable': 'ไม่ได้ติดตั้งหรือไม่พร้อมใช้งาน',
+  'per_app_missing_selection':
+      'แอปที่เลือกทั้งหมดไม่พร้อมใช้งาน โปรดติดตั้งแอปอีกครั้งหรือเลือกแอปอื่นแล้วลองใหม่',
+  'clear_all_vpn_warning':
+      'การล้างข้อมูลจะไม่เปลี่ยนการตั้งค่า VPN ของ Android หาก Android บล็อกการเชื่อมต่อที่ไม่ใช้ VPN แอปอื่นจะยังใช้อินเทอร์เน็ตไม่ได้จนกว่าคุณจะตั้งค่าและเชื่อมต่อ Usque อีกครั้งหรือเปลี่ยนการตั้งค่า VPN ของระบบ',
   'per_app_proxy_enable': 'พร็อกซีเฉพาะแอปที่เลือก',
   'per_app_proxy_help':
       'เฉพาะแอปที่เลือกจึงใช้ VPN แอปที่ติดตั้งใหม่ต้องเลือกก่อนจึงจะใช้ได้',

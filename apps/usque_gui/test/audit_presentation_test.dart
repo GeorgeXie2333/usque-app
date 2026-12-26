@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -109,6 +111,42 @@ void main() {
       ),
       TextDirection.rtl,
     );
+  });
+
+  testWidgets('the connection scan paints a short open arc over its track', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      shell(
+        ConnectionRing(
+          phase: ConnectionPhase.connectingH3,
+          busy: true,
+          actionLabel: 'Cancel',
+          onPressed: () {},
+        ),
+      ),
+    );
+    final dial = find
+        .descendant(
+          of: find.byType(ConnectionRing),
+          matching: find.byType(CustomPaint),
+        )
+        .first;
+    for (final elapsed in [0, 450, 1150]) {
+      await tester.pump(Duration(milliseconds: elapsed));
+      expect(
+        dial,
+        paints
+          ..circle(style: PaintingStyle.stroke)
+          ..arc(
+            sweepAngle: 0.24 * 2 * math.pi,
+            useCenter: false,
+            style: PaintingStyle.stroke,
+            strokeCap: StrokeCap.round,
+          ),
+      );
+    }
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets(

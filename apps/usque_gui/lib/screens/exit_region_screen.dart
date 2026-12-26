@@ -364,7 +364,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
               ? LucideIcons.refreshCw
               : LucideIcons.download,
           subtitle: _sources.gateFailed
-              ? s.get('gate_fetch_error')
+              ? _sources.gateFailureLabel(s)
               : _sources.gateDownloaded
               ? "${available(_sources.gateTotal)} · ${s.get('gate_refresh')}"
               : s.get('region_get_gate'),
@@ -777,7 +777,9 @@ class _CountryPickerState extends State<_CountryPicker> {
             child: Padding(
               padding: RowInsets.row,
               child: HintText(
-                s.get(sources.gateFailed ? 'gate_fetch_error' : 'gate_empty'),
+                sources.gateFailed
+                    ? sources.gateFailureLabel(s)
+                    : s.get('gate_empty'),
               ),
             ),
           ),

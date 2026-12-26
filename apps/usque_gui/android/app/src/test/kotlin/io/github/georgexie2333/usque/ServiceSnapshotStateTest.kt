@@ -15,6 +15,7 @@ class ServiceSnapshotStateTest {
     @Test
     fun clearRoutesEachCallbackAndRetiresReentrantStartsOnlyAfterAcknowledgement() {
         val snapshot = state()
+        assertNull(snapshot.busyReply(UsqueVpnService.MSG_CONNECT))
         assertNull(snapshot.busyReply(UsqueVpnService.MSG_RETRY))
         snapshot.beginClear()
         assertFalse(snapshot.clearAcknowledged)
@@ -28,6 +29,7 @@ class ServiceSnapshotStateTest {
         for (type in dedicated) {
             assertEquals(type, snapshot.busyReply(type))
         }
+        assertEquals(UsqueVpnService.MSG_SNAPSHOT, snapshot.busyReply(UsqueVpnService.MSG_CONNECT))
         assertEquals(UsqueVpnService.MSG_SNAPSHOT, snapshot.busyReply(UsqueVpnService.MSG_RETRY))
         snapshot.acknowledgeClear()
         assertTrue(snapshot.clearAcknowledged)
@@ -467,6 +469,8 @@ class ServiceSnapshotStateTest {
         snapshot.uploadedBytes = 44
         snapshot.reconnectCount = 2
         snapshot.activeListeners = listOf("127.0.0.1:1080", "[::1]:1080")
+        snapshot.activeSocks5Listeners = listOf("[::1]:1080")
+        snapshot.activeHttpListeners = listOf("127.0.0.1:1080")
         snapshot.activeFrontends = listOf("socks5", "http")
         snapshot.tunnelIpv4Available = true
         snapshot.tunnelIpv6Available = true
@@ -492,6 +496,8 @@ class ServiceSnapshotStateTest {
         assertEquals(44L, fields.uploadedBytes)
         assertEquals(2, fields.reconnectCount)
         assertEquals(listOf("127.0.0.1:1080", "[::1]:1080"), fields.activeListeners)
+        assertEquals(listOf("[::1]:1080"), fields.activeSocks5Listeners)
+        assertEquals(listOf("127.0.0.1:1080"), fields.activeHttpListeners)
         assertEquals(listOf("socks5", "http"), fields.activeFrontends)
         assertEquals(true, fields.tunnelIpv4Available)
         assertEquals(true, fields.tunnelIpv6Available)
@@ -535,6 +541,8 @@ class ServiceSnapshotStateTest {
         snapshot.uploadedBytes = 44
         snapshot.reconnectCount = 2
         snapshot.activeListeners = listOf("127.0.0.1:1080", "[::1]:1080")
+        snapshot.activeSocks5Listeners = listOf("[::1]:1080")
+        snapshot.activeHttpListeners = listOf("127.0.0.1:1080")
         snapshot.activeFrontends = listOf("socks5", "http")
         snapshot.tunnelIpv4Available = true
         snapshot.tunnelIpv6Available = true
@@ -582,6 +590,8 @@ class ServiceSnapshotStateTest {
                 keys.UPLOADED_BYTES,
                 keys.RECONNECT_COUNT,
                 keys.ACTIVE_LISTENERS,
+                keys.ACTIVE_SOCKS5_LISTENERS,
+                keys.ACTIVE_HTTP_LISTENERS,
                 keys.ACTIVE_FRONTENDS,
                 keys.TUNNEL_IPV4_AVAILABLE,
                 keys.TUNNEL_IPV6_AVAILABLE,
@@ -650,6 +660,8 @@ class ServiceSnapshotStateTest {
         assertEquals("uploaded_bytes", keys.UPLOADED_BYTES)
         assertEquals("reconnect_count", keys.RECONNECT_COUNT)
         assertEquals("active_listeners", keys.ACTIVE_LISTENERS)
+        assertEquals("active_socks5_listeners", keys.ACTIVE_SOCKS5_LISTENERS)
+        assertEquals("active_http_listeners", keys.ACTIVE_HTTP_LISTENERS)
         assertEquals("active_frontends", keys.ACTIVE_FRONTENDS)
         assertEquals("tunnel_ipv4_available", keys.TUNNEL_IPV4_AVAILABLE)
         assertEquals("tunnel_ipv6_available", keys.TUNNEL_IPV6_AVAILABLE)
@@ -697,6 +709,8 @@ class ServiceSnapshotStateTest {
         assertEquals(44L, wire[keys.UPLOADED_BYTES])
         assertEquals(2, wire[keys.RECONNECT_COUNT])
         assertEquals(arrayListOf("127.0.0.1:1080", "[::1]:1080"), wire[keys.ACTIVE_LISTENERS])
+        assertEquals(arrayListOf("[::1]:1080"), wire[keys.ACTIVE_SOCKS5_LISTENERS])
+        assertEquals(arrayListOf("127.0.0.1:1080"), wire[keys.ACTIVE_HTTP_LISTENERS])
         assertEquals(arrayListOf("socks5", "http"), wire[keys.ACTIVE_FRONTENDS])
         assertEquals(true, wire[keys.TUNNEL_IPV4_AVAILABLE])
         assertEquals(true, wire[keys.TUNNEL_IPV6_AVAILABLE])
@@ -931,6 +945,7 @@ class ServiceSnapshotStateTest {
             snapshot.failure = ServiceSnapshotState.FailureFields("PACKET_RECEIVE_FAILED", "packet_receive")
             snapshot.activeFrontends = listOf("vpn", "socks5")
             snapshot.activeListeners = listOf("127.0.0.1:1080")
+            snapshot.activeSocks5Listeners = snapshot.activeListeners
             snapshot.tunnelIpv4Available = true
             snapshot.tunnelIpv6Available = true
             snapshot.downloadBytesPerSecond = 123
@@ -952,6 +967,7 @@ class ServiceSnapshotStateTest {
             assertNull(fields.vpnGateJson)
             assertTrue(fields.activeFrontends.isEmpty())
             assertTrue(fields.activeListeners.isEmpty())
+            assertTrue(fields.activeSocks5Listeners.isEmpty())
             assertFalse(fields.tunnelIpv4Available)
             assertFalse(fields.tunnelIpv6Available)
             assertEquals(0L, fields.downloadBytesPerSecond)

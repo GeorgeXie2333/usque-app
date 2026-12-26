@@ -10,6 +10,28 @@ import org.junit.Test
 
 class NetworkSettingsApplicationTrackerTest {
     @Test
+    fun terminalFailureSettlesOnlyTheCommittedGenerationAndIgnoresLateReplies() {
+        val tracker = NetworkSettingsApplicationTracker()
+        val token = tracker.begin(1)
+        tracker.terminalFailure(1)
+        assertFalse(tracker.allowsObservation(1))
+        assertTrue(tracker.committed(token, 1, "regional"))
+        assertTrue(tracker.migrateSession(token, 1, 2))
+        tracker.terminalFailure(1)
+        assertFalse(tracker.allowsObservation(2))
+        tracker.terminalFailure(2)
+        assertTrue(tracker.allowsObservation(2))
+        assertEquals("regional", tracker.finish(token, 2)?.operationId)
+        tracker.cancel()
+        val read = tracker.latestToken
+        assertNull(tracker.runtimeReplied(token, 2))
+        assertFalse(tracker.isLatest(token))
+        assertTrue(tracker.isLatest(read))
+        tracker.begin(3)
+        assertFalse(tracker.isLatest(read))
+    }
+
+    @Test
     fun snapshotsCannotFinishTheNextSaveBeforeItsRuntimeReply() {
         for (result in listOf("applied", "failed")) {
             val tracker = NetworkSettingsApplicationTracker()

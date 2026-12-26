@@ -67,6 +67,11 @@ internal class NetworkSettingsApplicationTracker {
         return application.copy(phase = Phase.AWAITING_OBSERVATION).also { active = it }
     }
 
+    fun terminalFailure(generation: Long) {
+        val application = current(generation) ?: return
+        if (application.phase == Phase.RECONFIGURING) runtimeReplied(application.token, generation)
+    }
+
     fun confirmRejection(
         token: Long,
         generation: Long,

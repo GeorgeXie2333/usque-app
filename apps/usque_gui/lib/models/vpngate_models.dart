@@ -269,6 +269,27 @@ class VpnGateDirectory {
   bool get refreshFinished =>
       const ['complete', 'failed', 'cancelled'].contains(refreshStage);
   bool get refreshing => refreshStage != 'idle' && !refreshFinished;
+  bool get refreshFailed => refreshStage == 'failed';
+
+  // Surface only known stages in the summary. The detail list can contain
+  // URLs and provider messages, and a successful fallback can have failures.
+  String? get failedSource {
+    if (!refreshFailed) return null;
+    final stage = failures.lastOrNull
+        ?.split(':')
+        .first
+        .toLowerCase()
+        .replaceAll('_', '');
+    return switch (stage) {
+      'primaryraw' => 'GitHub',
+      'primarycdn' => 'CDN',
+      'preparingwarp' => 'WARP',
+      'warpraw' => 'WARP · GitHub',
+      'warpcdn' => 'WARP · CDN',
+      _ => null,
+    };
+  }
+
   factory VpnGateDirectory.fromMap(Map<Object?, Object?> map) =>
       VpnGateDirectory(
         regionIpv6Available: map['region_ipv6_available'] == true,

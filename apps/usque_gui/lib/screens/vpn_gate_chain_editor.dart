@@ -780,6 +780,10 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       final strings = _controller.strings;
       final snapshot = _controller.snapshot;
       final refreshing = _ownsRefresh || _directory.refreshing;
+      final downloadFailed = !refreshing && _directory.refreshFailed;
+      final unavailable =
+          _fetchError != null ||
+          (downloadFailed && _directory.fetchedAt == null);
       final supported =
           (_controller.engineCapabilities?.vpnGateTcp ?? false) &&
           (_controller.engineCapabilities?.vpnGatePoolFavorites ?? false);
@@ -891,13 +895,28 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
                     ),
                   ),
                 const SizedBox(height: 16),
-                if (_fetchError != null)
+                if (_fetchError != null || downloadFailed)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 16),
                     child: WarningBanner(
-                      title: strings.get('error_generic'),
-                      message: _fetchError!,
-                      danger: true,
+                      title: _fetchError != null
+                          ? strings.get('error_generic')
+                          : [
+                              strings.get('gate_fetch_error'),
+                              ?_directory.failedSource,
+                            ].join(' · '),
+                      message:
+                          _fetchError ??
+                          [
+                            if (_directory.fetchedAt case final received?) ...[
+                              strings.get('gate_cached'),
+                              '${strings.get('gate_received')} · ${_time(received)}',
+                            ] else
+                              strings.get('gate_no_cache'),
+                            if (!snapshot.isConnected)
+                              strings.get('gate_download_help'),
+                          ].join('\n'),
+                      danger: unavailable,
                     ),
                   ),
                 if (byCountry)
@@ -939,7 +958,11 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
                   ),
                 if (_loading || refreshing)
                   const LinearProgressIndicator(minHeight: 2),
-                if (!byCountry && _directory.servers.isEmpty && !_loading)
+                if (!byCountry &&
+                    _directory.servers.isEmpty &&
+                    !_loading &&
+                    !refreshing &&
+                    !unavailable)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 24),
                     child: Text(
@@ -953,7 +976,9 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
           ),
         ),
         if (byCountry)
-          SliverList.list(children: _countryRows(strings))
+          SliverList.list(
+            children: _countryRows(strings, unavailable: unavailable),
+          )
         else
           SliverList.builder(
             itemCount: _directory.servers.length,
@@ -1208,7 +1233,7 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
       ),
   ];
 
-  List<Widget> _countryRows(AppStrings strings) {
+  List<Widget> _countryRows(AppStrings strings, {required bool unavailable}) {
     final counts = _countryCounts;
     final chosen = _draft.country;
     final listed = ExitRegionSources.rankCountries(
@@ -1218,7 +1243,10 @@ class _VpnGateChainEditorState extends State<VpnGateChainEditor>
     );
     if (listed.isEmpty && chosen.isEmpty) {
       return [
-        if (!_loading && !_ownsRefresh && !_directory.refreshing)
+        if (!unavailable &&
+            !_loading &&
+            !_ownsRefresh &&
+            !_directory.refreshing)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 24),
             child: Text(strings.get('gate_empty')),

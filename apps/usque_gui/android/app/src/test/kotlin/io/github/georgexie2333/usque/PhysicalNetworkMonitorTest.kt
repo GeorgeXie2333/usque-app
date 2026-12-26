@@ -25,6 +25,18 @@ class PhysicalNetworkMonitorTest {
     }
 
     @Test
+    fun ipv6DefaultRouteWithOnlyLocalSourcesCannotAdvertisePublicDirectIpv6() {
+        val both = FAMILY_IPV4 or FAMILY_IPV6
+        val local = listOf("192.0.2.2", "fe80::1", "fec0::2").map(InetAddress::getByName)
+        assertEquals(FAMILY_IPV4, internetFamilyMask(both, local))
+        assertEquals(FAMILY_IPV4, internetFamilyMask(FAMILY_IPV4, local))
+        assertEquals(both, internetFamilyMask(both, emptyList()))
+        assertEquals(both, internetFamilyMask(both, local + InetAddress.getByName("2001:db8::2")))
+        assertEquals(both, internetFamilyMask(both, local + InetAddress.getByName("fd00::2")))
+        assertEquals(FAMILY_IPV6, internetFamilyMask(FAMILY_IPV6, local))
+    }
+
+    @Test
     fun standbyCellularCannotReplaceWifiUntilAvailableToApps() {
         val cellular =
             mutableSetOf(

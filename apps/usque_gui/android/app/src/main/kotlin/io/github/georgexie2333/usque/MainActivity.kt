@@ -1087,49 +1087,7 @@ class MainActivity : FlutterFragmentActivity() {
         result: MethodChannel.Result,
     ) {
         permissionCoordinator.connect(result, mode == "vpn") {
-            startNetworkService(profileJson, mode, result)
+            controlClient.requestConnect(profileJson, result)
         }
-    }
-
-    private fun startNetworkService(
-        profileJson: String,
-        mode: String,
-        result: MethodChannel.Result,
-    ) {
-        var handoff: LargeIpcPayload.Handoff? = null
-        try {
-            val extras = Bundle()
-            handoff =
-                LargeIpcPayload.putString(
-                    LargeIpcPayload.directory(this),
-                    extras,
-                    UsqueVpnService.EXTRA_PROFILE_JSON,
-                    profileJson,
-                )
-            val intent =
-                Intent(this, UsqueVpnService::class.java)
-                    .setAction(UsqueVpnService.ACTION_CONNECT)
-                    .putExtras(extras)
-            ContextCompat.startForegroundService(this, intent)
-        } catch (error: Exception) {
-            handoff?.let { LargeIpcPayload.discard(listOf(it)) }
-            result.error(
-                "ENGINE_START_FAILED",
-                "Android could not start the network service.",
-                error.javaClass.simpleName,
-            )
-            return
-        }
-        result.success(
-            mapOf(
-                "phase" to "preparing",
-                "warning" to
-                    if (mode == "vpn") {
-                        "Waiting for the native VPN engine."
-                    } else {
-                        "Starting the local proxy service."
-                    },
-            ),
-        )
     }
 }

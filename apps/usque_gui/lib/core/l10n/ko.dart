@@ -313,6 +313,13 @@ const Map<String, String> kKoCatalog = <String, String>{
   'per_app_proxy': '앱별 프록시',
   'per_app_proxy_off': '모든 앱이 VPN을 사용합니다',
   'per_app_proxy_on': '{count}개 앱을 프록시합니다',
+  'per_app_proxy_one': '{count}개 앱을 프록시합니다',
+  'per_app_bypass_one': '{count}개 앱을 제외합니다',
+  'per_app_unavailable': '설치되지 않았거나 사용 불가',
+  'per_app_missing_selection':
+      '선택한 앱을 모두 사용할 수 없습니다. 앱을 다시 설치하거나 다른 앱을 선택한 후 다시 시도하세요.',
+  'clear_all_vpn_warning':
+      '데이터를 삭제해도 Android의 VPN 설정은 유지됩니다. VPN을 사용하지 않는 연결이 차단된 경우 Usque를 다시 설정하고 연결하거나 시스템 VPN 설정을 변경할 때까지 다른 앱에서 인터넷을 사용할 수 없습니다.',
   'per_app_proxy_enable': '선택한 앱만 프록시',
   'per_app_proxy_help': '선택한 앱만 VPN을 사용합니다. 새로 설치한 앱은 선택해야 VPN을 사용합니다.',
   'per_app_proxy_lockdown_help':

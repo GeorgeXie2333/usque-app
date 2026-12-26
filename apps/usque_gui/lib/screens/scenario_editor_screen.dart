@@ -93,7 +93,14 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
         : binding;
     _draft = settings.toProfile(_accountBase);
     _endpointAccountId = _accountBase.id;
-    _name = TextEditingController(text: widget.scene?.name ?? _suggestName());
+    final original = widget.scene?.name;
+    _name = TextEditingController(
+      text: original == null
+          ? _suggestName()
+          : widget.duplicate
+          ? _unusedName(original, copy: true)
+          : original,
+    );
     _dirty = _savedScene == null;
     unawaited(_refreshExitNames());
   }
@@ -119,15 +126,27 @@ class _ScenarioEditorScreenState extends State<ScenarioEditorScreen> {
         : 'WARP';
     final base =
         '$exit · ${scenarioEndpointLabel(strings, _draft, subscriptionNames: {for (final sub in app.endpointSubscriptions.catalog?.subscriptions ?? const <EndpointSubscription>[]) sub.id: sub.name})}';
+    return base.runes.length > 64 ? '' : _unusedName(base);
+  }
+
+  String _unusedName(String base, {bool copy = false}) {
     final taken = {
       for (final scene in app.scenarios.catalog?.scenarios ?? const [])
         scene.name,
     };
-    var name = base;
-    for (var n = 2; taken.contains(name); n++) {
-      name = '$base $n';
+    if (!copy && !taken.contains(base)) return base;
+    for (var number = 2; ; number++) {
+      final suffix = ' $number';
+      var remaining = 64 - suffix.length;
+      final prefix = StringBuffer();
+      for (final character in base.characters) {
+        remaining -= character.runes.length;
+        if (remaining < 0) break;
+        prefix.write(character);
+      }
+      final name = '${prefix.toString().trimRight()}$suffix'.trim();
+      if (!taken.contains(name)) return name;
     }
-    return name.runes.length > 64 ? '' : name;
   }
 
   Future<void> _releaseGate(ScenarioGateLease? gate) =>

@@ -315,6 +315,13 @@ const Map<String, String> kJaCatalog = <String, String>{
   'per_app_proxy': 'アプリごとのプロキシ',
   'per_app_proxy_off': 'すべてのアプリが VPN を使用',
   'per_app_proxy_on': '{count} 個のアプリをプロキシしています',
+  'per_app_proxy_one': '{count} 個のアプリをプロキシしています',
+  'per_app_bypass_one': '{count} 個のアプリを除外しています',
+  'per_app_unavailable': '未インストールまたは利用不可',
+  'per_app_missing_selection':
+      '選択したアプリはすべて利用できません。再インストールするか、別のアプリを選んで再試行してください。',
+  'clear_all_vpn_warning':
+      'データを消去しても Android の VPN 設定は残ります。VPN を使用しない接続をブロックしている場合、Usque を再設定して接続するか、システムの VPN 設定を変更するまで、他のアプリは通信できません。',
   'per_app_proxy_enable': '選択したアプリのみプロキシ',
   'per_app_proxy_help':
       'チェックしたアプリのみが VPN を使用します。新しくインストールしたアプリは、チェックするまで VPN を使用しません。',

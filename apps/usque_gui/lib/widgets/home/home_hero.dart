@@ -39,7 +39,13 @@ typedef _HeroView = ({
 });
 
 _HeroView _heroView(AppController controller) => (
-  phase: controller.snapshot.phase,
+  // A cold service can publish idle settings before accepting Connect.
+  // Keep the ring and its Cancel action in sync without hiding OS settings.
+  phase:
+      controller.hasPendingConnectionStart &&
+          controller.snapshot.phase == ConnectionPhase.disconnected
+      ? ConnectionPhase.preparing
+      : controller.snapshot.phase,
   busy: controller.busy,
   canAct: controller.connectionActionEnabled,
   pendingConnectionStart: controller.hasPendingConnectionStart,
@@ -357,17 +363,14 @@ class _StatusHeadline extends StatelessWidget {
             ),
           ),
           const SizedBox(width: UsqueSpace.s - 2),
+          // The animated lamp can ease between colours, but the previous
+          // connection state must leave the screen and semantics immediately.
           Flexible(
-            child: FadeThroughSwitcher(
-              alignment: centered
-                  ? Alignment.center
-                  : AlignmentDirectional.centerStart,
-              child: Text(
-                status,
-                key: statusKey,
-                textAlign: centered ? TextAlign.center : TextAlign.start,
-                style: style,
-              ),
+            child: Text(
+              status,
+              key: statusKey,
+              textAlign: centered ? TextAlign.center : TextAlign.start,
+              style: style,
             ),
           ),
         ],

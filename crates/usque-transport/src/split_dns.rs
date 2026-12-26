@@ -196,6 +196,7 @@ impl DnsRouteCache {
         }
     }
 
+    #[cfg(test)]
     fn observe_policy(
         &self,
         response: &[u8],
@@ -204,10 +205,21 @@ impl DnsRouteCache {
         generation: Option<u64>,
         policy: &GeoDirectPolicy,
     ) -> bool {
-        let policy = policy.freeze_routing();
         let Ok(records) = response_hints(response, query) else {
             return false;
         };
+        self.observe_policy_records(records, query, route, generation, policy)
+    }
+
+    fn observe_policy_records(
+        &self,
+        records: Vec<(IpAddr, u32)>,
+        query: &ParsedQuery,
+        route: QueryRoute,
+        generation: Option<u64>,
+        policy: &GeoDirectPolicy,
+    ) -> bool {
+        let policy = policy.freeze_routing();
         let direct = query
             .questions
             .iter()
@@ -584,7 +596,12 @@ impl SplitDnsResolver {
                     complete_queue_entry(&mut direct_queue_entry);
                     return error_response(query_bytes, RCODE_SERVFAIL);
                 }
-                let addresses = match response_hints_filtered(&response, &query, Some(&policy)) {
+                let mut addresses = match client_answer_hints(
+                    &mut response,
+                    &query,
+                    Some(&policy),
+                    cfg!(target_os = "android"),
+                ) {
                     Ok(addresses) => addresses,
                     Err(error) => {
                         return error_response(
@@ -612,16 +629,21 @@ impl SplitDnsResolver {
                     // the validated answer first: even without an Internet
                     // route, a local address or PROXY exception can be usable.
                     response = error_response(query_bytes, 0);
+                    addresses.clear();
                 }
                 if route == QueryRoute::Tunnel
                     && self.tunnel_answers_unusable(&query, &addresses, &policy)
                 {
                     response = error_response(query_bytes, 0);
+                    addresses.clear();
                 }
-                if !self
-                    .hints
-                    .observe_policy(&response, &query, route, network_generation, &policy)
-                {
+                if !self.hints.observe_policy_records(
+                    addresses,
+                    &query,
+                    route,
+                    network_generation,
+                    &policy,
+                ) {
                     complete_queue_entry(&mut direct_queue_entry);
                     return error_response(query_bytes, RCODE_SERVFAIL);
                 }
@@ -789,6 +811,18 @@ impl SplitDnsResolver {
                 },
             )
             .await
+        } else if transport == QueryTransport::Udp {
+            // Give the system resolver the same bounded backup as proxy DNS.
+            // Private names and final exits already returned above.
+            crate::final_dns::query_warp_udp(
+                &self.tunnel_servers,
+                deadline,
+                |server, deadline| async move {
+                    self.query_tunnel_servers(query_bytes, query, transport, &[server], deadline)
+                        .await
+                },
+            )
+            .await
         } else {
             self.query_tunnel_servers(
                 query_bytes,
@@ -812,7 +846,11 @@ impl SplitDnsResolver {
         let mut failures = Vec::new();
         for server in servers {
             let response = match transport {
-                QueryTransport::Udp => self.tunnel_udp(*server, query_bytes).await,
+                QueryTransport::Udp => {
+                    let retry =
+                        !self.final_exit && private_resolver(query, &self.policy) == Ok(None);
+                    self.tunnel_udp(*server, query_bytes, deadline, retry).await
+                }
                 QueryTransport::Tcp => self.tunnel_tcp(*server, query_bytes, deadline).await,
             };
             let mut response = match response {
@@ -856,10 +894,16 @@ impl SplitDnsResolver {
         })
     }
 
-    async fn tunnel_udp(&self, server: SocketAddr, query: &[u8]) -> Result<Vec<u8>, String> {
+    async fn tunnel_udp(
+        &self,
+        server: SocketAddr,
+        query: &[u8],
+        deadline: tokio::time::Instant,
+        retry: bool,
+    ) -> Result<Vec<u8>, String> {
         if let Some(dns) = &self.stream_dns {
             return dns
-                .query(server, query, tokio::time::Instant::now() + DNS_TIMEOUT)
+                .query(server, query, deadline)
                 .await
                 .map_err(|e| e.to_string());
         }
@@ -878,14 +922,13 @@ impl SplitDnsResolver {
         let socket = crate::dns::QuerySocket::bind(channel.clone(), local)
             .await
             .map_err(|error| error.to_string())?;
-        socket
-            .send_to(server, query)
-            .await
-            .map_err(|error| error.to_string())?;
-        let (source, response) = timeout(DNS_TIMEOUT, socket.recv_from_bytes())
-            .await
-            .map_err(|_| "timed out".to_owned())?
-            .map_err(|error| error.to_string())?;
+        let (source, response) = tokio::time::timeout_at(
+            deadline,
+            socket.exchange_dns(server, query, retry.then_some(deadline)),
+        )
+        .await
+        .map_err(|_| "timed out".to_owned())?
+        .map_err(|error| error.to_string())?;
         if !crate::socket::connected_peer_matches(source, server) {
             return Err(format!("response came from {source}"));
         }
@@ -1703,10 +1746,43 @@ impl RoutingDnsQueries {
     }
 }
 
+// Android's shared resolver cache outlives a hot rule change. A cached
+// address reaches the TUN without its hostname, after the old policy's
+// route hints have been retired. Keep the original TTL for those hints,
+// but make the VPN resolver's address answers valid for this lookup only.
+// This does not modify application-selected resolvers or existing flows.
+fn client_answer_hints(
+    response: &mut [u8],
+    query: &ParsedQuery,
+    policy: Option<&GeoDirectPolicy>,
+    single_use: bool,
+) -> Result<Vec<(IpAddr, u32)>, String> {
+    if !single_use {
+        return response_hints_filtered(response, query, policy);
+    }
+    let mut ttl_offsets = Vec::new();
+    let hints = inspect_answers(response, query, policy, |offset| ttl_offsets.push(offset))?;
+    if !hints.is_empty() {
+        for offset in ttl_offsets {
+            response[offset..offset + 4].fill(0);
+        }
+    }
+    Ok(hints)
+}
+
 fn response_hints_filtered(
     response: &[u8],
     query: &ParsedQuery,
     policy: Option<&GeoDirectPolicy>,
+) -> Result<Vec<(IpAddr, u32)>, String> {
+    inspect_answers(response, query, policy, |_| {})
+}
+
+fn inspect_answers(
+    response: &[u8],
+    query: &ParsedQuery,
+    policy: Option<&GeoDirectPolicy>,
+    mut address_ttl: impl FnMut(usize),
 ) -> Result<Vec<(IpAddr, u32)>, String> {
     let mut offset = validate_response(query, response)?;
     let answer_count = usize::from(read_u16(response, 6)?);
@@ -1736,6 +1812,9 @@ fn response_hints_filtered(
             .filter(|end| *end <= response.len())
             .ok_or_else(|| "truncated DNS record data".to_owned())?;
         if class == 1 {
+            if matches!((record_type, data_len), (1, 4) | (28, 16)) {
+                address_ttl(next + 4);
+            }
             match (record_type, data_len) {
                 (1, 4) => {
                     addresses.entry(owner).or_default().push((
@@ -2322,6 +2401,15 @@ pub(crate) fn test_cname_response(query: &[u8], targets: &[String]) -> Vec<u8> {
 pub(crate) mod tests {
     #[tokio::test]
     async fn private_dns_timeout_never_retries_the_shared_server() {
+        unanswered_dns("printer.home.arpa", [10, 20, 0, 53], 1).await;
+    }
+
+    #[tokio::test]
+    async fn silent_public_resolver_retries_the_identical_packet_on_the_same_socket_once() {
+        unanswered_dns("public.example", [192, 0, 2, 53], 2).await;
+    }
+
+    async fn unanswered_dns(host: &str, server: [u8; 4], expected: usize) {
         use ts_netstack_smoltcp::HasChannel;
         use ts_netstack_smoltcp::netcore::{Config, NetstackControl};
 
@@ -2357,22 +2445,25 @@ pub(crate) mod tests {
             quality: NetworkQualityTelemetry::default(),
             direct_queue: None,
         };
-        let request = query(33, "printer.home.arpa");
+        let request = query(33, host);
         let lookup = resolver.handle(&request, QueryTransport::Udp);
         tokio::pin!(lookup);
         let mut sent = 0;
+        let mut source_port = None;
         loop {
             tokio::select! {
                 biased;
                 packet = pipe.rx.recv_async() => {
                     let packet = packet.unwrap();
-                    assert_eq!(&packet[16..20], &[10, 20, 0, 53]);
+                    assert_eq!(&packet[16..20], &server);
+                    let port = read_u16(&packet, 20).unwrap();
+                    assert_eq!(port, *source_port.get_or_insert(port));
                     assert!(packet.ends_with(&request));
                     sent += 1;
                 }
                 response = &mut lookup => {
                     assert_eq!(read_u16(&response, 2).unwrap() & 15, RCODE_SERVFAIL);
-                    assert_eq!(sent, 1);
+                    assert_eq!(sent, expected);
                     break;
                 }
             }
@@ -2927,6 +3018,67 @@ pub(crate) mod tests {
         response.extend_from_slice(&4_u16.to_be_bytes());
         response.extend_from_slice(&ip);
         response
+    }
+
+    #[test]
+    fn android_client_answers_expire_without_losing_the_original_route_hint_lifetime() {
+        let request = query(123, "direct.example.cn");
+        let parsed = parse_query(&request).unwrap();
+        let mut response = cname_response_with_unrelated_additional(&request);
+        let original = response.clone();
+        let records = client_answer_hints(&mut response, &parsed, None, true).unwrap();
+        assert_eq!(records, [("198.51.100.9".parse().unwrap(), 60)]);
+        let cache = DnsRouteCache::default();
+        let policy = policy();
+        assert!(cache.observe_policy_records(
+            records,
+            &parsed,
+            QueryRoute::Direct,
+            Some(1),
+            &policy
+        ));
+        assert_eq!(
+            cache.route_ip("198.51.100.9".parse().unwrap(), Some(1), &policy),
+            GeoRoute::Direct
+        );
+        assert_eq!(
+            response_hints(&response, &parsed).unwrap(),
+            [("198.51.100.9".parse().unwrap(), 0)]
+        );
+        // The CNAME, message framing and unrelated additional data are unchanged.
+        let differences = response
+            .iter()
+            .zip(&original)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(differences, 1);
+        let mut desktop = original.clone();
+        client_answer_hints(&mut desktop, &parsed, None, false).unwrap();
+        assert_eq!(desktop, original);
+    }
+
+    #[test]
+    fn android_aaaa_answer_expires_only_after_complete_validation() {
+        let request = build_host_query("v6.example", 28, 14).unwrap();
+        let parsed = parse_query(&request).unwrap();
+        let mut response = request[..parsed.question_end].to_vec();
+        response[2..4].copy_from_slice(&0x8180_u16.to_be_bytes());
+        response[6..8].copy_from_slice(&1_u16.to_be_bytes());
+        response[10..12].fill(0);
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 28, 0, 1]);
+        let offset = response.len();
+        response.extend_from_slice(&3600_u32.to_be_bytes());
+        response.extend_from_slice(&16_u16.to_be_bytes());
+        let ip = "2001:db8::7".parse::<Ipv6Addr>().unwrap();
+        response.extend_from_slice(&ip.octets());
+        let mut invalid = response.clone();
+        invalid.push(0);
+        let original = invalid.clone();
+        assert!(client_answer_hints(&mut invalid, &parsed, None, true).is_err());
+        assert_eq!(invalid, original);
+        let records = client_answer_hints(&mut response, &parsed, None, true).unwrap();
+        assert_eq!(records, [(IpAddr::V6(ip), 3600)]);
+        assert_eq!(read_u32(&response, offset).unwrap(), 0);
     }
 
     fn routing_hint_cases() -> [(IpAddr, &'static str); 3] {
@@ -4039,18 +4191,21 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn physical_resolver_retries_truncated_udp_over_tcp() {
-        // TCP and UDP reservations differ on Windows. Retain both successful
-        // binds, retrying only port conflicts/restrictions with a finite bound.
-        // If the host blocks all candidates this still fails, never skips.
+        // Windows can allocate consecutive ephemeral TCP ports inside a
+        // single excluded UDP range. Sample independent ports in the dynamic
+        // range and retain both bindings. Never skip the exchange on failure.
         let mut pair = None;
         for _ in 0..32 {
-            let tcp = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                .await
-                .unwrap();
-            let port = tcp.local_addr().unwrap().port();
-            match tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).await {
-                Ok(udp) => {
-                    pair = Some((tcp, udp, port));
+            let port = 0xc000 | uuid::Uuid::new_v4().as_u128() as u16;
+            let address = (Ipv4Addr::LOCALHOST, port);
+            let bind_pair = async {
+                let udp = tokio::net::UdpSocket::bind(address).await?;
+                let tcp = tokio::net::TcpListener::bind(address).await?;
+                Ok::<_, std::io::Error>((tcp, udp, port))
+            };
+            match bind_pair.await {
+                Ok(sockets) => {
+                    pair = Some(sockets);
                     break;
                 }
                 Err(error)
@@ -4058,7 +4213,7 @@ pub(crate) mod tests {
                         error.kind(),
                         std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
                     ) => {}
-                Err(error) => panic!("loopback UDP bind failed: {error}"),
+                Err(error) => panic!("loopback DNS bind failed: {error}"),
             }
         }
         let (tcp, udp, port) = pair.expect("no shared loopback TCP/UDP port available");

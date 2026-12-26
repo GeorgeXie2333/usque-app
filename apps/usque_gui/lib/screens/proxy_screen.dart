@@ -280,6 +280,37 @@ class _ProxyScreenState extends State<ProxyScreen> {
         _validationError != null ||
         statusLabel != null ||
         onReconnect != null;
+    // A pinned, read-only status can leave less than one row for keyboard
+    // focus. Keep actionable edits, retries and reconnects in reach.
+    final inlineActions =
+        !_dirty &&
+        !_saving &&
+        _saveError == null &&
+        !settings.canRefresh &&
+        onReconnect == null &&
+        MediaQuery.sizeOf(context).height <
+            320 + MediaQuery.textScalerOf(context).scale(64);
+    final saveBar = RevealedSaveBar(
+      visible: showBar,
+      child: SaveChangesBar(
+        key: const ValueKey('proxy-save-bar'),
+        strings: strings,
+        dirty: _dirty,
+        saving: _saving,
+        saved: _saved,
+        statusLabel: statusLabel,
+        onReconnect: onReconnect,
+        onRefresh: settings.canRefresh
+            ? () => settings.refresh(requireRuntime: true)
+            : null,
+        refreshing: settings.refreshing,
+        error: _saveError,
+        validationError: _validationError,
+        contentWidth: 880,
+        matchPageGutter: !inlineActions,
+        onSave: _save,
+      ),
+    );
     return Column(
       children: [
         Expanded(
@@ -376,34 +407,13 @@ class _ProxyScreenState extends State<ProxyScreen> {
                       ),
                     ],
                   ),
+                  if (inlineActions) saveBar,
                 ],
               ),
             ),
           ),
         ),
-        // With nothing to apply or report, the bar would only hold a disabled
-        // button, so it appears with the first edit, save or status instead.
-        RevealedSaveBar(
-          visible: showBar,
-          child: SaveChangesBar(
-            key: const ValueKey('proxy-save-bar'),
-            strings: strings,
-            dirty: _dirty,
-            saving: _saving,
-            saved: _saved,
-            statusLabel: statusLabel,
-            onReconnect: onReconnect,
-            onRefresh: settings.canRefresh
-                ? () => settings.refresh(requireRuntime: true)
-                : null,
-            refreshing: settings.refreshing,
-            error: _saveError,
-            validationError: _validationError,
-            contentWidth: 880,
-            matchPageGutter: true,
-            onSave: _save,
-          ),
-        ),
+        if (!inlineActions) saveBar,
       ],
     );
   }

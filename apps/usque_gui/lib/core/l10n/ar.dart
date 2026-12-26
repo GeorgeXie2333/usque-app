@@ -333,6 +333,13 @@ const Map<String, String> kArCatalog = <String, String>{
   'per_app_proxy': 'وكيل لكل تطبيق',
   'per_app_proxy_off': 'جميع التطبيقات تستخدم VPN',
   'per_app_proxy_on': 'عدد التطبيقات عبر الوكيل: {count}',
+  'per_app_proxy_one': 'عدد التطبيقات عبر الوكيل: {count}',
+  'per_app_bypass_one': 'عدد التطبيقات المستثناة: {count}',
+  'per_app_unavailable': 'غير مثبّت أو غير متاح',
+  'per_app_missing_selection':
+      'لا يتوفر أي من التطبيقات المحددة. أعد تثبيت أحدها أو اختر تطبيقًا آخر ثم أعد المحاولة.',
+  'clear_all_vpn_warning':
+      'لن تتغير إعدادات VPN في Android. إذا كان Android يحظر الاتصالات بدون VPN، فستظل التطبيقات الأخرى بلا اتصال حتى تعيد إعداد Usque والاتصال به أو تغيّر إعدادات VPN في النظام.',
   'per_app_proxy_enable': 'توكيل التطبيقات المحددة فقط',
   'per_app_proxy_help':
       'التطبيقات المحدَّدة فقط تستخدم VPN. يجب تحديد التطبيقات المثبتة حديثًا قبل أن تستخدمه.',

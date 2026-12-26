@@ -53,6 +53,24 @@ where
     query_with_limit(servers, deadline, Duration::from_secs(1), query).await
 }
 
+/// WARP packet DNS for VPN and proxy clients. A lost UDP reply must not consume
+/// the entire question budget before a configured backup is tried. Retain a
+/// slow first reply while the second slot starts, bounded by the same deadline.
+pub(crate) async fn query_warp_udp<S: Copy, T, F, Fut>(
+    servers: &[S],
+    deadline: Instant,
+    query: F,
+) -> Result<T, String>
+where
+    F: FnMut(S, Instant) -> Fut,
+    Fut: Future<Output = Result<T, String>>,
+{
+    let servers = &servers[..servers.len().min(usque_core::config::MAX_DNS_SERVERS)];
+    let waves = servers.len().div_ceil(2).max(1) as u32;
+    let limit = deadline.saturating_duration_since(Instant::now()) / waves;
+    query_with_limit(servers, deadline, limit, query).await
+}
+
 /// Stream exits include bounded queueing, proxy authentication and CONNECT
 /// before the DNS exchange. Both candidates share the remaining four-second
 /// question budget rather than a shorter limit that discards viable streams.
@@ -210,6 +228,56 @@ async fn wait<F: Future + Unpin>(slot: &mut Option<F>) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn warp_udp_backup_answers_a_lost_packet_without_extending_the_deadline() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(4);
+        let result = query_warp_udp(&[1, 2], deadline, |server, end| async move {
+            assert_eq!(end, deadline);
+            if server == 1 {
+                std::future::pending::<()>().await;
+            }
+            Ok(server)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, 2);
+        assert_eq!(start.elapsed(), Duration::from_millis(250));
+
+        let observed = std::cell::Cell::new(0);
+        let exhausted = query_warp_udp(&[1, 2, 3, 4], deadline, |_, end| {
+            assert!(end <= deadline);
+            observed.set(observed.get() + 1);
+            std::future::pending::<Result<(), String>>()
+        })
+        .await;
+        assert!(exhausted.is_err());
+        assert_eq!(observed.get(), 4);
+        assert_eq!(Instant::now(), deadline);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn warp_udp_keeps_negative_answers_and_slow_primary_replies() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(4);
+        let result = query_warp_udp(&[1, 2], deadline, |server, _| async move {
+            assert_eq!(server, 1);
+            Ok(Vec::<u8>::new())
+        })
+        .await
+        .unwrap();
+        assert!(result.is_empty());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        let result = query_warp_udp(&[1, 2], deadline, |server, _| async move {
+            tokio::time::sleep(Duration::from_secs(server)).await;
+            Ok(server)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn encrypted_candidates_do_not_wait_for_a_silent_bootstrap_family() {

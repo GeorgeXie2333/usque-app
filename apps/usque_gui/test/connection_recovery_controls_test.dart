@@ -100,6 +100,20 @@ class _RecoveryControlsEngine extends FakeEngineClient {
   }
 }
 
+class _ColdControlEngine extends _RecoveryControlsEngine
+    implements ControlOperationClient {
+  final binding = Completer<String>();
+  final released = <String>[];
+
+  @override
+  Future<String> beginControlOperation() => binding.future;
+
+  @override
+  Future<void> endControlOperation(String ownerToken) async {
+    released.add(ownerToken);
+  }
+}
+
 Future<void> _pumpHome(WidgetTester tester, AppController app) =>
     tester.pumpWidget(
       MaterialApp(
@@ -144,6 +158,125 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{
       'onboarding_complete': true,
     });
+  });
+
+  testWidgets('Home keeps a cold start visible until cancelled', (
+    tester,
+  ) async {
+    final engine = _ColdControlEngine();
+    final app = await engine.openController();
+    await _pumpHome(tester, app);
+    final start = app.connectOrDisconnect();
+    await tester.pump();
+
+    // The newly bound service reports its idle state and system settings
+    // before the pending command has even been dispatched.
+    engine.emit(
+      const EngineSnapshot(phase: ConnectionPhase.disconnected, alwaysOn: true),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(app.snapshot.alwaysOn, isTrue);
+    expect(app.hasPendingConnectionStart, isTrue);
+    final ring = find.byType(ConnectionRing);
+    final pending = tester.widget<ConnectionRing>(ring);
+    expect(pending.actionLabel, app.strings.get('cancel'));
+    expect(pending.phase, ConnectionPhase.preparing);
+    expect(pending.semanticLabel, contains(app.strings.get('preparing')));
+    expect(find.text(app.strings.get('disconnected')), findsNothing);
+
+    await tester.tap(ring);
+    await tester.pump();
+    engine.binding.complete('late-owner');
+    await start;
+    await tester.pump();
+    expect(engine.released, ['late-owner']);
+    expect(engine.disconnectCalls, 1);
+    expect(app.hasPendingConnectionStart, isFalse);
+    expect(
+      tester.widget<ConnectionRing>(ring).phase,
+      ConnectionPhase.disconnected,
+    );
+  });
+
+  testWidgets('idle platform changes cannot end a pending Connect', (
+    tester,
+  ) async {
+    final engine = _RecoveryControlsEngine()
+      ..pendingConnect = Completer<EngineSnapshot>();
+    final app = await engine.openController();
+    await _pumpHome(tester, app);
+    final start = app.connectOrDisconnect();
+    await tester.pump();
+    expect(engine.calls, contains('connect'));
+
+    engine.emit(
+      const EngineSnapshot(
+        phase: ConnectionPhase.disconnected,
+        alwaysOn: true,
+        platformLockdown: true,
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(app.snapshot.platformLockdown, isTrue);
+    expect(app.hasPendingConnectionStart, isTrue);
+    final ring = find.byType(ConnectionRing);
+    expect(
+      tester.widget<ConnectionRing>(ring).phase,
+      ConnectionPhase.preparing,
+    );
+    expect(tester.widget<ConnectionRing>(ring).actionLabel, 'Cancel');
+
+    // A real stop following handshake progress must still win immediately.
+    engine.emit(const EngineSnapshot(phase: ConnectionPhase.connectingH3));
+    engine.emit(const EngineSnapshot(phase: ConnectionPhase.disconnected));
+    await tester.pump();
+    await tester.pump();
+    expect(app.hasPendingConnectionStart, isFalse);
+    expect(tester.widget<ConnectionRing>(ring).actionLabel, 'Connect');
+    engine.pendingConnect!.complete(
+      const EngineSnapshot(phase: ConnectionPhase.preparing),
+    );
+    await start;
+    expect(app.snapshot.phase, ConnectionPhase.disconnected);
+  });
+
+  test('a control bind timeout directs the user to the service', () async {
+    final engine = _ColdControlEngine();
+    final app = await engine.openController();
+    final start = app.connectOrDisconnect();
+    engine.binding.completeError(
+      const EngineException('ENGINE_IPC_TIMEOUT', 'private service details'),
+    );
+    await start;
+    expect(app.lastError, app.strings.get('engine_unavailable'));
+    expect(engine.calls, isNot(contains('connect')));
+    expect(app.hasPendingConnectionStart, isFalse);
+  });
+
+  testWidgets('Home replaces the connection headline on the first frame', (
+    tester,
+  ) async {
+    final engine = _RecoveryControlsEngine();
+    final controller = await engine.openController();
+    await _pumpHome(tester, controller);
+    final online = find.text(controller.strings.get('connected'));
+    final offline = find.text(controller.strings.get('disconnected'));
+    for (final phase in [
+      ConnectionPhase.connected,
+      ConnectionPhase.disconnected,
+      ConnectionPhase.connected,
+    ]) {
+      engine.emit(EngineSnapshot(phase: phase));
+      // Deliver the event, then paint the requested frame without settling.
+      await tester.pump();
+      await tester.pump();
+      final connected = phase == ConnectionPhase.connected;
+      expect(connected ? online : offline, findsOneWidget);
+      expect(connected ? offline : online, findsNothing);
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets(

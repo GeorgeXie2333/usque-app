@@ -341,6 +341,13 @@ const Map<String, String> kTrCatalog = <String, String>{
   'per_app_proxy': 'Uygulama başına proxy',
   'per_app_proxy_off': 'Tüm uygulamalar VPN kullanır',
   'per_app_proxy_on': '{count} uygulama proxy’leniyor',
+  'per_app_proxy_one': '{count} uygulama proxy’leniyor',
+  'per_app_bypass_one': '{count} uygulama hariç tutuluyor',
+  'per_app_unavailable': 'Yüklü değil veya kullanılamıyor',
+  'per_app_missing_selection':
+      'Seçili uygulamaların hiçbiri kullanılamıyor. Bir uygulamayı yeniden yükleyin veya başka bir uygulama seçip tekrar deneyin.',
+  'clear_all_vpn_warning':
+      'Android VPN ayarları korunur. Android, VPN olmadan bağlantıları engelliyorsa Usque uygulamasını yeniden ayarlayıp bağlanana veya sistem VPN ayarlarını değiştirene kadar diğer uygulamalar çevrimdışı kalır.',
   'per_app_proxy_enable': 'Yalnızca seçilen uygulamaları proxy’le',
   'per_app_proxy_help':
       'Yalnızca işaretli uygulamalar VPN kullanır. Yeni yüklenen uygulamaların VPN kullanabilmesi için işaretlenmesi gerekir.',

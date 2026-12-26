@@ -432,7 +432,7 @@ class _ExitPickerState extends State<_ExitPicker> {
     key: const ValueKey('exit-gate-download'),
     icon: LucideIcons.download,
     title: s.get('region_get_gate'),
-    subtitle: _sources.gateFailed ? s.get('gate_fetch_error') : 'VPN Gate',
+    subtitle: _sources.gateFailed ? _sources.gateFailureLabel(s) : 'VPN Gate',
     details: _sources.refreshing
         ? const Padding(
             padding: EdgeInsets.only(top: 6),
@@ -587,13 +587,9 @@ class _ExitPickerState extends State<_ExitPicker> {
     } else if (listed.isEmpty && recent.isEmpty) {
       rows.add(
         _nothing(
-          s.get(
-            _sources.gateFailed
-                ? 'gate_fetch_error'
-                : _search.text.isEmpty
-                ? 'region_no_nodes'
-                : 'gate_empty',
-          ),
+          _sources.gateFailed
+              ? _sources.gateFailureLabel(s)
+              : s.get(_search.text.isEmpty ? 'region_no_nodes' : 'gate_empty'),
         ),
       );
     }
@@ -749,7 +745,7 @@ class _ExitPickerState extends State<_ExitPicker> {
       else if (!downloaded)
         _download(s)
       else ...[
-        if (_sources.gateFailed) _nothing(s.get('gate_fetch_error')),
+        if (_sources.gateFailed) _nothing(_sources.gateFailureLabel(s)),
         if (counts.length > 8) _searchField(s),
         for (final code in _listed(s, counts, inUse))
           ExitChoiceTile(

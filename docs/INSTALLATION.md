@@ -365,7 +365,8 @@ again; use **Check result** or **Continue with saved account** when offered.
 After setup, open **Proxy** and choose outputs: **VPN** under **Device
 traffic**, and the SOCKS5 or HTTP proxy with the switch at the top of its own
 section. Then connect from Home. Proxy-only operation does not start a VPN. If Android has revoked VPN
-consent, enabling VPN output requests it again.
+consent, enabling VPN output on a running proxy connection requests it again
+before saving. Declining keeps the current listeners running.
 
 ### Quick Settings control
 
@@ -388,6 +389,13 @@ then use the network directly. Chain-specific behavior is in the
 Open **Settings → Connection & protection → Open Always-on VPN settings**. Enable
 both **Always-on VPN** and **Block connections without VPN**.
 
+If the VPN process dies, Home withdraws the old connection status. Android
+can restart a previously authorized session when the account and permissions
+are still valid. Recovery takes time and depends on the system. A manual
+disconnect revokes that recovery request. **Clear all data** leaves Android's
+VPN settings in place, so blocking can continue until you set up Usque and
+connect again or change those settings.
+
 To connect automatically after a reboot, also enable **Start Usque when you
 sign in** under **Settings → Application** (on Android it starts Usque after the
 device restarts) and **Connect the current account automatically on start**
@@ -400,7 +408,9 @@ Choose one mode:
 
 - **All apps use the VPN** turns the filter off.
 - **Proxy only selected apps** sends only checked apps through the VPN; newly
-  installed apps must be selected.
+  installed apps must be selected. If all selected apps are uninstalled, the
+  VPN cannot start. Open **Per-app proxy** from the Home error, remove missing
+  entries and select an installed app, or reinstall a selected package.
 - **Bypass selected apps** lets checked apps connect directly, outside the VPN.
   Every other app, including newly installed ones, uses the VPN. Bypassed apps
   do not pass through Usque, so its DNS, Ads and routing rules do not apply to

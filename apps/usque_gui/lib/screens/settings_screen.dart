@@ -187,25 +187,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         title: strings.get('per_app_proxy'),
                         subtitle: !android
                             ? strings.get('desktop_per_app_selection')
-                            : switch (controller.perAppProxy.mode) {
-                                PerAppMode.off => strings.get(
-                                  'per_app_proxy_off',
-                                ),
-                                PerAppMode.include =>
-                                  strings
-                                      .get('per_app_proxy_on')
-                                      .replaceAll(
-                                        '{count}',
-                                        '${controller.perAppProxy.packageNames.length}',
-                                      ),
-                                PerAppMode.exclude =>
-                                  strings
-                                      .get('per_app_bypass_on')
-                                      .replaceAll(
-                                        '{count}',
-                                        '${controller.perAppProxy.bypassPackageNames.length}',
-                                      ),
-                              },
+                            : strings.perAppSummary(controller.perAppProxy),
                         onTap: () => _open(
                           context,
                           PerAppProxyScreen(controller: controller),

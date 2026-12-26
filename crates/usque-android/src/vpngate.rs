@@ -22,11 +22,46 @@ struct Controller {
     job: Option<Job>,
 }
 struct Job {
+    directory_refresh: bool,
     cancellation: CancellationToken,
     done: Arc<(Mutex<bool>, Condvar)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Job {
+    /// The control binding is released on idle or terminal progress. A freshly
+    /// spawned thread can still be constructing its runtime, before refresh()
+    /// resets the last download's progress. Acknowledge that interval as work.
+    fn progress(&self, read: impl FnOnce() -> DownloadProgress) -> DownloadProgress {
+        let finished = self.finished();
+        let mut progress = read();
+        let terminal = matches!(
+            progress.stage,
+            DownloadStage::Complete | DownloadStage::Failed | DownloadStage::Cancelled
+        );
+        if !finished
+            && self.directory_refresh
+            && (terminal || progress.stage == DownloadStage::Idle)
+        {
+            return DownloadProgress {
+                stage: DownloadStage::PrimaryRaw,
+                ..Default::default()
+            };
+        }
+        if finished && !terminal {
+            progress.stage = if self.cancellation.is_cancelled() {
+                DownloadStage::Cancelled
+            } else {
+                DownloadStage::Failed
+            };
+            progress.failures.push(StageFailure {
+                stage: progress.stage,
+                source_url: None,
+                error: "VPN_GATE_UNAVAILABLE".into(),
+            });
+        }
+        progress
+    }
+
     fn finished(&self) -> bool {
         *self.done.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -343,6 +378,7 @@ pub(crate) fn command(
                     }
                 }).map_err(|_| "VPN_GATE_UNAVAILABLE")?;
                 controller.job = Some(Job {
+                    directory_refresh: request.command == "refresh",
                     cancellation,
                     done,
                     thread: Some(thread),
@@ -365,29 +401,13 @@ pub(crate) fn command(
         Err(_) if request.cancel => Default::default(),
         Err(_) => return Err("VPN_GATE_CACHE_INVALID".into()),
     };
-    let mut progress = controller.downloader.progress();
+    let read = || controller.downloader.progress();
+    let mut progress = controller
+        .job
+        .as_ref()
+        .map_or_else(read, |job| job.progress(read));
     if request.cancel {
         progress.stage = DownloadStage::Cancelled;
-    } else if controller.job.as_ref().is_some_and(Job::finished)
-        && !matches!(
-            progress.stage,
-            DownloadStage::Complete | DownloadStage::Failed | DownloadStage::Cancelled
-        )
-    {
-        progress.stage = if controller
-            .job
-            .as_ref()
-            .is_some_and(|job| job.cancellation.is_cancelled())
-        {
-            DownloadStage::Cancelled
-        } else {
-            DownloadStage::Failed
-        };
-        progress.failures.push(StageFailure {
-            stage: progress.stage,
-            source_url: None,
-            error: "VPN_GATE_UNAVAILABLE".into(),
-        });
     }
     let mut value = serde_json::to_value(&list).map_err(|_| "VPN_GATE_UNAVAILABLE")?;
     value["region_ipv6_available"] = json!(request.region_ipv6_available);

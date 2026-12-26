@@ -974,9 +974,17 @@ class MethodChannelEngineClient
     }
     final frontends = <Map<String, Object>>[];
     void add(FrontendKind kind, bool active) {
+      // Only the runtime can associate a bound address with its protocol.
+      // Configured ports may have changed or failed to bind.
+      final bound = map['active_${kind.name}_listeners'];
       frontends.add({
         'kind': kind.name,
         'phase': (active ? phase : FrontendPhase.disabled).name,
+        if (active &&
+            kind != FrontendKind.tunnel &&
+            bound is List &&
+            bound.every((address) => address is String && address.isNotEmpty))
+          'listeners': bound,
       });
     }
 
@@ -992,8 +1000,6 @@ class MethodChannelEngineClient
       add(FrontendKind.socks5, activeFrontends.contains('socks5'));
       add(FrontendKind.http, activeFrontends.contains('http'));
     }
-    // The shared active_listeners list cannot reliably identify each protocol;
-    // do not guess by configured/default ports or copy it onto every output.
     return EngineSnapshot.fromMap({...map, 'frontends': frontends});
   }
 

@@ -336,6 +336,13 @@ const Map<String, String> kViCatalog = <String, String>{
   'per_app_proxy': 'Proxy theo ứng dụng',
   'per_app_proxy_off': 'Mọi ứng dụng dùng VPN',
   'per_app_proxy_on': 'Đang proxy {count} ứng dụng',
+  'per_app_proxy_one': 'Đang proxy {count} ứng dụng',
+  'per_app_bypass_one': 'Đang bỏ qua {count} ứng dụng',
+  'per_app_unavailable': 'Chưa cài đặt hoặc không khả dụng',
+  'per_app_missing_selection':
+      'Không có ứng dụng đã chọn nào khả dụng. Hãy cài đặt lại ứng dụng hoặc chọn ứng dụng khác rồi thử lại.',
+  'clear_all_vpn_warning':
+      'Cài đặt VPN của Android vẫn được giữ nguyên. Nếu Android chặn kết nối không qua VPN, các ứng dụng khác sẽ không có mạng cho đến khi bạn thiết lập và kết nối lại Usque hoặc thay đổi cài đặt VPN của hệ thống.',
   'per_app_proxy_enable': 'Chỉ proxy các ứng dụng đã chọn',
   'per_app_proxy_help':
       'Chỉ ứng dụng được đánh dấu mới dùng VPN. Ứng dụng mới cài cần được đánh dấu thì mới dùng VPN.',

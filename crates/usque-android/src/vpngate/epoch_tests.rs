@@ -4,6 +4,51 @@ use super::*;
 const SERVER: &str = "v1:b2dab72eea6ea72b04ea181b0f96f2476a94a94c62610d34984e3f2910f25f53";
 const HASH: &str = "75e04c90d2663ef1f799522757713e4bedeb97b3db9129aa6ba3fece3d249828";
 
+#[test]
+fn dispatched_directory_refresh_owns_control_until_the_worker_finishes() {
+    let mut job = Job {
+        directory_refresh: true,
+        cancellation: CancellationToken::new(),
+        done: Arc::new((Mutex::new(false), Condvar::new())),
+        thread: None,
+    };
+    for stage in [
+        DownloadStage::Idle,
+        DownloadStage::Complete,
+        DownloadStage::Cancelled,
+        DownloadStage::Failed,
+    ] {
+        let stale = || DownloadProgress {
+            stage,
+            fetched_at_unix_ms: Some(42),
+            ..Default::default()
+        };
+        let active = job.progress(stale);
+        assert_eq!(active.stage, DownloadStage::PrimaryRaw);
+        assert!(active.fetched_at_unix_ms.is_none());
+    }
+    let cdn = || DownloadProgress {
+        stage: DownloadStage::PrimaryCdn,
+        ..Default::default()
+    };
+    assert_eq!(job.progress(cdn).stage, DownloadStage::PrimaryCdn);
+    job.directory_refresh = false;
+    assert_eq!(
+        job.progress(DownloadProgress::default).stage,
+        DownloadStage::Idle
+    );
+    job.directory_refresh = true;
+    *job.done.0.lock().unwrap() = true;
+    assert_eq!(job.progress(cdn).stage, DownloadStage::Failed);
+    let complete = || DownloadProgress {
+        stage: DownloadStage::Complete,
+        ..Default::default()
+    };
+    assert_eq!(job.progress(complete).stage, DownloadStage::Complete);
+    job.cancellation.cancel();
+    assert_eq!(job.progress(cdn).stage, DownloadStage::Cancelled);
+}
+
 struct Cleanup;
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -207,6 +252,7 @@ fn reset_joins_an_old_owner_worker_before_changing_its_epoch() {
             path.parent().unwrap(),
         ))),
         job: Some(Job {
+            directory_refresh: true,
             cancellation: cancellation.clone(),
             done: done.clone(),
             thread: Some(thread),

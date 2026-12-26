@@ -521,6 +521,10 @@ class AppController extends ChangeNotifier {
         'NETWORK_SETTINGS_UNSUPPORTED' => 'settings_unsupported',
         'ENDPOINT_PRESETS_UNSUPPORTED' => 'endpoint_preset_unsupported',
         'WARP_DNS_IPV4_REQUIRED' => 'warp_dns_ipv4_required',
+        'VPN_PERMISSION_DENIED' ||
+        'VPN_PERMISSION_REQUIRED' => 'onboarding_vpn_required',
+        'VPN_PERMISSION_LAUNCH_FAILED' => 'vpn_permission_request_failed',
+        'VPN_PERMISSION_IN_PROGRESS' => 'vpn_permission_request_busy',
         _ => 'settings_save_failed',
       });
     }
@@ -3766,7 +3770,14 @@ class AppController extends ChangeNotifier {
         if (snapshot.phase != ConnectionPhase.error) lastError = null;
         return false;
       }
-      final message = userFacingError(strings, error);
+      final serviceStartTimeout =
+          connectionStart != null &&
+          !connectionStart.dispatched &&
+          error is EngineException &&
+          error.code == 'ENGINE_IPC_TIMEOUT';
+      final message = serviceStartTimeout
+          ? strings.get('engine_unavailable')
+          : userFacingError(strings, error);
       const preDispatchPreservingCodes = <String>{
         'PROFILE_STORE_FAILED',
         'VPN_PERMISSION_LAUNCH_FAILED',
@@ -5032,7 +5043,18 @@ class _ConnectionCommand {
                 next.phase == ConnectionPhase.disconnected)) {
       return false;
     }
-    if (dispatched) acceptedObservations++;
+    // A newly bound service can report different listener or platform
+    // settings while still idle. Publish the settings, but don't turn Cancel
+    // back into Connect until the command progresses or is acknowledged.
+    final idleRefresh =
+        !stopping &&
+        !acknowledged &&
+        !sawChange &&
+        baseline.phase == ConnectionPhase.disconnected &&
+        next.phase == ConnectionPhase.disconnected &&
+        !next.tunnelInterfacePresent &&
+        !next.pendingCleanup;
+    if (dispatched && !idleRefresh) acceptedObservations++;
     return true;
   }
 

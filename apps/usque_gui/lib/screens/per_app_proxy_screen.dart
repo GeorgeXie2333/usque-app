@@ -323,18 +323,19 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   List<InstalledAppInfo> get _visible {
     if (!_enabled) return const [];
     final query = _search.text.trim().toLowerCase();
-    final known = <String>{
-      if (!_isAndroid)
-        for (final app in _apps) app.packageName,
-    };
+    final known = {for (final app in _apps) app.packageName};
     final protected = _editingOthers ? _protectedKeys : const <String>{};
+    // Keep missing Android selections removable and searchable by package.
+    // A pending or failed app listing is not evidence of uninstallation.
     final customEntries = <InstalledAppInfo>[
-      if (!_isAndroid)
+      if (!_isAndroid || (!_loading && _loadError == null))
         for (final path in _selected)
           if (!known.contains(path))
             InstalledAppInfo(
               packageName: path,
-              label: _basenameOf(path),
+              label: _isAndroid
+                  ? widget.controller.strings.get('per_app_unavailable')
+                  : _basenameOf(path),
               isSystem: false,
               hasInternet: true,
             ),

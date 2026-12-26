@@ -44,6 +44,18 @@ class AppStrings {
     return Locale(parts.first, parts.length > 1 ? parts[1] : null);
   }
 
+  String perAppSummary(PerAppProxySettings settings) {
+    final count = settings.activePackages.length;
+    final key = switch (settings.mode) {
+      PerAppMode.off => 'per_app_proxy_off',
+      PerAppMode.include =>
+        count == 1 ? 'per_app_proxy_one' : 'per_app_proxy_on',
+      PerAppMode.exclude =>
+        count == 1 ? 'per_app_bypass_one' : 'per_app_bypass_on',
+    };
+    return get(key).replaceAll('{count}', '$count');
+  }
+
   /// Localizes only the original default account's unchanged display name.
   /// Stored names and user-created accounts are kept verbatim.
   String accountName(UsqueProfile account) =>
@@ -141,6 +153,16 @@ class AppStrings {
     EndpointSubscriptionTier.plus => get('sub_tier_plus'),
     EndpointSubscriptionTier.zeroTrust => get('sub_tier_zt'),
   };
+
+  String subscriptionEndpointCount(int count) => count == 1
+      ? get('sub_count_one')
+      : get('sub_count').replaceAll('{count}', '$count');
+
+  // The parser counts duplicates and entries beyond the limit as well as
+  // malformed rows. The total alone does not identify an invalid entry.
+  String subscriptionSkippedLines(int count) => count == 1
+      ? get('sub_skipped_one')
+      : get('sub_skipped_lines').replaceAll('{count}', '$count');
 
   String subscriptionErrorLabel(String code) => switch (code) {
     'SUBSCRIPTION_INVALID_NAME' => get('sub_err_invalid_name'),

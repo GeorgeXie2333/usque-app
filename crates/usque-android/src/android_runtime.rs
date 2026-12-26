@@ -1669,16 +1669,18 @@ fn update_frontends(status: &Arc<Mutex<NativeSnapshot>>, tunnel: &DataPlaneRunti
         return;
     };
     snapshot.active_listeners = tunnel.listeners().iter().map(ToString::to_string).collect();
+    snapshot.active_socks5_listeners = tunnel.socks5_listeners().to_vec();
+    snapshot.active_http_listeners = tunnel.http_listeners().to_vec();
     snapshot.data_plane = Some(tunnel.mode());
     snapshot.l4 = tunnel.l4_snapshot();
     let gate = tunnel.gate_status();
     snapshot.final_network = gate.network.clone();
     snapshot.vpn_gate = Some(gate);
     snapshot.active_frontends.clear();
-    if !tunnel.socks5_listeners().is_empty() {
+    if !snapshot.active_socks5_listeners.is_empty() {
         snapshot.active_frontends.push("socks5".to_owned());
     }
-    if !tunnel.http_listeners().is_empty() {
+    if !snapshot.active_http_listeners.is_empty() {
         snapshot.active_frontends.push("http".to_owned());
     }
 }

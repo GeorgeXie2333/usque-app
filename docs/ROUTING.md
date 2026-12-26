@@ -139,6 +139,10 @@ Brotli (preferred), gzip or uncompressed responses. Usque verifies SHA-256
 against the decoded rule bytes. Size limits apply separately to the transferred
 and decoded data, with 8 MiB for a single country, 32 MiB for the GeoIP
 aggregate, 16 MiB for GeoSite and 8 KiB for each checksum file.
+If the content encoding is invalid or the decoded bytes fail verification,
+Usque can retry once without compression and continue to the other allowed
+mirrors. Each retry uses the same expected digest. Only a matching, validated
+file can replace the cache.
 
 ## Ads
 
@@ -173,9 +177,18 @@ once per second, including Android downloads made by the UI process. Disabling
 Ads pauses those checks. Enabling it refreshes the rules immediately. The
 watcher expires with the session.
 The page reports actual runtime activation separately from rule availability.
-Existing established flows and DNS answers already cached by applications are
-not terminated or flushed; this is domain filtering, not retroactive inspection.
+Android's VPN DNS gateway returns positive address records with a zero TTL.
+The system resolver can then ask again under the current rules after an edit.
+The gateway still uses the upstream lifetime for its internal routing hints.
+This can increase DNS traffic. Applications can keep their own DNS answers
+or connections, and these are not flushed when the rules change.
 Country presets and custom routing edits retain their existing apply lifecycle.
+
+For plain UDP DNS over WARP, a pending question can use a second configured
+server after 250 ms. Each attempt can repeat the same packet once after one
+second of silence while keeping the original socket open. All attempts share
+the four-second question deadline. A private suffix stays with its designated
+resolver. Tunnel DNS never switches to the physical resolver on timeout.
 
 Windows and Android prepare the internal DNS gateway when the tunnel starts,
 even with Ads disabled, so enabling Ads does not replace the interface or its
@@ -323,6 +336,13 @@ Ads 误拦截可通过自定义域名 DIRECT／PROXY 放行。Ads 默认关闭�
 失败保留上次有效规则。页面根据运行时状态显示是否生效。已建立的流和应用缓存的 DNS 答案不会被强制
 中断或清空。桌面端（Windows／Linux）与 Android 在连接建立时准备内部 DNS 通道，因此广告开关无需修改网卡或系统 DNS；
 上游解析及出口选择保持原策略。自定义分流规则按上述版本机制用于新流；国家设置仍需重连。
+Android 的 VPN DNS 网关会把返回给系统的有效地址记录 TTL 设为零，方便系统在规则变更后重新查询。
+内部路由提示仍使用上游的有效期。此举可能增加 DNS 查询量。规则文件解码或校验失败时，
+客户端可重试一次未压缩响应，并尝试其他允许的镜像。所有重试都必须匹配同一份摘要，才能替换缓存。
+
+WARP 隧道内的普通 UDP DNS 查询在 250 毫秒后仍无应答时，可以同时询问已配置的备用服务器。
+每条查询等待一秒仍未收到应答时，可在原套接字重发一次。所有尝试共用四秒时限。
+私有域名仅使用指定解析器。隧道 DNS 超时后不会改用物理网络的解析器。
 
 旧 CIDR 和域名会迁移为 DIRECT；CIDR 不再通过系统路由提前绕过引擎。
 直连支持 TCP/UDP，其他协议沿用隧道能力。应用自行使用加密 DNS、系统局域网绕过仍有上述可见性边界；

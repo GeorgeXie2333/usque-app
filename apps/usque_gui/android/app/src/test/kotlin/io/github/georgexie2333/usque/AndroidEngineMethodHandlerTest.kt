@@ -826,6 +826,57 @@ class AndroidEngineMethodHandlerTest {
     }
 
     @Test
+    fun onlyAnExplicitTunnelEnableNeedsVpnPreflight() {
+        val values = JSONObject().put("frontends", JSONObject().put("tunnel", true))
+        val request = JSONObject().put("values", values)
+        assertFalse(NetworkSettingsFields.enablesVpn(request))
+        request.put("changed_fields", JSONArray().put("frontends.http"))
+        assertFalse(NetworkSettingsFields.enablesVpn(request))
+        request.getJSONArray("changed_fields").put("frontends.tunnel")
+        assertTrue(NetworkSettingsFields.enablesVpn(request))
+        values.getJSONObject("frontends").put("tunnel", false)
+        assertFalse(NetworkSettingsFields.enablesVpn(request))
+    }
+
+    @Test
+    fun vpnSettingsDenialNeverSubmitsAMutationAndGrantResubmitsOnlyOnce() {
+        val call =
+            MethodCall(
+                "saveNetworkSettings",
+                mapOf(
+                    "changed_fields" to listOf("frontends.tunnel"),
+                    "values" to mapOf("frontends" to mapOf("tunnel" to true)),
+                    "operation_id" to "unchanged",
+                ),
+            )
+        val denied = RecordingResult()
+        activityCommands.denyRetryPermission = true
+        handler.handle(call, denied)
+        val preflight = endpoint.messages.single()
+        assertEquals(UsqueVpnService.MSG_SAVE_SETTINGS, preflight.first)
+        controlClient.deliverSettingsReply(preflight.second, null, NetworkSettingsFields.VPN_PERMISSION_REQUIRED)
+        assertEquals("VPN_PERMISSION_DENIED", denied.errorCode)
+        assertEquals(1, denied.completionCount)
+        assertEquals(1, endpoint.messages.size)
+        assertEquals("vpn", activityCommands.lastRetryMode)
+
+        activityCommands.denyRetryPermission = false
+        val granted = RecordingResult()
+        handler.handle(call, granted)
+        val firstRequest = endpoint.lastExtras
+        val required = NetworkSettingsFields.VPN_PERMISSION_REQUIRED
+        controlClient.deliverSettingsReply(endpoint.messages.last().second, null, required)
+        assertEquals(3, endpoint.messages.size)
+        assertEquals(firstRequest, endpoint.lastExtras)
+        assertEquals(0, granted.completionCount)
+        controlClient.deliverSettingsReply(endpoint.messages.last().second, null, required)
+        assertEquals(required, granted.errorCode)
+        assertEquals(1, granted.completionCount)
+        assertEquals(3, endpoint.messages.size)
+        assertEquals(2, activityCommands.retryCount)
+    }
+
+    @Test
     fun retryValidatesVpnPermissionForSavedVpnProfile() {
         val profileId = "00000000-0000-0000-0000-000000000010"
         engineBridge.profileCatalogJson =
@@ -1203,12 +1254,34 @@ class AndroidEngineMethodHandlerTest {
     }
 
     @Test
-    fun startDiagnosticsFailsControlCheckWhenSnapshotProbeCannotReachService() {
+    fun explicitColdDiagnosticsWaitsForControlAndReleasesItWithoutStartingAVpn() {
         controlClient.detachEndpointForTest()
         val result = RecordingResult()
-
         handler.handle(MethodCall("startDiagnostics", mapOf("mode" to "standard")), result)
+        assertTrue(controlClient.creatingBindingForTest())
+        assertEquals(0, result.completionCount)
+        controlClient.attachEndpointForTest(endpoint)
+        assertEquals(UsqueVpnService.MSG_SNAPSHOT, endpoint.messages.single().first)
+        controlClient.deliverSnapshotReply(
+            endpoint.messages.single().second,
+            null,
+            null,
+            controlClient.disconnectedSnapshot(),
+        )
+        val findings = (result.successValue as Map<*, *>)["findings"] as List<*>
+        val control = findings.filterIsInstance<Map<*, *>>().single { it["check_id"] == "engine.control_channel" }
+        assertEquals("passed", control["status"])
+        assertEquals(0, controlClient.controlOwnerCountForTest())
+        assertFalse(controlClient.creatingBindingForTest())
+        assertEquals(0, activityCommands.connectCount)
+    }
 
+    @Test
+    fun startDiagnosticsFailsControlCheckWhenSnapshotProbeCannotReachService() {
+        val result = RecordingResult()
+        handler.handle(MethodCall("startDiagnostics", mapOf("mode" to "standard")), result)
+        controlClient.deliverSnapshotReply(endpoint.messages.single().second, "ENGINE_UNAVAILABLE", null, null)
+        assertFalse(controlClient.creatingBindingForTest())
         val session = result.successValue as Map<*, *>
         val findings = session["findings"] as List<*>
         val controlFinding =

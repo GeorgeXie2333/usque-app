@@ -349,6 +349,13 @@ const Map<String, String> kItCatalog = <String, String>{
   'per_app_proxy': 'Proxy per app',
   'per_app_proxy_off': 'Tutte le app usano la VPN',
   'per_app_proxy_on': 'Proxy di {count} app',
+  'per_app_proxy_one': 'Proxy di {count} app',
+  'per_app_bypass_one': '{count} app esclusa',
+  'per_app_unavailable': 'Non installata o non disponibile',
+  'per_app_missing_selection':
+      'Nessuna delle app selezionate è disponibile. Reinstalla un’app o selezionane un’altra e riprova.',
+  'clear_all_vpn_warning':
+      'Le impostazioni VPN di Android restano invariate. Se Android blocca le connessioni senza VPN, le altre app resteranno offline finché non riconfiguri e riconnetti Usque o modifichi le impostazioni VPN di sistema.',
   'per_app_proxy_enable': 'Usa il proxy solo per le app selezionate',
   'per_app_proxy_help':
       'Solo le app selezionate usano la VPN. Le app appena installate devono essere selezionate per usarla.',

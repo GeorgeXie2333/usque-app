@@ -39,6 +39,16 @@ pub trait HttpFetch: Send + Sync {
         url: &str,
         max_bytes: usize,
     ) -> impl Future<Output = Result<FetchedBody, GeoError>> + Send;
+
+    /// Retry a stale compressed CDN variant. Simple fetchers that do not
+    /// negotiate compression can use their existing bounded request.
+    fn get_identity_capped(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> impl Future<Output = Result<FetchedBody, GeoError>> + Send {
+        self.get_capped(url, max_bytes)
+    }
 }
 
 #[derive(Clone)]
@@ -68,16 +78,21 @@ impl ReqwestFetch {
         })
     }
 
-    fn request(&self, url: &str) -> Result<reqwest::RequestBuilder, GeoError> {
+    fn request(
+        &self,
+        url: &str,
+        encoding: AcceptEncoding,
+    ) -> Result<reqwest::RequestBuilder, GeoError> {
         Ok(self
             .client
             .get(parse_allowed_url(url)?)
-            .header(ACCEPT_ENCODING, RULE_ENCODINGS.as_str()))
+            .header(ACCEPT_ENCODING, encoding.as_str()))
     }
 
     async fn read_response(
         mut response: reqwest::Response,
         max_bytes: usize,
+        encoding: AcceptEncoding,
     ) -> Result<FetchedBody, GeoError> {
         let final_url = response.url().to_string();
         parse_allowed_url(&final_url)?;
@@ -93,7 +108,7 @@ impl ReqwestFetch {
             BodyError::Encoding => GeoError::InvalidContentEncoding,
         };
         let mut body =
-            BoundedBody::new(response.headers(), RULE_ENCODINGS, max_bytes).map_err(body_error)?;
+            BoundedBody::new(response.headers(), encoding, max_bytes).map_err(body_error)?;
         while let Some(chunk) = response.chunk().await? {
             body.push(&chunk).await.map_err(body_error)?;
         }
@@ -108,8 +123,18 @@ impl ReqwestFetch {
 
 impl HttpFetch for ReqwestFetch {
     async fn get_capped(&self, url: &str, max_bytes: usize) -> Result<FetchedBody, GeoError> {
-        let response = self.request(url)?.send().await?;
-        Self::read_response(response, max_bytes).await
+        let response = self.request(url, RULE_ENCODINGS)?.send().await?;
+        Self::read_response(response, max_bytes, RULE_ENCODINGS).await
+    }
+
+    async fn get_identity_capped(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<FetchedBody, GeoError> {
+        let encoding = AcceptEncoding::Identity;
+        let response = self.request(url, encoding)?.send().await?;
+        Self::read_response(response, max_bytes, encoding).await
     }
 }
 
@@ -204,33 +229,52 @@ fn allowlisted_host(host: &str) -> Result<(), GeoError> {
     }
 }
 
-pub(crate) async fn fetch_first_ok<F: HttpFetch>(
+/// An HTTP success is only a candidate. Keep the first integrity error if
+/// later mirrors are unavailable, and permit just one extra identity request.
+pub(crate) async fn fetch_first_valid<F: HttpFetch, T>(
     fetch: &F,
     urls: impl IntoIterator<Item = String>,
     max_bytes: usize,
-) -> Result<Bytes, GeoError> {
+    validate: impl Fn(Bytes) -> Result<T, GeoError>,
+) -> Result<T, GeoError> {
+    let mut integrity_error = None;
     let mut last_error = None;
     for url in urls {
-        match try_fetch_ok(fetch, &url, max_bytes).await {
-            Ok(body) => return Ok(body),
+        parse_allowed_url(&url)?;
+        let check = |response: FetchedBody| {
+            parse_allowed_url(&response.url)?;
+            if response.status != 200 {
+                return Err(GeoError::HttpStatus(response.status));
+            }
+            if response.body.len() > max_bytes {
+                return Err(GeoError::PayloadTooLarge(max_bytes));
+            }
+            validate(response.body)
+        };
+        match fetch.get_capped(&url, max_bytes).await.and_then(check) {
+            Ok(value) => return Ok(value),
+            Err(
+                error @ (GeoError::ChecksumMismatch
+                | GeoError::InvalidChecksum
+                | GeoError::InvalidContentEncoding),
+            ) => {
+                if integrity_error.is_none() {
+                    integrity_error = Some(error);
+                    if let Ok(value) = fetch
+                        .get_identity_capped(&url, max_bytes)
+                        .await
+                        .and_then(check)
+                    {
+                        return Ok(value);
+                    }
+                }
+            }
             Err(error) => last_error = Some(error),
         }
     }
-    Err(last_error.unwrap_or(GeoError::HttpStatus(404)))
-}
-
-async fn try_fetch_ok<F: HttpFetch>(
-    fetch: &F,
-    url: &str,
-    max_bytes: usize,
-) -> Result<Bytes, GeoError> {
-    parse_allowed_url(url)?;
-    let response = fetch.get_capped(url, max_bytes).await?;
-    parse_allowed_url(&response.url)?;
-    if response.status != 200 {
-        return Err(GeoError::HttpStatus(response.status));
-    }
-    Ok(response.body)
+    Err(integrity_error
+        .or(last_error)
+        .unwrap_or(GeoError::HttpStatus(404)))
 }
 
 #[cfg(test)]
@@ -240,8 +284,8 @@ mod tests {
     use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
 
     use super::{
-        ALLOWED_HOSTS, FetchedBody, HttpFetch, ReqwestFetch, fetch_first_ok, geoip_dat_url,
-        geoip_sha256_url, parse_allowed_url,
+        ALLOWED_HOSTS, FetchedBody, HttpFetch, RULE_ENCODINGS, ReqwestFetch, fetch_first_valid,
+        geoip_dat_url, geoip_sha256_url, parse_allowed_url,
     };
     use crate::country::CountryCode;
     use crate::error::GeoError;
@@ -325,15 +369,67 @@ mod tests {
 
     impl HttpFetch for CompressedFetch {
         async fn get_capped(&self, url: &str, max_bytes: usize) -> Result<FetchedBody, GeoError> {
-            let request = self.0.request(url)?.build()?;
+            let request = self.0.request(url, RULE_ENCODINGS)?.build()?;
             assert_eq!(request.headers()[ACCEPT_ENCODING], "br, gzip;q=0.8");
             let reply = if url.ends_with(".sha256sum") {
                 response(url, "br", BR_SUM)
             } else {
                 response(url, "gzip", GZIP_DAT)
             };
-            ReqwestFetch::read_response(reply, max_bytes).await
+            ReqwestFetch::read_response(reply, max_bytes, RULE_ENCODINGS).await
         }
+    }
+
+    #[tokio::test]
+    async fn identity_retry_requires_an_uncompressed_body_with_the_pinned_digest() {
+        struct StaleVariant(ReqwestFetch);
+        impl HttpFetch for StaleVariant {
+            async fn get_capped(
+                &self,
+                url: &str,
+                max_bytes: usize,
+            ) -> Result<FetchedBody, GeoError> {
+                assert!(url.starts_with(&format!("https://{}/", ALLOWED_HOSTS[0])));
+                if url.ends_with(".sha256sum") {
+                    return ReqwestFetch::read_response(
+                        response(url, "br", BR_SUM),
+                        max_bytes,
+                        RULE_ENCODINGS,
+                    )
+                    .await;
+                }
+                Ok(FetchedBody {
+                    url: url.to_owned(),
+                    status: 200,
+                    body: Bytes::from_static(b"stale"),
+                })
+            }
+
+            async fn get_identity_capped(
+                &self,
+                url: &str,
+                max_bytes: usize,
+            ) -> Result<FetchedBody, GeoError> {
+                let encoding = usque_http_body::AcceptEncoding::Identity;
+                let request = self.0.request(url, encoding)?.build()?;
+                assert_eq!(request.headers()[ACCEPT_ENCODING], "identity");
+                let reply = response(url, "gzip", GZIP_DAT);
+                assert!(matches!(
+                    ReqwestFetch::read_response(reply, max_bytes, encoding).await,
+                    Err(GeoError::InvalidContentEncoding)
+                ));
+                let bytes = include_bytes!("../tests/fixtures/geoip-cn.dat");
+                ReqwestFetch::read_response(response(url, "identity", bytes), max_bytes, encoding)
+                    .await
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fetch = StaleVariant(ReqwestFetch::new().unwrap());
+        let downloader = crate::GeoDownloader::new(fetch, dir.path());
+        downloader
+            .download_geoip(&CountryCode::parse("CN").unwrap())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -359,7 +455,7 @@ mod tests {
             ("deflate", GZIP_DAT),
         ] {
             assert!(matches!(
-                ReqwestFetch::read_response(response(url, coding, wire), 128).await,
+                ReqwestFetch::read_response(response(url, coding, wire), 128, RULE_ENCODINGS).await,
                 Err(GeoError::InvalidContentEncoding)
             ));
         }
@@ -370,7 +466,7 @@ mod tests {
             ("identity", GZIP_DAT, GZIP_DAT.len() - 1),
         ] {
             assert!(matches!(
-                ReqwestFetch::read_response(response(url, coding, wire), cap).await,
+                ReqwestFetch::read_response(response(url, coding, wire), cap, RULE_ENCODINGS).await,
                 Err(GeoError::PayloadTooLarge(limit)) if limit == cap
             ));
         }
@@ -390,13 +486,14 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_redirects_off_allowlisted_hosts() {
-        let error = fetch_first_ok(
+        let error = fetch_first_valid(
             &PoisonedFetch,
             [format!(
                 "https://{}/gh/v2fly/geoip@release/cn.dat",
                 ALLOWED_HOSTS[0]
             )],
             16,
+            Ok,
         )
         .await
         .unwrap_err();
@@ -417,13 +514,14 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_same_host_redirects_off_v2fly_path() {
-        let error = fetch_first_ok(
+        let error = fetch_first_valid(
             &SameHostWrongRepoFetch,
             [format!(
                 "https://{}/gh/v2fly/geoip@release/cn.dat",
                 ALLOWED_HOSTS[0]
             )],
             16,
+            Ok,
         )
         .await
         .unwrap_err();

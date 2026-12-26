@@ -83,6 +83,10 @@
                 android:value="Cloudflare WARP or experimental Zero Trust VPN tunnel or local proxy service" />
         </service>
         <service
+            android:name=".VpnSessionService"
+            android:exported="false"
+            android:process=":vpn" />
+        <service
             android:name=".UsqueTileService"
             android:enabled="true"
             android:exported="true"

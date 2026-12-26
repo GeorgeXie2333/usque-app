@@ -252,6 +252,18 @@ class ScenarioCatalog {
   /// when the public scene session is absent after disconnecting.
   final String? observationSessionId;
   final bool appliedSceneConfirmed;
+
+  /// The prefix stays visible even when a long name is ellipsized. Editing
+  /// the scene still uses its original name.
+  String displayName(ConnectionScenario scene) {
+    final matches = scenarios.where((s) => s.name == scene.name).toList();
+    if (matches.length < 2) return scene.name;
+    final index = matches.indexWhere((s) => s.id == scene.id);
+    return index < 0
+        ? scene.name
+        : '${index + 1}/${matches.length} · ${scene.name}';
+  }
+
   String? get selectedId => selection?['scenario_id'] as String?;
   ConnectionScenario? get selected =>
       scenarios.where((s) => s.id == selectedId).firstOrNull;

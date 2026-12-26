@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usque/models/app_models.dart';
@@ -18,6 +20,55 @@ class RetainedProtectionEngine extends GateEngine {
 }
 
 void main() {
+  testWidgets('a failed first refresh is not an empty filter result', (
+    tester,
+  ) async {
+    final engine = GateEngine()
+      ..pending = (Completer<VpnGateDirectory>()
+        ..complete(
+          const VpnGateDirectory(
+            refreshStage: 'failed',
+            failures: ['PreparingWarp: WARP: service unavailable'],
+          ),
+        ));
+    final app = await host(tester, engine);
+    await showGateControl(
+      tester,
+      find.textContaining(app.strings.get('gate_download_help')),
+    );
+    expect(find.textContaining(' · WARP'), findsWidgets);
+    expect(find.text(app.strings.get('gate_empty')), findsNothing);
+    expect(
+      find.textContaining(app.strings.get('gate_no_cache')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  test('only a failed refresh advertises its last recognized source', () {
+    const failure = 'WarpCdn: https://example.invalid: request failed';
+    expect(
+      const VpnGateDirectory(
+        refreshStage: 'failed',
+        failures: [failure],
+      ).failedSource,
+      'WARP · CDN',
+    );
+    expect(
+      const VpnGateDirectory(
+        refreshStage: 'complete',
+        failures: [failure],
+      ).failedSource,
+      isNull,
+    );
+    expect(
+      const VpnGateDirectory(
+        refreshStage: 'failed',
+        failures: ['other: private'],
+      ).failedSource,
+      isNull,
+    );
+  });
   testWidgets('macOS catalogue refresh explains retained VPN protection', (
     tester,
   ) async {

@@ -40,6 +40,7 @@ internal class ServiceSnapshotState {
             UsqueVpnService.MSG_CLEAR_ALL_DATA,
             UsqueVpnService.MSG_DISCONNECT,
             UsqueVpnService.MSG_TILE_TOGGLE,
+            UsqueVpnService.MSG_CONNECT,
             UsqueVpnService.MSG_RETRY,
             UsqueVpnService.MSG_RECONFIGURE,
             UsqueVpnService.MSG_APPLY_PER_APP,
@@ -83,6 +84,8 @@ internal class ServiceSnapshotState {
     var l4Json: String? = null
     var vpnGateJson: String? = null
     var activeListeners: List<String> = emptyList()
+    var activeSocks5Listeners: List<String> = emptyList()
+    var activeHttpListeners: List<String> = emptyList()
     var activeFrontends: List<String> = emptyList()
     var tunnelIpv4Available: Boolean = false
     var tunnelIpv6Available: Boolean = false
@@ -152,6 +155,8 @@ internal class ServiceSnapshotState {
         val uploadedBytes: Long,
         val reconnectCount: Int,
         val activeListeners: List<String>,
+        val activeSocks5Listeners: List<String>,
+        val activeHttpListeners: List<String>,
         val activeFrontends: List<String>,
         val tunnelIpv4Available: Boolean,
         val tunnelIpv6Available: Boolean,
@@ -211,6 +216,8 @@ internal class ServiceSnapshotState {
         const val UPLOADED_BYTES = "uploaded_bytes"
         const val RECONNECT_COUNT = "reconnect_count"
         const val ACTIVE_LISTENERS = "active_listeners"
+        const val ACTIVE_SOCKS5_LISTENERS = "active_socks5_listeners"
+        const val ACTIVE_HTTP_LISTENERS = "active_http_listeners"
         const val ACTIVE_FRONTENDS = "active_frontends"
         const val TUNNEL_IPV4_AVAILABLE = "tunnel_ipv4_available"
         const val TUNNEL_IPV6_AVAILABLE = "tunnel_ipv6_available"
@@ -276,6 +283,8 @@ internal class ServiceSnapshotState {
         l4Json = null
         vpnGateJson = null
         activeListeners = emptyList()
+        activeSocks5Listeners = emptyList()
+        activeHttpListeners = emptyList()
         activeFrontends = emptyList()
         tunnelIpv4Available = false
         tunnelIpv6Available = false
@@ -400,6 +409,8 @@ internal class ServiceSnapshotState {
         val uploadedBytes: Long = 0,
         val reconnectCount: Int = 0,
         val activeListeners: List<String> = emptyList(),
+        val activeSocks5Listeners: List<String> = emptyList(),
+        val activeHttpListeners: List<String> = emptyList(),
         val activeFrontends: List<String> = emptyList(),
         val tunnelIpv4Available: Boolean = false,
         val tunnelIpv6Available: Boolean = false,
@@ -455,6 +466,8 @@ internal class ServiceSnapshotState {
         l4Json = source.l4Json?.let { L4StatusFields.decode(it)?.let { counters -> JSONObject(counters).toString() } }
         quality = source.quality
         activeListeners = source.activeListeners
+        activeSocks5Listeners = source.activeSocks5Listeners
+        activeHttpListeners = source.activeHttpListeners
         activeFrontends = source.activeFrontends
         tunnelIpv4Available = source.tunnelIpv4Available
         tunnelIpv6Available = source.tunnelIpv6Available
@@ -538,10 +551,9 @@ internal class ServiceSnapshotState {
                 dataPlane = L4StatusFields.mode(source.opt("data_plane")),
                 l4Json = L4StatusFields.encode(source.optJSONObject("l4")),
                 vpnGateJson = VpnGateFields.status(source.optJSONObject("vpn_gate"))?.let { JSONObject(it).toString() },
-                activeListeners =
-                    source.optJSONArray("active_listeners")?.let { listeners ->
-                        List(listeners.length()) { index -> listeners.getString(index) }
-                    } ?: emptyList(),
+                activeListeners = source.listenerAddresses(WireKeys.ACTIVE_LISTENERS),
+                activeSocks5Listeners = source.listenerAddresses(WireKeys.ACTIVE_SOCKS5_LISTENERS),
+                activeHttpListeners = source.listenerAddresses(WireKeys.ACTIVE_HTTP_LISTENERS),
                 activeFrontends =
                     source.optJSONArray("active_frontends")?.let { frontends ->
                         List(frontends.length()) { index -> frontends.getString(index) }
@@ -636,6 +648,8 @@ internal class ServiceSnapshotState {
             uploadedBytes = uploadedBytes,
             reconnectCount = reconnectCount,
             activeListeners = activeListeners,
+            activeSocks5Listeners = activeSocks5Listeners,
+            activeHttpListeners = activeHttpListeners,
             activeFrontends = activeFrontends,
             tunnelIpv4Available = tunnelIpv4Available,
             tunnelIpv6Available = tunnelIpv6Available,
@@ -697,6 +711,8 @@ internal class ServiceSnapshotState {
             WireKeys.UPLOADED_BYTES to fields.uploadedBytes,
             WireKeys.RECONNECT_COUNT to fields.reconnectCount,
             WireKeys.ACTIVE_LISTENERS to ArrayList(fields.activeListeners),
+            WireKeys.ACTIVE_SOCKS5_LISTENERS to ArrayList(fields.activeSocks5Listeners),
+            WireKeys.ACTIVE_HTTP_LISTENERS to ArrayList(fields.activeHttpListeners),
             WireKeys.ACTIVE_FRONTENDS to ArrayList(fields.activeFrontends),
             WireKeys.TUNNEL_IPV4_AVAILABLE to fields.tunnelIpv4Available,
             WireKeys.TUNNEL_IPV6_AVAILABLE to fields.tunnelIpv6Available,
@@ -792,16 +808,15 @@ internal class ServiceSnapshotState {
             putLong(WireKeys.DOWNLOADED_BYTES, entries[WireKeys.DOWNLOADED_BYTES] as Long)
             putLong(WireKeys.UPLOADED_BYTES, entries[WireKeys.UPLOADED_BYTES] as Long)
             putInt(WireKeys.RECONNECT_COUNT, entries[WireKeys.RECONNECT_COUNT] as Int)
-            @Suppress("UNCHECKED_CAST")
-            putStringArrayList(
+            for (key in listOf(
                 WireKeys.ACTIVE_LISTENERS,
-                entries[WireKeys.ACTIVE_LISTENERS] as ArrayList<String>,
-            )
-            @Suppress("UNCHECKED_CAST")
-            putStringArrayList(
+                WireKeys.ACTIVE_SOCKS5_LISTENERS,
+                WireKeys.ACTIVE_HTTP_LISTENERS,
                 WireKeys.ACTIVE_FRONTENDS,
-                entries[WireKeys.ACTIVE_FRONTENDS] as ArrayList<String>,
-            )
+            )) {
+                @Suppress("UNCHECKED_CAST")
+                putStringArrayList(key, entries[key] as ArrayList<String>)
+            }
             putBoolean(
                 WireKeys.TUNNEL_IPV4_AVAILABLE,
                 entries[WireKeys.TUNNEL_IPV4_AVAILABLE] as Boolean,
@@ -885,6 +900,8 @@ internal class ServiceSnapshotState {
             l4Json,
             vpnGateJson,
             activeListeners.joinToString("\u001f"),
+            activeSocks5Listeners.joinToString("\u001f"),
+            activeHttpListeners.joinToString("\u001f"),
             activeFrontends.joinToString("\u001f"),
             tunnelIpv4Available,
             tunnelIpv6Available,
@@ -929,6 +946,11 @@ internal class ServiceSnapshotState {
 
     /** Visible for tests that assert fingerprint stability without side effects. */
     internal fun lastBroadcastFingerprintForTest(): String? = lastBroadcastFingerprint
+}
+
+private fun JSONObject.listenerAddresses(key: String): List<String> {
+    val values = optJSONArray(key) ?: return emptyList()
+    return List(values.length()) { index -> values.opt(index) as? String ?: return emptyList() }
 }
 
 internal fun JSONObject.optNullableString(name: String): String? =

@@ -350,6 +350,13 @@ const Map<String, String> kFrCatalog = <String, String>{
   'per_app_proxy': 'Proxy par application',
   'per_app_proxy_off': 'Toutes les applications utilisent le VPN',
   'per_app_proxy_on': 'Proxy de {count} applications',
+  'per_app_proxy_one': 'Proxy de {count} application',
+  'per_app_bypass_one': '{count} application exclue',
+  'per_app_unavailable': 'Non installée ou indisponible',
+  'per_app_missing_selection':
+      'Aucune application sélectionnée n’est disponible. Réinstallez une application ou sélectionnez-en une autre, puis réessayez.',
+  'clear_all_vpn_warning':
+      'Les paramètres VPN d’Android sont conservés. Si Android bloque les connexions sans VPN, les autres applications resteront hors ligne jusqu’à ce que vous reconfiguriez et reconnectiez Usque ou modifiiez les paramètres VPN du système.',
   'per_app_proxy_enable':
       'Proxy uniquement pour les applications sélectionnées',
   'per_app_proxy_help':

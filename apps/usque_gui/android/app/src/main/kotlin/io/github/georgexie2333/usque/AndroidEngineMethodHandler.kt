@@ -67,7 +67,7 @@ internal class AndroidEngineMethodHandler(
     private val diagnosticsCoordinator =
         AndroidDiagnosticsCoordinator(
             executor = diagnosticsExecutor,
-            publish = { event -> mainScheduler.post { activityCommands.publishEngineEvent(event) } },
+            publish = DiagnosticProgressPublisher(mainScheduler::post, activityCommands::publishEngineEvent)::publish,
             networkProbe = controlClient::runNetworkProbe,
         )
 
@@ -571,7 +571,7 @@ internal class AndroidEngineMethodHandler(
                     controlClient.requestNetworkSettings(null, persistedReadFallback(result, scenario = false))
                 } else {
                     // Subscription bindings are resolved for the account tier.
-                    afterEntitlementSync(result) { controlClient.requestNetworkSettings(request, result) }
+                    afterEntitlementSync(result) { saveNetworkSettings(request, result) }
                 }
             }
 
@@ -597,21 +597,28 @@ internal class AndroidEngineMethodHandler(
                 if (mode == null) {
                     result.error("INVALID_ARGUMENT", "The diagnostic mode is missing.", null)
                 } else {
-                    controlClient.probeSnapshot { probe ->
-                        if (generation != dataGeneration.get()) {
-                            result.error("ENGINE_REQUEST_CANCELLED", "Diagnostics were cancelled by data reset.", null)
-                            return@probeSnapshot
+                    controlClient.withDiagnosticSnapshot { probe, release ->
+                        if (generation != dataGeneration.get() || controlClient.isClosed) {
+                            release()
+                            result.error("ENGINE_REQUEST_CANCELLED", "Diagnostics were cancelled.", null)
+                            return@withDiagnosticSnapshot
                         }
                         runDiagnosticsCommand(result) {
-                            diagnosticsCoordinator.start(
-                                mode = mode,
-                                snapshot = probe.snapshot,
-                                controlReachable = probe.controlReachable,
-                                eventStreamReachable =
-                                    probe.controlReachable && controlClient.eventStreamReachable,
-                                nativeLinked = engineBridge.isLinked(),
-                                nativeReady = engineBridge.isReady(),
-                            )
+                            try {
+                                diagnosticsCoordinator.start(
+                                    mode = mode,
+                                    snapshot = probe.snapshot,
+                                    controlReachable = probe.controlReachable,
+                                    eventStreamReachable =
+                                        probe.controlReachable && controlClient.eventStreamReachable,
+                                    nativeLinked = engineBridge.isLinked(),
+                                    nativeReady = engineBridge.isReady(),
+                                    onFinished = release,
+                                )
+                            } catch (error: Exception) {
+                                release()
+                                throw error
+                            }
                         }
                     }
                 }
@@ -1864,6 +1871,44 @@ internal class AndroidEngineMethodHandler(
                 }
             }
         }
+    }
+
+    private fun saveNetworkSettings(
+        request: String,
+        result: MethodChannel.Result,
+    ) {
+        val intent = connectionIntent.get()
+        val generation = dataGeneration.get()
+
+        fun retired(): Boolean {
+            if (intent == connectionIntent.get() && generation == dataGeneration.get() && !controlClient.isClosed) {
+                return false
+            }
+            result.error("VPN_PERMISSION_CANCELLED", "The VPN settings request was cancelled.", null)
+            return true
+        }
+
+        controlClient.requestNetworkSettings(
+            request,
+            object : MethodChannel.Result by result {
+                override fun error(
+                    code: String,
+                    message: String?,
+                    details: Any?,
+                ) {
+                    if (code != NetworkSettingsFields.VPN_PERMISSION_REQUIRED) {
+                        result.error(code, message, details)
+                        return
+                    }
+                    // Only this pre-commit rejection is safe to resubmit, once.
+                    // A denial or a superseding Stop never touches the profile.
+                    if (retired()) return
+                    activityCommands.retryAfterValidation("vpn", result) {
+                        if (!retired()) controlClient.requestNetworkSettings(request, result)
+                    }
+                }
+            },
+        )
     }
 
     private fun persistedEndpointSubscriptionFallback(result: MethodChannel.Result): MethodChannel.Result {

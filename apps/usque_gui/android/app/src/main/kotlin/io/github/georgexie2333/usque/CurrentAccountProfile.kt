@@ -3,6 +3,13 @@ package io.github.georgexie2333.usque
 import org.json.JSONObject
 
 internal object CurrentAccountProfile {
+    // Worker only. A tile's last connection can predate a saved edit or an
+    // account switch. Never fall back to it if the current catalog is absent.
+    fun diagnostic(
+        running: String?,
+        loadCatalog: () -> String?,
+    ): String? = running ?: runCatching { loadCatalog()?.let(::read) }.getOrNull()
+
     fun read(catalogJson: String): String? {
         val catalog = JSONObject(catalogJson)
         return find(catalog, catalog.optString("active_profile_id"))?.toString()

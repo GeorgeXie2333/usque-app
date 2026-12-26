@@ -80,6 +80,79 @@ class VpnControlClientTest {
     }
 
     @Test
+    fun serviceDeathWithdrawsProtectionWithoutCompletingARequestOrCreatingAService() {
+        val connections = mutableListOf<ServiceConnection>()
+        val endpoint = RecordingEndpoint()
+        val live =
+            VpnControlClient(
+                scheduler,
+                { connection, creating ->
+                    assertFalse(creating)
+                    connections += connection
+                    true
+                },
+                {},
+                { _, _ -> endpoint },
+            )
+        live.eventListener = VpnControlClient.EventListener { events += it }
+        val alive = AtomicBoolean(true)
+        val binder =
+            java.lang.reflect.Proxy.newProxyInstance(
+                IBinder::class.java.classLoader,
+                arrayOf(IBinder::class.java),
+            ) { _, method, _ -> if (method.name == "isBinderAlive") alive.get() else null } as IBinder
+        live.setUiVisible(true)
+        live.setEventsWanted(true)
+        connections.single().onServiceConnected(null, binder)
+        val connected = mapOf("phase" to "connected", "kill_switch_active" to true, "transport" to "h3")
+        live.deliverEvent(connected)
+        val pending = RecordingResult()
+        live.requestSnapshot(pending)
+        alive.set(false)
+        connections.single().onServiceDisconnected(null)
+        assertEquals(listOf(connected, live.disconnectedSnapshot()), events)
+        assertEquals(live.disconnectedSnapshot(), live.lastSnapshot)
+        assertFalse(live.eventStreamReachable)
+        assertEquals(0, pending.completionCount)
+        scheduler.advanceBy(2_000L)
+        assertEquals(2, connections.size)
+        assertFalse(live.creatingBindingForTest())
+        live.destroy()
+    }
+
+    @Test
+    fun hiddenObservationOnlyWithdrawsTheLastConnectionIfItsBinderDied() {
+        val connections = mutableListOf<ServiceConnection>()
+        val alive = AtomicBoolean(true)
+        val binder =
+            java.lang.reflect.Proxy.newProxyInstance(
+                IBinder::class.java.classLoader,
+                arrayOf(IBinder::class.java),
+            ) { _, method, _ -> if (method.name == "isBinderAlive") alive.get() else null } as IBinder
+        val live =
+            VpnControlClient(
+                scheduler,
+                { connection, _ -> connections.add(connection) },
+                {},
+                { _, _ -> RecordingEndpoint() },
+            )
+        live.eventListener = VpnControlClient.EventListener { events += it }
+        live.setUiVisible(true)
+        live.setEventsWanted(true)
+        connections.single().onServiceConnected(null, binder)
+        live.deliverEvent(mapOf("phase" to "connected"))
+        live.setUiVisible(false)
+        live.setUiVisible(true)
+        assertEquals(1, events.size)
+        live.setUiVisible(false)
+        alive.set(false)
+        live.setUiVisible(true)
+        assertEquals(2, events.size)
+        assertEquals(live.disconnectedSnapshot(), events.last())
+        live.destroy()
+    }
+
+    @Test
     fun oldServiceRepliesAndEventsAreRejectedBeforeDecodingAfterReplacement() {
         val connections = mutableListOf<ServiceConnection>()
         val receivers = mutableListOf<(Int, Int, Bundle) -> Boolean>()
@@ -664,6 +737,82 @@ class VpnControlClientTest {
     }
 
     @Test
+    fun coldControlProcessCanBindAfterTheSnapshotDeadline() {
+        val acquired = RecordingResult()
+        client.beginControlOperation(acquired)
+        scheduler.advanceBy(6_557L)
+        assertEquals(0, acquired.completionCount)
+        assertTrue(client.creatingBindingForTest())
+
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val token = (acquired.successValue as Map<*, *>)["owner_token"] as String
+        scheduler.advanceBy(30_000L)
+        assertEquals(1, acquired.completionCount)
+        assertTrue(endpoint.messages.isEmpty())
+        assertTrue(client.creatingBindingForTest())
+        client.endControlOperation(token)
+        assertFalse(client.creatingBindingForTest())
+        assertEquals(0, scheduler.pendingTimeoutCount())
+    }
+
+    @Test
+    fun refusedControlBindFailsPromptlyWithoutRetainingTheOwner() {
+        val refused =
+            VpnControlClient(
+                scheduler = scheduler,
+                serviceBinder = { _, _ -> false },
+                serviceUnbinder = binder::unbind,
+                endpointFromBinder = { _, _ -> error("No endpoint expected") },
+            )
+        val acquired = RecordingResult()
+        refused.beginControlOperation(acquired)
+        assertEquals("ENGINE_IPC_UNAVAILABLE", acquired.errorCode)
+        assertEquals(1, acquired.completionCount)
+        assertEquals(1, binder.unbindCount)
+        assertEquals(0, scheduler.pendingTimeoutCount())
+        assertEquals(0, refused.controlOwnerCountForTest())
+        assertFalse(refused.creatingBindingForTest())
+    }
+
+    @Test
+    fun coldControlDeadlineReleasesBindingAndIgnoresLateService() {
+        val acquired = RecordingResult()
+        client.beginControlOperation(acquired)
+        scheduler.advanceBy(29_999L)
+        assertEquals(0, acquired.completionCount)
+        scheduler.advanceBy(1L)
+        assertEquals("ENGINE_IPC_TIMEOUT", acquired.errorCode)
+        assertEquals(0, client.controlOwnerCountForTest())
+        assertFalse(client.creatingBindingForTest())
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        assertEquals(1, acquired.completionCount)
+        assertTrue(endpoint.messages.isEmpty())
+    }
+
+    @Test
+    fun diagnosticBindingKeepsItsShortDeadlineDuringAnExplicitColdStart() {
+        val acquired = RecordingResult()
+        client.beginControlOperation(acquired)
+        val probes = mutableListOf<Boolean>()
+        client.withDiagnosticSnapshot { probe, release ->
+            probes.add(probe.controlReachable)
+            release()
+        }
+        scheduler.advanceBy(VpnControlClient.SNAPSHOT_TIMEOUT_MILLIS)
+        assertEquals(listOf(false), probes)
+        assertEquals(0, acquired.completionCount)
+        assertEquals(1, client.controlOwnerCountForTest())
+        client.destroy()
+        scheduler.advanceBy(30_000L)
+        assertEquals("ENGINE_REQUEST_CANCELLED", acquired.errorCode)
+        assertEquals(1, acquired.completionCount)
+        assertEquals(0, client.controlOwnerCountForTest())
+        assertFalse(client.creatingBindingForTest())
+    }
+
+    @Test
     fun explicitOwnerSurvivesPassiveReadsAndReleasesIdempotently() {
         val acquired = RecordingResult()
         client.beginControlOperation(acquired)
@@ -897,6 +1046,80 @@ class VpnControlClientTest {
     }
 
     @Test
+    fun connectWaitsForTheServiceReceiptAndNeverReplaysOnRebind() {
+        val result = RecordingResult()
+        val profile = """{"mode":"vpn","continuous":true}"""
+        client.requestConnect(profile, result)
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val request = endpoint.messages.single()
+        assertEquals(UsqueVpnService.MSG_CONNECT, request.what)
+        assertEquals(profile, request.extras?.get(UsqueVpnService.EXTRA_PROFILE_JSON))
+        client.deliverEvent(mapOf("phase" to "disconnected"))
+        assertEquals(0, result.completionCount)
+        assertTrue(client.creatingBindingForTest())
+
+        val accepted = mapOf("phase" to "preparing")
+        client.deliverSnapshotReply(request.requestId, null, null, accepted)
+        assertEquals(accepted, result.successValue)
+        assertFalse(client.creatingBindingForTest())
+        client.detachEndpointForTest()
+        val next = RecordingEndpoint()
+        client.attachEndpointForTest(next)
+        assertTrue(next.messages.isEmpty())
+        scheduler.fireAllDelayed()
+        assertEquals(1, result.completionCount)
+    }
+
+    @Test
+    fun disconnectSupersedesConnectBeforeTheServiceBinds() {
+        val connect = RecordingResult()
+        client.requestConnect("{}", connect)
+        val stop = RecordingResult()
+        client.requestDisconnect(stop)
+        assertEquals("ENGINE_REQUEST_CANCELLED", connect.errorCode)
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val request = endpoint.messages.single()
+        assertEquals(UsqueVpnService.MSG_DISCONNECT, request.what)
+        client.deliverSnapshotReply(request.requestId, null, null, mapOf("phase" to "disconnected"))
+        scheduler.fireAllDelayed()
+        assertEquals(1, stop.completionCount)
+        assertEquals(1, connect.completionCount)
+        assertFalse(client.creatingBindingForTest())
+    }
+
+    @Test
+    fun missingConnectReceiptCannotBeReplacedByALateSuccess() {
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val result = RecordingResult()
+        client.requestConnect("{}", result)
+        val request = endpoint.messages.single()
+        scheduler.advanceBy(9_999L)
+        assertEquals(0, result.completionCount)
+        scheduler.advanceBy(1L)
+        assertEquals("ENGINE_IPC_TIMEOUT", result.errorCode)
+        client.deliverSnapshotReply(request.requestId, null, null, mapOf("phase" to "connected"))
+        assertEquals(1, result.completionCount)
+        assertFalse(client.creatingBindingForTest())
+    }
+
+    @Test
+    fun rejectedConnectPreservesTheControlError() {
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        val result = RecordingResult()
+        client.requestConnect("{}", result)
+        val request = endpoint.messages.single()
+        client.deliverSnapshotReply(request.requestId, "CLEAR_ALL_IN_PROGRESS", "Clearing", null)
+        scheduler.fireAllDelayed()
+        assertEquals("CLEAR_ALL_IN_PROGRESS", result.errorCode)
+        assertEquals(1, result.completionCount)
+        assertFalse(client.creatingBindingForTest())
+    }
+
+    @Test
     fun retryWaitsForBindingAndDisconnectCancelsAnUnsentRetry() {
         val retry = RecordingResult()
         client.requestRetry(retry)
@@ -1122,6 +1345,23 @@ class VpnControlClientTest {
     }
 
     @Test
+    fun diagnosticServiceBindTimeoutRemainsAFailureAndDoesNotWaitForALateService() {
+        val results = mutableListOf<Boolean>()
+        client.withDiagnosticSnapshot { probe, release ->
+            results += probe.controlReachable
+            release()
+        }
+        assertTrue(client.creatingBindingForTest())
+        scheduler.advanceBy(VpnControlClient.SNAPSHOT_TIMEOUT_MILLIS)
+        assertEquals(listOf(false), results)
+        assertFalse(client.creatingBindingForTest())
+        assertEquals(0, client.controlOwnerCountForTest())
+        val endpoint = RecordingEndpoint()
+        client.attachEndpointForTest(endpoint)
+        assertTrue(endpoint.messages.isEmpty())
+    }
+
+    @Test
     fun diagnosticProbePassesOnlyAfterABoundedSnapshotReply() {
         val endpoint = RecordingEndpoint()
         client.attachEndpointForTest(endpoint)
@@ -1131,6 +1371,7 @@ class VpnControlClientTest {
 
         assertNull(probe)
         assertEquals(1, client.pendingDiagnosticProbeCountForTest())
+        assertEquals(mapOf("diagnostic_snapshot" to true), endpoint.messages.single().extras)
         val requestId = endpoint.messages.single().requestId
         client.deliverSnapshotReply(
             requestId,

@@ -4516,6 +4516,95 @@ void main() {
     },
   );
 
+  test('English per-app summaries use the active list and singular form', () {
+    final strings = AppStrings(LocalePreference.english);
+    for (final mode in [PerAppMode.include, PerAppMode.exclude]) {
+      for (final count in [1, 2]) {
+        final packages = List.generate(count, (index) => 'app.test$index');
+        final settings = PerAppProxySettings(
+          mode: mode,
+          packageNames: mode == PerAppMode.include ? packages : const [],
+          bypassPackageNames: mode == PerAppMode.exclude ? packages : const [],
+        );
+        final verb = mode == PerAppMode.include ? 'Proxying' : 'Bypassing';
+        expect(
+          strings.perAppSummary(settings),
+          '$verb $count ${count == 1 ? 'app' : 'apps'}',
+        );
+      }
+    }
+  });
+
+  testWidgets(
+    'removed Android selection remains visible and removable without widening capture',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'onboarding_complete': true});
+      final engine = FakeEngineClient();
+      final controller = AppController(engine);
+      await controller.initialize();
+      addTearDown(controller.dispose);
+      controller.perAppProxy = const PerAppProxySettings(
+        mode: PerAppMode.include,
+        packageNames: ['removed.app'],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: UsqueTheme.light(),
+          home: PerAppProxyScreen(controller: controller),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final removed = find.byKey(const ValueKey('removed.app'));
+      expect(tester.widget<CheckboxListTile>(removed).value, isTrue);
+      expect(
+        find.text(controller.strings.get('per_app_unavailable')),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(removed);
+      await tester.pumpAndSettle();
+      await tester.tap(removed);
+      await tester.pumpAndSettle();
+      expect(removed, findsNothing);
+      expect(
+        find.text(controller.strings.get('per_app_need_one')),
+        findsOneWidget,
+      );
+      expect(engine.calls, isNot(contains('setPerAppProxy')));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'Android reset explains persistent blocking and offers system settings before confirmation',
+    (tester) async {
+      final engine = FakeEngineClient();
+      final controller = AppController(engine)
+        ..localePreference = LocalePreference.english;
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: UsqueTheme.light(),
+          home: Scaffold(body: ClearDataPanel(controller: controller)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Clear all data'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(controller.strings.get('clear_all_vpn_warning')),
+        findsOneWidget,
+      );
+      expect(
+        find.text(controller.strings.get('always_on_vpn')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text(controller.strings.get('cancel')));
+      await tester.pumpAndSettle();
+      expect(engine.calls, isNot(contains('clearAllData')));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets('Per-app picker can select visible apps and save', (
     tester,
   ) async {

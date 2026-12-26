@@ -376,6 +376,42 @@ void main() {
     );
   });
 
+  testWidgets(
+    'short phone scrolls idle proxy status but keeps pending actions visible',
+    (tester) async {
+      final app = await pumpWorkflow(
+        tester,
+        WorkflowEngine(),
+        size: const Size(667, 320),
+      );
+      app.networkSettings.saveError = 'VPN_PERMISSION_DENIED';
+      await tester.pumpWidget(
+        workflowHost(app, scale: 2, home: ProxyScreen(controller: app)),
+      );
+      await tester.pumpAndSettle();
+      final bar = find.byKey(const ValueKey('proxy-save-bar'));
+      expect(bar, findsOneWidget);
+      expect(
+        find.ancestor(of: bar, matching: find.byType(CustomScrollView)),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(bar);
+      await tester.pumpAndSettle();
+      app.networkSettings.saveError = null;
+      final field = fieldWithLabel(app.strings.get('port'));
+      await tester.ensureVisible(field);
+      await tester.enterText(field, '9090');
+      await tester.pumpAndSettle();
+      expect(
+        find.ancestor(of: bar, matching: find.byType(CustomScrollView)),
+        findsNothing,
+      );
+      expect(tester.getRect(bar).bottom, lessThanOrEqualTo(320));
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets('Proxy apply bar appears with edits and lines up with the form', (
     tester,
   ) async {
