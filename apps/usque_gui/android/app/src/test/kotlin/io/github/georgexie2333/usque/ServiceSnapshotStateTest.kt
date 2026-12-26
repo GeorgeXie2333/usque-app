@@ -217,6 +217,16 @@ class ServiceSnapshotStateTest {
     }
 
     @Test
+    fun recoveryCauseIsRecordedWhenProgressPrecedesThePhase() {
+        val progress = """{"trigger":"PACKET_RECEIVE_STALLED"}"""
+        assertFalse(RegionStatusFields.shouldRecordRecovery(null, progress, "connected", false))
+        assertTrue(RegionStatusFields.shouldRecordRecovery(progress, progress, "reconnecting", true))
+        assertFalse(RegionStatusFields.shouldRecordRecovery(progress, progress, "reconnecting", false))
+        assertTrue(RegionStatusFields.shouldRecordRecovery(progress, "{}", "reconnecting", false))
+        assertFalse(RegionStatusFields.shouldRecordRecovery(progress, null, "reconnecting", true))
+    }
+
+    @Test
     fun regionProgressCarriesOnlyKindsAndLastsUntilTheSessionStops() {
         val snapshot = state()
         val key = ServiceSnapshotState.WireKeys.REGION
@@ -244,6 +254,16 @@ class ServiceSnapshotStateTest {
         val connected = RegionStatusFields.decode(snapshot.wireEntries(platform())[key] as String)!!
         assertEquals("JP", connected["verified_country"])
         assertEquals("proton", connected["source"])
+        val retry =
+            region()
+                .put("round", 3)
+                .put("retry_at_unix_ms", 1_800_000_010_000L)
+                .put("gate_refresh", "refreshing")
+        val waiting = RegionStatusFields.decode(RegionStatusFields.encode(retry))!!
+        assertEquals(3L, waiting["round"])
+        assertEquals(true, waiting["refreshing"])
+        assertEquals(1_800_000_010_000L, waiting["retry_at_unix_ms"])
+        assertNull(RegionStatusFields.status(retry.put("retry_at_unix_ms", -1)))
         // Anything outside the contract is dropped as a whole.
         for (bad in listOf(
             region().put("target_country", "jp"),

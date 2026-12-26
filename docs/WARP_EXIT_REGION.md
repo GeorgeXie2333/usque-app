@@ -136,9 +136,10 @@ twice within a few seconds. Then:
   leaves outside WARP.
 - **No answer, or no country in it.** The session keeps running.
 
-Servers that led to another country count towards the five candidates. When none
-is left, the connection stops. The public IP can change on reconnection. Websites
-may locate that IP differently; Home shows the country Cloudflare reports.
+Servers that led to another country count towards the five candidates. After
+an established Smart connection loses its carrier, exhaustion ends that round.
+Usque keeps trying the selected country. The public IP can change on
+reconnection. Home shows the country Cloudflare reports.
 
 ### Server
 
@@ -192,8 +193,16 @@ application bypass to fix a loop. A failed MASQUE attempt never switches to dire
   Manual keeps the original helper observation and updates the WARP exit country.
   A lookup without a country clears the old exit observation. A failed migration,
   or loss of the session, starts a new round. Manual then measures the same helper
-  again. **Disconnect** cancels
-  recovery. After exhaustion choose **Connect** to retry.
+  again. **Disconnect** cancels recovery. First startup and a manual helper
+  stop when their attempts are exhausted.
+- After Smart has carried traffic, temporary failures start another bounded
+  round. Delays grow from 5 to 60 seconds. No available servers means a
+  60-second wait. Recently failed helpers have lower priority for 90 seconds.
+  Recovery can refresh an existing VPN Gate list and conditionally recheck a
+  Proton directory over temporary WARP, at most once per source per minute
+  for these extra refreshes. The first VPN Gate download still needs your
+  action. DIRECT and its DNS continue on a usable physical network. WARP-only
+  DNS fails locally during the outage. No other country is selected automatically.
 
 ## 工作原理
 
@@ -286,7 +295,7 @@ Usque 断开该辅助节点，取消其余尝试并等待清理完成，随后�
   但不会离开 WARP。
 - **没有结果，或结果不含国家：**会话继续运行。
 
-出口不符的节点计入 5 个候选名额，用完后停止连接。重连后公网 IP 可能变化，不同网站对地区的判断也可能不同：首页显示 Cloudflare 报告的国家。
+出口不符的节点计入当轮 5 个候选名额。已经承载流量的 Smart 会话在本轮耗尽后仍会重试所选地区。重连后公网 IP 可能变化，不同网站对地区的判断也可能不同：首页显示 Cloudflare 报告的国家。
 
 ### 指定节点
 
@@ -322,4 +331,8 @@ Usque 断开该辅助节点，取消其余尝试并等待清理完成，随后�
 - 换网时暂停 WARP 转发。如果 Wi-Fi 已断开而蜂窝网络尚未就绪，Usque 会等待网络恢复，期间不消耗辅助节点尝试次数。
   网络就绪后优先迁移原 H3 会话，恢复流量后重新查询出口。Smart 发现出口已在其他国家时开始新一轮。
   手动模式保留建连时的辅助节点位置，并更新 WARP 出口国家。查询结果不含国家时，清除旧的出口观测值。
-  迁移失败、原会话丢失时重新执行完整流程，手动模式重新测量同一辅助节点。主动断开会取消恢复。本轮耗尽后需手动重新连接。
+  迁移失败、原会话丢失时重新执行完整流程，手动模式重新测量同一辅助节点。主动断开会取消恢复。首次建连和手动指定节点仍有尝试上限。
+- Smart 已经承载流量后，临时故障会触发新一轮尝试。重试间隔从 5 秒逐步增加到 60 秒，无可用节点时等待 60 秒。
+  近期失败的节点在 90 秒内降低优先级。恢复时可经临时 WARP 刷新已有 VPN Gate 列表、按需重新检查 Proton 目录，
+  每个来源每分钟最多额外刷新一次。首次下载 VPN Gate 列表仍需手动操作。
+  物理网络可用时直连规则和直连 DNS 继续生效。仅应走 WARP 的 DNS 查询在本地返回失败。不会自动改选其他国家。

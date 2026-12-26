@@ -721,6 +721,10 @@ message RegionStatus {
   string verified_country = 7;
   // After admission: the kind of source whose helper was admitted.
   string source = 8;
+  // Established Smart recovery only. Zero values preserve old observations.
+  uint32 recovery_round = 9;
+  uint64 retry_at_unix_ms = 10;
+  bool refreshing = 11;
 }
 
 // No destinations, DNS content, connection IDs, or credential material.

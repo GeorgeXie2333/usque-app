@@ -607,6 +607,10 @@ impl MasqueRuntime {
             Arc::clone(&stack.counters),
             Some((stack.channel.clone(), (assigned_ipv4, assigned_ipv6))),
             stack.warp_dns.clone(),
+            profile
+                .active_region()
+                .filter(|s| s.automatic())
+                .map(|_| stack.subscribe_health()),
             &cancellation,
             quality.clone(),
         )

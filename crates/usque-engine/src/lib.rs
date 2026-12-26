@@ -7551,6 +7551,10 @@ fn region_to_proto(region: &usque_transport::RegionProgress) -> v1::RegionStatus
             .collect(),
         verified_country: region.verified_country.clone(),
         source: region.source.to_owned(),
+        recovery_round: region.recovery.round,
+        retry_at_unix_ms: region.recovery.retry_at_unix_ms,
+        refreshing: region.recovery.gate_refresh == "refreshing"
+            || region.recovery.proton_refresh == "refreshing",
     }
 }
 

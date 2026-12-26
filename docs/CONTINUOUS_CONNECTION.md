@@ -83,13 +83,27 @@ to these counters.
 ## Regional WARP recovery
 
 [WARP exit region](WARP_EXIT_REGION.md) owns a bounded connection round. A
-successful session can attempt migration on a new physical network, with a
-fresh WARP check before forwarding resumes. Smart also checks the requested
+successful session can attempt migration on a new physical network. Once
+migration succeeds, forwarding resumes and Smart checks the requested
 country. Manual mode retains the original helper observation until a full
 rebuild measures the same selection again. A failed migration or a lost
 session starts a complete round using the original selection. The ordinary
-one-second retry loop and H2 fallback do not extend a regional round. Exhaustion
-produces a terminal error. An explicit connection request can start again.
+one-second retry loop and H2 fallback do not extend a regional round. Initial
+startup and manual helpers retain their bounded attempts.
+
+After a Smart session has carried traffic, temporary failures leave the original
+supervisor in Reconnecting. It retries the same country immediately on loss,
+then after 5, 10, 20, 30 and up to 60 seconds. An empty pool waits 60 seconds.
+A usable new network can advance the timer. Missing physical connectivity
+does not spend helper slots. A manual disconnect cancels the timer, candidate
+work and directory requests. Cleanup must finish before a new owner can start.
+
+The local TUN mux, protected DIRECT sockets, split DNS and rejection policy
+stay active during these rounds. Traffic intended for WARP cannot switch to
+physical egress. Tunnel-only DNS fails locally during the outage so stalled
+queries cannot occupy all permits. Authentication, identity, socket protection,
+invalid settings and unconfirmed helper cleanup still end the attempt safely.
+The platform retains its existing protection policy on terminal failure.
 
 ## Chosen chain node
 

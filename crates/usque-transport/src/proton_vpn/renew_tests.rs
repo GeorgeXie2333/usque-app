@@ -1152,7 +1152,14 @@ async fn runtime_preparation_sends_its_first_api_request_through_the_warp_handle
         crate::InternalNetwork::for_streams(dialer.clone(), receiver, CancellationToken::new());
     let (record, mut prepared, storage) = fixture();
     assert!(matches!(
-        prepare(&mut prepared, warp.clone(), &CancellationToken::new(), None).await,
+        prepare(
+            &mut prepared,
+            warp.clone(),
+            &CancellationToken::new(),
+            None,
+            None
+        )
+        .await,
         Err(GateFailure::Proton(ConnectionFailure {
             kind: FailureKind::Transport,
             ..
@@ -1172,7 +1179,7 @@ async fn runtime_preparation_sends_its_first_api_request_through_the_warp_handle
         &mut prepared,
         warp,
         crate::NetworkQualityTelemetry::default(),
-        crate::vpngate::GatePurpose::Region("IS"),
+        crate::vpngate::GatePurpose::Region("IS", None),
         &CancellationToken::new(),
         tokio::time::Instant::now() + Duration::from_secs(3),
     )
@@ -1979,7 +1986,7 @@ async fn regional_proton_selection_is_temporary_country_scoped_and_pinned_across
             &Selector::default(),
             probe.clone(),
             &CancellationToken::new(),
-            Some("US"),
+            Some(("US", None)),
         )
         .await
         .unwrap();
@@ -1994,7 +2001,7 @@ async fn regional_proton_selection_is_temporary_country_scoped_and_pinned_across
             &Selector::default(),
             Arc::new(NoProbe),
             &CancellationToken::new(),
-            Some("US"),
+            Some(("US", None)),
         )
         .await
         .unwrap();
@@ -2080,7 +2087,7 @@ async fn manual_proton_automatic_can_pick_another_country_without_changing_chain
         &Selector::default(),
         probe.clone(),
         &CancellationToken::new(),
-        Some(""),
+        Some(("", None)),
     )
     .await
     .unwrap();
@@ -2100,7 +2107,7 @@ async fn regional_proton_automatic_never_probes_unrelated_countries() {
         &Selector::default(),
         Arc::new(NoProbe),
         &CancellationToken::new(),
-        Some("VN"),
+        Some(("VN", None)),
     )
     .await;
     assert_eq!(result.err().unwrap().reason, "selected_server_unavailable");

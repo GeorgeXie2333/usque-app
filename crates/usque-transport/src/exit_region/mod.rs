@@ -51,6 +51,21 @@ pub enum RegionError {
     Cleanup,
 }
 
+impl RegionError {
+    pub(crate) fn code(self) -> usque_core::TransportFailureCode {
+        use usque_core::TransportFailureCode as Code;
+        match self {
+            Self::MissingHelper => Code::RegionConfigurationInvalid,
+            Self::DirectoryUnavailable => Code::RegionDirectoryUnavailable,
+            Self::NoNodes => Code::RegionNoAvailableNodes,
+            Self::HelperUnavailable => Code::RegionHelperUnavailable,
+            Self::WrongCountry => Code::RegionExitMismatch,
+            Self::Timeout => Code::RegionTimeout,
+            Self::Cleanup => Code::RegionCleanupFailed,
+        }
+    }
+}
+
 /// A credential-bearing selection never enters telemetry or a persisted
 /// profile. During a target dial it is replaced by a UDP-only capability.
 pub(crate) struct RegionSelection {
@@ -187,6 +202,8 @@ impl Selection<'_> {
         &mut self,
         network: &InternalNetwork,
         cancel: &CancellationToken,
+        check: Option<&check::ExitCheck>,
+        telemetry: &ConnectionTelemetry,
     ) -> Result<PreparedProfile, RegionError> {
         if let Some(profile) = self.manual {
             return Ok(profile.clone());
@@ -194,20 +211,47 @@ impl Selection<'_> {
         let downloader = DirectoryDownloader::new(self.store.clone());
         let primary: Arc<dyn CatalogueHttp> = Arc::new(network.clone());
         let mirror = Catalogue(network.clone());
-        if self.candidates.is_none() {
+        let empty = self.candidates.is_none();
+        if check.map_or(empty, |check| check.refresh_due("vpngate", empty)) {
             if !self.settings.automatic() {
                 return Err(RegionError::MissingHelper);
             }
             // Smart reaches this only after confirming a prior manual
             // download. All refresh traffic, including mirrors, stays on A.
-            downloader
-                .refresh(primary.clone(), &mirror, cancel)
-                .await
-                .map_err(|_| RegionError::DirectoryUnavailable)?;
-            let nodes = self
+            telemetry.recovery_progress(|p| p.gate_refresh = "refreshing");
+            let refreshed = downloader.refresh(primary.clone(), &mirror, cancel).await;
+            telemetry.recovery_progress(|p| {
+                p.gate_refresh = if refreshed.is_ok() {
+                    "updated"
+                } else {
+                    "failed"
+                };
+            });
+            if cancel.is_cancelled() {
+                return Err(RegionError::HelperUnavailable);
+            }
+            if refreshed.is_err() && empty {
+                return Err(RegionError::DirectoryUnavailable);
+            }
+            let excluded = check.map_or_else(|| self.wrong.clone(), check::ExitCheck::excluded);
+            let mut nodes = self
                 .store
-                .region_candidates(&self.settings.country, &self.wrong)
+                .region_candidates(&self.settings.country, &excluded)
                 .map_err(|_| RegionError::DirectoryUnavailable)?;
+            // Cooling is a preference. A refreshed single-server pool may be
+            // the only way back. Never select a wrong-country helper this round.
+            if nodes.is_empty() && excluded != self.wrong {
+                nodes = self
+                    .store
+                    .region_candidates(&self.settings.country, &self.wrong)
+                    .map_err(|_| RegionError::DirectoryUnavailable)?;
+            }
+            telemetry.recovery_progress(|p| {
+                p.gate_candidates = nodes.len() as u32;
+                if refreshed.is_ok() {
+                    p.gate_age_seconds = Some(0);
+                }
+            });
             if nodes.is_empty() {
                 return Err(RegionError::NoNodes);
             }
@@ -528,7 +572,9 @@ impl Attempt<'_> {
         private: &Profile,
         network: InternalNetwork,
     ) -> DialResult {
-        let mut prepared = Box::pin(selection.prepare(&network, &self.cancel)).await?;
+        let check = self.identity.region.as_deref().and_then(RegionRoute::check);
+        let mut prepared =
+            Box::pin(selection.prepare(&network, &self.cancel, check, self.telemetry)).await?;
         if self.cancel.is_cancelled() {
             return Err(TransportError::TunnelClosed);
         }
@@ -553,7 +599,13 @@ impl Attempt<'_> {
             &mut prepared,
             network,
             crate::NetworkQualityTelemetry::default(),
-            crate::vpngate::GatePurpose::Region(&selection.settings.country),
+            crate::vpngate::GatePurpose::Region(
+                &selection.settings.country,
+                (self.source == "proton"
+                    && selection.settings.automatic()
+                    && check.is_some_and(|c| c.refresh_due("proton", false)))
+                .then_some(self.telemetry),
+            ),
             &self.cancel,
             self.deadline,
         ))

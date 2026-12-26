@@ -3094,6 +3094,8 @@ async fn run_transport_supervisor(
             }
             ActiveOutcome::Reconnect(mut failure) => {
                 control_tx.send_replace(PeerNetworkState::default());
+                let smart = profile.active_region().is_some_and(|s| s.automatic());
+                let trigger = failure.code.as_str();
                 let mut attempt = 0u32;
                 loop {
                     if cancellation.is_cancelled() {
@@ -3124,6 +3126,20 @@ async fn run_transport_supervisor(
                     } else {
                         usque_core::recovery::RETRY_INTERVAL
                     };
+                    let delay = if smart {
+                        let delay = reconnect::smart_delay(attempt, failure.code);
+                        telemetry.recovery_progress(|status| {
+                            status.trigger = trigger;
+                            status.round = attempt.saturating_add(1);
+                            status.retry_at_unix_ms = reconnect::retry_at(delay);
+                            if attempt > 0 {
+                                status.last_failure = failure.code.as_str();
+                            }
+                        });
+                        delay
+                    } else {
+                        delay
+                    };
                     let reason = failure.code.to_string();
                     telemetry.set_reconnect(reconnect_count, &failure);
                     telemetry.record(
@@ -3144,7 +3160,7 @@ async fn run_transport_supervisor(
                         biased;
                         _ = cancellation.cancelled() => None,
                         _ = telemetry.recovery_requested() => Some(true),
-                        result = reconnect_schedule.wait(delay, &mut packet_io, &cancellation) => result,
+                        result = reconnect_schedule.wait_smart(delay, &mut packet_io, &cancellation) => result,
                     }) else {
                         return;
                     };
@@ -3187,7 +3203,33 @@ async fn run_transport_supervisor(
                     };
                     match result {
                         Some(Err(error)) if profile.active_region().is_some() => {
-                            let failure = error.failure(None, None);
+                            let mut next = error.failure(None, None);
+                            if smart && reconnect::recover_smart(&error, &next) {
+                                // Only this established-session owner can turn a bounded
+                                // regional failure into another round. Do not publish
+                                // Failed or cancel the local TUN, direct gateway or DNS.
+                                if next.code == TransportFailureCode::RegionHelperUnavailable
+                                    && telemetry.region_slots_used()
+                                {
+                                    next = TransportFailure::new(
+                                        TransportFailureCode::RegionRoundExhausted,
+                                        next.stage,
+                                    )
+                                    .with_cause(&next);
+                                }
+                                next.retryable = true;
+                                next.fallback_allowed = false;
+                                failure = next;
+                                if let Some(check) = identity
+                                    .region
+                                    .as_deref()
+                                    .and_then(crate::exit_region::RegionRoute::check)
+                                {
+                                    check.retry_round();
+                                }
+                                continue;
+                            }
+                            let failure = next;
                             let message = region_failure_message(&error, &failure);
                             health_tx.send_replace(RuntimeHealth::Failed {
                                 last_path: active_path,

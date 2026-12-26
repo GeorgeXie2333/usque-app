@@ -1019,7 +1019,7 @@ internal class AndroidDiagnosticsCoordinator(
         }
 
     private fun safeFailureDetail(value: String): Boolean =
-        ProtonFailureDetail.isSafe(value) ||
+        value in RegionStatusFields.exitDetails || ProtonFailureDetail.isSafe(value) ||
             (
                 value.length <= 64 &&
                     FAILURE_DETAIL_PREFIXES.any { prefix ->

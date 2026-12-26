@@ -334,6 +334,7 @@ fn prune_hints(table: &mut HintTable, now: Instant) {
 
 #[derive(Clone)]
 pub(crate) struct SplitDnsResolver {
+    smart_health: Option<tokio::sync::watch::Receiver<crate::RuntimeHealth>>,
     tunnel_channel: Option<Channel>,
     stream_dns: Option<Arc<crate::dns_stream::StreamDns>>,
     assigned_ipv4: Ipv4Addr,
@@ -361,6 +362,7 @@ impl SplitDnsResolver {
         quality: NetworkQualityTelemetry,
     ) -> Self {
         Self {
+            smart_health: None,
             tunnel_channel: None,
             stream_dns: Some(dns),
             assigned_ipv4: Ipv4Addr::UNSPECIFIED,
@@ -544,13 +546,26 @@ impl SplitDnsResolver {
                 )
                 .await
             }
-            QueryRoute::Tunnel => tokio::time::timeout_at(
-                deadline,
-                self.query_tunnel(query_bytes, &query, transport, deadline),
-            )
-            .await
-            .map_err(|_| DirectDnsError::Timeout)
-            .and_then(|result| result.map_err(|_| DirectDnsError::QueryFailed)),
+            QueryRoute::Tunnel => {
+                // Don't let unanswered WARP queries occupy every shared permit
+                // during recovery. The physical resolver is DIRECT-only.
+                let unavailable = async {
+                    if let Some(mut health) = self.smart_health.clone() {
+                        let _ = health
+                            .wait_for(|s| !matches!(s, crate::RuntimeHealth::Connected { .. }))
+                            .await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = unavailable => Err(DirectDnsError::QueryFailed),
+                    result = tokio::time::timeout_at(deadline, self.query_tunnel(query_bytes, &query, transport, deadline)) =>
+                        result.map_err(|_| DirectDnsError::Timeout)
+                            .and_then(|result| result.map_err(|_| DirectDnsError::QueryFailed)),
+                }
+            }
         };
         match response {
             Ok(mut response) => {
@@ -924,6 +939,7 @@ pub(crate) struct SplitDnsRuntime {
 }
 
 pub(crate) struct SplitDnsConfig {
+    smart_health: Option<tokio::sync::watch::Receiver<crate::RuntimeHealth>>,
     tunnel_channel: Channel,
     assigned_addresses: (Ipv4Addr, Ipv6Addr),
     tunnel_dns_servers: Vec<IpAddr>,
@@ -936,6 +952,13 @@ pub(crate) struct SplitDnsConfig {
 }
 
 impl SplitDnsConfig {
+    pub(crate) fn with_smart_health(
+        mut self,
+        health: Option<tokio::sync::watch::Receiver<crate::RuntimeHealth>>,
+    ) -> Self {
+        self.smart_health = health;
+        self
+    }
     pub(crate) fn with_warp_ipv4_only(mut self, enabled: bool) -> Self {
         self.tunnel_families.ipv6 = !enabled;
         self
@@ -960,6 +983,7 @@ impl SplitDnsConfig {
         quality: NetworkQualityTelemetry,
     ) -> Self {
         Self {
+            smart_health: None,
             tunnel_channel,
             assigned_addresses,
             tunnel_dns_servers: tunnel_dns_servers.to_vec(),
@@ -1021,6 +1045,7 @@ impl SplitDnsRuntime {
             ))
         };
         let resolver = SplitDnsResolver {
+            smart_health: config.smart_health,
             tunnel_channel: Some(config.tunnel_channel.clone()),
             stream_dns: None,
             assigned_ipv4: config.assigned_addresses.0,
@@ -2310,6 +2335,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let resolver = SplitDnsResolver {
+            smart_health: None,
             tunnel_channel: Some(channel),
             stream_dns: None,
             assigned_ipv4: client,
@@ -2413,6 +2439,7 @@ pub(crate) mod tests {
         }));
         let protector = Arc::new(crate::socket::NoopSocketProtector);
         let resolver = SplitDnsResolver {
+            smart_health: None,
             tunnel_channel: Some(client_channel.clone()),
             stream_dns: None,
             assigned_ipv4: client_ip,
@@ -2525,6 +2552,7 @@ pub(crate) mod tests {
             .unwrap();
         let cancel = CancellationToken::new();
         let resolver = SplitDnsResolver {
+            smart_health: None,
             tunnel_channel: None,
             stream_dns: None,
             assigned_ipv4: "10.8.0.2".parse().unwrap(),
@@ -2563,6 +2591,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn empty_final_dns_returns_servfail_without_fallback_or_delay() {
         let resolver = SplitDnsResolver {
+            smart_health: None,
             tunnel_channel: None,
             stream_dns: None,
             assigned_ipv4: "10.8.0.2".parse().unwrap(),
@@ -2653,6 +2682,7 @@ pub(crate) mod tests {
         }));
         for mask in [Some(1), Some(2), Some(3), None] {
             let mut resolver = SplitDnsResolver {
+                smart_health: None,
                 tunnel_channel: None,
                 stream_dns: None,
                 assigned_ipv4: "172.16.0.2".parse().unwrap(),
@@ -2735,6 +2765,7 @@ pub(crate) mod tests {
         let (stack, _pipe) =
             crate::netstack::bounded_piped(ts_netstack_smoltcp::netcore::Config::default());
         let resolver = SplitDnsResolver {
+            smart_health: None,
             tunnel_channel: Some(stack.command_channel()),
             stream_dns: None,
             assigned_ipv4: Ipv4Addr::new(172, 16, 0, 2),
@@ -3174,6 +3205,7 @@ pub(crate) mod tests {
             usque_core::RoutingAction::Reject,
         )]);
         let resolver = SplitDnsResolver {
+            smart_health: None,
             tunnel_channel: None,
             stream_dns: None,
             assigned_ipv4: Ipv4Addr::UNSPECIFIED,
@@ -3818,6 +3850,7 @@ pub(crate) mod tests {
                 "hot.test", Direct,
             )]));
             let resolver = SplitDnsResolver {
+                smart_health: None,
                 tunnel_channel: None,
                 stream_dns: None,
                 assigned_ipv4: "172.16.0.2".parse().unwrap(),
@@ -3903,6 +3936,7 @@ pub(crate) mod tests {
         }));
         let mut profile = usque_core::Profile::default();
         let mut resolver = SplitDnsResolver {
+            smart_health: None,
             tunnel_channel: None,
             stream_dns: None,
             assigned_ipv4: "172.16.0.2".parse().unwrap(),

@@ -1,6 +1,8 @@
 // Region copy uses the same locale identifiers as the country picker.
 const kExitRegionCatalogs = <String, Map<String, String>>{
   'en': {
+    'region_recovery_wait': "DIRECT rules apply · Retrying in {n} s",
+    'region_recovery_refresh': "Refreshing servers",
     'region_title': "WARP exit region",
     'region_intro':
         "Temporary servers help WARP connect, then disconnect. Your routing rules stay in effect.",
@@ -81,6 +83,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Advanced: always use one temporary server to open WARP, without choosing a country. Only the server's location at setup is shown; the final WARP exit may be elsewhere.",
   },
   'zh_CN': {
+    'region_recovery_wait': "直连规则生效 · {n} 秒后重试",
+    'region_recovery_refresh': "正在刷新服务器列表",
     'region_title': "WARP 出口地区",
     'region_intro': "辅助节点只在建立 WARP 连接时使用，连接迁移后即断开。原有分流规则继续生效。",
     'region_transport': "地区模式临时使用一条 HTTP/3 CONNECT-IP 连接，保留原设置。",
@@ -146,6 +150,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "高级：固定用一个辅助节点建立 WARP 连接，不指定国家。只显示建连时节点的实测地区，最终出口可能位于其他地区。",
   },
   'zh_TW': {
+    'region_recovery_wait': "直連規則生效 · {n} 秒後重試",
+    'region_recovery_refresh': "正在重新整理伺服器清單",
     'region_title': "WARP 出口地區",
     'region_intro': "輔助節點只在建立 WARP 連線時使用，連線遷移後即中斷。原有分流規則繼續生效。",
     'region_transport': "地區模式暫時使用一條 HTTP/3 CONNECT-IP 連線，保留原設定。",
@@ -211,6 +217,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
   },
   'zh_HK': {
+    'region_recovery_wait': "直連規則生效 · {n} 秒後重試",
+    'region_recovery_refresh': "正在重新整理伺服器列表",
     'region_title': "WARP 出口地區",
     'region_intro': "輔助節點只在建立 WARP 連線時使用，連線轉移後便會中斷。原有分流規則繼續生效。",
     'region_transport': "地區模式暫時使用一條 HTTP/3 CONNECT-IP 連線，保留原有設定。",
@@ -276,6 +284,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
   },
   'ja': {
+    'region_recovery_wait': "DIRECT ルール有効 · {n} 秒後に再試行",
+    'region_recovery_refresh': "サーバー一覧を更新中",
     'region_title': "WARP の出口地域",
     'region_intro': "一時サーバーは WARP 接続の確立後に切断されます。既存のルーティング規則は維持されます。",
     'region_transport': "一時的に HTTP/3 CONNECT-IP 接続を 1 本使用します。保存済みの設定は維持されます。",
@@ -347,6 +357,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "詳細設定：国を選ばず、特定の一時サーバーで WARP 接続を開きます。表示されるのは接続時に確認したサーバーの地域のみで、最終的な出口は別の地域になる場合があります。",
   },
   'ko': {
+    'region_recovery_wait': "DIRECT 규칙 적용 중 · {n}초 후 다시 시도",
+    'region_recovery_refresh': "서버 목록 업데이트 중",
     'region_title': "WARP 출구 지역",
     'region_intro': "임시 서버는 WARP 연결이 설정되면 해제됩니다. 기존 라우팅 규칙은 유지됩니다.",
     'region_transport': "HTTP/3 CONNECT-IP 연결 하나를 임시로 사용합니다. 저장된 설정은 유지됩니다.",
@@ -417,6 +429,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "고급: 국가를 지정하지 않고 특정 임시 서버 하나로 WARP 연결을 엽니다. 연결 시 측정한 서버 위치만 표시되며 최종 출구는 다를 수 있습니다.",
   },
   'es': {
+    'region_recovery_wait': "Reglas DIRECT activas · Reintento en {n} s",
+    'region_recovery_refresh': "Actualizando servidores",
     'region_title': "Región de salida de WARP",
     'region_intro':
         "Los servidores temporales se desconectan tras establecer la conexión WARP. Se mantienen las reglas de enrutamiento.",
@@ -497,6 +511,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avanzado: usa siempre un servidor temporal para abrir WARP, sin elegir país. Solo se muestra la ubicación del servidor durante la conexión; la salida final de WARP puede estar en otro lugar.",
   },
   'pt': {
+    'region_recovery_wait': "Regras DIRECT ativas · Nova tentativa em {n} s",
+    'region_recovery_refresh': "Atualizando servidores",
     'region_title': "Região de saída do WARP",
     'region_intro':
         "Os servidores temporários são desconectados após estabelecer a conexão WARP. As regras de roteamento são mantidas.",
@@ -578,6 +594,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avançado: sempre usa um servidor temporário para abrir o WARP, sem escolher país. Só a localização do servidor na conexão é exibida; a saída final do WARP pode estar em outro lugar.",
   },
   'fr': {
+    'region_recovery_wait': "Règles DIRECT actives · Nouvel essai dans {n} s",
+    'region_recovery_refresh': "Actualisation des serveurs",
     'region_title': "Région de sortie WARP",
     'region_intro':
         "Les serveurs temporaires se déconnectent une fois la connexion WARP établie. Vos règles de routage restent actives.",
@@ -659,6 +677,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avancé : utilise toujours un serveur temporaire pour ouvrir WARP, sans choisir de pays. Seule la position du serveur à la connexion est affichée ; la sortie WARP finale peut se trouver ailleurs.",
   },
   'nl': {
+    'region_recovery_wait': "DIRECT-regels actief · Opnieuw over {n} s",
+    'region_recovery_refresh': "Servers vernieuwen",
     'region_title': "WARP-uitgangsregio",
     'region_intro':
         "De tijdelijke servers worden na het maken van de WARP-verbinding losgekoppeld. Je routeringsregels blijven gelden.",
@@ -742,6 +762,9 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Geavanceerd: gebruikt altijd één tijdelijke server om WARP te openen, zonder land te kiezen. Alleen de locatie van de server bij het verbinden wordt getoond; de uiteindelijke WARP-uitgang kan elders liggen.",
   },
   'tr': {
+    'region_recovery_wait':
+        "DIRECT kuralları etkin · {n} sn sonra yeniden denenecek",
+    'region_recovery_refresh': "Sunucular yenileniyor",
     'region_title': "WARP çıkış bölgesi",
     'region_intro':
         "WARP bağlantısı kurulunca geçici sunucuların bağlantısı kesilir. Mevcut yönlendirme kuralları korunur.",
@@ -823,6 +846,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Gelişmiş: Ülke seçmeden WARP'ı açmak için her zaman tek bir geçici sunucu kullanır. Yalnızca bağlantı sırasındaki sunucu konumu gösterilir; son WARP çıkışı başka yerde olabilir.",
   },
   'ru': {
+    'region_recovery_wait': "Правила DIRECT действуют · Повтор через {n} с",
+    'region_recovery_refresh': "Обновление списка серверов",
     'region_title': "Регион выхода WARP",
     'region_intro':
         "Временные серверы отключаются после установки соединения WARP. Правила маршрутизации сохраняются.",
@@ -904,6 +929,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Расширенно: всегда использует один временный сервер для открытия WARP, без выбора страны. Показывается только местоположение сервера при подключении; итоговый выход WARP может быть в другом месте.",
   },
   'de': {
+    'region_recovery_wait': "DIRECT-Regeln aktiv · Neuer Versuch in {n} s",
+    'region_recovery_refresh': "Serverliste wird aktualisiert",
     'region_title': "WARP-Ausgangsregion",
     'region_intro':
         "Die temporären Server werden nach dem Aufbau der WARP-Verbindung getrennt. Deine Routingregeln bleiben aktiv.",
@@ -986,6 +1013,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Erweitert: Öffnet WARP immer über einen bestimmten temporären Server, ohne Land. Angezeigt wird nur der Standort des Servers beim Verbindungsaufbau; der endgültige WARP-Ausgang kann woanders liegen.",
   },
   'fa': {
+    'region_recovery_wait': "قوانین DIRECT فعال است · تلاش مجدد تا {n} ثانیه",
+    'region_recovery_refresh': "در حال تازه‌سازی سرورها",
     'region_title': "منطقه خروجی WARP",
     'region_intro':
         "پس از برقراری اتصال WARP، سرورهای موقت قطع می‌شوند. قوانین مسیریابی شما همچنان فعال هستند.",
@@ -1067,6 +1096,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "پیشرفته: بدون انتخاب کشور، همیشه از یک سرور موقت برای باز کردن WARP استفاده می‌کند. فقط مکان سرور در زمان اتصال نمایش داده می‌شود؛ خروجی نهایی WARP ممکن است جای دیگری باشد.",
   },
   'ar': {
+    'region_recovery_wait': "قواعد DIRECT سارية · إعادة المحاولة بعد {n} ث",
+    'region_recovery_refresh': "جارٍ تحديث الخوادم",
     'region_title': "منطقة خروج WARP",
     'region_intro':
         "ينقطع الاتصال بالخوادم المؤقتة بعد إنشاء اتصال WARP. تظل قواعد التوجيه الحالية سارية.",
@@ -1146,6 +1177,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'متقدم: يستخدم دائمًا خادمًا مؤقتًا واحدًا لفتح WARP دون اختيار بلد. يُعرض موقع الخادم عند الاتصال فقط، وقد يكون مخرج WARP النهائي في مكان آخر.',
   },
   'id': {
+    'region_recovery_wait': "Aturan DIRECT aktif · Coba lagi dalam {n} dtk",
+    'region_recovery_refresh': "Memperbarui server",
     'region_title': "Wilayah keluar WARP",
     'region_intro':
         "Server sementara diputus setelah koneksi WARP terbentuk. Aturan perutean yang ada tetap berlaku.",
@@ -1229,6 +1262,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'Lanjutan: selalu memakai satu server sementara untuk membuka WARP, tanpa memilih negara. Hanya lokasi server saat terhubung yang ditampilkan; pintu keluar WARP akhir bisa berada di tempat lain.',
   },
   'it': {
+    'region_recovery_wait': "Regole DIRECT attive · Riprova tra {n} s",
+    'region_recovery_refresh': "Aggiornamento server",
     'region_title': "Area di uscita WARP",
     'region_intro':
         "I server temporanei si disconnettono una volta stabilita la connessione WARP. Le regole di instradamento restano attive.",
@@ -1311,6 +1346,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avanzato: usa sempre un server temporaneo per aprire WARP, senza scegliere un paese. Viene mostrata solo la posizione del server durante la connessione; l’uscita WARP finale può trovarsi altrove.",
   },
   'pl': {
+    'region_recovery_wait': "Reguły DIRECT są aktywne · Ponowienie za {n} s",
+    'region_recovery_refresh': "Odświeżanie serwerów",
     'region_title': "Region wyjścia WARP",
     'region_intro':
         "Po nawiązaniu połączenia WARP serwery tymczasowe są odłączane. Reguły routingu pozostają aktywne.",
@@ -1392,6 +1429,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Zaawansowane: zawsze używa jednego serwera tymczasowego do otwarcia WARP, bez wyboru kraju. Widać tylko lokalizację serwera przy łączeniu; końcowe wyjście WARP może być gdzie indziej.",
   },
   'th': {
+    'region_recovery_wait': "ใช้กฎ DIRECT อยู่ · ลองใหม่ใน {n} วินาที",
+    'region_recovery_refresh': "กำลังรีเฟรชรายชื่อเซิร์ฟเวอร์",
     'region_title': 'ภูมิภาคทางออกของ WARP',
     'region_intro':
         "ระบบจะตัดการเชื่อมต่อเซิร์ฟเวอร์ชั่วคราวเมื่อเชื่อมต่อ WARP สำเร็จ กฎการกำหนดเส้นทางเดิมยังมีผล",
@@ -1472,6 +1511,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'ขั้นสูง: ใช้เซิร์ฟเวอร์ชั่วคราวเครื่องเดียวเปิด WARP เสมอโดยไม่เลือกประเทศ แสดงเฉพาะตำแหน่งเซิร์ฟเวอร์ขณะเชื่อมต่อ ทางออก WARP สุดท้ายอาจอยู่ที่อื่น',
   },
   'uk': {
+    'region_recovery_wait': "Правила DIRECT діють · Повтор через {n} с",
+    'region_recovery_refresh': "Оновлення списку серверів",
     'region_title': "Регіон виходу WARP",
     'region_intro':
         "Тимчасові сервери від’єднуються після встановлення з’єднання WARP. Правила маршрутизації залишаються чинними.",
@@ -1553,6 +1594,8 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Розширено: завжди використовує один тимчасовий сервер для відкриття WARP, без вибору країни. Показується лише розташування сервера під час підключення; остаточний вихід WARP може бути деінде.",
   },
   'vi': {
+    'region_recovery_wait': "Áp dụng quy tắc DIRECT · Thử lại sau {n} giây",
+    'region_recovery_refresh': "Đang làm mới danh sách máy chủ",
     'region_title': 'Khu vực lối ra WARP',
     'region_intro':
         "Máy chủ tạm thời sẽ ngắt kết nối sau khi thiết lập WARP. Các quy tắc định tuyến hiện có vẫn có hiệu lực.",

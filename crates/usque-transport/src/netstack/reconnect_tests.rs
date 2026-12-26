@@ -51,6 +51,29 @@ async fn supervisor_with_refresh(
     watch::Receiver<RuntimeHealth>,
     TrackedSender<OutboundPacket>,
 ) {
+    start_supervisor(
+        error,
+        protector,
+        cancel,
+        pin_refresher,
+        pin_refresh_attempted,
+        false,
+    )
+    .await
+}
+
+async fn start_supervisor(
+    error: TransportError,
+    protector: Arc<dyn SocketProtector>,
+    cancel: CancellationToken,
+    pin_refresher: Option<Arc<dyn EndpointPinRefresher>>,
+    pin_refresh_attempted: bool,
+    smart: bool,
+) -> (
+    tokio::task::JoinHandle<()>,
+    watch::Receiver<RuntimeHealth>,
+    TrackedSender<OutboundPacket>,
+) {
     use crate::h3::regression_tests::{ClosedTestChannel, tunnel_with_closed_channel};
     let key = usque_core::MasqueKeyPair::generate();
     let identity = Arc::new(
@@ -74,6 +97,20 @@ async fn supervisor_with_refresh(
     };
     profile.endpoint.ipv4 = std::net::Ipv4Addr::LOCALHOST;
     profile.endpoint.selection = usque_core::EndpointSelection::Custom;
+    let mut identity = identity;
+    if smart {
+        profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+            country: "JP".into(),
+            enabled: true,
+            direct: false,
+            node: None,
+            custom: None,
+        }));
+        Arc::get_mut(&mut identity)
+            .unwrap()
+            .bind_exit_region(&profile, std::path::Path::new("unused"), None)
+            .unwrap();
+    }
     let path = runtime_path(Transport::Http3, AddressFamily::Ipv4);
     let (health_tx, health) = watch::channel(RuntimeHealth::Connected {
         path,
@@ -105,6 +142,280 @@ async fn supervisor_with_refresh(
         health,
         packets,
     )
+}
+
+#[tokio::test]
+async fn established_smart_survives_empty_directory_until_disconnect() {
+    let monitor = Network(watch::channel(snapshot(1, Availability::Unknown)).0);
+    let cancel = CancellationToken::new();
+    let (task, mut health, _packets) = start_supervisor(
+        TransportError::H3LivenessTimeout,
+        Arc::new(monitor),
+        cancel.clone(),
+        None,
+        false,
+        true,
+    )
+    .await;
+    let observed = timeout(Duration::from_secs(3), health.wait_for(|state| matches!(
+        state, RuntimeHealth::Reconnecting { failure, .. }
+        if failure.code.as_str() == "REGION_NO_AVAILABLE_NODES" && failure.retryable && !failure.fallback_allowed
+    ))).await.unwrap().unwrap();
+    drop(observed);
+    assert!(!task.is_finished());
+    cancel.cancel();
+    timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn smart_backoff_drains_warp_and_wakes_on_new_physical_path() {
+    let network = Network(
+        watch::channel(snapshot(
+            1,
+            Availability::Online {
+                ipv4: true,
+                ipv6: true,
+            },
+        ))
+        .0,
+    );
+    let mut schedule = reconnect::ReconnectSchedule::new(&network, IpPolicy::Auto);
+    let (packets, mut io) = packets();
+    let cancel = CancellationToken::new();
+    for (attempt, seconds) in [0, 5, 10, 20, 30, 60, 60].into_iter().enumerate() {
+        let delay = reconnect::smart_delay(
+            attempt as u32,
+            TransportFailureCode::RegionHelperUnavailable,
+        );
+        assert_eq!(delay.as_secs(), seconds);
+        let before = tokio::time::Instant::now();
+        assert!(schedule.wait_smart(delay, &mut io, &cancel).await.is_some());
+        assert_eq!(before.elapsed(), delay);
+    }
+    let wait = schedule.wait_smart(Duration::from_secs(60), &mut io, &cancel);
+    let change = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        network.0.send_replace(snapshot(
+            2,
+            Availability::Online {
+                ipv4: true,
+                ipv6: true,
+            },
+        ));
+    };
+    let before = tokio::time::Instant::now();
+    assert_eq!(tokio::join!(wait, change).0, Some(true));
+    assert!(before.elapsed() < Duration::from_secs(3));
+    drop(packets);
+}
+
+#[test]
+fn smart_retries_only_transport_and_directory_outages() {
+    use crate::exit_region::RegionError;
+    for (reason, retry) in [
+        (RegionError::MissingHelper, false),
+        (RegionError::Cleanup, false),
+        (RegionError::NoNodes, true),
+        (RegionError::WrongCountry, true),
+        (RegionError::DirectoryUnavailable, true),
+        (RegionError::Timeout, true),
+        (RegionError::HelperUnavailable, true),
+    ] {
+        let error = TransportError::ExitRegion(reason);
+        let failure = error.failure(None, None);
+        assert!(!failure.retryable && !failure.fallback_allowed);
+        assert_eq!(reconnect::recover_smart(&error, &failure), retry);
+        assert_ne!(failure.code, TransportFailureCode::ConfigurationInvalid);
+    }
+    for error in [
+        TransportError::Http3ConnectRejected(401),
+        TransportError::SocketProtection("denied".into()),
+        TransportError::EndpointPinMismatch,
+        TransportError::InvalidIdentity,
+    ] {
+        assert!(!reconnect::recover_smart(
+            &error,
+            &error.failure(None, None)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn smart_backoff_keeps_direct_tcp_udp_and_dns_with_proxy_blocked() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, UdpSocket};
+    use ts_netstack_smoltcp::CreateSocket;
+    use usque_core::RoutingAction::{Direct, Proxy, Reject};
+    struct Local(SocketAddr);
+    #[async_trait::async_trait]
+    impl SocketProtector for Local {
+        async fn protect_for_target(
+            &self,
+            _: SocketHandle,
+            remote: SocketAddr,
+            _: crate::DirectProtocol,
+        ) -> Result<crate::DirectEgressLease, String> {
+            assert_eq!(remote.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+            Ok(crate::DirectEgressLease::default())
+        }
+        fn protect(&self, _: SocketHandle) -> Result<(), String> {
+            Ok(())
+        }
+        fn tun_direct_available(&self) -> bool {
+            true
+        }
+        fn physical_dns_servers(&self) -> Vec<SocketAddr> {
+            vec![self.0]
+        }
+    }
+    let localhost = Ipv4Addr::LOCALHOST;
+    let dns = UdpSocket::bind((localhost, 0)).await.unwrap();
+    let direct = UdpSocket::bind((localhost, 0)).await.unwrap();
+    let blocked = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), 0))
+        .await
+        .unwrap();
+    let tcp = TcpListener::bind((localhost, 0)).await.unwrap();
+    let protector = Arc::new(Local(dns.local_addr().unwrap()));
+    let cancel = CancellationToken::new();
+    let (task, mut health, packets) = start_supervisor(
+        TransportError::H3LivenessTimeout,
+        protector.clone(),
+        cancel.clone(),
+        None,
+        false,
+        true,
+    )
+    .await;
+    drop(timeout(Duration::from_secs(5), health.wait_for(|h| matches!(h,
+        RuntimeHealth::Reconnecting { failure, .. } if failure.code == TransportFailureCode::RegionNoAvailableNodes
+    ))).await.unwrap().unwrap());
+    let rules = [
+        ("direct.test", Direct),
+        ("127.0.0.1", Direct),
+        ("127.0.0.2", Proxy),
+        ("127.0.0.3", Reject),
+    ];
+    let mut profile = crate::geo_direct::routing_test_profile(&rules);
+    profile.frontends.tunnel = true;
+    profile.frontends.http = false;
+    profile.frontends.socks5 = false;
+    profile.kill_switch = true;
+    profile.exit_region = Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+        country: "JP".into(),
+        enabled: true,
+        direct: false,
+        node: None,
+        custom: None,
+    }));
+    let (mut tunnel, _unused, _incoming) = ManagedTunnelRuntime::packet_mux_test_channels(1);
+    // Real supervisor with a one-packet WARP queue and real TUN mux.
+    tunnel.outgoing = Some(packets);
+    tunnel.health = health.clone();
+    let client = Ipv4Addr::new(172, 16, 0, 2);
+    let mut runtime = crate::MasqueRuntime::start_over_tunnel(
+        &profile,
+        tunnel,
+        (client, Ipv6Addr::LOCALHOST),
+        protector,
+        Arc::new(crate::geo_direct::routing_test_policy(&rules)),
+    )
+    .await
+    .unwrap();
+    let mut io = runtime.attach_tun().unwrap();
+    let (stack, mut pipe) = bounded_piped(proxy_netstack_config(&profile).0);
+    let channel = stack.command_channel();
+    let worker = tokio_util::task::AbortOnDropHandle::new(stack.spawn_tokio());
+    channel.set_ips([IpAddr::V4(client)]).await.unwrap();
+    let pump = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                p = pipe.rx.recv_async() => {
+                    let Some(p) = p else { break };
+                    if io.send_owned_packet(p).await.is_err() { break; }
+                }
+                r = io.receive_packet() => {
+                    let Ok(p) = r else { break };
+                    pipe.tx.send_async(&p).await;
+                }
+            }
+        }
+    }));
+    timeout(Duration::from_secs(8), async {
+        let udp = channel
+            .udp_bind(SocketAddr::from((client, 50002)))
+            .await
+            .unwrap();
+        // No physical socket may be opened for these flows. Keep the WARP
+        // side busy, including while the DIRECT responses are in flight.
+        for n in 0..32 {
+            udp.send_to(
+                SocketAddr::from(([127, 0, 0, 2], blocked.local_addr().unwrap().port())),
+                &[n],
+            )
+            .await
+            .unwrap();
+        }
+        udp.send_to(
+            SocketAddr::from(([127, 0, 0, 3], blocked.local_addr().unwrap().port())),
+            b"reject",
+        )
+        .await
+        .unwrap();
+        udp.send_to(direct.local_addr().unwrap(), b"direct")
+            .await
+            .unwrap();
+        let mut buf = [0; 512];
+        let (n, peer) = direct.recv_from(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"direct");
+        direct.send_to(b"return", peer).await.unwrap();
+        let (_, n) = udp.recv_from(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"return");
+        let mut stream = channel
+            .tcp_connect(SocketAddr::from((client, 50003)), tcp.local_addr().unwrap())
+            .await
+            .unwrap();
+        stream.write_all(b"tcp").await.unwrap();
+        let (mut remote, _) = tcp.accept().await.unwrap();
+        remote.read_exact(&mut buf[..3]).await.unwrap();
+        assert_eq!(&buf[..3], b"tcp");
+        let question = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x06direct\x04test\0\0\x01\0\x01";
+        let resolver = SocketAddr::from((crate::SPLIT_DNS_IPV4, 53));
+        let mut proxied = *question;
+        proxied[13..19].copy_from_slice(b"tunnel");
+        udp.send_to(resolver, &proxied).await.unwrap();
+        let (server, _) = timeout(Duration::from_secs(1), udp.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(server, resolver);
+        assert_eq!(
+            buf[3] & 15,
+            2,
+            "proxy DNS must fail locally while WARP is down"
+        );
+        assert!(dns.try_recv_from(&mut buf).is_err());
+        udp.send_to(resolver, question).await.unwrap();
+        let (size, peer) = dns.recv_from(&mut buf).await.unwrap();
+        assert_eq!(&buf[..size], question);
+        buf[2..4].copy_from_slice(&[0x81, 0x80]);
+        dns.send_to(&buf[..size], peer).await.unwrap();
+        let (server, n) = udp.recv_from(&mut buf).await.unwrap();
+        assert_eq!(server, resolver);
+        assert_eq!(n, question.len());
+        assert_eq!(&buf[..4], &[0x12, 0x34, 0x81, 0x80]);
+        assert!(blocked.try_recv_from(&mut buf).is_err());
+        assert!(!task.is_finished());
+    })
+    .await
+    .expect("DIRECT stopped during Smart outage");
+    cancel.cancel();
+    task.await.unwrap();
+    runtime.shutdown().await;
+    drop((worker, pump));
 }
 
 #[tokio::test(start_paused = true)]

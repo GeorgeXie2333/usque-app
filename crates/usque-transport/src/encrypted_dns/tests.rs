@@ -2459,6 +2459,7 @@ async fn ordinary_warp_encrypted_dns_uses_synthetic_gateway_without_direct_rules
                 Arc::default(),
                 Some((channel.clone(), (client_ip, Ipv6Addr::UNSPECIFIED))),
                 Some(harness.resolver.clone()),
+                None,
                 &harness.cancel,
                 harness.quality.clone(),
             )

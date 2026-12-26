@@ -3425,6 +3425,12 @@ Map<String, Object?> _decodeRegion(_ProtoReader reader) {
         region['verified_country'] = reader.string(field);
       case 8:
         region['source'] = reader.string(field);
+      case 9:
+        region['round'] = reader.varint(field);
+      case 10:
+        region['retry_at_unix_ms'] = reader.varint(field);
+      case 11:
+        region['refreshing'] = reader.varint(field) != 0;
       default:
         reader.skip(field);
     }

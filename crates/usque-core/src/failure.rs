@@ -78,10 +78,18 @@ pub enum TransportFailureCode {
     ProtonTransportFailed,
     ProtonReconnectRequired,
     LinuxPlatformFailed,
+    RegionHelperUnavailable,
+    RegionDirectoryUnavailable,
+    RegionNoAvailableNodes,
+    RegionExitMismatch,
+    RegionRoundExhausted,
+    RegionTimeout,
+    RegionConfigurationInvalid,
+    RegionCleanupFailed,
 }
 
 impl TransportFailureCode {
-    pub const ALL: [Self; 69] = [
+    pub const ALL: [Self; 77] = [
         Self::EngineUnavailable,
         Self::AgentUnreachable,
         Self::VpnServiceUnavailable,
@@ -151,11 +159,27 @@ impl TransportFailureCode {
         Self::ProtonTransportFailed,
         Self::ProtonReconnectRequired,
         Self::LinuxPlatformFailed,
+        Self::RegionHelperUnavailable,
+        Self::RegionDirectoryUnavailable,
+        Self::RegionNoAvailableNodes,
+        Self::RegionExitMismatch,
+        Self::RegionRoundExhausted,
+        Self::RegionTimeout,
+        Self::RegionConfigurationInvalid,
+        Self::RegionCleanupFailed,
     ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LinuxPlatformFailed => "LINUX_PLATFORM_FAILED",
+            Self::RegionHelperUnavailable => "REGION_HELPER_UNAVAILABLE",
+            Self::RegionDirectoryUnavailable => "REGION_DIRECTORY_UNAVAILABLE",
+            Self::RegionNoAvailableNodes => "REGION_NO_AVAILABLE_NODES",
+            Self::RegionExitMismatch => "REGION_EXIT_MISMATCH",
+            Self::RegionRoundExhausted => "REGION_ROUND_EXHAUSTED",
+            Self::RegionTimeout => "REGION_TIMEOUT",
+            Self::RegionConfigurationInvalid => "REGION_CONFIGURATION_INVALID",
+            Self::RegionCleanupFailed => "REGION_CLEANUP_FAILED",
             Self::EngineUnavailable => "ENGINE_UNAVAILABLE",
             Self::AgentUnreachable => "AGENT_UNREACHABLE",
             Self::VpnServiceUnavailable => "VPN_SERVICE_UNAVAILABLE",
@@ -284,7 +308,20 @@ impl TransportFailureCode {
             Self::IdentityInvalid | Self::AuthenticationFailed => {
                 FailureMetadata::new(Error, false, false, Stop, "replace_identity", true)
             }
-            Self::ConfigurationInvalid | Self::AddressAssignmentInvalid => {
+            Self::RegionHelperUnavailable
+            | Self::RegionDirectoryUnavailable
+            | Self::RegionNoAvailableNodes
+            | Self::RegionExitMismatch
+            | Self::RegionRoundExhausted
+            | Self::RegionTimeout => {
+                FailureMetadata::new(Warning, true, false, Retry, "retry", true)
+            }
+            Self::RegionCleanupFailed => {
+                FailureMetadata::new(Critical, false, false, Stop, "restore_platform_state", true)
+            }
+            Self::RegionConfigurationInvalid
+            | Self::ConfigurationInvalid
+            | Self::AddressAssignmentInvalid => {
                 FailureMetadata::new(Error, false, false, Stop, "review_configuration", true)
             }
             Self::SocketProtectionFailed
@@ -316,7 +353,9 @@ impl TransportFailureCode {
             Self::EndpointPinMismatch => ErrorCode::PinMismatch,
             Self::IdentityInvalid => ErrorCode::MissingCredential,
             Self::AuthenticationFailed => ErrorCode::AuthenticationFailed,
-            Self::ConfigurationInvalid => ErrorCode::InvalidConfiguration,
+            Self::ConfigurationInvalid | Self::RegionConfigurationInvalid => {
+                ErrorCode::InvalidConfiguration
+            }
             Self::PhysicalDnsUnavailable | Self::DnsApplyFailed | Self::DnsRestoreIncomplete => {
                 ErrorCode::DnsUnavailable
             }
@@ -330,6 +369,7 @@ impl TransportFailureCode {
             | Self::RouteRestoreIncomplete
             | Self::SystemProxyStale
             | Self::PlatformRecoveryPending
+            | Self::RegionCleanupFailed
             | Self::LinuxPlatformFailed => ErrorCode::PlatformSetupFailed,
             Self::Internal => ErrorCode::Internal,
             _ => ErrorCode::TransportUnavailable,

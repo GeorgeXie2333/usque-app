@@ -639,6 +639,7 @@ pub(crate) async fn prepare(
     warp: crate::InternalNetwork,
     cancel: &CancellationToken,
     helper_country: Option<&str>,
+    refresh: Option<&crate::ConnectionTelemetry>,
 ) -> Result<(Arc<TunnelCredentials>, Lease), GateFailure> {
     // The final traffic gate is still closed here (and may close again during
     // authorization recovery). Keep this lease's API and DNS on the existing
@@ -653,7 +654,7 @@ pub(crate) async fn prepare(
         &selector,
         probe,
         cancel,
-        helper_country,
+        helper_country.map(|country| (country, refresh)),
     )
     .await;
     if result.is_err() {
@@ -668,8 +669,10 @@ async fn prepare_with_http(
     selector: &Selector,
     probe: Arc<dyn Probe>,
     cancel: &CancellationToken,
-    helper_country: Option<&str>,
+    helper: Option<(&str, Option<&crate::ConnectionTelemetry>)>,
 ) -> Result<(Arc<TunnelCredentials>, Lease), Failure> {
+    let helper_country = helper.map(|(country, _)| country);
+    let refresh = helper.and_then(|(_, refresh)| refresh);
     let stage_started = tokio::time::Instant::now();
     let generation = http.generation();
     current(&*http, generation, cancel)?;
@@ -725,24 +728,44 @@ async fn prepare_with_http(
     {
         cache.invalidate_directory();
     }
-    let cached = record.connection_cache.as_ref().and_then(|cache| {
-        cache
-            .peer(selected.as_deref(), super::interaction::now())
-            .map(|peer| {
-                if selected.is_some() {
-                    vec![peer.clone()]
-                } else {
-                    cache.peers.clone()
-                }
-            })
-    });
+    let cached = record
+        .connection_cache
+        .as_ref()
+        .filter(|_| refresh.is_none())
+        .and_then(|cache| {
+            cache
+                .peer(selected.as_deref(), super::interaction::now())
+                .map(|peer| {
+                    if selected.is_some() {
+                        vec![peer.clone()]
+                    } else {
+                        cache.peers.clone()
+                    }
+                })
+        });
     let directory_cached = cached.is_some();
     let directory = if let Some(peers) = cached {
         peers
     } else {
-        access
+        if let Some(progress) = refresh {
+            progress.recovery_progress(|p| p.proton_refresh = "refreshing");
+        }
+        let result = access
             .directory(&mut client, &mut record, &NoInteraction, cancel)
-            .await?
+            .await;
+        if let Some(progress) = refresh {
+            progress.recovery_progress(|p| {
+                p.proton_refresh = if result.is_ok() { "updated" } else { "failed" }
+            });
+        }
+        let nodes = result?;
+        if refresh.is_some() {
+            // Persist a new catalogue even if it retired this round's logical
+            // server. Never overwrite the user's chain server preference.
+            current(&*http, generation, cancel)?;
+            access.save(&record, cancel).await?;
+        }
+        nodes
     };
     let peer = if let Some(id) = selected.as_deref() {
         directory

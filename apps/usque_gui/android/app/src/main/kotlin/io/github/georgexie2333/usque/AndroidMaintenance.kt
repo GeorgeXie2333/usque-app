@@ -245,6 +245,21 @@ internal object AndroidMaintenance {
                 .put("always_on", platform["always_on"] as? Boolean)
                 .put("platform_observation", platformObservation(snapshot))
                 .put("active_listener_count", (snapshot["active_listeners"] as? List<*>)?.size?.coerceAtMost(32))
+        val recovery = RegionStatusFields.recovery(snapshot["region"] as? Map<*, *>)
+        if (recovery.isNotEmpty()) {
+            result.put("region_recovery", JSONObject(recovery))
+            val forwarding =
+                when (snapshot["phase"]) {
+                    "connected", "degraded" -> "ready"
+                    "reconnecting", "error" -> "suspended"
+                    else -> "unknown"
+                }
+            result.put("warp_forwarding", forwarding)
+            result.put(
+                "direct_gateway_observed",
+                (snapshot["network_quality"] as? Map<*, *>)?.get("direct_gateway") is Map<*, *>,
+            )
+        }
         for (family in listOf("ipv4", "ipv6")) {
             val key = "exit_$family"
             val value = snapshot[key]
@@ -654,7 +669,7 @@ internal object AndroidMaintenance {
     private fun safeRemediationKey(value: Any?): String? = (value as? String)?.takeIf(REMEDIATION_KEYS::contains)
 
     private fun safeFailureDetail(value: String): Boolean =
-        ProtonFailureDetail.isSafe(value) ||
+        value in RegionStatusFields.exitDetails || ProtonFailureDetail.isSafe(value) ||
             (
                 value.length <= 64 &&
                     FAILURE_DETAIL_PREFIXES.any { prefix ->

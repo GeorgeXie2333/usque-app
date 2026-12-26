@@ -54,15 +54,29 @@ pub(super) async fn connect(
     let generation = protector.network_generation();
     let country = settings.country.clone();
     let pool = store.clone();
-    let excluded = wrong.clone();
+    let excluded = intent.check.excluded();
+    #[cfg(feature = "wireguard")]
+    let hard_exclusions = wrong.clone();
+    #[cfg(feature = "wireguard")]
+    let can_rotate = excluded.len() > wrong.len();
     #[cfg(feature = "wireguard")]
     let accounts = intent.accounts.clone();
     let load = tokio::task::spawn_blocking(move || {
         let mut sources = Vec::new();
         let mut unavailable = false;
+        let mut age = None;
         #[cfg(feature = "wireguard")]
         if let Some(accounts) = accounts {
-            match accounts.candidates(&country, &excluded) {
+            let candidates = accounts.candidates(&country, &excluded).and_then(|nodes| {
+                // Keep an account eligible for a conditional directory update
+                // even when every known helper is cooling down.
+                if nodes.is_empty() && can_rotate {
+                    accounts.candidates(&country, &hard_exclusions)
+                } else {
+                    Ok(nodes)
+                }
+            });
+            match candidates {
                 Ok(nodes) if !nodes.is_empty() => {
                     sources.push(Source::Proton(accounts, nodes.into_iter()))
                 }
@@ -70,23 +84,38 @@ pub(super) async fn connect(
                 _ => {}
             }
         }
-        match pool.cached_region_candidates(&country, &excluded) {
-            Ok(Some(nodes)) => {
+        match pool.regional_snapshot(&country, &excluded) {
+            Ok(Some((nodes, seconds))) => {
+                age = Some(seconds);
                 sources.push(Source::Gate((!nodes.is_empty()).then(|| nodes.into_iter())))
             }
             Err(_) => unavailable = true,
             Ok(None) => {}
         }
-        (sources, unavailable)
+        (sources, unavailable, age)
     });
-    let (mut sources, unavailable) = load.await.map_err(|_| RegionError::DirectoryUnavailable)?;
+    let (mut sources, unavailable, age) =
+        load.await.map_err(|_| RegionError::DirectoryUnavailable)?;
     if let Some(region) = settings.smart_preset()
-        && !wrong.contains(PRESET)
+        && !intent.check.excluded().contains(PRESET)
         && identity.endpoint_preset_tier().is_ok()
         && protector.region_ipv6_available()
     {
         sources.insert(0, Source::Preset(region));
     }
+    telemetry.recovery_progress(|progress| {
+        progress.gate_age_seconds = age;
+        for source in &sources {
+            match source {
+                Source::Preset(_) => progress.ipv6_candidates = 1,
+                Source::Gate(nodes) => {
+                    progress.gate_candidates = nodes.as_ref().map_or(0, |n| n.len() as u32)
+                }
+                #[cfg(feature = "wireguard")]
+                Source::Proton(_, nodes) => progress.proton_candidates = nodes.len() as u32,
+            }
+        }
+    });
     telemetry.region_sources(sources.iter().map(Source::kind).collect());
     if sources.is_empty() {
         return Err(if !wrong.is_empty() {
@@ -134,7 +163,14 @@ pub(super) async fn connect(
                 deadline,
                 source: source.kind(),
             };
-            Box::pin(dial(source, attempt, settings, store, &wrong))
+            Box::pin(dial(
+                source,
+                attempt,
+                settings,
+                store,
+                &wrong,
+                &intent.check,
+            ))
         },
         interrupt,
     )
@@ -152,6 +188,7 @@ async fn dial(
     settings: &ExitRegionSettings,
     store: &CatalogueStore,
     wrong: &std::collections::HashSet<String>,
+    check: &check::ExitCheck,
 ) -> (Option<Source>, Admission) {
     let mut selection = Selection {
         settings,
@@ -161,6 +198,13 @@ async fn dial(
         wrong: wrong.clone(),
     };
     let opened_by = |result: Admission, helper: Option<String>| {
+        if result.is_err()
+            && !attempt.cancel.is_cancelled()
+            && attempt.protector.network_generation() == attempt.generation
+            && let Some(key) = &helper
+        {
+            check.failed_candidate(key.clone());
+        }
         result.map(|admitted| Admitted { helper, ..admitted })
     };
     match source {
@@ -186,6 +230,9 @@ async fn dial(
             let prepared = tokio::task::spawn_blocking(move || reader.prepare(candidate)).await;
             let next = (nodes.len() > 0).then_some(Source::Proton(accounts, nodes));
             let Ok(Some(prepared)) = prepared else {
+                if !attempt.cancel.is_cancelled() {
+                    check.failed_candidate(server);
+                }
                 return (next, Err(RegionError::HelperUnavailable.into()));
             };
             if attempt.cancel.is_cancelled() {

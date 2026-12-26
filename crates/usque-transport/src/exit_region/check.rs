@@ -30,6 +30,13 @@ struct Helpers {
     current: Option<String>,
     /// Led to another country since the last verified exit.
     wrong: HashSet<String>,
+    // Only for this intent, never persisted. Keep the five-slot wrong-country
+    // budget separate from cross-round failure avoidance.
+    cooling: std::collections::VecDeque<(String, Instant)>,
+    retrying: bool,
+    gate_refresh: Option<Instant>,
+    #[cfg(feature = "wireguard")]
+    proton_refresh: Option<Instant>,
 }
 
 impl Default for ExitCheck {
@@ -54,8 +61,61 @@ impl ExitCheck {
         self.helpers().wrong.clone()
     }
 
+    pub(super) fn failed_candidate(&self, key: String) {
+        let mut helpers = self.helpers();
+        helpers.cooling.retain(|(id, _)| id != &key);
+        helpers
+            .cooling
+            .push_back((key, Instant::now() + Duration::from_secs(90)));
+        if helpers.cooling.len() > 128 {
+            helpers.cooling.pop_front();
+        }
+    }
+
+    pub(crate) fn retry_round(&self) {
+        let wrong = {
+            let mut helpers = self.helpers();
+            helpers.retrying = true;
+            std::mem::take(&mut helpers.wrong)
+        };
+        for key in wrong {
+            self.failed_candidate(key);
+        }
+    }
+
+    pub(super) fn excluded(&self) -> HashSet<String> {
+        let mut helpers = self.helpers();
+        helpers.cooling.retain(|(_, until)| *until > Instant::now());
+        helpers
+            .wrong
+            .iter()
+            .cloned()
+            .chain(helpers.cooling.iter().map(|(id, _)| id.clone()))
+            .collect()
+    }
+
+    pub(super) fn refresh_due(&self, source: &str, empty: bool) -> bool {
+        let mut helpers = self.helpers();
+        if !helpers.retrying && !empty {
+            return false;
+        }
+        let slot = match source {
+            "vpngate" => &mut helpers.gate_refresh,
+            #[cfg(feature = "wireguard")]
+            "proton" => &mut helpers.proton_refresh,
+            _ => return false,
+        };
+        if slot.is_some_and(|until| until > Instant::now()) {
+            return false;
+        }
+        *slot = Some(Instant::now() + Duration::from_secs(60));
+        true
+    }
+
     pub(super) fn admitted(&self, helper: Option<String>) {
-        self.helpers().current = helper;
+        let mut helpers = self.helpers();
+        helpers.retrying = false;
+        helpers.current = helper;
     }
 
     /// Called by the pump whenever a path starts to carry traffic.

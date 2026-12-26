@@ -1713,7 +1713,7 @@ impl TransportError {
         }
 
         let (code, stage) = match self {
-            Self::ExitRegion(_) => (Code::ConfigurationInvalid, Stage::TunnelStartup),
+            Self::ExitRegion(reason) => (reason.code(), Stage::TunnelStartup),
             Self::VpnGate(reason) => {
                 use usque_core::vpngate::GateFailure;
                 if let GateFailure::Proton(failure) = reason {
@@ -1840,6 +1840,9 @@ impl TransportError {
 
         let mut failure = TransportFailure::new(code, stage);
         if let Self::ExitRegion(reason) = self {
+            // The outer Smart supervisor alone admits another round after
+            // a working carrier. Startup and manual helpers remain bounded.
+            failure.retryable = false;
             failure = failure.with_sanitized_detail(reason.to_string());
         }
         failure.transport = transport;

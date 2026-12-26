@@ -4,6 +4,50 @@ use crate::socket::PhysicalNetworkSnapshot;
 
 use usque_core::recovery::{NETWORK_SETTLE, RETRY_INTERVAL};
 
+pub(super) fn recover_smart(error: &TransportError, failure: &TransportFailure) -> bool {
+    use crate::exit_region::RegionError;
+    match error {
+        TransportError::ExitRegion(reason) => matches!(
+            reason,
+            RegionError::HelperUnavailable
+                | RegionError::DirectoryUnavailable
+                | RegionError::Timeout
+                | RegionError::WrongCountry
+                | RegionError::NoNodes
+        ),
+        _ => {
+            RecoveryDecision::for_failure(failure) == RecoveryDecision::Retry
+                && !crate::exit_region::terminal_failure(error)
+        }
+    }
+}
+
+pub(super) fn smart_delay(attempt: u32, code: TransportFailureCode) -> Duration {
+    if attempt == 0 {
+        return Duration::ZERO;
+    }
+    if code == TransportFailureCode::RegionNoAvailableNodes {
+        return Duration::from_secs(60);
+    }
+    Duration::from_secs(match attempt {
+        1 => 5,
+        2 => 10,
+        3 => 20,
+        4 => 30,
+        _ => 60,
+    })
+}
+
+pub(super) fn retry_at(delay: Duration) -> u64 {
+    if delay.is_zero() {
+        return 0;
+    }
+    std::time::SystemTime::now()
+        .checked_add(delay)
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis().min(i64::MAX as u128) as u64)
+}
+
 /// A region round consumes a limited set of helpers. A known gap between
 /// physical networks must not spend those attempts. Keep draining the TUN
 /// without forwarding any application traffic while the path is unverified.
@@ -100,6 +144,18 @@ impl ReconnectSchedule {
         }
     }
 
+    /// Smart backoff may span minutes. Keep draining only the WARP side
+    /// of the mux, so DIRECT and split DNS never wait on a full send queue.
+    pub(super) async fn wait_smart(
+        &mut self,
+        delay: Duration,
+        packet_io: &mut PacketIo,
+        cancellation: &CancellationToken,
+    ) -> Option<bool> {
+        self.wait_until(Instant::now() + delay, packet_io, cancellation)
+            .await
+    }
+
     /// Network observations can accelerate retry, but never suspend the timer.
     /// Cancellation or closed packet input returns None.
     pub(super) async fn wait(
@@ -108,8 +164,21 @@ impl ReconnectSchedule {
         packet_io: &mut PacketIo,
         cancellation: &CancellationToken,
     ) -> Option<bool> {
+        self.wait_until(
+            Instant::now() + delay.min(RETRY_INTERVAL),
+            packet_io,
+            cancellation,
+        )
+        .await
+    }
+
+    async fn wait_until(
+        &mut self,
+        retry_at: Instant,
+        packet_io: &mut PacketIo,
+        cancellation: &CancellationToken,
+    ) -> Option<bool> {
         self.refresh();
-        let retry_at = Instant::now() + delay.min(RETRY_INTERVAL);
         loop {
             let deadline = self.fast_retry_at.map_or(retry_at, |at| at.min(retry_at));
             tokio::select! {

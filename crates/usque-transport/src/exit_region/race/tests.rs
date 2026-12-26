@@ -106,6 +106,32 @@ async fn one_deadline_and_five_candidates_even_with_replacements() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn rejected_public_helper_never_blocks_a_different_verified_candidate() {
+    for failure in [GateFailure::Authentication, GateFailure::Certificate] {
+        let closed = Arc::<AtomicUsize>::default();
+        let winner = run(
+            vec![0],
+            Round::new(true, 0),
+            |index, _, _| {
+                let closed = closed.clone();
+                Box::pin(async move {
+                    if index == 0 {
+                        (Some(1), Err(TransportError::VpnGate(failure)))
+                    } else {
+                        (None, Ok(peer(index, &closed)))
+                    }
+                })
+            },
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(winner.0, 1);
+        winner.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn cleanup_failure_pin_or_lost_generation_can_veto_a_winner() {
     for event in 0..6 {
         let closed = Arc::<AtomicUsize>::default();

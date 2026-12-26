@@ -4187,6 +4187,8 @@ struct NativeSnapshot {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 struct NativeRegion {
+    #[serde(flatten)]
+    recovery: usque_transport::RegionRecovery,
     searching: bool,
     target_country: String,
     attempts: u32,
@@ -4201,6 +4203,7 @@ struct NativeRegion {
 impl From<&usque_transport::RegionProgress> for NativeRegion {
     fn from(region: &usque_transport::RegionProgress) -> Self {
         Self {
+            recovery: region.recovery.clone(),
             searching: region.searching,
             target_country: region.target_country.clone(),
             attempts: region.attempts,

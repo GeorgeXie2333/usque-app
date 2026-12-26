@@ -106,6 +106,8 @@ pub(super) fn wake_recovery() {
     }
 }
 
+type RuntimeOwner = Arc<Mutex<Option<JoinHandle<()>>>>;
+
 struct EngineHandle {
     cancellation: CancellationToken,
     status: Arc<Mutex<NativeSnapshot>>,
@@ -114,7 +116,7 @@ struct EngineHandle {
     connection_deadline: Arc<Mutex<Option<Instant>>>,
     // A retained, shared join owner keeps ENGINE occupied while stopping.
     // Starts remain fail-closed, without holding ENGINE across a blocking wait.
-    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+    thread: RuntimeOwner,
 }
 
 pub(super) fn start(
@@ -307,13 +309,14 @@ fn spawn_runtime(
         Ok(thread) => thread,
         Err(_) => return START_PLATFORM_FAILURE,
     };
+    let owner = Arc::new(Mutex::new(Some(thread)));
     *slot = Some(EngineHandle {
         cancellation,
         status: Arc::clone(&status),
         protector: handle_protector,
         commands: command_tx,
         connection_deadline: connection_deadline.clone(),
-        thread: Arc::new(Mutex::new(Some(thread))),
+        thread: Arc::clone(&owner),
     });
     drop(slot);
     if mode.continuous {
@@ -347,9 +350,9 @@ fn spawn_runtime(
         }
     };
     if result != START_OK {
-        let failure = snapshot();
-        stop();
-        remember_last_start_error(failure);
+        // A late startup completion must never cancel a successor or
+        // overwrite its diagnostics. Record only while retiring our slot.
+        stop_owner(Some(&owner));
     }
     result
 }
@@ -396,39 +399,44 @@ fn duplicate_tun(tun_file_descriptor: i32) -> Result<OwnedFd, i32> {
 
 pub(super) fn stop() -> bool {
     clear_last_start_error();
+    stop_owner(None)
+}
+
+fn stop_owner(expected: Option<&RuntimeOwner>) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
     let Some(engine) = ENGINE.get() else {
         return true;
     };
     let owner = {
-        let Ok(slot) = engine.try_lock() else {
+        let Some(slot) = crate::runtime_stop::lock_before(engine, deadline) else {
             return false;
         };
         let Some(handle) = slot.as_ref() else {
             return true;
         };
+        if expected.is_some_and(|old| !Arc::ptr_eq(old, &handle.thread)) {
+            return false;
+        }
         handle.cancellation.cancel();
         Arc::clone(&handle.thread)
     };
     // Only stop callers serialize on this lock. Snapshots, cancellation and
     // start admission never wait for a worker while holding ENGINE.
-    let Ok(mut joining) = owner.try_lock() else {
-        return false;
-    };
-    if let Some(thread) = joining.as_ref()
-        && !crate::runtime_stop::wait_finished(thread, Duration::from_secs(5))
-    {
+    if !crate::runtime_stop::join_before(&owner, deadline) {
         return false;
     }
-    if let Some(thread) = joining.take() {
-        let _ = thread.join();
-    }
-    let Ok(mut slot) = engine.try_lock() else {
+    let Some(mut slot) = crate::runtime_stop::lock_before(engine, deadline) else {
         return false;
     };
-    if slot
+    if let Some(handle) = slot
         .as_ref()
-        .is_some_and(|handle| Arc::ptr_eq(&handle.thread, &owner))
+        .filter(|handle| Arc::ptr_eq(&handle.thread, &owner))
     {
+        if expected.is_some()
+            && let Ok(failure) = handle.status.lock()
+        {
+            remember_last_start_error(failure.clone());
+        }
         slot.take();
     }
     true

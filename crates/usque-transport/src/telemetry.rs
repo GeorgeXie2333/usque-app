@@ -256,6 +256,21 @@ impl ConnectionAttemptTelemetry {
     }
 }
 
+/// Public recovery facts. No country, account, address or helper identity.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct RegionRecovery {
+    pub round: u32,
+    pub retry_at_unix_ms: u64,
+    pub ipv6_candidates: u32,
+    pub proton_candidates: u32,
+    pub gate_candidates: u32,
+    pub gate_age_seconds: Option<u64>,
+    pub gate_refresh: &'static str,
+    pub proton_refresh: &'static str,
+    pub trigger: &'static str,
+    pub last_failure: &'static str,
+}
+
 /// Regional admission progress for the local UI, excluded from timeline
 /// exports. Source kinds only: never server addresses, names, identifiers,
 /// credentials or accounts.
@@ -277,6 +292,7 @@ pub struct RegionProgress {
     pub verified_country: String,
     /// The kind of source whose helper was admitted.
     pub source: &'static str,
+    pub recovery: RegionRecovery,
 }
 
 /// Receives every change to [`RegionProgress`] for one connection owner.
@@ -391,7 +407,16 @@ impl ConnectionTelemetry {
             .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
             .map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
         self.update_region(|region| {
+            let mut recovery = region
+                .as_ref()
+                .map(|r| r.recovery.clone())
+                .unwrap_or_default();
+            recovery.retry_at_unix_ms = 0;
+            recovery.ipv6_candidates = 0;
+            recovery.proton_candidates = 0;
+            recovery.gate_candidates = 0;
             *region = Some(RegionProgress {
+                recovery,
                 searching: true,
                 target_country: target_country.unwrap_or_default().to_owned(),
                 // Helpers that led to another country count towards the limit.
@@ -402,6 +427,21 @@ impl ConnectionTelemetry {
                 verified_country: String::new(),
                 source: "",
             });
+        });
+    }
+
+    pub(crate) fn region_slots_used(&self) -> bool {
+        self.state()
+            .region
+            .as_ref()
+            .is_some_and(|r| r.max_attempts > 0 && r.attempts == r.max_attempts)
+    }
+
+    pub(crate) fn recovery_progress(&self, update: impl FnOnce(&mut RegionRecovery)) {
+        self.update_region(|region| {
+            if let Some(status) = region {
+                update(&mut status.recovery);
+            }
         });
     }
 
@@ -426,6 +466,12 @@ impl ConnectionTelemetry {
         self.update_region(|region| {
             if let Some(region) = region {
                 region.searching = false;
+                if region.recovery.gate_refresh == "refreshing" {
+                    region.recovery.gate_refresh = "cancelled";
+                }
+                if region.recovery.proton_refresh == "refreshing" {
+                    region.recovery.proton_refresh = "cancelled";
+                }
                 if let Some(source) = admitted {
                     region.source = source;
                 }

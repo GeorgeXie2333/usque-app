@@ -151,6 +151,14 @@ terminal timeline and cleanup result without overwriting a newer session.
 The UI marks this as **Last connection**. The retained snapshot is process-local,
 not a durable history database.
 
+Smart recovery exposes the round number, per-source candidate counts, VPN
+Gate snapshot age when known, refresh outcomes and fixed trigger/failure codes.
+Android exports these facts without countries or helper identifiers. Stop
+tickets name a fixed source such as DISCONNECT or STARTUP_RETIRE. An observed
+DIRECT gateway or a suspended WARP phase is local runtime evidence only.
+Region-specific failure codes distinguish temporary conditions from invalid
+settings and cleanup failures. Startup and manual attempts remain bounded.
+
 Android prefers its bounded native transport timeline when available, marked
 `runtime / observed`. Older or unavailable JNI sources use the existing
 platform phase timeline, marked `platform / inferred`. Missing fallback RTT,

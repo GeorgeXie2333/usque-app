@@ -1964,6 +1964,9 @@ void main() {
           {...valid, 'attempts': 6},
           {...valid, 'max_attempts': 0},
           {...valid, 'deadline_unix_ms': -1},
+          {...valid, 'retry_at_unix_ms': -1},
+          {...valid, 'round': -1},
+          {...valid, 'refreshing': 'yes'},
           {...valid, 'searching': 'yes'},
           {
             ...valid,
@@ -1986,7 +1989,13 @@ void main() {
           ..string(6, 'ipv6')
           ..string(6, 'proton')
           ..string(7, 'JP')
-          ..string(8, 'proton');
+          ..string(8, 'proton')
+          ..unsigned(9, 3)
+          ..unsigned(
+            10,
+            DateTime.utc(2030, 1, 1, 0, 0, 5).millisecondsSinceEpoch,
+          )
+          ..boolean(11, false);
         final snapshot = ControlPayloadWriter()
           ..enumeration(1, 3)
           ..message(26, region.takeBytes());
@@ -2001,6 +2010,23 @@ void main() {
         expect(decoded.source, 'proton');
         expect(decoded.sources, ['ipv6', 'proton']);
         expect(decoded.deadline, isNull);
+        expect(decoded.round, 3);
+        expect(RegionStatus.fromMap(decoded.toMap()), decoded);
+        expect(
+          ExitLocationView.progressLabel(
+            AppStrings(LocalePreference.english),
+            decoded,
+            now: DateTime.utc(2030),
+          ),
+          'DIRECT rules apply · Retrying in 5 s',
+        );
+        expect(
+          ExitLocationView.progressLabel(
+            AppStrings(LocalePreference.english),
+            const RegionStatus(searching: true, refreshing: true),
+          ),
+          'Refreshing servers',
+        );
         expect(
           ExitLocationView.progressLabel(
             AppStrings(LocalePreference.english),

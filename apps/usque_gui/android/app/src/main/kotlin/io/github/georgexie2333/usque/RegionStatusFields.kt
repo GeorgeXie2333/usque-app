@@ -12,6 +12,54 @@ internal object RegionStatusFields {
     private const val MAX_JSON_BYTES = 2 * 1024
     private const val MAX_ATTEMPTS = 16
     private val SOURCES = listOf("ipv6", "proton", "vpngate", "openvpn", "wireguard", "socks5")
+    private val outcomes = setOf("refreshing", "updated", "failed", "cancelled")
+    private val counters =
+        setOf("round", "ipv6_candidates", "proton_candidates", "gate_candidates", "gate_age_seconds")
+    val exitDetails =
+        setOf(
+            "exit_region_no_verified_nodes",
+            "exit_region_directory_unavailable",
+            "exit_region_missing_helper",
+            "exit_region_helper_unavailable",
+            "exit_region_unverified",
+            "exit_region_warp_unavailable",
+            "exit_region_wrong_country",
+            "exit_region_timeout",
+            "exit_region_cleanup",
+        )
+
+    fun shouldRecordRecovery(
+        previous: String?,
+        current: String?,
+        phase: String,
+        phaseChanged: Boolean,
+    ): Boolean = phase == "reconnecting" && current != null && (phaseChanged || previous != current)
+
+    /** The export excludes both target and measured countries and all helper IDs. */
+    fun recovery(source: Map<*, *>?): Map<String, Any> {
+        if (source == null) return emptyMap()
+        val facts = mutableMapOf<String, Any>()
+        for (key in counters) {
+            val value = source[key]
+            if (value !is Int && value !is Long) continue
+            val number = (value as Number).toLong()
+            val limit =
+                when (key) {
+                    "round" -> 4_294_967_295L
+                    "gate_age_seconds" -> 253_402_300_799L
+                    else -> MAX_ATTEMPTS.toLong()
+                }
+            if (number in 0..limit) facts[key] = number
+        }
+        for (key in listOf("trigger", "last_failure")) {
+            (source[key] as? String)?.takeIf(DiagnosticsContract.failureCodes::contains)?.let { facts[key] = it }
+        }
+        for (key in listOf("gate_refresh", "proton_refresh")) {
+            (source[key] as? String)?.takeIf(outcomes::contains)?.let { facts[key] = it }
+        }
+        return facts
+    }
+
     private val COUNTRY = Regex("^[A-Z]{2}$")
 
     private fun country(value: Any?): String? =
@@ -42,7 +90,14 @@ internal object RegionStatusFields {
             if (kind !in SOURCES || kind in sources) return null
             sources += kind
         }
-        return linkedMapOf(
+        val retryAt = source.opt("retry_at_unix_ms")
+        if (retryAt != null && retryAt !is Int && retryAt !is Long) return null
+        val retry = (retryAt as? Number)?.toLong() ?: 0L
+        if (retry !in 0..253_402_300_799_999L) return null
+        val facts = recovery(source.keys().asSequence().associateWith { source.opt(it) })
+        return linkedMapOf<String, Any>(
+            "retry_at_unix_ms" to retry,
+            "refreshing" to (facts.values.contains("refreshing")),
             "searching" to searching,
             "target_country" to target,
             "attempts" to attempts,
@@ -51,7 +106,7 @@ internal object RegionStatusFields {
             "sources" to sources,
             "verified_country" to verified,
             "source" to winner,
-        )
+        ) + facts
     }
 
     fun encode(source: JSONObject?): String? = status(source)?.let { JSONObject(it).toString() }

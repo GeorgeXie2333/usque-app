@@ -22,7 +22,12 @@ pub(crate) fn terminal(error: &TransportError) -> bool {
             | TransportError::SocketProtection(_)
             | TransportError::UnderlyingNetworkChanged
             | TransportError::ExitRegion(RegionError::Cleanup)
+            // Public VPN Gate credentials belong to one volunteer.
+            // Reject that attempt completely and try a different verified
+            // helper. Only account-wide failures veto independent sources.
             | TransportError::VpnGate(GateFailure::Cleanup)
+    ) || matches!(error, TransportError::VpnGate(GateFailure::Proton(failure))
+        if matches!(failure.kind, usque_core::proton_vpn::FailureKind::Authentication | usque_core::proton_vpn::FailureKind::Certificate)
     )
 }
 

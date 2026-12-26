@@ -138,7 +138,10 @@ class ExitLocationView {
     if (snapshot.isTransitional &&
         snapshot.phase != ConnectionPhase.disconnecting &&
         mode != ExitMode.automatic) {
-      final progress = region != null && region.searching
+      final progress =
+          region != null &&
+              (region.searching ||
+                  region.retryAt != null && region.targetCountry == target)
           ? progressLabel(s, region, now: now)
           : null;
       if (mode == ExitMode.smart && searchingCountry != null) {
@@ -289,6 +292,16 @@ class ExitLocationView {
     RegionStatus region, {
     DateTime? now,
   }) {
+    if (region.retryAt case final retry?) {
+      final remaining = retry.difference(now ?? DateTime.now()).inMilliseconds;
+      final seconds = ((remaining + 999) ~/ 1000).clamp(0, 60);
+      return seconds == 0
+          ? s.get('reconnecting')
+          : s.get('region_recovery_wait').replaceAll('{n}', '$seconds');
+    }
+    if (region.searching && region.refreshing) {
+      return s.get('region_recovery_refresh');
+    }
     final parts = <String>[
       if (region.maxAttempts > 0)
         s

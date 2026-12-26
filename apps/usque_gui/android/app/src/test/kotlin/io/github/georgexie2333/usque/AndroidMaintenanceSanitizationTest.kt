@@ -7,6 +7,32 @@ import org.junit.Test
 
 class AndroidMaintenanceSanitizationTest {
     @Test
+    fun smartRecoveryExportsOnlyCountersAndFixedCodes() {
+        val facts =
+            mapOf(
+                "round" to 2,
+                "gate_age_seconds" to 120,
+                "gate_refresh" to "updated",
+                "proton_refresh" to "server.example",
+                "target_country" to "JP",
+                "helper_id" to "private",
+                "trigger" to "PACKET_RECEIVE_STALLED",
+                "last_failure" to "REGION_HELPER_UNAVAILABLE",
+                "ipv6_candidates" to -1,
+            )
+        val summary = AndroidMaintenance.sanitizeConnectionSummary(mapOf("phase" to "reconnecting", "region" to facts))
+        val safe = summary.getJSONObject("region_recovery")
+        assertEquals(2, safe.getInt("round"))
+        assertEquals("updated", safe.getString("gate_refresh"))
+        assertEquals("REGION_HELPER_UNAVAILABLE", safe.getString("last_failure"))
+        assertEquals("suspended", summary.getString("warp_forwarding"))
+        assertFalse(safe.has("ipv6_candidates"))
+        assertFalse(safe.has("target_country"))
+        assertFalse(safe.has("helper_id"))
+        assertFalse(safe.has("proton_refresh"))
+    }
+
+    @Test
     fun missingPlatformObservationNeverBecomesFalseOrZeroInExport() {
         val disconnected = mapOf("phase" to "disconnected", "platform_state_observed" to false)
         for (snapshot in listOf(emptyMap(), disconnected)) {

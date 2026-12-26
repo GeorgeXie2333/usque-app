@@ -270,7 +270,7 @@ pub(crate) struct GateDriver {
 /// region is manual, with automatic selection across the chosen account.
 pub(crate) enum GatePurpose<'a> {
     Chain(Option<watch::Sender<GateStatus>>),
-    Region(&'a str),
+    Region(&'a str, Option<&'a crate::ConnectionTelemetry>),
 }
 
 impl GateDriver {
@@ -302,9 +302,9 @@ impl GateDriver {
         cancel: &CancellationToken,
         deadline: Instant,
     ) -> Result<(Self, ManagedTunnelRuntime, FinalNetworkParameters), TransportError> {
-        let (status, helper_country) = match purpose {
-            GatePurpose::Chain(status) => (status, None),
-            GatePurpose::Region(country) => (None, Some(country)),
+        let (status, helper_country, refresh) = match purpose {
+            GatePurpose::Chain(status) => (status, None, None),
+            GatePurpose::Region(country, refresh) => (None, Some(country), refresh),
         };
         if let Err(error) = Self::validate_provider(profile) {
             if let Some(status) = status {
@@ -318,7 +318,7 @@ impl GateDriver {
             return Err(error);
         }
         #[cfg(not(feature = "wireguard"))]
-        let _ = helper_country;
+        let _ = (helper_country, refresh);
         #[cfg(feature = "wireguard")]
         if profile.proton.is_some() {
             use usque_core::proton_vpn::{ConnectionFailure, FailureKind};
@@ -337,6 +337,7 @@ impl GateDriver {
                         warp.clone(),
                         &refresh_cancel,
                         helper_country,
+                        refresh,
                     );
                     tokio::pin!(refresh);
                     let (_, lease) = tokio::select! {

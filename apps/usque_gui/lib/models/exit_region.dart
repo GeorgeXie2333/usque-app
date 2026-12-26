@@ -114,6 +114,9 @@ class ExitRegionSettings {
 class RegionStatus {
   const RegionStatus({
     this.searching = false,
+    this.round = 0,
+    this.retryAt,
+    this.refreshing = false,
     this.targetCountry = '',
     this.attempts = 0,
     this.maxAttempts = 0,
@@ -125,6 +128,9 @@ class RegionStatus {
 
   /// A round is choosing and verifying a helper.
   final bool searching;
+  final int round;
+  final DateTime? retryAt;
+  final bool refreshing;
 
   /// Smart target. Empty for a manual helper.
   final String targetCountry;
@@ -177,6 +183,9 @@ class RegionStatus {
     bool code(Object? c) =>
         c == null || c == '' || c is String && _country.hasMatch(c);
     final searching = value['searching'];
+    final round = value['round'] ?? 0;
+    final retry = value['retry_at_unix_ms'] ?? 0;
+    final refreshing = value['refreshing'] ?? false;
     final target = value['target_country'];
     final verified = value['verified_country'];
     final attempts = value['attempts'] ?? 0;
@@ -185,6 +194,13 @@ class RegionStatus {
     final source = value['source'] ?? '';
     final sources = value['sources'] ?? const <Object?>[];
     if (searching is! bool ||
+        round is! int ||
+        round < 0 ||
+        round > 4294967295 ||
+        retry is! int ||
+        retry < 0 ||
+        retry > 253402300799999 ||
+        refreshing is! bool ||
         !code(target) ||
         !code(verified) ||
         attempts is! int ||
@@ -195,6 +211,7 @@ class RegionStatus {
         attempts > max ||
         deadline is! int ||
         deadline < 0 ||
+        deadline > 253402300799999 ||
         source is! String ||
         source.isNotEmpty && !kinds.contains(source) ||
         sources is! List ||
@@ -205,6 +222,11 @@ class RegionStatus {
     }
     return RegionStatus(
       searching: searching,
+      round: round,
+      retryAt: retry == 0
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(retry, isUtc: true),
+      refreshing: refreshing,
       targetCountry: target as String? ?? '',
       attempts: attempts,
       maxAttempts: max,
@@ -219,6 +241,9 @@ class RegionStatus {
 
   Map<String, Object?> toMap() => {
     'searching': searching,
+    if (round > 0) 'round': round,
+    if (retryAt != null) 'retry_at_unix_ms': retryAt!.millisecondsSinceEpoch,
+    if (refreshing) 'refreshing': true,
     'target_country': targetCountry,
     'attempts': attempts,
     'max_attempts': maxAttempts,
@@ -232,6 +257,9 @@ class RegionStatus {
   bool operator ==(Object other) =>
       other is RegionStatus &&
       searching == other.searching &&
+      round == other.round &&
+      retryAt == other.retryAt &&
+      refreshing == other.refreshing &&
       targetCountry == other.targetCountry &&
       attempts == other.attempts &&
       maxAttempts == other.maxAttempts &&
@@ -243,6 +271,9 @@ class RegionStatus {
   @override
   int get hashCode => Object.hash(
     searching,
+    round,
+    retryAt,
+    refreshing,
     targetCountry,
     attempts,
     maxAttempts,

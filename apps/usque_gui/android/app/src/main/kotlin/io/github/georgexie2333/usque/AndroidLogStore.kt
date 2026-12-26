@@ -35,6 +35,7 @@ internal class AndroidLogStore internal constructor(
         CONNECTION_REQUESTED,
         CONNECTION_PHASE_CHANGED,
         CONNECTION_FAILED,
+        REGION_RECOVERY,
         CONNECTION_STOPPED,
         NETWORK_CHANGED,
         VPN_PERMISSION_REVOKED,
@@ -79,6 +80,16 @@ internal class AndroidLogStore internal constructor(
     private var rotationSequence = 0L
 
     /** No filesystem access, waiting or arbitrary message text on a producer. */
+    enum class StopSource {
+        DISCONNECT,
+        RECOVERY,
+        FAILURE,
+        REPLACE,
+        STARTUP_RETIRE,
+        DESTROY,
+        CLEAR,
+    }
+
     fun record(
         event: Event,
         phase: String? = null,
@@ -89,6 +100,8 @@ internal class AndroidLogStore internal constructor(
         connectionGeneration: Long? = null,
         networkGeneration: Long? = null,
         stopTicket: Long? = null,
+        stopSource: StopSource? = null,
+        region: Map<String, Any>? = null,
     ) {
         val entry =
             JSONObject()
@@ -103,6 +116,8 @@ internal class AndroidLogStore internal constructor(
         connectionGeneration?.takeIf { it >= 0 }?.let { entry.put("connection_generation", it) }
         networkGeneration?.takeIf { it >= 0 }?.let { entry.put("network_generation", it) }
         stopTicket?.takeIf { it >= 0 }?.let { entry.put("stop_ticket", it) }
+        stopSource?.let { entry.put("stop_source", it.name) }
+        RegionStatusFields.recovery(region).forEach { (key, value) -> entry.put("region_$key", value) }
         val line = (entry.toString() + "\n").toByteArray(Charsets.UTF_8)
         if (line.size > MAX_EVENT_BYTES) {
             synchronized(lock) { dropped++ }
@@ -339,6 +354,7 @@ internal class AndroidLogStore internal constructor(
                 "connection_generation",
                 "network_generation",
                 "stop_ticket",
+                "stop_source",
             )
 
         private fun directory(context: Context): File = File(context.applicationContext.noBackupFilesDir, "logs")
@@ -409,8 +425,13 @@ internal class AndroidLogStore internal constructor(
             return runCatching {
                 val source = JSONObject(line)
                 val keys = source.keys().asSequence().toSet()
+                val regional = keys.filter { it.startsWith("region_") }
+                if (regional.isNotEmpty()) {
+                    val facts = regional.associate { it.removePrefix("region_") to source.opt(it) }
+                    if (RegionStatusFields.recovery(facts).size != regional.size) return false
+                }
                 if (!keys.containsAll(setOf("timestamp", "level", "event")) ||
-                    keys.any { it !in OPTIONAL_KEYS && it !in setOf("timestamp", "level", "event") }
+                    keys.any { it !in regional && it !in OPTIONAL_KEYS && it !in setOf("timestamp", "level", "event") }
                 ) {
                     return false
                 }
@@ -426,6 +447,9 @@ internal class AndroidLogStore internal constructor(
                     "transport" to ALLOWED_TRANSPORTS,
                 )) {
                     if (source.has(key) && source.opt(key) !in values) return false
+                }
+                if (source.has("stop_source") && StopSource.entries.none { it.name == source.opt("stop_source") }) {
+                    return false
                 }
                 for (key in listOf("error_code", "error_type")) {
                     if (source.has(key) && (source.opt(key) as? String)?.let(::allowedErrorCode) != true) return false

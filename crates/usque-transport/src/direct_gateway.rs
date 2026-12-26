@@ -431,6 +431,7 @@ impl DirectGatewayRouter {
             counters,
             tunnel_dns,
             None,
+            None,
             parent_cancellation,
             NetworkQualityTelemetry::default(),
         )
@@ -448,6 +449,7 @@ impl DirectGatewayRouter {
         counters: Arc<TrafficCounters>,
         tunnel_dns: Option<(Channel, (Ipv4Addr, Ipv6Addr))>,
         warp_dns: Option<Arc<crate::encrypted_dns::FinalDohResolver>>,
+        smart_health: Option<tokio::sync::watch::Receiver<crate::RuntimeHealth>>,
         parent_cancellation: &CancellationToken,
         quality: NetworkQualityTelemetry,
     ) -> Result<(Self, mpsc::Receiver<Bytes>), TransportError> {
@@ -543,6 +545,7 @@ impl DirectGatewayRouter {
                     quality.clone(),
                 )
                 .with_warp_ipv4_only(profile.uses_ipv4_only_warp_exit())
+                .with_smart_health(smart_health)
                 .with_final_exit(profile.chain_enabled())
                 .with_doh(warp_dns),
                 &cancellation,

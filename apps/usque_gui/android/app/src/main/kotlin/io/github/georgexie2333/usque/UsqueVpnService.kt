@@ -133,7 +133,9 @@ class UsqueVpnService : VpnService() {
                 broadcastSnapshot()
             },
             stop = { context, completed ->
-                submitNativeStop(beginNativeStop(context)) { confirmed -> mainHandler.post { completed(confirmed) } }
+                submitNativeStop(beginNativeStop(context, AndroidLogStore.StopSource.RECOVERY)) { confirmed ->
+                    mainHandler.post { completed(confirmed) }
+                }
             },
             schedule = { delay, action -> mainHandler.postDelayed({ action() }, delay) },
             restart = {
@@ -719,7 +721,7 @@ class UsqueVpnService : VpnService() {
         NativeEngine.cancel()
         val descriptor = tunnel.getAndSet(null)
         closeQuietly(descriptor)
-        submitNativeStop(beginNativeStop(previousLogContext))
+        submitNativeStop(beginNativeStop(previousLogContext, AndroidLogStore.StopSource.DESTROY))
         engineExecutor.shutdownNow()
         settingsExecutor.shutdownNow()
         // NativeEngine.cancel() above already cancelled in-flight downloads
@@ -959,7 +961,7 @@ class UsqueVpnService : VpnService() {
             } else {
                 null
             }
-        val stopped = submitNativeStop(beginNativeStop(previousLogContext))
+        val stopped = submitNativeStop(beginNativeStop(previousLogContext, AndroidLogStore.StopSource.REPLACE))
         engineExecutor.execute {
             try {
                 check(stopped.get(35, TimeUnit.SECONDS)) { "Native stop is unconfirmed" }
@@ -2197,7 +2199,7 @@ class UsqueVpnService : VpnService() {
         activeProfileJson.set(null)
         val stoppedMode = activeMode.getAndSet(null)
         nativeRuntimeActive.set(false)
-        val stopTicket = beginNativeStop(previousLogContext)
+        val stopTicket = beginNativeStop(previousLogContext, AndroidLogStore.StopSource.DISCONNECT)
         stopStatusTask()
         NativeEngine.cancel()
         val descriptor = tunnel.getAndSet(null)
@@ -2271,7 +2273,7 @@ class UsqueVpnService : VpnService() {
         activeProfileJson.set(null)
         activeMode.set(null)
         nativeRuntimeActive.set(false)
-        val stopTicket = beginNativeStop(previousLogContext)
+        val stopTicket = beginNativeStop(previousLogContext, AndroidLogStore.StopSource.CLEAR)
         stopStatusTask()
         snapshotState.phase = "disconnecting"
         snapshotState.warning = null
@@ -2356,16 +2358,33 @@ class UsqueVpnService : VpnService() {
         replyControlError(request, code, message)
     }
 
-    private fun beginNativeStop(context: ServiceLogContext = currentLogContext()): Long {
+    private fun beginNativeStop(
+        context: ServiceLogContext = currentLogContext(),
+        source: AndroidLogStore.StopSource = AndroidLogStore.StopSource.STARTUP_RETIRE,
+    ): Long {
         val ticket = nativeStops.begin()
         nativeStopLogContexts[ticket] = context
-        recordLog(AndroidLogStore.Event.NATIVE_STOP_REQUESTED, stopTicket = ticket, context = context)
+        recordLog(
+            AndroidLogStore.Event.NATIVE_STOP_REQUESTED,
+            stopTicket = ticket,
+            context = context,
+            stopSource = source,
+        )
         return ticket
     }
 
     private fun stopNativeRuntime(ticket: Long): Boolean {
-        val confirmed = runCatching { NativeEngine.stop() }.getOrDefault(false)
+        val confirmed = nativeStops.stopOnce { NativeEngine.stop() }
         nativeStops.complete(ticket, confirmed)
+        // A superseded startup can complete after the Disconnect callback.
+        // Do not leave a cached pending_cleanup flag on the last snapshot.
+        if (!nativeStops.pendingCleanup()) {
+            mainHandler.post {
+                if (!destroyed && snapshotState.phase == "disconnected" && !nativeStops.pendingCleanup()) {
+                    broadcastSnapshot()
+                }
+            }
+        }
         recordLog(
             if (confirmed) {
                 AndroidLogStore.Event.NATIVE_STOP_COMPLETED
@@ -3136,7 +3155,23 @@ class UsqueVpnService : VpnService() {
         source: JSONObject,
         failureNetworkGeneration: Long = networkMonitor.generation(),
     ) {
+        val oldRegion = snapshotState.regionJson
         val merge = snapshotState.applyNativeSnapshot(ServiceSnapshotState.fromOwnedNativeJson(source))
+        // Region progress and the sampled phase can arrive on adjacent ticks.
+        // Capture the trigger even if the progress arrived one tick earlier.
+        if (RegionStatusFields.shouldRecordRecovery(
+                oldRegion,
+                snapshotState.regionJson,
+                snapshotState.phase,
+                merge.phaseChanged,
+            )
+        ) {
+            recordLog(
+                AndroidLogStore.Event.REGION_RECOVERY,
+                phase = snapshotState.phase,
+                transport = snapshotState.transport,
+            )
+        }
         // Startup and RECONFIGURE_NEED_ATTACH own TUN attachment directly; an
         // established chain session already owns its attached TUN and must not
         // re-run attachTunWhileRunning from periodic status snapshots.
@@ -3271,7 +3306,7 @@ class UsqueVpnService : VpnService() {
         stopStatusTask()
         diagnosticProbes.cancel()
         NativeEngine.cancel()
-        val stopTicket = beginNativeStop(previousLogContext)
+        val stopTicket = beginNativeStop(previousLogContext, AndroidLogStore.StopSource.FAILURE)
         val stoppedGate =
             reason.gateStatus?.let { runCatching { VpnGateFields.stoppedStatus(JSONObject(it)) }.getOrNull() }
         // Keep the blocking interface until native cleanup is confirmed. Only
@@ -3492,6 +3527,7 @@ class UsqueVpnService : VpnService() {
         errorType: String? = snapshotState.errorCode,
         stopTicket: Long? = null,
         context: ServiceLogContext = currentLogContext(),
+        stopSource: AndroidLogStore.StopSource? = null,
     ) {
         if (snapshotState.clearing) return
         logStore.record(
@@ -3504,6 +3540,12 @@ class UsqueVpnService : VpnService() {
             context.connectionGeneration,
             context.networkGeneration,
             stopTicket,
+            stopSource,
+            if (event == AndroidLogStore.Event.REGION_RECOVERY || event == AndroidLogStore.Event.CONNECTION_FAILED) {
+                RegionStatusFields.decode(snapshotState.regionJson)
+            } else {
+                null
+            },
         )
     }
 

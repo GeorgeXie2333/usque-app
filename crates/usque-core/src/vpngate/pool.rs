@@ -449,16 +449,29 @@ impl CatalogueStore {
         country: &str,
         excluded: &HashSet<String>,
     ) -> Result<Option<Vec<ServerSummary>>, DirectoryError> {
-        let Some((pool, ..)) = self.load_pool()? else {
+        Ok(self
+            .regional_snapshot(country, excluded)?
+            .map(|(servers, _)| servers))
+    }
+
+    /// Return candidates and age from the same validated local snapshot.
+    pub fn regional_snapshot(
+        &self,
+        country: &str,
+        excluded: &HashSet<String>,
+    ) -> Result<Option<(Vec<ServerSummary>, u64)>, DirectoryError> {
+        let Some((pool, fetched, ..)) = self.load_pool()? else {
             return Ok(None);
         };
+        let now = crate::UtcTimestamp::now().timestamp_millis();
+        let age = (now.max(0) as u64).saturating_sub(fetched) / 1000;
         select_region_nodes(
             pool.nodes.into_iter().map(|node| node.summary()),
             country,
             excluded,
-            crate::UtcTimestamp::now().timestamp_millis(),
+            now,
         )
-        .map(Some)
+        .map(|servers| Some((servers, age)))
     }
 
     pub(super) fn load_pool(

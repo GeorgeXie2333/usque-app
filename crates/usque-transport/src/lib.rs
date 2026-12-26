@@ -161,7 +161,8 @@ pub use split_dns::{SPLIT_DNS_IPV4, SPLIT_DNS_IPV6};
 pub use split_dns::{resolve_endpoint_preset_aaaa, resolve_physical_host};
 pub use telemetry::{
     CONNECTION_TIMELINE_CAPACITY, ConnectionEvent, ConnectionEventPath, ConnectionEventType,
-    ConnectionMetrics, ConnectionTelemetry, ConnectionTimelineSnapshot, RegionProgress, RegionSink,
+    ConnectionMetrics, ConnectionTelemetry, ConnectionTimelineSnapshot, RegionProgress,
+    RegionRecovery, RegionSink,
 };
 pub use udp_io::{
     PooledUdpBuffer, ReceivedDatagram, RecvBatch, SendDatagram, UDP_RECEIVE_SLOT_SIZE,

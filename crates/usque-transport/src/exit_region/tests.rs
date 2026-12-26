@@ -304,6 +304,31 @@ async fn one_deadline_covers_the_fifth_attempt_and_only_a_new_round_resets_it() 
     assert_eq!(interrupted.next_deadline(), Err(RegionError::Timeout));
 }
 
+#[tokio::test(start_paused = true)]
+async fn recovery_rotates_failed_nodes_and_rate_limits_each_directory() {
+    let check = check::ExitCheck::default();
+    assert!(!check.refresh_due("vpngate", false));
+    check.failed_candidate("unreachable".into());
+    for i in 0..MAX_NODES {
+        check.reject_helper(&i.to_string());
+    }
+    assert_eq!(check.wrong().len(), MAX_NODES);
+    check.retry_round();
+    assert!(check.wrong().is_empty());
+    assert_eq!(check.excluded().len(), MAX_NODES + 1);
+    assert!(check.refresh_due("vpngate", false));
+    assert!(!check.refresh_due("vpngate", true));
+    #[cfg(feature = "wireguard")]
+    assert!(check.refresh_due("proton", false));
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(check.refresh_due("vpngate", true));
+    tokio::time::advance(Duration::from_secs(31)).await;
+    assert!(check.excluded().is_empty());
+    check.admitted(None);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(!check.refresh_due("vpngate", false));
+}
+
 #[tokio::test]
 async fn helpers_that_led_elsewhere_use_up_the_round_and_end_it() {
     let mut round = Round::new(true, 3);
