@@ -1,6 +1,18 @@
 /// Precise timeline labels and source omissions for every supported locale.
 const kDiagnosticsCatalogs = <String, Map<String, String>>{
   'en': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Temporary server unavailable',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Server list unavailable',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'No servers available in the selected region',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'WARP exit differs from the selected region',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'All connection attempts in this round failed',
+    'diag_fail_REGION_TIMEOUT': 'Connection to the selected region timed out',
+    'diag_fail_REGION_CONFIGURATION_INVALID': 'Invalid exit region settings',
+    'diag_fail_REGION_CLEANUP_FAILED':
+        'Failed to clean up the temporary connection',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED': 'Endpoint pin refresh failed',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
         'Connection retry after pin refresh failed',
@@ -36,6 +48,14 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Earlier events hidden in this view: {count}',
   },
   'zh_CN': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': '辅助节点不可用',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': '无法获取辅助节点列表',
+    'diag_fail_REGION_NO_AVAILABLE_NODES': '所选地区没有可用的辅助节点',
+    'diag_fail_REGION_EXIT_MISMATCH': 'WARP 出口与所选地区不符',
+    'diag_fail_REGION_ROUND_EXHAUSTED': '本轮连接尝试全部失败',
+    'diag_fail_REGION_TIMEOUT': '连接所选地区超时',
+    'diag_fail_REGION_CONFIGURATION_INVALID': '出口地区配置无效',
+    'diag_fail_REGION_CLEANUP_FAILED': '清理辅助连接失败',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED': '端点公钥信息刷新失败',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED': '刷新端点公钥信息后重试失败',
     'diag_event_candidate_rejected': '候选端点已拒绝',
@@ -69,6 +89,14 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
     'diag_timeline_truncated_count': '此视图隐藏的较早事件：{count}',
   },
   'zh_TW': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': '輔助節點無法使用',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': '無法取得輔助節點清單',
+    'diag_fail_REGION_NO_AVAILABLE_NODES': '所選地區沒有可用的輔助節點',
+    'diag_fail_REGION_EXIT_MISMATCH': 'WARP 出口與所選地區不符',
+    'diag_fail_REGION_ROUND_EXHAUSTED': '本輪連線嘗試皆失敗',
+    'diag_fail_REGION_TIMEOUT': '連線至所選地區逾時',
+    'diag_fail_REGION_CONFIGURATION_INVALID': '出口地區設定無效',
+    'diag_fail_REGION_CLEANUP_FAILED': '無法清理輔助連線',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED': '端點公鑰資訊更新失敗',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED': '更新端點公鑰資訊後重試失敗',
     'diag_event_candidate_rejected': '候選端點已拒絕',
@@ -102,6 +130,14 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
     'diag_timeline_truncated_count': '此檢視隱藏的較早事件：{count}',
   },
   'zh_HK': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': '輔助節點無法使用',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': '無法取得輔助節點清單',
+    'diag_fail_REGION_NO_AVAILABLE_NODES': '所選地區沒有可用的輔助節點',
+    'diag_fail_REGION_EXIT_MISMATCH': 'WARP 出口與所選地區不符',
+    'diag_fail_REGION_ROUND_EXHAUSTED': '本輪連線嘗試全部失敗',
+    'diag_fail_REGION_TIMEOUT': '連線至所選地區逾時',
+    'diag_fail_REGION_CONFIGURATION_INVALID': '出口地區設定無效',
+    'diag_fail_REGION_CLEANUP_FAILED': '清理輔助連線失敗',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED': '端點公鑰資料更新失敗',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED': '更新端點公鑰資料後重試失敗',
     'diag_event_candidate_rejected': '候選端點已拒絕',
@@ -135,6 +171,14 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
     'diag_timeline_truncated_count': '此檢視隱藏的較早事件：{count}',
   },
   'ja': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': '補助サーバーを利用できません',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'サーバーリストを取得できません',
+    'diag_fail_REGION_NO_AVAILABLE_NODES': '選択した地域に利用可能なサーバーがありません',
+    'diag_fail_REGION_EXIT_MISMATCH': 'WARP の出口が選択した地域と異なります',
+    'diag_fail_REGION_ROUND_EXHAUSTED': '今回の接続試行はすべて失敗しました',
+    'diag_fail_REGION_TIMEOUT': '選択した地域への接続がタイムアウトしました',
+    'diag_fail_REGION_CONFIGURATION_INVALID': '出口地域の設定が無効です',
+    'diag_fail_REGION_CLEANUP_FAILED': '一時接続の後処理に失敗しました',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED': 'エンドポイントの公開鍵情報の更新に失敗',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED': '公開鍵情報の更新後の接続再試行に失敗',
     'diag_event_candidate_rejected': '接続候補を拒否',
@@ -168,6 +212,14 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
     'diag_timeline_truncated_count': 'この表示で非表示の過去イベント：{count}',
   },
   'ko': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': '보조 서버를 사용할 수 없음',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': '서버 목록을 가져올 수 없음',
+    'diag_fail_REGION_NO_AVAILABLE_NODES': '선택한 지역에 사용 가능한 서버가 없음',
+    'diag_fail_REGION_EXIT_MISMATCH': 'WARP 출구가 선택한 지역과 다름',
+    'diag_fail_REGION_ROUND_EXHAUSTED': '이번 연결 시도가 모두 실패함',
+    'diag_fail_REGION_TIMEOUT': '선택한 지역 연결 시간 초과',
+    'diag_fail_REGION_CONFIGURATION_INVALID': '출구 지역 설정이 올바르지 않음',
+    'diag_fail_REGION_CLEANUP_FAILED': '임시 연결 정리 실패',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED': '엔드포인트 공개 키 정보 갱신 실패',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED': '공개 키 정보 갱신 후 연결 재시도 실패',
     'diag_event_candidate_rejected': '연결 후보 거부됨',
@@ -201,6 +253,21 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
     'diag_timeline_truncated_count': '이 보기에서 숨겨진 이전 이벤트: {count}',
   },
   'es': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Servidor temporal no disponible',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE':
+        'Lista de servidores no disponible',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'No hay servidores disponibles en la región seleccionada',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'La salida de WARP no coincide con la región seleccionada',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Fallaron todos los intentos de esta ronda',
+    'diag_fail_REGION_TIMEOUT':
+        'Se agotó el tiempo de conexión a la región seleccionada',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Configuración de región de salida no válida',
+    'diag_fail_REGION_CLEANUP_FAILED':
+        'No se pudo limpiar la conexión temporal',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Error al actualizar el pin del extremo',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -240,6 +307,20 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Eventos anteriores ocultos en esta vista: {count}',
   },
   'pt': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Servidor temporário indisponível',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE':
+        'Lista de servidores indisponível',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'Nenhum servidor disponível na região selecionada',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'A saída do WARP difere da região selecionada',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Todas as tentativas desta rodada falharam',
+    'diag_fail_REGION_TIMEOUT':
+        'O tempo de conexão com a região selecionada se esgotou',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Configuração inválida da região de saída',
+    'diag_fail_REGION_CLEANUP_FAILED': 'Falha ao limpar a conexão temporária',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Falha ao atualizar o pin do endpoint',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -278,6 +359,20 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Eventos anteriores ocultos nesta visualização: {count}',
   },
   'fr': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Serveur temporaire indisponible',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Liste des serveurs indisponible',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'Aucun serveur disponible dans la région choisie',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'La sortie WARP ne correspond pas à la région choisie',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Toutes les tentatives de cette série ont échoué',
+    'diag_fail_REGION_TIMEOUT':
+        'Délai de connexion à la région choisie dépassé',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Paramètres de région de sortie incorrects',
+    'diag_fail_REGION_CLEANUP_FAILED':
+        'Échec du nettoyage de la connexion temporaire',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Échec du renouvellement de la clé épinglée',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -317,6 +412,19 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Événements antérieurs masqués dans cette vue : {count}',
   },
   'nl': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Tijdelijke server niet beschikbaar',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Serverlijst niet beschikbaar',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'Geen servers beschikbaar in de gekozen regio',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'WARP-uitgang wijkt af van de gekozen regio',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Alle verbindingspogingen in deze ronde zijn mislukt',
+    'diag_fail_REGION_TIMEOUT':
+        'Time-out bij het verbinden met de gekozen regio',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Ongeldige instellingen voor de uitgangsregio',
+    'diag_fail_REGION_CLEANUP_FAILED': 'Tijdelijke verbinding opruimen mislukt',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Vernieuwen van eindpuntpin mislukt',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -353,6 +461,16 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Eerdere gebeurtenissen verborgen in deze weergave: {count}',
   },
   'tr': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Geçici sunucu kullanılamıyor',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Sunucu listesi alınamadı',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'Seçilen bölgede kullanılabilir sunucu yok',
+    'diag_fail_REGION_EXIT_MISMATCH': 'WARP çıkışı seçilen bölgeyle eşleşmiyor',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Bu turdaki tüm bağlantı denemeleri başarısız oldu',
+    'diag_fail_REGION_TIMEOUT': 'Seçilen bölgeye bağlantı zaman aşımına uğradı',
+    'diag_fail_REGION_CONFIGURATION_INVALID': 'Çıkış bölgesi ayarları geçersiz',
+    'diag_fail_REGION_CLEANUP_FAILED': 'Geçici bağlantı temizlenemedi',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Uç nokta pin yenilemesi başarısız',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -391,6 +509,20 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Bu görünümde gizlenen önceki olaylar: {count}',
   },
   'ru': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Временный сервер недоступен',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Список серверов недоступен',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'В выбранном регионе нет доступных серверов',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'Регион выхода WARP не совпадает с выбранным',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Все попытки подключения в этом раунде не удались',
+    'diag_fail_REGION_TIMEOUT':
+        'Время подключения к выбранному региону истекло',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Неверные настройки региона выхода',
+    'diag_fail_REGION_CLEANUP_FAILED':
+        'Не удалось очистить временное подключение',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Не удалось обновить закреплённый ключ',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -430,6 +562,18 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Предыдущие события, скрытые в этом представлении: {count}',
   },
   'fa': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'سرور موقت در دسترس نیست',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'فهرست سرورها در دسترس نیست',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'در منطقهٔ انتخابی سروری در دسترس نیست',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'خروجی WARP با منطقهٔ انتخابی مطابقت ندارد',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'همهٔ تلاش‌های اتصال در این دور ناموفق بود',
+    'diag_fail_REGION_TIMEOUT': 'مهلت اتصال به منطقهٔ انتخابی تمام شد',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'تنظیمات منطقهٔ خروجی نامعتبر است',
+    'diag_fail_REGION_CLEANUP_FAILED': 'پاک‌سازی اتصال موقت ناموفق بود',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'تازه‌سازی کلید ثابت نقطه پایانی ناموفق بود',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -465,6 +609,16 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
     'diag_timeline_truncated_count': 'رویدادهای قبلی پنهان در این نما: {count}',
   },
   'ar': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'الخادم المؤقت غير متاح',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'قائمة الخوادم غير متاحة',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'لا توجد خوادم متاحة في المنطقة المحددة',
+    'diag_fail_REGION_EXIT_MISMATCH': 'مخرج WARP لا يطابق المنطقة المحددة',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'فشلت جميع محاولات الاتصال في هذه الجولة',
+    'diag_fail_REGION_TIMEOUT': 'انتهت مهلة الاتصال بالمنطقة المحددة',
+    'diag_fail_REGION_CONFIGURATION_INVALID': 'إعدادات منطقة الخروج غير صالحة',
+    'diag_fail_REGION_CLEANUP_FAILED': 'تعذّر تنظيف الاتصال المؤقت',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'فشل تحديث مفتاح نقطة النهاية المثبّت',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -500,6 +654,20 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
     'diag_timeline_truncated_count': 'أحداث سابقة مخفية في هذا العرض: {count}',
   },
   'de': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Temporärer Server nicht verfügbar',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Serverliste nicht verfügbar',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'Keine Server in der gewählten Region verfügbar',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'WARP-Ausgang weicht von der gewählten Region ab',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Alle Verbindungsversuche dieser Runde sind fehlgeschlagen',
+    'diag_fail_REGION_TIMEOUT':
+        'Zeitüberschreitung beim Verbinden mit der gewählten Region',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Ungültige Einstellungen für die Ausgangsregion',
+    'diag_fail_REGION_CLEANUP_FAILED':
+        'Temporäre Verbindung konnte nicht bereinigt werden',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Aktualisierung des Endpunkt-Pins fehlgeschlagen',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -542,6 +710,18 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'In dieser Ansicht ausgeblendete frühere Ereignisse: {count}',
   },
   'id': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Server sementara tidak tersedia',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Daftar server tidak tersedia',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'Tidak ada server yang tersedia di wilayah terpilih',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'Lokasi keluar WARP berbeda dari wilayah terpilih',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Semua upaya koneksi pada putaran ini gagal',
+    'diag_fail_REGION_TIMEOUT': 'Waktu koneksi ke wilayah terpilih habis',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Pengaturan wilayah keluar tidak valid',
+    'diag_fail_REGION_CLEANUP_FAILED': 'Gagal membersihkan koneksi sementara',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED': 'Pembaruan pin endpoint gagal',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
         'Percobaan koneksi setelah pembaruan pin gagal',
@@ -577,6 +757,21 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Peristiwa sebelumnya yang disembunyikan di tampilan ini: {count}',
   },
   'it': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Server temporaneo non disponibile',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE':
+        'Elenco dei server non disponibile',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'Nessun server disponibile nella regione selezionata',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'L’uscita WARP non corrisponde alla regione selezionata',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Tutti i tentativi di questo ciclo sono falliti',
+    'diag_fail_REGION_TIMEOUT':
+        'Tempo scaduto per la connessione alla regione selezionata',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Impostazioni della regione di uscita non valide',
+    'diag_fail_REGION_CLEANUP_FAILED':
+        'Impossibile ripulire la connessione temporanea',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Aggiornamento del pin endpoint non riuscito',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -616,6 +811,20 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Eventi precedenti nascosti in questa vista: {count}',
   },
   'pl': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Serwer tymczasowy jest niedostępny',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Lista serwerów jest niedostępna',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'Brak dostępnych serwerów w wybranym regionie',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'Region wyjściowy WARP różni się od wybranego',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Wszystkie próby połączenia w tej rundzie nie powiodły się',
+    'diag_fail_REGION_TIMEOUT':
+        'Przekroczono limit czasu połączenia z wybranym regionem',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Nieprawidłowe ustawienia regionu wyjściowego',
+    'diag_fail_REGION_CLEANUP_FAILED':
+        'Nie udało się usunąć połączenia tymczasowego',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Aktualizacja pinu punktu końcowego nie powiodła się',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -655,6 +864,17 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Wcześniejsze zdarzenia ukryte w tym widoku: {count}',
   },
   'th': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'เซิร์ฟเวอร์ชั่วคราวไม่พร้อมใช้งาน',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE':
+        'ไม่สามารถดึงรายชื่อเซิร์ฟเวอร์ได้',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'ไม่มีเซิร์ฟเวอร์ที่พร้อมใช้งานในภูมิภาคที่เลือก',
+    'diag_fail_REGION_EXIT_MISMATCH': 'ทางออก WARP ไม่ตรงกับภูมิภาคที่เลือก',
+    'diag_fail_REGION_ROUND_EXHAUSTED': 'การเชื่อมต่อทุกครั้งในรอบนี้ล้มเหลว',
+    'diag_fail_REGION_TIMEOUT': 'หมดเวลาเชื่อมต่อกับภูมิภาคที่เลือก',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'การตั้งค่าภูมิภาคทางออกไม่ถูกต้อง',
+    'diag_fail_REGION_CLEANUP_FAILED': 'ล้างการเชื่อมต่อชั่วคราวไม่สำเร็จ',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED': 'อัปเดตพินของปลายทางไม่สำเร็จ',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
         'ลองเชื่อมต่ออีกครั้งหลังอัปเดตพินไม่สำเร็จ',
@@ -692,6 +912,20 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'เหตุการณ์ก่อนหน้าที่ซ่อนในมุมมองนี้: {count}',
   },
   'uk': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Тимчасовий сервер недоступний',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Список серверів недоступний',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'У вибраному регіоні немає доступних серверів',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'Регіон виходу WARP не збігається з вибраним',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Усі спроби підключення в цьому раунді невдалі',
+    'diag_fail_REGION_TIMEOUT':
+        'Час підключення до вибраного регіону вичерпано',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Недійсні налаштування регіону виходу',
+    'diag_fail_REGION_CLEANUP_FAILED':
+        'Не вдалося очистити тимчасове підключення',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Не вдалося оновити закріплений ключ',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':
@@ -731,6 +965,18 @@ const kDiagnosticsCatalogs = <String, Map<String, String>>{
         'Попередні події, приховані в цьому поданні: {count}',
   },
   'vi': <String, String>{
+    'diag_fail_REGION_HELPER_UNAVAILABLE': 'Máy chủ tạm thời không khả dụng',
+    'diag_fail_REGION_DIRECTORY_UNAVAILABLE': 'Không thể tải danh sách máy chủ',
+    'diag_fail_REGION_NO_AVAILABLE_NODES':
+        'Không có máy chủ khả dụng trong khu vực đã chọn',
+    'diag_fail_REGION_EXIT_MISMATCH':
+        'Đầu ra WARP không khớp với khu vực đã chọn',
+    'diag_fail_REGION_ROUND_EXHAUSTED':
+        'Mọi lần thử kết nối trong lượt này đều thất bại',
+    'diag_fail_REGION_TIMEOUT': 'Hết thời gian kết nối đến khu vực đã chọn',
+    'diag_fail_REGION_CONFIGURATION_INVALID':
+        'Cài đặt khu vực đầu ra không hợp lệ',
+    'diag_fail_REGION_CLEANUP_FAILED': 'Không thể dọn dẹp kết nối tạm thời',
     'diag_fail_ENDPOINT_PIN_REFRESH_FAILED':
         'Không thể cập nhật ghim điểm cuối',
     'diag_fail_ENDPOINT_PIN_RETRY_FAILED':

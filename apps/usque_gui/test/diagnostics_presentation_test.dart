@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usque/core/app_strings.dart';
+import 'package:usque/core/diagnostics_contract_generated.dart';
 import 'package:usque/core/diagnostics_strings.dart';
 import 'package:usque/core/l10n/catalogs.dart';
 import 'package:usque/core/l10n/diagnostics.dart';
@@ -30,6 +31,24 @@ Widget _host(Widget child) => MaterialApp(
 
 void main() {
   final strings = AppStrings(LocalePreference.english);
+
+  test('each exit region failure has a distinct localized title', () {
+    final codes = DiagnosticsContract.failureCodes.where(
+      (code) => code.startsWith('REGION_'),
+    );
+    expect(codes, isNotEmpty);
+    for (final locale in LocalePreference.values) {
+      final localized = AppStrings(locale);
+      final titles = <String>{};
+      for (final code in codes) {
+        final title = diagnosticFailureTitle(localized, code);
+        final key = 'diag_fail_$code';
+        expect(title, kDiagnosticsCatalogs[localized.catalogId]![key]);
+        expect(title, isNot(localized.get('operation_failed')));
+        expect(titles.add(title), isTrue, reason: '$locale.$code');
+      }
+    }
+  });
 
   test(
     'new timeline events have distinct, translated labels in every catalog',

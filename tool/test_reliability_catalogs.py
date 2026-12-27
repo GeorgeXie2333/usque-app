@@ -85,7 +85,7 @@ class ReliabilityCatalogueTest(unittest.TestCase):
                 _section(android, "val failureCodes", "val summaryKeys"),
             )
         )
-        self.assertEqual(69, len(rust_codes))
+        self.assertEqual(77, len(rust_codes))
         self.assertSetEqual(rust_codes, chinese_codes)
         self.assertSetEqual(rust_codes, android_codes)
         self.assertSetEqual(rust_codes, set(_contract()["failure_codes"]))
