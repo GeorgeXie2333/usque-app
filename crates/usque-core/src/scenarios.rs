@@ -1299,6 +1299,12 @@ pub fn retained_chain_profiles(config: &AppConfig) -> Vec<Uuid> {
             .filter_map(|s| s.chain_exit.as_ref().and_then(|c| c.profile_id)),
     );
     ids.extend(retained_regions(config).filter_map(|r| r.custom.as_ref()?.profile_id));
+    if let Some(groups) = config.network.group_routing.as_deref() {
+        ids.extend(groups.exits().filter_map(|exit| match exit {
+            crate::group_routing::Exit::Chain { chain } => chain.profile_id,
+            _ => None,
+        }));
+    }
     ids.sort();
     ids.dedup();
     ids
@@ -1318,6 +1324,12 @@ pub fn retained_vpn_gate_selections(config: &AppConfig) -> Vec<Selection> {
             .filter_map(|s| s.vpn_gate.selection.clone()),
     );
     selections.extend(retained_regions(config).filter_map(|r| r.node.clone()));
+    if let Some(groups) = config.network.group_routing.as_deref() {
+        selections.extend(groups.exits().filter_map(|exit| match exit {
+            crate::group_routing::Exit::Gate { gate } => gate.selection.clone(),
+            _ => None,
+        }));
+    }
     selections
         .sort_by(|a, b| (&a.server_id, &a.config_sha256).cmp(&(&b.server_id, &b.config_sha256)));
     selections.dedup();

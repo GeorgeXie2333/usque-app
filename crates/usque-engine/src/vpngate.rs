@@ -577,6 +577,7 @@ impl ControlService {
             .lock()
             .await
             .as_ref()
+            .filter(|active| active.profile.active_groups().is_none())
             .filter(|active| matches!(active.runtime.health(), RuntimeHealth::Connected { .. }))
             .and_then(|active| active.runtime.internal_networks())
             .map(|(network, _)| network);

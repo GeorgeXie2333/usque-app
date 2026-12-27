@@ -15,6 +15,7 @@ import 'about_screen.dart';
 import 'advanced_settings_screen.dart';
 import 'diagnostics_screen.dart';
 import 'geo_direct_settings_screen.dart';
+import 'group_routing_screen.dart';
 import 'network_quality_screen.dart';
 import 'per_app_proxy_screen.dart';
 import 'tunnel_hosts_screen.dart';
@@ -160,6 +161,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ContentGroup(
                   title: strings.get('proxy_routing_group'),
                   children: [
+                    if (controller.supportsGroups)
+                      LinkRow(
+                        key: const ValueKey('group-settings'),
+                        icon: LucideIcons.layers3,
+                        title: strings.get('gr_title'),
+                        subtitle: strings.get('gr_intro'),
+                        onTap: () => _open(
+                          context,
+                          GroupRoutingScreen(controller: controller),
+                        ),
+                      ),
                     if (desktop && controller.supportsTunnelHosting)
                       LinkRow(
                         icon: LucideIcons.cloud,
@@ -371,13 +383,12 @@ void _open(BuildContext context, Widget page) =>
 
 String _bypassSummary(AppController controller) {
   final profile = controller.activeProfile;
-  return controller.strings
-      .get('bypass_summary')
-      .replaceAll('{countries}', '${profile.geoDirectCountries.length}')
-      .replaceAll(
-        '{targets}',
-        '${profile.routing.rules.length + profile.bypassCidrs.length + profile.bypassDomains.length}',
-      );
+  final countries = profile.geoDirectCountries.length;
+  final targets =
+      profile.routing.rules.length +
+      profile.bypassCidrs.length +
+      profile.bypassDomains.length;
+  return controller.strings.bypassSummary(countries, targets);
 }
 
 /// Settings has no apply bar of its own, so only a network-settings problem

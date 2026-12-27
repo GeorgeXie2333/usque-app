@@ -46,6 +46,8 @@ constexpr PickedFileLimits kChainFileLimits = {
     kMaxChainFileBytes, "CHAIN_FILE_TOO_LARGE", "CHAIN_FILE_READ_FAILED"};
 constexpr PickedFileLimits kConfigurationFileLimits = {
     kMaxConfigurationBytes, "IMPORT_CONFIG_TOO_LARGE", "IMPORT_FILE_READ_FAILED"};
+constexpr PickedFileLimits kMrsFileLimits = {
+    16 * 1024 * 1024, "MRS_LIMIT", "MRS_INVALID"};
 
 // Reads one picked file. The reply holds the display name and either the bytes
 // or an error code; the directory is never returned.
@@ -144,7 +146,7 @@ std::optional<flutter::EncodableList> ReadChainConfigurations(
 // bytes (or an error code) is returned. `cancelled` is set when the dialog was
 // dismissed, which is not an error.
 std::optional<flutter::EncodableMap> ReadWarpConfiguration(
-    HWND owner, bool& cancelled, std::string& error) {
+    HWND owner, bool& cancelled, std::string& error, bool rules) {
   cancelled = false;
   error = "IMPORT_FILE_READ_FAILED";
   IFileOpenDialog* dialog = nullptr;
@@ -154,7 +156,8 @@ std::optional<flutter::EncodableMap> ReadWarpConfiguration(
     return std::nullopt;
   }
   const COMDLG_FILTERSPEC filters[] = {
-      {L"JSON file (*.json)", L"*.json"}, {L"All files", L"*.*"}};
+      {rules ? L"MRS (*.mrs)" : L"JSON file (*.json)", rules ? L"*.mrs" : L"*.json"},
+      {L"All files", L"*.*"}};
   dialog->SetFileTypes(2, filters);
   DWORD options = 0;
   dialog->GetOptions(&options);
@@ -166,7 +169,8 @@ std::optional<flutter::EncodableMap> ReadWarpConfiguration(
   if (SUCCEEDED(shown)) dialog->GetResult(&item);
   dialog->Release();
   if (item == nullptr) return std::nullopt;
-  flutter::EncodableMap file = ReadPickedFile(item, kConfigurationFileLimits);
+  flutter::EncodableMap file =
+      ReadPickedFile(item, rules ? kMrsFileLimits : kConfigurationFileLimits);
   item->Release();
   return file;
 }
@@ -515,7 +519,8 @@ bool FlutterWindow::OnCreate() {
           }
           return;
         }
-        if (call.method_name() == "readWarpConfiguration") {
+        if (call.method_name() == "readWarpConfiguration" ||
+            call.method_name() == "readMrsRuleSet") {
           if (file_picker_busy_) {
             result->Error("IMPORT_FILE_BUSY", "A file picker is already open.");
             return;
@@ -523,7 +528,8 @@ bool FlutterWindow::OnCreate() {
           file_picker_busy_ = true;
           bool cancelled = false;
           std::string error;
-          auto file = ReadWarpConfiguration(GetHandle(), cancelled, error);
+          auto file = ReadWarpConfiguration(GetHandle(), cancelled, error,
+                                            call.method_name() == "readMrsRuleSet");
           file_picker_busy_ = false;
           if (file) {
             flutter::EncodableValue value(std::move(*file));

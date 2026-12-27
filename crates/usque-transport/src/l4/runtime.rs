@@ -125,7 +125,7 @@ impl L4Runtime {
         let ipv4 = identity.assigned_ipv4;
         let ipv6 = identity.assigned_ipv6;
         let counters = Arc::new(TrafficCounters::default());
-        let client = L4Client::start(
+        let client = L4Client::start_with_options(
             profile.clone(),
             identity,
             protector.clone(),
@@ -133,6 +133,9 @@ impl L4Runtime {
             telemetry.clone(),
             counters.clone(),
             &cancellation,
+            geo_policy.group_streams.as_ref(),
+            #[cfg(test)]
+            super::test_options::TestOptions::default(),
         )
         .await
         .map_err(super::transport_error)?;
@@ -308,7 +311,7 @@ impl L4Runtime {
             cancellation: cancellation.clone(),
             health: client.health.clone(),
         };
-        let bridge = if profile.frontends.tunnel {
+        let bridge = if profile.frontends.tunnel && profile.active_groups().is_none() {
             Some(
                 TunBridge::start(
                     profile,
@@ -403,11 +406,8 @@ impl L4Runtime {
         )?;
         let counters = Arc::new(TrafficCounters::default());
         let metrics = Arc::new(super::L4Metrics::default());
-        let budget = Arc::new(super::BufferBudget::new(
-            super::Limits::platform().buffers,
-            metrics.clone(),
-            Arc::new(tokio::sync::Notify::new()),
-        ));
+        let budget =
+            super::BufferBudget::for_path(geo_policy.group_streams.as_ref(), metrics.clone());
         let proxy_result = if continuous {
             crate::proxy_exit::ProxyDialer::prepare(
                 prepared,
@@ -782,7 +782,7 @@ impl L4Runtime {
         self.http_spec = None;
     }
     pub(crate) async fn prepare_tun(&mut self, profile: &Profile) -> Result<(), TransportError> {
-        if profile.frontends.tunnel && self.bridge.is_none() {
+        if profile.frontends.tunnel && profile.active_groups().is_none() && self.bridge.is_none() {
             self.bridge = Some(
                 TunBridge::start(
                     profile,

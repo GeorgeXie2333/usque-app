@@ -297,7 +297,26 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                 // resolve the merged binding. An unrelated edit must not fail
                 // or rewrite selection because the submitted copy carries a
                 // stale or unresolved subscription.
+                let prior_groups = config.network.group_routing.clone();
                 let mut profile = merge_patch(config, &patch)?;
+                if patch.changed_fields.iter().any(|f| f == "group_routing")
+                    && let Some(plan) = profile.group_routing.as_deref()
+                {
+                    if plan.enabled {
+                        usque_core::group_routing::CompiledRules::load(plan, dir)
+                            .map_err(|err| StoreError::NetworkSettings(err.to_string()))?;
+                    }
+                    for exit in plan.added_dependencies(prior_groups.as_deref()) {
+                        let candidate = exit.path_profile(&profile)?;
+                        if let Some(node) = &candidate.vpn_gate.selection {
+                            usque_core::vpngate::CatalogueStore::new(dir)
+                                .pin(node)
+                                .map_err(|err| StoreError::NetworkSettings(err.to_string()))?;
+                        }
+                        crate::chain_exit::prepare(dir, &candidate)
+                            .map_err(StoreError::NetworkSettings)?;
+                    }
+                }
                 let sub_changed = patch
                     .changed_fields
                     .iter()
@@ -389,6 +408,7 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
             }
         }
         Command::Reset => {
+            crate::group_routing::library().clear();
             // A node request may have been admitted after the service's first
             // stop barrier. Join it under the same epoch lock before replacing
             // the owner, so its async preparation cannot publish into that owner.

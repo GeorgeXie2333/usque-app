@@ -1,5 +1,12 @@
 # Routing rules and Ads / 分流规则与 Ads
 
+For multiple exits and ordered MRS lists, see
+[Split routing and group exits](GROUP_ROUTING.md). This page describes
+the existing rule editor and the defaults when groups are off.
+
+需要多个出口和有序 MRS 列表，请参阅[分组分流与多出口](GROUP_ROUTING.md)。
+本页说明原有规则编辑器和未启用分组时的默认行为。
+
 ## Configure rules
 
 Open **Settings → Bypass settings**. **Custom routing rules** supports individual
@@ -120,6 +127,11 @@ routing when there is no explicit domain match. To exempt a name from Ads, add
 a domain DIRECT or PROXY rule.
 
 ## Country presets
+
+Only explicitly mapped V2Fly categories can add domain matches for CN, IR,
+RU and TM. In particular PT, SB, HM and ST no longer turn unrelated trackers,
+services or brands into automatic bypass rules. Valid IP sets and explicit
+manual exceptions are preserved. This correction applies even with groups off.
 
 In **Bypass settings → Countries**, download a country's data, enable its
 switch, then **Apply changes**. A valid GeoIP cache is required; country GeoSite

@@ -154,7 +154,13 @@ class UsqueVpnService : VpnService() {
         )
     private val recoveryCleanupPending = AtomicBoolean()
     private val activeProfileJson = AtomicReference<String?>(null)
+    private val preparedExits = AtomicBoolean()
+    private val prepareHeartbeat = AtomicLong()
     private val settingsExecutor = NetworkSettingsExecutor()
+    private val groupRuleExecutor =
+        Executors.newSingleThreadExecutor { task ->
+            Thread(task, "usque-rule-import").apply { isDaemon = true }
+        }
     private val subscriptionExecutor =
         Executors.newCachedThreadPool { task ->
             Thread(task, "usque-android-sub").apply { isDaemon = true }
@@ -443,6 +449,7 @@ class UsqueVpnService : VpnService() {
     private fun refreshDueEndpointSubscriptions() {
         val phase = endpointSubscriptionDownloadPhase()
         if (snapshotState.clearing || phase !in setOf("disconnected", "connected", "degraded")) return
+        if (phase != "disconnected" || preparedExits.get()) refreshDueGroupRules()
         // JNI admits the current download route again and runs the due work
         // outside the status executor. A UI client need not be bound.
         val _ =
@@ -632,20 +639,22 @@ class UsqueVpnService : VpnService() {
                 // started-service ownership, independently of a UI binding.
             }
 
-            null, ACTION_RECOVER_SESSION -> {
+            null, ACTION_RECOVER_SESSION, VpnService.SERVICE_INTERFACE -> {
                 // Either started record can be restarted first. A second delivery
                 // must not restart a live connection or supersede a user command.
                 if (activeProfileJson.get() != null) return START_STICKY
+                // Android can start our manifest-protected VpnService directly
+                // at boot. Ignore any extras, never infer consent from a last
+                // account, and never start a proxy-only profile on this signal.
+                val vpnRequired = intent?.action == VpnService.SERVICE_INTERFACE
                 val recoveryProfile =
                     if (recoveryCleanupPending.get()) null else recoveryPreferences.recoveryProfile(RECOVERY_PROFILE)
-                val recoveryNeedsVpn =
-                    recoveryProfile != null &&
-                        runCatching { VpnReconfigure.tunnelFrontendEnabled(recoveryProfile) }
-                            .getOrDefault(false)
                 if (
                     recoveryProfile != null &&
-                    (!recoveryNeedsVpn || VpnService.prepare(this) == null) &&
-                    recoveryProfile.toByteArray(Charsets.UTF_8).size <= MAX_PROFILE_BYTES
+                    recoveryProfile.toByteArray(Charsets.UTF_8).size <= MAX_PROFILE_BYTES &&
+                    RecoveryProfilePolicy.permitsStart(recoveryProfile, vpnRequired) {
+                        VpnService.prepare(this) == null
+                    }
                 ) {
                     beginConnection(recoveryProfile, newSession = false, serviceRestart = true)
                 } else {
@@ -768,6 +777,7 @@ class UsqueVpnService : VpnService() {
         // NativeEngine.cancel() above already cancelled in-flight downloads
         // and probes; no new subscription work may start on this service.
         subscriptionExecutor.shutdownNow()
+        groupRuleExecutor.shutdownNow()
         statusExecutor.shutdownNow()
         stopExecutor.shutdown()
         networkMonitor.unregister(getSystemService(ConnectivityManager::class.java))
@@ -915,6 +925,12 @@ class UsqueVpnService : VpnService() {
         val previousLogContext = currentLogContext()
         nativeRuntimeActive.set(false)
         stopStatusTask()
+        // This flag permits keeping only the separate, listener-free owner.
+        // The normal native stop and every platform cleanup check still run.
+        val promotePrepared =
+            preparedExits.getAndSet(false) && newSession && !automaticRecovery &&
+                settingsToken == null && snapshotState.phase == "disconnected" &&
+                tunnel.get() == null && !nativeStops.pendingCleanup() && !accountHandoff.retained
         val generation = advanceConnectionGeneration()
         settingsUncertain = false
         runtimeReconfigureInFlight = false
@@ -940,7 +956,7 @@ class UsqueVpnService : VpnService() {
         }
         // Recovery already retired the old native owner. Keep the physical
         // generation so retries on the same network retain their backoff.
-        if (!networkRecovery) networkMonitor.bumpGeneration()
+        if (!networkRecovery && !promotePrepared) networkMonitor.bumpGeneration()
         nativeNetworkGeneration = networkMonitor.generation()
         activeProfileJson.set(profileJson)
         activeMode.set(mode)
@@ -1002,7 +1018,11 @@ class UsqueVpnService : VpnService() {
             } else {
                 null
             }
-        val stopped = submitNativeStop(beginNativeStop(previousLogContext, AndroidLogStore.StopSource.REPLACE))
+        val stopped =
+            submitNativeStop(
+                beginNativeStop(previousLogContext, AndroidLogStore.StopSource.REPLACE),
+                keepPreparation = promotePrepared,
+            )
         engineExecutor.execute {
             try {
                 check(stopped.get(35, TimeUnit.SECONDS)) { "Native stop is unconfirmed" }
@@ -1031,6 +1051,10 @@ class UsqueVpnService : VpnService() {
                     generation,
                     "The previous tunnel could not be stopped safely (${error.javaClass.simpleName}).",
                 )
+            } finally {
+                // Covers a superseded start and denied/missing VPN consent.
+                // A promoted ticket no longer occupies this slot.
+                if (promotePrepared) releasePreparation()
             }
         }
     }
@@ -2372,6 +2396,9 @@ class UsqueVpnService : VpnService() {
                     settingsExecutor.execute {
                         val reset =
                             runCatching {
+                                // Drain earlier MRS commits in this process before
+                                // acknowledging the wipe to the app process.
+                                groupRuleExecutor.submit {}.get(15, TimeUnit.SECONDS)
                                 requireNotNull(NativeEngine.networkSettings(settingsPath, "{\"command\":\"reset\"}"))
                             }
                         mainHandler.post resetDone@{
@@ -2443,8 +2470,12 @@ class UsqueVpnService : VpnService() {
         return ticket
     }
 
-    private fun stopNativeRuntime(ticket: Long): Boolean {
-        val confirmed = nativeStops.stopOnce { NativeEngine.stop() }
+    private fun stopNativeRuntime(
+        ticket: Long,
+        keepPreparation: Boolean = false,
+    ): Boolean {
+        if (!keepPreparation) preparedExits.set(false)
+        val confirmed = nativeStops.stopOnce { NativeEngine.stop(keepPreparation) }
         nativeStops.complete(ticket, confirmed)
         // A superseded startup can complete after the Disconnect callback.
         // Do not leave a cached pending_cleanup flag on the last snapshot.
@@ -2470,11 +2501,12 @@ class UsqueVpnService : VpnService() {
 
     private fun submitNativeStop(
         ticket: Long = beginNativeStop(),
+        keepPreparation: Boolean = false,
         completed: (Boolean) -> Unit = {},
     ): Future<Boolean> =
         try {
             stopExecutor.submit<Boolean> {
-                val confirmed = stopNativeRuntime(ticket)
+                val confirmed = stopNativeRuntime(ticket, keepPreparation)
                 completed(confirmed)
                 confirmed
             }
@@ -2708,6 +2740,12 @@ class UsqueVpnService : VpnService() {
             return
         }
         val activatingScenario = scenarioAction?.let(ScenarioFields::activates) == true
+        if ((request.what == MSG_SAVE_SETTINGS || activatingScenario) &&
+            phase == "disconnected" && preparedExits.get()
+        ) {
+            preparedExits.set(false)
+            engineExecutor.execute { releasePreparation() }
+        }
         if (activatingScenario &&
             (
                 settingsApplication.busy || settingsUncertain || runtimeReconfigureInFlight ||
@@ -3054,6 +3092,84 @@ class UsqueVpnService : VpnService() {
         }
     }
 
+    private fun refreshDueGroupRules() {
+        val generation = connectionGeneration.get()
+        groupRuleExecutor.execute {
+            if (!isCurrent(generation) || snapshotState.clearing) return@execute
+            val patch = runCatching { NativeEngine.groupRouting(settingsPath, "") }.getOrNull()
+            if (patch.isNullOrEmpty()) return@execute
+            mainHandler.post {
+                if (!isCurrent(generation) || destroyed || settingsUncertain ||
+                    settingsApplication.busy || runtimeReconfigureInFlight || snapshotState.clearing
+                ) {
+                    return@post
+                }
+                val request = Message.obtain(null, MSG_SAVE_SETTINGS)
+                request.data = Bundle().apply { putString("settings_request", patch) }
+                networkSettingsRequest(request)
+            }
+        }
+    }
+
+    private fun releasePreparation() {
+        preparedExits.set(false)
+        NativeEngine.groupRouting(settingsPath, """{"op":"release"}""")
+    }
+
+    // Read the committed profile in the VPN process. A client can request
+    // preparation of an account/revision, never supply arbitrary dial settings.
+    private fun prepareGroupExits(
+        command: JSONObject,
+        generation: Long,
+    ): Boolean {
+        if (!isCurrent(generation) || snapshotState.clearing || snapshotState.phase != "disconnected" ||
+            !cataloguePhysicalAllowed() || nativeStops.pendingCleanup() || recoveryCleanupPending.get() ||
+            networkMonitor.underlyingNetwork() == null
+        ) {
+            return false
+        }
+        val profileJson =
+            CurrentAccountProfile.read(
+                NativeEngine.applyProfileCommand(settingsPath, """{"command":"list_profiles"}""") ?: return false,
+            ) ?: return false
+        val profile = JSONObject(profileJson)
+        val account = profile.getString("id")
+        val plan = profile.optJSONObject("group_routing") ?: return false
+        if (!plan.optBoolean("enabled") || !plan.optBoolean("preconnect") ||
+            account != command.optString("account") || command.optLong("revision", -1) != plan.optLong("revision", 0)
+        ) {
+            return false
+        }
+        if (VpnReconfigure.tunnelFrontendEnabled(profileJson) && VpnService.prepare(this) != null) return false
+        val secret = loadWarpSecret(account, profileJson, readOnly = true) ?: return false
+        val ok =
+            try {
+                isCurrent(generation) && !snapshotState.clearing &&
+                    NativeEngine.prepareExits(profileJson, secret, this) == NativeEngine.OK
+            } finally {
+                secret.fill(0)
+            }
+        if (!ok) return false
+        preparedExits.set(true)
+        if (!isCurrent(generation) || snapshotState.clearing || snapshotState.phase != "disconnected") {
+            releasePreparation()
+            return false
+        }
+        // A suspended Flutter isolate may never deliver its background timer.
+        // Expire the standby slot independently if foreground requests stop.
+        val beat = prepareHeartbeat.incrementAndGet()
+        mainHandler.postDelayed({
+            if (isCurrent(generation) && preparedExits.get() && beat == prepareHeartbeat.get()) {
+                engineExecutor.execute {
+                    if (isCurrent(generation) && preparedExits.get() && beat == prepareHeartbeat.get()) {
+                        releasePreparation()
+                    }
+                }
+            }
+        }, 75_000L)
+        return true
+    }
+
     private fun endpointSubscriptionRequest(request: Message) {
         if (snapshotState.clearing || destroyed) {
             replySettings(request, null, "SUBSCRIPTION_STORAGE_UNAVAILABLE")
@@ -3062,6 +3178,53 @@ class UsqueVpnService : VpnService() {
         val rawRequest = request.data.getString("settings_request").orEmpty()
         val parsedRequest = runCatching { JSONObject(rawRequest) }.getOrNull()
         val action = parsedRequest?.optString("action")
+        if (action == "group_routing") {
+            val payload = parsedRequest.optJSONObject("payload")?.toString()
+            if (payload.isNullOrEmpty()) {
+                replySettings(request, null, "MRS_INVALID_REQUEST")
+                return
+            }
+            val command = JSONObject(payload)
+            val operation = command.optString("op")
+            if (operation == "prepare" || operation == "release") {
+                val generation = connectionGeneration.get()
+                val allowed = !settingsUncertain && !settingsApplication.busy && !runtimeReconfigureInFlight
+                engineExecutor.execute {
+                    val prepared =
+                        runCatching {
+                            if (operation == "release") {
+                                releasePreparation()
+                                false
+                            } else {
+                                allowed && prepareGroupExits(command, generation)
+                            }
+                        }.getOrDefault(false)
+                    mainHandler.post {
+                        replySettings(request, JSONObject().put("prepared", prepared).toString(), null)
+                    }
+                }
+                return
+            }
+            val generation = connectionGeneration.get()
+            val reader = operation == "preview" || operation == "status"
+            val executor = if (reader) subscriptionExecutor else groupRuleExecutor
+            executor.execute {
+                val response =
+                    if (isCurrent(generation) && !snapshotState.clearing) {
+                        runCatching { NativeEngine.groupRouting(settingsPath, payload) }.getOrNull()
+                    } else {
+                        null
+                    }
+                mainHandler.post {
+                    if (response == null || snapshotState.clearing || !isCurrent(generation)) {
+                        replySettings(request, null, "MRS_UNAVAILABLE")
+                    } else {
+                        replySettings(request, response, null)
+                    }
+                }
+            }
+            return
+        }
         val validActions =
             setOf(
                 "list",

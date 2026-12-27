@@ -209,6 +209,7 @@ VPN/TUN (Windows, Linux, Android ve arka plan servisi kurulduktan sonra macOS'ta
 ### Yönlendirme, engelleme ve DNS
 
 - Tam tünelli VPN, tünellenmiş DNS, Kill Switch, LAN erişimi ve [Reklam kurallarıyla birlikte DIRECT/REJECT/PROXY yönlendirme kuralları](docs/ROUTING.md). Özel alan adları ve CIDR'ler daha spesifik istisnaları destekler; kaydetmeden önce çakışmalar kontrol edilir.
+- **Ayarlar → Bölünmüş yönlendirme** bölümünde [hizmetlere ve MRS kural kümelerine](docs/GROUP_ROUTING.md) farklı WARP ülkeleri veya zincir proxy’ler atayın. Ana sayfada grupların doğrulama ve yedek çıkış durumunu görebilirsiniz.
 - Özel yönlendirme kuralı düzenlemeleri, kararlı bir bağlantı sırasında yeniden bağlanmadan yeni akışlara uygulanır. Mevcut TCP/CONNECT akışları ve etkin UDP hedefleri yollarını korur; bekleyen veya başarısız değişiklikler için uygulama sonucunu kontrol edin.
 - Reklam kuralları etkinleştirilip uygulandığında otomatik olarak hazırlanır, uygulama çalışırken yedi günde bir kontrol edilir ve yeniden bağlanmadan yeni isteklerde etkili olur. **Kural ayrıntıları** durum, kaynak ve manuel güncellemeleri sağlar.
 - İsteğe bağlı ülke tabanlı doğrudan yönlendirme, seçilen ülkelerin GeoIP verilerini ve küresel GeoSite kataloğunu ayrı ayrı indirir. Usque ad görünür olduğunda alan adı kurallarını, aksi halde IP kurallarını kullanır; bilinmeyen hedefler tünelde kalır.

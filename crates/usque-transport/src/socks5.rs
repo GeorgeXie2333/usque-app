@@ -483,6 +483,8 @@ async fn udp_epoch_ended(health: &mut watch::Receiver<RuntimeHealth>, epoch: Opt
     }
 }
 
+mod grouped;
+
 async fn serve_udp_association(
     mut control: TcpStream,
     peer: SocketAddr,
@@ -490,7 +492,7 @@ async fn serve_udp_association(
     request: SocksRequest,
 ) -> Result<(), TransportError> {
     let dns = context.resolver.stream_dns();
-    if context.channel.is_none() && dns.is_none() {
+    if context.channel.is_none() && dns.is_none() && context.geo_policy.group_router.is_none() {
         send_reply(
             &mut control,
             REPLY_COMMAND_UNSUPPORTED,
@@ -515,7 +517,7 @@ async fn serve_udp_association(
         ));
     }
 
-    let _udp_buffers = if dns.is_some()
+    let _udp_buffers = if (dns.is_some() || context.geo_policy.group_router.is_some())
         && let Some(admission) = &context.admission
     {
         let Some(lease) = admission.reserve_udp_buffers() else {
@@ -533,6 +535,9 @@ async fn serve_udp_association(
 
     let requested_port = NonZeroU16::new(request.port);
     let mut client_endpoint = requested_port.map(|port| SocketAddr::new(peer.ip(), port.get()));
+    if context.geo_policy.group_router.is_some() {
+        return grouped::relay(control, relay, peer, client_endpoint, context).await;
+    }
     // RFC 1928 section 6 ties the association to the TCP control connection.
     // Keep its dedicated relay and source pin across idle periods. All workers,
     // pending replies, upstream sockets and route leases belong to one interval.

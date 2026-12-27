@@ -78,33 +78,40 @@ void main() {
           workflowHost(app, home: GeoDirectSettingsScreen(controller: app)),
         );
         await tester.pumpAndSettle();
-        final name = app.strings.countryName('US');
-        for (final query in [name, 'United States', 'us']) {
-          await tester.enterText(
-            find.byKey(const ValueKey('bypass-country-search')),
-            query,
-          );
-          await tester.pumpAndSettle();
-          final list = find.byKey(const ValueKey('bypass-country-list'));
-          await tester.ensureVisible(list);
-          await tester.scrollUntilVisible(
-            find.text('US  $name'),
-            160,
-            scrollable: find.descendant(
-              of: list,
-              matching: find.byType(Scrollable),
-            ),
-          );
-          expect(
-            find.text('US  $name'),
-            findsOneWidget,
-            reason: '$locale: $query',
-          );
-          expect(
-            find.byKey(const ValueKey('routing-country-US')),
-            findsOneWidget,
-          );
-          expect(tester.takeException(), isNull, reason: '$locale: $query');
+        // PT retains its valid IP policy after the legacy name-collision fix.
+        for (final (code, english) in const [
+          ('US', 'United States'),
+          ('PT', 'Portugal'),
+        ]) {
+          final name = app.strings.countryName(code);
+          for (final query in [name, english, code.toLowerCase()]) {
+            await tester.enterText(
+              find.byKey(const ValueKey('bypass-country-search')),
+              query,
+            );
+            await tester.pumpAndSettle();
+            final list = find.byKey(const ValueKey('bypass-country-list'));
+            await tester.ensureVisible(list);
+            await tester.pumpAndSettle();
+            await tester.scrollUntilVisible(
+              find.text('$code  $name'),
+              160,
+              scrollable: find.descendant(
+                of: list,
+                matching: find.byType(Scrollable),
+              ),
+            );
+            expect(
+              find.text('$code  $name'),
+              findsOneWidget,
+              reason: '$locale: $query',
+            );
+            expect(
+              find.byKey(ValueKey('routing-country-$code')),
+              findsOneWidget,
+            );
+            expect(tester.takeException(), isNull, reason: '$locale: $query');
+          }
         }
       }
     },

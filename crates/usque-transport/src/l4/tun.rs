@@ -331,7 +331,8 @@ impl TunBridge {
         let flow_tasks = tokio_util::task::TaskTracker::new();
         let tracked_flows = flow_tasks.clone();
         let udp_idle = profile.proxy.udp_idle_timeout_seconds;
-        let udp_enabled = profile.data_plane != usque_core::DataPlaneMode::L4Proxy;
+        let grouped = services.geo_policy.group_router.is_some();
+        let udp_enabled = grouped || profile.data_plane != usque_core::DataPlaneMode::L4Proxy;
         let routing_rejector = crate::routing_reject::RoutingRejector::default();
         let udp_rejector =
             UdpRejector::new(response_tx.clone(), metrics.clone(), cancellation.clone());
@@ -398,7 +399,7 @@ impl TunBridge {
                     pump_metrics.update(|m| m.unsupported_packets += 1);
                     continue;
                 };
-                if !services.dialer.is_ready() {
+                if !grouped && !services.dialer.is_ready() {
                     continue;
                 }
                 if !valid_transport(&packet, &meta) || !reply_allowed(&meta) {
@@ -411,7 +412,11 @@ impl TunBridge {
                     && meta.destination_port == 53
                     && crate::split_dns::validate_query_bytes(&packet[meta.transport_offset + 8..])
                         .is_ok();
-                if !internal_dns && !existing_tcp && (!existing_udp || udp_dns) {
+                if grouped && meta.protocol == 17 && meta.destination_port == 53 && !udp_dns {
+                    udp_rejector.reject(&packet, &meta);
+                    continue;
+                }
+                if !grouped && !internal_dns && !existing_tcp && (!existing_udp || udp_dns) {
                     let route = resolver.hints().route_ip(
                         meta.destination,
                         services.protector.network_generation(),
@@ -770,14 +775,19 @@ async fn run_tcp(
     let mut local = tokio::select! { _ = cancellation.cancelled() => return Err(()), accepted = timeout(Duration::from_secs(10), listener.accept(key.client)) => accepted.map_err(|_| ())?.map_err(|_| ())? };
     guard.accepted();
     local.observe(guard.stats.performance.clone());
-    if key.remote.port() == 53
-        && matches!(
-            key.remote.ip(),
-            IpAddr::V4(SPLIT_DNS_IPV4) | IpAddr::V6(SPLIT_DNS_IPV6)
-        )
-    {
+    let internal_dns = matches!(
+        key.remote.ip(),
+        IpAddr::V4(SPLIT_DNS_IPV4) | IpAddr::V6(SPLIT_DNS_IPV6)
+    );
+    if key.remote.port() == 53 && (internal_dns || services.geo_policy.group_router.is_some()) {
         let _dns_buffers = budget.reserve_admission(2 * 65536).ok_or(())?;
-        serve_tcp_dns(&mut local, dns, cancellation).await?;
+        serve_tcp_dns(
+            &mut local,
+            dns,
+            cancellation,
+            (!internal_dns).then_some(key.remote),
+        )
+        .await?;
         tokio::select! { _ = cancellation.cancelled() => {}, _ = tokio::time::sleep(Duration::from_secs(2)) => {} }
         return Ok(());
     }
@@ -829,6 +839,19 @@ async fn connect_target(
     tunnel_families: TunnelFamilies,
     services: &ProxyServices,
 ) -> Result<RoutedTcpStream, ()> {
+    if let Some(router) = &services.geo_policy.group_router {
+        let policy = services.geo_policy.freeze_routing();
+        return router
+            .connect(
+                &policy,
+                services.protector.as_ref(),
+                services.counters.clone(),
+                crate::geo_direct::GeoTarget::Ip(remote.ip()),
+                remote.port(),
+            )
+            .await
+            .map_err(|_| ());
+    }
     if route == GeoRoute::Reject
         || route == GeoRoute::Direct
             && !crate::geo_direct::direct_family_available(services.protector.as_ref(), remote)
@@ -882,6 +905,7 @@ async fn serve_tcp_dns(
     local: &mut TunStream,
     dns: &SplitDnsResolver,
     cancellation: &CancellationToken,
+    app_server: Option<SocketAddr>,
 ) -> Result<(), ()> {
     loop {
         let operation = async {
@@ -897,7 +921,14 @@ async fn serve_tcp_dns(
             }
             let mut query = vec![0u8; length];
             local.read_exact(&mut query).await.map_err(|_| ())?;
-            let response = dns.handle_l4(&query, false).await;
+            let revision = dns.routing_revision();
+            let response = match app_server {
+                Some(server) => dns.handle_app_dns(server, &query).await,
+                None => dns.handle_l4(&query, false).await,
+            };
+            if dns.routing_revision() != revision || response.len() > u16::MAX as usize {
+                return Err(());
+            }
             local
                 .write_u16(response.len() as u16)
                 .await

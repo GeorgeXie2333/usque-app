@@ -44,7 +44,7 @@ pub use routing::{
 };
 pub use tls_fingerprint::TlsFingerprint;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 31;
+pub const CURRENT_SCHEMA_VERSION: u32 = 32;
 pub const MAX_MASQUE_CONNECTIONS: u8 = 8;
 
 pub const fn default_masque_connections() -> u8 {
@@ -236,6 +236,13 @@ impl AppConfig {
     /// updating the shared port, SNI, and remaining network settings.
     pub fn upsert_runtime_profile(&mut self, incoming: Profile) -> Result<Profile, ConfigError> {
         let mut incoming = incoming;
+        // Whole-profile writers cannot prove which shared groups they saw.
+        // Edits must use the field-scoped, revision-checked settings path.
+        if self.account(incoming.id).is_some()
+            && self.network.group_routing != incoming.group_routing
+        {
+            return Err(ConfigError::RoutingUpgradeRequired);
+        }
         // A legacy whole-profile replacement must not silently drop a strict
         // region. Current clients disable it explicitly or use a field mask.
         if self.account(incoming.id).is_some()
@@ -432,6 +439,9 @@ impl AppConfig {
         // with up to 8192 rules would repeat the same work per account.
         let mut network = self.network.clone();
         std::mem::take(&mut network.routing).normalized()?;
+        if let Some(plan) = network.group_routing.take() {
+            plan.validate()?;
+        }
         for account in &self.profiles {
             if !ids.insert(account.id) {
                 return Err(ConfigError::DuplicateProfileId(account.id));
@@ -691,6 +701,8 @@ pub struct Profile {
     pub bypass_domains: Vec<String>,
     #[serde(default)]
     pub routing: RoutingSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_routing: Option<Box<crate::group_routing::Plan>>,
     /// Resolver used only for GeoSite traffic routed directly over the
     /// physical network. The default preserves the system-resolver behavior.
     #[serde(default)]
@@ -735,6 +747,7 @@ impl Default for Profile {
             geo_direct_countries: Vec::new(),
             bypass_domains: Vec::new(),
             routing: RoutingSettings::default(),
+            group_routing: None,
             direct_dns: DirectDnsSettings::default(),
             vpn_gate: crate::vpngate::VpnGateSettings::default(),
             chain_exit: None,
@@ -880,6 +893,9 @@ impl Profile {
         normalize_geo_direct_countries(&self.geo_direct_countries)?;
         normalize_bypass_domains(&self.bypass_domains)?;
         self.routing.normalized()?;
+        if let Some(plan) = self.group_routing.as_deref() {
+            plan.validate()?;
+        }
         self.direct_dns.validate()?;
         self.warp_dns.validate()?;
         if self.frontends.tunnel {
@@ -974,6 +990,7 @@ impl Profile {
         self.geo_direct_countries.clear();
         self.bypass_domains.clear();
         self.routing = RoutingSettings::default();
+        self.group_routing = None;
         self.direct_dns = DirectDnsSettings::default();
         self.vpn_gate = crate::vpngate::VpnGateSettings::default();
         self.chain_exit = None;
@@ -984,10 +1001,13 @@ impl Profile {
         !self.geo_direct_countries.is_empty()
             || !self.bypass_domains.is_empty()
             || self.routing.has_direct_domains()
+            || self.active_groups().is_some_and(|p| p.has_direct(true))
     }
 
     pub fn needs_domain_routing(&self) -> bool {
-        self.has_domain_direct_rules() || self.routing.has_domain_rules()
+        self.has_domain_direct_rules()
+            || self.routing.has_domain_rules()
+            || self.active_groups().is_some()
     }
 
     pub fn canonicalize_geo_direct(&mut self) -> Result<(), ConfigError> {
@@ -1819,6 +1839,10 @@ pub enum ConfigError {
     RoutingLimit,
     #[error("ROUTING_UPGRADE_REQUIRED")]
     RoutingUpgradeRequired,
+    #[error("GROUP_ROUTING_INVALID")]
+    InvalidGroupRouting,
+    #[error("GROUP_ROUTING_CHANGED")]
+    GroupRoutingChanged,
     #[error("initial identity operation is invalid")]
     InvalidInitialIdentityOperation,
     #[error("no more than 256 bypass domains are allowed")]

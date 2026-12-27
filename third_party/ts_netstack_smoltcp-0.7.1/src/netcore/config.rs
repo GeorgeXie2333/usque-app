@@ -154,6 +154,8 @@ pub struct Config {
     /// When absent, [`Config::tcp_buffer_size`] is used for both directions
     /// with no explicit per-stack budget, preserving upstream behavior.
     pub tcp_buffer_policy: Option<TcpBufferPolicy>,
+    /// Optional aggregate cap in addition to this stack's bounded policy.
+    pub tcp_buffer_pool: Option<super::TcpBufferPool>,
 
     /// Optional shared diagnostics observer for TCP buffer allocation.
     pub tcp_buffer_metrics: Option<TcpBufferMetrics>,
@@ -184,6 +186,7 @@ impl Default for Config {
 
             tcp_buffer_size: 1024 * 16,
             tcp_buffer_policy: None,
+            tcp_buffer_pool: None,
             tcp_buffer_metrics: None,
             tcp_nagle_enabled: true,
             tcp_listener_budgeted: false,

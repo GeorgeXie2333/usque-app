@@ -78,6 +78,47 @@ pub(crate) struct FinalDohResolver {
     inner: Arc<EncryptedResolver>,
 }
 impl FinalDohResolver {
+    pub(crate) fn for_verified_families(self: &Arc<Self>, v4: bool, v6: bool) -> Option<Arc<Self>> {
+        let inner = &self.inner;
+        let mut settings = inner.settings.clone();
+        // A pool warmed on another family cannot be shared. Dynamic
+        // bootstrap cannot prove a family up front. Keep it closed until
+        // both families have been verified.
+        settings
+            .bootstrap_ips
+            .retain(|a| if a.is_ipv4() { v4 } else { v6 });
+        if settings.bootstrap_ips.is_empty() {
+            return None;
+        }
+        if settings.bootstrap_ips == inner.settings.bootstrap_ips {
+            return Some(Arc::clone(self));
+        }
+        let DnsConnector::Final {
+            dialer,
+            budget,
+            candidate_limit,
+            ..
+        } = &inner.connector
+        else {
+            return None;
+        };
+        Some(Arc::new(Self {
+            inner: EncryptedResolver::new(
+                settings,
+                inner.protector.clone(),
+                inner.quality.clone(),
+                &inner.lifetime,
+                (*inner.tls).clone(),
+                DnsConnector::Final {
+                    dialer: dialer.clone(),
+                    budget: budget.clone(),
+                    bootstrap: None,
+                    candidate_limit: *candidate_limit,
+                },
+            ),
+        }))
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "WARP bootstrap adds the existing tunnel resolver to the encrypted DNS dependencies"

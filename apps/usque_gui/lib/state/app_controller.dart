@@ -146,6 +146,133 @@ class AppController extends ChangeNotifier {
   int _chainLibraryRevision = 0;
   int get chainLibraryRevision => _chainLibraryRevision;
 
+  bool get supportsGroups =>
+      _engine is GroupRoutingClient && engineCapabilities?.groupRouting == true;
+
+  // A bound-service lease keeps Android's dormant runtime alive independently
+  // of UI navigation. No connection intent or connected status is minted here.
+  AsyncCallback? _standbyOwner;
+  Timer? _standbyRefresh;
+  Timer? _standbyExpiry;
+  bool _standbyOpen = false;
+  bool _standbyRunning = false;
+  bool _standbyDirty = false;
+
+  bool get _standbyAllowed =>
+      !_disposed &&
+      !_clearing &&
+      _exitCleanup == null &&
+      _profilesLoaded &&
+      _initialStatusLoaded &&
+      onboardingComplete &&
+      supportsGroups &&
+      engineCapabilities?.groupPreconnect == true &&
+      activeProfile.groupRouting?.enabled == true &&
+      activeProfile.groupRouting?.preconnect == true &&
+      identityState(activeProfileId) == ProfileIdentityState.ready &&
+      !_userDisconnectedThisSession &&
+      snapshot.phase == ConnectionPhase.disconnected &&
+      !needsDisconnectCleanup &&
+      !hasPendingConnectionStart &&
+      _observationVisible;
+
+  Future<void> _stopStandby({required bool release}) async {
+    _standbyRefresh?.cancel();
+    _standbyExpiry?.cancel();
+    final owner = _standbyOwner;
+    final hadTicket = _standbyOpen;
+    _standbyOwner = null;
+    _standbyOpen = false;
+    if (release && hadTicket && !_disposed && !_clearing) {
+      try {
+        await groupCommand(const {'op': 'release'});
+      } on Object {
+        // The service also expires abandoned tickets on its own.
+      }
+    }
+    await releaseControlOperation(owner);
+  }
+
+  Future<void> _maintainStandby() async {
+    if (_standbyRunning) {
+      _standbyDirty = true;
+      return;
+    }
+    _standbyRunning = true;
+    _standbyRefresh?.cancel();
+    try {
+      if (!_standbyAllowed) {
+        // A pending start needs the same owner until native promotion.
+        if (!hasPendingConnectionStart && !snapshot.isTransitional) {
+          await _stopStandby(release: !snapshot.isConnected);
+        }
+        return;
+      }
+      _standbyOwner ??= await acquireControlOperation();
+      if (!_standbyAllowed) {
+        _standbyDirty = true;
+        return;
+      }
+      _standbyOpen = true;
+      final answer = await groupCommand({
+        'op': 'prepare',
+        'account': activeProfileId,
+        'revision': activeProfile.groupRouting!.revision,
+      });
+      if (answer['prepared'] != true && !hasPendingConnectionStart) {
+        await _stopStandby(release: true);
+      }
+    } on Object {
+      await _stopStandby(release: !hasPendingConnectionStart);
+    } finally {
+      _standbyRunning = false;
+      if (_standbyDirty) {
+        _standbyDirty = false;
+        if (!_disposed) unawaited(_maintainStandby());
+      } else if (_standbyAllowed) {
+        _standbyRefresh = Timer(
+          const Duration(seconds: 25),
+          () => unawaited(_maintainStandby()),
+        );
+      }
+    }
+  }
+
+  Future<Map<String, Object?>> groupCommand(
+    Map<String, Object?> request,
+  ) async {
+    final engine = _engine;
+    if (!supportsGroups || _clearing || _disposed) {
+      throw const EngineException('MRS_UNAVAILABLE', 'Rules unavailable.');
+    }
+    final generation = _dataGeneration;
+    final result = await (engine as GroupRoutingClient).groupRoutingCommand(
+      request,
+    );
+    if (_clearing || _disposed || generation != _dataGeneration) {
+      throw const EngineException('MRS_UNAVAILABLE', 'Rules unavailable.');
+    }
+    if (result['error'] case final String code) {
+      throw EngineException(code, 'Rule operation failed.');
+    }
+    return result;
+  }
+
+  Future<bool> saveGroups(GroupRoutingPlan next) async {
+    if (!supportsGroups ||
+        next.enabled && engineCapabilities?.groupRuntime != true ||
+        next.preconnect && engineCapabilities?.groupPreconnect != true ||
+        (activeProfile.groupRouting?.revision ?? 0) != next.revision) {
+      return false;
+    }
+    return saveNetwork(
+      activeProfile.copyWith(
+        groupRouting: next.copyWith(revision: next.revision + 1),
+      ),
+      changedFields: const ['group_routing'],
+    );
+  }
+
   Future<ChainProfileResult> chainProfile(Map<String, Object?> request) async {
     final engine = _engine;
     if (engine is ChainProfileClient) {
@@ -575,6 +702,45 @@ class AppController extends ChangeNotifier {
   // Older builds also set exit_region_notice_seen after a manual selection.
   // That flag cannot confirm that the Smart disclosure was presented.
   static const _regionNoticeKey = 'exit_region_smart_notice_seen';
+  static const _correctedKey = 'geo_direct_correction_v32_seen';
+  List<String> _correctedRegions = const [];
+  List<String> get correctedRegions => _correctedRegions;
+
+  Future<void> _checkRegionMigration() async {
+    const affected = {'PT', 'HM', 'SB', 'ST'};
+    if (!supportsGroups ||
+        _correctedRegions.isNotEmpty ||
+        _preferences?.getBool(_correctedKey) == true ||
+        !activeProfile.geoDirectCountries.any(affected.contains)) {
+      return;
+    }
+    try {
+      final result = await groupCommand(const {'op': 'migration'});
+      final regions = (result['regions'] as List? ?? const [])
+          .whereType<String>()
+          .where(affected.contains)
+          .where(activeProfile.geoDirectCountries.contains)
+          .toSet();
+      if (regions.isNotEmpty && !_disposed && !_clearing) {
+        _correctedRegions = List.unmodifiable(regions);
+        _notifyListeners();
+      }
+    } on Object {
+      // This read never changes policy or blocks unattended connection.
+    }
+  }
+
+  Future<void> dismissRegionCorrection() async {
+    _correctedRegions = const [];
+    _notifyListeners();
+    try {
+      await _writePreference(
+        (preferences) => preferences.setBool(_correctedKey, true),
+      );
+    } on Object {
+      // The notice can be displayed again after a preference write failure.
+    }
+  }
 
   /// Smart countries whose WARP exit was verified, newest first. Local UI
   /// history only: cleared with app data and never exported.
@@ -709,6 +875,7 @@ class AppController extends ChangeNotifier {
   bool _uiVisible = true;
   int _uiObservationGeneration = 0;
   bool get uiVisible => _uiVisible;
+  bool get routingStatusVisible => _uiVisible && _observationVisible;
   int _observationGeneration = 0;
   int _snapshotReconnectAttempt = 0;
   int _snapshotSubscriptionGeneration = 0;
@@ -1061,6 +1228,10 @@ class AppController extends ChangeNotifier {
     }
     _lostObservationIntent = null;
     _snapshot = value;
+    if (_standbyOpen &&
+        (value.isConnected || value.phase == ConnectionPhase.error)) {
+      unawaited(_stopStandby(release: !value.isConnected));
+    }
     if (previous.phase != ConnectionPhase.disconnected ||
         previous.pendingCleanup) {
       _recheckIdleTunnelSupport();
@@ -1643,6 +1814,7 @@ class AppController extends ChangeNotifier {
         return;
       }
       final needsCapabilities =
+          activeProfile.groupRouting?.enabled == true ||
           activeProfile.dataPlane == DataPlaneMode.l4Proxy ||
           activeProfile.tlsFingerprint != TlsFingerprint.defaultProfile ||
           activeProfile.vpnGate.enabled ||
@@ -1665,6 +1837,8 @@ class AppController extends ChangeNotifier {
           await connectOrDisconnect(background: true);
         }
       }
+      unawaited(_maintainStandby());
+      unawaited(_checkRegionMigration());
     } on Object {
       if (!_disposed && generation == _bootstrapGeneration) {
         _scheduleBootstrapRetry();
@@ -2460,6 +2634,7 @@ class AppController extends ChangeNotifier {
     await _run(
       () async {
         _userDisconnectedThisSession = true;
+        unawaited(_stopStandby(release: false));
         stop.dispatch();
         await _acceptConnectionReply(stop, await _engine.disconnect());
         if (stop.intent != _connectionIntent) return;
@@ -3433,6 +3608,7 @@ class AppController extends ChangeNotifier {
   Future<bool> clearAllData() async {
     if (_clearing || _disposed) return false;
     _clearing = true;
+    unawaited(_stopStandby(release: false));
     _unexpectedDisconnect = false;
     _lostObservationIntent = null;
     _pendingConnection = null;
@@ -3536,6 +3712,7 @@ class AppController extends ChangeNotifier {
           _adsWork = null;
           adsRulesBusy = false;
           adsRulesFailed = false;
+          _correctedRegions = const [];
           _profilesLoaded = false;
           _profileLoadWork = null;
           profileIdentitiesLoading = false;
@@ -4592,8 +4769,18 @@ class AppController extends ChangeNotifier {
     // closed admission. No prepared save may enter the queue after its drain.
     if (!profileWritesAllowed) return false;
     final replacedChain = activeProfile.chainExit;
+    final wasPreparing =
+        activeProfile.groupRouting?.preconnect == true &&
+        activeProfile.groupRouting?.enabled == true;
     final saved = await networkSettings.save(updated, fields);
     if (saved && !_disposed && generation == _dataGeneration) {
+      if (!wasPreparing &&
+          fields.contains('group_routing') &&
+          updated.groupRouting?.enabled == true &&
+          updated.groupRouting?.preconnect == true) {
+        _userDisconnectedThisSession = false;
+      }
+      unawaited(_maintainStandby());
       if (fields.contains('chain_exit')) {
         unawaited(_rememberChain(replacedChain, updated.chainExit));
       }
@@ -4668,6 +4855,7 @@ class AppController extends ChangeNotifier {
   }
 
   void _refreshSubscriptionsAfterMutation(bool committed) {
+    if (committed && !_disposed) unawaited(_maintainStandby());
     if (committed && !_disposed && endpointSubscriptions.supported) {
       unawaited(endpointSubscriptions.refresh(force: true));
     }
@@ -4736,6 +4924,17 @@ class AppController extends ChangeNotifier {
   void setObservationVisible(bool visible) {
     if (_disposed || visible == _observationVisible) return;
     _observationVisible = visible;
+    _standbyExpiry?.cancel();
+    if (!visible && defaultTargetPlatform == TargetPlatform.android) {
+      _standbyRefresh?.cancel();
+      if (_standbyOpen || _standbyRunning) {
+        _standbyExpiry = Timer(const Duration(seconds: 30), () {
+          if (!_observationVisible && !hasPendingConnectionStart) {
+            unawaited(_stopStandby(release: true));
+          }
+        });
+      }
+    }
     _syncScenarioVisibility();
     _observationGeneration++;
     _snapshotRevision++;
@@ -4962,6 +5161,8 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _standbyRefresh?.cancel();
+    _standbyExpiry?.cancel();
     _pendingConnection = null;
     settingsNavigationRequests.dispose();
     _adsTimer?.cancel();

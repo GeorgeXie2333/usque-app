@@ -557,7 +557,8 @@ internal class VpnControlClient(
                 if (passive) result else creatingResult(result),
                 passive = passive,
             )
-        postDelayed(25_000L, "sub-$id") {
+        val isGroupRequest = runCatching { JSONObject(json).optString("action") == "group_routing" }.getOrDefault(false)
+        postDelayed(if (isGroupRequest) 60_000L else 25_000L, "sub-$id") {
             pendingEndpointSubscriptions.remove(id)?.let { request ->
                 val inactive = passive && !request.sent
                 if (inactive && uiVisible && endpoint == null && !bindings.createsService) {

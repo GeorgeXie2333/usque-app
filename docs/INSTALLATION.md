@@ -49,6 +49,11 @@ The newer app saves the migrated configuration on first launch. v0.3.1 or older
 cannot read a schema-26 configuration, v0.3.3 or older cannot read schema 27,
 v0.3.4 or older cannot read schema 28, v0.3.5 or older cannot read schema 29 or 30, and
 v0.4.0 or older cannot read schema 31.
+Development builds with [group exits](GROUP_ROUTING.md) use schema 32.
+Engines limited to schema 31 cannot open the new file. Keep a secure backup
+of the old settings and credentials. The first migration keeps a separate
+`.json.before-groups.bak` alongside the original recovery backup.
+It does not enable groups, Fake-IP, preconnection or online subscriptions.
 Windows recovery journal version 6 (used since v0.3.2) cannot be read by v0.3.1 or older,
 and version 7 (used since v0.3.6-beta.1, including v0.4.0) cannot be read by v0.3.5 or older. Windows rejects installer downgrades, and there is no reverse
 migration.
@@ -390,8 +395,9 @@ Open **Settings → Connection & protection → Open Always-on VPN settings**. E
 both **Always-on VPN** and **Block connections without VPN**.
 
 If the VPN process dies, Home withdraws the old connection status. Android
-can restart a previously authorized session when the account and permissions
-are still valid. Recovery takes time and depends on the system. A manual
+can restart a previously authorized session when the account, group policy
+and permissions are still valid. [Split routing](GROUP_ROUTING.md) rechecks
+each path after restart. Recovery takes time and depends on the system. A manual
 disconnect revokes that recovery request. **Clear all data** leaves Android's
 VPN settings in place, so blocking can continue until you set up Usque and
 connect again or change those settings.

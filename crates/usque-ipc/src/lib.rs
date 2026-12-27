@@ -97,6 +97,9 @@ redact_local_message!(agent_v1;
     DirectEgressLease,
 );
 redact_local_message!(v1;
+    GroupRoutingSettings,
+    GroupRoutingRequest,
+    GroupRoutingResponse,
     TunnelHostRequest,
     TunnelHostResponse,
     SetPerAppRuntimeRequest,
@@ -752,6 +755,63 @@ mod tests {
         let encoded = encode_frame(&request).unwrap();
         let decoded: ControlRequest = decode_frame(encoded).unwrap();
         assert_eq!(decoded, request);
+    }
+
+    #[test]
+    fn grouped_routing_matches_the_independent_go_wire_fixture() {
+        // go run crates/usque-ipc/tests/fixtures/group_routing.go
+        let request = v1::ControlRequest {
+            payload: Some(v1::control_request::Payload::GroupRouting(
+                v1::GroupRoutingRequest {
+                    command_json: r#"{"op":"status"}"#.into(),
+                },
+            )),
+            ..Default::default()
+        };
+        assert_eq!(
+            request.encode_to_vec(),
+            b"\xfa\x03\x11\x0a\x0f{\"op\":\"status\"}"
+        );
+        let response = v1::ControlResponse {
+            payload: Some(v1::control_response::Payload::GroupRouting(
+                v1::GroupRoutingResponse {
+                    metadata_json: r#"{"groups":[]}"#.into(),
+                },
+            )),
+            ..Default::default()
+        };
+        assert_eq!(
+            response.encode_to_vec(),
+            b"\xa2\x02\x0f\x0a\x0d{\"groups\":[]}"
+        );
+        let profile = v1::Profile {
+            group_routing: Some(v1::GroupRoutingSettings {
+                policy_json: "{}".into(),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(profile.encode_to_vec(), b"\x82\x02\x04\x0a\x02{}");
+        let flags = v1::Capabilities {
+            group_routing: true,
+            group_runtime: true,
+            group_preconnect: true,
+            ..Default::default()
+        };
+        assert_eq!(flags.encode_to_vec(), [0xd8, 4, 1, 0xe0, 4, 1, 0xe8, 4, 1]);
+        assert!(!v1::Capabilities::decode(&[][..]).unwrap().group_routing);
+        assert!(
+            v1::Profile::decode(&[][..])
+                .unwrap()
+                .group_routing
+                .is_none()
+        );
+        let private = v1::GroupRoutingRequest {
+            command_json: "https://hidden.invalid/path?key=redact".into(),
+        };
+        assert!(!format!("{private:?}").contains("hidden"));
+        let decoded: v1::GroupRoutingRequest =
+            decode_frame(encode_frame(&private).unwrap()).unwrap();
+        assert_eq!(decoded, private);
     }
 
     #[test]

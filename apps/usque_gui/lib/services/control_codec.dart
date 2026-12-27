@@ -166,6 +166,13 @@ class ControlCodec {
     writer.enumeration(19, profile.dataPlane.index + 1);
     writer.boolean(21, profile.disableQuic);
     if (profile.warpIpv4Only) writer.boolean(31, true);
+    if (profile.groupRouting case final plan?) {
+      writer.message(
+        32,
+        (ControlPayloadWriter()..string(1, jsonEncode(plan.toMap())))
+            .takeBytes(),
+      );
+    }
     if (profile.chainExit case final chain?) {
       writer.message(22, _encodeChain(chain));
     }
@@ -242,6 +249,7 @@ class ControlCodec {
       Map<String, Object?>? scenario;
       Map<String, Object?>? endpointSubscription;
       Map<String, Object?>? tunnelHost;
+      Map<String, Object?>? groupRouting;
       ProtonVpnResult? protonVpn;
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
@@ -252,9 +260,9 @@ class ControlCodec {
       var emptyAck = false;
       while (!reader.isDone) {
         final field = reader.field();
-        // ControlResponse.oneof uses consecutive fields through tunnel_host.
+        // ControlResponse.oneof uses consecutive fields through group_routing.
         // Only a reset needs to reject an unknown future payload as well.
-        if (field.number >= 10 && (requireEmptyAck || field.number <= 35)) {
+        if (field.number >= 10 && (requireEmptyAck || field.number <= 36)) {
           payloadCount++;
         }
         if (requireEmptyAck && field.number == 1 && requestId != null) {
@@ -313,6 +321,8 @@ class ControlCodec {
             perAppStatus = _decodeDesktopPerAppStatus(reader.message(field));
           case 35:
             tunnelHost = _decodeChainJson(reader.message(field));
+          case 36:
+            groupRouting = _decodeChainJson(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -365,6 +375,7 @@ class ControlCodec {
         scenario: scenario,
         endpointSubscription: endpointSubscription,
         tunnelHost: tunnelHost,
+        groupRouting: groupRouting,
         protonVpn: protonVpn,
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
@@ -536,6 +547,7 @@ class ControlResponse {
     this.scenario,
     this.endpointSubscription,
     this.tunnelHost,
+    this.groupRouting,
     this.protonVpn,
     this.initialIdentityState,
     this.sensitiveClipboard,
@@ -560,6 +572,7 @@ class ControlResponse {
   final Map<String, Object?>? scenario;
   final Map<String, Object?>? endpointSubscription;
   final Map<String, Object?>? tunnelHost;
+  final Map<String, Object?>? groupRouting;
   final ProtonVpnResult? protonVpn;
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;
@@ -1250,6 +1263,7 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
   final geoDirectCountries = <String>[];
   final bypassDomains = <String>[];
   var routing = const RoutingSettings();
+  GroupRoutingPlan? groupRouting;
   var directDns = defaults.directDns;
   var warpDns = defaults.warpDns;
 
@@ -1406,6 +1420,13 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
         disableQuic = reader.varint(field) != 0;
       case 31:
         warpIpv4Only = reader.varint(field) != 0;
+      case 32:
+        if (groupRouting != null) {
+          throw const FormatException('Duplicate routing plan');
+        }
+        groupRouting = GroupRoutingPlan.fromMap(
+          _decodeChainJson(reader.message(field)),
+        );
       default:
         reader.skip(field);
     }
@@ -1456,6 +1477,7 @@ UsqueProfile _decodeProfile(_ProtoReader reader) {
     geoDirectCountries: List<String>.unmodifiable(geoDirectCountries),
     bypassDomains: List<String>.unmodifiable(bypassDomains),
     routing: routing,
+    groupRouting: groupRouting,
     proxy: proxy,
     frontends: frontends,
     directDns: directDns,
@@ -2255,6 +2277,9 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
       chainOpenvpnMultiEndpoint = false;
   var customBypass = false;
   var routingRules = false;
+  var groupRouting = false;
+  var groupRuntime = false;
+  var groupPreconnect = false;
   var liveAdsRules = false;
   var automaticEndpoints = false;
   var endpointPresets = false;
@@ -2344,6 +2369,12 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         vpnGateEpochRequests = reader.varint(field) != 0;
       case 74:
         vpnGateCountry = reader.varint(field) != 0;
+      case 75:
+        groupRouting = reader.varint(field) != 0;
+      case 76:
+        groupRuntime = reader.varint(field) != 0;
+      case 77:
+        groupPreconnect = reader.varint(field) != 0;
       case 47:
         liveAdsRules = reader.varint(field) != 0;
       case 48:
@@ -2459,6 +2490,9 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     chainProxyEncryptedDns: chainProxyEncryptedDns,
     customBypass: customBypass,
     routingRules: routingRules,
+    groupRouting: groupRouting,
+    groupRuntime: groupRuntime,
+    groupPreconnect: groupPreconnect,
     liveAdsRules: liveAdsRules,
     automaticEndpoints: automaticEndpoints,
     endpointPresets: endpointPresets,

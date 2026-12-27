@@ -145,6 +145,84 @@ async fn start_supervisor(
 }
 
 #[tokio::test]
+async fn initial_empty_home_directory_retries_only_for_the_shared_ingress_and_cancels() {
+    use usque_core::group_routing::{Exit, Plan};
+    let dir = tempfile::tempdir().unwrap();
+    for grouped in [false, true] {
+        let key = usque_core::MasqueKeyPair::generate();
+        let mut identity = MasqueTlsIdentity::new(
+            key.private_sec1_der().unwrap(),
+            &key.public_spki_der().unwrap(),
+            "172.16.0.2".parse().unwrap(),
+            "2001:db8::2".parse().unwrap(),
+        )
+        .unwrap();
+        let mut profile = Exit::Country {
+            country: "SG".into(),
+        }
+        .path_profile(&Profile::default())
+        .unwrap();
+        if grouped {
+            profile.group_routing = Some(Box::new(Plan {
+                enabled: true,
+                ..Default::default()
+            }));
+        }
+        identity
+            .bind_exit_region(&profile, dir.path(), None)
+            .unwrap();
+        let telemetry = ConnectionTelemetry::default();
+        telemetry.enable_continuous_connection();
+        let network = Network(watch::channel(snapshot(1, Availability::Unknown)).0);
+        let mut runtime = ManagedTunnelRuntime::start_with_telemetry(
+            &profile,
+            identity,
+            Arc::new(network),
+            None,
+            telemetry.clone(),
+        )
+        .await
+        .unwrap();
+        let mut health = runtime.health.clone();
+        if grouped {
+            // Force a second and third round without waiting for the full
+            // NoNodes backoff. An accidental terminal failure closes the watch.
+            for round in 1..=3 {
+                let state = timeout(
+                    Duration::from_secs(4),
+                    health.wait_for(|value| {
+                        matches!(value, RuntimeHealth::Connecting{attempt,..} if *attempt >= round)
+                            || matches!(value, RuntimeHealth::Failed { .. })
+                    }),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .clone();
+                assert!(matches!(state, RuntimeHealth::Connecting { .. }));
+                assert!(!runtime.cancellation.is_cancelled());
+                assert!(runtime.failure.borrow().is_none());
+                telemetry.request_recovery();
+            }
+        } else {
+            let failed = timeout(
+                Duration::from_secs(4),
+                health.wait_for(|value| matches!(value, RuntimeHealth::Failed { .. })),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(matches!(&*failed, RuntimeHealth::Failed { failure, .. }
+                if failure.code == TransportFailureCode::RegionNoAvailableNodes));
+        }
+        timeout(Duration::from_secs(2), runtime.shutdown())
+            .await
+            .unwrap();
+        assert!(runtime.cancellation.is_cancelled());
+    }
+}
+
+#[tokio::test]
 async fn established_smart_survives_empty_directory_until_disconnect() {
     let monitor = Network(watch::channel(snapshot(1, Availability::Unknown)).0);
     let cancel = CancellationToken::new();
@@ -210,6 +288,46 @@ async fn smart_backoff_drains_warp_and_wakes_on_new_physical_path() {
     assert_eq!(tokio::join!(wait, change).0, Some(true));
     assert!(before.elapsed() < Duration::from_secs(3));
     drop(packets);
+}
+
+#[test]
+fn failed_initial_home_round_cannot_stop_verified_siblings_or_downgrade_security() {
+    use crate::exit_region::RegionError;
+    use usque_core::group_routing::{Exit, Plan};
+    let mut home = Exit::Country {
+        country: "SG".into(),
+    }
+    .path_profile(&Profile::default())
+    .unwrap();
+    let retry = |profile: &Profile, e: TransportError| {
+        reconnect::retry_group_home(profile, &e, &e.failure(None, None))
+    };
+    assert!(!retry(&home, RegionError::HelperUnavailable.into()));
+    home.group_routing = Some(Box::new(Plan::default()));
+    assert!(!retry(&home, RegionError::HelperUnavailable.into()));
+    home.group_routing.as_mut().unwrap().enabled = true;
+    for reason in [
+        RegionError::NoNodes,
+        RegionError::Timeout,
+        RegionError::HelperUnavailable,
+        RegionError::WrongCountry,
+        RegionError::DirectoryUnavailable,
+    ] {
+        assert!(retry(&home, reason.into()));
+    }
+    for fatal in [
+        RegionError::MissingHelper.into(),
+        RegionError::Cleanup.into(),
+        TransportError::Http3ConnectRejected(401),
+        TransportError::Http3ConnectRejected(403),
+        TransportError::SocketProtection("denied".into()),
+        TransportError::EndpointPinMismatch,
+        TransportError::InvalidIdentity,
+    ] {
+        assert!(!retry(&home, fatal));
+    }
+    home.exit_region = None;
+    assert!(!retry(&home, RegionError::HelperUnavailable.into()));
 }
 
 #[test]

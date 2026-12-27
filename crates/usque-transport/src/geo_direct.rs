@@ -94,6 +94,13 @@ pub struct GeoDirectPolicy {
     networks: Arc<[usque_core::config::IpNet]>,
     domains: Arc<[String]>,
     routing: Arc<LiveRouting>,
+    pub(crate) group_root: Option<Arc<Path>>,
+    retired_aliases: Option<Arc<usque_core::group_routing::RetiredAliases>>,
+    pub(crate) group_router: Option<Arc<crate::group_routing::Router>>,
+    // Shared by the home and child packet stacks, including replacement
+    // sessions. The pool itself owns no rules, sockets or account data.
+    pub(crate) group_buffers: Option<ts_netstack_smoltcp::netcore::TcpBufferPool>,
+    pub(crate) group_streams: Option<Arc<crate::l4::BufferBudget>>,
     frozen_routing: Option<Arc<RoutingSnapshot>>,
     ads_enabled: bool,
     ads: Arc<crate::live_ads::LiveAds>,
@@ -117,6 +124,11 @@ impl GeoDirectPolicy {
             networks: Arc::default(),
             domains: Arc::default(),
             routing: Default::default(),
+            group_root: None,
+            retired_aliases: None,
+            group_router: None,
+            group_buffers: None,
+            group_streams: None,
             frozen_routing: None,
             ads_enabled: false,
             ads: Arc::default(),
@@ -137,11 +149,14 @@ impl GeoDirectPolicy {
         countries: impl IntoIterator<Item = CountryCode>,
     ) -> Result<Self, GeoError> {
         let countries = countries.into_iter().collect::<Vec<_>>();
-        if countries.is_empty() {
-            return Ok(Self::disabled());
-        }
-        let classifier = GeoClassifier::load_for_session(cache_dir, &countries)?;
-        Ok(Self::new(classifier, countries))
+        let mut policy = if countries.is_empty() {
+            Self::disabled()
+        } else {
+            let classifier = GeoClassifier::load_for_session(cache_dir.as_ref(), &countries)?;
+            Self::new(classifier, countries)
+        };
+        policy.group_root = Some(Arc::from(cache_dir.as_ref()));
+        Ok(policy)
     }
 
     /// Creates a policy from an injected Geo matcher.
@@ -165,6 +180,11 @@ impl GeoDirectPolicy {
             networks: Arc::default(),
             domains: Arc::default(),
             routing: Default::default(),
+            group_root: None,
+            retired_aliases: None,
+            group_router: None,
+            group_buffers: None,
+            group_streams: None,
             frozen_routing: None,
             ads_enabled: false,
             ads: Arc::default(),
@@ -185,7 +205,29 @@ impl GeoDirectPolicy {
         self.networks = profile.split_exclusions.clone().into();
         // A builder creates an independent policy even when called on a clone
         // of an active runtime. Only explicit prepare/publish changes readers.
-        self.routing = Arc::new(LiveRouting::new(RoutingSnapshot::new(&profile.routing, 1)?));
+        let snapshot = self.compile_routing(profile, 1)?;
+        self.retired_aliases = self
+            .group_root
+            .as_deref()
+            .filter(|_| snapshot.groups.is_none())
+            .and_then(usque_core::group_routing::RetiredAliases::load)
+            .map(Arc::new);
+        self.group_buffers = snapshot.groups.as_ref().map(|_| {
+            let (high, all) = crate::netstack::tcp_buffer_budgets();
+            ts_netstack_smoltcp::netcore::TcpBufferPool::new(high, all)
+        });
+        self.group_streams = snapshot.groups.as_ref().map(|_| {
+            Arc::new(crate::l4::BufferBudget::new(
+                crate::l4::Limits::platform().buffers,
+                Arc::default(),
+                Arc::default(),
+            ))
+        });
+        self.group_router = snapshot
+            .groups
+            .as_ref()
+            .map(|_| Arc::new(crate::group_routing::Router::new(profile)));
+        self.routing = Arc::new(LiveRouting::new(snapshot));
         self.frozen_routing = None;
         self.ads_enabled = profile.routing.ads_enabled;
         Ok(self)
@@ -198,7 +240,7 @@ impl GeoDirectPolicy {
         frozen
     }
 
-    fn routing_snapshot(&self) -> Arc<RoutingSnapshot> {
+    pub(crate) fn routing_snapshot(&self) -> Arc<RoutingSnapshot> {
         self.frozen_routing
             .clone()
             .unwrap_or_else(|| self.routing.snapshot())
@@ -226,7 +268,8 @@ impl GeoDirectPolicy {
             return false;
         };
         let snapshot = self.routing_snapshot();
-        !self.mesh_inbound
+        self.group_router.is_none()
+            && !self.mesh_inbound
             && !self.has_direct_routes()
             && rules == snapshot.settings.rules
             && rules
@@ -253,17 +296,42 @@ impl GeoDirectPolicy {
         self.routing.with_current(revision, operation)
     }
 
+    fn compile_routing(
+        &self,
+        profile: &usque_core::Profile,
+        revision: u64,
+    ) -> Result<RoutingSnapshot, usque_core::ConfigError> {
+        let mut next = RoutingSnapshot::new(&profile.routing, revision)?;
+        if let Some(plan) = profile.active_groups() {
+            let compiled = usque_core::group_routing::CompiledRules::load(
+                plan,
+                self.group_root
+                    .as_deref()
+                    .ok_or(usque_core::ConfigError::InvalidGroupRouting)?,
+            )
+            .map_err(|_| usque_core::ConfigError::InvalidGroupRouting)?;
+            next.groups = Some(Arc::new(compiled));
+        }
+        Ok(next)
+    }
+
     pub fn prepare_routing_update(
         &self,
         profile: &usque_core::Profile,
     ) -> Result<PreparedRoutingUpdate, usque_core::ConfigError> {
         let current = self.routing.snapshot();
         let base_revision = current.revision;
-        let next = Arc::new(RoutingSnapshot::new(
-            &profile.routing,
+        let plan = current.groups.as_ref().map(|rules| rules.plan.as_ref());
+        if plan.is_some() != profile.active_groups().is_some() {
+            return Err(usque_core::ConfigError::InvalidGroupRouting);
+        }
+        let next = Arc::new(self.compile_routing(
+            profile,
             base_revision.checked_add(1).unwrap_or(base_revision),
         )?);
-        let changes_rules = next.settings.rules != current.settings.rules;
+        let changes_rules = next.settings.rules != current.settings.rules
+            || plan != profile.active_groups()
+            || (plan.is_some() && next.settings.ads_enabled != current.settings.ads_enabled);
         let next = if changes_rules { next } else { current };
         let mut candidate = self.clone();
         candidate.frozen_routing = Some(next.clone());
@@ -284,7 +352,13 @@ impl GeoDirectPolicy {
         if !Arc::ptr_eq(&self.routing, &prepared.owner) {
             return Err(RoutingUpdateError::OwnerChanged);
         }
-        self.routing.publish(prepared.base_revision, prepared.next)
+        if let Some(router) = self.group_router.as_ref() {
+            router.publish(self, || {
+                self.routing.publish(prepared.base_revision, prepared.next)
+            })
+        } else {
+            self.routing.publish(prepared.base_revision, prepared.next)
+        }
     }
 
     pub fn with_ads(mut self, cache_dir: &Path) -> Self {
@@ -317,12 +391,20 @@ impl GeoDirectPolicy {
     }
 
     pub fn needs_direct_dns(&self) -> bool {
-        !self.countries.is_empty()
+        self.routing_snapshot()
+            .groups
+            .as_ref()
+            .is_some_and(|g| g.plan.has_direct(true))
+            || !self.countries.is_empty()
             || !self.domains.is_empty()
             || self.routing_snapshot().has_direct_domains()
     }
     pub fn has_direct_routes(&self) -> bool {
-        self.allow_lan
+        self.routing_snapshot()
+            .groups
+            .as_ref()
+            .is_some_and(|g| g.plan.has_direct(false))
+            || self.allow_lan
             || !self.countries.is_empty()
             || !self.networks.is_empty()
             || !self.domains.is_empty()
@@ -351,6 +433,11 @@ impl GeoDirectPolicy {
             || self.mesh_inbound && usque_core::config::is_mesh_device_ip(ip.to_canonical())
     }
     pub(crate) fn custom_ip(&self, ip: IpAddr) -> Option<GeoRoute> {
+        if let Some(retired) = &self.retired_aliases
+            && crate::group_routing::alias_index(ip).is_some_and(|id| retired.contains(id))
+        {
+            return Some(GeoRoute::Reject);
+        }
         let rule = self.routing_snapshot().ip_action(ip).map(Into::into);
         if rule != Some(GeoRoute::Reject) && self.requires_tunnel(ip) {
             return Some(GeoRoute::Tunnel);
@@ -731,6 +818,12 @@ where
     let policy = &frozen;
     let (target, port, resolver) = destination;
     let (direct_failure, rejected) = failures;
+    if let Some(router) = &policy.group_router {
+        return router
+            .connect(policy, protector, counters, target, port)
+            .await
+            .map_err(|_| rejected());
+    }
     if target.route(policy) == GeoRoute::Reject {
         return Err(rejected());
     }

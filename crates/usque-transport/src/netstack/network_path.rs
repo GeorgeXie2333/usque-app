@@ -79,7 +79,6 @@ impl ActiveNetworkPath {
             .active = false;
     }
 
-    #[cfg(any(feature = "wireguard", test))]
     pub(crate) fn generation(&self, physical: Option<u64>) -> Option<u64> {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
         (state.active && state.physical == physical).then_some(state.epoch)

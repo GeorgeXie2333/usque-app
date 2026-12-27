@@ -186,7 +186,31 @@ impl ControlService {
         let sub_store = self.endpoint_subscriptions.store().clone();
         let commit = tokio::task::spawn_blocking(move || {
             store.update(|latest| {
+                let prior_groups = latest.network.group_routing.clone();
                 let mut merged = merge_patch(latest, &edit)?;
+                if edit.changed_fields.iter().any(|f| f == "group_routing")
+                    && let Some(plan) = merged.group_routing.as_deref()
+                {
+                    if plan.enabled {
+                        usque_core::group_routing::CompiledRules::load(plan, &gate_cache)
+                            .map_err(|err| StoreError::NetworkSettings(err.to_string()))?;
+                    }
+                    for exit in plan.added_dependencies(prior_groups.as_deref()) {
+                        let path = exit.path_profile(&merged)?;
+                        if let Some(node) = &path.vpn_gate.selection {
+                            usque_core::vpngate::CatalogueStore::new(&gate_cache)
+                                .pin(node)
+                                .map_err(|err| StoreError::NetworkSettings(err.to_string()))?;
+                        }
+                        ControlService::validate_chain_selection_at(
+                            &chain_parent,
+                            &gate_cache,
+                            &path,
+                            chain_cipher.as_deref(),
+                        )
+                        .map_err(|err| StoreError::NetworkSettings(err.to_string()))?;
+                    }
+                }
                 // Validate the committed combination, including fields omitted
                 // by old clients, while holding the configuration transaction.
                 ControlService::validate_chain_selection_at(
@@ -220,6 +244,7 @@ impl ControlService {
         let (next, stored) = match commit {
             Ok(result) => result,
             Err(StoreError::CommitUncertain(_)) => {
+                self.retire_prepared_exits().await;
                 let store = self.store.clone();
                 let observed = tokio::task::spawn_blocking(move || store.load()).await;
                 let mut state = self.settings.lock().await;
@@ -249,6 +274,7 @@ impl ControlService {
             .hydrate(&usque_core::config::Account::default_account());
         *config = next;
         drop(config);
+        self.retire_prepared_exits().await;
 
         let stable = runtime.as_ref().is_some_and(|(_, _, health)| {
             matches!(health, usque_transport::RuntimeHealth::Connected { .. })

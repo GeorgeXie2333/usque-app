@@ -35,8 +35,9 @@ impl L4Metrics {
 pub(crate) struct BufferBudget {
     permits: Arc<Semaphore>,
     progress_headroom: usize,
-    pub(super) waiters: Mutex<Vec<Weak<BudgetWaiter>>>,
-    pub(super) waiter_count: AtomicUsize,
+    pub(super) waiters: Arc<Mutex<Vec<Weak<BudgetWaiter>>>>,
+    pub(super) waiter_count: Arc<AtomicUsize>,
+    siblings: Arc<Mutex<Vec<Weak<BufferBudget>>>>,
     pub(super) pool: Mutex<Weak<super::pool::ReceivePool>>,
     pub(crate) wake: Arc<Notify>,
     pub(crate) metrics: Arc<L4Metrics>,
@@ -47,11 +48,49 @@ impl BufferBudget {
         Self {
             permits: Arc::new(Semaphore::new(bytes)),
             progress_headroom: (bytes / 8).min(16 << 20),
-            waiters: Mutex::default(),
-            waiter_count: AtomicUsize::new(0),
+            waiters: Arc::default(),
+            waiter_count: Arc::default(),
+            siblings: Arc::default(),
             pool: Mutex::default(),
             metrics,
             wake,
+        }
+    }
+
+    /// Share capacity and wakeups across a routing session, keeping receive
+    /// caches, metrics and teardown private to each client.
+    pub(crate) fn for_path(shared: Option<&Arc<Self>>, metrics: Arc<L4Metrics>) -> Arc<Self> {
+        let Some(parent) = shared else {
+            return Arc::new(Self::new(
+                super::Limits::platform().buffers,
+                metrics,
+                Arc::default(),
+            ));
+        };
+        let child = Arc::new(Self {
+            permits: parent.permits.clone(),
+            progress_headroom: parent.progress_headroom,
+            waiters: parent.waiters.clone(),
+            waiter_count: parent.waiter_count.clone(),
+            siblings: parent.siblings.clone(),
+            pool: Mutex::default(),
+            metrics,
+            wake: Arc::default(),
+        });
+        let mut siblings = parent.siblings.lock().unwrap_or_else(|e| e.into_inner());
+        siblings.retain(|peer| peer.strong_count() > 0);
+        siblings.push(Arc::downgrade(&child));
+        child
+    }
+
+    fn trim_pool(&self) {
+        let pool = self
+            .pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade();
+        if let Some(pool) = pool {
+            pool.trim();
         }
     }
 
@@ -72,13 +111,23 @@ impl BufferBudget {
         let mut permit = match self.permits.clone().try_acquire_many_owned(count) {
             Ok(permit) => permit,
             Err(_) => {
-                let pool = self
-                    .pool
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .upgrade();
-                if let Some(pool) = pool {
-                    pool.trim();
+                self.trim_pool();
+                if self.permits.available_permits() < count as usize {
+                    let peers: Vec<_> = self
+                        .siblings
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .filter_map(Weak::upgrade)
+                        .collect();
+                    for peer in peers {
+                        if !Arc::ptr_eq(self, &peer) {
+                            peer.trim_pool();
+                        }
+                        if self.permits.available_permits() >= count as usize {
+                            break;
+                        }
+                    }
                 }
                 self.permits.clone().try_acquire_many_owned(count).ok()?
             }
@@ -429,6 +478,27 @@ impl Drop for L4Stream {
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+
+    #[test]
+    fn sibling_clients_share_credit_but_not_receive_pools_or_close() {
+        let parent = Arc::new(BufferBudget::new(1024, Arc::default(), Arc::default()));
+        let a = BufferBudget::for_path(Some(&parent), Arc::default());
+        let b = BufferBudget::for_path(Some(&parent), Arc::default());
+        let held = a.reserve(950).unwrap();
+        assert!(b.reserve(75).is_none());
+        assert_eq!(parent.available(), 74);
+        let wake = Arc::new(Notify::new());
+        let waiter = BudgetWaiter::new(&b, Some(wake.clone()));
+        waiter.arm(None);
+        drop(held);
+        assert!(!waiter.disarm());
+        assert_eq!(parent.available(), 1024);
+        let first = crate::l4::pool::ReceivePool::shared(&a);
+        let other = crate::l4::pool::ReceivePool::shared(&b);
+        assert!(!Arc::ptr_eq(&first, &other));
+        first.close();
+        assert!(b.reserve(1024).is_some());
+    }
 
     #[test]
     fn retained_packet_quotes_cannot_consume_data_progress_headroom() {

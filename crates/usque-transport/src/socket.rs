@@ -240,7 +240,12 @@ impl DirectEgressLease {
         Poll::Ready(())
     }
 
-    fn with_generation(mut self, generation: u64) -> Self {
+    #[cfg(windows)]
+    pub(crate) fn is_issued_for(&self, generation: u64) -> bool {
+        self.generation == Some(generation) && self.resource.is_some() && self.issued_for_generation
+    }
+
+    pub(crate) fn with_generation(mut self, generation: u64) -> Self {
         self.issued_for_generation &= self.generation == Some(generation);
         self.generation = Some(generation);
         self

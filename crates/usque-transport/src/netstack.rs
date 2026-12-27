@@ -207,10 +207,6 @@ impl TrafficCounters {
 }
 
 pub(crate) struct PacketStack {
-    #[cfg_attr(
-        not(feature = "wireguard"),
-        expect(dead_code, reason = "path-bound Proton probes require WireGuard")
-    )]
     pub(crate) network_path: ActiveNetworkPath,
     pub(crate) frontend_admission: Arc<crate::tcp::FrontendAdmission>,
     pub(crate) warp_dns: Option<Arc<crate::encrypted_dns::FinalDohResolver>>,
@@ -253,7 +249,8 @@ impl PacketStack {
             &cancellation,
         )?;
         let (assigned_ipv4, assigned_ipv6) = assigned_addresses;
-        let (config, tcp_buffer_metrics) = proxy_netstack_config(profile);
+        let (mut config, tcp_buffer_metrics) = proxy_netstack_config(profile);
+        config.tcp_buffer_pool.clone_from(&geo_policy.group_buffers);
         let (stack, pipe) = bounded_piped(config);
         let channel = stack.command_channel();
         let stack_task = stack.spawn_tokio();
@@ -605,7 +602,7 @@ pub(crate) fn bounded_piped_with_capacity(
     (Netstack::new(device, config), remote_pipe)
 }
 
-const fn tcp_buffer_budgets() -> (usize, usize) {
+pub(crate) const fn tcp_buffer_budgets() -> (usize, usize) {
     #[cfg(all(target_os = "android", target_pointer_width = "32"))]
     {
         (32 * 1024 * 1024, 48 * 1024 * 1024)
@@ -751,6 +748,11 @@ impl ManagedTunnelSender {
 }
 
 impl ManagedTunnelMonitor {
+    pub(crate) fn with_traffic(mut self, counters: Arc<TrafficCounters>) -> Self {
+        self.counters = counters;
+        self
+    }
+
     pub(crate) fn join_on_shutdown(&self) -> bool {
         self.telemetry.join_on_shutdown
     }
@@ -2766,17 +2768,19 @@ async fn run_initial_transport_supervisor(
     let mut attempt = 0u32;
     let mut schedule =
         reconnect::ReconnectSchedule::new(context.protector.as_ref(), context.profile.ip_policy);
+    let mut delay = Duration::ZERO;
     while connected.is_none() {
-        let delay = if attempt == 0 {
-            Duration::ZERO
-        } else {
-            usque_core::recovery::RETRY_INTERVAL
-        };
         let resumed = tokio::select! {
             biased;
             _ = context.cancellation.cancelled() => None,
             _ = context.telemetry.recovery_requested() => Some(true),
-            result = schedule.wait(delay, &mut packet_io, &context.cancellation) => result,
+            result = async {
+                if context.profile.active_region().is_some() {
+                    schedule.wait_smart(delay, &mut packet_io, &context.cancellation).await
+                } else {
+                    schedule.wait(delay, &mut packet_io, &context.cancellation).await
+                }
+            } => result,
         };
         if resumed.is_none() {
             return;
@@ -2833,13 +2837,33 @@ async fn run_initial_transport_supervisor(
         match result {
             Some(Ok(value)) => connected = Some(value),
             Some(Err(error)) => {
-                let failure = error.failure(None, None);
+                let mut failure = error.failure(None, None);
                 tracing::debug!(
                     attempt,
                     transport_failure = failure.code.as_str(),
                     "MASQUE initial dial failed"
                 );
-                if context.profile.active_region().is_some()
+                if reconnect::retry_group_home(&context.profile, &error, &failure) {
+                    // No exit is admitted by this retry. A different group can
+                    // already be carrying traffic on a verified session.
+                    delay = reconnect::smart_delay(attempt, failure.code);
+                    failure.retryable = true;
+                    failure.fallback_allowed = false;
+                    if let Some(check) = context
+                        .identity
+                        .region
+                        .as_deref()
+                        .and_then(crate::exit_region::RegionRoute::check)
+                    {
+                        check.retry_round();
+                    }
+                    context.telemetry.recovery_progress(|status| {
+                        status.trigger = failure.code.as_str();
+                        status.round = attempt.saturating_add(1);
+                        status.last_failure = failure.code.as_str();
+                        status.retry_at_unix_ms = reconnect::retry_at(delay);
+                    });
+                } else if context.profile.active_region().is_some()
                     || RecoveryDecision::for_intent(context.profile.transport, &failure)
                         != RecoveryDecision::Retry
                 {
@@ -2855,12 +2879,14 @@ async fn run_initial_transport_supervisor(
                         .phase(ConnectionEventType::Failed, Some(failure));
                     report_failure(&context.cancellation, &context.failure_tx, message);
                     return;
+                } else {
+                    delay = usque_core::recovery::RETRY_INTERVAL;
                 }
                 context.telemetry.record(
                     ConnectionEventType::ReconnectScheduled,
                     Some(failure.stage),
                     ConnectionEventPath::new(failure.transport, failure.address_family),
-                    Some(usque_core::recovery::RETRY_INTERVAL),
+                    Some(delay),
                     Some(failure),
                 );
             }
@@ -3094,7 +3120,9 @@ async fn run_transport_supervisor(
             }
             ActiveOutcome::Reconnect(mut failure) => {
                 control_tx.send_replace(PeerNetworkState::default());
-                let smart = profile.active_region().is_some_and(|s| s.automatic());
+                let smart = profile
+                    .active_region()
+                    .is_some_and(|s| s.automatic() || profile.active_groups().is_some());
                 let trigger = failure.code.as_str();
                 let mut attempt = 0u32;
                 loop {

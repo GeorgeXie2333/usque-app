@@ -21,6 +21,9 @@ fn main() {
     config.field_attribute(".usque.v1.SensitiveClipboardValue.utf8", "#[serde(skip)]");
     for field in [
         ".usque.v1.TunnelHostRequest.command_json",
+        ".usque.v1.GroupRoutingRequest.command_json",
+        ".usque.v1.GroupRoutingSettings.policy_json",
+        ".usque.v1.GroupRoutingResponse.metadata_json",
         ".usque.v1.TunnelHostRequest.tunnel_token",
         ".usque.v1.TunnelHostRequest.api_token",
         ".usque.v1.TunnelHostResponse.metadata_json",
@@ -60,6 +63,9 @@ fn main() {
         config.field_attribute(field, "#[serde(skip)]");
     }
     config.skip_debug([
+        ".usque.v1.GroupRoutingSettings",
+        ".usque.v1.GroupRoutingRequest",
+        ".usque.v1.GroupRoutingResponse",
         ".usque.v1.TunnelHostRequest",
         ".usque.v1.TunnelHostResponse",
         ".usque.v1.SensitiveClipboardValue",

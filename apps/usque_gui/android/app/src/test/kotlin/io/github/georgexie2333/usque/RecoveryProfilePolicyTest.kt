@@ -28,6 +28,40 @@ class RecoveryProfilePolicyTest {
         JSONObject().put("active_profile_id", "account").put("profiles", JSONArray().put(target))
 
     @Test
+    fun systemStartRequiresStoredVpnAndCurrentPermission() {
+        val vpn = """{"frontends":{"tunnel":true}}"""
+        val proxy = """{"mode":"vpn","frontends":{"tunnel":false}}"""
+        assertTrue(RecoveryProfilePolicy.permitsStart(vpn, true) { true })
+        assertFalse(RecoveryProfilePolicy.permitsStart(vpn, true) { false })
+        assertFalse(RecoveryProfilePolicy.permitsStart(vpn, false) { false })
+        assertFalse(RecoveryProfilePolicy.permitsStart(vpn, true) { error("no permission information") })
+        assertFalse(RecoveryProfilePolicy.permitsStart(proxy, true) { true })
+        assertTrue(RecoveryProfilePolicy.permitsStart(proxy, false) { error("unneeded") })
+        assertFalse(RecoveryProfilePolicy.permitsStart("{", true) { true })
+    }
+
+    @Test
+    fun automaticRestartCannotReapplyStaleGroupsOrRuleOrder() {
+        fun grouped(plan: String) = profile().put("group_routing", JSONObject(plan))
+        val approved = grouped("""{"revision":4,"domains":["A","B"],"enabled":true}""")
+        val same = grouped("""{"enabled":true,"revision":4,"domains":["A","B"]}""")
+        assertTrue(RecoveryProfilePolicy.canRestart(approved, catalog(same)))
+        val shared = catalog(profile()).put("shared_network_profile", same)
+        assertTrue(RecoveryProfilePolicy.canRestart(approved, shared))
+        for (changed in listOf(
+            profile(),
+            grouped("""{"revision":5,"domains":["A","B"],"enabled":true}"""),
+            grouped("""{"revision":4,"domains":["B","A"],"enabled":true}"""),
+            grouped("""{"revision":4,"domains":["A","B"],"enabled":false}"""),
+            profile().put("group_routing", "bad"),
+        )) {
+            assertFalse(RecoveryProfilePolicy.canRestart(approved, catalog(changed)))
+            assertFalse(RecoveryProfilePolicy.canRestart(changed, catalog(approved)))
+            assertNull(RecoveryProfilePolicy.retained(approved.toString(), changed.toString()))
+        }
+    }
+
+    @Test
     fun oldRegionAndRevokedMeshCannotRestartEvenBeforeRecoveryWrite() {
         val japan = profile("JP")
         val canada = profile("CA")

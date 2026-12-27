@@ -47,8 +47,8 @@ impl GeoSiteSet {
             .ok_or_else(|| GeoError::EmptyGeoSite(country.clone()))
     }
 
-    /// Extracts every requested country from one protobuf decode. Each country
-    /// is the union of `xx`, `geolocation-xx`, `category-xx`, and `tld-xx`.
+    /// Extract only reviewed geographic categories from the global catalog.
+    /// Two-letter tags can also name a brand or a service category.
     pub fn from_v2ray_dat_many(
         bytes: &[u8],
         countries: &[CountryCode],
@@ -204,15 +204,22 @@ impl GeoSiteSet {
     }
 }
 
+pub(crate) fn region_categories(country: &CountryCode) -> &'static [&'static str] {
+    // V2Fly DLC. Keep this an explicit mapping. In particular category-pt is
+    // about trackers, and hm, sb and st are services, not jurisdictions.
+    match country.as_str() {
+        "CN" => &["cn", "geolocation-cn", "category-cn", "tld-cn"],
+        "IR" => &["category-ir"],
+        "RU" => &["category-ru", "tld-ru"],
+        "TM" => &["category-tm"],
+        _ => &[],
+    }
+}
+
 fn entry_matches_country(entry: &str, country: &CountryCode) -> bool {
-    let entry = entry.trim();
-    entry.eq_ignore_ascii_case(country.as_str())
-        || entry.split_once('-').is_some_and(|(prefix, code)| {
-            code.eq_ignore_ascii_case(country.as_str())
-                && ["geolocation", "category", "tld"]
-                    .iter()
-                    .any(|name| prefix.eq_ignore_ascii_case(name))
-        })
+    region_categories(country)
+        .iter()
+        .any(|category| entry.trim().eq_ignore_ascii_case(category))
 }
 
 fn normalize_host(host: &str) -> Option<String> {
@@ -249,6 +256,37 @@ mod tests {
 
     fn cn() -> CountryCode {
         CountryCode::parse("CN").unwrap()
+    }
+
+    #[test]
+    fn service_names_cannot_authorize_region_direct() {
+        for (code, tag, expected) in [
+            ("PT", "category-pt", false),
+            ("HM", "HM", false),
+            ("SB", "sb", false),
+            ("ST", "st", false),
+            ("US", "us", false),
+            ("IR", "category-ir", true),
+            ("RU", "TLD-RU", true),
+            ("TM", "category-tm", true),
+        ] {
+            let country = CountryCode::parse(code).unwrap();
+            let list = GeoSiteList {
+                entry: vec![GeoSite {
+                    country_code: tag.into(),
+                    domain: vec![Domain {
+                        r#type: DOMAIN_DOMAIN,
+                        value: "shared.test".into(),
+                    }],
+                }],
+            };
+            assert_eq!(GeoSiteSet::has_country(&list, &country), expected);
+            assert_eq!(
+                GeoSiteSet::from_v2ray_dat(&list.encode_to_vec(), &country)
+                    .is_ok_and(|set| set.contains("shared.test")),
+                expected
+            );
+        }
     }
 
     #[test]

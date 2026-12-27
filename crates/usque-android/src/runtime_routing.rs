@@ -45,7 +45,7 @@ pub(crate) fn apply<R: RoutingRuntime>(
 }
 
 pub(crate) fn attachment_rules_match(current: &Profile, next: &Profile) -> bool {
-    current.routing.rules == next.routing.rules
+    current.routing.rules == next.routing.rules && current.group_routing == next.group_routing
 }
 
 pub(crate) fn record_rejection(snapshot: &mut crate::NativeSnapshot) {

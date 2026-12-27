@@ -235,6 +235,9 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "endpoint_subscription_probe": engine_ready(),
             "endpoint_subscription_connected_tun_probe": engine_ready(),
             "routing_rules": engine_ready(),
+            "group_routing": engine_ready(),
+            "group_runtime": engine_ready(),
+            "group_preconnect": true,
             "live_ads_rules": engine_ready(),
             "chain_openvpn_multi_endpoint": engine_ready(),
             "application_quic_blocking": engine_ready(),
@@ -403,7 +406,32 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeSta
             environment,
             profile_json,
             warp_secret,
-            proxy_password,
+            Some(proxy_password),
+            geo_cache_dir,
+            vpn_service,
+        )
+    })
+}
+
+/// Separate from nativeStartProxy so a profile field can never turn a
+/// listener start into a dormant success or bypass listener authentication.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativePrepareExits<
+    'local,
+>(
+    mut environment: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    profile_json: JString<'local>,
+    warp_secret: JByteArray<'local>,
+    geo_cache_dir: JString<'local>,
+    vpn_service: JObject<'local>,
+) -> jint {
+    with_jni_code(&mut environment, |environment| {
+        native_start_proxy(
+            environment,
+            profile_json,
+            warp_secret,
+            None,
             geo_cache_dir,
             vpn_service,
         )
@@ -414,7 +442,7 @@ fn native_start_proxy<'local>(
     environment: &mut Env<'local>,
     profile_json: JString<'local>,
     warp_secret: JByteArray<'local>,
-    proxy_password: JByteArray<'local>,
+    proxy_password: Option<JByteArray<'local>>,
     geo_cache_dir: JString<'local>,
     vpn_service: JObject<'local>,
 ) -> jint {
@@ -429,17 +457,26 @@ fn native_start_proxy<'local>(
         Ok(value) => Zeroizing::new(value),
         Err(_) => return INVALID_WARP_SECRET,
     };
+    let prepare_only = proxy_password.is_none();
     let profile = match parse_android_profile(&profile_json) {
-        Ok(profile) if !profile.frontends.tunnel || profile.chain_enabled() => profile,
+        Ok(profile) if prepare_only && profile.active_groups().is_some_and(|g| g.preconnect) => {
+            profile
+        }
+        Ok(profile) if !prepare_only && (!profile.frontends.tunnel || profile.chain_enabled()) => {
+            profile
+        }
         _ => return START_INVALID_PROFILE,
     };
-    let proxy_password = match environment.convert_byte_array(&proxy_password) {
-        Ok(value) => Zeroizing::new(value),
-        Err(_) => return START_INVALID_PROFILE,
-    };
-    let profile = match attach_android_proxy_password(profile, proxy_password) {
-        Ok(profile) => profile,
-        Err(code) => return code,
+    let profile = if let Some(password) = proxy_password {
+        let Ok(password) = environment.convert_byte_array(&password) else {
+            return START_INVALID_PROFILE;
+        };
+        match attach_android_proxy_password(profile, Zeroizing::new(password)) {
+            Ok(profile) => profile,
+            Err(code) => return code,
+        }
+    } else {
+        profile
     };
     let geo_cache_dir = match geo_cache_dir.try_to_string(environment) {
         Ok(path) if PathBuf::from(&path).is_absolute() => PathBuf::from(path),
@@ -478,7 +515,10 @@ fn native_start_proxy<'local>(
         AndroidSocketRoutePolicy::Proxy
     };
     start_proxy_engine(
-        StartMode::requested(&profile_json),
+        StartMode {
+            prepare_only,
+            ..StartMode::requested(&profile_json)
+        },
         profile,
         identity,
         geo_cache_dir,
@@ -539,7 +579,23 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeSto
     _class: JClass<'local>,
 ) -> jboolean {
     with_jni_env(&mut environment, |_| {
-        if stop_engine_confirmed() {
+        if stop_engine_confirmed(false) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeStopForActivation<
+    'local,
+>(
+    mut environment: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jboolean {
+    with_jni_env(&mut environment, |_| {
+        if stop_engine_confirmed(true) {
             JNI_TRUE
         } else {
             JNI_FALSE
@@ -1182,6 +1238,7 @@ fn native_apply_profile_command(
 }
 
 mod endpoint_subscriptions;
+mod group_routing;
 mod network_settings;
 mod scenarios;
 mod vpngate;
@@ -1542,6 +1599,27 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeSce
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeGroupRouting<
+    'local,
+>(
+    mut environment: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    config_path: JString<'local>,
+    request_json: JString<'local>,
+) -> jstring {
+    with_jni_env(&mut environment, |env| {
+        let response = config_path
+            .try_to_string(env)
+            .ok()
+            .zip(request_json.try_to_string(env).ok())
+            .and_then(|(path, request)| group_routing::command(&path, &request).ok());
+        response
+            .and_then(|value| env.new_string(value).ok())
+            .map_or(std::ptr::null_mut(), |s| s.into_raw())
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeNetworkSettings<
     'local,
 >(
@@ -1678,6 +1756,8 @@ struct AndroidProfile {
     bypass_domains: Vec<String>,
     #[serde(default)]
     routing: Option<usque_core::RoutingSettings>,
+    #[serde(default)]
+    group_routing: Option<Box<usque_core::group_routing::Plan>>,
     #[serde(default)]
     direct_dns: AndroidDirectDns,
     #[serde(default)]
@@ -1907,6 +1987,7 @@ fn android_profile_to_core(source: AndroidProfile) -> Result<Profile, String> {
         geo_direct_countries: source.geo_direct_countries,
         bypass_domains: source.bypass_domains,
         routing: source.routing.unwrap_or_default(),
+        group_routing: source.group_routing,
         direct_dns,
         warp_dns,
         subscription_endpoint: None,
@@ -2095,6 +2176,7 @@ fn validate_android_routing_client(
 ) -> Result<(), String> {
     if !profile.bypass_cidrs.is_empty()
         || !profile.bypass_domains.is_empty()
+        || profile.group_routing != config.network.group_routing
         || profile.routing.is_none()
             && config.network.routing != usque_core::RoutingSettings::default()
     {
@@ -2353,6 +2435,9 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
                         return Err("chain_exit capability is required".into());
                     }
                     let mut network = SharedNetworkSettings::from_profile(active);
+                    if network.group_routing != config.network.group_routing {
+                        return Err("ROUTING_UPGRADE_REQUIRED".into());
+                    }
                     network
                         .routing
                         .migrate_direct(&mut network.split_exclusions, &mut network.bypass_domains);
@@ -2798,6 +2883,7 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
         }
         if clear_all_data {
             let dir = store.path().parent().ok_or("Invalid storage path")?;
+            group_routing::library().clear();
             usque_core::chain_exit::store::clear_library(dir)
                 .map_err(|_| "Chain profile cleanup failed")?;
             endpoint_subscriptions::cancel_all_and_clear(dir)?;
@@ -2877,6 +2963,7 @@ fn android_profile_catalog(config: &AppConfig) -> serde_json::Value {
     // the rules once and rehydrate only the profile a caller intends to use.
     let mut account_network = config.network.clone();
     account_network.routing = Default::default();
+    account_network.group_routing = None;
     serde_json::json!({
         "initial_identity_operation": config.initial_identity_operation,
         "shared_network_profile": android_profile_value(&config.network.hydrate(&usque_core::config::Account::default_account()), None, false),
@@ -2891,6 +2978,7 @@ fn android_profile_catalog(config: &AppConfig) -> serde_json::Value {
                     account.managed_endpoint_ips.is_some(),
                 );
                 value.as_object_mut().expect("profile object").remove("routing");
+                value.as_object_mut().expect("profile object").remove("group_routing");
                 if let Some(pair) = &account.managed_endpoint_ips {
                     value["registered_endpoint_ipv4"] = serde_json::json!(pair.ipv4.to_string());
                     value["registered_endpoint_ipv6"] = serde_json::json!(pair.ipv6.to_string());
@@ -3024,6 +3112,7 @@ fn android_profile_fields(
         "private_network": profile.private_network,
         "mesh_inbound": profile.mesh_inbound,
         "exit_region": profile.exit_region,
+        "group_routing": profile.group_routing,
         "allow_lan": profile.allow_lan,
         "auto_connect": profile.auto_connect,
         "bypass_cidrs": profile
@@ -4311,6 +4400,8 @@ mod tun_reads;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 struct StartMode {
+    #[serde(skip)]
+    prepare_only: bool,
     continuous: bool,
     /// The exit already worked in this connection.
     recovering: bool,
@@ -4408,10 +4499,17 @@ fn start_proxy_engine(
 }
 
 fn stop_engine() {
-    let _ = stop_engine_confirmed();
+    let _ = stop_engine_confirmed(false);
 }
 
-fn stop_engine_confirmed() -> bool {
+fn stop_engine_confirmed(keep_preparation: bool) -> bool {
+    group_routing::library().cancel_downloads();
+    #[cfg(target_os = "android")]
+    if !keep_preparation {
+        android_runtime::release_prepared();
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = keep_preparation;
     endpoint_subscriptions::signal_cancel();
     // Cancelled downloads return promptly; join them so none outlives the
     // stopped session (their commits are epoch-checked regardless).
@@ -4430,6 +4528,7 @@ fn stop_engine_confirmed() -> bool {
 }
 
 fn cancel_engine() {
+    group_routing::library().cancel_downloads();
     endpoint_subscriptions::signal_cancel();
     vpngate::signal_cancel();
     #[cfg(target_os = "android")]

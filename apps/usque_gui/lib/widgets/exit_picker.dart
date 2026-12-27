@@ -50,39 +50,7 @@ Future<void> showExitPicker(
   VoidCallback? onOpenChainProxy,
 }) async {
   if (!exitPickerAvailable(app.engineCapabilities)) return;
-  final strings = app.strings;
-  final useSheet = MediaQuery.sizeOf(context).width < 600;
-  final Object? pick;
-  if (useSheet) {
-    pick = await showModalBottomSheet<Object>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: true,
-      sheetAnimationStyle: UsqueMotion.reduced(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (_) => _ExitPicker(app: app, inSheet: true),
-    );
-  } else {
-    pick = await showDialog<Object>(
-      context: context,
-      builder: (dialogContext) => UsqueDialog(
-        icon: LucideIcons.mapPin,
-        title: strings.get('region_mode'),
-        width: 540,
-        scrollable: false,
-        content: _ExitPicker(app: app, inSheet: false),
-        actions: [
-          TextButton(
-            key: const ValueKey('exit-picker-close'),
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: Text(strings.get('close')),
-          ),
-        ],
-      ),
-    );
-  }
+  final pick = await _chooseExit(context, app);
   if (!context.mounted) return;
   switch (pick) {
     case final ExitChoice choice:
@@ -100,8 +68,142 @@ Future<void> showExitPicker(
   }
 }
 
+/// A group picker returns a reference without modifying the default exit.
+Future<GroupExit?> pickGroupExit(
+  BuildContext context,
+  AppController app, {
+  GroupExit? current,
+  bool backup = false,
+  bool chainOnly = false,
+  bool immediate = false,
+}) async {
+  final selected = await _chooseExit(
+    context,
+    app,
+    group: true,
+    current: current,
+    backup: backup,
+    chainOnly: chainOnly,
+    immediate: immediate,
+  );
+  if (!context.mounted) return null;
+  if (selected == _Page.region || selected == _Page.chain) {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => selected == _Page.chain
+            ? ChainProxyScreen(controller: app)
+            : ExitRegionScreen(controller: app),
+      ),
+    );
+    return null;
+  }
+  final exit = switch (selected) {
+    final GroupExit target => target,
+    RegionExit(:final region) when region.automatic => GroupExit.country(
+      region.country,
+    ),
+    ChainExit(:final gate?) => GroupExit.gate(gate),
+    ChainExit(:final chain) => GroupExit.chain(chain),
+    _ => null,
+  };
+  if (exit == null || exit == current) return null;
+  final smart = exit.country != null && !app.regionNoticeSeen;
+  final chain =
+      (exit.chain != null || exit.gate != null) && !app.chainNoticeSeen;
+  final messages = [
+    if (exit.kind == GroupExitKind.direct) app.strings.get('gr_direct_warning'),
+    if (current?.country != null &&
+        exit.country == null &&
+        exit.kind != GroupExitKind.reject)
+      app.strings
+          .get('gr_release_country')
+          .replaceAll('{country}', app.strings.countryName(current!.country)),
+    if (chain) app.strings.get('exit_chain_notice'),
+    if (smart) app.strings.get('gr_strict'),
+    if (immediate && app.snapshot.isConnected) app.strings.get('gr_stop'),
+  ];
+  if (messages.isNotEmpty &&
+      !await confirmExitChange(
+        context,
+        app.strings,
+        messages.join('\n\n'),
+        explainSmart: smart,
+        title: app.strings.get('gr_shortcut'),
+        icon: LucideIcons.route,
+      )) {
+    return null;
+  }
+  if (smart) await app.acknowledgeRegionNotice();
+  if (chain) await app.acknowledgeChainNotice();
+  return exit;
+}
+
+Future<Object?> _chooseExit(
+  BuildContext context,
+  AppController app, {
+  bool group = false,
+  GroupExit? current,
+  bool backup = false,
+  bool chainOnly = false,
+  bool immediate = false,
+}) async {
+  Widget picker(bool sheet) => _ExitPicker(
+    app: app,
+    inSheet: sheet,
+    group: group,
+    current: current,
+    backup: backup,
+    chainOnly: chainOnly,
+    immediate: immediate,
+  );
+  final strings = app.strings;
+  final useSheet = MediaQuery.sizeOf(context).width < 600;
+  final Object? pick;
+  if (useSheet) {
+    pick = await showModalBottomSheet<Object>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      sheetAnimationStyle: UsqueMotion.reduced(context)
+          ? AnimationStyle.noAnimation
+          : null,
+      builder: (_) => picker(true),
+    );
+  } else {
+    pick = await showDialog<Object>(
+      context: context,
+      builder: (dialogContext) => UsqueDialog(
+        icon: LucideIcons.mapPin,
+        title: strings.get(group ? 'gr_shortcut' : 'region_mode'),
+        width: 540,
+        scrollable: false,
+        content: picker(false),
+        actions: [
+          TextButton(
+            key: const ValueKey('exit-picker-close'),
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(strings.get('close')),
+          ),
+        ],
+      ),
+    );
+  }
+  return pick;
+}
+
 class _ExitPicker extends StatefulWidget {
-  const _ExitPicker({required this.app, required this.inSheet});
+  const _ExitPicker({
+    required this.app,
+    required this.inSheet,
+    required this.group,
+    required this.current,
+    required this.backup,
+    required this.chainOnly,
+    required this.immediate,
+  });
+  final GroupExit? current;
+  final bool group, backup, chainOnly, immediate;
 
   final AppController app;
   final bool inSheet;
@@ -114,7 +216,24 @@ class _ExitPickerState extends State<_ExitPicker> {
   AppController get app => widget.app;
   late final _sources = ExitRegionSources(app, app.activeProfile.id);
   final _search = TextEditingController();
-  late _Side _side = app.activeProfile.chainEnabled ? _Side.chain : _Side.warp;
+  UsqueProfile get _profile {
+    final base = app.activeProfile;
+    if (!widget.group) return base;
+    final target = widget.current;
+    return base.copyWith(
+      chainExit: target?.chain,
+      clearChainExit: target?.chain == null,
+      vpnGate: target?.gate ?? base.vpnGate.copyWith(enabled: false),
+      exitRegion: target?.country == null
+          ? null
+          : ExitRegionSettings(country: target!.country!),
+      clearExitRegion: target?.country == null,
+    );
+  }
+
+  late _Side _side = widget.chainOnly || _profile.chainEnabled
+      ? _Side.chain
+      : _Side.warp;
 
   /// Saved configurations. Null while the library is being read.
   List<ChainProfileSummary>? _library;
@@ -199,7 +318,7 @@ class _ExitPickerState extends State<_ExitPicker> {
   /// The server ID an account connects to; empty for Automatic.
   String _protonChoice(ChainProfileSummary item) =>
       ChainExit.savedChain(
-        app.activeProfile,
+        _profile,
         item,
         app.rememberedChain(item.id),
       )?.protonServerId ??
@@ -257,7 +376,7 @@ class _ExitPickerState extends State<_ExitPicker> {
         ? null
         : (server) => _pick(
             ChainExit.profile(
-              app.activeProfile,
+              _profile,
               item,
               remembered: app.rememberedChain(item.id),
               protonServer: server,
@@ -285,30 +404,33 @@ class _ExitPickerState extends State<_ExitPicker> {
               ),
             ),
           ),
-        SegmentedButton<_Side>(
-          key: const ValueKey('exit-picker-side'),
-          showSelectedIcon: false,
-          segments: [
-            ButtonSegment(
-              value: _Side.warp,
-              icon: largeText ? null : const Icon(LucideIcons.cloud, size: 18),
-              label: const Text('WARP', key: ValueKey('exit-side-warp')),
-            ),
-            ButtonSegment(
-              value: _Side.chain,
-              icon: largeText ? null : const Icon(LucideIcons.link, size: 18),
-              label: Text(
-                s.chain('title'),
-                key: const ValueKey('exit-side-chain'),
+        if (!widget.chainOnly)
+          SegmentedButton<_Side>(
+            key: const ValueKey('exit-picker-side'),
+            showSelectedIcon: false,
+            segments: [
+              ButtonSegment(
+                value: _Side.warp,
+                icon: largeText
+                    ? null
+                    : const Icon(LucideIcons.cloud, size: 18),
+                label: const Text('WARP', key: ValueKey('exit-side-warp')),
               ),
-            ),
-          ],
-          selected: {_side},
-          onSelectionChanged: (selection) => setState(() {
-            _side = selection.first;
-            _search.clear();
-          }),
-        ),
+              ButtonSegment(
+                value: _Side.chain,
+                icon: largeText ? null : const Icon(LucideIcons.link, size: 18),
+                label: Text(
+                  s.chain('title'),
+                  key: const ValueKey('exit-side-chain'),
+                ),
+              ),
+            ],
+            selected: {_side},
+            onSelectionChanged: (selection) => setState(() {
+              _side = selection.first;
+              _search.clear();
+            }),
+          ),
         Expanded(
           child: ListView(
             // Each side keeps its own scroll position.
@@ -330,7 +452,13 @@ class _ExitPickerState extends State<_ExitPicker> {
                   padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
                   child: Text(
                     s.get(
-                      !app.snapshot.isConnected
+                      widget.group
+                          ? (!widget.immediate
+                                ? 'changes_apply_hint'
+                                : app.snapshot.isConnected
+                                ? 'gr_stop'
+                                : 'region_switch_idle')
+                          : !app.snapshot.isConnected
                           ? 'region_switch_idle'
                           : warp && _regionSupported
                           ? 'region_switch_connected'
@@ -340,6 +468,26 @@ class _ExitPickerState extends State<_ExitPicker> {
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
+                  ),
+                ),
+              if (widget.group && !widget.backup)
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final entry in const [
+                        (GroupExit.home(), 'region_home_default'),
+                        (GroupExit.direct(), 'gr_direct'),
+                        (GroupExit.reject(), 'gr_block'),
+                      ])
+                        ChoiceChip(
+                          label: Text(s.get(entry.$2)),
+                          selected: widget.current == entry.$1,
+                          onSelected: locked ? null : (_) => _pick(entry.$1),
+                        ),
+                    ],
                   ),
                 ),
               ...warp ? _warpRows(s, locked) : _chainRows(s, locked),
@@ -473,7 +621,7 @@ class _ExitPickerState extends State<_ExitPicker> {
   }
 
   List<Widget> _warpRows(AppStrings s, bool locked) {
-    final profile = app.activeProfile;
+    final profile = _profile;
     final mode = exitMode(profile);
     final target = mode == ExitMode.smart ? profile.exitRegion!.country : null;
     final counts = _sources.totals();
@@ -497,19 +645,23 @@ class _ExitPickerState extends State<_ExitPicker> {
       );
     }
 
-    final setUp = profile.exitRegion != null || _sources.setupComplete;
+    final setUp =
+        profile.exitRegion != null ||
+        _sources.setupComplete ||
+        widget.group && counts.isNotEmpty;
     final rows = <Widget>[
       const SizedBox(height: 8),
-      ExitChoiceCard(
-        key: const ValueKey('exit-default'),
-        icon: LucideIcons.globe,
-        title: s.get('region_mode_off'),
-        subtitle: s.get('region_default_hint'),
-        selected: mode == ExitMode.automatic,
-        onTap: locked || mode == ExitMode.automatic
-            ? null
-            : () => _pick(const DefaultExit()),
-      ),
+      if (!widget.group)
+        ExitChoiceCard(
+          key: const ValueKey('exit-default'),
+          icon: LucideIcons.globe,
+          title: s.get('region_mode_off'),
+          subtitle: s.get('region_default_hint'),
+          selected: mode == ExitMode.automatic,
+          onTap: locked || mode == ExitMode.automatic
+              ? null
+              : () => _pick(const DefaultExit()),
+        ),
     ];
     if (!_regionSupported) return rows;
     if (mode == ExitMode.manual) {
@@ -599,7 +751,7 @@ class _ExitPickerState extends State<_ExitPicker> {
   }
 
   List<Widget> _chainRows(AppStrings s, bool locked) {
-    final profile = app.activeProfile;
+    final profile = _profile;
     final chained = exitMode(profile) == ExitMode.chain;
     final library = _library;
     final saved = [
@@ -635,7 +787,7 @@ class _ExitPickerState extends State<_ExitPicker> {
   }
 
   bool _inUse(ChainProfileSummary item) {
-    final profile = app.activeProfile;
+    final profile = _profile;
     final exit = profile.chainExit;
     return exitMode(profile) == ExitMode.chain &&
         exit?.source == item.source &&
@@ -646,7 +798,7 @@ class _ExitPickerState extends State<_ExitPicker> {
   String? _blocked(ChainProfileSummary item) =>
       _sources.protonNeedsLogin.contains(item.id)
       ? app.strings.proton('needs_login')
-      : item.requiresUdp && app.activeProfile.dataPlane == DataPlaneMode.l4Proxy
+      : item.requiresUdp && _profile.dataPlane == DataPlaneMode.l4Proxy
       ? app.strings.chain('requires_connect_ip')
       : item.candidates.length > 1 &&
             app.engineCapabilities?.chainOpenvpnMultiEndpoint != true
@@ -654,7 +806,7 @@ class _ExitPickerState extends State<_ExitPicker> {
       : null;
 
   Widget _savedTile(AppStrings s, ChainProfileSummary item, bool locked) {
-    final profile = app.activeProfile;
+    final profile = _profile;
     final selected = _inUse(item);
     final blocked = _blocked(item);
     final enabled = !locked && blocked == null;
@@ -707,7 +859,7 @@ class _ExitPickerState extends State<_ExitPicker> {
   );
 
   List<Widget> _gateRows(AppStrings s, bool chained, bool locked) {
-    final profile = app.activeProfile;
+    final profile = _profile;
     final gate = profile.vpnGate;
     final active = chained && profile.chainSource == ChainSource.vpnGate;
     final countries = app.engineCapabilities?.vpnGateCountry == true;

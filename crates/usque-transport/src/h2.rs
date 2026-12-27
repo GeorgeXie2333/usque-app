@@ -115,6 +115,20 @@ pub struct MasqueTlsIdentity {
 }
 
 impl MasqueTlsIdentity {
+    pub(crate) fn same_registration(&self, other: &Self) -> bool {
+        use subtle::ConstantTimeEq;
+        self.assigned_ipv4 == other.assigned_ipv4
+            && self.assigned_ipv6 == other.assigned_ipv6
+            && self.provider == other.provider
+            && self.entitlement == other.entitlement
+            && self.endpoint_pin == other.endpoint_pin
+            && bool::from(
+                self.private_key_pkcs8_der
+                    .as_slice()
+                    .ct_eq(other.private_key_pkcs8_der.as_slice()),
+            )
+    }
+
     /// Selects the handshake profile without changing enrollment or peer trust.
     pub fn with_fingerprint(mut self, profile: usque_core::TlsFingerprint) -> Self {
         self.tls_fingerprint = profile;

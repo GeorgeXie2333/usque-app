@@ -23,9 +23,13 @@ impl ControlService {
             .validate()
             .map_err(ControlServiceError::profile_configuration)?;
         let _mutation = self.mutation_lock.lock().await;
-        if !routing_present
-            && self.config.read().await.network.routing != usque_core::RoutingSettings::default()
-        {
+        let incompatible = {
+            let config = self.config.read().await;
+            config.network.group_routing != profile.group_routing
+                || !routing_present
+                    && config.network.routing != usque_core::RoutingSettings::default()
+        };
+        if incompatible {
             return Err(ControlServiceError::configuration(
                 usque_core::ConfigError::RoutingUpgradeRequired,
             ));
@@ -87,9 +91,7 @@ impl ControlService {
             | ReconfigureClass::HotSystemProxy
             | ReconfigureClass::HotVpnGate
             | ReconfigureClass::HotTunnelAttach => {
-                return self
-                    .commit_hot(profile, previous, class, routing_present)
-                    .await;
+                return Box::pin(self.commit_hot(profile, previous, class, routing_present)).await;
             }
             ReconfigureClass::ColdReconnect => {}
         }

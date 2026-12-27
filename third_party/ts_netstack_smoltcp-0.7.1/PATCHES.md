@@ -25,6 +25,13 @@ not shorten TIME_WAIT or report synthetic I/O progress. The local adapter
 uses `ShutdownWrite` for FIN and queues final cleanup when its reader drops.
 This prevents reuse of the socket slot while it can still receive data.
 
+For grouped exits, `Config::tcp_buffer_pool` optionally shares the preferred
+and total TCP byte limits across the stacks in one session. Each socket
+holds its own reservation until cleanup. A failed allocation returns both
+credits, and retiring one stack preserves the reservations of its siblings.
+Per-stack limits and metrics still apply. The default is `None`, so a caller
+that does not opt in keeps the original allocation policy.
+
 The private MASQUE stack can opt into `SetTcpPacketBudget`, a revisioned control
 command that sets separate IPv4/IPv6 TCP IP packet bounds. It validates both
 families before mutation, ignores old revisions and updates existing connected

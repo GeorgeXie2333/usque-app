@@ -28,6 +28,7 @@ mod final_dns;
 pub use exit_region::RegionError;
 mod gate_selection;
 mod geo_direct;
+pub mod group_routing;
 mod h2;
 mod h3;
 mod h3_buffer;

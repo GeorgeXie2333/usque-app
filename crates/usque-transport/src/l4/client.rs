@@ -172,6 +172,7 @@ impl crate::endpoint_race::RaceConnection for Session {
 }
 
 impl L4Client {
+    #[cfg(test)]
     #[expect(
         clippy::too_many_arguments,
         reason = "startup captures one identity, protection, telemetry and cancellation scope"
@@ -193,6 +194,7 @@ impl L4Client {
             telemetry,
             counters,
             parent,
+            None,
             #[cfg(test)]
             super::test_options::TestOptions::default(),
         )
@@ -211,6 +213,7 @@ impl L4Client {
         telemetry: ConnectionTelemetry,
         counters: Arc<TrafficCounters>,
         parent: &CancellationToken,
+        shared: Option<&Arc<BufferBudget>>,
         #[cfg(test)] test_options: super::test_options::TestOptions,
     ) -> Result<Arc<Self>, TransportError> {
         #[cfg(test)]
@@ -229,11 +232,7 @@ impl L4Client {
         let cancellation = parent.child_token();
         let changed = Arc::new(Notify::new());
         let metrics = Arc::new(L4Metrics::default());
-        let budget = Arc::new(BufferBudget::new(
-            limits.buffers,
-            metrics.clone(),
-            Arc::new(Notify::new()),
-        ));
+        let budget = BufferBudget::for_path(shared, metrics.clone());
         let (requests, rx) = mpsc::channel(limits.pending + 80);
         let pool = super::pool::ReceivePool::shared(&budget);
         let path = warp_path(&profile, Transport::Http3, AddressFamily::Ipv4);

@@ -129,6 +129,48 @@ async fn worker(
     idle: Duration,
     mtu: usize,
 ) {
+    if services.geo_policy.group_router.is_some() {
+        let mut relays = crate::group_routing::udp::Relays::new(
+            services.geo_policy.clone(),
+            services.protector.clone(),
+            services.counters.clone(),
+            services.traffic_policy.clone(),
+            idle,
+            services.admission.clone(),
+        );
+        let mut clients = HashMap::<SocketAddr, (NatPacket, Instant)>::new();
+        loop {
+            tokio::select! {
+                _=cancel.cancelled()=>break,
+                _=tokio::time::sleep(idle)=>break,
+                input=packets.recv()=>{
+                    let Some((meta,packet))=input else{break};
+                    let remote=SocketAddr::new(meta.destination,meta.destination_port);
+                    if clients.len()>=64 {clients.retain(|_,(_,used)|used.elapsed()<idle)}
+                    if (clients.len()>=64 && !clients.contains_key(&remote)) ||
+                        !relays.enqueue(TcpTarget::address(remote),packet.slice(meta.transport_offset+8..)) {
+                        rejector.reject(&packet,&meta);
+                    }else{
+                        clients.insert(remote,(meta,Instant::now()));
+                    }
+                }
+                response=relays.rx.recv()=>{
+                    let Some(reply)=response else{break};
+                    let Some(remote)=reply.target.socket_address() else{continue};
+                    let Some((meta,last))=clients.get_mut(&remote) else{continue};
+                    if reply.cancel.is_cancelled() || reply.body.len()+meta.transport_offset+8>mtu {continue}
+                    let wire=super::tun_wire::udp_response(meta,&reply.body);
+                    tokio::select!{
+                        biased;
+                        _=reply.cancel.cancelled()=>continue,
+                        result=replies.send(wire)=>if result.is_err(){break}
+                    }
+                    *last=Instant::now();
+                }
+            }
+        }
+        return;
+    }
     let mut association: Option<Arc<dyn crate::proxy_udp::UdpAssociation>> = None;
     let mut association_reader = None;
     let mut targets: HashMap<SocketAddr, (NatPacket, Instant, GeoRoute)> = HashMap::new();

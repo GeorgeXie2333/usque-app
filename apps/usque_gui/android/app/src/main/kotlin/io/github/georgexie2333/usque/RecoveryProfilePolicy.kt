@@ -5,6 +5,15 @@ import org.json.JSONObject
 /** A confirmed session can survive ordinary settings edits, but a previous
  * exit or a revoked inbound grant cannot authorize a new connection. */
 internal object RecoveryProfilePolicy {
+    fun permitsStart(
+        saved: String,
+        vpnRequired: Boolean,
+        hasPermission: () -> Boolean,
+    ): Boolean =
+        runCatching {
+            if (VpnReconfigure.tunnelFrontendEnabled(saved)) hasPermission() else !vpnRequired
+        }.getOrDefault(false)
+
     fun retained(
         confirmed: String?,
         target: String,
@@ -17,6 +26,7 @@ internal object RecoveryProfilePolicy {
         previous: JSONObject,
         target: JSONObject,
     ): Boolean {
+        if (!NetworkSettingsFields.sameGroupRouting(previous, target)) return false
         val regional = ChainProfileFields.regionEnabled(previous) || ChainProfileFields.regionEnabled(target)
         val inbound = previous.optBoolean("mesh_inbound", false)
         if (!regional && !inbound) return true

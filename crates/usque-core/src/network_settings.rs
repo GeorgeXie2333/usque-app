@@ -46,6 +46,7 @@ macro_rules! network_fields {
             "geo_direct_countries" => geo_direct_countries,
             "bypass_domains" => bypass_domains,
             "routing" => routing,
+            "group_routing" => group_routing,
             "direct_dns" => direct_dns,
             "vpn_gate" => vpn_gate,
             "chain_exit" => chain_exit,
@@ -243,6 +244,17 @@ pub fn merge_patch_with_tier(
         .account(patch.account_id)
         .ok_or(SettingsError::AccountChanged)?;
     let mut profile = config.network.hydrate_for_tier(account, tier);
+    if patch.changed_fields.iter().any(|f| f == "group_routing") {
+        let expected = crate::group_routing::Plan::next_revision(profile.group_routing.as_deref())?;
+        if patch
+            .values
+            .group_routing
+            .as_deref()
+            .is_none_or(|p| p.revision != expected)
+        {
+            return Err(crate::ConfigError::GroupRoutingChanged.into());
+        }
+    }
     if patch.changed_fields.len() > NETWORK_FIELDS.len() {
         return Err(SettingsError::InvalidField);
     }
@@ -705,6 +717,50 @@ mod tests {
             values: config.active_profile().unwrap(),
             changed_fields: fields.iter().map(|value| (*value).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn grouped_routing_uses_shared_cas_and_legacy_writers_cannot_erase_a_plan() {
+        let mut config = AppConfig::default();
+        let old = config.active_profile().unwrap();
+        let mut change = patch(&config, &["group_routing"]);
+        let mut other = patch(&config, &["disable_quic"]);
+        other.values.disable_quic = true;
+        change.values.group_routing = Some(Box::new(crate::group_routing::Plan {
+            enabled: true,
+            preconnect: true,
+            revision: 1,
+            ..Default::default()
+        }));
+        merge_patch(&mut config, &change).unwrap();
+        assert_eq!(config.network.group_routing, change.values.group_routing);
+        assert!(matches!(
+            merge_patch(&mut config, &change),
+            Err(SettingsError::Configuration(
+                crate::ConfigError::GroupRoutingChanged
+            ))
+        ));
+        merge_patch(&mut config, &other).unwrap();
+        assert!(config.network.disable_quic);
+        assert_eq!(config.network.group_routing, change.values.group_routing);
+        assert!(matches!(
+            config.upsert_runtime_profile(old),
+            Err(crate::ConfigError::RoutingUpgradeRequired)
+        ));
+        let second = Uuid::new_v4();
+        config
+            .insert_account(second, "Second".into(), None)
+            .unwrap();
+        config.active_profile_id = Some(second);
+        assert_eq!(
+            config.active_profile().unwrap().group_routing,
+            change.values.group_routing
+        );
+        change.values.group_routing.as_mut().unwrap().revision = 2;
+        assert!(matches!(
+            merge_patch(&mut config, &change),
+            Err(SettingsError::AccountChanged)
+        ));
     }
 
     #[test]

@@ -749,6 +749,7 @@ class _CustomChainEditorState extends State<_CustomChainEditor> {
         (profile.id == _draft.profileId ||
             profile.id == _baseline.profileId ||
             profile.id == _app.activeProfile.chainExit?.profileId ||
+            _app.activeProfile.groupRouting?.usesChain(profile.id) == true ||
             profile.id == _app.snapshot.chainExit.currentProfile?.id)) {
       setState(() => _libraryError = strings.chain('profile_in_use'));
       return;
@@ -827,6 +828,9 @@ class _CustomChainEditorState extends State<_CustomChainEditor> {
       return false;
     }
     if (ids.contains(_app.snapshot.chainExit.currentProfile?.id) ||
+        ids.any(
+          (id) => _app.activeProfile.groupRouting?.usesChain(id) == true,
+        ) ||
         ids.contains(_app.activeProfile.exitRegion?.custom?.profileId)) {
       setState(() => _error = _app.strings.proton('profile_in_use'));
       return false;
@@ -1206,6 +1210,10 @@ class _CustomChainEditorState extends State<_CustomChainEditor> {
                             current: profile.id == current?.id ? marker : null,
                             inUse:
                                 profile.id == _draft.profileId ||
+                                _app.activeProfile.groupRouting?.usesChain(
+                                      profile.id,
+                                    ) ==
+                                    true ||
                                 profile.id == _baseline.profileId ||
                                 profile.id ==
                                     _app.activeProfile.chainExit?.profileId ||

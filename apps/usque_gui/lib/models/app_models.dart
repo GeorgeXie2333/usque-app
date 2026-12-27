@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'chain_exit_models.dart';
 import 'diagnostics_models.dart';
 import 'exit_region.dart';
+import 'group_routing.dart';
 import 'l4_performance.dart';
 import 'routing_settings.dart';
 import 'transport_performance.dart';
@@ -13,6 +14,7 @@ import 'vpngate_models.dart';
 
 export 'chain_exit_models.dart';
 export 'exit_region.dart';
+export 'group_routing.dart';
 export 'l4_performance.dart';
 export 'proton_vpn_models.dart';
 export 'routing_settings.dart';
@@ -1284,6 +1286,7 @@ class UsqueProfile {
     this.geoDirectCountries = const <String>[],
     this.bypassDomains = const <String>[],
     this.routing = const RoutingSettings(),
+    this.groupRouting,
     this.proxy = const ProxySettings(),
     this.frontends = const FrontendSettings.windowsDefault(),
     this.directDns = const DirectDnsSettings(),
@@ -1333,6 +1336,7 @@ class UsqueProfile {
   final List<String> geoDirectCountries;
   final List<String> bypassDomains;
   final RoutingSettings routing;
+  final GroupRoutingPlan? groupRouting;
   final ProxySettings proxy;
   final FrontendSettings frontends;
   final DirectDnsSettings directDns;
@@ -1435,6 +1439,7 @@ class UsqueProfile {
     List<String>? geoDirectCountries,
     List<String>? bypassDomains,
     RoutingSettings? routing,
+    GroupRoutingPlan? groupRouting,
     ProxySettings? proxy,
     FrontendSettings? frontends,
     DirectDnsSettings? directDns,
@@ -1485,6 +1490,7 @@ class UsqueProfile {
       geoDirectCountries: geoDirectCountries ?? this.geoDirectCountries,
       bypassDomains: bypassDomains ?? this.bypassDomains,
       routing: routing ?? this.routing,
+      groupRouting: groupRouting ?? this.groupRouting,
       proxy: proxy ?? this.proxy,
       frontends: nextFrontends,
       directDns: directDns ?? this.directDns,
@@ -1532,6 +1538,7 @@ class UsqueProfile {
       'geo_direct_countries': geoDirectCountries,
       'bypass_domains': bypassDomains,
       'routing': routing.toMap(),
+      if (groupRouting != null) 'group_routing': groupRouting!.toMap(),
       'proxy': proxy.toMap(),
       'frontends': frontends.toMap(),
       'direct_dns': directDns.toMap(),
@@ -1655,6 +1662,9 @@ class UsqueProfile {
       routing: map['routing'] is Map
           ? RoutingSettings.fromMap(map['routing'] as Map)
           : const RoutingSettings(),
+      groupRouting: map['group_routing'] is Map
+          ? GroupRoutingPlan.fromMap(map['group_routing'] as Map)
+          : null,
       proxy: ProxySettings.fromMap(Map<String, Object?>.from(proxy)),
       frontends: migratedFrontends,
       directDns: directDns is Map
@@ -2593,6 +2603,9 @@ class EngineCapabilities {
     this.chainProxyEncryptedDns = false,
     this.customBypass = false,
     this.routingRules = false,
+    this.groupRouting = false,
+    this.groupRuntime = false,
+    this.groupPreconnect = false,
     this.liveAdsRules = false,
     this.automaticEndpoints = false,
     this.endpointPresets = false,
@@ -2655,6 +2668,9 @@ class EngineCapabilities {
     chainProxyEncryptedDns: map['chain_proxy_encrypted_dns'] == true,
     customBypass: map['custom_bypass'] == true,
     routingRules: map['routing_rules'] == true,
+    groupRouting: map['group_routing'] == true,
+    groupRuntime: map['group_runtime'] == true,
+    groupPreconnect: map['group_preconnect'] == true,
     liveAdsRules: map['live_ads_rules'] == true,
     automaticEndpoints: map['automatic_endpoints'] == true,
     endpointPresets: map['endpoint_presets'] == true,
@@ -2724,6 +2740,7 @@ class EngineCapabilities {
   final bool systemProxy;
   final bool customBypass;
   final bool routingRules;
+  final bool groupRouting, groupRuntime, groupPreconnect;
   final bool liveAdsRules;
   final bool automaticEndpoints;
   final bool endpointPresets;
@@ -2822,6 +2839,9 @@ class EngineCapabilities {
           chainProxyEncryptedDns == other.chainProxyEncryptedDns &&
           customBypass == other.customBypass &&
           routingRules == other.routingRules &&
+          groupRouting == other.groupRouting &&
+          groupRuntime == other.groupRuntime &&
+          groupPreconnect == other.groupPreconnect &&
           liveAdsRules == other.liveAdsRules &&
           automaticEndpoints == other.automaticEndpoints &&
           endpointPresets == other.endpointPresets &&
@@ -2889,7 +2909,7 @@ class EngineCapabilities {
       chainSocks5Proxy,
       chainProxyEncryptedDns,
       customBypass,
-      routingRules,
+      Object.hash(routingRules, groupRouting, groupRuntime, groupPreconnect),
       liveAdsRules,
       automaticEndpoints,
       endpointPresets,

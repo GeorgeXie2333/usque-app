@@ -801,7 +801,11 @@ impl SessionPool {
     }
 
     async fn release(&self, mut entry: PoolEntry) {
-        if entry.sender.is_closed()
+        // The upstream owns its group lease until the body is consumed.
+        // Retaining it in an idle pool would pin a standby indefinitely and
+        // let a later request reuse an authorization from an earlier path.
+        if self.context.geo_policy.group_router.is_some()
+            || entry.sender.is_closed()
             || !self
                 .context
                 .geo_policy

@@ -516,6 +516,19 @@ internal class AndroidEngineMethodHandler(
                 }
             }
 
+            "groupRoutingCommand" -> {
+                val arguments = call.arguments as? Map<*, *>
+                if (arguments == null) {
+                    result.error("MRS_INVALID_REQUEST", "Invalid rule request.", null)
+                    return
+                }
+                val command =
+                    JSONObject()
+                        .put("action", "group_routing")
+                        .put("payload", JSONObject(flutterValueToJson(arguments)))
+                controlClient.requestEndpointSubscriptions(command.toString(), result)
+            }
+
             "endpointSubscriptionCommand" -> {
                 if (call.arguments !is Map<*, *>) {
                     result.error("SUBSCRIPTION_INVALID_REQUEST", "The subscription request is malformed.", null)

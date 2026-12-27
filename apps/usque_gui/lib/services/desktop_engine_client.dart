@@ -46,6 +46,7 @@ class DesktopEngineClient
         MacosKeychainClient,
         AdsRulesClient,
         TunnelHostClient,
+        GroupRoutingClient,
         EndpointSubscriptionClient {
   @override
   Future<MacosServiceState> getMacosServiceState() async =>
@@ -318,6 +319,20 @@ class DesktopEngineClient
         }
         return result;
       });
+
+  @override
+  Future<Map<String, Object?>> groupRoutingCommand(
+    Map<String, Object?> request,
+  ) async {
+    final payload = ControlPayloadWriter()..string(1, jsonEncode(request));
+    final reply = await _request(
+      63,
+      payload.takeBytes(),
+      timeout: const Duration(seconds: 60),
+    );
+    return reply.groupRouting ??
+        (throw const EngineException('MRS_UNAVAILABLE', 'Rules unavailable.'));
+  }
 
   @override
   Future<Map<String, Object?>> endpointSubscriptionCommand(

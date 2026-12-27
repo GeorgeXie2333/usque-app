@@ -25,6 +25,7 @@ use usque_core::vpngate::{
 use usque_core::{DataPlaneMode, L4Snapshot, Profile, TransportFailure};
 
 pub struct DataPlaneRuntime {
+    groups: Option<Box<crate::group_routing::Session>>,
     endpoint_pool: usque_core::EndpointPool,
     endpoint_preset_tier: Option<usque_core::EndpointPresetTier>,
     inner: RuntimeInner,
@@ -73,6 +74,22 @@ type DialedGate = (
     crate::netstack::ManagedTunnelRuntime,
     FinalNetworkParameters,
 );
+// The carrier is shared with the per-group control plane. Negotiating a
+// final Home relay must not hold up installation of the common ingress.
+struct GateBuilder {
+    warp: crate::InternalNetwork,
+    monitor: ManagedTunnelMonitor,
+    warp_network: FinalNetworkParameters,
+    prebound_frontends: Option<crate::masque_runtime::PendingFrontends>,
+    gate: Option<Box<GateRuntime>>,
+}
+
+pub(crate) struct HomeRelay {
+    builder: GateBuilder,
+    selected: GateSelection,
+    status: watch::Sender<GateStatus>,
+}
+
 struct GateRuntime {
     frontend: GateFrontend,
     driver: ExitDriver,
@@ -451,6 +468,7 @@ impl DataPlaneRuntime {
             pending_frontends: None,
             activation_deadline: None,
             prebound_frontends: None,
+            groups: None,
         })
     }
 
@@ -510,6 +528,109 @@ impl DataPlaneRuntime {
         reason = "the existing startup inputs and caller-owned evidence must share one cancellation and deadline scope"
     )]
     pub async fn start_with_vpngate_and_telemetry(
+        profile: &Profile,
+        identity: MasqueTlsIdentity,
+        protector: Arc<dyn SocketProtector>,
+        refresher: Option<Arc<dyn EndpointPinRefresher>>,
+        policy: Arc<GeoDirectPolicy>,
+        gate: VpnGateStart,
+        telemetry: crate::ConnectionTelemetry,
+    ) -> Result<Self, TransportError> {
+        if profile.active_groups().is_none() {
+            return Self::start_single(
+                profile, identity, protector, refresher, policy, gate, telemetry,
+            )
+            .await;
+        }
+        validate_private_policy(profile, &identity, &policy)?;
+        let mut gate = gate;
+        let home = if profile.chain_enabled() {
+            Some(
+                gate.selected
+                    .take()
+                    .ok_or(TransportError::VpnGate(GateFailure::Configuration))?,
+            )
+        } else {
+            None
+        };
+        let mut session = crate::group_routing::Session::start(
+            profile,
+            identity.clone(),
+            protector.clone(),
+            refresher.clone(),
+            policy.clone(),
+        )?;
+        // Start the listener and TUN services as soon as their protection is
+        // installed. No application is admitted to a path by this step alone.
+        let mut ingress = profile.clone();
+        if home.is_some() {
+            ingress.disable_chain();
+            ingress.warp_ipv4_only = false;
+            ingress.mtu = crate::chain_mss::WARP_MTU;
+            if ingress.proxy.dns_mode == usque_core::ProxyDnsMode::EdgeResolved {
+                ingress.proxy.dns_mode = usque_core::ProxyDnsMode::Remote;
+            }
+        }
+        gate.continuous = true;
+        let mut runtime = Box::pin(Self::start_single(
+            &ingress, identity, protector, refresher, policy, gate, telemetry,
+        ))
+        .await?;
+        let relay = home.map(|selected| HomeRelay::new(&runtime, selected));
+        if let Err(e) = session.attach(&runtime, &ingress, relay).await {
+            session.shutdown().await;
+            runtime.shutdown().await;
+            return Err(e);
+        }
+        runtime.groups = Some(Box::new(session));
+        Ok(runtime)
+    }
+
+    pub(crate) fn path_services(&self, profile: &Profile) -> crate::tcp::ProxyServices {
+        match self.gate.as_ref() {
+            Some(gate) => match &gate.frontend {
+                GateFrontend::Packet(r) => r.proxy_services(&final_profile(profile, &gate.network)),
+                GateFrontend::Stream(r) => r.proxy_services(),
+            },
+            None => match &self.inner {
+                RuntimeInner::ConnectIp(r) => r.proxy_services(profile),
+                RuntimeInner::L4(r) => r.proxy_services(),
+            },
+        }
+    }
+
+    pub fn group_status(&self) -> Vec<crate::group_routing::GroupStatus> {
+        self.ads_policy().group_status()
+    }
+
+    pub fn grouped_home_relay(&self) -> bool {
+        self.groups.as_ref().is_some_and(|g| g.has_home_relay())
+    }
+
+    pub(crate) async fn promote_groups(&mut self, profile: &Profile) -> Result<(), TransportError> {
+        let services = self.path_services(profile);
+        let Some(groups) = self.groups.as_mut() else {
+            return Err(TransportError::InvalidIdentity);
+        };
+        groups.attach_bridge(profile, services).await?;
+        self.reconfigure_frontends(profile).await?;
+        if let Some(groups) = self.groups.as_ref() {
+            groups.admission(
+                profile.frontends.tunnel || profile.frontends.socks5 || profile.frontends.http,
+            );
+        }
+        Ok(())
+    }
+
+    pub fn observe_groups(&self, library: &crate::group_routing::Library) {
+        library.observe(self.ads_policy());
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each path needs the same identity, protection, telemetry and startup contract as its parent"
+    )]
+    pub(crate) async fn start_single(
         profile: &Profile,
         identity: MasqueTlsIdentity,
         protector: Arc<dyn SocketProtector>,
@@ -736,10 +857,40 @@ impl DataPlaneRuntime {
         headless.geo_direct_countries.clear();
         headless.bypass_domains.clear();
         headless.routing = Default::default();
+        headless.group_routing = None;
         headless.split_exclusions.clear();
         headless.canonicalize_mode();
         headless
     }
+    async fn install_gate(
+        &mut self,
+        profile: &Profile,
+        protector: Arc<dyn SocketProtector>,
+        policy: Arc<GeoDirectPolicy>,
+        gate: VpnGateStart,
+    ) -> Result<(), TransportError> {
+        let mut builder = GateBuilder::new(self);
+        builder.prebound_frontends = self.prebound_frontends.take();
+        let result = Box::pin(builder.install_gate(profile, protector, policy, gate)).await;
+        self.prebound_frontends = builder.prebound_frontends.take();
+        result?;
+        self.gate = builder.gate.take();
+        self.final_blocked = false;
+        Ok(())
+    }
+}
+
+impl GateBuilder {
+    fn new(runtime: &DataPlaneRuntime) -> Self {
+        Self {
+            warp: runtime.warp_internal_network(),
+            monitor: runtime.underlay_monitor(),
+            warp_network: runtime.warp_network.clone(),
+            prebound_frontends: None,
+            gate: None,
+        }
+    }
+
     async fn install_gate(
         &mut self,
         profile: &Profile,
@@ -810,13 +961,13 @@ impl DataPlaneRuntime {
         }
         crate::vpngate::GateDriver::validate_provider(&prepared)?;
         if let Some(status) = &status {
-            let health = self.underlay_monitor().health();
+            let health = self.monitor.health();
             status.send_modify(|s| {
                 crate::vpngate::node_progress(s, &health, GateStage::ConnectingServer)
             });
         }
-        let warp = self.warp_internal_network();
-        let telemetry = self.underlay_monitor().network_quality_telemetry();
+        let warp = self.warp.clone();
+        let telemetry = self.monitor.network_quality_telemetry();
         if let Some(usque_core::chain_exit::ValidatedProfile::Proxy(config)) =
             prepared.custom.as_deref()
         {
@@ -870,7 +1021,6 @@ impl DataPlaneRuntime {
                 network,
                 server,
             }));
-            self.final_blocked = false;
             return Ok(());
         }
         let (prepared, dialed) = crate::gate_selection::dial_fixed(
@@ -919,8 +1069,8 @@ impl DataPlaneRuntime {
         cancellation: &CancellationToken,
         deadline: Instant,
     ) -> Result<(ServerSummary, PreparedProfile, DialedGate), TransportError> {
-        let warp = self.warp_internal_network();
-        let telemetry = self.underlay_monitor().network_quality_telemetry();
+        let warp = self.warp.clone();
+        let telemetry = self.monitor.network_quality_telemetry();
         // Every directory request stays inside WARP, like the nodes.
         let mut round = usque_core::vpngate::country::CountryRound::new(
             country.target.clone(),
@@ -1026,9 +1176,107 @@ impl DataPlaneRuntime {
             network,
             server,
         }));
-        self.final_blocked = false;
         Ok(())
     }
+}
+
+impl HomeRelay {
+    fn new(runtime: &DataPlaneRuntime, selected: GateSelection) -> Self {
+        let pending = GateStatus {
+            stage: GateStage::ConnectingWarp,
+            ..GateSelection::pending_status(Some(&selected))
+        };
+        Self {
+            builder: GateBuilder::new(runtime),
+            selected,
+            status: watch::channel(pending).0,
+        }
+    }
+
+    pub(crate) fn status(&self) -> watch::Receiver<GateStatus> {
+        self.status.subscribe()
+    }
+
+    pub(crate) async fn open(
+        &mut self,
+        profile: &Profile,
+        protector: Arc<dyn SocketProtector>,
+        policy: Arc<GeoDirectPolicy>,
+        cancel: &CancellationToken,
+    ) -> Result<(crate::tcp::ProxyServices, crate::InternalNetwork), TransportError> {
+        if profile.frontends.tunnel
+            || profile.frontends.http
+            || profile.frontends.socks5
+            || !profile.chain_enabled()
+            || self.builder.gate.is_some()
+        {
+            return Err(TransportError::InvalidIdentity);
+        }
+        self.status.send_replace(GateStatus {
+            stage: GateStage::ConnectingWarp,
+            ..GateSelection::pending_status(Some(&self.selected))
+        });
+        self.builder.monitor.wait_until_ready(cancel).await?;
+        Box::pin(self.builder.install_gate(
+            profile,
+            protector,
+            policy,
+            VpnGateStart {
+                selected: Some(self.selected.clone()),
+                status: Some(self.status.clone()),
+                cancellation: cancel.clone(),
+                ..Default::default()
+            },
+        ))
+        .await?;
+        let gate = self
+            .builder
+            .gate
+            .as_ref()
+            .ok_or(TransportError::TunnelClosed)?;
+        let mut state = gate.driver.status();
+        gate.driver.admit();
+        loop {
+            match state.borrow().stage {
+                GateStage::Connected => break,
+                GateStage::Error => {
+                    return Err(TransportError::VpnGate(
+                        state.borrow().failure.unwrap_or(GateFailure::Transport),
+                    ));
+                }
+                _ => (),
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled()=>return Err(TransportError::TunnelClosed),
+                result = state.changed()=>result.map_err(|_|TransportError::TunnelClosed)?,
+            }
+        }
+        let services = match &gate.frontend {
+            GateFrontend::Packet(r) => r.proxy_services(&final_profile(profile, &gate.network)),
+            GateFrontend::Stream(r) => r.proxy_services(),
+        };
+        self.status.send_modify(|s| {
+            s.current_server = Some(gate.server.clone());
+            s.network = Some(gate.network.clone());
+        });
+        Ok((services, gate.frontend.internal_network()))
+    }
+
+    pub(crate) async fn close(&mut self) {
+        if let Some(mut gate) = self.builder.gate.take() {
+            gate.driver.cancel();
+            gate.frontend.shutdown().await;
+            gate.driver.shutdown().await;
+        }
+        self.status.send_modify(|s| {
+            s.stage = GateStage::Reconnecting;
+            s.network = None;
+        });
+    }
+}
+
+impl DataPlaneRuntime {
     /// Close all old final flows before dialing the explicitly selected node.
     /// On failure the owner stops the whole chain. The closed Gate slot keeps
     /// accessors from falling through to WARP during that cleanup.
@@ -1307,6 +1555,8 @@ impl DataPlaneRuntime {
     pub fn gate_status(&self) -> GateStatus {
         let mut status = if self.final_blocked {
             self.transition_status.clone()
+        } else if let Some(status) = self.groups.as_ref().and_then(|g| g.home_relay_status()) {
+            status
         } else {
             self.gate.as_ref().map_or_else(GateStatus::default, |gate| {
                 let mut status = gate.driver.status().borrow().clone();
@@ -1336,6 +1586,13 @@ impl DataPlaneRuntime {
     pub fn internal_network(&self) -> crate::InternalNetwork {
         if self.final_blocked {
             return self.warp_internal_network().blocked();
+        }
+        if let Some(groups) = &self.groups
+            && groups.has_home_relay()
+        {
+            return groups
+                .home_network()
+                .unwrap_or_else(|| self.warp_internal_network().blocked());
         }
         self.gate.as_ref().map_or_else(
             || self.warp_internal_network(),
@@ -1388,12 +1645,14 @@ impl DataPlaneRuntime {
         }
     }
     pub fn monitor(&self) -> ManagedTunnelMonitor {
-        if let Some(gate) = &self.gate {
-            return gate.frontend.monitor();
-        }
-        match &self.inner {
-            RuntimeInner::ConnectIp(r) => r.monitor(),
-            RuntimeInner::L4(r) => r.monitor.clone(),
+        let monitor = if let Some(gate) = &self.gate {
+            gate.frontend.monitor()
+        } else {
+            self.underlay_monitor()
+        };
+        match self.groups.as_ref() {
+            Some(groups) => monitor.with_traffic(groups.traffic()),
+            None => monitor,
         }
     }
     pub fn path(&self) -> RuntimePath {
@@ -1596,6 +1855,14 @@ impl DataPlaneRuntime {
         }
     }
     pub fn attach_tun(&mut self) -> Result<TunPacketIo, TransportError> {
+        if let Some(session) = &mut self.groups {
+            if self.final_blocked || self.stopped {
+                return Err(TransportError::TunnelClosed);
+            }
+            return Ok(TunPacketIo {
+                inner: TunIoInner::L4(session.attach_tun()?),
+            });
+        }
         if self.final_blocked && self.pending_frontends.is_none() {
             return Err(TransportError::VpnGate(
                 self.transition_status
@@ -1620,6 +1887,10 @@ impl DataPlaneRuntime {
         Ok(TunPacketIo { inner })
     }
     pub fn detach_tun(&mut self) {
+        if let Some(session) = &mut self.groups {
+            session.detach_tun();
+            return;
+        }
         if let Some(gate) = &mut self.gate {
             gate.frontend.detach_tun();
             return;
@@ -1640,6 +1911,9 @@ impl DataPlaneRuntime {
         if self.final_blocked {
             return Err(TransportError::TunnelClosed);
         }
+        if let Some(session) = &self.groups {
+            return session.send_packet(packet).await;
+        }
         if let Some(gate) = &self.gate {
             return gate.frontend.send_owned_packet(packet).await;
         }
@@ -1657,6 +1931,9 @@ impl DataPlaneRuntime {
         }
     }
     pub fn cancel_immediately(&mut self) {
+        if let Some(session) = &self.groups {
+            session.cancel();
+        }
         if !self.stopped {
             self.transition_status = self.gate_status();
         }
@@ -1675,6 +1952,9 @@ impl DataPlaneRuntime {
     }
     pub async fn shutdown(&mut self) {
         self.cancel_immediately();
+        if let Some(mut session) = self.groups.take() {
+            session.shutdown().await
+        }
         if let Some(mut gate) = self.gate.take() {
             gate.driver.cancel();
             gate.frontend.shutdown().await;
@@ -2003,7 +2283,7 @@ impl TunPacketIo {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::netstack::{ExternalPacketChannels, ManagedTunnelRuntime};
 
@@ -2480,7 +2760,7 @@ mod tests {
         assert!(outgoing.try_recv().is_err());
     }
 
-    async fn memory_warp() -> (DataPlaneRuntime, ExternalPacketChannels) {
+    pub(crate) async fn memory_warp() -> (DataPlaneRuntime, ExternalPacketChannels) {
         memory_warp_with_profile(&Profile::default()).await
     }
 
@@ -2566,6 +2846,7 @@ mod tests {
             pending_frontends: None,
             activation_deadline: None,
             prebound_frontends: None,
+            groups: None,
         };
         (runtime, channels)
     }

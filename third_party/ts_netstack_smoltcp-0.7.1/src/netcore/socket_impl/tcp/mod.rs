@@ -15,10 +15,11 @@ enum SocketRole {
     Carrier,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) struct TcpBufferAllocation {
     bytes: usize,
     preferred: bool,
+    _shared: Option<crate::netcore::tcp_pool::Reservation>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -52,6 +53,7 @@ impl Netstack {
                 TcpBufferAllocation {
                     bytes: 0,
                     preferred: false,
+                    _shared: None,
                 },
             ));
         };
@@ -86,6 +88,13 @@ impl Netstack {
         }
         let preferred_bytes = policy.preferred.total();
         let fallback_bytes = policy.fallback.total();
+        let reserve = |tier, bytes, preferred| {
+            let shared = match &self.config.tcp_buffer_pool {
+                Some(pool) => Some(pool.reserve(bytes, preferred)?),
+                None => None,
+            };
+            Some((tier, bytes, preferred, shared))
+        };
         let selected = preferred_bytes
             .filter(|bytes| {
                 self.tcp_buffer_usage.preferred_bytes.saturating_add(*bytes)
@@ -93,17 +102,17 @@ impl Netstack {
                     && self.tcp_buffer_usage.total_bytes.saturating_add(*bytes)
                         <= policy.total_budget
             })
-            .map(|bytes| (policy.preferred, bytes, true))
+            .and_then(|bytes| reserve(policy.preferred, bytes, true))
             .or_else(|| {
                 fallback_bytes
                     .filter(|bytes| {
                         self.tcp_buffer_usage.total_bytes.saturating_add(*bytes)
                             <= policy.total_budget
                     })
-                    .map(|bytes| (policy.fallback, bytes, false))
+                    .and_then(|bytes| reserve(policy.fallback, bytes, false))
             });
 
-        let Some((tier, bytes, preferred)) = selected else {
+        let Some((tier, bytes, preferred, shared)) = selected else {
             self.tcp_buffer_usage.rejected_sockets =
                 self.tcp_buffer_usage.rejected_sockets.saturating_add(1);
             self.publish_tcp_buffer_metrics();
@@ -147,7 +156,7 @@ impl Netstack {
             tcp::SocketBuffer::new(vec![0; tier.transmit]),
         );
         socket.set_nagle_enabled(self.config.tcp_nagle_enabled);
-        Ok((socket, TcpBufferAllocation { bytes, preferred }))
+        Ok((socket, TcpBufferAllocation { bytes, preferred, _shared: shared }))
     }
 
     pub(crate) fn register_tcp_buffer_allocation(
@@ -235,6 +244,28 @@ mod tests {
             tcp_nagle_enabled: false,
             ..Config::default()
         }
+    }
+
+    #[test]
+    fn sibling_stacks_share_tiers_and_release_credit_on_teardown() {
+        let mut config = bounded_config();
+        config.tcp_buffer_pool = Some(crate::netcore::TcpBufferPool::new(5120, 6400));
+        let now = smoltcp::time::Instant::from_millis(0);
+        let mut a = Netstack::new(config.clone(), now);
+        let mut b = Netstack::new(config, now);
+        let (socket, high) = a.new_outbound_tcp_socket().unwrap();
+        assert!(high.preferred);
+        let handle = a.socket_set.add(socket);
+        a.register_tcp_buffer_allocation(handle, high);
+        let (_, low) = b.new_outbound_tcp_socket().unwrap();
+        assert!(!low.preferred);
+        assert!(b.new_outbound_tcp_socket().unwrap_err().is_tcp_buffer_budget_exhausted());
+        drop(a);
+        let (_, next) = b.new_outbound_tcp_socket().unwrap();
+        assert!(next.preferred);
+        b.release_unregistered_tcp_buffer(low);
+        b.release_unregistered_tcp_buffer(next);
+        assert_eq!(b.tcp_buffer_usage.total_bytes, 0);
     }
 
     #[test]

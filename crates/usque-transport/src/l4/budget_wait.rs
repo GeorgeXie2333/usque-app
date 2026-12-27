@@ -10,6 +10,7 @@ use tokio::sync::Notify;
 
 pub(crate) struct BudgetWaiter {
     budget: Weak<BufferBudget>,
+    count: Arc<std::sync::atomic::AtomicUsize>,
     armed: AtomicBool,
     notify: Option<Arc<Notify>>,
     waker: Mutex<Option<Waker>>,
@@ -18,6 +19,7 @@ impl BudgetWaiter {
     pub(crate) fn new(budget: &Arc<BufferBudget>, notify: Option<Arc<Notify>>) -> Arc<Self> {
         let waiter = Arc::new(Self {
             budget: Arc::downgrade(budget),
+            count: budget.waiter_count.clone(),
             armed: AtomicBool::new(false),
             notify,
             waker: Mutex::new(None),
@@ -41,9 +43,7 @@ impl BudgetWaiter {
     }
     pub(crate) fn disarm(&self) -> bool {
         if self.armed.swap(false, Ordering::AcqRel) {
-            if let Some(budget) = self.budget.upgrade() {
-                budget.waiter_count.fetch_sub(1, Ordering::AcqRel);
-            }
+            self.count.fetch_sub(1, Ordering::AcqRel);
             true
         } else {
             false

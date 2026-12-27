@@ -37,7 +37,7 @@ checks are not evidence of a successful real-machine upgrade.
 The 14 workspace packages use `0.4.1` and the 21 catalogs show Usque 0.4.1.
 Android universal/ARMv7/ARM64/x86_64 use 34000/34001/34002/34004. The MSI
 version is `0.4.199`, the Agent PE version is `0.4.199.0`, and macOS uses build
-34. Back up data before migrating to schema 31. See the
+34. Back up data before migrating to schema 32. See the
 [upgrade guide](INSTALLATION.md#configuration-compatibility-when-upgrading).
 
 Require successful candidate CI, CodeQL and the regular Build gate, followed

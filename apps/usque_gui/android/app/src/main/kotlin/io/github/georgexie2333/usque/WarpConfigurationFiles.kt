@@ -18,6 +18,7 @@ internal object WarpConfigurationFiles {
     fun read(
         resolver: ContentResolver,
         uri: Uri,
+        rules: Boolean = false,
     ): Map<String, Any> {
         val name =
             try {
@@ -31,14 +32,16 @@ internal object WarpConfigurationFiles {
             } catch (_: Exception) {
                 ""
             }
-        return read(name) { resolver.openInputStream(uri) }
+        return read(name, rules) { resolver.openInputStream(uri) }
     }
 
     internal fun read(
         name: String,
+        rules: Boolean = false,
         open: () -> InputStream?,
     ): Map<String, Any> {
-        val buffer = ByteArray(MAX_BYTES + 1)
+        val limit = if (rules) 16 * 1024 * 1024 else MAX_BYTES
+        val buffer = ByteArray(limit + 1)
         try {
             val count =
                 open()?.use { input ->
@@ -51,7 +54,10 @@ internal object WarpConfigurationFiles {
                     }
                     total
                 } ?: error("File unavailable")
-            if (count > MAX_BYTES) return mapOf("name" to name, "error" to "IMPORT_CONFIG_TOO_LARGE")
+            if (count > limit) {
+                val error = if (rules) "MRS_LIMIT" else "IMPORT_CONFIG_TOO_LARGE"
+                return mapOf("name" to name, "error" to error)
+            }
             require(count > 0)
             return mapOf("name" to name, "bytes" to buffer.copyOf(count))
         } catch (_: Exception) {

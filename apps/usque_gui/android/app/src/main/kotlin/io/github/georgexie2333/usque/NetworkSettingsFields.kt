@@ -56,6 +56,19 @@ internal object NetworkSettingsFields {
             ?: error("The saved account is unavailable")
     }
 
+    // Field order in JSON objects is immaterial. Array order controls rule
+    // precedence and backup priority. A matching revision alone is insufficient.
+    fun sameGroupRouting(
+        previous: JSONObject,
+        current: JSONObject,
+    ): Boolean {
+        val key = "group_routing"
+        if (previous.isNull(key) || current.isNull(key)) return previous.isNull(key) && current.isNull(key)
+        val left = previous.optJSONObject(key) ?: return false
+        val right = current.optJSONObject(key) ?: return false
+        return objectMap(left) == objectMap(right)
+    }
+
     private fun objectMap(source: JSONObject): Map<String, Any?> =
         source.keys().asSequence().associateWith { convert(source.get(it)) }
 

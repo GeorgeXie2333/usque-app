@@ -12,6 +12,7 @@ import 'l10n/endpoint_presets.dart';
 import 'l10n/endpoint_subscriptions.dart';
 import 'l10n/exit_choice.dart';
 import 'l10n/exit_region.dart';
+import 'l10n/group_routing.dart';
 import 'l10n/l4.dart';
 import 'l10n/linux_desktop.dart';
 import 'l10n/macos_desktop.dart';
@@ -42,6 +43,24 @@ class AppStrings {
     if (catalogId == 'pt') return const Locale('pt', 'BR');
     final parts = catalogId.split('_');
     return Locale(parts.first, parts.length > 1 ? parts[1] : null);
+  }
+
+  String bypassSummary(int countries, int targets) {
+    var label = get('bypass_summary');
+    if (catalogId == 'en') {
+      if (countries == 1) {
+        label = label.replaceFirst('{countries} regions', '{countries} region');
+      }
+      if (targets == 1) {
+        label = label.replaceFirst(
+          '{targets} custom targets',
+          '{targets} custom target',
+        );
+      }
+    }
+    return label
+        .replaceAll('{countries}', '$countries')
+        .replaceAll('{targets}', '$targets');
   }
 
   String perAppSummary(PerAppProxySettings settings) {
@@ -92,6 +111,11 @@ class AppStrings {
   }
 
   String _raw(String key) {
+    if (key.startsWith('gr_')) {
+      final routing =
+          kGroupRoutingCatalogs[catalogId] ?? kGroupRoutingCatalogs['en']!;
+      if (routing.containsKey(key)) return routing[key]!;
+    }
     final region = kExitRegionCatalogs[catalogId] ?? kExitRegionCatalogs['en']!;
     if (region.containsKey(key)) return region[key]!;
     final exit = kExitChoiceCatalogs[catalogId] ?? kExitChoiceCatalogs['en']!;
@@ -220,6 +244,10 @@ class AppStrings {
   @visibleForTesting
   static bool get debugCatalogsAreComplete {
     if (!_featureTablesComplete(kScenarioCatalogs, kScenarioEn) ||
+        !_featureTablesComplete(
+          kGroupRoutingCatalogs,
+          kGroupRoutingCatalogs['en']!,
+        ) ||
         !_featureTablesComplete(
           kExitRegionCatalogs,
           kExitRegionCatalogs['en']!,
@@ -353,6 +381,7 @@ class AppStrings {
     }
 
     scan(kExitRegionCatalogs, kExitRegionCatalogs['en']!);
+    scan(kGroupRoutingCatalogs, kGroupRoutingCatalogs['en']!);
     scan(kExitChoiceCatalogs, kExitChoiceCatalogs['en']!);
     scan(kDiagnosticsCatalogs, kDiagnosticsCatalogs['en']!);
     scan(kAdsCatalogs, kAdsCatalogs['en']!);
@@ -415,6 +444,10 @@ class AppStrings {
           kNetworkSettingsCatalogs.values,
         ) ||
         !_placeholdersPreserved(kChainEn, kChainCatalogs.values) ||
+        !_placeholdersPreserved(
+          kGroupRoutingCatalogs['en']!,
+          kGroupRoutingCatalogs.values,
+        ) ||
         !_placeholdersPreserved(
           kUxRefinementCatalogs['en']!,
           kUxRefinementCatalogs.values,

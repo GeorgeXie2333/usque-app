@@ -530,6 +530,61 @@ abstract interface class TunnelHostClient {
   });
 }
 
+abstract interface class GroupRoutingClient {
+  Future<Map<String, Object?>> groupRoutingCommand(
+    Map<String, Object?> request,
+  );
+}
+
+Future<({Uint8List bytes, String? name})?> pickMrsRuleSet() async {
+  const channel = MethodChannel('io.github.georgexie2333.usque/engine');
+  Map<Object?, Object?>? file;
+  try {
+    file = await channel.invokeMapMethod<Object?, Object?>('readMrsRuleSet');
+  } on MissingPluginException {
+    throw const EngineException(
+      'IMPORT_FILE_UNAVAILABLE',
+      'File picker unavailable.',
+    );
+  } on PlatformException {
+    throw const EngineException(
+      'IMPORT_FILE_READ_FAILED',
+      'Could not read file.',
+    );
+  }
+  if (file == null) return null;
+  final bytes = file['bytes'] as Uint8List?;
+  if (bytes == null) {
+    throw EngineException(
+      file['error'] as String? ?? 'MRS_INVALID',
+      'Could not read file.',
+    );
+  }
+  if (bytes.isEmpty || bytes.length > 16 * 1024 * 1024) {
+    _wipeIfMutable(bytes);
+    throw const EngineException('MRS_LIMIT', 'Invalid rule file size.');
+  }
+  // Platform channels can provide read-only views. The chunk uploader
+  // owns a mutable copy and clears it on completion or cancellation.
+  final owned = Uint8List.fromList(bytes);
+  _wipeIfMutable(bytes);
+  final name = file['name'];
+  final base = name is String && name.toLowerCase().endsWith('.mrs')
+      ? name.substring(0, name.length - 4).trim()
+      : null;
+  // Only suggest plain display names. Never retain paths, URLs, bidi
+  // overrides, or token-like text supplied by a document provider.
+  final safe =
+      base != null &&
+      RegExp(
+        r'^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}. _()-]{0,47}$',
+        unicode: true,
+      ).hasMatch(base) &&
+      !RegExp(r'[a-zA-Z0-9_-]{24}').hasMatch(base) &&
+      utf8.encode(base).length <= 128;
+  return (bytes: owned, name: safe ? base : null);
+}
+
 abstract interface class EndpointSubscriptionClient {
   Future<Map<String, Object?>> endpointSubscriptionCommand(
     Map<String, Object?> request,
@@ -628,6 +683,7 @@ class MethodChannelEngineClient
         ProtonVpnClient,
         ProtonHumanVerificationClient,
         EndpointSubscriptionClient,
+        GroupRoutingClient,
         InitialIdentityClient,
         IdentityConfigurationClient,
         OnboardingPermissionsClient,
@@ -803,6 +859,20 @@ class MethodChannelEngineClient
         'SCENARIO_RESULT_UNKNOWN',
         'The scenario result could not be confirmed.',
       );
+    }
+    return Map<String, Object?>.from(value);
+  }
+
+  @override
+  Future<Map<String, Object?>> groupRoutingCommand(
+    Map<String, Object?> request,
+  ) async {
+    final value = await _invoke<Map<Object?, Object?>>(
+      'groupRoutingCommand',
+      request,
+    );
+    if (value == null) {
+      throw const EngineException('MRS_UNAVAILABLE', 'Rules unavailable.');
     }
     return Map<String, Object?>.from(value);
   }

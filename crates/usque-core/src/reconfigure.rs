@@ -61,6 +61,22 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
         return ReconfigureClass::ColdReconnect;
     }
     let mut runtime_next = next.clone();
+    // Entering/leaving group mode changes the owner of TUN ingress. While
+    // enabled, replacements are published to that same owner, per flow.
+    let groups_changed = previous.group_routing != next.group_routing;
+    if previous.active_groups().is_some() != next.active_groups().is_some() {
+        return ReconfigureClass::ColdReconnect;
+    }
+    if previous.active_groups().is_some()
+        && (previous.chain_exit != next.chain_exit
+            || previous.vpn_gate != next.vpn_gate
+            || previous.frontends.tunnel != next.frontends.tunnel)
+    {
+        return ReconfigureClass::ColdReconnect;
+    }
+    runtime_next
+        .group_routing
+        .clone_from(&previous.group_routing);
     // A remembered, disabled selection has no effect on the live carrier.
     if previous.active_region().is_none() {
         runtime_next.exit_region.clone_from(&previous.exit_region);
@@ -89,6 +105,7 @@ pub fn classify_reconfigure(previous: &Profile, next: &Profile) -> ReconfigureCl
         return if previous.warp_ipv4_only != next.warp_ipv4_only
             || previous.disable_quic != next.disable_quic
             || previous.routing.ads_enabled != next.routing.ads_enabled
+            || groups_changed && next.active_groups().is_some()
             || rules_changed
         {
             ReconfigureClass::HotTrafficPolicy

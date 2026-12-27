@@ -250,6 +250,22 @@ message Profile {
   ExitRegionSettings exit_region = 30;
   // WARP exit only. False preserves dual-stack behavior.
   bool warp_ipv4_only = 31;
+  GroupRoutingSettings group_routing = 32;
+}
+
+// Same validated, non-secret plan as the Android control API. No MRS
+// contents, subscription URLs or runtime authorization travel in a profile.
+message GroupRoutingSettings {
+  string policy_json = 1;
+}
+
+message GroupRoutingRequest {
+  // Local-only command. May contain a private subscription or a file chunk.
+  string command_json = 1;
+}
+
+message GroupRoutingResponse {
+  string metadata_json = 1;
 }
 
 // Smart sets a target country and omits both helpers. Manual sets exactly
@@ -660,6 +676,9 @@ message Capabilities {
   bool warp_ipv4_only = 73;
   // VpnGateSettings.country_code selects a country instead of one server.
   bool vpn_gate_country = 74;
+  bool group_routing = 75;
+  bool group_runtime = 76;
+  bool group_preconnect = 77;
 }
 
 message FrontendStatus {
@@ -1648,6 +1667,7 @@ message ControlRequest {
     GetPerAppRuntimeRequest get_per_app_runtime = 60;
     SetPerAppRuntimeRequest set_per_app_runtime = 61;
     TunnelHostRequest tunnel_host = 62;
+    GroupRoutingRequest group_routing = 63;
   }
 }
 
@@ -1715,6 +1735,7 @@ message ControlResponse {
     PerAppDraft per_app_draft = 33;
     PerAppRuntimeStatus per_app_runtime = 34;
     TunnelHostResponse tunnel_host = 35;
+    GroupRoutingResponse group_routing = 36;
   }
 }
 

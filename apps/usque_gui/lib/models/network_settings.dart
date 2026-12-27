@@ -159,6 +159,7 @@ Map<String, Object?> _fields(UsqueProfile p) => {
   'geo_direct_countries': p.geoDirectCountries,
   'bypass_domains': p.bypassDomains,
   'routing': p.routing,
+  'group_routing': p.groupRouting,
   'direct_dns': p.directDns,
   'warp_dns': p.warpDns,
   'warp_ipv4_only': p.warpIpv4Only,

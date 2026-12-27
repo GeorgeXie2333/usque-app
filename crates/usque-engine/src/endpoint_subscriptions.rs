@@ -503,6 +503,7 @@ impl ControlService {
                 };
                 let service = ControlService { inner };
                 service.run_due_auto_refreshes().await;
+                service.refresh_due_group_rules().await;
             }
         }));
         if let Ok(mut guard) = self.endpoint_subscriptions.auto_refresh_task.try_lock() {
@@ -679,7 +680,7 @@ impl ControlService {
     /// The same platform guards as VPN Gate catalogue refreshes: a retained
     /// Agent policy, pending recovery or reserved session keeps physical
     /// downloads unavailable.
-    async fn subscription_physical_fetch_permitted(&self) -> bool {
+    pub(crate) async fn subscription_physical_fetch_permitted(&self) -> bool {
         // Unit tests never query a production Agent on the host.
         #[cfg(all(windows, not(test)))]
         {

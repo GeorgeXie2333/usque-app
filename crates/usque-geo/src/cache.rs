@@ -114,7 +114,9 @@ impl ClassifierSources {
                         country,
                         ArtifactKind::GeoIp,
                     )?,
-                    geosite: if global_geosite.is_none() {
+                    geosite: if global_geosite.is_none()
+                        && !crate::geosite::region_categories(country).is_empty()
+                    {
                         read_optional_geosite(cache_dir, country)?
                     } else {
                         None
@@ -264,6 +266,9 @@ fn read_catalog(cache_dir: &Path) -> Result<Catalog, GeoError> {
             .geoip = true;
     }
     for country in list_geosite_codes(&geosite_dir(cache_dir))? {
+        if crate::geosite::region_categories(&country).is_empty() {
+            continue;
+        }
         by_country
             .entry(country.clone())
             .or_insert_with(|| CachedCountry {

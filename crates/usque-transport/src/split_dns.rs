@@ -451,9 +451,22 @@ impl SplitDnsResolver {
         self.policy.routing_revision()
     }
 
-    /// App-selected UDP DNS is translated to TCP at the same server. It
-    /// must respect routing filters without publishing app-controlled hints.
+    /// Legacy UDP DNS is translated to TCP at the same server. Grouped port-53
+    /// questions use the selected path's configured resolver, so an app cannot
+    /// inject address hints by choosing its own DNS server.
     pub(crate) async fn handle_app_dns(&self, server: SocketAddr, query_bytes: &[u8]) -> Vec<u8> {
+        if self.policy.group_router.is_some() {
+            let Ok(_permit) = self.permits.try_acquire() else {
+                return l4_dns_error(query_bytes);
+            };
+            return group_question(
+                &self.policy,
+                self.protector.as_ref(),
+                query_bytes,
+                Some(server.ip()),
+            )
+            .await;
+        }
         let policy = self.policy.freeze_routing();
         let generation = self.protector.network_generation();
         let Ok(query) = parse_query(query_bytes) else {
@@ -495,6 +508,12 @@ impl SplitDnsResolver {
     }
 
     pub(crate) async fn handle_l4(&self, query: &[u8], udp: bool) -> Vec<u8> {
+        if self.policy.group_router.is_some() {
+            let Ok(_permit) = self.permits.try_acquire() else {
+                return l4_dns_error(query);
+            };
+            return group_dns(&self.policy, self.protector.as_ref(), query).await;
+        }
         self.handle(
             query,
             if udp {
@@ -2290,6 +2309,161 @@ fn read_name(packet: &[u8], start: usize) -> Result<(String, usize), String> {
     }
 }
 
+pub(crate) async fn group_dns(
+    policy: &GeoDirectPolicy,
+    protector: &dyn SocketProtector,
+    query: &[u8],
+) -> Vec<u8> {
+    group_question(policy, protector, query, None).await
+}
+
+pub(crate) struct GroupQuestion<'a> {
+    pub name: &'a str,
+    pub wire: &'a [u8],
+    pub kind: u16,
+    pub server: Option<IpAddr>,
+    pub deadline: tokio::time::Instant,
+}
+
+pub(crate) async fn direct_group_question(
+    protector: &dyn SocketProtector,
+    policy: &GeoDirectPolicy,
+    wire: &[u8],
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, DirectDnsError> {
+    let context = DirectDnsQueryContext {
+        network_generation: protector.network_generation().unwrap_or_default(),
+        deadline,
+    };
+    if let Some(resolver) = protector.direct_dns_resolver() {
+        return resolver
+            .query(Bytes::copy_from_slice(wire), context)
+            .await
+            .map(|v| v.to_vec());
+    }
+    physical::query(protector, wire, QueryTransport::Udp, context, Some(policy)).await
+}
+
+pub(crate) fn group_address_records(
+    query: &[u8],
+    response: &[u8],
+    policy: &GeoDirectPolicy,
+) -> Result<Vec<(IpAddr, u32)>, String> {
+    response_hints_filtered(response, &parse_query(query)?, Some(policy))
+}
+
+pub(crate) fn empty_dns_answer(query: &[u8]) -> Vec<u8> {
+    error_response(query, 0)
+}
+
+/// Preserve MX, TXT, SRV and negative answers, but never publish unchecked
+/// addresses as glue or SVCB hints. Force those addresses through A/AAAA.
+pub(crate) fn metadata_answer(query: &[u8], mut response: Vec<u8>) -> Result<Vec<u8>, String> {
+    let parsed = parse_query(query)?;
+    let mut cursor = validate_response(&parsed, &response)?;
+    let answers = usize::from(read_u16(&response, 6)?);
+    let authority = usize::from(read_u16(&response, 8)?);
+    for _ in 0..answers + authority {
+        let hdr = skip_dns_name(&response, cursor)?;
+        let kind = read_u16(&response, hdr)?;
+        cursor = skip_resource_record(&response, cursor)?;
+        if matches!(kind, 1 | 28) {
+            return Ok(empty_dns_answer(query));
+        }
+        if matches!(kind, 64 | 65) {
+            let mut at = skip_dns_name(&response, hdr + 12)?;
+            while at < cursor {
+                let key = read_u16(&response, at)?;
+                let size = usize::from(read_u16(&response, at + 2)?);
+                if matches!(key, 4 | 6) {
+                    return Ok(empty_dns_answer(query));
+                }
+                at += size + 4;
+            }
+            if at != cursor {
+                return Err("malformed DNS service binding".into());
+            }
+        }
+    }
+    let extra_start = cursor;
+    for _ in 0..read_u16(&response, 10)? {
+        let hdr = skip_dns_name(&response, cursor)?;
+        if matches!(read_u16(&response, hdr)?, 1 | 28 | 64 | 65) {
+            response.truncate(extra_start);
+            response[10..12].fill(0);
+            break;
+        }
+        cursor = skip_resource_record(&response, cursor)?;
+    }
+    Ok(response)
+}
+
+async fn group_question(
+    policy: &GeoDirectPolicy,
+    protector: &dyn SocketProtector,
+    query: &[u8],
+    server: Option<IpAddr>,
+) -> Vec<u8> {
+    let policy = policy.freeze_routing();
+    let Some(router) = &policy.group_router else {
+        return error_response(query, RCODE_SERVFAIL);
+    };
+    let Ok(parsed) = parse_query(query) else {
+        return error_response(query, RCODE_FORMERR);
+    };
+    let [question] = parsed.questions.as_slice() else {
+        return error_response(query, RCODE_REFUSED);
+    };
+    if question.query_class != 1 || policy.route_host(&question.name) == GeoRoute::Reject {
+        return error_response(query, RCODE_REFUSED);
+    }
+    let generation = protector.network_generation();
+    let Ok(response) = router
+        .answer(
+            &policy,
+            protector,
+            GroupQuestion {
+                name: &question.name,
+                kind: question.query_type,
+                server,
+                wire: query,
+                deadline: tokio::time::Instant::now() + DNS_TIMEOUT,
+            },
+        )
+        .await
+    else {
+        return error_response(query, RCODE_SERVFAIL);
+    };
+    if !policy.routing_is_current(policy.routing_revision())
+        || generation != protector.network_generation()
+    {
+        return error_response(query, RCODE_SERVFAIL);
+    }
+    response
+}
+
+pub(crate) fn group_addresses(query: &[u8], kind: u16, answers: Vec<(IpAddr, u32)>) -> Vec<u8> {
+    let mut response = error_response(query, 0);
+    response[6..8].copy_from_slice(&(answers.len() as u16).to_be_bytes());
+    for (ip, ttl) in answers {
+        response.extend([0xc0, 0x0c]);
+        response.extend(kind.to_be_bytes());
+        response.extend(1u16.to_be_bytes());
+        response.extend(ttl.min(crate::group_routing::DNS_TTL).to_be_bytes());
+        match ip {
+            IpAddr::V4(a) => {
+                response.extend(4u16.to_be_bytes());
+                response.extend(a.octets())
+            }
+            IpAddr::V6(a) => {
+                response.extend(16u16.to_be_bytes());
+                response.extend(a.octets())
+            }
+        }
+    }
+    response
+}
+
 fn error_response(query: &[u8], rcode: u16) -> Vec<u8> {
     let Ok(parsed) = parse_query(query) else {
         let mut response = vec![0_u8; 12];
@@ -2956,6 +3130,59 @@ pub(crate) mod tests {
         packet.extend_from_slice(&1_u16.to_be_bytes());
         packet.extend_from_slice(&1_u16.to_be_bytes());
         packet
+    }
+
+    #[test]
+    fn grouped_metadata_keeps_answers_and_strips_address_shortcuts() {
+        let request = |kind: u16| {
+            let mut q = query(0x1234, "example.test");
+            let end = q.len();
+            q[end - 4..end - 2].copy_from_slice(&kind.to_be_bytes());
+            q
+        };
+        let answer = |kind: u16, rdata: &[u8]| {
+            let mut p = empty_dns_answer(&request(kind));
+            p[7] = 1;
+            p.extend_from_slice(&[0xc0, 0x0c]);
+            p.extend_from_slice(&kind.to_be_bytes());
+            p.extend_from_slice(&[0, 1, 0, 0, 0, 60]);
+            p.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+            p.extend_from_slice(rdata);
+            p
+        };
+        let query = request(16);
+        let original = answer(16, b"\x03txt");
+        assert_eq!(metadata_answer(&query, original.clone()).unwrap(), original);
+        let mut glue = original.clone();
+        glue[11] = 1;
+        glue.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4, 192, 0, 2, 5]);
+        assert!(group_address_records(&query, &glue, &GeoDirectPolicy::disabled()).is_ok());
+        assert_eq!(metadata_answer(&query, glue).unwrap(), original);
+        let https = request(65);
+        let hint = answer(65, &[0, 1, 0, 0, 4, 0, 4, 192, 0, 2, 10]);
+        assert_eq!(
+            metadata_answer(&https, hint).unwrap(),
+            empty_dns_answer(&https)
+        );
+        let no_hint = answer(65, &[0, 1, 0, 0, 3, 0, 2, 1, 187]);
+        assert_eq!(metadata_answer(&https, no_hint.clone()).unwrap(), no_hint);
+        let broken = answer(65, &[0, 1, 0, 0, 3, 0, 4, 1]);
+        assert!(metadata_answer(&https, broken).is_err());
+        let missing = error_response(&query, 3);
+        assert_eq!(metadata_answer(&query, missing.clone()).unwrap(), missing);
+    }
+
+    #[test]
+    fn grouped_addresses_never_extend_the_resolvers_shorter_ttl() {
+        let q = query(79, "example.test");
+        let ip = IpAddr::V4(Ipv4Addr::new(198, 18, 128, 2));
+        for ttl in [0, 1, 5, 3600] {
+            let answer = group_addresses(&q, 1, vec![(ip, ttl)]);
+            assert_eq!(
+                response_hints(&answer, &parse_query(&q).unwrap()).unwrap(),
+                vec![(ip, ttl.min(crate::group_routing::DNS_TTL))]
+            );
+        }
     }
 
     fn append_name(packet: &mut Vec<u8>, name: &str) {

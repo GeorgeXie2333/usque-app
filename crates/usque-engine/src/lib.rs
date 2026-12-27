@@ -65,6 +65,7 @@ pub mod diagnostics;
 mod endpoint_subscriptions;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod event_stream;
+mod group_routing;
 mod gui_startup;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod ipc_stream;
@@ -214,6 +215,8 @@ pub struct ControlServiceState {
     clear_receipt: Mutex<ResetReceipts>,
     geo_downloads: tokio::sync::RwLock<()>,
     cache_dir: PathBuf,
+    group_library: usque_transport::group_routing::Library,
+    group_warm: Mutex<Option<usque_transport::group_routing::PreparedExits>>,
     profile_dir: PathBuf,
     per_app_store: usque_core::PerAppProxyStore,
     per_app_epoch: Mutex<Uuid>,
@@ -783,6 +786,8 @@ impl ControlService {
                 continuous_connection: Mutex::new(None),
                 proton_selection: Default::default(),
                 gate_history: Default::default(),
+                group_library: Default::default(),
+                group_warm: Mutex::new(None),
                 cache_dir,
                 profile_dir: profile_dir.clone(),
                 per_app_store: usque_core::PerAppProxyStore::in_directory(&profile_dir),
@@ -1174,6 +1179,7 @@ impl ControlService {
     /// Stops forwarding immediately, then waits for privileged platform state
     /// to be restored before the Engine process is allowed to exit.
     async fn signal_stop(&self) {
+        self.group_library.cancel_downloads();
         self.gate_startup_cancel.lock().await.cancel();
         // Cancel startup before waiting for publication. A status reader may
         // briefly hold this lock. Do not skip the signal and then wait on
@@ -1432,6 +1438,11 @@ impl ControlService {
                     Box::pin(self.endpoint_subscription_command(request)).await?,
                 ))
             }
+            control_request::Payload::GroupRouting(request) => {
+                Ok(control_response::Payload::GroupRouting(
+                    Box::pin(self.group_routing_command(request)).await,
+                ))
+            }
             // Paths from the pre-release protocol cannot authorize any traffic.
             control_request::Payload::GetPerAppProxy(_)
             | control_request::Payload::SetPerAppProxy(_) => {
@@ -1610,9 +1621,10 @@ impl ControlService {
                         ConfigError::RoutingUpgradeRequired,
                     ));
                 }
-                let result = self
-                    .reconfigure_client_profile(profile_from_proto(source)?, routing_present)
-                    .await?;
+                let result = Box::pin(
+                    self.reconfigure_client_profile(profile_from_proto(source)?, routing_present),
+                )
+                .await?;
                 Ok(control_response::Payload::Reconfigure(Box::new(result)))
             }
             control_request::Payload::CopyLicenseKey(request) => {
@@ -1855,6 +1867,13 @@ impl ControlService {
         let mut state = self.state.lock().await;
         if let Some(active) = data_plane.as_mut() {
             let mut gate = active.runtime.gate_status();
+            if active.profile.active_groups().is_some() && active.profile.chain_enabled() {
+                if let Some(exit) = self.group_library.home_exit(active.profile_id) {
+                    state.set_exit_info(exit);
+                } else {
+                    state.clear_exit_info();
+                }
+            }
             // The gate supervisor replaces this node; the chain has not failed.
             let switching_node = active.lost_country_node();
             if switching_node {
@@ -3141,6 +3160,8 @@ impl ControlService {
                 return Err(error);
             }
         };
+        let geo_policy = self.bind_group_paths(geo_policy);
+        self.group_library.observe(&geo_policy);
         let ads_rule_revision = geo_policy.ads_revision().unwrap_or_default().to_owned();
         let ads_unavailable = profile.routing.ads_enabled && geo_policy.ads_revision().is_none();
         let selected_gate = self.prepare_gate_selection(&profile)?;
@@ -3214,30 +3235,42 @@ impl ControlService {
         } else {
             None
         };
+        let mut prepared = self.group_warm.lock().await.take();
+        if ((profile.frontends.tunnel && !cfg!(windows)) || test_runtime.is_some())
+            && let Some(ticket) = prepared.take()
+        {
+            ticket.retire().await;
+        }
         let runtime = if let Some(runtime) = test_runtime {
             runtime
         } else if profile.frontends.tunnel {
             #[cfg(windows)]
             {
                 match Box::pin(windows_agent::WindowsVpnRuntime::start(
-                    &profile,
-                    identity,
-                    Arc::clone(&pin_refresher),
-                    Arc::new(geo_policy.clone()),
-                    usque_transport::VpnGateStart {
-                        continuous,
-                        recovering: false,
-                        selected: selected_gate,
-                        status: Some(self.gate_status.clone()),
-                        cancellation: startup_cancel.clone(),
-                        deadline: Some(connection_deadline),
-                        region: Some(region),
+                    windows_agent::ProtectedStart {
+                        profile: &profile,
+                        identity,
+                        refresher: Arc::clone(&pin_refresher),
+                        policy: Arc::new(geo_policy.clone()),
+                        gate: usque_transport::VpnGateStart {
+                            continuous,
+                            recovering: false,
+                            selected: selected_gate,
+                            status: Some(self.gate_status.clone()),
+                            cancellation: startup_cancel.clone(),
+                            deadline: Some(connection_deadline),
+                            region: Some(region),
+                        },
                     },
                     &self.windows_device,
+                    prepared,
                 ))
                 .await
                 {
-                    Ok(runtime) => ActiveRuntime::Vpn(Box::new(runtime)),
+                    Ok(runtime) => {
+                        runtime.observe_groups(&self.group_library);
+                        ActiveRuntime::Vpn(Box::new(runtime))
+                    }
                     Err(_) if startup_cancel.is_cancelled() => {
                         return Ok(self.state.lock().await.snapshot().clone());
                     }
@@ -3404,25 +3437,42 @@ impl ControlService {
                 unreachable!("unsupported VPN mode was rejected before identity loading")
             }
         } else {
-            match Box::pin(usque_transport::DataPlaneRuntime::start_with_vpngate(
-                &profile,
-                identity,
-                proxy_network::socket_protector(),
-                Some(pin_refresher),
-                Arc::new(geo_policy),
-                usque_transport::VpnGateStart {
-                    continuous,
-                    recovering: false,
-                    selected: selected_gate,
-                    status: Some(self.gate_status.clone()),
-                    cancellation: startup_cancel.clone(),
-                    deadline: Some(connection_deadline),
-                    region: Some(region),
-                },
-            ))
-            .await
-            {
+            let gate = usque_transport::VpnGateStart {
+                continuous,
+                recovering: false,
+                selected: selected_gate,
+                status: Some(self.gate_status.clone()),
+                cancellation: startup_cancel.clone(),
+                deadline: Some(connection_deadline),
+                region: Some(region),
+            };
+            let promoted = if let Some(ticket) = prepared {
+                Box::pin(ticket.activate(&profile, &identity, &gate))
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            let result = match promoted {
+                Some(runtime) => Ok(runtime),
+                None if startup_cancel.is_cancelled() => {
+                    return Ok(self.state.lock().await.snapshot().clone());
+                }
+                None => {
+                    Box::pin(usque_transport::DataPlaneRuntime::start_with_vpngate(
+                        &profile,
+                        identity,
+                        proxy_network::socket_protector(),
+                        Some(pin_refresher),
+                        Arc::new(geo_policy),
+                        gate,
+                    ))
+                    .await
+                }
+            };
+            match result {
                 Ok(runtime) => {
+                    runtime.observe_groups(&self.group_library);
                     let mut runtime = ProxyRuntime::from_data_plane(runtime);
                     if startup_cancel.is_cancelled() {
                         runtime.quiesce_final();
@@ -3884,6 +3934,7 @@ impl ControlService {
         defer_cleanup: bool,
         keep_reconnecting: bool,
     ) -> Result<ConnectionSnapshot, ControlServiceError> {
+        self.retire_prepared_exits().await;
         self.gate_status.send_replace(Default::default());
         drop(self.begin_region_observation());
         self.abort_exit_probe().await;
@@ -4238,6 +4289,7 @@ impl ControlService {
         self.vault
             .delete(SHARED_NETWORK_SECRET_ID, SecretRecord::ProxyPassword)
             .await?;
+        self.group_library.clear();
         usque_core::chain_exit::store::clear_library(&self.profile_dir)
             .map_err(ControlServiceError::configuration)?;
         let store = self.store.clone();
@@ -5513,6 +5565,8 @@ impl ControlService {
     ) -> Result<(), ControlServiceError> {
         if !source.split_exclusions.is_empty()
             || !source.bypass_domains.is_empty()
+            || source.group_routing.is_none()
+                && self.config.read().await.network.group_routing.is_some()
             || source.routing.is_none()
                 && self.config.read().await.network.routing
                     != usque_core::RoutingSettings::default()
@@ -5654,6 +5708,11 @@ impl ControlService {
                 }
                 self.pin_gate_settings(&active.vpn_gate).await?;
                 let mut network = SharedNetworkSettings::from_profile(active);
+                if network.group_routing != next.network.group_routing {
+                    return Err(ControlServiceError::configuration(
+                        ConfigError::RoutingUpgradeRequired,
+                    ));
+                }
                 network
                     .routing
                     .migrate_direct(&mut network.split_exclusions, &mut network.bypass_domains);
@@ -6102,6 +6161,9 @@ impl ControlService {
                 result
             };
         let gate_changed = next.network.vpn_gate.selection != config.network.vpn_gate.selection;
+        if next.active_profile() != config.active_profile() {
+            self.retire_prepared_exits().await;
+        }
         *config = next;
         if gate_changed {
             let mut retained = usque_core::scenarios::retained_vpn_gate_selections(&config);
@@ -7067,6 +7129,16 @@ fn profile_from_proto(source: v1::Profile) -> Result<Profile, ControlServiceErro
         geo_direct_countries: source.geo_direct_countries,
         bypass_domains: source.bypass_domains,
         routing: routing::from_proto(source.routing)?,
+        group_routing: match source.group_routing {
+            Some(g) if g.policy_json.is_empty() => {
+                return Err(ControlServiceError::configuration(
+                    ConfigError::InvalidGroupRouting,
+                ));
+            }
+            Some(g) => usque_core::group_routing::Plan::decode(&g.policy_json)
+                .map_err(ControlServiceError::configuration)?,
+            None => None,
+        },
         direct_dns,
         warp_dns,
         vpn_gate: vpngate::settings_from_proto(source.vpn_gate)?,
@@ -7226,6 +7298,12 @@ pub(crate) fn profile_to_proto(profile: &Profile) -> v1::Profile {
         geo_direct_countries: profile.geo_direct_countries.clone(),
         bypass_domains: profile.bypass_domains.clone(),
         routing: Some(routing::to_proto(&profile.routing)),
+        group_routing: profile
+            .group_routing
+            .as_ref()
+            .map(|plan| v1::GroupRoutingSettings {
+                policy_json: serde_json::to_string(plan).unwrap_or_default(),
+            }),
         warp_dns: Some(v1::WarpDnsSettings {
             mode: match profile.warp_dns.mode {
                 ConfigWarpDnsMode::Plain => v1::WarpDnsMode::Plain as i32,
@@ -7308,6 +7386,7 @@ fn profile_list_to_proto(config: &AppConfig) -> v1::ProfileList {
         profiles: {
             let mut network = config.network.clone();
             network.routing = Default::default();
+            network.group_routing = None;
             config
                 .profiles
                 .iter()
@@ -7458,6 +7537,9 @@ fn current_capabilities() -> v1::Capabilities {
         exit_region: true,
         mesh_inbound: true,
         routing_rules: cfg!(any(windows, target_os = "macos", target_os = "linux")),
+        group_routing: true,
+        group_runtime: cfg!(any(windows, target_os = "macos", target_os = "linux")),
+        group_preconnect: cfg!(any(windows, target_os = "linux", target_os = "macos")),
         live_ads_rules: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         chain_openvpn_multi_endpoint: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         vpn_gate_tcp: true,

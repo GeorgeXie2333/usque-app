@@ -118,6 +118,10 @@ impl ExitCheck {
         helpers.current = helper;
     }
 
+    pub(crate) fn subscribe_carrier(&self) -> watch::Receiver<u64> {
+        self.carrier.subscribe()
+    }
+
     /// Called by the pump whenever a path starts to carry traffic.
     pub(crate) fn carry(&self) -> u64 {
         let mut current = 0;

@@ -41,9 +41,7 @@ enum HttpsPurpose {
 pub struct InternalNetwork {
     #[cfg(feature = "wireguard")]
     pub(crate) proton_selector: Arc<crate::proton_vpn::selection::Selector>,
-    #[cfg(feature = "wireguard")]
     probe_protector: Option<Arc<dyn crate::socket::SocketProtector>>,
-    #[cfg(feature = "wireguard")]
     probe_path: Option<crate::netstack::ActiveNetworkPath>,
     dialer: Arc<dyn TcpDialer>,
     resolver: Option<Arc<Resolver>>,
@@ -261,9 +259,7 @@ impl InternalNetwork {
         Self {
             #[cfg(feature = "wireguard")]
             proton_selector: Arc::default(),
-            #[cfg(feature = "wireguard")]
             probe_protector: Some(stack.protector.clone()),
-            #[cfg(feature = "wireguard")]
             probe_path: Some(stack.network_path.clone()),
             dialer: Arc::new(StackDialer {
                 channel: stack.channel.clone(),
@@ -298,9 +294,7 @@ impl InternalNetwork {
         Self {
             #[cfg(feature = "wireguard")]
             proton_selector: Arc::default(),
-            #[cfg(feature = "wireguard")]
             probe_protector: None,
-            #[cfg(feature = "wireguard")]
             probe_path: None,
             dialer,
             resolver: None,
@@ -320,7 +314,6 @@ impl InternalNetwork {
     pub(crate) fn supports_udp(&self) -> bool {
         self.packet_channel.is_some() || self.direct_helper.is_some()
     }
-    #[cfg(feature = "wireguard")]
     pub(crate) fn probe_generation(&self) -> Option<(u64, Option<u64>)> {
         let session = self.control_generation()?;
         let physical = self
@@ -363,7 +356,7 @@ impl InternalNetwork {
         self.packet_channel = Some((channel, ipv4, ipv6));
         self
     }
-    #[cfg(all(test, feature = "wireguard"))]
+    #[cfg(test)]
     pub(crate) fn with_test_probe_path(
         mut self,
         protector: Arc<dyn crate::socket::SocketProtector>,
@@ -1056,6 +1049,43 @@ impl InternalNetwork {
         {
             return Err(SubscriptionFetchError::TooLarge);
         }
+        self.fetch_protected(url, max_bytes, max_redirects, total_timeout, cancel)
+            .await
+    }
+
+    /// MRS imports grant exactly one HTTPS origin. A redirect, including a
+    /// redirect to another public provider, needs a separately added URL.
+    pub(crate) async fn fetch_mrs(
+        &self,
+        url: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, SubscriptionFetchError> {
+        let epoch = self
+            .probe_generation()
+            .ok_or(SubscriptionFetchError::Cancelled)?;
+        let bytes = self
+            .fetch_protected(
+                url,
+                usque_geo::mrs::MAX_FILE_BYTES,
+                0,
+                std::time::Duration::from_secs(45),
+                cancel,
+            )
+            .await?;
+        if self.probe_generation() != Some(epoch) {
+            return Err(SubscriptionFetchError::Cancelled);
+        }
+        Ok(bytes)
+    }
+
+    async fn fetch_protected(
+        &self,
+        url: &str,
+        max_bytes: usize,
+        max_redirects: usize,
+        total_timeout: std::time::Duration,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, SubscriptionFetchError> {
         let mut current_url = usque_core::endpoint_subscriptions::validate_subscription_url(url)
             .map_err(|_| SubscriptionFetchError::InvalidUrl)?;
         let deadline = Instant::now() + total_timeout;

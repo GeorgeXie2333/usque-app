@@ -7,11 +7,13 @@
 mod ads;
 pub use ads::AdsRules;
 mod cache;
+pub mod catalog;
 mod country;
 mod error;
 mod fetch;
 mod geoip;
 mod geosite;
+pub mod mrs;
 mod proto;
 mod update;
 

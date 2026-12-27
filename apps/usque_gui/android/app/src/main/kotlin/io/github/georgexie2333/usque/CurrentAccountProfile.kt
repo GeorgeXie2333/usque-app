@@ -24,11 +24,14 @@ internal object CurrentAccountProfile {
         for (index in 0 until profiles.length()) {
             val profile = profiles.getJSONObject(index)
             if (profile.optString("id") != id) continue
-            val routing = catalog.optJSONObject("shared_network_profile")?.optJSONObject("routing")
-            if (!profile.has("routing") && routing != null) {
-                return JSONObject(profile.toString()).put("routing", routing)
+            val shared = catalog.optJSONObject("shared_network_profile")
+            val merged = JSONObject(profile.toString())
+            for (field in listOf("routing", "group_routing")) {
+                if (!merged.has(field)) {
+                    shared?.optJSONObject(field)?.let { merged.put(field, it) }
+                }
             }
-            return profile
+            return merged
         }
         return null
     }

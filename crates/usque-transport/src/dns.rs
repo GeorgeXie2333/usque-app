@@ -151,6 +151,41 @@ impl Resolver {
     pub(crate) fn servers(&self) -> &[IpAddr] {
         &self.servers
     }
+
+    /// A group never inherits frontend-local DNS or an unverified address
+    /// family. This also applies to encrypted DNS connection establishment.
+    pub(crate) fn group_resolver(&self, v4: bool, v6: bool) -> Result<Self, TransportError> {
+        // Snapshot the final proxy services before narrowing the DNS address
+        // families. Replacing a deferred service must not undo the filter.
+        let mut resolver = if let Some(services) = &self.deferred {
+            services
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|s| s.resolver.clone())
+                .filter(|r| r.deferred.is_none())
+                .ok_or_else(|| TransportError::Dns("final network is reconnecting".into()))?
+        } else {
+            self.clone()
+        };
+        resolver.mode = ProxyDnsMode::Remote;
+        resolver
+            .servers
+            .retain(|a| if a.is_ipv4() { v4 } else { v6 });
+        if !(v4 && v6)
+            && let Some(doh) = &resolver.final_doh
+        {
+            resolver.final_doh = Some(
+                doh.for_verified_families(v4, v6)
+                    .ok_or_else(|| TransportError::Dns("no verified encrypted DNS path".into()))?,
+            );
+        }
+        Ok(resolver)
+    }
+
+    pub(crate) fn permits_ipv6_answers(&self) -> bool {
+        !self.warp_ipv4_only || self.routing.has_direct_routes()
+    }
     pub(crate) fn stream_dns(&self) -> Option<Arc<crate::dns_stream::StreamDns>> {
         self.stream_dns.clone()
     }
@@ -423,6 +458,22 @@ impl Resolver {
     ) -> Result<Vec<IpAddr>, TransportError> {
         let transaction_id = NEXT_DNS_ID.fetch_add(1, Ordering::Relaxed);
         let query = encode_query(transaction_id, name, query_type)?;
+        let response = self
+            .tunnel_dns_wire(name, query_type, &query, deadline)
+            .await?;
+        self.decode_routed(&query, &response, query_type)
+    }
+
+    /// Send exactly the validated question (including EDNS and the original
+    /// ID) through this selected path. The caller checks answer ownership
+    /// against the same routing generation before publishing any records.
+    pub(crate) async fn tunnel_dns_wire(
+        &self,
+        name: &str,
+        query_type: u16,
+        query: &[u8],
+        deadline: Instant,
+    ) -> Result<Vec<u8>, TransportError> {
         let private = self.routing.private_network.resolver(name);
         if private.is_some_and(|ip| self.routing.rejects_ip(ip)) {
             return Err(TransportError::Dns("routing_rejected".into()));
@@ -431,79 +482,88 @@ impl Resolver {
             && let Some(doh) = &self.final_doh
         {
             let response = doh
-                .query(&query, deadline)
+                .query(query, deadline)
                 .await
                 .map_err(|error| TransportError::Dns(error.to_string()))?;
-            return self.decode_routed(&query, &response, query_type);
+            return Ok(response.to_vec());
         }
-        let query_server = |server, transport, deadline| {
-            let query = &query;
-            async move {
-                let remote = SocketAddr::new(server, DNS_PORT);
-                if transport == crate::final_dns::Transport::Tcp {
-                    let dns = self
-                        .final_tcp
-                        .as_ref()
-                        .or(self.stream_dns.as_ref())
-                        .ok_or_else(|| TransportError::Dns("TCP DNS unavailable".into()))?;
-                    let response = dns
-                        .query(remote, query, deadline)
-                        .await
-                        .map_err(|error| TransportError::Dns(error.to_string()))?;
-                    return checked_dns_wire(query, &response, query_type);
-                }
-                if let Some(dns) = &self.stream_dns {
-                    let response = dns
-                        .query(remote, query, deadline)
-                        .await
-                        .map_err(|error| TransportError::Dns(error.to_string()))?;
-                    return checked_dns_wire(query, &response, query_type);
-                }
-                let local_ip = if server.is_ipv4() {
-                    IpAddr::V4(self.assigned_ipv4)
-                } else {
-                    IpAddr::V6(self.assigned_ipv6)
-                };
-                if local_ip.is_unspecified() {
-                    return Err(TransportError::Dns(
-                        "DNS server family is unavailable".to_owned(),
-                    ));
-                }
-                let channel = self
-                    .channel
+        let query_server = |server, transport, deadline| async move {
+            let remote = SocketAddr::new(server, DNS_PORT);
+            if transport == crate::final_dns::Transport::Tcp {
+                let dns = self
+                    .final_tcp
                     .as_ref()
-                    .ok_or_else(|| TransportError::Dns("DNS transport unavailable".to_owned()))?;
-                let socket =
-                    QuerySocket::bind(channel.clone(), SocketAddr::new(local_ip, next_udp_port()))
-                        .await
-                        .map_err(|error| TransportError::Dns(error.to_string()))?;
-                let retry = (private.is_none() && !self.final_exit).then_some(deadline);
-                let (source, response) = socket
-                    .exchange_dns(remote, query, retry)
+                    .or(self.stream_dns.as_ref())
+                    .ok_or_else(|| TransportError::Dns("TCP DNS unavailable".into()))?;
+                let response = dns
+                    .query(remote, query, deadline)
                     .await
                     .map_err(|error| TransportError::Dns(error.to_string()))?;
-                if !crate::socket::connected_peer_matches(source, remote) {
-                    return Err(TransportError::Dns(
-                        "DNS response source mismatch".to_owned(),
-                    ));
-                }
-                if self.final_exit && read_u16(&response, 2)? & 0x0200 != 0 {
-                    crate::split_dns::validate_response_bytes(query, &response)
-                        .map_err(TransportError::Dns)?;
-                    let dns = self
-                        .final_tcp
-                        .as_ref()
-                        .ok_or_else(|| TransportError::Dns("TCP DNS unavailable".into()))?;
-                    let response = dns
-                        .query(remote, query, deadline)
-                        .await
-                        .map_err(|error| TransportError::Dns(error.to_string()))?;
-                    return checked_dns_wire(query, &response, query_type);
-                }
-                checked_dns_wire(query, &response, query_type)
+                return checked_dns_wire(query, &response, query_type);
             }
+            if let Some(dns) = &self.stream_dns {
+                let response = dns
+                    .query(remote, query, deadline)
+                    .await
+                    .map_err(|error| TransportError::Dns(error.to_string()))?;
+                return checked_dns_wire(query, &response, query_type);
+            }
+            let local_ip = if server.is_ipv4() {
+                IpAddr::V4(self.assigned_ipv4)
+            } else {
+                IpAddr::V6(self.assigned_ipv6)
+            };
+            if local_ip.is_unspecified() {
+                return Err(TransportError::Dns(
+                    "DNS server family is unavailable".to_owned(),
+                ));
+            }
+            let channel = self
+                .channel
+                .as_ref()
+                .ok_or_else(|| TransportError::Dns("DNS transport unavailable".to_owned()))?;
+            let socket =
+                QuerySocket::bind(channel.clone(), SocketAddr::new(local_ip, next_udp_port()))
+                    .await
+                    .map_err(|error| TransportError::Dns(error.to_string()))?;
+            let retry = (private.is_none() && !self.final_exit).then_some(deadline);
+            let (source, response) = socket
+                .exchange_dns(remote, query, retry)
+                .await
+                .map_err(|error| TransportError::Dns(error.to_string()))?;
+            if !crate::socket::connected_peer_matches(source, remote) {
+                return Err(TransportError::Dns(
+                    "DNS response source mismatch".to_owned(),
+                ));
+            }
+            if self.final_exit && read_u16(&response, 2)? & 0x0200 != 0 {
+                crate::split_dns::validate_response_bytes(query, &response)
+                    .map_err(TransportError::Dns)?;
+                let dns = self
+                    .final_tcp
+                    .as_ref()
+                    .ok_or_else(|| TransportError::Dns("TCP DNS unavailable".into()))?;
+                let response = dns
+                    .query(remote, query, deadline)
+                    .await
+                    .map_err(|error| TransportError::Dns(error.to_string()))?;
+                return checked_dns_wire(query, &response, query_type);
+            }
+            checked_dns_wire(query, &response, query_type)
         };
-        let response = if self.stream_dns.is_some() {
+        if let Some(private) = private {
+            // No fallback to a public resolver for a private suffix.
+            query_server(
+                private,
+                if self.stream_dns.is_some() {
+                    crate::final_dns::Transport::Tcp
+                } else {
+                    crate::final_dns::Transport::Udp
+                },
+                deadline,
+            )
+            .await
+        } else if self.stream_dns.is_some() {
             crate::final_dns::query_tcp(&self.servers, deadline, |server, deadline| {
                 let future = query_server(server, crate::final_dns::Transport::Tcp, deadline);
                 async move { future.await.map_err(|error| error.to_string()) }
@@ -517,9 +577,6 @@ impl Resolver {
             })
             .await
             .map_err(TransportError::Dns)
-        } else if let Some(private) = private {
-            // A private suffix never falls through to public resolvers.
-            query_server(private, crate::final_dns::Transport::Udp, deadline).await
         } else {
             crate::final_dns::query_warp_udp(&self.servers, deadline, |server, deadline| {
                 let future = query_server(server, crate::final_dns::Transport::Udp, deadline);
@@ -527,8 +584,7 @@ impl Resolver {
             })
             .await
             .map_err(TransportError::Dns)
-        }?;
-        self.decode_routed(&query, &response, query_type)
+        }
     }
 
     async fn query_with_configured_servers(
@@ -935,7 +991,11 @@ fn checked_dns_wire(
     response: &[u8],
     query_type: u16,
 ) -> Result<Vec<u8>, TransportError> {
-    decode_query_response(query, response, query_type)?;
+    if matches!(query_type, TYPE_A | TYPE_AAAA) {
+        decode_query_response(query, response, query_type)?;
+    } else {
+        crate::split_dns::validate_response_bytes(query, response).map_err(TransportError::Dns)?;
+    }
     Ok(response.to_vec())
 }
 

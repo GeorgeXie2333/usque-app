@@ -1844,13 +1844,17 @@ impl WindowsVpnRuntime {
         self.tunnel.as_ref().and_then(DataPlaneRuntime::l4_snapshot)
     }
     pub(crate) async fn start(
-        profile: &Profile,
-        identity: MasqueTlsIdentity,
-        pin_refresher: Arc<dyn EndpointPinRefresher>,
-        geo_policy: Arc<GeoDirectPolicy>,
-        gate: usque_transport::VpnGateStart,
+        input: ProtectedStart<'_>,
         device: &WindowsDeviceOwner,
+        mut standby: Option<usque_transport::group_routing::PreparedExits>,
     ) -> Result<Self, WindowsVpnError> {
+        let ProtectedStart {
+            profile,
+            identity,
+            refresher: pin_refresher,
+            policy: geo_policy,
+            gate,
+        } = input;
         let startup_cancel = gate.cancellation.clone();
         if profile.endpoint.preset_region.is_some() {
             identity.endpoint_preset_tier()?;
@@ -1868,6 +1872,18 @@ impl WindowsVpnRuntime {
         // Old DNS/WFP state can itself prevent endpoint resolution. Complete
         // guarded local recovery before ANY startup DNS or MASQUE operation.
         let state = agent.connection_state(&capabilities).await?;
+        // Adoption is for a fresh transaction only. Do not replay resolved
+        // hostname/preset candidates into a different Agent session.
+        if (state.phase != agent_v1::AgentPhase::Clean as i32
+            || profile.endpoint.preset_region.is_some()
+            || profile.subscription_endpoint.is_some()
+            || standby
+                .as_ref()
+                .is_some_and(|s| !s.matches(profile, &identity)))
+            && let Some(old) = standby.take()
+        {
+            old.retire().await;
+        }
         if replacement::pending_replacement(&state)?.is_some()
             || replacement::active_chain_needs_handoff(&state, profile.id)
         {
@@ -1995,7 +2011,14 @@ impl WindowsVpnRuntime {
             registration_api: registration_api.clone(),
             status: pending_chain_status(gate.selected.as_ref()),
         });
-        let preparation = prepare_vpn_protector(&agent, operation_id, registration_api, profile);
+        let local_generation = standby.as_ref().and_then(|s| s.standby_generation());
+        let preparation = prepare_vpn_protector_with_generation(
+            &agent,
+            operation_id,
+            registration_api,
+            profile,
+            local_generation,
+        );
         let preparation = if profile.chain_enabled() {
             await_prepared_gate_startup(&startup_cancel, &mut startup_lease, preparation).await
         } else {
@@ -2027,14 +2050,35 @@ impl WindowsVpnRuntime {
         let transport_protector: Arc<dyn SocketProtector> = protector.clone();
 
         let progress = gate.status.clone();
-        let startup = Box::pin(DataPlaneRuntime::start_with_vpngate(
-            profile,
-            identity,
-            transport_protector,
-            Some(pin_refresher),
-            geo_policy,
-            gate,
-        ));
+        let startup = Box::pin(async {
+            if let Some(ticket) = standby {
+                if ticket.matches(profile, &identity)
+                    && ticket
+                        .adopt_vpn_authority(transport_protector.clone(), &startup_cancel)
+                        .await
+                        .is_ok()
+                {
+                    if let Ok(runtime) = Box::pin(ticket.activate(profile, &identity, &gate)).await
+                    {
+                        return Ok(runtime);
+                    }
+                } else {
+                    ticket.retire().await;
+                }
+            }
+            if startup_cancel.is_cancelled() {
+                return Err(TransportError::TunnelClosed);
+            }
+            Box::pin(DataPlaneRuntime::start_with_vpngate(
+                profile,
+                identity,
+                transport_protector,
+                Some(pin_refresher),
+                geo_policy,
+                gate,
+            ))
+            .await
+        });
         let startup = if profile.chain_enabled() {
             await_prepared_gate_startup(&startup_cancel, &mut startup_lease, startup).await
         } else {
@@ -2221,6 +2265,12 @@ impl WindowsVpnRuntime {
 
     pub(crate) fn failure(&self) -> Option<String> {
         self.monitor.failure()
+    }
+
+    pub(crate) fn observe_groups(&self, library: &usque_transport::group_routing::Library) {
+        if let Some(tunnel) = &self.tunnel {
+            tunnel.observe_groups(library);
+        }
     }
 
     pub(crate) fn internal_networks(
@@ -3061,6 +3111,17 @@ async fn prepare_vpn_protector(
     registration_api: Vec<SocketAddr>,
     profile: &Profile,
 ) -> Result<Arc<WindowsVpnSocketProtector>, WindowsVpnError> {
+    prepare_vpn_protector_with_generation(agent, operation_id, registration_api, profile, None)
+        .await
+}
+
+async fn prepare_vpn_protector_with_generation(
+    agent: &WindowsAgentClient,
+    operation_id: Uuid,
+    registration_api: Vec<SocketAddr>,
+    profile: &Profile,
+    local_generation: Option<u64>,
+) -> Result<Arc<WindowsVpnSocketProtector>, WindowsVpnError> {
     let state = agent.get_state().await?;
     if state.operation_id != operation_id.to_string() {
         return Err(WindowsVpnError::MissingMasqueRuntime);
@@ -3090,7 +3151,9 @@ async fn prepare_vpn_protector(
         agent: agent.clone(),
         operation_id,
         physical: RwLock::new(WindowsPhysicalState {
-            generation,
+            // The local counter belongs to the newly adopted sockets. Every
+            // capability check and readback still uses the actual Agent epoch.
+            generation: local_generation.unwrap_or(generation),
             agent_generation: Some(generation),
             dns_servers,
             family_mask: physical_info

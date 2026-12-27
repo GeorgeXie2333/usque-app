@@ -715,7 +715,7 @@ network requests, runtime shutdown, and TUN operations stay outside the store
 transaction.
 
 Settings operation tracking does not add a configuration schema version. The
-current [configuration schema](../crates/usque-core/src/config/mod.rs) is 31.
+current [configuration schema](../crates/usque-core/src/config/mod.rs) is 32.
 Schemas 19–23 retain bypass, endpoint, initial-identity, WARP DNS and Zero Trust
 migration; schema 24 converts custom targets to routing rules; schema 25 adds
 the shared TLS fingerprint (using Chrome 155 for missing settings and migration
@@ -723,8 +723,12 @@ from schema 24 while preserving explicit choices); schema 26 initializes older
 settings without an IPv6 preset; schema 27 adds local connection scenes;
 schema 28 adds the shared MASQUE connection count; schema 29 raises custom
 routing limits to 4096 rules per kind / 384 KiB total; schema 30 adds
-endpoint subscriptions and per-tier bindings; and schema 31 lets VPN Gate name a
-country instead of a server. See the
+endpoint subscriptions and per-tier bindings. Schema 31 lets VPN Gate name a
+country instead of a server. Schema 32 adds an optional device-wide
+[group routing policy](GROUP_ROUTING.md) with its own monotonic revision.
+Entering or leaving this mode changes the owner of the ingress and requires a
+reconnect. Replacing rules or group exits while enabled uses an atomic traffic
+policy update. See the
 [migration implementation](../crates/usque-core/src/storage.rs).
 Epochs, sequences, operation IDs, and network-settings application
 state are in memory and do not create a durable operation log. Passwords are

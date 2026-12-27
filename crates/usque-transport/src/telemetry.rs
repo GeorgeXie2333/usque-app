@@ -380,6 +380,14 @@ impl ConnectionTelemetry {
         state.region_sink = Some(sink);
     }
 
+    /// The owner changed at activation, but this is the same carrier. Hand
+    /// the observer its current result atomically with all future updates.
+    pub(crate) fn adopt_region_sink(&self, sink: RegionSink) {
+        let mut state = self.state();
+        sink.send_replace(state.region.clone());
+        state.region_sink = Some(sink);
+    }
+
     fn update_region(&self, update: impl FnOnce(&mut Option<RegionProgress>)) {
         let mut state = self.state();
         let before = state.region.clone();

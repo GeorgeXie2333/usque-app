@@ -4,6 +4,20 @@ use crate::socket::PhysicalNetworkSnapshot;
 
 use usque_core::recovery::{NETWORK_SETTLE, RETRY_INTERVAL};
 
+/// Only the shared ingress outlives a bounded first round. Each ordinary
+/// single exit or group child still returns the original error to its owner.
+/// Reuse the existing strict classification, including the terminal cases
+/// for failed protection, authentication, endpoint pins and cleanup.
+pub(super) fn retry_group_home(
+    profile: &Profile,
+    error: &TransportError,
+    failure: &TransportFailure,
+) -> bool {
+    profile.active_groups().is_some()
+        && profile.active_region().is_some()
+        && recover_smart(error, failure)
+}
+
 pub(super) fn recover_smart(error: &TransportError, failure: &TransportFailure) -> bool {
     use crate::exit_region::RegionError;
     match error {

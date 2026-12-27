@@ -21,6 +21,7 @@ import '../widgets/home/home_traffic.dart';
 import '../widgets/home_desktop_controls.dart';
 import '../widgets/setup_handoff.dart';
 import 'diagnostics_screen.dart';
+import 'group_routing_screen.dart';
 import 'per_app_proxy_screen.dart';
 
 export '../widgets/home/home_details.dart' show killSwitchStatusKey;
@@ -88,6 +89,7 @@ class HomeScreen extends StatelessWidget {
                 onOpenChainProxy: onOpenChainProxy,
                 banner: errorSlot,
               ),
+              GroupRoutingShortcut(controller: controller),
               SizedBox(height: UsqueSpace.xs + expansion * UsqueSpace.m),
               HomeTrafficCard(
                 controller: controller,
@@ -237,6 +239,7 @@ class _DesktopHome extends StatelessWidget {
                 ],
               ),
             ),
+            GroupRoutingShortcut(controller: controller),
             const SizedBox(height: _cardGap),
             traffic,
           ],
@@ -265,6 +268,7 @@ class _DesktopHome extends StatelessWidget {
           ),
           const SizedBox(height: _cardGap),
           Panel(padding: outputsPadding, child: outputs(fill: false)),
+          GroupRoutingShortcut(controller: controller),
           const SizedBox(height: _cardGap),
           traffic,
         ],

@@ -100,6 +100,18 @@ class ExitLocationView {
     final target = mode == ExitMode.smart ? profile.exitRegion!.country : null;
 
     if (snapshot.isConnected) {
+      if (profile.groupRouting?.enabled == true &&
+          target != null &&
+          region?.countryFor(profile.exitRegion) == null) {
+        return ExitLocationView(
+          interactive: interactive,
+          connected: true,
+          label: s.get('gr_verifying'),
+          detail: 'WARP · ${s.countryName(target)}',
+          muted: true,
+          mode: mode,
+        );
+      }
       final measured = measuredCountry(s, snapshot.exit);
       final regional = mode == ExitMode.smart || mode == ExitMode.manual;
       // The session starts before Cloudflare has named its country. Until then

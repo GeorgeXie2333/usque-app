@@ -26,6 +26,8 @@ mod socket_impl;
 mod stack_control_impl;
 mod util;
 mod wake_device;
+mod tcp_pool;
+pub use tcp_pool::TcpBufferPool;
 
 #[doc(inline)]
 pub use command::{

@@ -32,6 +32,16 @@ internal object NativeEngine {
 
     private external fun nativeInitializeChainCrypto(codec: ChainProfileCipher): Boolean
 
+    fun groupRouting(
+        path: String,
+        request: String,
+    ): String? = if (libraryLoaded) nativeGroupRouting(path, request) else null
+
+    private external fun nativeGroupRouting(
+        path: String,
+        request: String,
+    ): String?
+
     fun networkSettings(
         path: String,
         request: String,
@@ -179,7 +189,11 @@ internal object NativeEngine {
         )
     }
 
-    fun stop(): Boolean = !libraryLoaded || runCatching { nativeStopConfirmed() }.getOrDefault(false)
+    fun stop(keepPreparation: Boolean = false): Boolean =
+        !libraryLoaded ||
+            runCatching {
+                if (keepPreparation) nativeStopForActivation() else nativeStopConfirmed()
+            }.getOrDefault(false)
 
     fun cancel() {
         if (libraryLoaded) nativeCancel()
@@ -191,6 +205,15 @@ internal object NativeEngine {
 
     fun notifyNetworkChanged(generation: Long) {
         if (libraryLoaded) nativeNotifyNetworkChanged(generation)
+    }
+
+    fun prepareExits(
+        profileJson: String,
+        warpSecret: ByteArray,
+        vpnService: UsqueVpnService,
+    ): Int {
+        if (!libraryLoaded) return ERROR_NOT_LINKED
+        return nativePrepareExits(profileJson, warpSecret, geoCacheDirectory(vpnService), vpnService)
     }
 
     fun startProxy(
@@ -355,6 +378,15 @@ internal object NativeEngine {
     ): Int
 
     private external fun nativeStopConfirmed(): Boolean
+
+    private external fun nativeStopForActivation(): Boolean
+
+    private external fun nativePrepareExits(
+        profileJson: String,
+        warpSecret: ByteArray,
+        geoCacheDirectory: String,
+        vpnService: UsqueVpnService,
+    ): Int
 
     private external fun nativeCancel()
 

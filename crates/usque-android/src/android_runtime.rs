@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use usque_core::{AddressFamily, Transport, WarpIdentity};
 use usque_core::{ReconfigureClass, classify_reconfigure};
 use usque_geo::CountryCode;
+use usque_transport::group_routing::PreparedExits;
 use usque_transport::{
     DataPlaneRuntime, EndpointPinRefresher, GeoDirectPolicy, RuntimeHealth, TrafficSnapshot,
     TransportError, TunPacketIo,
@@ -33,6 +34,63 @@ use super::{
 };
 
 static ENGINE: OnceLock<Mutex<Option<EngineHandle>>> = OnceLock::new();
+// Not an EngineHandle. No TUN, proxy listener, active status, foreground
+// ownership, or notification is created by a preparation.
+static DORMANT: Mutex<Option<Dormant>> = Mutex::new(None);
+struct Dormant {
+    ticket: PreparedExits,
+    runtime: tokio::runtime::Runtime,
+    protector: Arc<AndroidSocketProtector>,
+}
+
+impl Dormant {
+    fn eligible(
+        &self,
+        service: &AndroidSocketProtector,
+        profile: &Profile,
+        tls: &MasqueTlsIdentity,
+    ) -> bool {
+        self.protector.policy == service.policy
+            && self
+                .protector
+                .java_vm
+                .attach_current_thread(|env| {
+                    env.is_same_object(&self.protector.service, &service.service)
+                })
+                .unwrap_or(false)
+            && self.protector.refresh_network_generation().ok() == service.network_generation()
+            && self.ticket.matches(profile, tls)
+    }
+
+    fn retire(self) {
+        let Self {
+            runtime, ticket, ..
+        } = self;
+        runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(4), ticket.retire()).await;
+        });
+        runtime.shutdown_timeout(Duration::from_secs(1));
+    }
+}
+
+fn new_runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+}
+
+pub(super) fn prepared_network() -> Option<usque_transport::InternalNetwork> {
+    DORMANT.lock().ok()?.as_ref()?.ticket.network()
+}
+
+pub(super) fn release_prepared() {
+    let previous = DORMANT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(previous) = previous {
+        previous.retire();
+    }
+}
+
 static LAST_START_ERROR: OnceLock<Mutex<Option<NativeSnapshot>>> = OnceLock::new();
 type InternalNetworks = (
     usque_transport::InternalNetwork,
@@ -175,7 +233,9 @@ fn spawn_runtime(
         Arc::new(Mutex::new((!mode.continuous).then(|| {
             Instant::now() + usque_core::endpoint_connection_budget(&profile)
         })));
-    clear_last_start_error();
+    if !mode.prepare_only {
+        clear_last_start_error();
+    }
     let engine = ENGINE.get_or_init(|| Mutex::new(None));
     let mut slot = match engine.lock() {
         Ok(slot) => slot,
@@ -184,7 +244,6 @@ fn spawn_runtime(
     if slot.is_some() {
         return START_ALREADY_RUNNING;
     }
-    let timeline_generation = super::connection_timeline::begin();
     let tun = match tun_file_descriptor {
         Some(fd) => match duplicate_tun(fd) {
             Ok(tun) => Some(tun),
@@ -201,8 +260,21 @@ fn spawn_runtime(
         identity: tokio::sync::Mutex::new(identity),
         protector: Arc::clone(&protector),
     });
+    let group_root = geo_cache_dir.clone();
     let geo_policy = match load_geo_direct_policy(&profile, &geo_cache_dir) {
-        Ok(policy) => Arc::new(policy),
+        Ok(policy) => Arc::new(policy.with_group_paths(Arc::new(move |p, mut tls| {
+            let selected = if p.chain_enabled() {
+                super::chain_exit::prepare(&group_root, p).ok()?
+            } else {
+                None
+            };
+            tls.bind_exit_region(p, &group_root, None).ok()?;
+            #[cfg(feature = "wireguard")]
+            if let Ok(cipher) = super::chain_exit::profile_cipher() {
+                tls.bind_smart_proton(&group_root, cipher);
+            }
+            Some((tls, selected))
+        }))),
         Err(message) => {
             let mut snapshot = NativeSnapshot::disconnected();
             snapshot.phase = "error".to_owned();
@@ -253,6 +325,57 @@ fn spawn_runtime(
     if protector.refresh_network_generation().is_err() {
         return START_PLATFORM_FAILURE;
     }
+    let mut dormant = DORMANT.lock().unwrap_or_else(|e| e.into_inner());
+    if dormant
+        .as_ref()
+        .is_some_and(|entry| !entry.eligible(&protector, &profile, &tls_identity))
+        && let Some(previous) = dormant.take()
+    {
+        drop(dormant);
+        previous.retire();
+        dormant = DORMANT.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    if mode.prepare_only {
+        if tun.is_some() || !profile.active_groups().is_some_and(|plan| plan.preconnect) {
+            return START_INVALID_PROFILE;
+        }
+        if dormant.is_some() {
+            return START_OK;
+        }
+        let Ok(runtime) = new_runtime() else {
+            return START_PLATFORM_FAILURE;
+        };
+        let ticket = {
+            let _entered = runtime.enter();
+            PreparedExits::start(
+                &profile,
+                tls_identity,
+                protector.clone(),
+                pin_refresher,
+                geo_policy.clone(),
+                selected_gate,
+            )
+        };
+        let Ok(ticket) = ticket else {
+            return START_TRANSPORT_FAILURE;
+        };
+        super::group_routing::library().observe(&geo_policy);
+        *dormant = Some(Dormant {
+            ticket,
+            runtime,
+            protector,
+        });
+        return START_OK;
+    }
+    let prepared = dormant.take();
+    drop(dormant);
+    let protector = prepared
+        .as_ref()
+        .map_or(protector, |entry| entry.protector.clone());
+    if prepared.is_none() {
+        super::group_routing::library().observe(&geo_policy);
+    }
+    let timeline_generation = super::connection_timeline::begin();
     let cancellation = CancellationToken::new();
     let mut initial_status = NativeSnapshot::preparing();
     initial_status.session_congestion_control = Some(profile.congestion_control);
@@ -271,12 +394,11 @@ fn spawn_runtime(
     let thread = std::thread::Builder::new()
         .name(thread_name.to_owned())
         .spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime,
+            let (runtime, prepared) = match prepared.map_or_else(
+                || new_runtime().map(|runtime| (runtime, None)),
+                |entry| Ok((entry.runtime, Some(entry.ticket))),
+            ) {
+                Ok(pair) => pair,
                 Err(error) => {
                     set_error_with_code(
                         &thread_status,
@@ -303,6 +425,7 @@ fn spawn_runtime(
                 command_rx,
                 thread_deadline,
                 timeline_generation,
+                prepared,
             ));
         });
     let thread = match thread {
@@ -483,6 +606,11 @@ pub(super) fn notify_network_changed(generation: u64) {
     if let Some(handle) = slot.as_ref() {
         handle.protector.network_generation.publish(generation);
         handle.protector.refresh_recovery_network();
+    } else if let Ok(standby) = DORMANT.lock()
+        && let Some(entry) = standby.as_ref()
+    {
+        entry.protector.network_generation.publish(generation);
+        entry.protector.refresh_recovery_network();
     }
 }
 
@@ -612,6 +740,7 @@ async fn run(
     commands: tokio::sync::mpsc::UnboundedReceiver<RuntimeCommand>,
     connection_deadline: Arc<Mutex<Option<Instant>>>,
     timeline_generation: u64,
+    prepared: Option<PreparedExits>,
 ) {
     let tun = match tun {
         Some(fd) => match register_tun(fd) {
@@ -675,29 +804,44 @@ async fn run(
             }
         }
     }));
-    let startup_telemetry = usque_transport::ConnectionTelemetry::default();
+    let startup_telemetry = prepared
+        .as_ref()
+        .map(PreparedExits::telemetry)
+        .unwrap_or_default();
     let mut tunnel = {
-        let startup = Box::pin(DataPlaneRuntime::start_with_vpngate_and_telemetry(
-            &profile,
-            identity,
-            protector,
-            Some(pin_refresher),
-            geo_policy,
-            usque_transport::VpnGateStart {
-                continuous: mode.continuous,
-                recovering: mode.recovering,
-                selected: selected_gate,
-                status: Some(gate_tx.clone()),
-                cancellation: cancellation.clone(),
-                deadline: connection_deadline
-                    .lock()
-                    .ok()
-                    .and_then(|value| *value)
-                    .map(tokio::time::Instant::from_std),
-                region: Some(region_tx.clone()),
-            },
-            startup_telemetry.clone(),
-        ));
+        let gate = usque_transport::VpnGateStart {
+            continuous: mode.continuous,
+            recovering: mode.recovering,
+            selected: selected_gate,
+            status: Some(gate_tx.clone()),
+            cancellation: cancellation.clone(),
+            deadline: connection_deadline
+                .lock()
+                .ok()
+                .and_then(|value| *value)
+                .map(tokio::time::Instant::from_std),
+            region: Some(region_tx.clone()),
+        };
+        let startup = Box::pin(async {
+            if let Some(ticket) = prepared {
+                match Box::pin(ticket.activate(&profile, &identity, &gate)).await {
+                    Ok(runtime) => return Ok(runtime),
+                    Err(error) if cancellation.is_cancelled() => return Err(error),
+                    Err(_) => {}
+                }
+                super::group_routing::library().observe(&geo_policy);
+            }
+            Box::pin(DataPlaneRuntime::start_with_vpngate_and_telemetry(
+                &profile,
+                identity,
+                protector,
+                Some(pin_refresher),
+                geo_policy,
+                gate,
+                startup_telemetry.clone(),
+            ))
+            .await
+        });
         tokio::pin!(startup);
         let started_tunnel = tokio::select! {
             biased;
@@ -741,6 +885,7 @@ async fn run(
             }
         }
     };
+    tunnel.observe_groups(super::group_routing::library());
     if !profile.frontends.tunnel
         && let Err(error) = tunnel.activate_final().await
     {
@@ -795,6 +940,9 @@ async fn run(
 
 fn spawn_exit_probe(context: &GateContext, tunnel: &DataPlaneRuntime, profile: &Profile) {
     let cancellation = context.exit_probe.begin(&context.cancellation);
+    if tunnel.grouped_home_relay() {
+        return;
+    }
     if profile.chain_enabled() && !matches!(tunnel.health(), RuntimeHealth::Connected { .. }) {
         return;
     }
@@ -1579,9 +1727,25 @@ fn update_health(
 ) {
     let health = tunnel.health();
     let gate = tunnel.gate_status();
+    let grouped = tunnel.grouped_home_relay();
+    let observed = grouped
+        .then(|| super::group_routing::library().home_exit(profile.id))
+        .flatten();
     let Ok(mut snapshot) = status.lock() else {
         return;
     };
+    if grouped {
+        if let Some(exit) = observed {
+            apply_exit(&mut snapshot, exit);
+        } else {
+            snapshot.exit_ipv4 = None;
+            snapshot.exit_ipv6 = None;
+            snapshot.exit_city = None;
+            snapshot.exit_country = None;
+            snapshot.exit_country_code = None;
+            snapshot.exit_flag_svg = None;
+        }
+    }
     let path = health.path();
     snapshot.endpoint_source =
         usque_core::EndpointSource::for_profile(profile, path.endpoint_family);
@@ -1674,7 +1838,13 @@ fn update_frontends(status: &Arc<Mutex<NativeSnapshot>>, tunnel: &DataPlaneRunti
     snapshot.data_plane = Some(tunnel.mode());
     snapshot.l4 = tunnel.l4_snapshot();
     let gate = tunnel.gate_status();
-    snapshot.final_network = gate.network.clone();
+    snapshot.final_network = if tunnel.grouped_home_relay() {
+        // The shared TUN uses the original assignment. Only the Home slot
+        // owns the negotiated relay network, including its eventual DNS.
+        Some(tunnel.network_parameters())
+    } else {
+        gate.network.clone()
+    };
     snapshot.vpn_gate = Some(gate);
     snapshot.active_frontends.clear();
     if !snapshot.active_socks5_listeners.is_empty() {

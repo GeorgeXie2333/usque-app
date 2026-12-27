@@ -27,7 +27,7 @@ pub struct ConfigStore {
 }
 
 // Migration and cleanup visit only explicitly named regular files or directories.
-fn local_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+pub(crate) fn local_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -388,6 +388,11 @@ impl ConfigStore {
         }
         crate::vpngate::clear_catalogue(&root)?;
         clear_geo_cache(&root)?;
+        crate::group_routing::RuleStore::new(&root).clear()?;
+        let snapshot = self.pre_groups_backup_path();
+        if local_metadata(&snapshot)?.is_some() {
+            fs::remove_file(snapshot)?;
+        }
         match fs::remove_file(self.backup_path()) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -395,8 +400,49 @@ impl ConfigStore {
         }
     }
 
+    /// Collection is best effort. Never guess live digests when configuration
+    /// is missing, being replaced, malformed or from a newer application.
+    pub fn reclaim_group_rules(&self) -> Result<usize, StoreError> {
+        let root = self.cache_directory();
+        if !cache_directory_exists(&root)? || !cache_directory_exists(&root.join("routing-mrs"))? {
+            return Ok(0);
+        }
+        let Some(_lease) = self.try_lock_exclusive()? else {
+            return Ok(0);
+        };
+        if !local_metadata(&self.path)?.is_some_and(|m| m.is_file()) {
+            return Ok(0);
+        }
+        let config = self.load_config(false)?;
+        Ok(crate::group_routing::RuleStore::new(&root)
+            .reclaim(config.network.group_routing.as_deref())?)
+    }
+
     pub fn backup_path(&self) -> PathBuf {
         self.auxiliary_config_path().with_extension("json.bak")
+    }
+
+    fn pre_groups_backup_path(&self) -> PathBuf {
+        self.auxiliary_config_path()
+            .with_extension("json.before-groups.bak")
+    }
+
+    /// Return only affected country codes from the immediate predecessor.
+    /// Never reconstruct historical domain lists or assume a particular hit.
+    pub fn corrected_direct_regions(&self, active: &[String]) -> Result<Vec<String>, StoreError> {
+        let path = self.pre_groups_backup_path();
+        if !local_metadata(&path)?.is_some_and(|m| m.is_file() && m.len() <= 8 << 20) {
+            return Ok(vec![]);
+        }
+        let before = ConfigStore::new(path).load_config(false)?;
+        Ok(before
+            .network
+            .geo_direct_countries
+            .into_iter()
+            .filter(|code| {
+                matches!(code.as_str(), "PT" | "HM" | "SB" | "ST") && active.contains(code)
+            })
+            .collect())
     }
 
     pub fn load_or_default(&self) -> Result<AppConfig, StoreError> {
@@ -423,7 +469,7 @@ impl ConfigStore {
 
     fn load_config(&self, persist_migration: bool) -> Result<AppConfig, StoreError> {
         let file = File::open(&self.path)?;
-        let value: serde_json::Value = serde_json::from_reader(BufReader::new(&file))?;
+        let mut value: serde_json::Value = serde_json::from_reader(BufReader::new(&file))?;
         let schema = value
             .get("schema_version")
             .and_then(serde_json::Value::as_u64)
@@ -436,7 +482,30 @@ impl ConfigStore {
                 supported: CURRENT_SCHEMA_VERSION,
             }));
         }
-        let config = if schema < 9 {
+        if schema < 32 {
+            // An extension in an old document cannot authorize any new
+            // network contact, even if it happens to fit today's schema.
+            // Strip it before decoding both generations of the old format.
+            if let Some(settings) = value
+                .get_mut("network")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                settings.remove("group_routing");
+            }
+            if schema < 9
+                && let Some(profiles) = value
+                    .get_mut("profiles")
+                    .and_then(serde_json::Value::as_array_mut)
+            {
+                for profile in profiles
+                    .iter_mut()
+                    .filter_map(serde_json::Value::as_object_mut)
+                {
+                    profile.remove("group_routing");
+                }
+            }
+        }
+        let mut config = if schema < 9 {
             let mut legacy: LegacyStoredConfig = serde_json::from_value(value)?;
             migrate_legacy(&mut legacy)?;
             AppConfig::from_legacy(legacy)
@@ -464,6 +533,18 @@ impl ConfigStore {
         } else {
             serde_json::from_value(value)?
         };
+        if schema < 32 {
+            // The old bypass-list migration could retain mixed-case names
+            // with a trailing root dot. Matchers expect canonical targets.
+            // Keep every user rule's identity, order and action, including
+            // duplicates, and let normal validation reject conflicts.
+            for rule in &mut config.network.routing.rules {
+                if rule.kind == crate::RoutingMatch::Domain {
+                    rule.target = crate::config::canonical_bypass_domain(&rule.target)
+                        .ok_or(ConfigError::InvalidRoutingRule(rule.id))?;
+                }
+            }
+        }
         if persist_migration && schema < CURRENT_SCHEMA_VERSION {
             config.validate()?;
             self.save_validated(&config, Some(file))?;
@@ -498,6 +579,7 @@ impl ConfigStore {
         temporary.as_file().sync_all()?;
 
         if let Some(original) = original {
+            Self::backup_at(original.try_clone()?, self.pre_groups_backup_path())?;
             self.back_up_existing(original)?;
         }
         replace_file(temporary.path(), &self.path)?;
@@ -506,8 +588,11 @@ impl ConfigStore {
         Ok(())
     }
 
-    fn back_up_existing(&self, mut original: File) -> Result<(), StoreError> {
-        let path = self.backup_path();
+    fn back_up_existing(&self, original: File) -> Result<(), StoreError> {
+        Self::backup_at(original, self.backup_path())
+    }
+
+    fn backup_at(mut original: File, path: PathBuf) -> Result<(), StoreError> {
         // Preserve the first recovery copy, including the only source of
         // registration addresses on schema 11. Never follow a backup link.
         if let Some(meta) = local_metadata(&path)? {
@@ -876,6 +961,12 @@ fn migrate_app_config(config: &mut AppConfig) {
         // enabled chain as one without a target.
         config.schema_version = 31;
     }
+    if config.schema_version < 32 {
+        // No earlier version understood group authorization. Do not adopt
+        // an unrecognized JSON field as consent to connect or import data.
+        config.network.group_routing = None;
+        config.schema_version = 32;
+    }
 }
 
 pub(crate) fn lock_exclusive_file(file: &File) -> io::Result<()> {
@@ -973,6 +1064,169 @@ impl From<crate::network_settings::SettingsError> for StoreError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn region_fix_notice_only_includes_affected_persisted_choices() {
+        let d = tempfile::tempdir().unwrap();
+        let store = super::ConfigStore::new(d.path().join("profiles-v2.json"));
+        let codes = vec!["SB".into(), "PT".into(), "CN".into()];
+        assert!(store.corrected_direct_regions(&codes).unwrap().is_empty());
+        let mut old = crate::AppConfig {
+            schema_version: 31,
+            ..Default::default()
+        };
+        old.network.geo_direct_countries = vec!["CN".into(), "PT".into(), "ST".into()];
+        let bytes = serde_json::to_vec(&old).unwrap();
+        std::fs::write(store.pre_groups_backup_path(), &bytes).unwrap();
+        assert_eq!(store.corrected_direct_regions(&codes).unwrap(), ["PT"]);
+        assert_eq!(
+            std::fs::read(store.pre_groups_backup_path()).unwrap(),
+            bytes
+        );
+        assert!(!store.path().exists());
+    }
+
+    #[test]
+    fn upgrading_23_through_31_preserves_explicit_policy_and_never_opts_in() {
+        use crate::{RoutingAction, RoutingMatch, RoutingRule};
+        for schema_version in 23..=31 {
+            let dir = tempfile::tempdir().unwrap();
+            let store = super::ConfigStore::new(dir.path().join("profiles-v2.json"));
+            let mut config = crate::AppConfig {
+                schema_version,
+                ..Default::default()
+            };
+            let regions = ["HM", "PT", "SB", "ST"].map(str::to_owned);
+            config.network.geo_direct_countries = regions.to_vec();
+            config.network.dns_servers = vec!["1.1.1.1".parse().unwrap()];
+            if schema_version == 23 {
+                config
+                    .network
+                    .bypass_domains
+                    .push("Example.ORG.".to_owned());
+            } else {
+                config.network.routing.ads_enabled = true;
+                for (domain, action) in [
+                    ("example.org", RoutingAction::Direct),
+                    ("login.example.org", RoutingAction::Proxy),
+                    ("blocked.example.org", RoutingAction::Reject),
+                ] {
+                    config.network.routing.rules.push(RoutingRule {
+                        id: uuid::Uuid::new_v4(),
+                        kind: RoutingMatch::Domain,
+                        target: domain.to_owned(),
+                        action,
+                    });
+                }
+            }
+            let mut historical = serde_json::to_value(&config).unwrap();
+            if schema_version >= 24 {
+                historical["network"]["routing"]["rules"][1]["target"] =
+                    serde_json::json!("LoGiN.Example.ORG.");
+            }
+            historical["network"]["group_routing"] = serde_json::json!({
+                "enabled":true, "preconnect":true, "revision":1
+            });
+            let before = serde_json::to_vec(&historical).unwrap();
+            std::fs::write(store.path(), &before).unwrap();
+            // A required GeoIP file may have been lost during the upgrade.
+            // Loading must not silently disable the old policy or rewrite it.
+            assert!(matches!(
+                store.load(),
+                Err(super::StoreError::Config(
+                    crate::ConfigError::GeoDirectCountryNotDownloaded(_)
+                ))
+            ));
+            assert_eq!(std::fs::read(store.path()).unwrap(), before);
+            for code in &regions {
+                let path = usque_geo::geoip_cache_path(
+                    dir.path(),
+                    &usque_geo::CountryCode::parse(code).unwrap(),
+                );
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                // Reuse the two synthetic ranges, changing the two-byte country field.
+                let mut sample = *include_bytes!("../../usque-geo/tests/fixtures/geoip-cn.dat");
+                assert_eq!(&sample[4..6], b"CN");
+                sample[4..6].copy_from_slice(code.as_bytes());
+                std::fs::write(path, sample).unwrap();
+            }
+            let migrated = store.load().unwrap();
+            assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+            assert_eq!(migrated.profiles, config.profiles);
+            assert_eq!(migrated.active_profile_id, config.active_profile_id);
+            assert_eq!(migrated.network.geo_direct_countries, regions);
+            assert_eq!(migrated.network.dns_servers, config.network.dns_servers);
+            assert_eq!(migrated.network.exit_region, config.network.exit_region);
+            assert!(migrated.network.group_routing.is_none());
+            assert_eq!(
+                migrated.network.routing.domain_action("example.org"),
+                Some(RoutingAction::Direct)
+            );
+            if schema_version >= 24 {
+                assert_eq!(migrated.network.routing, config.network.routing);
+                assert_eq!(
+                    migrated.network.routing.domain_action("LoGin.example.org."),
+                    Some(RoutingAction::Proxy)
+                );
+                assert_eq!(
+                    migrated
+                        .network
+                        .routing
+                        .domain_action("blocked.example.org"),
+                    Some(RoutingAction::Reject)
+                );
+            }
+            assert_eq!(store.corrected_direct_regions(&regions).unwrap(), regions);
+            assert_eq!(store.load().unwrap().network, migrated.network);
+            assert_eq!(
+                std::fs::read(store.pre_groups_backup_path()).unwrap(),
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn groups_upgrade_keeps_the_immediate_predecessor_and_the_first_recovery_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = super::ConfigStore::new(directory.path().join("config.json"));
+        let mut old = crate::AppConfig {
+            schema_version: 31,
+            ..Default::default()
+        };
+        old.network.auto_connect = true;
+        old.network.disable_quic = true;
+        let mut value = serde_json::to_value(&old).unwrap();
+        value["network"]["group_routing"] =
+            serde_json::json!({"enabled":true,"preconnect":true,"obsolete":true});
+        let before = serde_json::to_vec(&value).unwrap();
+        std::fs::write(store.path(), &before).unwrap();
+        std::fs::write(store.backup_path(), b"first backup").unwrap();
+        let preview = store.load_read_only_or_default().unwrap();
+        assert!(preview.network.group_routing.is_none());
+        assert!(!store.pre_groups_backup_path().exists());
+        assert_eq!(std::fs::read(store.path()).unwrap(), before);
+        let mut upgraded = store.load().unwrap();
+        assert_eq!(upgraded.network, old.network);
+        assert_eq!(upgraded.profiles, old.profiles);
+        assert_eq!(upgraded.active_profile_id, old.active_profile_id);
+        upgraded.network.group_routing = Some(Box::new(crate::group_routing::Plan {
+            revision: 1,
+            enabled: true,
+            preconnect: true,
+            ..Default::default()
+        }));
+        store.save(&upgraded).unwrap();
+        assert_eq!(store.load().unwrap().network, upgraded.network);
+        assert_eq!(
+            std::fs::read(store.pre_groups_backup_path()).unwrap(),
+            before
+        );
+        assert_eq!(std::fs::read(store.backup_path()).unwrap(), b"first backup");
+        store.clear_downloads_and_backup().unwrap();
+        assert!(!store.pre_groups_backup_path().exists());
+        assert!(!store.backup_path().exists());
+        assert!(store.path().exists());
+    }
+
     #[test]
     fn schema_25_migrates_without_a_preset_and_schema_26_preserves_region() {
         let directory = tempfile::tempdir().unwrap();

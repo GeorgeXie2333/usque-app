@@ -80,6 +80,8 @@ pub struct SharedNetworkSettings {
     pub bypass_domains: Vec<String>,
     #[serde(default)]
     pub routing: super::RoutingSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_routing: Option<Box<crate::group_routing::Plan>>,
     #[serde(default)]
     pub direct_dns: DirectDnsSettings,
     #[serde(default)]
@@ -129,6 +131,7 @@ impl SharedNetworkSettings {
             geo_direct_countries: profile.geo_direct_countries.clone(),
             bypass_domains: profile.bypass_domains.clone(),
             routing: profile.routing.clone(),
+            group_routing: profile.group_routing.clone(),
             direct_dns: profile.direct_dns.clone(),
             vpn_gate: profile.vpn_gate.clone(),
             chain_exit: profile.chain_exit.clone(),
@@ -190,6 +193,7 @@ impl SharedNetworkSettings {
             geo_direct_countries: self.geo_direct_countries.clone(),
             bypass_domains: self.bypass_domains.clone(),
             routing: self.routing.clone(),
+            group_routing: self.group_routing.clone(),
             direct_dns: self.direct_dns.clone(),
             vpn_gate: self.vpn_gate.clone(),
             chain_exit: self.chain_exit.clone(),

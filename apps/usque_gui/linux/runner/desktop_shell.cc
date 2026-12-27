@@ -588,7 +588,8 @@ void wipe_bytes(guint8* bytes, size_t size) {
 // name and the bytes only; the directory never leaves this function. A
 // cancelled dialog replies null. The copies made here are overwritten once
 // the reply has been serialized.
-void pick_configuration(Shell* self, FlMethodCall* call) {
+void pick_configuration(Shell* self, FlMethodCall* call, bool rules) {
+  const off_t limit = rules ? 16 * 1024 * 1024 : kConfigurationLimit;
   if (self->file_picker_busy) {
     fail(call, "IMPORT_FILE_BUSY", "A file dialog is already open.");
     return;
@@ -598,8 +599,8 @@ void pick_configuration(Shell* self, FlMethodCall* call) {
       GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
   gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), FALSE);
   GtkFileFilter* json_files = gtk_file_filter_new();
-  gtk_file_filter_set_name(json_files, "JSON (*.json)");
-  gtk_file_filter_add_pattern(json_files, "*.json");
+  gtk_file_filter_set_name(json_files, rules ? "MRS (*.mrs)" : "JSON (*.json)");
+  gtk_file_filter_add_pattern(json_files, rules ? "*.mrs" : "*.json");
   gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), json_files);
   GtkFileFilter* every_file = gtk_file_filter_new();
   gtk_file_filter_set_name(every_file, "*");
@@ -623,9 +624,9 @@ void pick_configuration(Shell* self, FlMethodCall* call) {
       int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
       struct stat metadata {};
       const bool regular = fd >= 0 && fstat(fd, &metadata) == 0 && S_ISREG(metadata.st_mode);
-      if (!regular || metadata.st_size <= 0 || metadata.st_size > kConfigurationLimit) {
-        put(reply, "error", fl_value_new_string(regular && metadata.st_size > kConfigurationLimit
-            ? "IMPORT_CONFIG_TOO_LARGE" : "IMPORT_FILE_READ_FAILED"));
+      if (!regular || metadata.st_size <= 0 || metadata.st_size > limit) {
+        put(reply, "error", fl_value_new_string(regular && metadata.st_size > limit
+            ? (rules ? "MRS_LIMIT" : "IMPORT_CONFIG_TOO_LARGE") : "IMPORT_FILE_READ_FAILED"));
       } else {
         length = static_cast<size_t>(metadata.st_size);
         bytes = static_cast<guint8*>(g_malloc(length));
@@ -832,8 +833,9 @@ void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     success(call, value);
   } else if (strcmp(method, "readChainConfigurations") == 0) {
     pick_files(self, call);
-  } else if (strcmp(method, "readWarpConfiguration") == 0) {
-    pick_configuration(self, call);
+  } else if (strcmp(method, "readWarpConfiguration") == 0 ||
+             strcmp(method, "readMrsRuleSet") == 0) {
+    pick_configuration(self, call, strcmp(method, "readMrsRuleSet") == 0);
   } else if (strcmp(method, "selectDiagnosticsDestination") == 0 ||
              strcmp(method, "selectWarpSecretDestination") == 0) {
     GtkFileChooserNative* dialog = gtk_file_chooser_native_new(nullptr, self->window,

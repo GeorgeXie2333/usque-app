@@ -209,6 +209,7 @@ VPN/TUN (on Windows, Linux, Android, and macOS once its background service is in
 ### Routing, blocking and DNS
 
 - Full-tunnel VPN, tunneled DNS, Kill Switch, LAN access and [DIRECT/REJECT/PROXY routing rules with Ads](docs/ROUTING.md). Custom domains and CIDRs support more-specific exceptions; conflicts are checked before saving.
+- Open **Settings → Split routing** to [assign services and MRS rule sets](docs/GROUP_ROUTING.md) to separate WARP countries or chain proxies. **Group exits** on Home shows verification and backup status.
 - Custom routing-rule edits apply to new flows during a stable connection without reconnecting. Existing TCP/CONNECT streams and active UDP targets retain their paths; check the apply result for pending or failed changes.
 - Ads rules are prepared automatically when enabled and applied, checked every seven days while the app runs, and take effect on new requests without reconnecting. **Rule details** provides status, source and manual updates.
 - Optional country-based direct routing downloads the selected countries' GeoIP data and the global GeoSite catalog separately. Usque uses domain rules when the name is visible, otherwise IP rules; unknown destinations stay in the tunnel.

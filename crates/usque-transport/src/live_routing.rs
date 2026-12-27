@@ -74,6 +74,7 @@ impl CidrIndex {
 
 #[derive(Debug)]
 pub(crate) struct RoutingSnapshot {
+    pub(crate) groups: Option<Arc<usque_core::group_routing::CompiledRules>>,
     pub(crate) revision: u64,
     pub(crate) settings: RoutingSettings,
     networks: CidrIndex,
@@ -104,6 +105,7 @@ impl RoutingSnapshot {
         }
         Ok(Self {
             revision,
+            groups: None,
             has_direct_rules: settings.has_direct_rules(),
             has_direct_domains: settings.has_direct_domains(),
             settings,
