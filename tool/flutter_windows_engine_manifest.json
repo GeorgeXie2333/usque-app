@@ -22,7 +22,7 @@
     {
       "kind": "build_tools",
       "path": "tool/fixtures/flutter_windows_engine/windows-build-tools.patch",
-      "sha256": "1c47bfc57ff3c9daa10487fb9dbe1fc7bb71182e9521b6a0bae7e3f36a41e02d"
+      "sha256": "7f0c9641470ca937a8da1414abb15e83fcd3027e83572587684cccc2373e413f"
     },
     {
       "kind": "renderer",
@@ -40,7 +40,8 @@
     "engine/src/flutter/shell/platform/windows/compositor_opengl.cc": "39f68e31626192ebea8563c8c55c5c559346bc12309589393593a0b31b1b43a0",
     "engine/src/flutter/shell/platform/windows/compositor_opengl.h": "efb09f4be0b8ebe460e030ef1794ea6a26dbad6ce112a101edb5d84b3bd7b9d2",
     "engine/src/flutter/shell/platform/windows/compositor_opengl_unittests.cc": "3456bcf9ab3e5265a403d41fe8490fa85b4ddc37ccc0593777453d4ef4d65fff",
-    "engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc": "741054600158d5037d7dce944d9594b9612117d5dbd5d3c25a8d522d7e6ae89d"
+    "engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc": "741054600158d5037d7dce944d9594b9612117d5dbd5d3c25a8d522d7e6ae89d",
+    "engine/src/flutter/impeller/entity/geometry/line_geometry.cc": "0f3d762f510e2d7773b27e1a1bae7c17517ff38c320d2806e5e1b3f37ce22b08"
   },
   "gclient_custom_vars": {
     "download_android_deps": false,

@@ -161,7 +161,9 @@ every dependency working tree recursively. Release workflows and the trusted
 engine-package producer prepare fresh checkouts. The separate engine checkout
 contains the timer and renderer repairs, native GoogleTest regressions, and small
 build-tool adjustments for Windows SDK 26100 and the Visual Studio 2026 DIA DLL
-name. These adjustments do not change timer behavior.
+name. With MSVC 14.52, the line geometry helper explicitly discards the
+fraction returned by `std::modf` and still uses its integer output to align
+hairlines. The Windows build keeps warnings as errors.
 The existing delayed-task test derives its deadline and elapsed measurement from
 one start timestamp and checks the callback-entry timestamp against that exact
 deadline. Its strict 50 ms lower bound is retained.
