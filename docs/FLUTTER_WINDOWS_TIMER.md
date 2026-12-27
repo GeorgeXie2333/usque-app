@@ -1,15 +1,45 @@
-# Windows Flutter timer repair and source build
+# Windows Flutter rendering, timer repair and source build
 
-The repository retains the dependency repair, standalone regression tests, and
-a Windows engine source-build recipe for
-[#142](https://github.com/GeorgeXie2333/usque-app/issues/142). Windows build and
-release workflows verify that the application contains this pinned engine's
-exact DLL. Current releases (v0.3.5 and later using the same pinned engine) may reuse the specifically reviewed attested
-source-build artifacts; their original build inputs and producer identity are
-verified before extraction. The helper builds in a separate
-directory and does not replace an installed Flutter SDK. Maintainer live
-testing on the integrated Windows release build has confirmed the fix in real
-application usage.
+The Windows engine recipe includes the timer repair for
+[#142](https://github.com/GeorgeXie2333/usque-app/issues/142) and the renderer
+fallback for [#242](https://github.com/GeorgeXie2333/usque-app/issues/242).
+The helper builds in a separate directory and leaves the installed SDK intact.
+The live validation below covers the timer repair only.
+
+## Automatic software rendering on Windows
+
+An older driver can successfully initialize ANGLE but expose an OpenGL ES 2
+context without the framebuffer blit operation needed to display a frame.
+The window can then appear transparent, including the Flutter title bar.
+
+The [renderer patch](../tool/fixtures/flutter_windows_engine/renderer-fallback.patch)
+checks the selected render context once before Flutter creates a view. It uses
+the compositor's GLES procedure table, which checks both advertised capabilities
+and resolved functions. Either a core blit or the ANGLE blit extension keeps
+hardware rendering available. This also preserves capable ES 2 devices.
+If the probe fails, Usque releases the EGL manager and uses Flutter's built-in
+Skia software renderer and software compositor for that process. No system
+graphics settings change. An explicit Impeller request still requires OpenGL.
+The check covers startup only. It does not recover a device lost during a session.
+
+The native compositor tests simulate both supported paths, an ES 2 device
+without the extension even when both symbols resolve, missing entry points,
+and context binding and release failures. For hardware acceptance, start the
+same candidate on a legacy GPU and a supported GPU. Check the selected renderer,
+visible title bar, first screen, input and redraw after resize on each. Record
+the driver, feature levels and local or remote session type. The fallback
+warning contains no adapter or user identifiers.
+
+The reviewed timer-only packages from run `41924429831` cannot contain this
+patch. Build uses the new recipe key for ordinary development builds. A release
+needs a newly reviewed and attested producer for both architectures before the
+release adapter can accept this recipe. The v0.4.1 candidate guard still applies.
+
+When switching local engine directories, Flutter can reuse a cached
+`unpack_windows` step that still points to the previous DLL. If the staged
+hash differs, inspect `windows_engine_sources.d` under the app's
+`.dart_tool/flutter_build/`. Back up the matching `unpack_windows.stamp`
+outside the cache, rebuild, and repeat the staged-DLL verification.
 
 ## Reproduced scheduling defect
 
@@ -129,7 +159,7 @@ Ninja. Fresh dependency synchronization resolves the pinned DEPS and CIPD inputs
 a resumed local `Build` checks the preparation receipt and configuration, not
 every dependency working tree recursively. Release workflows and the trusted
 engine-package producer prepare fresh checkouts. The separate engine checkout
-contains the timer repair, two engine GoogleTest regressions, and small
+contains the timer and renderer repairs, native GoogleTest regressions, and small
 build-tool adjustments for Windows SDK 26100 and the Visual Studio 2026 DIA DLL
 name. These adjustments do not change timer behavior.
 The existing delayed-task test derives its deadline and elapsed measurement from

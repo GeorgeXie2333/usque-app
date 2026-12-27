@@ -79,8 +79,8 @@ def load_recipe(path: Path = RECIPE, repository: Path = ROOT) -> tuple[dict, str
     ):
         raise ValueError("gclient custom variables must be named boolean switches")
     patches = recipe.get("patches", [])
-    if [item.get("kind") for item in patches] != ["timer", "tests", "build_tools"]:
-        raise ValueError("Expected timer, test and build-tool patches in that order")
+    if [item.get("kind") for item in patches] != ["timer", "tests", "build_tools", "renderer"]:
+        raise ValueError("Expected timer, test, build-tool and renderer patches in that order")
     for item in patches:
         patch = relative_file(repository, item["path"])
         if digest(patch.read_bytes()) != item.get("sha256"):

@@ -1,0 +1,176 @@
+--- a/engine/src/flutter/shell/platform/windows/compositor_opengl.cc
++++ b/engine/src/flutter/shell/platform/windows/compositor_opengl.cc
+@@ -21,6 +21,11 @@
+ };
+ 
+ typedef const impeller::GLProc<decltype(glBlitFramebuffer)> BlitFramebufferProc;
++
++bool HasFramebufferBlit(const impeller::ProcTableGLES& gl) {
++  return gl.BlitFramebuffer.IsAvailable() ||
++         gl.BlitFramebufferANGLE.IsAvailable();
++}
+ 
+ const BlitFramebufferProc& GetBlitFramebufferProc(
+     const impeller::ProcTableGLES& gl) {
+@@ -40,6 +45,19 @@
+                                    impeller::ProcTableGLES::Resolver resolver,
+                                    bool enable_impeller)
+     : engine_(engine), resolver_(resolver), enable_impeller_(enable_impeller) {}
++
++bool CompositorOpenGL::IsSupported(
++    const egl::Context& context,
++    const impeller::ProcTableGLES::Resolver& resolver) {
++  if (!context.MakeCurrent()) {
++    return false;
++  }
++  // ANGLE can export a function that the current context cannot use. The
++  // compositor's proc table filters by GLES version and advertised extensions.
++  const impeller::ProcTableGLES gl(resolver);
++  const bool supported = gl.IsValid() && HasFramebufferBlit(gl);
++  return context.ClearCurrent() && supported;
++}
+ 
+ bool CompositorOpenGL::CreateBackingStore(
+     const FlutterBackingStoreConfig& config,
+@@ -221,8 +239,7 @@
+     format_.general_format = GL_RGBA;
+   }
+ 
+-  if (!gl_->BlitFramebuffer.IsAvailable() &&
+-      !gl_->BlitFramebufferANGLE.IsAvailable()) {
++  if (!HasFramebufferBlit(*gl_)) {
+     FML_LOG(ERROR) << "Unable to find OpenGL blit framebuffer procedure.";
+     return false;
+   }
+--- a/engine/src/flutter/shell/platform/windows/compositor_opengl.h
++++ b/engine/src/flutter/shell/platform/windows/compositor_opengl.h
+@@ -21,6 +21,11 @@
+   CompositorOpenGL(FlutterWindowsEngine* engine,
+                    impeller::ProcTableGLES::Resolver resolver,
+                    bool enable_impeller);
++
++  // Probe the actual ANGLE context before creating views or choosing a renderer.
++  // The compositor itself remains lazy and owned by the raster thread.
++  static bool IsSupported(const egl::Context& context,
++                          const impeller::ProcTableGLES::Resolver& resolver);
+ 
+   /// |Compositor|
+   bool CreateBackingStore(const FlutterBackingStoreConfig& config,
+--- a/engine/src/flutter/shell/platform/windows/compositor_opengl_unittests.cc
++++ b/engine/src/flutter/shell/platform/windows/compositor_opengl_unittests.cc
+@@ -135,7 +135,68 @@
+   FML_DISALLOW_COPY_AND_ASSIGN(CompositorOpenGLTest);
+ };
+ 
++template <bool has_blit>
++const unsigned char* MockGetStringES2(GLenum key) {
++  if (key == GL_VERSION || key == GL_SHADING_LANGUAGE_VERSION) {
++    return reinterpret_cast<const unsigned char*>("OpenGL ES 2.0");
++  }
++  return has_blit ? MockGetStringi(key, 0) : MockGetString(key);
++}
++
++template <bool has_blit>
++void* ResolveES2(const char* name) {
++  return std::string(name) == "glGetString"
++             ? reinterpret_cast<void*>(&MockGetStringES2<has_blit>)
++             : kMockResolver(name);
++}
+ }  // namespace
++
++TEST_F(CompositorOpenGLTest, RejectsES2WithoutAdvertisedBlitEvenWithSymbols) {
++  egl::MockContext context;
++  EXPECT_CALL(context, MakeCurrent).WillOnce(Return(true));
++  EXPECT_CALL(context, ClearCurrent).WillOnce(Return(true));
++  // Model ANGLE on feature level 9_3. Resolving both symbols still succeeds.
++  EXPECT_FALSE(CompositorOpenGL::IsSupported(context, ResolveES2<false>));
++}
++
++TEST_F(CompositorOpenGLTest, KeepsES2WithANGLEBlit) {
++  egl::MockContext context;
++  EXPECT_CALL(context, MakeCurrent).WillOnce(Return(true));
++  EXPECT_CALL(context, ClearCurrent).WillOnce(Return(true));
++  EXPECT_TRUE(CompositorOpenGL::IsSupported(context, ResolveES2<true>));
++}
++
++TEST_F(CompositorOpenGLTest, KeepsCoreBlitWithoutANGLEProcedure) {
++  egl::MockContext context;
++  EXPECT_CALL(context, MakeCurrent).WillOnce(Return(true));
++  EXPECT_CALL(context, ClearCurrent).WillOnce(Return(true));
++  EXPECT_TRUE(CompositorOpenGL::IsSupported(context, [](const char* name) {
++    return std::string(name) == "glBlitFramebufferANGLE" ? nullptr
++                                                         : kMockResolver(name);
++  }));
++}
++
++TEST_F(CompositorOpenGLTest, RejectsMissingBlitProceduresAndReleasesContext) {
++  egl::MockContext context;
++  EXPECT_CALL(context, MakeCurrent).WillOnce(Return(true));
++  EXPECT_CALL(context, ClearCurrent).WillOnce(Return(true));
++  EXPECT_FALSE(CompositorOpenGL::IsSupported(context, [](const char* name) {
++    return std::string(name) == "glBlitFramebuffer" ||
++                   std::string(name) == "glBlitFramebufferANGLE"
++               ? nullptr
++               : kMockResolver(name);
++  }));
++}
++
++TEST_F(CompositorOpenGLTest, RejectsUnusableRenderContext) {
++  egl::MockContext context;
++  EXPECT_CALL(context, MakeCurrent)
++      .WillOnce(Return(false))
++      .WillOnce(Return(true));
++  EXPECT_CALL(context, ClearCurrent).WillOnce(Return(false));
++  EXPECT_FALSE(CompositorOpenGL::IsSupported(context, kMockResolver));
++  EXPECT_FALSE(CompositorOpenGL::IsSupported(context, kMockResolver));
++}
+ 
+ TEST_F(CompositorOpenGLTest, CreateBackingStore) {
+   UseHeadlessEngine();
+--- a/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc
++++ b/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc
+@@ -39,6 +39,10 @@
+ 
+ namespace {
+ 
++void* ResolveGLESProc(const char* name) {
++  return reinterpret_cast<void*>(::eglGetProcAddress(name));
++}
++
+ // Lifted from vsync_waiter_fallback.cc
+ static std::chrono::nanoseconds SnapToNextTick(
+     std::chrono::nanoseconds value,
+@@ -199,6 +203,16 @@
+ 
+   egl_manager_ = egl::Manager::Create(
+       static_cast<egl::GpuPreference>(project_->gpu_preference()));
++  // D3D feature level 9_3 can initialize EGL but lack both forms of blit.
++  // Decide before CreateRenderSurface and Run so the view, compositor and
++  // Skia all use the existing software path. Impeller requires OpenGL.
++  if (!enable_impeller_ && egl_manager_ &&
++      !CompositorOpenGL::IsSupported(*egl_manager_->render_context(),
++                                     ResolveGLESProc)) {
++    FML_LOG(WARNING)
++        << "OpenGL compositor unavailable; using software rendering.";
++    egl_manager_.reset();
++  }
+   window_proc_delegate_manager_ = std::make_unique<WindowProcDelegateManager>();
+ 
+   display_manager_ = std::make_shared<DisplayManagerWin32>(this);
+@@ -428,14 +442,10 @@
+         messenger_wrapper_.get(), task_runner_.get());
+   }
+   if (egl_manager_) {
+-    auto resolver = [](const char* name) -> void* {
+-      return reinterpret_cast<void*>(::eglGetProcAddress(name));
+-    };
+-
+     // TODO(schectman) Pass the platform view manager to the compositor
+     // constructors: https://github.com/flutter/flutter/issues/143375
+-    compositor_ =
+-        std::make_unique<CompositorOpenGL>(this, resolver, enable_impeller_);
++    compositor_ = std::make_unique<CompositorOpenGL>(this, ResolveGLESProc,
++                                                     enable_impeller_);
+   } else {
+     compositor_ = std::make_unique<CompositorSoftware>();
+   }

@@ -125,7 +125,11 @@ class ReleaseEngineTests(unittest.TestCase):
 
             def recipe_fixture(path, _repository):
                 data = json.loads(path.read_text(encoding="utf-8"))
-                return data, release.LEGACY_RECIPE if path.is_relative_to(snapshot) else "c" * 64
+                return data, (
+                    release.LEGACY_RECIPE
+                    if path.is_relative_to(snapshot)
+                    else release.REVIEWED_RECIPE
+                )
 
             with (
                 patch.object(release, "git_bytes", side_effect=git_fixture),
@@ -153,6 +157,21 @@ class ReleaseEngineTests(unittest.TestCase):
                 with self.assertRaises(release.CompatibilityMismatch):
                     release.snapshot_and_check(candidate, snapshot)
 
+    def test_renderer_patch_cannot_reuse_the_timer_only_producer(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(release, "source_commit"),
+            patch.object(release, "git_bytes") as git,
+            patch.object(release, "run_worker") as download,
+        ):
+            root = Path(temporary)
+            with self.assertRaises(release.CompatibilityMismatch):
+                release.restore(engine.ROOT, "x64", root, "a" * 40)
+            with self.assertRaises(release.CompatibilityMismatch):
+                release.verify_receipt(engine.ROOT, "x64", root / "receipt.json", "a" * 40)
+            git.assert_not_called()
+            download.assert_not_called()
+
     def test_receipt_binds_candidate_architecture_and_both_producer_identities(self):
         commit = "a" * 40
         artifact_id, digest = release.ARTIFACTS["x64"]
@@ -165,7 +184,7 @@ class ReleaseEngineTests(unittest.TestCase):
             "producer_run_id": release.PRODUCER_RUN,
             "compatibility": "reviewed-v0.3.4",
             "legacy_recipe_sha256": release.LEGACY_RECIPE,
-            "candidate_recipe_sha256": "c" * 64,
+            "candidate_recipe_sha256": release.REVIEWED_RECIPE,
             "recipe_sha256": release.LEGACY_RECIPE,
             "input_sha256": release.LEGACY_INPUTS,
             "restored": True,
@@ -173,7 +192,7 @@ class ReleaseEngineTests(unittest.TestCase):
         }
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch.object(engine, "load_recipe", return_value=({}, "c" * 64)),
+            patch.object(engine, "load_recipe", return_value=({}, release.REVIEWED_RECIPE)),
         ):
             path = Path(temporary) / "receipt.json"
             path.write_text(json.dumps(receipt), encoding="utf-8")

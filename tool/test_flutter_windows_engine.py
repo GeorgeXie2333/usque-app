@@ -112,6 +112,16 @@ class WindowsEngineIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "patch hash mismatch"):
             self.verify_staged()
 
+    def test_renderer_patch_is_required_and_hash_checked(self):
+        patch = self.recipe["patches"].pop()
+        self.assertEqual(patch["kind"], "renderer")
+        (self.root / patch["path"]).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "patch hash mismatch"):
+            self.verify_staged()
+        self.recipe_path.write_text(json.dumps(self.recipe), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "renderer"):
+            engine.load_recipe(self.recipe_path, self.root)
+
     def test_relative_paths_reject_traversal_and_drive_paths(self):
         for name in ("../outside", "/absolute", "C:/elsewhere", "dir\\file", "./noncanonical"):
             with self.subTest(name=name), self.assertRaises(ValueError):

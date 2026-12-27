@@ -23,6 +23,11 @@
       "kind": "build_tools",
       "path": "tool/fixtures/flutter_windows_engine/windows-build-tools.patch",
       "sha256": "1c47bfc57ff3c9daa10487fb9dbe1fc7bb71182e9521b6a0bae7e3f36a41e02d"
+    },
+    {
+      "kind": "renderer",
+      "path": "tool/fixtures/flutter_windows_engine/renderer-fallback.patch",
+      "sha256": "4cae7b93d733bcfbc4dc7446b4dfa934ada9949bf711b30370ee5aaeb7755519"
     }
   ],
   "patched_source_lf_sha256": {
@@ -31,7 +36,11 @@
     "engine/src/flutter/shell/platform/windows/task_runner_unittests.cc": "9d2bb1c3aaf1fae39b12d874c0b3570034703a61b9e4731a64a739acb23251b3",
     "engine/src/build/toolchain/win/setup_toolchain.py": "8d8a18304252c4d47a6476d5f8161ec9330843b1bf27ba1a5d000f443f4f9d9d",
     "engine/src/flutter/tools/dia_dll.py": "8cee8a6fbff1b169b9221155a8ebd5743497ae4e2ca9da0271d4d85da68a1203",
-    "engine/src/flutter/shell/platform/windows/flutter_windows_engine_unittests.cc": "a71328cf547ce831829315d8530aa80ae600983c056b4247c7670d71a6988009"
+    "engine/src/flutter/shell/platform/windows/flutter_windows_engine_unittests.cc": "a71328cf547ce831829315d8530aa80ae600983c056b4247c7670d71a6988009",
+    "engine/src/flutter/shell/platform/windows/compositor_opengl.cc": "39f68e31626192ebea8563c8c55c5c559346bc12309589393593a0b31b1b43a0",
+    "engine/src/flutter/shell/platform/windows/compositor_opengl.h": "efb09f4be0b8ebe460e030ef1794ea6a26dbad6ce112a101edb5d84b3bd7b9d2",
+    "engine/src/flutter/shell/platform/windows/compositor_opengl_unittests.cc": "3456bcf9ab3e5265a403d41fe8490fa85b4ddc37ccc0593777453d4ef4d65fff",
+    "engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc": "741054600158d5037d7dce944d9594b9612117d5dbd5d3c25a8d522d7e6ae89d"
   },
   "gclient_custom_vars": {
     "download_android_deps": false,

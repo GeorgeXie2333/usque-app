@@ -26,6 +26,8 @@ import flutter_windows_engine_package as package
 PRODUCER = "e538b43c4df3b5fa3521d00ede8d204e38744b0a"
 PRODUCER_RUN = 41924429831
 LEGACY_RECIPE = "758d207dae9b89731d2680e84436ac32a935d9ef37500397f76acc80f5584481"
+# The reviewed recipe with only the permitted release-policy wording change.
+REVIEWED_RECIPE = "46ee4ba6c3120fb0dae503bb6ecdeb4d066f53548d04c42ff9f5a80ca8b6ffbf"
 LEGACY_INPUTS = "106ed3bb696a08ee934d5dcc674c99eeb2bc88cc388efe45ff419bcc8af51853"
 ARTIFACTS = {
     "x64": (13384238027, "59d7263973fd30710b3cceedc47c9a19e7c556209b58430887d7fe859c14d313"),
@@ -104,9 +106,18 @@ def normalized_python(data: bytes, *, tests: bool = False) -> str:
     return ast.dump(tree, include_attributes=False)
 
 
+def reviewed_recipe(root: Path) -> tuple[dict, str]:
+    recipe, recipe_hash = engine.load_recipe(root / RECIPE_PATH, root)
+    # A new patch may have no path in the historical tree. Report an input
+    # mismatch before looking it up, without treating corrupt inputs as a miss.
+    if recipe_hash != REVIEWED_RECIPE:
+        raise CompatibilityMismatch("Engine recipe differs from the reviewed candidate")
+    return recipe, recipe_hash
+
+
 def snapshot_and_check(root: Path, snapshot: Path) -> dict:
     # Read only paths from the reviewed producer's existing identity contract.
-    current_recipe, current_hash = engine.load_recipe(root / RECIPE_PATH, root)
+    current_recipe, current_hash = reviewed_recipe(root)
     names = set(package.INPUT_FILES) | {RECIPE_PATH}
     names.update(item["path"] for item in current_recipe["patches"])
     for name in sorted(names):
@@ -291,7 +302,7 @@ def restore(
 def verify_receipt(root: Path, architecture: str, path: Path, commit: str) -> dict:
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("The candidate must be a complete lowercase commit SHA")
-    _, current_hash = engine.load_recipe(root / RECIPE_PATH, root)
+    _, current_hash = reviewed_recipe(root)
     receipt = engine.read_json(path)
     artifact_id, digest = ARTIFACTS[architecture]
     expected = {
