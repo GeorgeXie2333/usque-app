@@ -18,7 +18,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 usque-http-body = { path = "../usque-http-body" }
-zstd = { version = "=0.13.6", default-features = false }
+zstd = { version = "=0.14.6", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
