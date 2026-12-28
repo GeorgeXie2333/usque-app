@@ -712,15 +712,35 @@ impl ControlService {
             "remove_favorite" => NodeAction::RemoveFavorite,
             "release" => NodeAction::Release,
             "cancel" => NodeAction::Cancel,
+            "prefetch_region" if _epoch_submission.is_some() => NodeAction::PrefetchRegion,
             _ => return Err(error(DirectoryError::StaleSelection)),
         };
-        let request = NodeRequest {
+        let node = NodeRequest {
             operation_id: request.operation_id,
             action,
             server_id: request.server_id,
             config_sha256: request.config_sha256,
             expected_favorite_hash: request.expected_favorite_hash,
         };
+        if action == NodeAction::PrefetchRegion {
+            let account = node
+                .prefetch_target(&request.account_id, &request.country_code)
+                .map_err(error)?;
+            if self
+                .settings
+                .lock()
+                .await
+                .stored_profile
+                .as_ref()
+                .map(|p| p.id)
+                != Some(account)
+            {
+                return Err(ControlServiceError::VpnGateOwnerStale);
+            }
+            self.start_region_prefetch(account, &request.country_code);
+            return Ok(());
+        }
+        let request = node;
         request.validate().map_err(error)?;
         if action == NodeAction::Cancel {
             self.gate_directory.cancel_node(&request.operation_id);
@@ -847,6 +867,28 @@ impl ControlService {
         Ok(CatalogueRoute::DirectThenWarp)
     }
 
+    pub(crate) fn prefetch_region(&self, profile: &usque_core::Profile) {
+        if let Some(country) = profile
+            .active_region()
+            .and_then(|region| region.target_country())
+        {
+            self.start_region_prefetch(profile.id, country);
+        } else {
+            self.region_prefetch.clear();
+        }
+    }
+
+    fn start_region_prefetch(&self, account: uuid::Uuid, country: &str) {
+        let warp = self.data_plane.try_lock().ok().and_then(|active| {
+            let active = active.as_ref().filter(|a| a.profile_id == account)?;
+            active.runtime.internal_networks().map(|(_, warp)| warp)
+        });
+        if let Some(warp) = warp {
+            self.region_prefetch
+                .start(account, country, &self.cache_dir, warp);
+        }
+    }
+
     pub(crate) fn bind_region_identity(
         &self,
         mut identity: MasqueTlsIdentity,
@@ -860,12 +902,17 @@ impl ControlService {
         identity
             .bind_exit_region(profile, &self.cache_dir, manual)
             .map_err(|e| ControlServiceError::Transport(e.into()))?;
+        self.region_prefetch
+            .attach(profile, &self.cache_dir, &identity);
         #[cfg(all(
             feature = "wireguard",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
         if let Some(cipher) = self.chain_cipher.clone() {
             identity.bind_smart_proton(&self.profile_dir, cipher);
+        }
+        if let Some(manager) = &self.firefox_manager {
+            manager.bind_identity(profile.id, &mut identity);
         }
         Ok(identity)
     }

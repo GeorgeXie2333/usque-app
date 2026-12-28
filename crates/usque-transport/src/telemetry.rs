@@ -286,7 +286,7 @@ pub struct RegionProgress {
     /// Wall-clock end of the current round.
     pub deadline_unix_ms: u64,
     /// `ipv6`, `proton`, `vpngate`, `openvpn`, `wireguard`, `socks5` or
-    /// the single-use `firefox` WARP handshake helper.
+    /// the signed-in `firefox` WARP country source.
     pub sources: Vec<&'static str>,
     /// The WARP exit country Cloudflare reported for the running session.
     /// Empty until the lookup that follows admission answers.

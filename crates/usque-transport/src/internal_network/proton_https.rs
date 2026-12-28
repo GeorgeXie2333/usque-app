@@ -127,11 +127,12 @@ impl Session {
         if options.limit == 0 || options.limit > MAX_DIRECTORY_BYTES {
             return Err(InternalHttpError::SizeLimit);
         }
+        let encoding = crate::proton_vpn::response_encoding(&options.method, options.url);
         let mut builder = http::Request::builder()
             .method(options.method)
             .uri(uri.path_and_query().map_or("/", |v| v.as_str()))
             .header(http::header::HOST, "vpn-api.proton.me")
-            .header(http::header::ACCEPT_ENCODING, "identity");
+            .header(http::header::ACCEPT_ENCODING, encoding.as_str());
         for (name, value) in options.headers {
             let name: http::HeaderName = name.parse().map_err(|_| InternalHttpError::Protocol)?;
             if [
@@ -230,13 +231,6 @@ impl Session {
                 .filter(|v| (1..=3600).contains(v));
             if response
                 .headers()
-                .get(http::header::CONTENT_ENCODING)
-                .is_some_and(|v| v != "identity")
-            {
-                return Err(InternalHttpError::Encoding);
-            }
-            if response
-                .headers()
                 .get(http::header::CONTENT_LENGTH)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u64>().ok())
@@ -244,17 +238,20 @@ impl Session {
             {
                 return Err(InternalHttpError::SizeLimit);
             }
-            let mut body = zeroize::Zeroizing::new(Vec::new());
+            let mut body = crate::proton_vpn::response_body(
+                response.headers(),
+                encoding,
+                status,
+                options.limit,
+            )?;
             let started = Instant::now();
             while let Some(frame) = response.body_mut().frame().await {
                 let frame = frame.map_err(|_| InternalHttpError::Protocol)?;
                 if let Some(data) = frame.data_ref() {
-                    if data.len() > options.limit.saturating_sub(body.len()) {
-                        return Err(InternalHttpError::SizeLimit);
-                    }
-                    body.extend_from_slice(data);
+                    body.push(data).await?;
                 }
             }
+            let body = body.finish()?;
             tracing::debug!(
                 probe_stage = "body",
                 elapsed_us = started.elapsed().as_micros(),

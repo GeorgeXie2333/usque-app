@@ -65,6 +65,7 @@ pub mod diagnostics;
 mod endpoint_subscriptions;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod event_stream;
+mod firefox_region;
 mod group_routing;
 mod gui_startup;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
@@ -226,6 +227,7 @@ pub struct ControlServiceState {
     geo_progress_tx: tokio::sync::broadcast::Sender<v1::GeoRulesProgress>,
     gate_directory: usque_core::vpngate::DirectoryDownloader,
     gate_fetch_task: Mutex<Option<vpngate::FetchTask>>,
+    region_prefetch: usque_transport::RegionPrefetch,
     #[cfg(all(
         any(windows, target_os = "macos", target_os = "linux"),
         feature = "wireguard"
@@ -236,6 +238,7 @@ pub struct ControlServiceState {
         feature = "wireguard"
     ))]
     proton_manager: Arc<usque_transport::proton_vpn::Manager>,
+    firefox_manager: Option<Arc<usque_transport::firefox::FirefoxManager>>,
     gate_status: watch::Sender<usque_core::vpngate::GateStatus>,
     /// WARP exit region progress for the current connection. Local UI only.
     region_status: std::sync::Mutex<watch::Receiver<Option<usque_transport::RegionProgress>>>,
@@ -738,6 +741,12 @@ impl ControlService {
                     profile_dir.join("config.json"),
                     Arc::clone(chain_cipher.as_ref().expect("desktop cipher")),
                 )),
+                firefox_manager: chain_cipher.as_ref().map(|cipher| {
+                    Arc::new(usque_transport::firefox::FirefoxManager::new(
+                        profile_dir.clone(),
+                        Arc::clone(cipher),
+                    ))
+                }),
                 store,
                 config: RwLock::new(config),
                 state: Arc::new(Mutex::new(StateMachine::default())),
@@ -779,6 +788,7 @@ impl ControlService {
                 clear_receipt: Mutex::default(),
                 geo_downloads: Default::default(),
                 gate_fetch_task: Mutex::new(None),
+                region_prefetch: Default::default(),
                 gate_status: watch::channel(Default::default()).0,
                 region_status: std::sync::Mutex::new(watch::channel(None).1),
                 gate_supervisor: Mutex::new(None),
@@ -1468,6 +1478,11 @@ impl ControlService {
             control_request::Payload::ProtonVpn(request) => {
                 Ok(control_response::Payload::ProtonVpn(
                     Box::pin(self.proton_vpn_command(request)).await?,
+                ))
+            }
+            control_request::Payload::FirefoxRegion(request) => {
+                Ok(control_response::Payload::FirefoxRegion(
+                    Box::pin(self.firefox_region_command(request)).await?,
                 ))
             }
             control_request::Payload::WarpWireguard(request) => {
@@ -3164,6 +3179,13 @@ impl ControlService {
         let ads_rule_revision = geo_policy.ads_revision().unwrap_or_default().to_owned();
         let ads_unavailable = profile.routing.ads_enabled && geo_policy.ads_revision().is_none();
         let selected_gate = self.prepare_gate_selection(&profile)?;
+        if profile
+            .active_region()
+            .is_some_and(|region| region.automatic())
+            && let Some(manager) = &self.firefox_manager
+        {
+            manager.ensure_hydrated(profile.id).await;
+        }
         let identity = self.bind_region_identity(identity, &profile)?;
         if !profile.geo_direct_countries.is_empty() && !geo_policy.is_enabled() {
             let error = ControlServiceError::GeoRules(
@@ -4312,12 +4334,16 @@ impl ControlService {
             .delete(SHARED_NETWORK_SECRET_ID, SecretRecord::ProxyPassword)
             .await?;
         self.group_library.clear();
+        if let Some(manager) = &self.firefox_manager {
+            manager.clear_all();
+        }
         usque_core::chain_exit::store::clear_library(&self.profile_dir)
             .map_err(ControlServiceError::configuration)?;
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || store.clear_downloads_and_backup())
             .await
             .map_err(|error| ControlServiceError::PersistenceWorker(error.to_string()))??;
+        self.region_prefetch.clear();
         self.gate_directory.reset_after_clear().await;
         self.clear_per_app_draft().await?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -7562,6 +7588,7 @@ fn current_capabilities() -> v1::Capabilities {
         group_routing: true,
         group_runtime: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         group_preconnect: cfg!(any(windows, target_os = "linux", target_os = "macos")),
+        firefox_ip_protection: cfg!(any(windows, target_os = "linux", target_os = "macos")),
         live_ads_rules: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         chain_openvpn_multi_endpoint: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         vpn_gate_tcp: true,
@@ -11950,6 +11977,15 @@ mod tests {
         assert_eq!(
             &usque_ipc::encode_frame(&request).unwrap()[4..],
             b"\x32\x05owner"
+        );
+        let hint = v1::VpnGateNodeRequest {
+            country_code: "JP".into(),
+            account_id: "account".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            &usque_ipc::encode_frame(&hint).unwrap()[4..],
+            b"\x3a\x02JP\x42\x07account"
         );
         let capabilities = v1::Capabilities {
             vpn_gate_epoch_requests: true,

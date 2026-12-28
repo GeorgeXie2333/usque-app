@@ -77,6 +77,7 @@ class UsqueVpnService : VpnService() {
             setOf(MSG_SCENARIOS, MSG_ENDPOINT_SUBSCRIPTIONS, MSG_SAVE_SETTINGS, MSG_GET_SETTINGS)
         const val MSG_ENDPOINT_SUBSCRIPTION_EVENT = 25
         const val MSG_CONNECT = 26
+        const val MSG_FIREFOX_REGION = 27
 
         private const val NATIVE_STATUS_INTERVAL_MILLIS = 1_000L
         private const val PHYSICAL_NETWORK_WAIT_MILLIS = 8_000L
@@ -416,6 +417,11 @@ class UsqueVpnService : VpnService() {
                         true
                     }
 
+                    MSG_FIREFOX_REGION -> {
+                        firefoxRegionCommand(Message.obtain(message))
+                        true
+                    }
+
                     else -> {
                         false
                     }
@@ -565,6 +571,30 @@ class UsqueVpnService : VpnService() {
                     payload?.forEach { it.fill(0) }
                 }
             }
+        }
+    }
+
+    private fun firefoxRegionCommand(request: Message) {
+        settingsExecutor.execute {
+            val input = request.data.getByteArray("firefox_input") ?: ByteArray(0)
+            var response: String? = null
+            try {
+                val command = request.data.getString("firefox_command").orEmpty()
+                require(command.length <= 8 * 1024 && input.size <= 16 * 1024)
+                response = NativeEngine.firefoxRegion(settingsPath, command, input)
+            } catch (_: Exception) {
+                response = null
+            } finally {
+                input.fill(0)
+            }
+            val reply =
+                Message.obtain(null, MSG_FIREFOX_REGION, request.arg1, 0).apply {
+                    data =
+                        Bundle().apply {
+                            putString("firefox_metadata", response)
+                        }
+                }
+            mainHandler.post { val _ = runCatching { request.replyTo?.send(reply) } }
         }
     }
 

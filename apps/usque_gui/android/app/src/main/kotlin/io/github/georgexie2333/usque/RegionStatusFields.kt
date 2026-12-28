@@ -94,10 +94,11 @@ internal object RegionStatusFields {
         if (retryAt != null && retryAt !is Int && retryAt !is Long) return null
         val retry = (retryAt as? Number)?.toLong() ?: 0L
         if (retry !in 0..253_402_300_799_999L) return null
-        // A one-shot handshake is never one of the Smart candidates.
+        // Firefox is only valid in a Smart country round.
         if (winner == "firefox" || "firefox" in sources) {
-            if (target.isNotEmpty() || maxAttempts != 1 || retry != 0L || sources != listOf("firefox")) return null
-            if (winner.isNotEmpty() && winner != "firefox") return null
+            if (target.isEmpty() || "firefox" !in sources) return null
+            if (sources.any { it !in setOf("ipv6", "proton", "vpngate", "firefox") }) return null
+            if (winner.isNotEmpty() && winner !in sources) return null
         }
         val facts = recovery(source.keys().asSequence().associateWith { source.opt(it) })
         return linkedMapOf<String, Any>(

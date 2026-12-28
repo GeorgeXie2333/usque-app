@@ -276,6 +276,13 @@ impl ControlService {
         self.group_library.saved(&shared);
         *config = next;
         drop(config);
+        if patch
+            .changed_fields
+            .iter()
+            .any(|field| field == "exit_region")
+        {
+            self.prefetch_region(&stored);
+        }
         let retained = patch.changed_fields.as_slice() == ["group_routing"]
             && self
                 .group_warm

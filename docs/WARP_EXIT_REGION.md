@@ -105,6 +105,8 @@ page or connection budget. Each source counts its own distinct servers.
 | Proton VPN | Each logical server once across all ready accounts. Usque checks the selected account's permissions again when connecting. |
 | VPN Gate | Each public IP once for supported configurations verified within 24 hours and still in the public pool. A server can qualify even if it is absent from the latest upstream list. |
 
+Firefox IP Protection contributes eligible servers after a single opt-in at sign-in (via in-app browser WebChannel sign-in on Windows, Linux, and Android, or email/password with verification code/TOTP/unblock code on all platforms). The OAuth refresh token is stored encrypted locally per WARP account, automatically refreshes expired access tokens, activates free IP Protection entitlement on Guardian when needed, and stays active across restarts until you remove the source or clear app data.
+
 The first VPN Gate download is manual. Once a list exists, opening the editor
 refreshes it if it is over an hour old. During setup of a connection, a missing
 eligible server in the target region can also trigger a refresh via WARP.
@@ -116,7 +118,7 @@ the round's progress and, once connected, the kind of source that won, such as
 connection: never a server address, name, identifier or account. Each source tries one
 candidate at a time. The round allows up to five candidates in 120 seconds,
 with up to 40 seconds per attempt. Ties and simultaneous requests for remaining
-slots favor IPv6, then Proton VPN, then VPN Gate. Each IPv6 preset is used only
+slots favor IPv6, Proton VPN, VPN Gate and then Firefox IP Protection when enabled. Each IPv6 preset is used only
 for a temporary WARP session. The configured long-term endpoint stays unchanged.
 
 The first session that completes its migration wins. Completed means that
@@ -142,11 +144,6 @@ Usque keeps trying the selected country. The public IP can change on
 reconnection. Home shows the country Cloudflare reports.
 
 ### Server
-
-**Firefox IP Protection** opens a [risk notice](FIREFOX_IP_PROTECTION_CONSENT.md).
-You can also read it during initial setup. Mozilla has not authorized usque-app.
-Native sign-in is currently unavailable. Reading the notice does not select a
-server, use your quota or change your connection.
 
 Pick a helper without choosing a country. Usque measures the helper's location
 through its own connection. If the lookup fails, **Region unknown** is shown
@@ -281,12 +278,14 @@ Usque 不会自行改用其他国家。
 | Proton VPN | 合并所有就绪账号，按逻辑服务器 ID 去重。建连时重新检查所用账号的权限。 |
 | VPN Gate | 仍在公开池中、配置受支持且过去 24 小时内验证通过的节点，按公网 IP 去重。最新一批上游列表缺少某个节点，不影响其在公开池中的有效验证。 |
 
+Firefox IP Protection 在用户同意并登录后（Windows、Linux 和 Android 支持应用内 WebView WebChannel 网页登录，全平台支持邮箱密码及邮箱验证码/TOTP/解锁码直登），将合格节点按国家加入列表。OAuth 刷新令牌按 WARP 账号加密保存在本机，自动刷新访问令牌并在首次使用时自动激活免费 IP Protection 资格，重启后保持有效，移除来源或清除应用数据后立即撤销并删除。
+
 VPN Gate 列表首次由用户手动下载。已有目录后，打开地区页时若缓存超过 1 小时就会自动刷新。连接时若目标地区没有合格节点，也会尝试通过 WARP 刷新已有目录。
 
 Smart 同时启动所有可用来源。即使最后由其他来源胜出，也可能已联系 Proton VPN 和 VPN Gate 志愿者节点。
 首页和设置页会显示本轮进度，建连后显示胜出来源的类型，例如**经 Proton VPN 建立**。对外只提供来源类型和国家代码，不包含节点地址、名称、标识或账号。
 每个来源同时最多尝试一个节点。整轮最多 5 个候选、120 秒，每次最多 40 秒。
-同一时刻通过或争用剩余名额时，按内置 IPv6、Proton VPN、VPN Gate 的顺序处理。
+同一时刻通过或争用剩余名额时，按内置 IPv6、Proton VPN、VPN Gate、已启用的 Firefox IP Protection 的顺序处理。
 内置 IPv6 仅供 Smart 建立临时 WARP 会话，原有长期端点设置保持不变。
 
 最先完成迁移的会话胜出。完成迁移是指 Cloudflare 已确认收到从你的网络直接发出的完整大小数据包。
@@ -303,9 +302,6 @@ Usque 断开该辅助节点，取消其余尝试并等待清理完成，随后�
 出口不符的节点计入当轮 5 个候选名额。已经承载流量的 Smart 会话在本轮耗尽后仍会重试所选地区。重连后公网 IP 可能变化，不同网站对地区的判断也可能不同：首页显示 Cloudflare 报告的国家。
 
 ### 指定节点
-
-选择 **Firefox IP Protection** 可查看[风险说明](FIREFOX_IP_PROTECTION_CONSENT.md)，首次设置时也可查看。
-usque-app 未获得 Mozilla 授权，原生登录暂不可用。查看说明不会选中节点、消耗额度或改变现有连接。
 
 直接选择辅助节点，无需选择国家。Usque 通过辅助链查询该节点的实际出口地区。查询失败时显示**地区未知**，继续迁移。
 迁移完成后会话立即承载流量，不限制出口国家。**首页**与 WARP 直连和 Smart 模式一样，显示实测的 WARP 出口国家和国旗。

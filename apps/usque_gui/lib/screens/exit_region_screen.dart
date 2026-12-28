@@ -48,7 +48,11 @@ enum _Mode { off, smart, manual }
 class _ExitRegionScreenState extends State<ExitRegionScreen> {
   AppController get app => widget.controller;
   late final UsqueProfile _base = widget.scene ?? app.activeProfile;
-  late final _sources = ExitRegionSources(app, _base.id);
+  late final _sources = ExitRegionSources(
+    app,
+    _base.id,
+    includeFirefox: !_scene,
+  );
   late final ExitRegionSettings? _saved = _base.exitRegion;
   late bool _enabled = _saved?.enabled ?? false;
   late bool _manual = _saved != null && !_saved.automatic;
@@ -230,6 +234,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
       ),
     );
     if (!mounted || country == null) return;
+    if (!_scene) unawaited(_sources.prefetch(country));
     setState(() {
       _country = country;
       _error = null;
@@ -342,23 +347,8 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
     String available(int count) => "${s.get('gate_servers')} · $count";
     return ContentGroup(
       title: s.get('region_sources'),
-      hint: setup ? s.get('region_setup') : null,
+      hint: setup && firefox == null ? s.get('region_setup') : null,
       children: [
-        if (!_scene && (setup || _mode == _Mode.manual))
-          LinkRow(
-            key: const ValueKey('region-firefox'),
-            title: 'Firefox IP Protection',
-            subtitle: s.get(
-              firefox == null ? 'firefox_unavailable' : 'firefox_once',
-            ),
-            icon: LucideIcons.globe,
-            onTap:
-                _busy ||
-                    (firefox != null &&
-                        app.snapshot.phase != ConnectionPhase.disconnected)
-                ? null
-                : () => showFirefoxRegionDialog(context, app, firefox),
-          ),
         if (app.engineCapabilities?.chainProtonVpn == true)
           LinkRow(
             key: const ValueKey('region-proton-setup'),
@@ -395,6 +385,18 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
               ? null
               : () => _sources.readGate(refresh: true),
         ),
+        if (!_scene && firefox != null)
+          LinkRow(
+            key: const ValueKey('region-firefox'),
+            title: 'Firefox IP Protection',
+            subtitle: _sources.firefox == null
+                ? s.get('firefox_signin')
+                : available(_sources.firefoxTotal),
+            icon: LucideIcons.globe,
+            onTap: _busy
+                ? null
+                : () => showFirefoxRegionDialog(context, app, firefox),
+          ),
       ],
     );
   }
@@ -548,6 +550,7 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
             ?_status(s),
             RegionExplainer(
               strings: s,
+              firefox: _sources.firefox != null,
               // Explain before the first region; stay out of the way after.
               initiallyExpanded: _saved?.enabled != true,
             ),
@@ -627,7 +630,13 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
                   ),
                   Padding(
                     padding: RowInsets.row,
-                    child: HintText(s.get('region_automatic')),
+                    child: HintText(
+                      s.get(
+                        _sources.firefox == null
+                            ? 'region_automatic'
+                            : 'firefox_smart',
+                      ),
+                    ),
                   ),
                 ],
                 if (_mode == _Mode.manual) ...[

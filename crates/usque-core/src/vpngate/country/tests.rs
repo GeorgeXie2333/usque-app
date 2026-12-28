@@ -126,9 +126,12 @@ impl Assets {
     }
     fn http(&self) -> Arc<Http> {
         let base =
-            format!("https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/{COMMIT}");
+            format!("https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@{COMMIT}");
         let mut files = BTreeMap::from([
-            (RAW_URL.to_owned(), self.index.clone()),
+            (
+                format!("https://cdn.jsdelivr.net{CDN_PATH}"),
+                self.index.clone(),
+            ),
             (format!("{base}/pool/servers.json"), self.servers.clone()),
             (
                 format!("{base}/pool/countries.json"),
@@ -153,8 +156,11 @@ struct Http {
 }
 #[async_trait::async_trait]
 impl CatalogueHttp for Http {
+    fn tunneled(&self) -> bool {
+        true
+    }
     async fn get(&self, url: &str, _: &CancellationToken) -> Result<Vec<u8>, DirectoryError> {
-        if url == RAW_URL {
+        if url.ends_with(CDN_PATH) {
             self.index_requests.fetch_add(1, Ordering::SeqCst);
         }
         if self.stalled && response_limit(url) != MAX_CONFIG_JSON_BYTES {
@@ -377,11 +383,15 @@ struct StalledRaw {
 }
 #[async_trait::async_trait]
 impl CatalogueHttp for StalledRaw {
+    fn tunneled(&self) -> bool {
+        true
+    }
     async fn get(&self, url: &str, _: &CancellationToken) -> Result<Vec<u8>, DirectoryError> {
         if url.starts_with("https://raw.") {
             self.raw_requests.fetch_add(1, Ordering::SeqCst);
             std::future::pending::<()>().await;
         }
+        assert!(url.starts_with("https://cdn.jsdelivr.net/"));
         let path = url.split_once(&format!("@{COMMIT}/")).map(|(_, path)| path);
         self.mirror
             .get(path.unwrap_or("latest"))
@@ -391,7 +401,7 @@ impl CatalogueHttp for StalledRaw {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_stalled_primary_source_leaves_time_for_the_mirrors_and_is_asked_once() {
+async fn a_connected_warp_session_uses_only_default_cdn_for_index_and_config() {
     let now = now_ms();
     let assets = assets(&THREE, now);
     for fetched_at in [now, now - 30 * HOUR] {
@@ -410,8 +420,8 @@ async fn a_stalled_primary_source_leaves_time_for_the_mirrors_and_is_asked_once(
             let (server, _) = round.next(&CancellationToken::new()).await.unwrap();
             assert_eq!(server.ip.to_string(), ip);
         }
-        assert_eq!(http.raw_requests.load(Ordering::SeqCst), 1);
-        assert_eq!(started.elapsed(), RAW_TIMEOUT);
+        assert_eq!(http.raw_requests.load(Ordering::SeqCst), 0);
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 }
 
@@ -423,6 +433,9 @@ struct Interrupted {
 }
 #[async_trait::async_trait]
 impl CatalogueHttp for Interrupted {
+    fn tunneled(&self) -> bool {
+        true
+    }
     async fn get(&self, url: &str, cancel: &CancellationToken) -> Result<Vec<u8>, DirectoryError> {
         if self.requests.fetch_add(1, Ordering::SeqCst) == 0 {
             self.session.send_replace(None);

@@ -220,7 +220,11 @@ class _ExitPicker extends StatefulWidget {
 
 class _ExitPickerState extends State<_ExitPicker> {
   AppController get app => widget.app;
-  late final _sources = ExitRegionSources(app, app.activeProfile.id);
+  late final _sources = ExitRegionSources(
+    app,
+    app.activeProfile.id,
+    includeFirefox: !widget.group && !widget.chainOnly,
+  );
   final _search = TextEditingController();
   final _firstResult = GlobalKey();
   UsqueProfile get _profile {
@@ -353,7 +357,12 @@ class _ExitPickerState extends State<_ExitPicker> {
     super.dispose();
   }
 
-  void _pick(Object choice) => Navigator.of(context).pop<Object>(choice);
+  void _pick(Object choice) {
+    if (!widget.group && choice is RegionExit && choice.region.automatic) {
+      unawaited(_sources.prefetch(choice.region.country));
+    }
+    Navigator.of(context).pop<Object>(choice);
+  }
 
   @override
   Widget build(BuildContext context) => PopScope<Object>(
@@ -719,15 +728,37 @@ class _ExitPickerState extends State<_ExitPicker> {
           section: true,
         ),
       )
-      ..add(RegionExplainer(strings: s, dense: true));
+      ..add(
+        RegionExplainer(
+          strings: s,
+          dense: true,
+          firefox: _sources.firefox != null,
+        ),
+      );
     if (!setUp) {
       return rows
-        ..add(_nothing(s.get('region_setup')))
+        ..add(
+          _nothing(
+            s.get(
+              !widget.group && app.firefoxRegionClient != null
+                  ? 'region_sources'
+                  : 'region_setup',
+            ),
+          ),
+        )
         ..addAll([
           if (_sources.loading)
             const LinearProgressIndicator()
           else ...[
             _download(s),
+            if (!widget.group && app.firefoxRegionClient != null)
+              LinkRow(
+                key: const ValueKey('exit-region-firefox'),
+                icon: LucideIcons.globe,
+                title: 'Firefox IP Protection',
+                subtitle: s.get('firefox_signin'),
+                onTap: () => _pick(_Page.region),
+              ),
             if (app.engineCapabilities?.chainProtonVpn == true)
               LinkRow(
                 key: const ValueKey('exit-region-proton'),

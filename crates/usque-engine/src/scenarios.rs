@@ -410,6 +410,12 @@ impl ControlService {
         if let (Some(mut target), Some(operation_id), Some(lifecycle)) =
             (result.target, operation_id, lifecycle)
         {
+            if previous
+                .as_ref()
+                .is_none_or(|old| old.active_region() != target.active_region())
+            {
+                self.prefetch_region(&target);
+            }
             let _ = self
                 .hydrate_profile_subscription_endpoint(&mut target)
                 .await;

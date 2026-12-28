@@ -15,6 +15,7 @@
 #include <string_view>
 
 #include "engine_ipc.h"
+#include "firefox_signin.h"
 #include "win32_window.h"
 #include "proton_verification.h"
 #include "zero_trust_callback.h"
@@ -78,6 +79,7 @@ class FlutterWindow : public Win32Window {
   // window is later maximized and closed on another monitor.
   std::optional<usque::WindowPlacement> normal_placement_;
   std::unique_ptr<ProtonVerification> proton_verification_;
+  std::unique_ptr<FirefoxSignIn> firefox_signin_;
   // One modal file dialog at a time, whichever picker opened it.
   bool file_picker_busy_ = false;
   bool close_to_tray_ = true;

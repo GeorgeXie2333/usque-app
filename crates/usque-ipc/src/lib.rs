@@ -97,6 +97,8 @@ redact_local_message!(agent_v1;
     DirectEgressLease,
 );
 redact_local_message!(v1;
+    FirefoxRegionRequest,
+    FirefoxRegionResponse,
     GroupRoutingSettings,
     GroupRoutingRequest,
     GroupRoutingResponse,

@@ -54,6 +54,9 @@ class MainActivity : FlutterFragmentActivity() {
     private val tvInput by lazy { TvInputHost(this) }
     private val recentsVisibility by lazy { recentsVisibilityController(this) }
     private val protonVerificationWindow by lazy { ProtonVerificationWindow(this) }
+    private val firefoxSignInWindow by lazy {
+        FirefoxSignInWindow(this) { engineMethodChannel }
+    }
 
     // Doctor cannot queue behind registration or account I/O. Only one active
     // session and its cancellation completion can occupy this executor.
@@ -526,6 +529,13 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             } else if (call.method == "cancelProtonHumanVerification") {
                 protonVerificationWindow.cancel()
+                result.success(null)
+            } else if (call.method == "openFirefoxBrowserSignIn") {
+                val url = call.argument<String>("url").orEmpty()
+                val userAgent = call.argument<String>("user_agent").orEmpty()
+                firefoxSignInWindow.open(url, userAgent, result)
+            } else if (call.method == "closeFirefoxBrowserSignIn") {
+                firefoxSignInWindow.close(notify = false)
                 result.success(null)
             } else if (call.method == "readChainConfigurations") {
                 if (pendingChainFileResult != null) {

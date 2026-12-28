@@ -12,6 +12,7 @@ const YIELD_BYTES: usize = 256 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AcceptEncoding {
     Identity,
+    Gzip,
     BrotliThenGzip,
 }
 
@@ -19,6 +20,7 @@ impl AcceptEncoding {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Identity => "identity",
+            Self::Gzip => "gzip",
             Self::BrotliThenGzip => "br, gzip;q=0.8",
         }
     }
@@ -88,7 +90,9 @@ impl BoundedBody {
             (AcceptEncoding::BrotliThenGzip, Some(v)) if v.eq_ignore_ascii_case(b"br") => {
                 Sink::Brotli(Box::new(BrotliDecoder::new(LimitedOutput { bytes, limit })))
             }
-            (AcceptEncoding::BrotliThenGzip, Some(v)) if v.eq_ignore_ascii_case(b"gzip") => {
+            (AcceptEncoding::Gzip | AcceptEncoding::BrotliThenGzip, Some(v))
+                if v.eq_ignore_ascii_case(b"gzip") =>
+            {
                 Sink::Gzip(Box::new(GzDecoder::new(LimitedOutput { bytes, limit })))
             }
             _ => return Err(BodyError::Encoding),
@@ -168,7 +172,11 @@ mod tests {
 
     #[tokio::test]
     async fn identity_is_optional_and_compression_requires_opt_in() {
-        for accepted in [AcceptEncoding::BrotliThenGzip, AcceptEncoding::Identity] {
+        for accepted in [
+            AcceptEncoding::BrotliThenGzip,
+            AcceptEncoding::Gzip,
+            AcceptEncoding::Identity,
+        ] {
             for h in [HeaderMap::new(), headers(&["identity"])] {
                 let mut body = BoundedBody::new(&h, accepted, 2).unwrap();
                 body.push(b"{}").await.unwrap();
@@ -196,6 +204,13 @@ mod tests {
                 Err(BodyError::Encoding)
             ));
         }
+        assert!(matches!(
+            BoundedBody::new(&headers(&["br"]), AcceptEncoding::Gzip, 99),
+            Err(BodyError::Encoding)
+        ));
+        let mut body = BoundedBody::new(&headers(&["GZip"]), AcceptEncoding::Gzip, 64).unwrap();
+        body.push(&gzip(b"{}")).await.unwrap();
+        assert_eq!(&*body.finish().unwrap(), b"{}");
     }
 
     // Generated once with Node's brotliCompressSync (quality 4, lgwin 24).

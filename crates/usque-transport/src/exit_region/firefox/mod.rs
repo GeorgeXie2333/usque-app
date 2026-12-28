@@ -1,30 +1,38 @@
-//! Foreground-only Firefox IP Protection handoff. No saved Profile, chain
-//! provider, subscription, IPC credential, or ambient client registration.
+//! One opt-in per signed-in account. A usable session contributes temporary
+//! helpers to Smart WARP only. Each attempt gets its own short-lived pass.
+mod fxa;
 mod guardian;
+mod manager;
+mod mozilla;
+mod oauth;
+mod serverlist;
+mod store;
 #[cfg(test)]
 mod tests;
 mod udp;
 
-use super::{Helper, RegionRoute, check::ExitCheck, relay::Setup};
-use crate::{
-    ConnectionTelemetry, GeoDirectPolicy, MasqueRuntime, MasqueTlsIdentity, SocketProtector,
-    tcp::DialError,
-};
+pub use fxa::{BROWSER_LOGIN_URL, FIREFOX_CLIENT_ID, OAUTH_SCOPE};
+pub use manager::{CommandRequest, CommandResponse, FirefoxManager, MAX_INPUT_BYTES, PoolSnapshot};
+
+use super::RegionRoute;
+use crate::{MasqueTlsIdentity, SocketProtector, tcp::DialError};
 use guardian::{Login, Provider, check_quota, issue_pass};
 use std::{
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use usque_core::{DataPlaneMode, EndpointSelection, IpPolicy, Profile, TransportPolicy};
+use usque_core::Profile;
 use uuid::Uuid;
 
 pub(crate) use udp::ConnectUdp;
-pub const NOTICE_VERSION: u32 = 2;
+pub const NOTICE_VERSION: u32 = 3;
 const REVIEW_LIMIT: Duration = Duration::from_secs(300);
-const HANDSHAKE_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -44,21 +52,6 @@ pub enum Error {
     Timeout,
     #[error("firefox_proxy_failed")]
     Proxy,
-    #[error("firefox_warp_failed")]
-    Warp,
-}
-
-/// A view of the consent to be displayed. The operation is local and cannot
-/// be imported. Changing an account, a node or an endpoint invalidates it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Choice {
-    pub operation: Uuid,
-    pub version: u32,
-    pub node: Uuid,
-    pub country: String,
-    pub peer: SocketAddr,
-    pub account_label: String,
-    pub remaining_bytes: Option<u64>,
 }
 
 struct Node {
@@ -73,16 +66,21 @@ pub struct FirefoxHelper {
     provider: Box<dyn Provider>,
 }
 
-pub struct Review {
+/// Owned by the account store, never serialized into a network profile. Removing
+/// the owner also cancels in-flight attempts held by older WARP identities.
+pub struct CountryPool {
+    session: Arc<Session>,
+    pub account_label: String,
+    pub remaining_bytes: Option<u64>,
+}
+
+pub(super) struct Session {
+    profile_id: Uuid,
     provider: Box<dyn Provider>,
-    account: Login,
-    remaining_bytes: Option<u64>,
+    login: Mutex<Option<Arc<Login>>>,
     nodes: Vec<Node>,
-    profile: Profile,
-    peer: SocketAddr,
-    protector: Arc<dyn SocketProtector>,
-    generation: Option<u64>,
-    cancel: CancellationToken,
+    expires: Instant,
+    revoked: CancellationToken,
 }
 
 impl FirefoxHelper {
@@ -91,67 +89,90 @@ impl FirefoxHelper {
         None
     }
 
-    /// First consent. No credential for the data plane is requested here.
-    pub async fn review(
+    /// Enroll once. Merely listing or choosing a country never starts a login.
+    pub async fn enroll(
         self,
         accepted_version: Option<u32>,
         profile: &Profile,
-        peer: SocketAddr,
         protector: Arc<dyn SocketProtector>,
         cancel: CancellationToken,
-    ) -> Result<Review, Error> {
+    ) -> Result<CountryPool, Error> {
         if accepted_version != Some(NOTICE_VERSION) {
             return Err(Error::Consent);
         }
-        validate_target(profile, peer)?;
+        if profile.id.is_nil() {
+            return Err(Error::Stale);
+        }
         let generation = protector.network_generation();
-        let operation = Uuid::new_v4();
         let expires = Instant::now() + REVIEW_LIMIT;
-        let mut account = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(Error::Cancelled),
-            _ = crate::netstack::wait_for_network_change(&protector, generation) => return Err(Error::Stale),
-            _ = tokio::time::sleep_until(expires) => return Err(Error::Timeout),
-            result = self.provider.login(operation) => result?,
-        };
-        account.expires = account.expires.min(expires);
-        account.validate(operation)?;
-        let check_current = || {
+        let current = || {
             if cancel.is_cancelled() {
                 Err(Error::Cancelled)
             } else if protector.network_generation() != generation {
                 Err(Error::Stale)
-            } else if Instant::now() >= account.expires {
+            } else if Instant::now() >= expires {
+                Err(Error::Timeout)
+            } else {
+                Ok(())
+            }
+        };
+        let account = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            _ = crate::netstack::wait_for_network_change(&protector, generation) => return Err(Error::Stale),
+            _ = tokio::time::sleep_until(expires) => return Err(Error::Timeout),
+            result = oauth::login(self.provider.as_ref(), current) => result?,
+        };
+        let check_current = || {
+            current()?;
+            if Instant::now() >= account.expires {
                 Err(Error::Timeout)
             } else {
                 Ok(())
             }
         };
         check_current()?;
-        let (nodes, remaining_bytes) = tokio::select! {
+        let (account_label, nodes, remaining_bytes) = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Error::Cancelled),
             _ = crate::netstack::wait_for_network_change(&protector, generation) => return Err(Error::Stale),
-            _ = tokio::time::sleep_until(account.expires) => return Err(Error::Timeout),
+            _ = tokio::time::sleep_until(account.expires.min(expires)) => return Err(Error::Timeout),
             result = async {
-                let nodes = self.provider.eligible_nodes(&account.access).await?;
+                let (label, nodes) = self.provider.eligible_nodes(&account.access).await?;
                 check_current()?;
+                if label.trim().is_empty() || label.len() > 128 || label.chars().any(char::is_control)
+                    || label == *account.access {
+                    return Err(Error::Account);
+                }
                 validate_nodes(&nodes)?;
                 let remaining = check_quota(self.provider.as_ref(), &account).await?;
-                Ok::<_, Error>((nodes, remaining))
+                Ok::<_, Error>((label, nodes, remaining))
             } => result?,
         };
         check_current()?;
-        Ok(Review {
+        let session = Arc::new(Session {
+            profile_id: profile.id,
             provider: self.provider,
-            account,
-            remaining_bytes,
+            expires: account.expires,
+            login: Mutex::new(Some(Arc::new(account))),
             nodes,
-            profile: profile.clone(),
-            peer,
-            protector,
-            generation,
-            cancel,
+            revoked: CancellationToken::new(),
+        });
+        let weak = Arc::downgrade(&session);
+        let revoked = session.revoked.clone();
+        let until = session.expires;
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = revoked.cancelled() => {}
+                _ = tokio::time::sleep_until(until) => {
+                    if let Some(session) = weak.upgrade() { session.revoke(); }
+                }
+            }
+        });
+        Ok(CountryPool {
+            session,
+            account_label,
+            remaining_bytes,
         })
     }
 }
@@ -173,218 +194,164 @@ fn validate_nodes(nodes: &[Node]) -> Result<(), Error> {
     Ok(())
 }
 
-// Only an already resolved, single WARP peer may receive datagrams. Never
-// put a synthetic chain or country into the user's saved settings.
-fn validate_target(profile: &Profile, peer: SocketAddr) -> Result<(), Error> {
-    if profile.active_region().is_some()
-        || profile.chain_enabled()
-        || profile.active_groups().is_some()
-        || profile.endpoint.selection != EndpointSelection::Custom
-        || profile.endpoint.preset_region.is_some()
-        || profile.endpoint.subscription_id.is_some()
-        || profile.subscription_endpoint.is_some()
-        || peer.port() == 0
-        || peer.ip().is_unspecified()
-        || peer.ip().is_multicast()
-        || (!(cfg!(test) && peer.ip().is_loopback())
-            && !usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(peer.ip()))
-        || ![
-            profile.endpoint.ipv4_socket(),
-            profile.endpoint.ipv6_socket(),
-        ]
-        .contains(&peer)
-        || matches!(
-            (profile.ip_policy, peer.is_ipv4()),
-            (IpPolicy::Ipv4Only, false) | (IpPolicy::Ipv6Only, true)
-        )
-    {
-        return Err(Error::Stale);
-    }
-    Ok(())
-}
-
-fn project(mut projected: Profile, peer: SocketAddr) -> Profile {
-    projected.transport = TransportPolicy::Http3;
-    projected.masque_connections = 1;
-    projected.data_plane = DataPlaneMode::ConnectIp;
-    projected.ip_policy = if peer.is_ipv4() {
-        IpPolicy::Ipv4Only
-    } else {
-        IpPolicy::Ipv6Only
-    };
-    if projected.proxy.dns_mode == usque_core::ProxyDnsMode::EdgeResolved {
-        projected.proxy.dns_mode = usque_core::ProxyDnsMode::Remote;
-    }
-    projected
-}
-
-impl Review {
-    pub fn choices(&self) -> Vec<Choice> {
-        if self.cancel.is_cancelled()
-            || self.account.expires <= Instant::now()
-            || self.generation != self.protector.network_generation()
-        {
-            return Vec::new();
+impl CountryPool {
+    /// Local inventory only. Opening a picker does not issue a ProxyPass.
+    pub fn counts(&self, profile_id: Uuid) -> std::collections::BTreeMap<String, usize> {
+        let mut counts = std::collections::BTreeMap::new();
+        if self.session.available(profile_id) {
+            for node in &self.session.nodes {
+                *counts.entry(node.country.clone()).or_default() += 1;
+            }
         }
-        self.nodes
-            .iter()
-            .map(|node| Choice {
-                operation: self.account.operation,
-                version: NOTICE_VERSION,
-                node: node.id,
-                country: node.country.clone(),
-                peer: self.peer,
-                account_label: self.account.label.clone(),
-                remaining_bytes: self.remaining_bytes,
-            })
-            .collect()
+        counts
+    }
+
+    pub fn revoke(&self) {
+        self.session.revoke();
     }
 
     pub fn expires(&self) -> Instant {
-        self.account.expires
-    }
-
-    /// Consume the review, even on cancellation or failure. No automatic retry.
-    pub async fn connect(
-        self,
-        approved: Option<&Choice>,
-        current: &Profile,
-        identity: MasqueTlsIdentity,
-        policy: Arc<GeoDirectPolicy>,
-        telemetry: ConnectionTelemetry,
-    ) -> Result<MasqueRuntime, Error> {
-        let approved = approved.ok_or(Error::Consent)?;
-        if self.cancel.is_cancelled() || telemetry.startup_is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        if self.account.expires <= Instant::now()
-            || self.generation != self.protector.network_generation()
-            || identity.region.is_some()
-            || telemetry.continuous_connection()
-            || current != &self.profile
-        {
-            return Err(Error::Stale);
-        }
-        let index = self
-            .choices()
-            .iter()
-            .position(|choice| choice == approved)
-            .ok_or(Error::Stale)?;
-        let deadline = self.account.expires.min(Instant::now() + HANDSHAKE_LIMIT);
-        let cancel = self.cancel.clone();
-        let generation = self.generation;
-        let protector = self.protector.clone();
-        let scope = telemetry.clone().with_startup_cancellation(cancel.clone());
-        let work = self.start(index, identity, policy, scope, deadline);
-        tokio::pin!(work);
-        let result = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(Error::Cancelled),
-            _ = telemetry.startup_cancelled() => Err(Error::Cancelled),
-            _ = crate::netstack::wait_for_network_change(&protector, generation) => Err(Error::Stale),
-            _ = tokio::time::sleep_until(deadline) => Err(Error::Timeout),
-            result = &mut work => result,
-        };
-        let stale = generation != protector.network_generation() || Instant::now() >= deadline;
-        if stale || cancel.is_cancelled() || telemetry.startup_is_cancelled() || result.is_err() {
-            cancel.cancel();
-            telemetry.finish_region_round(None);
-            if let Ok(mut runtime) = result {
-                runtime.shutdown().await;
-                return Err(if stale {
-                    Error::Stale
-                } else {
-                    Error::Cancelled
-                });
-            }
-        }
-        result
-    }
-
-    async fn start(
-        self,
-        index: usize,
-        identity: MasqueTlsIdentity,
-        policy: Arc<GeoDirectPolicy>,
-        telemetry: ConnectionTelemetry,
-        deadline: Instant,
-    ) -> Result<MasqueRuntime, Error> {
-        let node = &self.nodes[index];
-        let pass = issue_pass(self.provider.as_ref(), &self.account).await?;
-        drop(self.account);
-        let open_until = deadline.min(pass.expires);
-        if self.protector.network_generation() != self.generation {
-            return Err(Error::Stale);
-        }
-        if self.cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        if Instant::now() >= open_until {
-            return Err(Error::Timeout);
-        }
-        let open = async {
-            let relay = self.provider.dial(node).await?;
-            if relay.authority != node.authority
-                || self.protector.network_generation() != self.generation
-                || self.cancel.is_cancelled()
-            {
-                return Err(Error::Stale);
-            }
-            ConnectUdp::open(relay, pass, self.peer)
-                .await
-                .map_err(|_| Error::Proxy)
-        };
-        let stream = tokio::time::timeout_at(open_until, open)
-            .await
-            .map_err(|_| Error::Timeout)??;
-        drop(self.provider);
-        if self.cancel.is_cancelled() || self.protector.network_generation() != self.generation {
-            stream.close().await;
-            return Err(Error::Stale);
-        }
-        let helper = Helper::Firefox(Box::new(OneShot {
-            peer: self.peer,
-            check: ExitCheck::default(),
-            stream: Mutex::new(Some(Box::new(stream))),
-        }));
-        let route = RegionRoute::Relay(Arc::new(Setup::new(helper, false)));
-        telemetry.set_helper_country(None);
-        telemetry.begin_region_round(None, 0, 1, deadline, vec!["firefox"]);
-        telemetry.region_attempt_started();
-        MasqueRuntime::start_with_geo_policy_and_telemetry(
-            &project(self.profile, self.peer),
-            identity.on_route(Some(route)),
-            self.protector,
-            None,
-            policy,
-            telemetry,
-        )
-        .await
-        .map_err(|_| Error::Warp)
+        self.session.expires
     }
 }
 
-pub(crate) struct OneShot {
-    pub(super) peer: SocketAddr,
-    pub(super) check: ExitCheck,
-    stream: Mutex<Option<Box<ConnectUdp>>>,
-}
-
-impl OneShot {
-    pub(super) fn take(&self, peer: SocketAddr) -> Result<Box<ConnectUdp>, DialError> {
-        if self.peer != peer {
-            return Err(DialError::InvalidTarget);
-        }
-        self.stream
-            .lock()
-            .map_err(|_| DialError::Closed)?
-            .take()
-            .ok_or(DialError::Closed)
+impl Drop for CountryPool {
+    fn drop(&mut self) {
+        self.revoke();
     }
 }
 
 impl MasqueTlsIdentity {
-    pub(crate) fn is_firefox_helper(&self) -> bool {
-        self.region.as_deref().is_some_and(RegionRoute::is_firefox)
+    /// A pool belongs to the currently authenticated WARP profile. Neither
+    /// the saved country nor an imported profile can grant this capability.
+    pub fn bind_smart_firefox(&mut self, pool: &CountryPool) {
+        if let Some(RegionRoute::Selection(selection)) = self.region.as_mut().and_then(Arc::get_mut)
+            && selection.settings.automatic()
+        {
+            selection.firefox = Some(Arc::downgrade(&pool.session));
+        }
+    }
+}
+
+impl Session {
+    fn revoke(&self) {
+        self.revoked.cancel();
+        if let Ok(mut login) = self.login.lock() {
+            login.take();
+        }
+    }
+
+    fn available(&self, id: Uuid) -> bool {
+        self.profile_id == id && !self.revoked.is_cancelled() && Instant::now() < self.expires
+    }
+
+    pub(super) fn candidates(
+        weak: &Weak<Self>,
+        profile: &Profile,
+        country: &str,
+        excluded: &std::collections::HashSet<String>,
+    ) -> Vec<Candidate> {
+        let Some(session) = weak.upgrade().filter(|s| s.available(profile.id)) else {
+            return vec![];
+        };
+        if profile.chain_enabled()
+            || profile.active_groups().is_some()
+            || profile.active_region().and_then(|s| s.target_country()) != Some(country)
+        {
+            return vec![];
+        }
+        session
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.country == country)
+            .filter_map(|(index, node)| {
+                let key = format!("firefox:{}", node.id);
+                (!excluded.contains(&key)).then(|| Candidate {
+                    session: session.clone(),
+                    index,
+                    key,
+                    taken: AtomicBool::new(false),
+                })
+            })
+            .take(usque_core::exit_region::MAX_NODES)
+            .collect()
+    }
+}
+
+pub(crate) struct Candidate {
+    session: Arc<Session>,
+    pub(super) key: String,
+    index: usize,
+    taken: AtomicBool,
+}
+
+impl Candidate {
+    pub(super) fn revoked(&self) -> CancellationToken {
+        self.session.revoked.clone()
+    }
+
+    pub(super) fn permits(&self, peer: SocketAddr) -> bool {
+        peer.port() != 0
+            && !self.session.revoked.is_cancelled()
+            && Instant::now() < self.session.expires
+            && ((cfg!(test) && peer.ip().is_loopback())
+                || usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(peer.ip()))
+    }
+
+    /// Called only after the native WARP dial has resolved and authorized its
+    /// concrete endpoint. Sibling endpoints cannot spend a second pass.
+    pub(super) async fn open(&self, peer: SocketAddr) -> Result<Box<ConnectUdp>, DialError> {
+        if !self.permits(peer) || self.taken.swap(true, Ordering::AcqRel) {
+            return Err(DialError::InvalidTarget);
+        }
+        // Keep the TLS/H2 future out of the recursive Smart/endpoint race type.
+        let association: std::pin::Pin<Box<dyn Future<Output = _> + Send + '_>> =
+            Box::pin(self.associate(peer));
+        tokio::select! {
+            biased;
+            _ = self.session.revoked.cancelled() => Err(DialError::Closed),
+            _ = tokio::time::sleep_until(self.session.expires) => Err(DialError::Closed),
+            result = association => result.map(Box::new).map_err(|_| DialError::Closed),
+        }
+    }
+
+    async fn associate(&self, peer: SocketAddr) -> Result<ConnectUdp, Error> {
+        let session = &self.session;
+        let node = &session.nodes[self.index];
+        let login = session
+            .login
+            .lock()
+            .map_err(|_| Error::Cancelled)?
+            .clone()
+            .ok_or(Error::Cancelled)?;
+        let pass = match issue_pass(session.provider.as_ref(), &login).await {
+            Ok(pass) => pass,
+            Err(e) => {
+                // A rejected, exhausted or throttled login must not be retried
+                // once per server or in a later automatic round.
+                if matches!(e, Error::Account | Error::Quota | Error::RateLimited) {
+                    session.revoke();
+                }
+                return Err(e);
+            }
+        };
+        drop(login);
+        let until = pass.expires.min(session.expires);
+        let open = async {
+            if !self.permits(peer) {
+                return Err(Error::Cancelled);
+            }
+            let relay = session.provider.dial(node).await?;
+            if relay.authority != node.authority || !self.permits(peer) {
+                return Err(Error::Stale);
+            }
+            ConnectUdp::open(relay, pass, peer)
+                .await
+                .map_err(|_| Error::Proxy)
+        };
+        tokio::time::timeout_at(until, open)
+            .await
+            .map_err(|_| Error::Timeout)?
     }
 }

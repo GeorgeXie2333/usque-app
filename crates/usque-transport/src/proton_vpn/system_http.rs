@@ -13,7 +13,6 @@ use usque_core::{
     proton_vpn::MAX_RESPONSE_BYTES,
     vpngate::{CONNECT_TIMEOUT, RESPONSE_TIMEOUT},
 };
-use zeroize::Zeroizing;
 
 pub(super) struct SystemHttp {
     client: Client,
@@ -113,6 +112,7 @@ impl Http for SystemHttp {
         if limit == 0 || limit > MAX_RESPONSE_BYTES {
             return Err(InternalHttpError::SizeLimit.into());
         }
+        let encoding = super::response_encoding(&method, url);
         let url = Url::parse(url).map_err(|_| InternalHttpError::Protocol)?;
         if url.scheme() != "https"
             || url.host_str().is_none()
@@ -126,9 +126,12 @@ impl Http for SystemHttp {
             let mut request = self
                 .client
                 .request(method, url)
-                .header(header::ACCEPT_ENCODING, "identity")
+                .header(header::ACCEPT_ENCODING, encoding.as_str())
                 .header(header::CONNECTION, "close");
             for (name, value) in headers {
+                if name.eq_ignore_ascii_case("accept-encoding") {
+                    return Err(InternalHttpError::Protocol.into());
+                }
                 let mut value = header::HeaderValue::from_str(value)
                     .map_err(|_| InternalHttpError::Protocol)?;
                 // Tokens and device identity must not appear in HTTP Debug
@@ -159,31 +162,22 @@ impl Http for SystemHttp {
                 .and_then(|value| value.parse::<u32>().ok())
                 .filter(|value| (1..=3600).contains(value));
             if response
-                .headers()
-                .get(header::CONTENT_ENCODING)
-                .is_some_and(|value| value != "identity")
-            {
-                return Err(InternalHttpError::Encoding.into());
-            }
-            if response
                 .content_length()
                 .is_some_and(|size| size > limit as u64)
             {
                 return Err(InternalHttpError::SizeLimit.into());
             }
-            let mut bytes = Zeroizing::new(Vec::new());
+            let mut bytes = super::response_body(response.headers(), encoding, status, limit)
+                .map_err(InternalHttpError::from)?;
             while let Some(chunk) = response.chunk().await.map_err(failure)? {
-                if chunk.len() > limit.saturating_sub(bytes.len()) {
-                    return Err(InternalHttpError::SizeLimit.into());
-                }
-                bytes.extend_from_slice(&chunk);
+                bytes.push(&chunk).await.map_err(InternalHttpError::from)?;
             }
             Ok(InternalResponse {
                 status,
                 retry_after,
                 last_modified,
                 location: None,
-                body: bytes,
+                body: bytes.finish().map_err(InternalHttpError::from)?,
             })
         };
         tokio::select! {

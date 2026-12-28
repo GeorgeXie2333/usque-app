@@ -13,8 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 pub const RAW_URL: &str =
     "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/main/pool/latest.json";
+pub(super) const DEFAULT_CDN: &str = "cdn.jsdelivr.net";
 pub const CDN_HOSTS: [&str; 5] = [
-    "cdn.jsdelivr.net",
+    DEFAULT_CDN,
     "fastly.jsdelivr.net",
     "gcore.jsdelivr.net",
     "testingcf.jsdelivr.net",
@@ -58,6 +59,11 @@ pub struct DownloadProgress {
 /// for verification. Tunnel implementations must use an internal dialer.
 #[async_trait]
 pub trait CatalogueHttp: Send + Sync {
+    /// The primary path can already be an active WARP or chain session.
+    fn tunneled(&self) -> bool {
+        false
+    }
+
     async fn get(
         &self,
         url: &str,
@@ -619,7 +625,13 @@ mod tests {
         let http = Arc::new(MockHttp::default());
         let warp = Warp {
             http: Arc::new(MockHttp {
-                replies: with_assets([(RAW_URL.into(), reply(1, Ok(fixture())))].into()),
+                replies: with_assets(
+                    [(
+                        format!("https://{}{CDN_PATH}", CDN_HOSTS[0]),
+                        reply(1, Ok(fixture())),
+                    )]
+                    .into(),
+                ),
                 ..Default::default()
             }),
             opens: AtomicUsize::new(0),
@@ -660,7 +672,10 @@ mod tests {
         assert_eq!(first, Err(DirectoryError::Unavailable));
         assert_eq!(first, second);
         assert_eq!(http.calls.lock().unwrap().len(), 6);
-        assert_eq!(warp.http.calls.lock().unwrap().len(), 6);
+        assert_eq!(
+            *warp.http.calls.lock().unwrap(),
+            [format!("https://{}{CDN_PATH}", CDN_HOSTS[0])]
+        );
         assert_eq!(warp.http.closed.load(Ordering::SeqCst), 1);
         assert_eq!(
             store.list(&Default::default()).unwrap().fetched_at_unix_ms,
@@ -675,7 +690,11 @@ mod tests {
         let downloader = DirectoryDownloader::new(store.clone());
         let warp = Warp {
             http: Arc::new(MockHttp {
-                replies: [(RAW_URL.into(), reply(100_000, Ok(fixture())))].into(),
+                replies: [(
+                    format!("https://{}{CDN_PATH}", CDN_HOSTS[0]),
+                    reply(100_000, Ok(fixture())),
+                )]
+                .into(),
                 ..Default::default()
             }),
             opens: AtomicUsize::new(0),
@@ -795,7 +814,7 @@ mod tests {
             "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/{COMMIT}/pool/servers.json"
         );
         let countries = format!(
-            "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/{COMMIT}/pool/countries.json"
+            "https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@{COMMIT}/pool/countries.json"
         );
         let http = Arc::new(MockHttp {
             replies: [
@@ -924,7 +943,7 @@ mod tests {
         let server = store.list(&Default::default()).unwrap().servers.remove(0);
         let request =
             super::super::pool_tests::node_request(&server, super::super::NodeAction::Favorite);
-        let replies = fixture.configs.into_iter().map(|(path, bytes)| (format!("https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/{COMMIT}/{path}"), reply(100_000, Ok(bytes)))).collect();
+        let replies = fixture.configs.into_iter().map(|(path, bytes)| (format!("https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@{COMMIT}/{path}"), reply(100_000, Ok(bytes)))).collect();
         let warp = Warp {
             http: Arc::new(MockHttp {
                 replies,

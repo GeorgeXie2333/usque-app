@@ -222,12 +222,12 @@ class RegionStatus {
       return null;
     }
     if (source == 'firefox' || sources.contains('firefox')) {
-      if (target != null && target != '' ||
-          max != 1 ||
-          retry != 0 ||
-          sources.length != 1 ||
-          sources.single != 'firefox' ||
-          source.isNotEmpty && source != 'firefox') {
+      const smart = {'ipv6', 'proton', 'vpngate', 'firefox'};
+      if (target == null ||
+          target == '' ||
+          !sources.contains('firefox') ||
+          sources.any((kind) => !smart.contains(kind)) ||
+          source.isNotEmpty && !sources.contains(source)) {
         return null;
       }
     }

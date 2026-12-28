@@ -25,7 +25,7 @@ mod endpoint_subscription;
 mod exit_region;
 mod feature_flags;
 mod final_dns;
-pub use exit_region::{RegionError, firefox};
+pub use exit_region::{RegionError, RegionPrefetch, firefox};
 mod gate_selection;
 mod geo_direct;
 pub mod group_routing;

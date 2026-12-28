@@ -3350,6 +3350,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "ts_netstack_smoltcp",
+ "url",
  "usque-core",
  "usque-geo",
  "usque-openvpn",

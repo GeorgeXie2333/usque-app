@@ -580,6 +580,12 @@ v5 记录兼容读取 v1–v4，扩展可选 `connection_cache`，独立保存�
 `ClientConfigUpdateInterval`。这是本项目共享核心采用的刷新策略，并非宣称官方
 所有平台都有同一强制缓存期限；Windows 的 5 分钟 plan 最小请求间隔是节流值。
 
+通过 WARP 或系统网络访问固定认证 API 时，客户端配置和 WireGuard UDP
+入口目录的两个 GET 请求声明 `Accept-Encoding: gzip`。响应可以不压缩。
+接收端分别限制传输正文和解压正文的长度，拒绝截断、校验失败、额外成员及
+未协商的编码。空正文的 `304` 不执行 gzip 解压。登录、令牌和证书请求
+继续使用 `identity`。
+
 固定认证 API 返回的有界 `Last-Modified` 随完整入口快照加密保存。目录到期后
 发送 `If-Modified-Since`；只有该目录 GET 的空正文 `304` 可以延长原快照时间，
 保持逻辑目录 revision 和手动选择。旧格式、不完整或缩减的缓存、默认端口变化、

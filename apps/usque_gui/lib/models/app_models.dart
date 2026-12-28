@@ -2606,6 +2606,7 @@ class EngineCapabilities {
     this.groupRouting = false,
     this.groupRuntime = false,
     this.groupPreconnect = false,
+    this.firefoxIpProtection = false,
     this.liveAdsRules = false,
     this.automaticEndpoints = false,
     this.endpointPresets = false,
@@ -2671,6 +2672,7 @@ class EngineCapabilities {
     groupRouting: map['group_routing'] == true,
     groupRuntime: map['group_runtime'] == true,
     groupPreconnect: map['group_preconnect'] == true,
+    firefoxIpProtection: map['firefox_ip_protection'] == true,
     liveAdsRules: map['live_ads_rules'] == true,
     automaticEndpoints: map['automatic_endpoints'] == true,
     endpointPresets: map['endpoint_presets'] == true,
@@ -2740,7 +2742,7 @@ class EngineCapabilities {
   final bool systemProxy;
   final bool customBypass;
   final bool routingRules;
-  final bool groupRouting, groupRuntime, groupPreconnect;
+  final bool groupRouting, groupRuntime, groupPreconnect, firefoxIpProtection;
   final bool liveAdsRules;
   final bool automaticEndpoints;
   final bool endpointPresets;
@@ -2842,6 +2844,7 @@ class EngineCapabilities {
           groupRouting == other.groupRouting &&
           groupRuntime == other.groupRuntime &&
           groupPreconnect == other.groupPreconnect &&
+          firefoxIpProtection == other.firefoxIpProtection &&
           liveAdsRules == other.liveAdsRules &&
           automaticEndpoints == other.automaticEndpoints &&
           endpointPresets == other.endpointPresets &&
@@ -2909,7 +2912,13 @@ class EngineCapabilities {
       chainSocks5Proxy,
       chainProxyEncryptedDns,
       customBypass,
-      Object.hash(routingRules, groupRouting, groupRuntime, groupPreconnect),
+      Object.hash(
+        routingRules,
+        groupRouting,
+        groupRuntime,
+        groupPreconnect,
+        firefoxIpProtection,
+      ),
       liveAdsRules,
       automaticEndpoints,
       endpointPresets,

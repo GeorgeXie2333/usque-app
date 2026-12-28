@@ -307,6 +307,29 @@ void main() {
         104,
       ]);
       expect(request.toMap()['expected_source_epoch'], 'epoch');
+      const hint = VpnGateNodeRequest(
+        operationId: 'op',
+        action: 'prefetch_region',
+        countryCode: 'JP',
+        accountId: 'owner',
+        expectedSourceEpoch: 'epoch',
+      );
+      await client.vpnGateNode(hint);
+      expect(frames.last.sublist(frames.last.length - 11), [
+        0x3a,
+        2,
+        74,
+        80,
+        0x42,
+        5,
+        111,
+        119,
+        110,
+        101,
+        114,
+      ]);
+      expect(hint.toMap()['country_code'], 'JP');
+      expect(hint.toMap()['account_id'], 'owner');
       expect(
         const VpnGateNodeRequest(operationId: 'op', action: 'release').toMap(),
         isNot(contains('expected_source_epoch')),

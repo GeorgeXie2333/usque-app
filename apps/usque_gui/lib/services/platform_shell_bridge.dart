@@ -11,6 +11,7 @@ import '../state/app_controller.dart';
 import '../state/connection_notice_tracker.dart';
 import '../widgets/common.dart';
 import 'engine_client.dart';
+import 'firefox_region_client.dart';
 
 class PlatformShellBridge {
   PlatformShellBridge(this._controller) {
@@ -82,6 +83,17 @@ class PlatformShellBridge {
     }
     if (call.method == 'zeroTrustCallbackArrived') {
       _controller.noteZeroTrustCallbackArrived();
+      return null;
+    }
+    if (call.method == 'onFirefoxBrowserSession') {
+      final arguments = call.arguments;
+      if (arguments is Uint8List) {
+        FirefoxBrowserBridge.dispatchSession(arguments);
+      }
+      return null;
+    }
+    if (call.method == 'onFirefoxBrowserClosed') {
+      FirefoxBrowserBridge.dispatchClosed();
       return null;
     }
     if (call.method == 'updateInstallFinished') {

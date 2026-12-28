@@ -572,6 +572,7 @@ class _MissingGateDirectoryState extends State<_MissingGateDirectory> {
   late final sources = ExitRegionSources(
     widget.app,
     widget.app.activeProfileId,
+    includeFirefox: false,
   );
   bool missing = false;
 

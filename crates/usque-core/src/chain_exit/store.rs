@@ -24,6 +24,7 @@ pub fn clear_library(parent: &Path) -> Result<(), ImportError> {
     for (name, prefix, suffix) in [
         ("warp-wireguard", ".warp-", ".sealed"),
         ("proton-vpn", ".proton-", ".sealed"),
+        ("firefox-ip-protection", ".firefox-", ".sealed"),
         ("chain-profiles", ".chain-", ".profile"),
     ] {
         let directory = parent.join(name);

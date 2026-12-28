@@ -17,6 +17,7 @@ const LOOKUPS: [Duration; 3] = [
 /// Shared by the rounds that admit a carrier, the pump that runs it and the
 /// task that looks up its exit. It lives as long as one connection.
 pub(crate) struct ExitCheck {
+    pub(super) prefetch: RegionPrefetch,
     helpers: Mutex<Helpers>,
     /// Counts the paths that started to carry traffic.
     carrier: watch::Sender<u64>,
@@ -42,6 +43,7 @@ struct Helpers {
 impl Default for ExitCheck {
     fn default() -> Self {
         Self {
+            prefetch: RegionPrefetch::default(),
             helpers: Mutex::default(),
             carrier: watch::Sender::new(0),
             rejected: watch::Sender::new(0),
@@ -161,14 +163,10 @@ impl ExitCheck {
 }
 
 impl RegionRoute {
-    pub(crate) fn is_firefox(&self) -> bool {
-        matches!(self, Self::Relay(setup) if setup.firefox().is_some())
-    }
-
     pub(crate) fn check(&self) -> Option<&ExitCheck> {
         match self {
             Self::Selection(selection) => Some(&selection.check),
-            Self::Relay(setup) => setup.firefox().map(|once| &once.check),
+            Self::Relay(_) => None,
         }
     }
 }
@@ -426,6 +424,7 @@ mod tests {
                     }),
                 },
                 store: CatalogueStore::new(Path::new("unused")),
+                firefox: None,
                 manual: None,
                 #[cfg(feature = "wireguard")]
                 accounts: None,

@@ -478,6 +478,19 @@ internal class AndroidEngineMethodHandler(
                 }
             }
 
+            "firefoxRegion" -> {
+                val input = call.argument<ByteArray>("sensitive_input") ?: ByteArray(0)
+                try {
+                    val command = call.argument<String>("command_json") ?: ""
+                    require(command.length <= 8 * 1024 && input.size <= 16 * 1024)
+                    controlClient.requestFirefoxRegion(command, input, result)
+                } catch (_: Exception) {
+                    result.error("FIREFOX_INVALID_REQUEST", "Invalid Firefox region request.", null)
+                } finally {
+                    input.fill(0)
+                }
+            }
+
             "chainProfile" -> {
                 val request =
                     JSONObject()

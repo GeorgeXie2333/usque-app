@@ -110,6 +110,10 @@ impl ConnectUdp {
             .extension(h2::ext::Protocol::from_static("connect-udp"))
             .header("capsule-protocol", "?1")
             .header(PROXY_AUTHORIZATION, auth)
+            .header(
+                http::header::USER_AGENT,
+                super::fxa::firefox_user_agent(super::fxa::DEFAULT_FIREFOX_MAJOR),
+            )
             .body(())
             .map_err(|_| DialError::Protocol)?;
         let (response, sender) = client

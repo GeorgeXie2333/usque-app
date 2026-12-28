@@ -242,6 +242,41 @@ fn prepared_reference(service: &ControlService) -> std::path::PathBuf {
 }
 
 #[tokio::test]
+async fn smart_hint_cannot_bootstrap_a_tunnel_or_target_another_owner() {
+    let (_directory, service) = fixture();
+    let profile = usque_core::Profile {
+        id: uuid::Uuid::new_v4(),
+        ..Default::default()
+    };
+    let epoch = service.settings.lock().await.source_epoch;
+    service.settings.lock().await.stored_profile = Some(profile.clone());
+    let hint = v1::VpnGateNodeRequest {
+        operation_id: uuid::Uuid::new_v4().to_string(),
+        action: "prefetch_region".into(),
+        expected_source_epoch: epoch.to_string(),
+        country_code: "JP".into(),
+        account_id: profile.id.to_string(),
+        ..Default::default()
+    };
+    service.vpn_gate_node(hint.clone()).await.unwrap();
+    let mut stale = hint.clone();
+    stale.account_id = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        service.vpn_gate_node(stale).await,
+        Err(ControlServiceError::VpnGateOwnerStale)
+    ));
+    let mut legacy = hint;
+    legacy.expected_source_epoch.clear();
+    assert!(service.vpn_gate_node(legacy).await.is_err());
+    assert!(service.gate_fetch_task.lock().await.is_none());
+    assert!(service.data_plane.lock().await.is_none());
+    assert_eq!(
+        service.gate_directory.node_progress(),
+        NodeProgress::default()
+    );
+}
+
+#[tokio::test]
 async fn stale_and_malformed_epoch_reject_before_cache_or_worker_mutation() {
     let (_directory, service) = fixture();
     let reference = prepared_reference(&service);

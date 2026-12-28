@@ -78,6 +78,7 @@ mod connection_timeline;
 mod diagnostic_probe;
 #[cfg(any(test, target_os = "android"))]
 mod exit_probe_task;
+mod firefox_region;
 mod proton_vpn;
 #[cfg(any(test, target_os = "android"))]
 mod runtime_routing;
@@ -238,6 +239,7 @@ pub extern "system" fn Java_io_github_georgexie2333_usque_NativeEngine_nativeCap
             "group_routing": engine_ready(),
             "group_runtime": engine_ready(),
             "group_preconnect": true,
+            "firefox_ip_protection": engine_ready(),
             "live_ads_rules": engine_ready(),
             "chain_openvpn_multi_endpoint": engine_ready(),
             "application_quic_blocking": engine_ready(),
@@ -2884,6 +2886,7 @@ fn apply_profile_command(config_path: &str, request_json: &str) -> Result<String
         if clear_all_data {
             let dir = store.path().parent().ok_or("Invalid storage path")?;
             group_routing::library().clear();
+            firefox_region::clear_all();
             usque_core::chain_exit::store::clear_library(dir)
                 .map_err(|_| "Chain profile cleanup failed")?;
             endpoint_subscriptions::cancel_all_and_clear(dir)?;

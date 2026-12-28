@@ -84,6 +84,101 @@ async fn read_request(server: &mut DuplexStream) {
 }
 
 #[tokio::test]
+async fn gzip_metadata_gets_validate_the_body_before_reusing_the_connection() {
+    // gzip members for {"Code":1000} and 512 zero bytes.
+    const JSON: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 86, 114, 206, 79, 73, 85, 178, 50, 52, 48, 48, 168,
+        5, 0, 173, 37, 177, 20, 13, 0, 0, 0,
+    ];
+    const LARGE: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 99, 96, 24, 5, 35, 25, 0, 0, 120, 117, 170, 178, 0, 2,
+        0, 0,
+    ];
+    for (payload, expected) in [
+        (JSON, None),
+        (&JSON[..JSON.len() - 1], Some(InternalHttpError::Encoding)),
+        (LARGE, Some(InternalHttpError::SizeLimit)),
+    ] {
+        let (session, mut server, _, _health) = fixture().await;
+        let exchange = session.exchange(
+            InternalRequest {
+                url: "https://vpn-api.proton.me/vpn/v2/clientconfig",
+                method: http::Method::GET,
+                body: Bytes::new(),
+                limit: 64,
+                ..request()
+            },
+            &session.stopped,
+        );
+        let peer = async {
+            let mut input = Vec::new();
+            while !input.ends_with(b"\r\n\r\n") {
+                input.push(server.read_u8().await.unwrap());
+            }
+            assert!(
+                String::from_utf8(input)
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .contains("accept-encoding: gzip\r\n")
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                payload.len()
+            );
+            server.write_all(response.as_bytes()).await.unwrap();
+            server.write_all(payload).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(exchange, peer);
+        if let Some(error) = expected {
+            assert_eq!(result.err(), Some(error));
+        } else {
+            assert_eq!(&*result.unwrap().body, br#"{"Code":1000}"#);
+        }
+        assert_eq!(session.idle.lock().await.is_some(), expected.is_none());
+        session.shutdown().await;
+    }
+}
+
+#[test]
+fn gzip_is_restricted_to_fixed_metadata_gets_and_304_has_no_gzip_member() {
+    use crate::proton_vpn::{response_body, response_encoding};
+    for path in [
+        "/vpn/v2/clientconfig",
+        "/vpn/v2/logicals?WithEntriesForProtocols=WireGuardUDP&WithState=true",
+    ] {
+        let url = format!("https://vpn-api.proton.me{path}");
+        assert_eq!(response_encoding(&http::Method::GET, &url).as_str(), "gzip");
+        assert_eq!(
+            response_encoding(&http::Method::POST, &url).as_str(),
+            "identity"
+        );
+    }
+    for url in [
+        "https://vpn-api.proton.me/auth/v4/refresh",
+        "https://vpn-api.proton.me/vpn/v1/certificate",
+        "https://vpn-api.proton.me/vpn/v2/clientconfig/other",
+        "https://example.test/vpn/v2/clientconfig",
+    ] {
+        assert_eq!(
+            response_encoding(&http::Method::GET, url).as_str(),
+            "identity"
+        );
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_ENCODING,
+        http::HeaderValue::from_static("gzip"),
+    );
+    let empty = response_body(&headers, AcceptEncoding::Gzip, 304, 32).unwrap();
+    assert!(empty.finish().unwrap().is_empty());
+    headers.append(
+        http::header::CONTENT_ENCODING,
+        http::HeaderValue::from_static("br"),
+    );
+    assert!(response_body(&headers, AcceptEncoding::Gzip, 304, 32).is_err());
+}
+
+#[tokio::test]
 async fn complete_responses_reuse_one_connection_and_shutdown_awaits_its_driver() {
     let (session, mut server, dialer, _health) = fixture().await;
     let peer = tokio::spawn(async move {

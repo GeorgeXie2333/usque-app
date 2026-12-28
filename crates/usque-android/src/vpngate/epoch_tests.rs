@@ -5,6 +5,28 @@ const SERVER: &str = "v1:b2dab72eea6ea72b04ea181b0f96f2476a94a94c62610d34984e3f2
 const HASH: &str = "75e04c90d2663ef1f799522757713e4bedeb97b3db9129aa6ba3fece3d249828";
 
 #[test]
+fn region_hint_requires_owner_and_country_and_never_opens_a_network() {
+    let mut hint = json!({
+        "command":"node", "action":"prefetch_region", "operation_id": uuid::Uuid::new_v4(),
+        "account_id": uuid::Uuid::new_v4(), "country_code":"JP", "expected_source_epoch": uuid::Uuid::new_v4()
+    });
+    let request = parse_request(&hint.to_string()).unwrap();
+    assert!(!request.needs_fetch());
+    for (key, invalid) in [
+        ("country_code", "jp"),
+        ("account_id", ""),
+        ("expected_source_epoch", ""),
+        ("server_id", SERVER),
+    ] {
+        let mut bad = hint.clone();
+        bad[key] = json!(invalid);
+        assert!(parse_request(&bad.to_string()).is_err());
+    }
+    hint["cancel"] = json!(true);
+    assert!(parse_request(&hint.to_string()).is_err());
+}
+
+#[test]
 fn dispatched_directory_refresh_owns_control_until_the_worker_finishes() {
     let mut job = Job {
         directory_refresh: true,

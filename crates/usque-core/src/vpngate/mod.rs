@@ -10,6 +10,7 @@ mod transfer;
 pub use favorites::{FavoriteMetadata, NodeAction, NodeProgress, NodeRequest};
 pub use pool::{MAX_CONFIG_JSON_BYTES, MAX_INDEX_BYTES, PoolCatalogue, PoolIndex, PoolMetadata};
 pub use probe::{ListSort, VpnProbeResult, VpnProbeStatus};
+pub use transfer::PrefetchedRegionNode;
 #[cfg(test)]
 mod pool_tests;
 #[cfg(test)]

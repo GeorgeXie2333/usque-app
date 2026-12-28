@@ -479,6 +479,8 @@ bool FlutterWindow::OnCreate() {
           "io.github.georgexie2333.usque/engine",
           &flutter::StandardMethodCodec::GetInstance());
   proton_verification_ = std::make_unique<ProtonVerification>(GetHandle());
+  firefox_signin_ = std::make_unique<FirefoxSignIn>(GetHandle(),
+                                                    engine_channel_.get());
   engine_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
@@ -499,6 +501,33 @@ bool FlutterWindow::OnCreate() {
         }
         if (call.method_name() == "cancelProtonHumanVerification") {
           proton_verification_->Cancel();
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "openFirefoxBrowserSignIn") {
+          const auto* arguments =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          std::string url;
+          std::string user_agent;
+          if (arguments) {
+            if (auto it = arguments->find(flutter::EncodableValue("url"));
+                it != arguments->end()) {
+              if (const auto* s = std::get_if<std::string>(&it->second)) {
+                url = *s;
+              }
+            }
+            if (auto it = arguments->find(flutter::EncodableValue("user_agent"));
+                it != arguments->end()) {
+              if (const auto* s = std::get_if<std::string>(&it->second)) {
+                user_agent = *s;
+              }
+            }
+          }
+          firefox_signin_->Open(url, user_agent, std::move(result));
+          return;
+        }
+        if (call.method_name() == "closeFirefoxBrowserSignIn") {
+          firefox_signin_->Close();
           result->Success();
           return;
         }
@@ -1007,6 +1036,7 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   proton_verification_.reset();
+  firefox_signin_.reset();
   zero_trust_session_.Cancel();
   ReleaseZeroTrustProtocol();
   ::KillTimer(GetHandle(), kZeroTrustLoginTimer);

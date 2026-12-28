@@ -15,6 +15,7 @@ import '../core/usque_theme.dart';
 class RegionExplainer extends StatefulWidget {
   const RegionExplainer({
     required this.strings,
+    this.firefox = false,
     this.initiallyExpanded = false,
     this.collapsible = true,
     this.dense = false,
@@ -22,6 +23,7 @@ class RegionExplainer extends StatefulWidget {
   });
 
   final AppStrings strings;
+  final bool firefox;
   final bool initiallyExpanded;
   final bool collapsible;
 
@@ -55,7 +57,14 @@ class _RegionExplainerState extends State<RegionExplainer> {
             'region_step_release',
           ].indexed) ...[
             if (index > 0) const SizedBox(height: UsqueSpace.xs),
-            _Line(leading: _StepNumber(index + 1), text: s.get(key)),
+            _Line(
+              leading: _StepNumber(index + 1),
+              text: s.get(
+                widget.firefox && key == 'region_step_setup'
+                    ? 'firefox_smart'
+                    : key,
+              ),
+            ),
           ],
           const SizedBox(height: UsqueSpace.m),
           Semantics(
@@ -76,7 +85,11 @@ class _RegionExplainerState extends State<RegionExplainer> {
             if (index > 0) const SizedBox(height: UsqueSpace.xs),
             _Line(
               leading: Icon(icon, size: 16, color: primary),
-              text: s.get(key),
+              text: s.get(
+                widget.firefox && key == 'region_vs_privacy'
+                    ? 'firefox_path'
+                    : key,
+              ),
             ),
           ],
           const SizedBox(height: UsqueSpace.s),

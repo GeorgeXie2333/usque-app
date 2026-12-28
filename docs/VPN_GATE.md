@@ -30,6 +30,17 @@ counts distinct public IPs with supported servers and a passing test for the cur
 configuration in the past 24 hours. The most recent upstream list affects
 priority only. A server can remain in the public pool and pass its tunnel test
 even when it is missing from that list.
+
+After the first-use notice has been accepted, choosing a Smart country while
+connected can start downloading the first eligible OpenVPN configuration over
+the existing WARP session. Applying a selection can also start this work.
+There is no speculative volunteer connection or directory refresh. A change of
+target replaces the pending request. The result is private to this account
+and country, stays in memory and is eligible for reuse for up to two minutes.
+Before reuse, Usque checks the selected node, configuration digest and current
+test result again. A miss falls back to normal preparation. Proton and VPN Gate
+can still start in parallel.
+
 The long-lived chain behavior described below applies when **Chain proxy** is on.
 
 ## Set up an exit
@@ -209,10 +220,10 @@ the probe cancels pending requests and retries for the old session.
 ## Directory and saved configuration
 
 The mirror's [cumulative pool contract](https://github.com/GeorgeXie2333/vpngate-list-mirror/blob/main/docs/pool.md)
-is validated in `usque-core::vpngate`. Discovery requests Raw
-`main/pool/latest.json`, then races the five complete, validated CDN responses
-at `cdn`, `fastly`, `gcore`, `testingcf` and `quantil.jsdelivr.net`, using
-`@latest/pool/latest.json`. A fast invalid response cannot win.
+is validated in `usque-core::vpngate`. Through an active session or a temporary
+WARP connection, the index, directory files and OpenVPN configurations all
+use `cdn.jsdelivr.net`. Only the index uses `@latest/pool/latest.json`.
+The other files use the commit specified in that index.
 
 The chosen index pins the complete data commit. Both `pool/servers.json` and
 `pool/countries.json` must match their byte lengths, SHA-256 and schema, and
@@ -223,13 +234,14 @@ matter. Country filters derive from that node snapshot. Older indexes cannot
 replace a newer valid cache. A corrupt downloadable cache can be repaired by
 a completely validated refresh without deleting favorites.
 
-A Raw timeout disables Raw for the rest of that acquisition and its WARP
-fallback. Lazy configuration requests inherit the selected snapshot's download
-policy. A new directory refresh evaluates Raw again. All remaining requests
-race the five CDN hosts at the fixed commit; only discovery uses `@latest`.
-Other Raw errors enter CDN fallback without permanently disabling Raw. If a
-primary acquisition fails, WARP retries once, retaining the already selected
-index and completed files. Failures preserve the previous cache.
+For direct HTTPS while disconnected, Usque tries GitHub Raw first. If that
+fails, it races five jsDelivr hosts (`cdn`, `fastly`, `gcore`, `testingcf` and
+`quantil`). Only a complete, validated response can win. A Raw timeout also
+skips Raw for the rest of the direct acquisition and subsequent configuration
+downloads for that snapshot. A new direct refresh tries Raw again. Other Raw
+errors affect only the current request. If the primary acquisition fails,
+WARP retries once via `cdn.jsdelivr.net`, retaining the selected index and
+completed files. Failures preserve the previous cache.
 
 On all platforms, manual refreshes and downloads of missing server
 configurations use the current exit first while connected. A retry uses the

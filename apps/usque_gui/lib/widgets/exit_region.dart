@@ -126,6 +126,13 @@ Future<bool> confirmExitChoice(
     s,
     notices.join('\n\n'),
     explainSmart: explainSmart,
+    firefox:
+        explainSmart &&
+        app.firefoxRegionClient
+                ?.firefoxPool(base.id)
+                .value
+                ?.availableFor(base.id) ==
+            true,
     title: switch (next) {
       DefaultExit() => s.get('region_home_default'),
       RegionExit() => null,
@@ -203,6 +210,7 @@ Future<bool> confirmExitChange(
   AppStrings strings,
   String message, {
   bool explainSmart = false,
+  bool firefox = false,
   String? title,
   IconData icon = LucideIcons.mapPin,
 }) async {
@@ -211,7 +219,8 @@ Future<bool> confirmExitChange(
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (explainSmart) RegionExplainer(strings: strings, collapsible: false),
+      if (explainSmart)
+        RegionExplainer(strings: strings, collapsible: false, firefox: firefox),
       if (explainSmart && message.isNotEmpty) const SizedBox(height: 16),
       if (message.isNotEmpty) Text(message),
     ],

@@ -16,6 +16,7 @@ add_executable(${BINARY_NAME}
   "preferences_writer.cc"
   "linux_preferences_store.cc"
   "startup_observation.cc"
+  "firefox_signin.cc"
   "proton_verification.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )

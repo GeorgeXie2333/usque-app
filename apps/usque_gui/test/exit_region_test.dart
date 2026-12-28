@@ -165,9 +165,12 @@ class _Engine extends WorkflowEngine implements VpnGateClient, ProtonVpnClient {
     );
   }
 
+  final hints = <VpnGateNodeRequest>[];
   @override
-  Future<void> vpnGateNode(VpnGateNodeRequest request) async =>
-      throw UnimplementedError();
+  Future<void> vpnGateNode(VpnGateNodeRequest request) async {
+    hints.add(request);
+    throw UnimplementedError();
+  }
 
   @override
   Future<EngineCapabilities?> getCapabilities() async => _capabilities;
@@ -338,6 +341,44 @@ void main() {
       await tester.pumpAndSettle();
       expect(_key('region-country-FI'), findsOneWidget);
       expect(_key('region-country-US'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'only a connected, acknowledged Smart choice hints a public node',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final engine = _Engine()..proton = {'US': 2};
+      final app = await pumpWorkflow(tester, engine);
+      app.engineCapabilities = const EngineCapabilities(
+        networkSettingsApplication: true,
+        vpnGateTcp: true,
+        vpnGatePoolFavorites: true,
+        vpnGateEpochRequests: true,
+        chainProtonVpn: true,
+        exitRegion: true,
+      );
+      app.networkSettings.accept(await engine.getNetworkSettingsState());
+      final sources = ExitRegionSources(app, app.activeProfile.id);
+      addTearDown(sources.dispose);
+      await sources.load();
+      app.snapshot = const EngineSnapshot(phase: ConnectionPhase.connected);
+      await sources.prefetch('JP');
+      expect(engine.hints, isEmpty);
+      await app.acknowledgeRegionNotice();
+      app.snapshot = const EngineSnapshot(phase: ConnectionPhase.disconnected);
+      await sources.prefetch('JP');
+      app.snapshot = const EngineSnapshot(phase: ConnectionPhase.connected);
+      await sources.prefetch('US');
+      expect(engine.hints, isEmpty);
+      await sources.prefetch('JP');
+      final hint = engine.hints.single;
+      expect(hint.action, 'prefetch_region');
+      expect(hint.countryCode, 'JP');
+      expect(hint.accountId, app.activeProfile.id);
+      expect(hint.expectedSourceEpoch, engine.settingsEpoch);
+      expect(engine.saved, isEmpty);
+      expect(engine.refreshes, 0);
     },
   );
 

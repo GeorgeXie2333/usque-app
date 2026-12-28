@@ -147,6 +147,8 @@ pub(crate) struct Request {
     pub cancel: bool,
     #[serde(default)]
     expected_source_epoch: String,
+    #[serde(default)]
+    account_id: String,
     #[serde(flatten)]
     query: ListQuery,
     #[serde(flatten)]
@@ -194,11 +196,24 @@ pub(crate) fn parse_request(json: &str) -> Result<Request, String> {
         return Err("VPN_GATE_REQUEST_INVALID".into());
     }
     if request.command == "node" {
-        request.expected_epoch()?;
-        request
-            .node
-            .validate()
-            .map_err(|_| "VPN_GATE_REQUEST_INVALID")?;
+        let epoch = request.expected_epoch()?;
+        if request.node.action == NodeAction::PrefetchRegion {
+            if epoch.is_none() || request.cancel {
+                return Err("VPN_GATE_REQUEST_INVALID".into());
+            }
+            request
+                .node
+                .prefetch_target(
+                    &request.account_id,
+                    request.query.country_code.as_deref().unwrap_or_default(),
+                )
+                .map_err(|_| "VPN_GATE_REQUEST_INVALID")?;
+        } else {
+            request
+                .node
+                .validate()
+                .map_err(|_| "VPN_GATE_REQUEST_INVALID")?;
+        }
     }
     Ok(request)
 }
@@ -225,6 +240,28 @@ pub(crate) fn command(
         .expected_epoch()?
         .map(crate::network_settings::vpn_gate_epoch_guard)
         .transpose()?;
+    if request.command == "node" && request.node.action == NodeAction::PrefetchRegion {
+        let country = request
+            .query
+            .country_code
+            .as_deref()
+            .ok_or("VPN_GATE_REQUEST_INVALID")?;
+        let account = request
+            .node
+            .prefetch_target(&request.account_id, country)
+            .map_err(|_| "VPN_GATE_REQUEST_INVALID")?;
+        if _epoch_guard
+            .as_ref()
+            .and_then(|s| s.stored_profile.as_ref())
+            .map(|p| p.id)
+            != Some(account)
+        {
+            return Err("VPN_GATE_OWNER_STALE".into());
+        }
+        #[cfg(target_os = "android")]
+        crate::android_runtime::start_region_prefetch(account, country);
+        return Ok("{}".into());
+    }
     if request.cancel && !cancel_refresh() {
         return Err("VPN_GATE_CLEANUP_PENDING".into());
     }

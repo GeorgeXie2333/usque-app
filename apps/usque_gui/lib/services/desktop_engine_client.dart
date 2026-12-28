@@ -10,6 +10,7 @@ import '../models/diagnostics_models.dart';
 import 'control_codec.dart';
 import 'desktop_engine_transport.dart';
 import 'engine_client.dart';
+import 'firefox_region_client.dart';
 import 'gui_startup_observation.dart';
 import 'linux_preferences_store.dart';
 
@@ -47,7 +48,103 @@ class DesktopEngineClient
         AdsRulesClient,
         TunnelHostClient,
         GroupRoutingClient,
-        EndpointSubscriptionClient {
+        EndpointSubscriptionClient,
+        FirefoxRegionAuthClient {
+  late final FirefoxRegionController _firefox = FirefoxRegionController(
+    sendCommand: (command, sensitiveInput) => _serialized(() async {
+      final payload = ControlPayloadWriter()
+        ..string(1, jsonEncode(command))
+        ..bytes(2, sensitiveInput);
+      final encoded = payload.takeBytes();
+      try {
+        return (await _request(64, encoded)).firefoxRegion ??
+            const <String, Object?>{'error': 'firefox_account_unavailable'};
+      } finally {
+        encoded.fillRange(0, encoded.length, 0);
+      }
+    }),
+    openBrowser: (url, userAgent) async =>
+        await _transport.invokePlatformMethod<bool>(
+          'openFirefoxBrowserSignIn',
+          {'url': url, 'user_agent': userAgent},
+        ) ??
+        false,
+    closeBrowser: () =>
+        _transport.invokePlatformMethod<void>('closeFirefoxBrowserSignIn'),
+  );
+
+  @override
+  bool get supportsFirefoxBrowserSignIn => _firefox.supportsBrowserSignIn;
+
+  @override
+  String get firefoxBrowserLoginUrl => _firefox.browserLoginUrl;
+
+  @override
+  String get firefoxUserAgent => _firefox.userAgent;
+
+  @override
+  ValueListenable<FirefoxPool?> firefoxPool(String profileId) =>
+      _firefox.poolFor(profileId);
+
+  @override
+  FirefoxEnrollment firefoxEnrollment(String profileId) =>
+      _firefox.enrollmentFor(profileId);
+
+  @override
+  Future<void> removeFirefoxPool(String profileId) =>
+      _firefox.removePool(profileId);
+
+  @override
+  Future<void> refreshFirefoxPool(String profileId) =>
+      _firefox.refreshPool(profileId);
+
+  @override
+  Future<FirefoxJobState> startFirefoxPasswordLogin({
+    required String profileId,
+    required int acceptedVersion,
+    required String email,
+    required String password,
+  }) => _firefox.startPasswordLogin(
+    profileId: profileId,
+    acceptedVersion: acceptedVersion,
+    email: email,
+    password: password,
+  );
+
+  @override
+  Future<FirefoxJobState> startFirefoxBrowserLogin({
+    required String profileId,
+    required int acceptedVersion,
+    required String email,
+    required String sessionToken,
+  }) => _firefox.startBrowserLogin(
+    profileId: profileId,
+    acceptedVersion: acceptedVersion,
+    email: email,
+    sessionToken: sessionToken,
+  );
+
+  @override
+  Future<FirefoxJobState> submitFirefoxCode({
+    required String jobId,
+    required String code,
+  }) => _firefox.submitCode(jobId: jobId, code: code);
+
+  @override
+  Future<FirefoxJobState> pollFirefoxJob(String jobId) =>
+      _firefox.pollJob(jobId);
+
+  @override
+  Future<void> cancelFirefoxJob(String jobId) => _firefox.cancelJob(jobId);
+
+  @override
+  Future<bool> openFirefoxBrowserSignIn({
+    required String url,
+    required String userAgent,
+  }) => _firefox.openBrowser(url, userAgent);
+
+  @override
+  Future<void> closeFirefoxBrowserSignIn() => _firefox.closeBrowser();
   @override
   Future<MacosServiceState> getMacosServiceState() async =>
       MacosServiceState.fromMap(
@@ -575,7 +672,9 @@ class DesktopEngineClient
             ..string(3, request.serverId)
             ..string(4, request.configSha256)
             ..string(5, request.expectedFavoriteHash)
-            ..string(6, request.expectedSourceEpoch))
+            ..string(6, request.expectedSourceEpoch)
+            ..string(7, request.countryCode)
+            ..string(8, request.accountId))
           .takeBytes(),
     );
   });
@@ -1562,6 +1661,7 @@ class DesktopEngineClient
     return _serialized(() async {
       _desktopPerAppRevision = null;
       _perAppStatus = null;
+      _firefox.clearAll();
       final operation = newOperationUuid();
       final payload = ControlPayloadWriter()
         ..boolean(1, confirmed)

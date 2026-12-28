@@ -307,7 +307,6 @@ impl InternalNetwork {
     pub(crate) fn health(&self) -> watch::Receiver<RuntimeHealth> {
         self.health.clone()
     }
-    #[cfg(feature = "wireguard")]
     pub(crate) async fn cancelled(&self) {
         self.cancellation.cancelled().await;
     }
@@ -1419,6 +1418,10 @@ impl Drop for StackUdp {
 
 #[async_trait::async_trait]
 impl CatalogueHttp for InternalNetwork {
+    fn tunneled(&self) -> bool {
+        true
+    }
+
     async fn get(
         &self,
         url: &str,

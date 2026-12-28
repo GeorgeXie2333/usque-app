@@ -82,6 +82,20 @@ async fn peer(response: &'static str) -> (SystemHttp, String, AbortOnDropHandle<
 }
 
 #[tokio::test]
+async fn caller_cannot_override_the_system_clients_response_encoding() {
+    let (http, url, peer) = peer("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+    let mut options = request(&url, 256);
+    options.headers.push(("Accept-Encoding", "gzip"));
+    assert_eq!(
+        http.exchange(options, &CancellationToken::new())
+            .await
+            .err(),
+        Some(InternalHttpError::Protocol)
+    );
+    assert!(!peer.is_finished());
+}
+
+#[tokio::test]
 async fn interrupted_responses_are_network_errors_without_proving_non_submission() {
     for response in [
         "CLOSE_WITHOUT_RESPONSE",

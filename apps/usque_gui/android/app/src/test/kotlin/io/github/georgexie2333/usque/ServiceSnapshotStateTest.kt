@@ -256,19 +256,17 @@ class ServiceSnapshotStateTest {
         val connected = RegionStatusFields.decode(snapshot.wireEntries(platform())[key] as String)!!
         assertEquals("JP", connected["verified_country"])
         assertEquals("proton", connected["source"])
-        val manual =
+        val smart =
             region()
-                .put("target_country", "")
-                .put("attempts", 1)
-                .put("max_attempts", 1)
-                .put("sources", JSONArray(listOf("firefox")))
+                .put("sources", JSONArray(listOf("proton", "firefox", "vpngate")))
                 .put("searching", false)
                 .put("source", "firefox")
                 .put("credential", "fixture")
-        val single = RegionStatusFields.status(manual)!!
-        assertEquals("firefox", single["source"])
-        assertFalse(single.containsKey("credential"))
-        assertNull(RegionStatusFields.status(manual.put("target_country", "JP")))
+        val pooled = RegionStatusFields.status(smart)!!
+        assertEquals("firefox", pooled["source"])
+        assertFalse(pooled.containsKey("credential"))
+        assertNull(RegionStatusFields.status(smart.put("target_country", "")))
+        assertNull(RegionStatusFields.status(region().put("sources", JSONArray(listOf("firefox", "socks5")))))
         assertNull(RegionStatusFields.status(region().put("source", "firefox")))
         val retry =
             region()

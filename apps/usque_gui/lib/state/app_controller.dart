@@ -41,6 +41,10 @@ class AppController extends ChangeNotifier {
   FirefoxRegionClient? get firefoxRegionClient {
     final engine = _engine;
     if (_clearing || _disposed || engine is! FirefoxRegionClient) return null;
+    if (engine is FirefoxRegionAuthClient &&
+        engineCapabilities?.firefoxIpProtection != true) {
+      return null;
+    }
     return engine as FirefoxRegionClient;
   }
 

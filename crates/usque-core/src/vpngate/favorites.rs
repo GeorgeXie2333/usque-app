@@ -24,6 +24,7 @@ pub enum NodeAction {
     RemoveFavorite,
     Release,
     Cancel,
+    PrefetchRegion,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -38,8 +39,29 @@ pub struct NodeRequest {
     pub expected_favorite_hash: String,
 }
 impl NodeRequest {
+    /// A speculative hint can neither name a server nor mutate favorites.
+    pub fn prefetch_target(
+        &self,
+        account: &str,
+        country: &str,
+    ) -> Result<uuid::Uuid, DirectoryError> {
+        let id = uuid::Uuid::parse_str(account).map_err(|_| DirectoryError::StaleSelection)?;
+        if self.action != NodeAction::PrefetchRegion
+            || id.is_nil()
+            || uuid::Uuid::parse_str(&self.operation_id).is_err()
+            || !self.server_id.is_empty()
+            || !self.config_sha256.is_empty()
+            || !self.expected_favorite_hash.is_empty()
+            || !usque_geo::CountryCode::parse(country).is_ok_and(|c| c.as_str() == country)
+        {
+            return Err(DirectoryError::StaleSelection);
+        }
+        Ok(id)
+    }
+
     pub fn validate(&self) -> Result<(), DirectoryError> {
-        if uuid::Uuid::parse_str(&self.operation_id).is_err()
+        if self.action == NodeAction::PrefetchRegion
+            || uuid::Uuid::parse_str(&self.operation_id).is_err()
             || (self.action != NodeAction::Cancel
                 && (!valid_id(&self.server_id) || !valid_hash(&self.config_sha256)))
             || (!self.expected_favorite_hash.is_empty()

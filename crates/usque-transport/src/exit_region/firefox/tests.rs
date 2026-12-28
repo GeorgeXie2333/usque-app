@@ -3,20 +3,26 @@
 use super::guardian::{ProxyPass, Relay};
 use super::*;
 use crate::exit_region::tests::{fixture_identity, loopback::firefox_peer};
+use crate::{ConnectionTelemetry, GeoDirectPolicy, MasqueRuntime};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::{Buf, Bytes, BytesMut};
 use http::{Method, Response};
+use sha2::{Digest, Sha256};
 use std::{
     net::Ipv4Addr,
     sync::atomic::{AtomicUsize, Ordering},
 };
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio_util::task::AbortOnDropHandle;
+use url::{Url, form_urlencoded};
 use usque_core::{DirectDnsMode, MasqueKeyPair};
+use usque_core::{EndpointSelection, IpPolicy, exit_region::ExitRegionSettings};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
 struct Calls {
     login: AtomicUsize,
+    exchange: AtomicUsize,
     status: AtomicUsize,
     usage: AtomicUsize,
     issue: AtomicUsize,
@@ -28,6 +34,15 @@ enum Fault {
     #[default]
     None,
     WrongLogin,
+    DuplicateCode,
+    Denied,
+    WrongRedirect,
+    WrongScope,
+    OfflineToken,
+    RedirectToken,
+    HugeToken,
+    TokenLimited,
+    LoginPending,
     ExpiredLogin,
     Ineligible,
     SlowQuota,
@@ -43,6 +58,7 @@ enum Fault {
 
 struct Guardian {
     calls: Arc<Calls>,
+    challenge: Mutex<Option<String>>,
     remaining: Option<u64>,
     fault: Fault,
     proxy: Option<(SocketAddr, rustls::ClientConfig)>,
@@ -52,6 +68,7 @@ impl Guardian {
     fn new(calls: &Arc<Calls>) -> Self {
         Self {
             calls: calls.clone(),
+            challenge: Mutex::default(),
             remaining: Some(1024),
             fault: Fault::None,
             proxy: None,
@@ -66,36 +83,142 @@ impl Guardian {
 
 #[async_trait::async_trait]
 impl Provider for Guardian {
-    async fn login(&self, operation: Uuid) -> Result<Login, Error> {
-        assert!(!operation.is_nil());
-        self.calls.login.fetch_add(1, Ordering::Relaxed);
-        Ok(Login {
-            operation: if matches!(self.fault, Fault::WrongLogin) {
-                Uuid::new_v4()
-            } else {
-                operation
-            },
-            label: "a***@example.test".into(),
-            expires: if matches!(self.fault, Fault::ExpiredLogin) {
-                Instant::now()
-            } else {
-                Instant::now() + Duration::from_secs(200)
-            },
-            access: Zeroizing::new("mock-account-only".into()),
-        })
+    fn registration(&self) -> oauth::Registration {
+        oauth::Registration {
+            client_id: "usque-fixture",
+            authorization: "https://account.test/authorize",
+            token: "https://account.test/token",
+            redirect: "https://client.test/return",
+            scope: "profile helper",
+        }
     }
 
-    async fn eligible_nodes(&self, access: &str) -> Result<Vec<Node>, Error> {
+    async fn authorize(&self, url: Url) -> Result<Zeroizing<String>, Error> {
+        self.calls.login.fetch_add(1, Ordering::Relaxed);
+        let values: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        let config = self.registration();
+        assert_eq!(url.host_str(), Some("account.test"));
+        assert_eq!(values["redirect_uri"], config.redirect);
+        assert_eq!(values["response_type"], "code");
+        assert_eq!(values["client_id"], config.client_id);
+        assert_eq!(values["code_challenge_method"], "S256");
+        assert_eq!(values["scope"], config.scope);
+        assert!(!values.contains_key("code_verifier"));
+        *self.challenge.lock().unwrap() = Some(values["code_challenge"].to_string());
+        let state = &values["state"];
+        let reply = match self.fault {
+            Fault::LoginPending => return std::future::pending().await,
+            Fault::WrongLogin => "state=unrelated&code=abc".into(),
+            Fault::DuplicateCode => format!("state={state}&code=abc&%63ode=xyz"),
+            Fault::WrongRedirect => {
+                return Ok(Zeroizing::new(format!(
+                    "https://client.test/return/other?state={state}&code=abc"
+                )));
+            }
+            Fault::Denied => format!("state={state}&error=access_denied"),
+            _ => format!("state={state}&code=fixture%2Bcode"),
+        };
+        Ok(Zeroizing::new(format!("{}?{}", config.redirect, reply)))
+    }
+
+    async fn token_channel(
+        &self,
+        authority: &http::uri::Authority,
+    ) -> Result<Box<dyn oauth::Channel>, Error> {
+        use http_body_util::{BodyExt, Full};
+        use hyper_util::rt::TokioIo;
+        assert_eq!(authority, "account.test");
+        self.calls.exchange.fetch_add(1, Ordering::Relaxed);
+        let challenge = self.challenge.lock().unwrap().take().unwrap();
+        let fault = self.fault;
+        let config = self.registration();
+        let (server, client) = crate::encrypted_dns::tests::test_certificates(
+            DirectDnsMode::PhysicalSystem,
+            "account.test",
+            false,
+        );
+        let (a, b) = tokio::io::duplex(32768);
+        tokio::spawn(async move {
+            let tls = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+                .accept(a)
+                .await
+                .unwrap();
+            let service =
+                hyper::service::service_fn(move |request: http::Request<hyper::body::Incoming>| {
+                    let expected = challenge.clone();
+                    async move {
+                        assert_eq!(request.method(), Method::POST);
+                        assert_eq!(request.uri(), "/token");
+                        assert_eq!(request.headers()["host"], "account.test");
+                        assert_eq!(
+                            request.headers()["content-type"],
+                            "application/x-www-form-urlencoded"
+                        );
+                        let data = request.into_body().collect().await.unwrap().to_bytes();
+                        let form: std::collections::HashMap<_, _> =
+                            form_urlencoded::parse(&data).collect();
+                        assert_eq!(form["grant_type"], "authorization_code");
+                        assert_eq!(form["redirect_uri"], config.redirect);
+                        assert_eq!(form["client_id"], config.client_id);
+                        assert_eq!(form["code"], "fixture+code");
+                        assert_eq!(form["code_verifier"].len(), 43);
+                        let digest = URL_SAFE_NO_PAD
+                            .encode(Sha256::digest(form["code_verifier"].as_bytes()));
+                        assert_eq!(expected, digest);
+                        let mut reply = serde_json::json!({
+                            "access_token": "mock-account-only",
+                            "expires_in": 200,
+                            "scope": "helper profile",
+                            "token_type": "Bearer"
+                        });
+                        let mut builder = Response::builder()
+                            .header("content-type", "application/json; charset=utf-8");
+                        match fault {
+                            Fault::ExpiredLogin => reply["expires_in"] = 0.into(),
+                            Fault::WrongScope => reply["scope"] = "unrequested".into(),
+                            Fault::OfflineToken => reply["refresh_token"] = "not-requested".into(),
+                            Fault::RedirectToken => {
+                                builder = builder
+                                    .status(307)
+                                    .header("location", "https://other.test/")
+                            }
+                            Fault::TokenLimited => builder = builder.status(429),
+                            Fault::HugeToken => reply["extra"] = "x".repeat(17_000).into(),
+                            _ => {}
+                        }
+                        Ok::<_, std::convert::Infallible>(
+                            builder
+                                .body(Full::new(Bytes::from(serde_json::to_vec(&reply).unwrap())))
+                                .unwrap(),
+                        )
+                    }
+                });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(tls), service)
+                .await;
+        });
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect("account.test".try_into().unwrap(), b)
+            .await
+            .unwrap();
+        Ok(Box::new(tls))
+    }
+
+    async fn eligible_nodes(&self, access: &str) -> Result<(String, Vec<Node>), Error> {
         assert_eq!(access, "mock-account-only");
         self.calls.status.fetch_add(1, Ordering::Relaxed);
         if matches!(self.fault, Fault::Ineligible) {
             return Err(Error::Account);
         }
-        Ok(vec![Node {
-            id: Uuid::new_v4(),
-            country: "CA".into(),
-            authority: "relay.test".parse().unwrap(),
-        }])
+        Ok((
+            "a***@example.test".into(),
+            vec![Node {
+                id: Uuid::new_v4(),
+                country: "JP".into(),
+                authority: "relay.test".parse().unwrap(),
+            }],
+        ))
     }
 
     async fn guardian_token(
@@ -167,6 +290,15 @@ fn profile(peer: SocketAddr) -> Profile {
     p.endpoint.selection = EndpointSelection::Custom;
     p.endpoint.ipv4 = Ipv4Addr::LOCALHOST;
     p.endpoint.port = peer.port();
+    p.ip_policy = IpPolicy::Ipv4Only;
+    p.exit_region = Some(Box::new(ExitRegionSettings {
+        enabled: true,
+        country: "JP".into(),
+        node: None,
+        custom: None,
+        direct: false,
+    }));
+    p.apply_region_transport();
     p
 }
 
@@ -179,102 +311,113 @@ fn identities() -> (MasqueTlsIdentity, MasqueTlsIdentity) {
     )
 }
 
-async fn review(
+async fn enroll(
     guardian: Guardian,
     p: &Profile,
     cancel: CancellationToken,
-) -> Result<Review, Error> {
+) -> Result<CountryPool, Error> {
     guardian
         .source()
-        .review(
+        .enroll(
             Some(NOTICE_VERSION),
             p,
-            p.endpoint.ipv4_socket(),
             crate::socket::noop_socket_protector(),
             cancel,
         )
         .await
 }
 
+fn candidates(pool: &CountryPool, p: &Profile) -> Vec<Candidate> {
+    Session::candidates(&Arc::downgrade(&pool.session), p, "JP", &Default::default())
+}
+
 #[tokio::test(start_paused = true)]
-async fn no_registration_no_ambient_access_and_two_distinct_grants() {
+async fn one_enrollment_supplies_only_the_matching_smart_country_until_removed() {
     assert!(FirefoxHelper::registered().is_none());
     let calls = Arc::new(Calls::default());
     let peer = (Ipv4Addr::LOCALHOST, 443).into();
     let p = profile(peer);
-    for consent in [None, Some(0), Some(1)] {
+    for consent in [None, Some(0), Some(1), Some(2)] {
         let result = Guardian::new(&calls)
             .source()
-            .review(
+            .enroll(
                 consent,
                 &p,
-                peer,
                 crate::socket::noop_socket_protector(),
                 CancellationToken::new(),
             )
             .await;
         assert_eq!(result.err(), Some(Error::Consent));
     }
-    let mut chain = p.clone();
-    chain.vpn_gate.enabled = true;
-    assert_eq!(
-        review(Guardian::new(&calls), &chain, CancellationToken::new())
-            .await
-            .err(),
-        Some(Error::Stale)
-    );
     assert_eq!(calls.login.load(Ordering::Relaxed), 0);
     let mut empty = Guardian::new(&calls);
     empty.remaining = Some(0);
     assert_eq!(
-        review(empty, &p, CancellationToken::new()).await.err(),
+        enroll(empty, &p, CancellationToken::new()).await.err(),
         Some(Error::Quota)
     );
-
-    for kind in 0..9 {
-        let cancel = CancellationToken::new();
-        let ready = review(Guardian::new(&calls), &p, cancel.clone())
-            .await
-            .unwrap();
-        let mut choice = ready.choices().remove(0);
-        let mut current = p.clone();
-        match kind {
-            0 => {}
-            1 => choice.operation = Uuid::new_v4(),
-            2 => choice.version += 1,
-            3 => choice.node = Uuid::new_v4(),
-            4 => choice.account_label.push('x'),
-            5 => current.endpoint.port += 1,
-            6 => cancel.cancel(),
-            7 => current.masque_connections += 1,
-            _ => tokio::time::advance(Duration::from_secs(201)).await,
-        }
-        let result = ready
-            .connect(
-                (kind != 0).then_some(&choice),
-                &current,
-                identities().0,
-                Arc::new(GeoDirectPolicy::disabled()),
-                ConnectionTelemetry::default(),
-            )
-            .await;
-        assert_eq!(
-            result.err(),
-            Some(match kind {
-                0 => Error::Consent,
-                6 => Error::Cancelled,
-                _ => Error::Stale,
-            })
-        );
-    }
+    let calls = Arc::new(Calls::default());
+    let pool = enroll(Guardian::new(&calls), &p, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(pool.counts(p.id).get("JP"), Some(&1));
+    let mut other = p.clone();
+    other.id = Uuid::new_v4();
+    assert!(candidates(&pool, &other).is_empty());
+    assert!(pool.counts(other.id).is_empty());
+    let mut direct = p.clone();
+    direct.exit_region = None;
+    assert!(candidates(&pool, &direct).is_empty());
+    let mut changed = p.clone();
+    changed.exit_region.as_mut().unwrap().country = "US".into();
+    assert!(candidates(&pool, &changed).is_empty());
+    let mut chained = p.clone();
+    chained.vpn_gate.enabled = true;
+    assert!(candidates(&pool, &chained).is_empty());
+    let candidate = candidates(&pool, &p).remove(0);
+    assert_eq!(candidates(&pool, &p).len(), 1);
+    let excluded = std::collections::HashSet::from([candidate.key.clone()]);
+    assert!(Session::candidates(&Arc::downgrade(&pool.session), &p, "JP", &excluded).is_empty());
+    assert_eq!(calls.login.load(Ordering::Relaxed), 1);
     assert_eq!(calls.issue.load(Ordering::Relaxed), 0);
+    assert!(!candidate.permits("192.168.1.4:443".parse().unwrap()));
+    pool.revoke();
+    assert!(pool.counts(p.id).is_empty());
+    assert!(candidate.open(peer).await.is_err());
+    assert_eq!(calls.issue.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_browser_return_never_exchanges_a_code_or_contacts_guardian() {
+    let p = profile((Ipv4Addr::LOCALHOST, 443).into());
+    for (fault, error) in [
+        (Fault::WrongLogin, Error::Stale),
+        (Fault::LoginPending, Error::Timeout),
+        (Fault::Denied, Error::Cancelled),
+        (Fault::DuplicateCode, Error::Stale),
+        (Fault::WrongRedirect, Error::Stale),
+    ] {
+        let calls = Arc::new(Calls::default());
+        let mut guardian = Guardian::new(&calls);
+        guardian.fault = fault;
+        assert_eq!(
+            enroll(guardian, &p, CancellationToken::new()).await.err(),
+            Some(error)
+        );
+        assert_eq!(calls.exchange.load(Ordering::Relaxed), 0);
+        assert_eq!(calls.status.load(Ordering::Relaxed), 0);
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn only_a_matching_login_can_check_status_and_quota_without_minting() {
     let p = profile((Ipv4Addr::LOCALHOST, 443).into());
     for (fault, error, status, head) in [
-        (Fault::WrongLogin, Error::Stale, 0, 0),
+        (Fault::WrongScope, Error::Account, 0, 0),
+        (Fault::RedirectToken, Error::Account, 0, 0),
+        (Fault::HugeToken, Error::Account, 0, 0),
+        (Fault::TokenLimited, Error::RateLimited, 0, 0),
+        (Fault::OfflineToken, Error::Account, 0, 0),
         (Fault::ExpiredLogin, Error::Account, 0, 0),
         (Fault::Ineligible, Error::Account, 1, 0),
         (Fault::SlowQuota, Error::Timeout, 1, 1),
@@ -288,10 +431,11 @@ async fn only_a_matching_login_can_check_status_and_quota_without_minting() {
         let mut guardian = Guardian::new(&calls);
         guardian.fault = fault;
         assert_eq!(
-            review(guardian, &p, CancellationToken::new()).await.err(),
+            enroll(guardian, &p, CancellationToken::new()).await.err(),
             Some(error)
         );
         assert_eq!(calls.login.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.exchange.load(Ordering::Relaxed), 1);
         assert_eq!(calls.status.load(Ordering::Relaxed), status);
         assert_eq!(calls.usage.load(Ordering::Relaxed), head);
         assert_eq!(calls.issue.load(Ordering::Relaxed), 0);
@@ -316,103 +460,49 @@ async fn unknown_quota_is_disclosed_and_unusable_passes_never_reach_the_relay() 
         let mut guardian = Guardian::new(&calls);
         guardian.fault = fault;
         guardian.remaining = None;
-        let ready = review(guardian, &p, CancellationToken::new())
+        let ready = enroll(guardian, &p, CancellationToken::new())
             .await
             .unwrap();
-        let choice = ready.choices().remove(0);
-        assert_eq!(choice.remaining_bytes, None);
-        let result = ready
-            .connect(
-                Some(&choice),
-                &p,
-                identities().0,
-                Arc::new(GeoDirectPolicy::disabled()),
-                ConnectionTelemetry::default(),
-            )
-            .await;
-        assert_eq!(result.err(), Some(error));
+        assert_eq!(ready.remaining_bytes, None);
+        let node = candidates(&ready, &p).remove(0);
+        assert_eq!(
+            node.associate(p.endpoint.ipv4_socket()).await.err(),
+            Some(error)
+        );
+        assert!(ready.counts(p.id).is_empty());
         assert_eq!(calls.issue.load(Ordering::Relaxed), 1);
         assert_eq!(calls.dial.load(Ordering::Relaxed), 0);
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn cancellation_and_expiry_stop_a_pending_pass_without_retry() {
+async fn expiry_and_removal_cancel_a_pending_grant() {
     let p = profile((Ipv4Addr::LOCALHOST, 443).into());
     for withdraw in [false, true] {
-        let cancel = CancellationToken::new();
         let calls = Arc::new(Calls::default());
         let mut guardian = Guardian::new(&calls);
         guardian.fault = Fault::PendingPass;
-        let ready = review(guardian, &p, cancel.clone()).await.unwrap();
-        let choice = ready.choices().remove(0);
-        let connect = ready.connect(
-            Some(&choice),
-            &p,
-            identities().0,
-            Arc::new(GeoDirectPolicy::disabled()),
-            ConnectionTelemetry::default(),
-        );
-        let (result, ()) = tokio::join!(connect, async {
+        let pool = enroll(guardian, &p, CancellationToken::new())
+            .await
+            .unwrap();
+        let node = candidates(&pool, &p).remove(0);
+        let (result, ()) = tokio::join!(node.open(p.endpoint.ipv4_socket()), async {
             tokio::task::yield_now().await;
             if withdraw {
-                cancel.cancel();
+                pool.revoke();
+            } else {
+                tokio::time::advance(Duration::from_secs(201)).await;
             }
         });
-        assert_eq!(
-            result.err(),
-            Some(if withdraw {
-                Error::Cancelled
-            } else {
-                Error::Timeout
-            })
-        );
+        assert!(result.is_err());
+        assert!(pool.counts(p.id).is_empty());
         assert_eq!(calls.issue.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.dial.load(Ordering::Relaxed), 0);
     }
-}
-
-#[tokio::test]
-async fn a_new_network_invalidates_the_review_before_issuance() {
-    struct Network(AtomicUsize);
-    impl SocketProtector for Network {
-        fn protect(&self, _: crate::SocketHandle) -> Result<(), String> {
-            panic!("no socket should be requested")
-        }
-        fn network_generation(&self) -> Option<u64> {
-            Some(self.0.load(Ordering::Relaxed) as u64)
-        }
-    }
-    let network = Arc::new(Network(AtomicUsize::new(5)));
-    let p = profile((Ipv4Addr::LOCALHOST, 443).into());
-    let calls = Arc::new(Calls::default());
-    let ready = Guardian::new(&calls)
-        .source()
-        .review(
-            Some(NOTICE_VERSION),
-            &p,
-            p.endpoint.ipv4_socket(),
-            network.clone(),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    let choice = ready.choices().remove(0);
-    network.0.fetch_add(1, Ordering::Relaxed);
-    let result = ready
-        .connect(
-            Some(&choice),
-            &p,
-            identities().0,
-            Arc::new(GeoDirectPolicy::disabled()),
-            ConnectionTelemetry::default(),
-        )
-        .await;
-    assert_eq!(result.err(), Some(Error::Stale));
-    assert_eq!(calls.issue.load(Ordering::Relaxed), 0);
 }
 
 async fn proxy(
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     config: rustls::ServerConfig,
     relay: UdpSocket,
     target: SocketAddr,
@@ -495,11 +585,11 @@ async fn proxy(
 }
 
 #[tokio::test]
-async fn private_h2_connect_udp_migrates_the_same_h3_session_and_closes_before_trace() {
+async fn one_login_allows_two_smart_connections_with_separate_passes_and_migration() {
     loopback_handshake(false).await;
 }
 
-/// The Flutter interoperability test supplies the two decisions on stdin.
+/// The Flutter fixture enrolls once, then selects a normal Smart country.
 /// Only this test binary speaks the fixture protocol. No production switch,
 /// network control listener, endpoints, secrets or saved settings are used.
 #[tokio::test]
@@ -521,32 +611,36 @@ fn decision() -> serde_json::Value {
 
 async fn loopback_handshake(interactive: bool) {
     if interactive {
-        assert_eq!(decision(), serde_json::json!({"review": NOTICE_VERSION}));
+        assert_eq!(decision(), serde_json::json!({"enroll": NOTICE_VERSION}));
     }
     tokio::time::timeout(Duration::from_secs(15), async {
         let local = (Ipv4Addr::LOCALHOST, 0);
-        let server = UdpSocket::bind(local).await.unwrap();
-        let target = server.local_addr().unwrap();
-        let p = profile(target);
-        let original = p.clone();
-        let relay = UdpSocket::bind(local).await.unwrap();
-        let via = relay.local_addr().unwrap();
-        let listener = TcpListener::bind(local).await.unwrap();
+        let p = profile((Ipv4Addr::LOCALHOST, 443).into());
+        let listener = Arc::new(TcpListener::bind(local).await.unwrap());
         let calls = Arc::new(Calls::default());
         let mut guardian = Guardian::new(&calls);
         let (server_tls, client_tls) =
             crate::encrypted_dns::tests::test_certificates(DirectDnsMode::Doh, "relay.test", false);
         guardian.proxy = Some((listener.local_addr().unwrap(), client_tls));
-        let ready = review(guardian, &p, CancellationToken::new())
+        let ready = enroll(guardian, &p, CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(calls.login.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.exchange.load(Ordering::Relaxed), 1);
         assert_eq!(calls.status.load(Ordering::Relaxed), 1);
         assert_eq!(calls.usage.load(Ordering::Relaxed), 1);
         assert_eq!(calls.issue.load(Ordering::Relaxed), 0);
         assert_eq!(calls.dial.load(Ordering::Relaxed), 0);
+        for round in 1..=2 {
+        let server = UdpSocket::bind(local).await.unwrap();
+        let target = server.local_addr().unwrap();
+        let mut p = p.clone();
+        p.endpoint.port = target.port();
+        let original = p.clone();
+        let relay = UdpSocket::bind(local).await.unwrap();
+        let via = relay.local_addr().unwrap();
         let helper = AbortOnDropHandle::new(tokio::spawn(proxy(
-            listener, server_tls, relay, target, 200, true,
+            listener.clone(), server_tls.clone(), relay, target, 200, true,
         )));
         let (tls, client) = crate::encrypted_dns::tests::test_certificates(
             DirectDnsMode::PhysicalSystem,
@@ -560,41 +654,30 @@ async fn loopback_handshake(interactive: bool) {
         let telemetry = ConnectionTelemetry::default();
         let (sink, mut progress) = tokio::sync::watch::channel(None);
         telemetry.attach_region_sink(sink);
-        let choice = ready.choices().remove(0);
-        if interactive {
+        let counts = ready.counts(p.id);
+        if interactive && round == 1 {
             let view = serde_json::json!({
-                "operation": choice.operation.to_string(),
-                "version": choice.version,
-                "id": choice.node.to_string(),
-                "peer": choice.peer.to_string(),
-                "country": choice.country,
-                "remaining": choice.remaining_bytes,
-                "account": choice.account_label,
-                "seconds": ready.expires().saturating_duration_since(Instant::now()).as_secs(),
+                "version": NOTICE_VERSION, "countries": counts, "remaining": ready.remaining_bytes,
+                "account":ready.account_label,
             });
-            println!("\nFIREFOX_REVIEW {view}");
-            let confirmation = decision();
-            assert_eq!(
-                confirmation,
-                serde_json::json!({
-                    "connect": choice.version,
-                    "operation": choice.operation.to_string(),
-                    "node": choice.node.to_string(),
-                    "peer": choice.peer.to_string(),
-                })
-            );
+            println!("\nFIREFOX_POOL {view}");
+            assert_eq!(decision(), serde_json::json!({"country":"JP"}));
         }
+        let root = tempfile::tempdir().unwrap();
+        let mut identity = identity;
+        identity.bind_exit_region(&p, root.path(), None).unwrap();
+        identity.bind_smart_firefox(&ready);
         let test = async {
-            let mut runtime = ready
-                .connect(
-                    Some(&choice),
-                    &p,
-                    identity,
-                    Arc::new(GeoDirectPolicy::disabled()),
-                    telemetry,
-                )
-                .await
-                .unwrap();
+            let mut runtime = MasqueRuntime::start_with_geo_policy_and_telemetry(
+                &p,
+                identity,
+                crate::socket::noop_socket_protector(),
+                None,
+                Arc::new(GeoDirectPolicy::disabled()),
+                telemetry,
+            )
+            .await
+            .unwrap();
             assert!(helper.await.unwrap() > 0);
             complete.await.unwrap();
             progress
@@ -604,13 +687,15 @@ async fn loopback_handshake(interactive: bool) {
             let result = progress.borrow().clone().unwrap();
             assert_eq!(result.source, "firefox");
             assert_eq!(result.sources, ["firefox"]);
-            assert_eq!((result.attempts, result.max_attempts), (1, 1));
-            assert!(result.target_country.is_empty());
-            assert_eq!(calls.issue.load(Ordering::Relaxed), 1);
-            assert_eq!(calls.dial.load(Ordering::Relaxed), 1);
+            assert_eq!((result.attempts, result.max_attempts), (1, 5));
+            assert_eq!(result.target_country, "JP");
+            assert_eq!(calls.login.load(Ordering::Relaxed), 1);
+            assert_eq!(calls.exchange.load(Ordering::Relaxed), 1);
+            assert_eq!(calls.issue.load(Ordering::Relaxed), round);
+            assert_eq!(calls.dial.load(Ordering::Relaxed), round);
             assert_eq!(p, original);
             runtime.shutdown().await;
-            if interactive {
+            if interactive && round == 2 {
                 let status = serde_json::json!({
                     "searching": result.searching,
                     "attempts": result.attempts,
@@ -626,6 +711,7 @@ async fn loopback_handshake(interactive: bool) {
         tokio::select! {
             result = peer => panic!("test WARP peer ended early {result:?}"),
             () = crate::internal_network::FIXTURE_HTTPS_TLS.scope(client,Box::pin(test)) => {}
+        }
         }
     })
     .await
@@ -645,26 +731,412 @@ async fn failed_extended_connect_never_falls_back_to_a_direct_warp_dial() {
         let calls = Arc::new(Calls::default());
         let mut guardian = Guardian::new(&calls);
         guardian.proxy = Some((listener.local_addr().unwrap(), client));
-        let ready = review(guardian, &p, CancellationToken::new())
+        let ready = enroll(guardian, &p, CancellationToken::new())
             .await
             .unwrap();
         let relay = UdpSocket::bind(local).await.unwrap();
         let helper = AbortOnDropHandle::new(tokio::spawn(proxy(
-            listener, server, relay, addr, status, capsules,
+            Arc::new(listener),
+            server,
+            relay,
+            addr,
+            status,
+            capsules,
         )));
-        let choice = ready.choices().remove(0);
-        let result = ready
-            .connect(
-                Some(&choice),
-                &p,
-                identities().0,
-                Arc::new(GeoDirectPolicy::disabled()),
-                ConnectionTelemetry::default(),
-            )
-            .await;
-        assert_eq!(result.err(), Some(Error::Proxy));
+        let node = candidates(&ready, &p).remove(0);
+        assert!(node.open(addr).await.is_err());
+        assert!(node.open(addr).await.is_err());
         assert_eq!(helper.await.unwrap(), 0);
         assert!(target.try_recv_from(&mut [0; 128]).is_err());
         assert_eq!(calls.issue.load(Ordering::Relaxed), 1);
     }
+}
+
+struct MemoryCipher;
+impl usque_core::chain_exit::store::ProfileCipher for MemoryCipher {
+    fn seal(
+        &self,
+        _id: Uuid,
+        value: &[u8],
+    ) -> Result<Vec<u8>, usque_core::chain_exit::ImportError> {
+        Ok(value.to_vec())
+    }
+    fn open(
+        &self,
+        _id: Uuid,
+        value: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, usque_core::chain_exit::ImportError> {
+        Ok(Zeroizing::new(value.to_vec()))
+    }
+}
+
+#[tokio::test]
+async fn mozilla_manager_password_2fa_pkce_activate_and_persist_roundtrip() {
+    use http_body_util::{BodyExt, Full};
+    use hyper_util::rt::TokioIo;
+    use std::sync::atomic::AtomicBool;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (server_tls, client_tls) = crate::encrypted_dns::tests::test_certificates(
+        DirectDnsMode::PhysicalSystem,
+        "127.0.0.1",
+        false,
+    );
+    let server_tls = Arc::new(server_tls);
+    let client_tls = Arc::new(client_tls);
+
+    let activated = Arc::new(AtomicBool::new(false));
+    let destroyed = Arc::new(AtomicBool::new(false));
+    let device_registered = Arc::new(AtomicBool::new(false));
+    let refreshed = Arc::new(AtomicBool::new(false));
+    let session_hex = "ab".repeat(32);
+
+    let state = (
+        activated.clone(),
+        destroyed.clone(),
+        device_registered.clone(),
+        refreshed.clone(),
+        session_hex.clone(),
+    );
+    let _server = AbortOnDropHandle::new(tokio::spawn(async move {
+        let (activated, destroyed, device_registered, refreshed, session_hex) = state;
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                break;
+            };
+            let tls = server_tls.clone();
+            let activated = activated.clone();
+            let destroyed = destroyed.clone();
+            let device_registered = device_registered.clone();
+            let refreshed = refreshed.clone();
+            let session_hex = session_hex.clone();
+            tokio::spawn(async move {
+                let Ok(stream) = tokio_rustls::TlsAcceptor::from(tls).accept(tcp).await else {
+                    return;
+                };
+                let service = hyper::service::service_fn(
+                    move |req: http::Request<hyper::body::Incoming>| {
+                        let activated = activated.clone();
+                        let destroyed = destroyed.clone();
+                        let device_registered = device_registered.clone();
+                        let refreshed = refreshed.clone();
+                        let session_hex = session_hex.clone();
+                        async move {
+                            let method = req.method().clone();
+                            let path = req.uri().path().to_owned();
+                            assert_eq!(req.headers()["accept-encoding"], "identity");
+                            let auth = req
+                                .headers()
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("")
+                                .to_owned();
+                            let body = req.into_body().collect().await.unwrap().to_bytes();
+                            let json: serde_json::Value =
+                                serde_json::from_slice(&body).unwrap_or_default();
+
+                            let (status, headers, resp_body): (
+                                u16,
+                                Vec<(&str, &str)>,
+                                serde_json::Value,
+                            ) = match (method.as_str(), path.as_str()) {
+                                ("POST", "/v1/account/login") => (
+                                    200,
+                                    vec![],
+                                    serde_json::json!({
+                                        "sessionToken": session_hex,
+                                        "verified": false,
+                                        "verificationMethod": "email-2fa"
+                                    }),
+                                ),
+                                ("POST", "/v1/session/verify_code") => {
+                                    assert!(auth.starts_with("Hawk "));
+                                    assert_eq!(json["code"], "123456");
+                                    (200, vec![], serde_json::json!({}))
+                                }
+                                ("POST", "/v1/oauth/token") => {
+                                    if json["grant_type"] == "refresh_token" {
+                                        refreshed.store(true, Ordering::Relaxed);
+                                        (
+                                            200,
+                                            vec![],
+                                            serde_json::json!({
+                                                "access_token": "refreshed-access",
+                                                "expires_in": 3600,
+                                                "scope": OAUTH_SCOPE,
+                                                "token_type": "bearer"
+                                            }),
+                                        )
+                                    } else {
+                                        // Force PKCE authorization_code fallback.
+                                        (406, vec![], serde_json::json!({}))
+                                    }
+                                }
+                                ("POST", "/v1/oauth/authorization") => {
+                                    assert!(auth.starts_with("Hawk "));
+                                    assert_eq!(json["client_id"], FIREFOX_CLIENT_ID);
+                                    assert_eq!(json["scope"], OAUTH_SCOPE);
+                                    assert_eq!(json["access_type"], "offline");
+                                    assert_eq!(json["code_challenge_method"], "S256");
+                                    (
+                                        200,
+                                        vec![],
+                                        serde_json::json!({
+                                            "code": "pkce-code",
+                                            "state": json["state"]
+                                        }),
+                                    )
+                                }
+                                ("POST", "/oauth/v1/token") => {
+                                    assert_eq!(json["client_id"], FIREFOX_CLIENT_ID);
+                                    assert_eq!(json["grant_type"], "authorization_code");
+                                    assert_eq!(json["code"], "pkce-code");
+                                    (
+                                        200,
+                                        vec![],
+                                        serde_json::json!({
+                                            "access_token": "initial-access",
+                                            "refresh_token": "offline-refresh",
+                                            "expires_in": 3600,
+                                            "scope": OAUTH_SCOPE,
+                                            "token_type": "bearer"
+                                        }),
+                                    )
+                                }
+                                ("POST", "/v1/account/device") => {
+                                    assert_eq!(auth, "Bearer offline-refresh");
+                                    device_registered.store(true, Ordering::Relaxed);
+                                    (200, vec![], serde_json::json!({ "id": "dev-1" }))
+                                }
+                                ("POST", "/v1/session/destroy") => {
+                                    assert!(auth.starts_with("Hawk "));
+                                    destroyed.store(true, Ordering::Relaxed);
+                                    (200, vec![], serde_json::json!({}))
+                                }
+                                ("GET", "/product-details") => (
+                                    200,
+                                    vec![],
+                                    serde_json::json!({
+                                        "LATEST_FIREFOX_VERSION": "159.0",
+                                        "FIREFOX_NIGHTLY": "161.0a1"
+                                    }),
+                                ),
+                                ("HEAD", "/api/v1/fpn/token") => {
+                                    if !activated.load(Ordering::Relaxed) {
+                                        (403, vec![], serde_json::json!({}))
+                                    } else {
+                                        (
+                                            200,
+                                            vec![("X-Quota-Remaining", "50000000")],
+                                            serde_json::json!({}),
+                                        )
+                                    }
+                                }
+                                ("POST", "/api/v1/fpn/activate") => {
+                                    activated.store(true, Ordering::Relaxed);
+                                    (200, vec![], serde_json::json!({ "subscribed": true }))
+                                }
+                                ("GET", "/serverlist") => (
+                                    200,
+                                    vec![],
+                                    serde_json::json!({
+                                        "data": [{
+                                            "name": "Japan",
+                                            "code": "JP",
+                                            "filter_expression": "env.version | versionCompare(\"150.0\") >= 0",
+                                            "cities": [{
+                                                "name": "Tokyo",
+                                                "code": "tyo",
+                                                "servers": [{
+                                                    "hostname": "jp1.m1.fastly-masque.net",
+                                                    "port": 443,
+                                                    "protocols": [{
+                                                        "name": "connect",
+                                                        "host": "jp1.m1.fastly-masque.net",
+                                                        "port": 443,
+                                                        "scheme": "https"
+                                                    }]
+                                                }]
+                                            }]
+                                        }]
+                                    }),
+                                ),
+                                _ => (404, vec![], serde_json::json!({})),
+                            };
+                            let mut builder = Response::builder()
+                                .status(status)
+                                .header("content-type", "application/json");
+                            for (k, v) in headers {
+                                builder = builder.header(k, v);
+                            }
+                            let bytes = if method == Method::HEAD {
+                                Bytes::new()
+                            } else {
+                                Bytes::from(serde_json::to_vec(&resp_body).unwrap())
+                            };
+                            Ok::<_, std::convert::Infallible>(
+                                builder.body(Full::new(bytes)).unwrap(),
+                            )
+                        }
+                    },
+                );
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    }));
+
+    let base = format!("https://127.0.0.1:{}", addr.port());
+    let endpoints = mozilla::Endpoints {
+        fxa_auth_base: format!("{base}/v1"),
+        fxa_oauth_token: format!("{base}/oauth/v1/token"),
+        guardian_base: base.clone(),
+        server_list: format!("{base}/serverlist"),
+        product_details: format!("{base}/product-details"),
+    };
+    let root = tempfile::tempdir().unwrap();
+    let profile_id = Uuid::new_v4();
+    let make_manager = || {
+        Arc::new(FirefoxManager::with_client(
+            root.path().to_path_buf(),
+            Arc::new(MemoryCipher),
+            mozilla::MozillaClient::with_test_config(
+                endpoints.clone(),
+                client_tls.clone(),
+                client_tls.clone(),
+            ),
+        ))
+    };
+
+    let mgr = make_manager();
+    let start = mgr
+        .handle_command(
+            CommandRequest {
+                action: "login_password".into(),
+                profile_id: Some(profile_id),
+                accepted_version: Some(NOTICE_VERSION),
+                job_id: None,
+            },
+            Zeroizing::new(
+                serde_json::to_vec(&serde_json::json!({
+                    "email": "alice@example.com",
+                    "password": "secret-password"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+    let job_id = start.job_id.expect("job_id");
+
+    // Wait until the login job asks for the email verification code.
+    let mut step = String::new();
+    for _ in 0..40 {
+        let poll = mgr
+            .handle_command(
+                CommandRequest {
+                    action: "poll".into(),
+                    profile_id: None,
+                    accepted_version: None,
+                    job_id: Some(job_id.clone()),
+                },
+                Zeroizing::new(Vec::new()),
+            )
+            .await;
+        step = poll.step.unwrap_or_default();
+        if step == "need_email_code" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(step, "need_email_code");
+
+    let _ = mgr
+        .handle_command(
+            CommandRequest {
+                action: "submit_code".into(),
+                profile_id: None,
+                accepted_version: None,
+                job_id: Some(job_id.clone()),
+            },
+            Zeroizing::new(br#"{"code":"123-456"}"#.to_vec()),
+        )
+        .await;
+
+    let mut done_pool = None;
+    for _ in 0..60 {
+        let poll = mgr
+            .handle_command(
+                CommandRequest {
+                    action: "poll".into(),
+                    profile_id: None,
+                    accepted_version: None,
+                    job_id: Some(job_id.clone()),
+                },
+                Zeroizing::new(Vec::new()),
+            )
+            .await;
+        if poll.step.as_deref() == Some("done") {
+            done_pool = poll.pool;
+            break;
+        }
+        assert_ne!(
+            poll.step.as_deref(),
+            Some("failed"),
+            "unexpected error: {:?}",
+            poll.error
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pool = done_pool.expect("enrolled pool");
+    assert_eq!(pool.masked_account, "a***@example.com");
+    assert_eq!(pool.remaining_bytes, Some(50_000_000));
+    assert_eq!(pool.countries.get("JP"), Some(&1));
+    assert!(activated.load(Ordering::Relaxed));
+    assert!(destroyed.load(Ordering::Relaxed));
+    assert!(device_registered.load(Ordering::Relaxed));
+
+    // Fresh manager restores encrypted persisted session from disk without re-login.
+    let mgr2 = make_manager();
+    let status = mgr2
+        .handle_command(
+            CommandRequest {
+                action: "status".into(),
+                profile_id: Some(profile_id),
+                accepted_version: None,
+                job_id: None,
+            },
+            Zeroizing::new(Vec::new()),
+        )
+        .await;
+    let restored = status.pool.expect("restored pool");
+    assert_eq!(restored.masked_account, "a***@example.com");
+    assert_eq!(restored.countries.get("JP"), Some(&1));
+
+    // Remove revokes pool and deletes sealed file.
+    let _ = mgr2
+        .handle_command(
+            CommandRequest {
+                action: "remove".into(),
+                profile_id: Some(profile_id),
+                accepted_version: None,
+                job_id: None,
+            },
+            Zeroizing::new(Vec::new()),
+        )
+        .await;
+    let after_remove = make_manager()
+        .handle_command(
+            CommandRequest {
+                action: "status".into(),
+                profile_id: Some(profile_id),
+                accepted_version: None,
+                job_id: None,
+            },
+            Zeroizing::new(Vec::new()),
+        )
+        .await;
+    assert!(after_remove.pool.is_none());
 }

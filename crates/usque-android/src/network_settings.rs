@@ -73,6 +73,16 @@ pub(crate) fn record_scenario_commit(
             profile,
         );
     }
+    #[cfg(target_os = "android")]
+    if let Some(target) = &stored
+        && state
+            .stored_profile
+            .as_ref()
+            .and_then(Profile::active_region)
+            != target.active_region()
+    {
+        crate::android_runtime::prefetch_region(target);
+    }
     state.stored_profile = stored;
     state.shared_network_profile = Some(
         config
@@ -380,6 +390,14 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
             };
             crate::group_routing::library().saved(&stored);
             #[cfg(target_os = "android")]
+            if patch
+                .changed_fields
+                .iter()
+                .any(|field| field == "exit_region")
+            {
+                crate::android_runtime::prefetch_region(&stored);
+            }
+            #[cfg(target_os = "android")]
             if patch.changed_fields.as_slice() == ["group_routing"] {
                 crate::android_runtime::refresh_prepared_rules(&stored);
             }
@@ -415,6 +433,8 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
             }
         }
         Command::Reset => {
+            #[cfg(target_os = "android")]
+            crate::android_runtime::clear_region_prefetch();
             crate::group_routing::library().clear();
             // A node request may have been admitted after the service's first
             // stop barrier. Join it under the same epoch lock before replacing

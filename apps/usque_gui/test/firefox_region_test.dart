@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,67 +9,90 @@ import 'package:usque/core/l10n/exit_region.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/screens/chain_proxy_screen.dart';
 import 'package:usque/screens/exit_region_screen.dart';
+import 'package:usque/services/engine_client.dart';
 import 'package:usque/services/firefox_region_client.dart';
 import 'package:usque/state/app_controller.dart';
-import 'package:usque/widgets/exit_region.dart';
+import 'package:usque/state/exit_region_sources.dart';
+import 'package:usque/widgets/common.dart';
+import 'package:usque/widgets/exit_picker.dart';
 
 import 'ui_workflow_test.dart' show WorkflowEngine, pumpWorkflow, workflowHost;
 
-const _review = (
+FirefoxPool _pool(
+  String id, {
+  int version = firefoxNoticeVersion,
+  Map<String, int> countries = const {'JP': 2, 'CA': 1},
+  int? remaining = 1024,
+}) => FirefoxPool(
+  profileId: id,
+  version: version,
   maskedAccount: 'a***@example.test',
-  remainingBytes: 1024,
-  validFor: Duration(seconds: 60),
-  nodes: <FirefoxNode>[
-    (id: 'one', operation: 'fixture', country: 'JP', peer: '192.0.2.2:443'),
-    (id: 'two', operation: 'fixture', country: 'CA', peer: '192.0.2.2:443'),
-  ],
+  remainingBytes: remaining,
+  countries: countries,
 );
 
-class _Engine extends WorkflowEngine implements FirefoxRegionClient {
-  final decisions = <String>[];
-  Completer<FirefoxReview>? pending;
-  Completer<void>? pendingConnection;
-  FirefoxNode? confirmed;
+class _Engine extends WorkflowEngine
+    implements FirefoxRegionClient, VpnGateClient {
+  List<VpnGateCountry> gate = const [];
 
   @override
-  FirefoxRegionAttempt firefoxRegionAttempt(String profileId) {
-    decisions.add('open');
-    return _Attempt(this);
+  Future<VpnGateDirectory> listVpnGate({
+    String? countryCode,
+    bool unknownCountry = false,
+    int offset = 0,
+    int limit = 50,
+    bool favoritesOnly = false,
+    bool statusOnly = false,
+    VpnGateSort sort = VpnGateSort.status,
+  }) async => VpnGateDirectory(countries: gate, refreshStage: 'complete');
+
+  @override
+  Future<void> refreshVpnGate({bool cancel = false}) async =>
+      fail('unexpected refresh');
+
+  @override
+  Future<void> vpnGateNode(VpnGateNodeRequest request) async =>
+      fail('unexpected node request');
+
+  final pool = ValueNotifier<FirefoxPool?>(null);
+  final decisions = <String>[];
+  Completer<FirefoxPool>? pending;
+
+  @override
+  ValueNotifier<FirefoxPool?> firefoxPool(String profileId) => pool;
+  @override
+  FirefoxEnrollment firefoxEnrollment(String profileId) =>
+      _Attempt(this, profileId);
+  @override
+  Future<void> removeFirefoxPool(String profileId) async {
+    decisions.add('remove');
+    pool.value = null;
   }
 }
 
-class _Attempt implements FirefoxRegionAttempt {
-  _Attempt(this.engine);
+class _Attempt implements FirefoxEnrollment {
+  _Attempt(this.engine, this.profileId);
   final _Engine engine;
-
+  final String profileId;
+  bool cancelled = false;
   @override
-  Future<FirefoxReview> review({required int acceptedVersion}) async {
-    expect(acceptedVersion, firefoxNoticeVersion);
-    engine.decisions.add('login');
-    final pending = engine.pending;
-    if (pending != null) return pending.future;
-    return _review;
+  Future<void> enroll({required int acceptedVersion}) async {
+    expect(acceptedVersion, 3);
+    engine.decisions.add('enroll');
+    final result =
+        await (engine.pending?.future ?? Future.value(_pool(profileId)));
+    if (!cancelled) engine.pool.value = result;
   }
 
   @override
-  Future<void> connect(
-    FirefoxNode selected, {
-    required int acceptedVersion,
-  }) async {
-    expect(acceptedVersion, firefoxNoticeVersion);
-    engine.confirmed = selected;
-    engine.decisions.add('connect-${selected.id}');
-    await engine.pendingConnection?.future;
+  void cancel() {
+    cancelled = true;
+    engine.decisions.add('cancel');
   }
-
-  @override
-  void cancel() => engine.decisions.add('cancel');
 }
 
 Finder _key(String name) => find.byKey(ValueKey(name));
 
-/// Exchanges only the synthetic review and a single exact approval over pipes
-/// with the test binary. Even the test never accepts an upstream from Flutter.
 class _Loopback {
   _Loopback(this.binary);
   final String binary;
@@ -88,7 +112,7 @@ class _Loopback {
     throw StateError('Loopback test ended without its expected reply');
   }
 
-  Future<FirefoxReview> review() async {
+  Future<FirefoxPool> enroll(String profileId) async {
     final process = await Process.start(binary, const [
       '--ignored',
       '--exact',
@@ -100,34 +124,21 @@ class _Loopback {
       process.stdout.transform(utf8.decoder).transform(const LineSplitter()),
     );
     unawaited(process.stderr.drain<void>());
-    process.stdin.writeln(jsonEncode({'review': firefoxNoticeVersion}));
-    final view = await _read('FIREFOX_REVIEW ');
+    process.stdin.writeln(jsonEncode({'enroll': firefoxNoticeVersion}));
+    final view = await _read('FIREFOX_POOL ');
     expect(view['version'], firefoxNoticeVersion);
-    return (
+    return FirefoxPool(
+      profileId: profileId,
+      version: view['version'] as int,
       maskedAccount: view['account'] as String,
       remainingBytes: view['remaining'] as int?,
-      validFor: Duration(seconds: view['seconds'] as int),
-      nodes: <FirefoxNode>[
-        (
-          id: view['id'] as String,
-          operation: view['operation'] as String,
-          country: view['country'] as String,
-          peer: view['peer'] as String,
-        ),
-      ],
+      countries: (view['countries'] as Map).cast<String, int>(),
     );
   }
 
-  Future<RegionStatus?> connect(FirefoxNode selected) async {
+  Future<RegionStatus?> connect(String country) async {
     final process = _process!;
-    process.stdin.writeln(
-      jsonEncode({
-        'connect': firefoxNoticeVersion,
-        'operation': selected.operation,
-        'node': selected.id,
-        'peer': selected.peer,
-      }),
-    );
+    process.stdin.writeln(jsonEncode({'country': country}));
     await process.stdin.close();
     final status = RegionStatus.fromMap(await _read('FIREFOX_RESULT '));
     while (await _lines.moveNext()) {
@@ -164,163 +175,238 @@ Future<AppController> _page(WidgetTester tester, WorkflowEngine engine) async {
   return app;
 }
 
-Future<void> _approveAccount(WidgetTester tester, {bool busy = false}) async {
+Future<void> _addSource(WidgetTester tester, {bool busy = false}) async {
   await _tap(tester, 'region-firefox');
-  await _tap(tester, 'firefox-account-consent');
+  expect(find.byType(Checkbox), findsNothing);
+  expect(_key('firefox-risk'), findsOneWidget);
   await _tap(tester, 'firefox-submit', busy: busy);
 }
 
+Future<String> _choose(WidgetTester tester, String country) async {
+  await _tap(tester, 'region-country');
+  await _tap(tester, 'region-country-$country');
+  return tester.widget<LinkRow>(_key('region-country')).value!;
+}
+
 void main() {
-  // A fixture path is supplied only to this test. It is never read by the app.
   const fixture = String.fromEnvironment('USQUE_FIREFOX_TEST_BINARY');
   if (fixture.isNotEmpty) {
     testWidgets(
-      'both Flutter decisions drive the native loopback WARP handshake',
+      'enroll once then use the normal country picker for the native Smart race',
       (tester) async {
-        final engine = _Engine()
-          ..pending = Completer<FirefoxReview>()
-          ..pendingConnection = Completer<void>();
-        await _page(tester, engine);
-        await _approveAccount(tester, busy: true);
-        expect(engine.decisions, ['open', 'login']);
+        final engine = _Engine()..pending = Completer<FirefoxPool>();
+        final app = await _page(tester, engine);
+        await _addSource(tester, busy: true);
         final bridge = _Loopback(fixture);
         addTearDown(bridge.close);
-        final review = await tester.runAsync(bridge.review);
-        engine.pending!.complete(review!);
-        await tester.pumpAndSettle();
-        expect(find.text(review.maskedAccount), findsOneWidget);
-        expect(engine.confirmed, isNull);
-        await _tap(tester, 'firefox-handshake-consent');
-        await _tap(tester, 'firefox-submit', busy: true);
-        expect(engine.confirmed, review.nodes.single);
-        final result = await tester.runAsync(
-          () => bridge.connect(engine.confirmed!),
+        final pool = await tester.runAsync(
+          () => bridge.enroll(app.activeProfile.id),
         );
-        expect(result?.source, 'firefox');
-        expect(result?.verifiedCountry, 'JP');
-        expect(result?.attempts, 1);
-        engine.pendingConnection!.complete();
+        engine.pending!.complete(pool);
         await tester.pumpAndSettle();
-        expect(_key('firefox-submit'), findsNothing);
-        expect(engine.writes, 0);
+        await _tap(tester, 'region-auto');
+        final country = await _choose(tester, 'JP');
+        final result = await tester.runAsync(() => bridge.connect(country));
+        expect(result?.source, 'firefox');
+        expect(result?.targetCountry, 'JP');
+        expect(result?.verifiedCountry, 'JP');
+        expect(engine.decisions, ['enroll']);
       },
     );
   }
 
   test(
-    'native Firefox status is manual and admits no credential or chain metadata',
+    'Firefox status is scoped to a country and only accepts Smart sources',
     () {
-      final status = <String, Object>{
+      final status = <String, Object?>{
+        'target_country': 'JP',
+        'sources': ['ipv6', 'firefox', 'proton', 'vpngate'],
         'source': 'firefox',
-        'sources': ['firefox'],
-        'max_attempts': 1,
-        'attempts': 1,
+        'max_attempts': 5,
+        'attempts': 2,
         'verified_country': 'JP',
         'searching': false,
         'credential': 'private',
       };
-      final region = RegionStatus.fromMap(status)!;
-      expect(region.verifiedCountry, 'JP');
-      expect(region.toMap(), isNot(contains('credential')));
-      expect(RegionStatus.fromMap({...status, 'target_country': 'JP'}), isNull);
+      for (final source in ['firefox', 'proton']) {
+        final region = RegionStatus.fromMap({...status, 'source': source});
+        expect(region?.source, source);
+        expect(region!.toMap().containsKey('credential'), isFalse);
+      }
+      expect(RegionStatus.fromMap({...status, 'target_country': ''}), isNull);
       expect(
         RegionStatus.fromMap({
           ...status,
-          'sources': ['firefox', 'ipv6'],
+          'sources': ['firefox', 'socks5'],
         }),
         isNull,
       );
       expect(
-        RegionStatus.fromMap({...status, 'retry_at_unix_ms': 100}),
+        RegionStatus.fromMap({
+          ...status,
+          'sources': ['proton'],
+        }),
         isNull,
       );
+      expect(
+        ChainSource.values.any((v) => v.name.toLowerCase().contains('firefox')),
+        isFalse,
+      );
     },
   );
 
-  test('all locale catalogs cover the independent consent decisions', () {
-    expect(kExitRegionCatalogs.length, 21);
-    for (final catalog in kExitRegionCatalogs.values) {
-      final keys = catalog.keys.where((k) => k.startsWith('firefox_'));
-      expect(keys.length, 13);
-      for (final k in keys) {
-        expect(catalog[k], isNotEmpty);
+  test(
+    'all locales support enrollment and removal without per-connection copy',
+    () {
+      expect(kExitRegionCatalogs.length, 21);
+      for (final catalog in kExitRegionCatalogs.values) {
+        for (final key in [
+          'firefox_accept',
+          'firefox_remove',
+          'firefox_pool',
+          'firefox_browser',
+          'firefox_risk',
+        ]) {
+          expect(catalog[key], isNotEmpty);
+        }
+        expect(catalog['firefox_pool'], contains('WARP'));
+        expect(catalog['firefox_risk'], contains('Mozilla'));
+        expect(catalog['firefox_risk'], contains('usque-app'));
+        expect(catalog['firefox_quota'], contains('{n}'));
       }
-      expect(catalog['firefox_quota'], contains('{n}'));
-      expect(catalog['firefox_risk'], contains('usque-app'));
-      expect(catalog['firefox_risk'], contains('Mozilla'));
-      expect(catalog['firefox_info'], contains('WARP'));
-      expect(catalog['firefox_unavailable'], isNotEmpty);
-    }
-    expect(regionSourceLabel('firefox'), 'Firefox IP Protection');
-    expect(
-      ChainSource.values.any(
-        (source) => source.name.toLowerCase().contains('firefox'),
-      ),
-      isFalse,
-    );
-  });
-
-  testWidgets('unregistered builds show a read-only notice during setup', (
-    tester,
-  ) async {
-    final engine = WorkflowEngine();
-    final app = await _page(tester, engine);
-    expect(app.firefoxRegionClient, isNull);
-    final initial = app.activeProfile.toMap();
-    expect(find.text(app.strings.get('firefox_unavailable')), findsOneWidget);
-    await _tap(tester, 'region-firefox');
-    expect(_key('firefox-risk'), findsOneWidget);
-    expect(find.text(app.strings.get('firefox_info')), findsOneWidget);
-    expect(find.text(app.strings.get('firefox_notice')), findsNothing);
-    expect(_key('firefox-account-consent'), findsNothing);
-    expect(_key('firefox-handshake-consent'), findsNothing);
-    expect(_key('firefox-submit'), findsNothing);
-    await _tap(tester, 'firefox-close');
-    expect(_key('firefox-risk'), findsNothing);
-    expect(engine.writes, 0);
-    expect(app.activeProfile.toMap(), initial);
-  });
+    },
+  );
 
   testWidgets(
-    'production notice is available in manual WARP only after setup',
+    'an unregistered client offers no placeholder or synthetic inventory',
     (tester) async {
-      final engine = WorkflowEngine();
-      final app = await pumpWorkflow(
-        tester,
-        engine,
-        size: const Size(390, 844),
-      );
-      app.localePreference = LocalePreference.simplifiedChinese;
-      app.sharedNetwork = app.sharedNetwork.copyWith(
-        exitRegion: const ExitRegionSettings(country: 'JP'),
-      );
-      await tester.pumpWidget(
-        workflowHost(app, scale: 2, home: ExitRegionScreen(controller: app)),
-      );
-      await tester.pumpAndSettle();
-      expect(_key('region-country'), findsOneWidget);
+      final app = await _page(tester, WorkflowEngine());
+      expect(app.firefoxRegionClient, isNull);
       expect(_key('region-firefox'), findsNothing);
-      await _tap(tester, 'region-manual');
-      expect(find.text('原生登录暂不可用'), findsOneWidget);
-      await _tap(tester, 'region-firefox');
-      expect(find.textContaining('usque-app 未获得 Mozilla 授权'), findsOneWidget);
-      expect(find.textContaining('须自行承担'), findsOneWidget);
-      expect(find.textContaining('查看说明不会登录'), findsOneWidget);
-      expect(_key('firefox-submit'), findsNothing);
-      await _tap(tester, 'firefox-close');
-      await _tap(tester, 'region-auto');
-      expect(_key('region-firefox'), findsNothing);
-      expect(engine.writes, 0);
-      expect(tester.takeException(), isNull);
+      expect(find.text('Firefox IP Protection'), findsNothing);
+      expect(_key('region-auto'), findsNothing);
     },
   );
 
-  testWidgets('only manual WARP has the action, never a scene or chain', (
-    tester,
-  ) async {
+  testWidgets(
+    'enrollment is optional and cancellation does not record anything',
+    (tester) async {
+      final engine = _Engine();
+      final app = await _page(tester, engine);
+      await _tap(tester, 'region-firefox');
+      expect(find.text(app.strings.get('firefox_pool')), findsOneWidget);
+      expect(_key('firefox-risk'), findsOneWidget);
+      await _tap(tester, 'firefox-policies');
+      expect(find.text(app.strings.get('firefox_aup')), findsOneWidget);
+      await _tap(tester, 'firefox-cancel');
+      expect(engine.decisions, isEmpty);
+      expect(engine.writes, 0);
+    },
+  );
+
+  testWidgets(
+    'a single consent populates Smart and repeated selections need no dialog',
+    (tester) async {
+      final engine = _Engine();
+      final app = await _page(tester, engine);
+      await _addSource(tester);
+      expect(find.text(app.strings.get('firefox_path')), findsOneWidget);
+      expect(find.text(app.strings.get('region_vs_privacy')), findsNothing);
+      await _tap(tester, 'region-auto');
+      await _tap(tester, 'region-country');
+      expect(find.textContaining('Firefox IP Protection'), findsWidgets);
+      await _tap(tester, 'region-country-JP');
+      expect(await _choose(tester, 'CA'), 'CA');
+      expect(await _choose(tester, 'JP'), 'JP');
+      expect(_key('firefox-submit'), findsNothing);
+      expect(engine.decisions, ['enroll']);
+      expect(engine.writes, 0);
+      await _tap(tester, 'region-firefox');
+      expect(find.text('a***@example.test'), findsOneWidget);
+      expect(find.byType(Checkbox), findsNothing);
+      await _tap(tester, 'firefox-remove');
+      expect(engine.decisions, ['enroll', 'remove']);
+      expect(engine.pool.value, isNull);
+      expect(_key('region-firefox'), findsOneWidget);
+      expect(app.regionNoticeSeen, isFalse);
+    },
+  );
+
+  testWidgets(
+    'the home WARP picker reads the same account pool and withdraws stale rows',
+    (tester) async {
+      final engine = _Engine();
+      final app = await pumpWorkflow(tester, engine);
+      app.engineCapabilities = const EngineCapabilities(exitRegion: true);
+      engine.pool.value = _pool(app.activeProfile.id);
+      await tester.pumpWidget(
+        workflowHost(
+          app,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showExitPicker(context, app),
+                child: const Text('Open picker'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open picker'));
+      await tester.pumpAndSettle();
+      expect(_key('exit-region-JP'), findsOneWidget);
+      engine.pool.value = null;
+      await tester.pumpAndSettle();
+      expect(_key('exit-region-JP'), findsNothing);
+      expect(engine.decisions, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'expiry, wrong profile, invalid counts and old consent cannot enter Smart',
+    (tester) async {
+      final engine = _Engine();
+      final app = await pumpWorkflow(tester, engine);
+      final id = app.activeProfile.id;
+      final inventory = ExitRegionSources(app, id);
+      final excluded = ExitRegionSources(app, id, includeFirefox: false);
+      addTearDown(inventory.dispose);
+      addTearDown(excluded.dispose);
+      for (final invalid in [
+        _pool(id, version: 2),
+        _pool('another'),
+        _pool(id, remaining: 0),
+        _pool(id, countries: {'ZZ': 2}),
+        _pool(id, countries: {'JP': -1}),
+        _pool(id, countries: {'JP': 513}),
+      ]) {
+        engine.pool.value = invalid;
+        expect(inventory.totals(), isEmpty);
+      }
+      engine.pool.value = _pool(id);
+      expect(inventory.totals(), {'JP': 2, 'CA': 1});
+      expect(inventory.sourcesFor('JP'), ['Firefox IP Protection']);
+      expect(inventory.rankedCountries(app.strings, query: 'Japan'), ['JP']);
+      expect(excluded.totals(), isEmpty);
+      engine.gate = const [
+        VpnGateCountry(code: 'JP', count: 10, verifiedCount: 3),
+        VpnGateCountry(code: 'DE', count: 4, verifiedCount: 4),
+      ];
+      await inventory.readGate();
+      expect(inventory.totals(), {'JP': 5, 'CA': 1, 'DE': 4});
+      expect(inventory.rankedCountries(app.strings), ['JP', 'DE', 'CA']);
+      expect(inventory.sourcesFor('JP'), ['VPN Gate', 'Firefox IP Protection']);
+      engine.pool.value = null;
+      expect(inventory.totals(), {'JP': 3, 'DE': 4});
+      expect(inventory.sourcesFor('JP'), ['VPN Gate']);
+      expect(engine.decisions, isEmpty);
+    },
+  );
+
+  testWidgets('no Firefox action for scenes or chains', (tester) async {
     final engine = _Engine();
     final app = await _page(tester, engine);
-    expect(_key('region-firefox'), findsOneWidget);
     await tester.pumpWidget(
       workflowHost(app, home: ChainProxyScreen(controller: app)),
     );
@@ -334,179 +420,187 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(_key('region-firefox'), findsNothing);
-    expect(engine.decisions, isEmpty);
   });
 
-  testWidgets('disclose the lack of authorization before any login', (
-    tester,
-  ) async {
-    final engine = _Engine();
+  testWidgets('late login cannot add a withdrawn source', (tester) async {
+    final engine = _Engine()..pending = Completer<FirefoxPool>();
     final app = await _page(tester, engine);
-    app.localePreference = LocalePreference.simplifiedChinese;
-    await tester.pumpWidget(
-      workflowHost(app, home: ExitRegionScreen(controller: app)),
-    );
-    await tester.pumpAndSettle();
-    await _tap(tester, 'region-firefox');
-    expect(firefoxNoticeVersion, 2);
-    final warning = tester.widget<Text>(_key('firefox-risk')).data;
-    expect(warning, contains('usque-app 未获得 Mozilla 授权'));
-    expect(warning, contains('须自行承担'));
-    expect(find.textContaining('自愿承担上述风险'), findsOneWidget);
-    expect(find.textContaining('查询额度'), findsOneWidget);
-    expect(
-      tester.widget<CheckboxListTile>(_key('firefox-account-consent')).value,
-      isFalse,
-    );
-    await _tap(tester, 'firefox-account-consent');
-    expect(engine.decisions, isEmpty);
+    await _addSource(tester, busy: true);
+    expect(find.text(app.strings.get('firefox_browser')), findsOneWidget);
     await _tap(tester, 'firefox-cancel');
-    expect(engine.decisions, isEmpty);
+    engine.pending!.complete(_pool(app.activeProfile.id));
+    await tester.pumpAndSettle();
+    expect(engine.pool.value, isNull);
+    expect(engine.decisions, ['enroll', 'cancel']);
   });
 
-  testWidgets(
-    'two approvals, changing nodes clears approval and never writes a profile',
-    (tester) async {
-      final engine = _Engine();
-      final app = await _page(tester, engine);
-      final initial = app.activeProfile;
-      bool submitEnabled() =>
-          tester.widget<FilledButton>(_key('firefox-submit')).onPressed != null;
-      await _tap(tester, 'region-firefox');
-      expect(submitEnabled(), isFalse);
-      await _tap(tester, 'firefox-cancel');
-      expect(engine.decisions, isEmpty);
-      await _approveAccount(tester);
-      expect(engine.decisions, ['open', 'login']);
-      expect(submitEnabled(), isFalse);
-      expect(find.text(_review.maskedAccount), findsOneWidget);
-      await _tap(tester, 'firefox-handshake-consent');
-      expect(submitEnabled(), isTrue);
-      await _tap(tester, 'firefox-node');
-      await tester.tap(find.textContaining('Canada').last);
-      await tester.pumpAndSettle();
-      expect(submitEnabled(), isFalse);
-      await _tap(tester, 'firefox-handshake-consent');
-      await _tap(tester, 'firefox-submit');
-      expect(engine.decisions, ['open', 'login', 'connect-two']);
-      expect(engine.confirmed, _review.nodes.last);
-      expect(engine.writes, 0);
-      expect(app.activeProfile.toMap(), initial.toMap());
-      expect(_key('firefox-submit'), findsNothing);
-    },
-  );
-
-  testWidgets('late login cannot reopen a withdrawn operation', (tester) async {
-    final engine = _Engine()..pending = Completer<FirefoxReview>();
+  testWidgets('provider errors never expose sensitive text', (tester) async {
+    final engine = _Engine()..pending = Completer<FirefoxPool>();
     await _page(tester, engine);
-    await _approveAccount(tester, busy: true);
-    await _tap(tester, 'firefox-cancel');
-    engine.pending!.complete(_review);
-    await tester.pumpAndSettle();
-    expect(engine.decisions, ['open', 'login', 'cancel']);
-    expect(_key('firefox-handshake-consent'), findsNothing);
-    expect(engine.writes, 0);
-  });
-
-  testWidgets('rate limit does not imply an exhausted quota or a retry', (
-    tester,
-  ) async {
-    final engine = _Engine()..pending = Completer<FirefoxReview>();
-    final app = await _page(tester, engine);
-    await _approveAccount(tester, busy: true);
-    engine.pending!.completeError(FirefoxRegionFailure.rateLimited);
-    await tester.pumpAndSettle();
-    expect(find.text(app.strings.get('firefox_rate')), findsOneWidget);
-    expect(_key('firefox-submit'), findsNothing);
-    expect(engine.decisions, ['open', 'login', 'cancel']);
-    await _tap(tester, 'firefox-cancel');
-  });
-
-  testWidgets('provider errors never expose response text', (tester) async {
-    final engine = _Engine()..pending = Completer<FirefoxReview>();
-    await _page(tester, engine);
-    await _approveAccount(tester, busy: true);
+    await _addSource(tester, busy: true);
     engine.pending!.completeError(StateError('sensitive-provider-response'));
     await tester.pumpAndSettle();
     expect(_key('firefox-failed'), findsOneWidget);
     expect(find.textContaining('sensitive-provider-response'), findsNothing);
-    expect(engine.decisions, ['open', 'login', 'cancel']);
-    await _tap(tester, 'firefox-cancel');
+    expect(engine.pool.value, isNull);
   });
 
-  testWidgets('a different WARP endpoint invalidates the open confirmation', (
+  testWidgets('enrollment works with large text and right-to-left layouts', (
     tester,
   ) async {
     final engine = _Engine();
-    final app = await _page(tester, engine);
-    await _approveAccount(tester);
-    final profile = app.activeProfile;
-    app.sharedNetwork = profile.copyWith(
-      endpointPort: profile.endpointPort + 1,
-    );
-    expect(app.activeProfile.endpointPort, isNot(profile.endpointPort));
-    app.notifyNativeNetworkActionGuardChanged();
-    await tester.pumpAndSettle();
-    expect(engine.decisions, ['open', 'login', 'cancel']);
-    expect(_key('firefox-submit'), findsNothing);
-    await _tap(tester, 'firefox-cancel');
+    final app = await pumpWorkflow(tester, engine, size: const Size(390, 844));
+    for (final language in [
+      LocalePreference.simplifiedChinese,
+      LocalePreference.arabic,
+      LocalePreference.german,
+    ]) {
+      app.localePreference = language;
+      await tester.pumpWidget(
+        workflowHost(app, scale: 2, home: ExitRegionScreen(controller: app)),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, 'region-firefox');
+      expect(_key('firefox-risk'), findsOneWidget);
+      await _tap(tester, 'firefox-cancel');
+      expect(tester.takeException(), isNull);
+    }
+    expect(engine.decisions, isEmpty);
   });
 
   testWidgets(
-    'consent on a narrow screen remains cancellable at double text size',
+    'interactive auth client supports email+password+2FA and browser WebChannel sign-in',
     (tester) async {
-      final engine = _Engine();
-      final app = await pumpWorkflow(
-        tester,
-        engine,
-        size: const Size(390, 844),
+      final engine = _InteractiveEngine();
+      final app = await pumpWorkflow(tester, engine);
+      app.engineCapabilities = const EngineCapabilities(
+        exitRegion: true,
+        firefoxIpProtection: true,
       );
-      for (final language in [
-        LocalePreference.simplifiedChinese,
-        LocalePreference.arabic,
-        LocalePreference.german,
-      ]) {
-        app.localePreference = language;
-        await tester.pumpWidget(
-          workflowHost(app, scale: 2, home: ExitRegionScreen(controller: app)),
-        );
-        await tester.pumpAndSettle();
-        await _approveAccount(tester);
-        expect(_key('firefox-handshake-consent'), findsOneWidget);
-        await _tap(tester, 'firefox-cancel');
-        expect(tester.takeException(), isNull);
-      }
-      expect(engine.decisions.where((v) => v == 'cancel'), hasLength(3));
+      await tester.pumpWidget(
+        workflowHost(app, home: ExitRegionScreen(controller: app)),
+      );
+      await tester.pumpAndSettle();
+
+      // Flow 1: Email/password + 2FA code.
+      await _tap(tester, 'region-firefox');
+      await _tap(tester, 'firefox-submit');
+      await tester.enterText(_key('firefox-email'), 'alice@example.com');
+      await tester.enterText(_key('firefox-password'), 'secret-pass');
+      await _tap(tester, 'firefox-password-submit');
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pumpAndSettle();
+      expect(_key('firefox-code'), findsOneWidget);
+      await tester.enterText(_key('firefox-code'), '123456');
+      await _tap(tester, 'firefox-code-submit');
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pumpAndSettle();
+      expect(engine.pool.value?.maskedAccount, 'a***@example.test');
+
+      // Remove source.
+      await _tap(tester, 'region-firefox');
+      await _tap(tester, 'firefox-remove');
+      expect(engine.pool.value, isNull);
+
+      // Flow 2: In-app browser WebChannel sign-in.
+      await _tap(tester, 'region-firefox');
+      await _tap(tester, 'firefox-submit');
+      await _tap(tester, 'firefox-browser-signin', busy: true);
+      expect(engine.browserOpened, isTrue);
+      final token = 'ab' * 32;
+      FirefoxBrowserBridge.dispatchSession(
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({'email': 'alice@example.com', 'session_token': token}),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pumpAndSettle();
+      expect(engine.browserClosed, isTrue);
+      expect(engine.pool.value?.maskedAccount, 'a***@example.test');
     },
   );
+}
 
-  testWidgets('expiry forgets the review without issuing a proxy credential', (
-    tester,
-  ) async {
-    final engine = _Engine();
-    await _page(tester, engine);
-    await _approveAccount(tester);
-    await tester.pump(const Duration(seconds: 61));
-    await tester.pumpAndSettle();
-    expect(engine.decisions, ['open', 'login', 'cancel']);
-    expect(_key('firefox-failed'), findsOneWidget);
-    expect(find.text(_review.maskedAccount), findsNothing);
-    await _tap(tester, 'firefox-cancel');
-    expect(engine.decisions.where((s) => s == 'cancel'), hasLength(1));
-  });
+class _InteractiveEngine extends _Engine implements FirefoxRegionAuthClient {
+  bool browserOpened = false;
+  bool browserClosed = false;
+  String? _step;
+  String? _profileId;
 
-  testWidgets('withdrawal during the handshake ignores stale success', (
-    tester,
-  ) async {
-    final engine = _Engine()..pendingConnection = Completer<void>();
-    await _page(tester, engine);
-    await _approveAccount(tester);
-    await _tap(tester, 'firefox-handshake-consent');
-    await _tap(tester, 'firefox-submit', busy: true);
-    await _tap(tester, 'firefox-cancel');
-    engine.pendingConnection!.complete();
-    await tester.pumpAndSettle();
-    expect(engine.decisions, ['open', 'login', 'connect-one', 'cancel']);
-    expect(_key('region-firefox'), findsOneWidget);
-  });
+  @override
+  bool get supportsFirefoxBrowserSignIn => true;
+
+  @override
+  String get firefoxBrowserLoginUrl => kFirefoxBrowserLoginUrl;
+
+  @override
+  String get firefoxUserAgent => 'Mozilla/5.0 Test Firefox/158.0';
+
+  @override
+  Future<void> refreshFirefoxPool(String profileId) async {}
+
+  @override
+  Future<FirefoxJobState> startFirefoxPasswordLogin({
+    required String profileId,
+    required int acceptedVersion,
+    required String email,
+    required String password,
+  }) async {
+    expect(acceptedVersion, firefoxNoticeVersion);
+    _profileId = profileId;
+    _step = 'need_email_code';
+    return const FirefoxJobState(jobId: 'job-pw', step: 'working');
+  }
+
+  @override
+  Future<FirefoxJobState> startFirefoxBrowserLogin({
+    required String profileId,
+    required int acceptedVersion,
+    required String email,
+    required String sessionToken,
+  }) async {
+    expect(acceptedVersion, firefoxNoticeVersion);
+    _profileId = profileId;
+    _step = 'done';
+    return const FirefoxJobState(jobId: 'job-web', step: 'working');
+  }
+
+  @override
+  Future<FirefoxJobState> submitFirefoxCode({
+    required String jobId,
+    required String code,
+  }) async {
+    expect(code, '123456');
+    _step = 'done';
+    return FirefoxJobState(jobId: jobId, step: 'working');
+  }
+
+  @override
+  Future<FirefoxJobState> pollFirefoxJob(String jobId) async {
+    if (_step == 'done') {
+      final enrolled = _pool(_profileId!);
+      pool.value = enrolled;
+      return FirefoxJobState(jobId: jobId, step: 'done', pool: enrolled);
+    }
+    return FirefoxJobState(jobId: jobId, step: _step ?? 'working');
+  }
+
+  @override
+  Future<void> cancelFirefoxJob(String jobId) async {}
+
+  @override
+  Future<bool> openFirefoxBrowserSignIn({
+    required String url,
+    required String userAgent,
+  }) async {
+    browserOpened = true;
+    return true;
+  }
+
+  @override
+  Future<void> closeFirefoxBrowserSignIn() async {
+    browserClosed = true;
+  }
 }

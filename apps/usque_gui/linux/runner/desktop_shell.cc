@@ -4,6 +4,7 @@
 #include "preferences_writer.h"
 #include "linux_preferences_store.h"
 #include "startup_observation.h"
+#include "firefox_signin.h"
 #include "proton_verification.h"
 #include "tray_activation.h"
 
@@ -662,10 +663,11 @@ void pick_configuration(Shell* self, FlMethodCall* call, bool rules) {
   }
 }
 
-void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
+void method_call(FlMethodChannel* channel, FlMethodCall* call, gpointer data) {
   auto* self = static_cast<Shell*>(data);
   if (usque_engine_method(call)) return;
   if (usque_proton_verification_method(self->window, call)) return;
+  if (usque_firefox_signin_method(self->window, channel, call)) return;
   const char* method = fl_method_call_get_name(call);
   FlValue* args = fl_method_call_get_args(call);
   if (strcmp(method, "guiStartupObservation") == 0) {
@@ -881,6 +883,7 @@ void method_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     self->team.clear(); self->callback.clear(); success(call);
   } else if (strcmp(method, "exitApplication") == 0) {
     usque_proton_verification_cancel();
+    usque_firefox_signin_close();
     success(call); quit_after_preferences(G_APPLICATION(self->application));
   } else {
     fl_method_call_respond_not_implemented(call, nullptr);

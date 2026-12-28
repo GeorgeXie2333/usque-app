@@ -32,7 +32,38 @@ mod workflow_tests;
 use async_trait::async_trait;
 use std::fmt;
 use tokio_util::sync::CancellationToken;
+use usque_core::http_body::{AcceptEncoding, BodyError, BoundedBody};
 use zeroize::Zeroizing;
+
+/// Both system and WARP clients opt in only for the two fixed read-only
+/// endpoints. In particular authentication and certificate traffic stays plain.
+pub(crate) fn response_encoding(method: &http::Method, url: &str) -> AcceptEncoding {
+    if *method == http::Method::GET
+        && matches!(
+            url.strip_prefix(usque_core::proton_vpn::API_ORIGIN),
+            Some("/vpn/v2/clientconfig" | api::DIRECTORY_PATH)
+        )
+    {
+        AcceptEncoding::Gzip
+    } else {
+        AcceptEncoding::Identity
+    }
+}
+
+pub(crate) fn response_body(
+    headers: &http::HeaderMap,
+    encoding: AcceptEncoding,
+    status: u16,
+    limit: usize,
+) -> Result<BoundedBody, BodyError> {
+    let body = BoundedBody::new(headers, encoding, limit)?;
+    if status == 304 {
+        // Content-Encoding may describe the cached representation. No
+        // member follows a 304. The API separately requires a matching GET.
+        return BoundedBody::new(&http::HeaderMap::new(), AcceptEncoding::Identity, 0);
+    }
+    Ok(body)
+}
 
 #[derive(Clone)]
 pub(super) struct Failure {

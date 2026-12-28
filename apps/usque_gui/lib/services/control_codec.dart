@@ -250,6 +250,7 @@ class ControlCodec {
       Map<String, Object?>? endpointSubscription;
       Map<String, Object?>? tunnelHost;
       Map<String, Object?>? groupRouting;
+      Map<String, Object?>? firefoxRegion;
       ProtonVpnResult? protonVpn;
       InitialIdentityState? initialIdentityState;
       SensitiveClipboardValue? sensitiveClipboard;
@@ -260,9 +261,9 @@ class ControlCodec {
       var emptyAck = false;
       while (!reader.isDone) {
         final field = reader.field();
-        // ControlResponse.oneof uses consecutive fields through group_routing.
+        // ControlResponse.oneof uses consecutive fields through firefox_region.
         // Only a reset needs to reject an unknown future payload as well.
-        if (field.number >= 10 && (requireEmptyAck || field.number <= 36)) {
+        if (field.number >= 10 && (requireEmptyAck || field.number <= 37)) {
           payloadCount++;
         }
         if (requireEmptyAck && field.number == 1 && requestId != null) {
@@ -323,6 +324,8 @@ class ControlCodec {
             tunnelHost = _decodeChainJson(reader.message(field));
           case 36:
             groupRouting = _decodeChainJson(reader.message(field));
+          case 37:
+            firefoxRegion = _decodeChainJson(reader.message(field));
           case 24:
             chainProfiles = ChainProfileResult.fromMap(
               _decodeChainJson(reader.message(field)),
@@ -376,6 +379,7 @@ class ControlCodec {
         endpointSubscription: endpointSubscription,
         tunnelHost: tunnelHost,
         groupRouting: groupRouting,
+        firefoxRegion: firefoxRegion,
         protonVpn: protonVpn,
         initialIdentityState: initialIdentityState,
         sensitiveClipboard: sensitiveClipboard,
@@ -548,6 +552,7 @@ class ControlResponse {
     this.endpointSubscription,
     this.tunnelHost,
     this.groupRouting,
+    this.firefoxRegion,
     this.protonVpn,
     this.initialIdentityState,
     this.sensitiveClipboard,
@@ -573,6 +578,7 @@ class ControlResponse {
   final Map<String, Object?>? endpointSubscription;
   final Map<String, Object?>? tunnelHost;
   final Map<String, Object?>? groupRouting;
+  final Map<String, Object?>? firefoxRegion;
   final ProtonVpnResult? protonVpn;
   final InitialIdentityState? initialIdentityState;
   final SensitiveClipboardValue? sensitiveClipboard;
@@ -2280,6 +2286,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
   var groupRouting = false;
   var groupRuntime = false;
   var groupPreconnect = false;
+  var firefoxIpProtection = false;
   var liveAdsRules = false;
   var automaticEndpoints = false;
   var endpointPresets = false;
@@ -2375,6 +2382,8 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
         groupRuntime = reader.varint(field) != 0;
       case 77:
         groupPreconnect = reader.varint(field) != 0;
+      case 78:
+        firefoxIpProtection = reader.varint(field) != 0;
       case 47:
         liveAdsRules = reader.varint(field) != 0;
       case 48:
@@ -2493,6 +2502,7 @@ EngineCapabilities _decodeCapabilities(_ProtoReader reader) {
     groupRouting: groupRouting,
     groupRuntime: groupRuntime,
     groupPreconnect: groupPreconnect,
+    firefoxIpProtection: firefoxIpProtection,
     liveAdsRules: liveAdsRules,
     automaticEndpoints: automaticEndpoints,
     endpointPresets: endpointPresets,

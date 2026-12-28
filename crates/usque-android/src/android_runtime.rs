@@ -34,6 +34,42 @@ use super::{
 };
 
 static ENGINE: OnceLock<Mutex<Option<EngineHandle>>> = OnceLock::new();
+static REGION_PREFETCH: OnceLock<usque_transport::RegionPrefetch> = OnceLock::new();
+static PREFETCH_INTENT: Mutex<u64> = Mutex::new(0);
+
+pub(super) fn clear_region_prefetch() {
+    let mut intent = PREFETCH_INTENT.lock().unwrap_or_else(|e| e.into_inner());
+    *intent = intent.wrapping_add(1);
+    if let Some(prefetch) = REGION_PREFETCH.get() {
+        prefetch.clear();
+    }
+}
+
+pub(super) fn prefetch_region(target: &Profile) {
+    if let Some(country) = target.active_region().and_then(|r| r.target_country()) {
+        start_region_prefetch(target.id, country);
+    } else {
+        clear_region_prefetch();
+    }
+}
+
+pub(super) fn start_region_prefetch(account: uuid::Uuid, country: &str) {
+    let revision = {
+        let mut intent = PREFETCH_INTENT.lock().unwrap_or_else(|e| e.into_inner());
+        *intent = intent.wrapping_add(1);
+        *intent
+    };
+    if let Some(engine) = ENGINE.get()
+        && let Ok(slot) = engine.lock()
+        && let Some(handle) = slot.as_ref()
+    {
+        let _ = handle.commands.send(RuntimeCommand::PrefetchRegion(
+            revision,
+            account,
+            country.to_owned(),
+        ));
+    }
+}
 // Not an EngineHandle. No TUN, proxy listener, active status, foreground
 // ownership, or notification is created by a preparation.
 static DORMANT: Mutex<Option<Dormant>> = Mutex::new(None);
@@ -148,6 +184,7 @@ pub(super) fn is_running() -> bool {
 
 enum RuntimeCommand {
     WakeRecovery,
+    PrefetchRegion(u64, uuid::Uuid, String),
     Reconfigure {
         profile: Profile,
         deadline: Instant,
@@ -313,9 +350,23 @@ fn spawn_runtime(
         {
             return START_INVALID_PROFILE;
         }
+        if let Some(prefetch) = REGION_PREFETCH.get() {
+            prefetch.attach(&profile, &geo_cache_dir, &tls_identity);
+        }
         #[cfg(feature = "wireguard")]
         if let Ok(cipher) = super::chain_exit::profile_cipher() {
             tls_identity.bind_smart_proton(&geo_cache_dir, cipher);
+        }
+        if profile
+            .active_region()
+            .is_some_and(|region| region.automatic())
+        {
+            super::firefox_region::bind_for_runtime(
+                &geo_cache_dir,
+                profile.id,
+                Arc::clone(&protector) as Arc<dyn usque_transport::SocketProtector>,
+                &mut tls_identity,
+            );
         }
     }
     let selected_gate = if profile.chain_enabled() {
@@ -1372,6 +1423,20 @@ async fn handle_runtime_command(
     let status = &gate_context.snapshot;
     match command {
         RuntimeCommand::WakeRecovery => tunnel.request_recovery(),
+        RuntimeCommand::PrefetchRegion(revision, account, country) => {
+            let intent = PREFETCH_INTENT.lock().unwrap_or_else(|e| e.into_inner());
+            if *intent == revision
+                && profile.id == account
+                && !gate_context.cancellation.is_cancelled()
+            {
+                REGION_PREFETCH.get_or_init(Default::default).start(
+                    account,
+                    &country,
+                    &gate_context.cache_dir,
+                    tunnel.warp_internal_network(),
+                );
+            }
+        }
         RuntimeCommand::RejectFinalNetwork { reply, cancelled } => {
             if !super::jni_command_abandoned(&cancelled) && profile.chain_enabled() {
                 gate_context.exit_probe.cancel();

@@ -178,13 +178,17 @@ class VpnGateNodeRequest {
     this.configSha256 = '',
     this.expectedFavoriteHash = '',
     this.expectedSourceEpoch = '',
+    this.countryCode = '',
+    this.accountId = '',
   });
   final String operationId,
       action,
       serverId,
       configSha256,
       expectedFavoriteHash,
-      expectedSourceEpoch;
+      expectedSourceEpoch,
+      countryCode,
+      accountId;
   Map<String, Object?> toMap() => {
     'operation_id': operationId,
     'action': action,
@@ -193,6 +197,8 @@ class VpnGateNodeRequest {
     'expected_favorite_hash': expectedFavoriteHash,
     if (expectedSourceEpoch.isNotEmpty)
       'expected_source_epoch': expectedSourceEpoch,
+    if (countryCode.isNotEmpty) 'country_code': countryCode,
+    if (accountId.isNotEmpty) 'account_id': accountId,
   };
 }
 

@@ -47,6 +47,7 @@ tokio-rustls.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 ts_netstack_smoltcp.workspace = true
+url.workspace = true
 usque-core = { path = "../usque-core" }
 usque-openvpn = { path = "../usque-openvpn" }
 usque-geo = { path = "../usque-geo" }

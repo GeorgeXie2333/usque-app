@@ -1,13 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../models/app_models.dart';
 import '../models/diagnostics_models.dart';
 import '../models/network_settings.dart';
 import '../models/onboarding_models.dart';
+import 'firefox_region_client.dart';
 
 export '../models/network_settings.dart';
 export '../models/onboarding_models.dart';
@@ -688,7 +689,103 @@ class MethodChannelEngineClient
         IdentityConfigurationClient,
         OnboardingPermissionsClient,
         ControlOperationClient,
-        AdsRulesClient {
+        AdsRulesClient,
+        FirefoxRegionAuthClient {
+  late final FirefoxRegionController _firefox = FirefoxRegionController(
+    sendCommand: (command, sensitiveInput) async {
+      final raw = await _invoke<String>('firefoxRegion', {
+        'command_json': jsonEncode(command),
+        'sensitive_input': sensitiveInput,
+      });
+      if (raw == null || raw.isEmpty) {
+        return const <String, Object?>{'error': 'firefox_account_unavailable'};
+      }
+      final decoded = jsonDecode(raw);
+      return decoded is Map
+          ? Map<String, Object?>.from(decoded)
+          : const <String, Object?>{'error': 'firefox_account_unavailable'};
+    },
+    openBrowser: (url, userAgent) async =>
+        await _invoke<bool>('openFirefoxBrowserSignIn', {
+          'url': url,
+          'user_agent': userAgent,
+        }) ??
+        false,
+    closeBrowser: () => _invoke<void>('closeFirefoxBrowserSignIn'),
+  );
+
+  @override
+  bool get supportsFirefoxBrowserSignIn => _firefox.supportsBrowserSignIn;
+
+  @override
+  String get firefoxBrowserLoginUrl => _firefox.browserLoginUrl;
+
+  @override
+  String get firefoxUserAgent => _firefox.userAgent;
+
+  @override
+  ValueListenable<FirefoxPool?> firefoxPool(String profileId) =>
+      _firefox.poolFor(profileId);
+
+  @override
+  FirefoxEnrollment firefoxEnrollment(String profileId) =>
+      _firefox.enrollmentFor(profileId);
+
+  @override
+  Future<void> removeFirefoxPool(String profileId) =>
+      _firefox.removePool(profileId);
+
+  @override
+  Future<void> refreshFirefoxPool(String profileId) =>
+      _firefox.refreshPool(profileId);
+
+  @override
+  Future<FirefoxJobState> startFirefoxPasswordLogin({
+    required String profileId,
+    required int acceptedVersion,
+    required String email,
+    required String password,
+  }) => _firefox.startPasswordLogin(
+    profileId: profileId,
+    acceptedVersion: acceptedVersion,
+    email: email,
+    password: password,
+  );
+
+  @override
+  Future<FirefoxJobState> startFirefoxBrowserLogin({
+    required String profileId,
+    required int acceptedVersion,
+    required String email,
+    required String sessionToken,
+  }) => _firefox.startBrowserLogin(
+    profileId: profileId,
+    acceptedVersion: acceptedVersion,
+    email: email,
+    sessionToken: sessionToken,
+  );
+
+  @override
+  Future<FirefoxJobState> submitFirefoxCode({
+    required String jobId,
+    required String code,
+  }) => _firefox.submitCode(jobId: jobId, code: code);
+
+  @override
+  Future<FirefoxJobState> pollFirefoxJob(String jobId) =>
+      _firefox.pollJob(jobId);
+
+  @override
+  Future<void> cancelFirefoxJob(String jobId) => _firefox.cancelJob(jobId);
+
+  @override
+  Future<bool> openFirefoxBrowserSignIn({
+    required String url,
+    required String userAgent,
+  }) => _firefox.openBrowser(url, userAgent);
+
+  @override
+  Future<void> closeFirefoxBrowserSignIn() => _firefox.closeBrowser();
   bool _continuousConnection = false;
 
   @override
@@ -1536,8 +1633,12 @@ class MethodChannelEngineClient
   }
 
   @override
-  Future<void> clearAllData({required bool confirmed}) =>
-      _invoke<void>('clearAllData', <String, Object>{'confirmed': confirmed});
+  Future<void> clearAllData({required bool confirmed}) async {
+    _firefox.clearAll();
+    await _invoke<void>('clearAllData', <String, Object>{
+      'confirmed': confirmed,
+    });
+  }
 
   @override
   void dispose() {}

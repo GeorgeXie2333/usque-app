@@ -391,6 +391,17 @@ message ProtonVpnResponse {
   bytes sensitive_handoff = 2;
 }
 
+// Account-scoped Firefox IP Protection Smart helper commands. Passwords,
+// verification codes, and WebChannel session tokens stay in sensitive_input.
+message FirefoxRegionRequest {
+  string command_json = 1;
+  bytes sensitive_input = 2;
+}
+
+message FirefoxRegionResponse {
+  string metadata_json = 1;
+}
+
 message ChainExitStatus {
   string metadata_json = 1;
 }
@@ -464,6 +475,9 @@ message VpnGateNodeRequest {
   string config_sha256 = 4;
   string expected_favorite_hash = 5;
   string expected_source_epoch = 6;
+  // Optional Smart hint. Only prefetch_region uses these, with a live owner.
+  string country_code = 7;
+  string account_id = 8;
 }
 
 message VpnGateNodeProgress {
@@ -679,6 +693,7 @@ message Capabilities {
   bool group_routing = 75;
   bool group_runtime = 76;
   bool group_preconnect = 77;
+  bool firefox_ip_protection = 78;
 }
 
 message FrontendStatus {
@@ -1668,6 +1683,7 @@ message ControlRequest {
     SetPerAppRuntimeRequest set_per_app_runtime = 61;
     TunnelHostRequest tunnel_host = 62;
     GroupRoutingRequest group_routing = 63;
+    FirefoxRegionRequest firefox_region = 64;
   }
 }
 
@@ -1736,6 +1752,7 @@ message ControlResponse {
     PerAppRuntimeStatus per_app_runtime = 34;
     TunnelHostResponse tunnel_host = 35;
     GroupRoutingResponse group_routing = 36;
+    FirefoxRegionResponse firefox_region = 37;
   }
 }
 

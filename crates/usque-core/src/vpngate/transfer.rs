@@ -15,7 +15,111 @@ struct Transfer {
     countries: Option<Vec<u8>>,
 }
 
+/// A short-lived Smart candidate. It owns no prepared/favorite reference and
+/// cannot be used as a profile without checking the current public pool.
+pub struct PrefetchedRegionNode {
+    summary: ServerSummary,
+    profile: PreparedProfile,
+}
+
+impl PrefetchedRegionNode {
+    pub fn into_current(
+        self,
+        store: &CatalogueStore,
+        candidate: &ServerSummary,
+        country: &str,
+    ) -> Result<PreparedProfile, DirectoryError> {
+        if self.summary.id != candidate.id
+            || self.summary.config_sha256 != candidate.config_sha256
+            || self.summary.country_code.as_deref() != Some(country)
+        {
+            return Err(DirectoryError::StaleSelection);
+        }
+        store.check_region_node(candidate, &self.summary, country)?;
+        Ok(self.profile)
+    }
+}
+
+impl CatalogueStore {
+    fn check_region_node(
+        &self,
+        candidate: &ServerSummary,
+        summary: &ServerSummary,
+        country: &str,
+    ) -> Result<(), DirectoryError> {
+        let (pool, ..) = self.load_pool()?.ok_or(DirectoryError::StaleSelection)?;
+        let current = pool
+            .selected(&Selection {
+                server_id: candidate.id.clone(),
+                config_sha256: candidate.config_sha256.clone(),
+            })?
+            .summary()?;
+        if current.ip != candidate.ip
+            || current.ip != summary.ip
+            || current.protocol != summary.protocol
+            || !current.verified_for_region(country, crate::UtcTimestamp::now().timestamp_millis())
+        {
+            return Err(DirectoryError::StaleSelection);
+        }
+        Ok(())
+    }
+}
+
 impl DirectoryDownloader {
+    /// Only an existing verified public pool and an already available tunnel
+    /// may initiate a speculative request. No refresh, retry or node dial.
+    pub async fn prefetch_region_node(
+        &self,
+        country: &str,
+        http: &dyn CatalogueHttp,
+        cancel: &CancellationToken,
+    ) -> Result<Option<PrefetchedRegionNode>, DirectoryError> {
+        if !http.tunneled() || cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let store = self.store.clone();
+        let country = country.to_owned();
+        let selected = tokio::task::spawn_blocking(move || {
+            let Some((pool, _, _, skip_raw)) = store.load_pool()? else {
+                return Ok(None);
+            };
+            let first = super::pool::select_region_nodes(
+                pool.nodes
+                    .iter()
+                    .filter(|n| n.wire.country_code.as_deref() == Some(&country))
+                    .map(|n| n.summary()),
+                &country,
+                &HashSet::new(),
+                crate::UtcTimestamp::now().timestamp_millis(),
+            )?
+            .into_iter()
+            .next();
+            let Some(node) = first else { return Ok(None) };
+            let selection = Selection {
+                server_id: node.id,
+                config_sha256: node.config_sha256,
+            };
+            if store.local_node(&selection).is_ok() {
+                return Ok(None);
+            }
+            // Do not retain the whole directory across the network await.
+            let node = pool.selected(&selection)?.clone();
+            Ok::<_, DirectoryError>(Some((node, pool.index.data_commit, skip_raw)))
+        })
+        .await
+        .map_err(|_| DirectoryError::CacheIo)??;
+        let Some((node, commit, mut skip_raw)) = selected else {
+            return Ok(None);
+        };
+        if cancel.is_cancelled() {
+            return Err(DirectoryError::Cancelled);
+        }
+        let (summary, profile) = self
+            .memory_configuration(&node, &commit, http, &mut skip_raw, cancel)
+            .await?;
+        Ok(Some(PrefetchedRegionNode { summary, profile }))
+    }
+
     pub fn node_progress(&self) -> NodeProgress {
         self.node_progress.borrow().clone()
     }
@@ -151,20 +255,9 @@ impl DirectoryDownloader {
         let (summary, prepared) = self.store.validate_node(&preparation.node()?)?;
         // A directory update may have retired the server or revoked the
         // verdict while the configuration was downloading.
-        let (pool, ..) = self
-            .store
-            .load_pool()?
-            .ok_or(DirectoryError::StaleSelection)?;
-        let current = pool.selected(&selection)?.summary()?;
+        self.store.check_region_node(candidate, &summary, country)?;
         if cancel.is_cancelled() {
             return Err(DirectoryError::Cancelled);
-        }
-        if current.ip != candidate.ip
-            || current.ip != summary.ip
-            || current.protocol != summary.protocol
-            || !current.verified_for_region(country, crate::UtcTimestamp::now().timestamp_millis())
-        {
-            return Err(DirectoryError::StaleSelection);
         }
         Ok(prepared)
     }
@@ -184,10 +277,11 @@ impl DirectoryDownloader {
             .store
             .load_pool()?
             .ok_or(DirectoryError::StaleSelection)?;
+        let node = pool.selected(selection)?;
         let mut result = self
             .fetch_configuration(
-                &pool,
-                selection,
+                node,
+                &pool.index.data_commit,
                 primary.as_ref(),
                 (false, &mut skip_raw),
                 cancel,
@@ -197,8 +291,8 @@ impl DirectoryDownloader {
             let source = self.open_warp(warp, cancel).await?;
             let retry = self
                 .fetch_configuration(
-                    &pool,
-                    selection,
+                    node,
+                    &pool.index.data_commit,
                     source.as_ref(),
                     (true, &mut skip_raw),
                     cancel,
@@ -212,20 +306,19 @@ impl DirectoryDownloader {
     }
     async fn fetch_configuration(
         &self,
-        pool: &PoolCatalogue,
-        selection: &Selection,
+        node: &super::pool::PoolServer,
+        commit: &str,
         http: &dyn CatalogueHttp,
         route: (bool, &mut bool),
         cancel: &CancellationToken,
     ) -> Result<Option<(ServerSummary, WireServer)>, DirectoryError> {
-        let node = pool.selected(selection)?;
         if node.summary()?.unsupported_reason.is_some() {
             return Err(DirectoryError::UnsupportedProfile);
         }
         let found = self
             .resource(
                 http,
-                Some((&pool.index.data_commit, node.config_path())),
+                Some((commit, node.config_path())),
                 route,
                 cancel,
                 &|bytes: &[u8]| node.configuration(bytes),
@@ -243,8 +336,26 @@ impl DirectoryDownloader {
         skip_raw: &mut bool,
         cancel: &CancellationToken,
     ) -> Result<(ServerSummary, PreparedProfile), DirectoryError> {
+        self.memory_configuration(
+            pool.selected(selection)?,
+            &pool.index.data_commit,
+            http,
+            skip_raw,
+            cancel,
+        )
+        .await
+    }
+
+    async fn memory_configuration(
+        &self,
+        node: &super::pool::PoolServer,
+        commit: &str,
+        http: &dyn CatalogueHttp,
+        skip_raw: &mut bool,
+        cancel: &CancellationToken,
+    ) -> Result<(ServerSummary, PreparedProfile), DirectoryError> {
         let (summary, wire) = self
-            .fetch_configuration(pool, selection, http, (true, skip_raw), cancel)
+            .fetch_configuration(node, commit, http, (true, skip_raw), cancel)
             .await?
             .ok_or(DirectoryError::Unavailable)?;
         let (_, content) = validate_server(&wire)?;
@@ -379,12 +490,34 @@ impl DirectoryDownloader {
         validate: &F,
     ) -> Result<Option<(T, String)>, DirectoryError> {
         let (through_warp, skip_raw) = route;
-        let raw = pinned.map(|(sha,path)| format!("https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/{sha}/{path}")).unwrap_or_else(|| RAW_URL.into());
-        let raw_stage = if through_warp {
-            DownloadStage::WarpRaw
-        } else {
-            DownloadStage::PrimaryRaw
+        let cdn_url = |host: &str| {
+            pinned
+                .map(|(sha, path)| {
+                    format!("https://{host}/gh/GeorgeXie2333/vpngate-list-mirror@{sha}/{path}")
+                })
+                .unwrap_or_else(|| format!("https://{host}{CDN_PATH}"))
         };
+        // Both a borrowed session and a newly opened WARP fallback use
+        // one host. A failed retry cannot fan out or send traffic directly.
+        if through_warp || http.tunneled() {
+            let stage = if through_warp {
+                DownloadStage::WarpCdn
+            } else {
+                DownloadStage::PrimaryCdn
+            };
+            self.set_stage(stage);
+            let url = cdn_url(super::download::DEFAULT_CDN);
+            return match fetch(http, &url, RESPONSE_TIMEOUT, cancel, validate).await {
+                Ok(value) => Ok(Some((value, url))),
+                Err(DirectoryError::Cancelled) => Err(DirectoryError::Cancelled),
+                Err(error) => {
+                    self.failure(stage, Some(url), &error);
+                    Ok(None)
+                }
+            };
+        }
+        let raw = pinned.map(|(sha,path)| format!("https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/{sha}/{path}")).unwrap_or_else(|| RAW_URL.into());
+        let raw_stage = DownloadStage::PrimaryRaw;
         if !*skip_raw {
             self.set_stage(raw_stage);
             let limit = if response_limit(&raw) <= MAX_CONFIG_JSON_BYTES {
@@ -403,21 +536,13 @@ impl DirectoryDownloader {
                 }
             }
         }
-        let stage = if through_warp {
-            DownloadStage::WarpCdn
-        } else {
-            DownloadStage::PrimaryCdn
-        };
+        let stage = DownloadStage::PrimaryCdn;
         self.set_stage(stage);
         let race_cancel = cancel.child_token();
         let mut pending = FuturesUnordered::new();
         for host in CDN_HOSTS {
             let race = race_cancel.clone();
-            let url = pinned
-                .map(|(sha, path)| {
-                    format!("https://{host}/gh/GeorgeXie2333/vpngate-list-mirror@{sha}/{path}")
-                })
-                .unwrap_or_else(|| format!("https://{host}{CDN_PATH}"));
+            let url = cdn_url(host);
             pending.push(async move {
                 let result = fetch(http, &url, RESPONSE_TIMEOUT, &race, validate).await;
                 (url, result)

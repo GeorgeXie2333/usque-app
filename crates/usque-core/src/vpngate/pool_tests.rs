@@ -885,6 +885,129 @@ fn regional_auto_requires_a_current_positive_public_result() {
     assert!(!jp.verified_for_region("JP", now));
 }
 
+#[tokio::test]
+async fn region_prefetch_only_reads_one_pinned_config_and_rechecks_revocation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Peer {
+        url: String,
+        bytes: Vec<u8>,
+        calls: AtomicUsize,
+        tunneled: bool,
+    }
+    #[async_trait::async_trait]
+    impl CatalogueHttp for Peer {
+        fn tunneled(&self) -> bool {
+            self.tunneled
+        }
+        async fn get(&self, url: &str, _: &CancellationToken) -> Result<Vec<u8>, DirectoryError> {
+            assert_eq!(url, self.url);
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(self.bytes.clone())
+        }
+    }
+    let mut fixture = Fixture::new();
+    let now = crate::UtcTimestamp::now().to_rfc3339_millis();
+    fixture.edit_servers(|doc| {
+        for node in doc["servers"].as_array_mut().unwrap() {
+            node["vpn_probe"] = scheduled(node, "verified", "connected", &now);
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let store = CatalogueStore::new(temp.path());
+    let pool = fixture.pool();
+    let path = pool.nodes[0].config_path();
+    let mut peer = Peer {
+        url: format!(
+            "https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@{COMMIT}/{path}"
+        ),
+        bytes: fixture.configs[path].clone(),
+        calls: AtomicUsize::new(0),
+        tunneled: true,
+    };
+    let cancel = CancellationToken::new();
+    let downloader = DirectoryDownloader::new(store.clone());
+    assert!(
+        downloader
+            .prefetch_region_node("JP", &peer, &cancel)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.save_pool(&pool, 42, RAW_URL, false).unwrap();
+    peer.tunneled = false;
+    assert!(
+        downloader
+            .prefetch_region_node("JP", &peer, &cancel)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    peer.tunneled = true;
+    assert!(
+        downloader
+            .prefetch_region_node("DE", &peer, &cancel)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let node = store
+        .region_candidates("JP", &Default::default())
+        .unwrap()
+        .remove(0);
+    let warm = downloader
+        .prefetch_region_node("JP", &peer, &cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(peer.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        warm.into_current(&store, &node, "JP").unwrap().remote.ip(),
+        node.ip
+    );
+    for name in [
+        "objects",
+        "prepared",
+        "preparing",
+        "selected",
+        "favorites.json",
+    ] {
+        assert!(!temp.path().join("vpngate").join(name).exists());
+    }
+    let warm = downloader
+        .prefetch_region_node("JP", &peer, &cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    fixture.edit_servers(|doc| {
+        let jp = &mut doc["servers"][0];
+        jp["vpn_probe"] = scheduled(jp, "failed", "openvpn", &now);
+    });
+    store
+        .save_pool(&fixture.pool(), 43, RAW_URL, false)
+        .unwrap();
+    assert!(matches!(
+        warm.into_current(&store, &node, "JP"),
+        Err(DirectoryError::StaleSelection)
+    ));
+    store.save_pool(&pool, 44, RAW_URL, false).unwrap();
+    peer.bytes[0] ^= 1;
+    assert!(
+        downloader
+            .prefetch_region_node("JP", &peer, &cancel)
+            .await
+            .is_err()
+    );
+    cancel.cancel();
+    assert!(
+        downloader
+            .prefetch_region_node("JP", &peer, &cancel)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(peer.calls.load(Ordering::Relaxed), 3);
+}
+
 #[test]
 fn smart_picker_counts_distinct_verified_ips_before_paging_or_attempt_limits() {
     let (template, now) = verified_japanese_server();

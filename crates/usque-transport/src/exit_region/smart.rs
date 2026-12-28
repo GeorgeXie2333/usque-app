@@ -9,6 +9,7 @@ const PRESET: &str = "ipv6";
 
 enum Source {
     Preset(EndpointPresetRegion),
+    Firefox(std::vec::IntoIter<firefox::Candidate>),
     #[cfg(feature = "wireguard")]
     Proton(
         crate::proton_vpn::regions::Accounts,
@@ -22,6 +23,7 @@ impl Source {
     fn kind(&self) -> &'static str {
         match self {
             Self::Preset(_) => "ipv6",
+            Self::Firefox(_) => "firefox",
             #[cfg(feature = "wireguard")]
             Self::Proton(..) => "proton",
             Self::Gate(_) => "vpngate",
@@ -96,6 +98,17 @@ pub(super) async fn connect(
     });
     let (mut sources, unavailable, age) =
         load.await.map_err(|_| RegionError::DirectoryUnavailable)?;
+    if let Some(pool) = &intent.firefox {
+        let nodes = firefox::Session::candidates(
+            pool,
+            profile,
+            &settings.country,
+            &intent.check.excluded(),
+        );
+        if !nodes.is_empty() {
+            sources.push(Source::Firefox(nodes.into_iter()));
+        }
+    }
     if let Some(region) = settings.smart_preset()
         && !intent.check.excluded().contains(PRESET)
         && let Ok(tier) = identity.endpoint_preset_tier()
@@ -108,6 +121,7 @@ pub(super) async fn connect(
         for source in &sources {
             match source {
                 Source::Preset(_) => progress.ipv6_candidates = 1,
+                Source::Firefox(_) => {}
                 Source::Gate(nodes) => {
                     progress.gate_candidates = nodes.as_ref().map_or(0, |n| n.len() as u32)
                 }
@@ -274,6 +288,29 @@ async fn dial(
         result.map(|admitted| Admitted { helper, ..admitted })
     };
     match source {
+        Source::Firefox(mut nodes) => {
+            let Some(candidate) = nodes.next() else {
+                return (None, Err(RegionError::NoNodes.into()));
+            };
+            let key = candidate.key.clone();
+            let revoked = candidate.revoked();
+            let dial = attempt.dial_target(Helper::Firefox(candidate));
+            tokio::pin!(dial);
+            let result = tokio::select! {
+                biased;
+                _ = revoked.cancelled() => {
+                    attempt.cancel.cancel();
+                    if let Ok(connection) = dial.await {
+                        connection.shutdown().await;
+                    }
+                    Err(RegionError::HelperUnavailable.into())
+                }
+                result = &mut dial => result.map(|connection| attempt.admit(connection)),
+            };
+            let next =
+                (nodes.len() > 0 && !revoked.is_cancelled()).then_some(Source::Firefox(nodes));
+            (next, opened_by(result, Some(key)))
+        }
         Source::Preset(region) => {
             let result = Box::pin(attempt.run_preset(region)).await;
             (None, opened_by(result, Some(PRESET.into())))

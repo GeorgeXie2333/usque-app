@@ -3,7 +3,9 @@
 pub(crate) mod check;
 pub(crate) mod direct;
 pub mod firefox;
+mod prefetch;
 mod preset;
+pub use prefetch::RegionPrefetch;
 mod probe;
 mod race;
 mod relay;
@@ -71,6 +73,7 @@ impl RegionError {
 /// profile. During a target dial it is replaced by a UDP-only capability.
 pub(crate) struct RegionSelection {
     settings: ExitRegionSettings,
+    firefox: Option<std::sync::Weak<firefox::Session>>,
     store: CatalogueStore,
     manual: Option<Box<PreparedProfile>>,
     #[cfg(feature = "wireguard")]
@@ -146,6 +149,7 @@ impl MasqueTlsIdentity {
         self.region = Some(Arc::new(RegionRoute::Selection(Box::new(
             RegionSelection {
                 settings: settings.clone(),
+                firefox: None,
                 store: CatalogueStore::new(cache_dir),
                 manual,
                 #[cfg(feature = "wireguard")]
@@ -264,6 +268,17 @@ impl Selection<'_> {
             .as_ref()
             .and_then(|nodes| nodes.as_slice().first())
             .ok_or(RegionError::NoNodes)?;
+        if let Some(check) = check
+            && let Some(profile) = check
+                .prefetch
+                .take(self.store, node, &self.settings.country, cancel)
+                .await
+        {
+            return Ok(profile);
+        }
+        if cancel.is_cancelled() {
+            return Err(RegionError::HelperUnavailable);
+        }
         downloader
             .prepare_region_node(node, &self.settings.country, primary, &mirror, cancel)
             .await

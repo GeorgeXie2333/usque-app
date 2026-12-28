@@ -30,6 +30,23 @@ internal object NativeEngine {
         service: UsqueVpnService,
     ): Array<ByteArray>?
 
+    fun firefoxRegion(
+        configPath: String,
+        command: String,
+        sensitiveInput: ByteArray,
+    ): String? =
+        if (libraryLoaded) {
+            nativeFirefoxRegion(configPath, command, sensitiveInput)
+        } else {
+            null
+        }
+
+    private external fun nativeFirefoxRegion(
+        configPath: String,
+        command: String,
+        sensitiveInput: ByteArray,
+    ): String?
+
     private external fun nativeInitializeChainCrypto(codec: ChainProfileCipher): Boolean
 
     fun groupRouting(

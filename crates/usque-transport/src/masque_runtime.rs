@@ -501,11 +501,9 @@ impl MasqueRuntime {
 
         let assigned_ipv4 = identity.assigned_ipv4;
         let assigned_ipv6 = identity.assigned_ipv6;
-        let region = identity
-            .region
-            .as_ref()
-            .filter(|route| profile.active_region().is_some() || route.is_firefox())
-            .cloned()
+        let region = profile
+            .active_region()
+            .and_then(|_| identity.region.clone())
             .map(|route| (route, telemetry.clone()));
         let tunnel = ManagedTunnelRuntime::start_with_telemetry(
             profile,

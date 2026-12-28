@@ -6,6 +6,7 @@ import '../core/app_strings.dart';
 import '../core/country_strings.dart';
 import '../core/iso_countries.dart';
 import '../models/app_models.dart';
+import '../services/firefox_region_client.dart';
 import 'app_controller.dart';
 
 /// The server a Proton account is set to, by the ID of its library entry.
@@ -14,7 +15,30 @@ typedef ProtonAccount = ({String? serverId, String serverName, int servers});
 /// One inventory per editor, shared with its country picker. No individual
 /// server, credential, or previous connection result is needed for the list.
 class ExitRegionSources extends ChangeNotifier {
-  ExitRegionSources(this.app, this.profileId);
+  ExitRegionSources(this.app, this.profileId, {bool includeFirefox = true}) {
+    if (includeFirefox && profileId == app.activeProfile.id) {
+      _client = app.firefoxRegionClient;
+      _pool = _client?.firefoxPool(profileId);
+      _pool?.addListener(_publish);
+    }
+  }
+
+  FirefoxRegionClient? _client;
+  ValueListenable<FirefoxPool?>? _pool;
+
+  FirefoxPool? get firefox {
+    final pool = _pool?.value;
+    if (pool == null ||
+        !identical(_client, app.firefoxRegionClient) ||
+        app.activeProfile.id != profileId ||
+        !pool.availableFor(profileId)) {
+      return null;
+    }
+    return pool;
+  }
+
+  int get firefoxTotal =>
+      firefox?.countries.values.fold<int>(0, (sum, n) => sum + n) ?? 0;
 
   final AppController app;
   final String profileId;
@@ -48,14 +72,44 @@ class ExitRegionSources extends ChangeNotifier {
   /// Recently tested VPN Gate nodes per country.
   Map<String, int> get gateCountries => _gate;
 
-  bool get ready => _gate.isNotEmpty || _proton.isNotEmpty;
-  bool get setupComplete => _admitted || app.regionSetupComplete;
+  /// A choice, never a page load or a hover, may warm one public config.
+  /// Saving and connecting do not depend on the hint being accepted.
+  Future<void> prefetch(String country) async {
+    final epoch = app.networkSettings.state?.sourceEpoch;
+    if (_closed ||
+        !_gate.containsKey(country) ||
+        !app.regionNoticeSeen ||
+        !app.snapshot.isConnected ||
+        app.activeProfile.id != profileId ||
+        app.engineCapabilities?.vpnGateEpochRequests != true ||
+        epoch == null ||
+        epoch.isEmpty) {
+      return;
+    }
+    try {
+      await app.vpnGateNode(
+        VpnGateNodeRequest(
+          operationId: app.newVpnGateOperationId(),
+          action: 'prefetch_region',
+          expectedSourceEpoch: epoch,
+          countryCode: country,
+          accountId: profileId,
+        ),
+      );
+    } on Object {
+      // Older engines can still prepare the selected node on demand.
+    }
+  }
+
+  bool get ready => _gate.isNotEmpty || _proton.isNotEmpty || firefox != null;
+  bool get setupComplete =>
+      _admitted || app.regionSetupComplete || firefox != null;
   int get gateTotal => _gate.values.fold(0, (a, b) => a + b);
   int get protonTotal => _proton.values.fold(0, (a, b) => a + b);
 
   Map<String, int> totals() {
     final result = Map.of(_gate);
-    for (final entry in _proton.entries) {
+    for (final entry in [..._proton.entries, ...?firefox?.countries.entries]) {
       result.update(
         entry.key,
         (count) => count + entry.value,
@@ -129,11 +183,15 @@ class ExitRegionSources extends ChangeNotifier {
     }
     if (_proton.containsKey(code)) yield 'Proton VPN';
     if (_gate.containsKey(code)) yield 'VPN Gate';
+    if (firefox?.countries.containsKey(code) == true) {
+      yield 'Firefox IP Protection';
+    }
   }
 
   void _publish() {
     if (_closed) return;
-    if (ready && !_admitted) {
+    // A short-lived Firefox account must not permanently unlock an empty picker.
+    if ((_gate.isNotEmpty || _proton.isNotEmpty) && !_admitted) {
       _admitted = true;
       unawaited(app.rememberRegionSetup());
     }
@@ -141,7 +199,12 @@ class ExitRegionSources extends ChangeNotifier {
   }
 
   Future<void> load() async {
-    await Future.wait([readProton(), readGate()]);
+    await Future.wait([
+      readProton(),
+      readGate(),
+      if (_client case final FirefoxRegionAuthClient auth)
+        auth.refreshFirefoxPool(profileId),
+    ]);
     loading = false;
     _publish();
   }
@@ -319,6 +382,7 @@ class ExitRegionSources extends ChangeNotifier {
   @override
   void dispose() {
     _closed = true;
+    _pool?.removeListener(_publish);
     _poll?.cancel();
     super.dispose();
   }

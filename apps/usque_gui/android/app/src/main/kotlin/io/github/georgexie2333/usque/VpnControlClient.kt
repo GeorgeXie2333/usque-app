@@ -167,6 +167,81 @@ internal class VpnControlClient(
 
     private val pendingProton = mutableMapOf<Int, ProtonRequest>()
 
+    private class FirefoxRegionRequest(
+        val command: String,
+        val input: ByteArray,
+        val result: MethodChannel.Result,
+        var sent: Boolean = false,
+    )
+
+    private val pendingFirefoxRegion = mutableMapOf<Int, FirefoxRegionRequest>()
+
+    fun requestFirefoxRegion(
+        command: String,
+        input: ByteArray,
+        result: MethodChannel.Result,
+    ) {
+        if (destroyed || command.length > 8 * 1024 || input.size > 16 * 1024 ||
+            runCatching { JSONObject(command) }.isFailure
+        ) {
+            result.error("FIREFOX_UNAVAILABLE", "Firefox IP Protection is unavailable.", null)
+            return
+        }
+        val owned = creatingResult(result)
+        val id = allocateRequestId()
+        pendingFirefoxRegion[id] = FirefoxRegionRequest(command, input.copyOf(), owned)
+        postDelayed(50_000L, "firefox-$id") {
+            pendingFirefoxRegion.remove(id)?.let {
+                it.input.fill(0)
+                it.result.error("FIREFOX_TIMEOUT", "Firefox IP Protection request timed out.", null)
+            }
+        }
+        bind()
+        flushFirefoxRegion()
+    }
+
+    private fun flushFirefoxRegion() {
+        val service = endpoint ?: return
+        pendingFirefoxRegion.toMap().forEach { (id, request) ->
+            if (!request.sent) {
+                request.sent = true
+                markSent(request.result)
+                val sent =
+                    service.send(
+                        UsqueVpnService.MSG_FIREFOX_REGION,
+                        id,
+                        mapOf(
+                            "firefox_command" to request.command,
+                            "firefox_input" to request.input,
+                        ),
+                    )
+                request.input.fill(0)
+                if (!sent) {
+                    scheduler.cancel("firefox-$id")
+                    pendingFirefoxRegion.remove(id)?.result?.error(
+                        "FIREFOX_UNAVAILABLE",
+                        "Firefox IP Protection is unavailable.",
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun deliverFirefoxRegionReply(
+        id: Int,
+        metadata: String?,
+    ) {
+        scheduler.cancel("firefox-$id")
+        val request = pendingFirefoxRegion.remove(id) ?: return
+        request.input.fill(0)
+        if (metadata == null) {
+            request.result.error("FIREFOX_UNAVAILABLE", "Firefox IP Protection is unavailable.", null)
+        } else {
+            request.result.success(metadata)
+        }
+    }
+
     fun requestProtonVpn(
         command: String,
         input: ByteArray,
@@ -229,6 +304,7 @@ internal class VpnControlClient(
         }
         bind()
         flushProton()
+        flushFirefoxRegion()
     }
 
     private fun flushProton() {
@@ -1039,6 +1115,7 @@ internal class VpnControlClient(
         flushEndpointSubscriptions()
         flushVpnGate()
         flushProton()
+        flushFirefoxRegion()
         flushLocale()
         flushPerApp()
         scheduleJobRefresh()
@@ -1957,6 +2034,12 @@ internal class VpnControlClient(
             request.result.error("PROTON_UNAVAILABLE", "Proton control was closed.", null)
         }
         pendingProton.clear()
+        pendingFirefoxRegion.forEach { (id, request) ->
+            scheduler.cancel("firefox-$id")
+            request.input.fill(0)
+            request.result.error("FIREFOX_UNAVAILABLE", "Firefox control was closed.", null)
+        }
+        pendingFirefoxRegion.clear()
         pendingSettings.forEach { (id, request) ->
             scheduler.cancel("settings-$id")
             request.result.error("NETWORK_SETTINGS_UNCONFIRMED", "The settings result is not confirmed.", null)
@@ -2254,6 +2337,11 @@ internal class VpnControlClient(
         when (what) {
             UsqueVpnService.MSG_PROTON_VPN -> {
                 deliverProtonReply(arg1, data)
+                true
+            }
+
+            UsqueVpnService.MSG_FIREFOX_REGION -> {
+                deliverFirefoxRegionReply(arg1, data.getString("firefox_metadata"))
                 true
             }
 

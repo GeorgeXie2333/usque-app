@@ -8,6 +8,7 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "engine_ipc.cpp"
+  "firefox_signin.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "maintenance_shutdown.cpp"

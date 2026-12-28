@@ -17,7 +17,7 @@ type AllowsPeer = Box<dyn Fn(std::net::IpAddr) -> bool + Send + Sync>;
 pub(crate) enum Helper {
     Tunnel(Box<InternalNetwork>, Option<AllowsPeer>),
     Socks(Arc<ProxyDialer>),
-    Firefox(Box<firefox::OneShot>),
+    Firefox(firefox::Candidate),
 }
 
 impl Helper {
@@ -49,13 +49,6 @@ struct ManualObservation {
 }
 
 impl Setup {
-    pub(super) fn firefox(&self) -> Option<&firefox::OneShot> {
-        match &self.helper {
-            Helper::Firefox(once) => Some(once),
-            _ => None,
-        }
-    }
-
     pub(super) fn new(helper: Helper, manual: bool) -> Self {
         Self {
             helper,
@@ -90,8 +83,8 @@ impl Setup {
     }
 
     pub(crate) fn permits(&self, peer: SocketAddr) -> bool {
-        if let Some(once) = self.firefox() {
-            return once.peer == peer;
+        if let Helper::Firefox(candidate) = &self.helper {
+            return candidate.permits(peer);
         }
         let Helper::Tunnel(network, allowed) = &self.helper else {
             return true;
@@ -118,7 +111,7 @@ impl Setup {
         let deadline = Instant::now() + Duration::from_secs(8);
         let work = async {
             let channel = match &self.helper {
-                Helper::Firefox(once) => Channel::ConnectUdp(once.take(peer)?),
+                Helper::Firefox(candidate) => Channel::ConnectUdp(candidate.open(peer).await?),
                 Helper::Tunnel(net, _) => {
                     if !self.permits(peer) {
                         return Err(DialError::InvalidTarget);
