@@ -120,11 +120,13 @@ class _GroupEditor extends StatefulWidget {
     required this.app,
     this.initial,
     this.suggestedName,
+    this.policyOnly = false,
     required this.profiles,
   });
   final AppController app;
   final RoutingGroup? initial;
   final String? suggestedName;
+  final bool policyOnly;
   final Map<String, String> profiles;
   @override
   State<_GroupEditor> createState() => _GroupEditorState();
@@ -163,13 +165,18 @@ class _GroupEditorState extends State<_GroupEditor> {
     setState(() {
       group = backup
           ? group.updated(backups: [...group.backups, target])
-          : group.updated(primary: target);
+          : group.updated(
+              primary: target,
+              backups: group.primary == target ? group.backups : const [],
+            );
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final valid = _validName(_name.text.trim());
+    final valid =
+        _validName(_name.text.trim()) &&
+        (!widget.policyOnly || group.primary.hasPath);
     final strict = group.primary.country != null;
     final existing = widget.initial;
     final dirty = existing == null
@@ -187,31 +194,32 @@ class _GroupEditorState extends State<_GroupEditor> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            FormGroup(
-              title: s.get('gr_groups'),
-              children: [
-                tvTextField(
-                  key: const ValueKey('group-name'),
-                  controller: _name,
-                  maxLength: 128,
-                  decoration: InputDecoration(
-                    labelText: s.get('gr_name'),
-                    errorText: !valid && _name.text.isNotEmpty
-                        ? s.get('gr_name_error')
-                        : null,
-                    errorMaxLines: 6,
+            if (!widget.policyOnly)
+              FormGroup(
+                title: s.get('gr_groups'),
+                children: [
+                  tvTextField(
+                    key: const ValueKey('group-name'),
+                    controller: _name,
+                    maxLength: 128,
+                    decoration: InputDecoration(
+                      labelText: s.get('gr_name'),
+                      errorText: !valid && _name.text.isNotEmpty
+                          ? s.get('gr_name_error')
+                          : null,
+                      errorMaxLines: 6,
+                    ),
+                    onChanged: (_) => setState(() {}),
                   ),
-                  onChanged: (_) => setState(() {}),
-                ),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(s.get(group.enabled ? 'on' : 'off')),
-                  value: group.enabled,
-                  onChanged: (v) =>
-                      setState(() => group = group.updated(enabled: v)),
-                ),
-              ],
-            ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(s.get(group.enabled ? 'on' : 'off')),
+                    value: group.enabled,
+                    onChanged: (v) =>
+                        setState(() => group = group.updated(enabled: v)),
+                  ),
+                ],
+              ),
             _gap,
             ContentGroup(
               title: s.get('gr_primary'),
@@ -228,7 +236,7 @@ class _GroupEditorState extends State<_GroupEditor> {
                   trailing: const Icon(LucideIcons.chevronRight),
                   onTap: _choose,
                 ),
-                if (group.primary.hasPath)
+                if (group.primary.hasPath && !widget.policyOnly)
                   SwitchListTile(
                     key: const ValueKey('group-require-udp'),
                     title: Text(s.get('gr_udp')),
@@ -282,6 +290,12 @@ class _GroupEditorState extends State<_GroupEditor> {
                 existing != null &&
                 existing.primary != group.primary)
               HintText(s.get('gr_stop')),
+            if (existing != null &&
+                existing.backups.isNotEmpty &&
+                existing.primary != group.primary)
+              HintText(s.get('gr_backup_reset')),
+            if (widget.policyOnly && !group.primary.hasPath)
+              HintText(s.get('gr_shared_hint')),
             HintText(s.get('changes_apply_hint')),
             _gap,
             FilledButton.icon(

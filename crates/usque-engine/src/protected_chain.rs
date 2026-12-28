@@ -203,7 +203,7 @@ impl ControlService {
             identity: tokio::sync::Mutex::new(warp_identity),
         });
         let selected = self.prepare_gate_selection(target)?;
-        let policy = std::sync::Arc::new(crate::load_geo_direct_policy(target, &self.cache_dir)?);
+        let policy = std::sync::Arc::new(self.session_policy(target)?);
         let ads_revision = policy.ads_revision().unwrap_or_default().to_owned();
         if !target.geo_direct_countries.is_empty() && !policy.is_enabled() {
             return Err(ControlServiceError::GeoRules(
@@ -320,6 +320,11 @@ impl ControlService {
             }
             result
         };
+        // Keep status and rule updates on the previous owner until the
+        // replacement is committed. A retired owner cannot admit requests.
+        if result.is_ok() {
+            runtime.observe_groups(&self.group_library);
+        }
         let mut snapshot = self
             .finish_protected_reconnect(active, target, result)
             .await?;
@@ -455,7 +460,7 @@ impl ControlService {
         self.install_network_quality_source(quality).await;
         self.publish_settings_runtime(Some(target.clone()), Some(generation))
             .await;
-        self.spawn_gate_exit_probe(target.id, generation).await;
+        self.spawn_exit_probe(target, generation).await;
         Ok(snapshot)
     }
 

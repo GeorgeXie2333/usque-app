@@ -25,6 +25,13 @@ resamples IPv6 after a completed round. There is no persistent winning-endpoint
 cache or blacklist. A newer network generation retires old candidates before
 selecting another winner. Candidate slots remain occupied until cleanup completes.
 
+Smart country selection can race addresses twice for each helper. When using
+automatic endpoints, the first eligible H3 address of each family keeps its
+normal start time. Further addresses of the same family start 500 ms apart
+on the temporary WARP connection (250 ms for a single family) and one second
+apart on the relayed connection. This reduces simultaneous handshakes across
+groups. Per-attempt timeouts, candidate limits and verification still apply.
+
 Recovery waits on a monotonic timer and network observations. Missing physical
 interfaces keep the same intent active. Windows proxy observation reads source
 addresses and default routes; VPN mode uses existing Agent observations and

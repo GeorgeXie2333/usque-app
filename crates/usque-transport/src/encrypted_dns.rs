@@ -1985,6 +1985,9 @@ impl SocketProtector for ConfiguredDnsProtector {
     fn region_ipv6_available(&self) -> bool {
         self.protector.region_ipv6_available()
     }
+    fn region_preset_eligible(&self, host: &str, port: u16) -> bool {
+        self.protector.region_preset_eligible(host, port)
+    }
     fn network_generation(&self) -> Option<u64> {
         self.protector.network_generation()
     }

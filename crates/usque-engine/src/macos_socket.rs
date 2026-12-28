@@ -26,6 +26,7 @@ pub struct MacSocketProtector {
     dns: Vec<SocketAddr>,
     control: Vec<SocketAddr>,
     hostname_policy_host: Option<String>,
+    regional_preset: crate::desktop_tunnel_plan::RegionalPreset,
 }
 struct Lease {
     agent: MacAgentClient,
@@ -89,7 +90,7 @@ impl MacSocketProtector {
         fence: p::MacosFence,
         network: &p::PhysicalNetworkInfo,
         control: Vec<SocketAddr>,
-        hostname_policy_host: Option<String>,
+        plan: Option<&p::TunnelPlan>,
     ) -> io::Result<Arc<Self>> {
         if network.generation != fence.network || network.interfaces.is_empty() {
             return Err(io::Error::other("physical network epoch unavailable"));
@@ -115,9 +116,14 @@ impl MacSocketProtector {
             physical,
             dns,
             control,
-            hostname_policy_host: hostname_policy_host
-                .as_deref()
-                .and_then(usque_core::endpoint_subscriptions::canonical_public_domain),
+            hostname_policy_host: plan
+                .and_then(|p| p.hostname_endpoint_policy.as_ref())
+                .and_then(|p| {
+                    usque_core::endpoint_subscriptions::canonical_public_domain(&p.hostname)
+                }),
+            regional_preset: plan
+                .map(crate::desktop_tunnel_plan::RegionalPreset::from_plan)
+                .unwrap_or_default(),
         }))
     }
     pub fn probe_protector(
@@ -364,6 +370,9 @@ impl SocketProtector for MacSocketProtector {
             .await
     }
 
+    fn region_preset_eligible(&self, host: &str, port: u16) -> bool {
+        self.region_ipv6_available() && self.regional_preset.matches(host, port)
+    }
     async fn authorize_region_preset_candidates(
         &self,
         host: &str,

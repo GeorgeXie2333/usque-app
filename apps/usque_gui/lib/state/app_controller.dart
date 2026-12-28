@@ -258,18 +258,36 @@ class AppController extends ChangeNotifier {
     return result;
   }
 
-  Future<bool> saveGroups(GroupRoutingPlan next) async {
+  Future<bool> saveGroups(
+    GroupRoutingPlan next, {
+    List<RoutingRule> transfers = const [],
+  }) async {
     if (!supportsGroups ||
         next.enabled && engineCapabilities?.groupRuntime != true ||
         next.preconnect && engineCapabilities?.groupPreconnect != true ||
         (activeProfile.groupRouting?.revision ?? 0) != next.revision) {
       return false;
     }
+    final before = activeProfile.routing;
+    final retired = transfers.toSet();
+    if (retired.isNotEmpty &&
+        (retired.any((row) => row.action == RoutingAction.reject) ||
+            !before.rules.toSet().containsAll(retired))) {
+      return false;
+    }
     return saveNetwork(
       activeProfile.copyWith(
         groupRouting: next.copyWith(revision: next.revision + 1),
+        routing: retired.isEmpty
+            ? before
+            : RoutingSettings(
+                adsEnabled: before.adsEnabled,
+                rules: before.rules
+                    .where((r) => !retired.contains(r))
+                    .toList(growable: false),
+              ),
       ),
-      changedFields: const ['group_routing'],
+      changedFields: ['group_routing', if (retired.isNotEmpty) 'routing'],
     );
   }
 

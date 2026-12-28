@@ -599,8 +599,13 @@ void pick_configuration(Shell* self, FlMethodCall* call, bool rules) {
       GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
   gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), FALSE);
   GtkFileFilter* json_files = gtk_file_filter_new();
-  gtk_file_filter_set_name(json_files, rules ? "MRS (*.mrs)" : "JSON (*.json)");
+  gtk_file_filter_set_name(json_files, rules ? "MRS, TXT, YAML" : "JSON (*.json)");
   gtk_file_filter_add_pattern(json_files, rules ? "*.mrs" : "*.json");
+  if (rules) {
+    gtk_file_filter_add_pattern(json_files, "*.txt");
+    gtk_file_filter_add_pattern(json_files, "*.yaml");
+    gtk_file_filter_add_pattern(json_files, "*.yml");
+  }
   gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), json_files);
   GtkFileFilter* every_file = gtk_file_filter_new();
   gtk_file_filter_set_name(every_file, "*");

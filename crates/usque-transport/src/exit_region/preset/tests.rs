@@ -6,6 +6,7 @@ use usque_core::{ConsumerEntitlement, EndpointPresetTier, IdentityProvider};
 struct Platform {
     generation: AtomicU64,
     online: AtomicBool,
+    without_grant: AtomicBool,
     lookups: AtomicUsize,
     normal: Mutex<Vec<SocketAddr>>,
     temporary: Mutex<Vec<SocketAddr>>,
@@ -33,6 +34,11 @@ impl SocketProtector for Platform {
 
     fn endpoint_family_available(&self, endpoint: SocketAddr) -> Option<bool> {
         Some(endpoint.is_ipv4() || self.online.load(SeqCst))
+    }
+
+    fn region_preset_eligible(&self, name: &str, port: u16) -> bool {
+        assert_eq!((name, port), (host(), 443));
+        self.region_ipv6_available() && !self.without_grant.load(SeqCst)
     }
 
     async fn resolve_endpoint_preset(
@@ -121,7 +127,19 @@ async fn only_a_confirmed_physical_ipv6_route_can_start_a_temporary_preset() {
     assert_eq!(platform.lookups.load(SeqCst), 0);
     assert_eq!(platform.sockets.load(SeqCst), 0);
     assert!(!crate::socket::noop_socket_protector().region_ipv6_available());
+    // A group on an IPv6-capable desktop can lack a regional policy.
+    // Do not open or clear a candidate set owned by another path.
     platform.online.store(true, SeqCst);
+    platform.without_grant.store(true, SeqCst);
+    platform.deny_cleanup.store(true, SeqCst);
+    assert!(matches!(
+        run().await,
+        Err(TransportError::ExitRegion(RegionError::NoNodes))
+    ));
+    assert_eq!(platform.lookups.load(SeqCst), 0);
+    assert_eq!(platform.sockets.load(SeqCst), 0);
+    platform.without_grant.store(false, SeqCst);
+    platform.deny_cleanup.store(false, SeqCst);
     assert!(matches!(
         run().await,
         Err(TransportError::SocketProtection(_))

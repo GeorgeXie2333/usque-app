@@ -21,8 +21,11 @@ QUIC connection to the protected socket. This initial rebinding does not
 require an additional path ID. PMTU discovery and the minimum CONNECT-IP
 capacity check run on that socket before the candidate can win.
 The helper and any bootstrap MASQUE session are torn down before the HTTPS
-exit check. Smart gives each source its own temporary path and shares the
-target endpoint lookup and socket budget across concurrent attempts. The
+exit check. Smart gives each source its own temporary path. Within one round,
+successive VPN Gate nodes can reuse that source's private WARP connection
+after the prior node has stopped. A failed or changed path cannot be reused.
+The connection is never shared with another country, source or round. The
+target endpoint lookup and socket budget cover concurrent attempts. The
 IPv6 helper's volatile authorization has its own namespace, even when the
 target has the same preset hostname. Only the first region-verified target
 can carry application data, after the other attempts have closed. Its H3

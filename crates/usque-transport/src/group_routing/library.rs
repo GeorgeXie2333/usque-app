@@ -1,18 +1,22 @@
 //! Shared desktop/Android command processor. Binary files are streamed over
 //! bounded IPC chunks. URL-bearing commands never become profile fields.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use usque_core::Profile;
 use usque_core::chain_exit::store::ProfileCipher;
-use usque_core::group_routing::{Plan, RuleStore, RuleStoreError, Source};
+use usque_core::group_routing::{Plan, RuleStore, RuleStoreError, Schedule, Source};
+mod refresh;
+mod review;
+use refresh::{Validator, download};
 use usque_geo::mrs::{Kind, MAX_FILE_BYTES};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -27,12 +31,10 @@ const INVALID: &str = "MRS_INVALID_REQUEST";
 const UNAVAILABLE: &str = "MRS_STORAGE_UNAVAILABLE";
 const WAITING: &str = "MRS_WAITING_FOR_WARP";
 const MAX_CHUNK: usize = 128 * 1024;
-const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-const RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
-
 fn failure(error: RuleStoreError) -> &'static str {
     match error {
         RuleStoreError::Unavailable => UNAVAILABLE,
+        RuleStoreError::AliasPool => "MRS_ALIAS_POOL_EXHAUSTED",
         RuleStoreError::Limit | RuleStoreError::Parse(usque_geo::mrs::Error::Limit) => "MRS_LIMIT",
         RuleStoreError::Parse(usque_geo::mrs::Error::Type) => "MRS_TYPE_CHANGED",
         RuleStoreError::Parse(usque_geo::mrs::Error::Unsupported) => "MRS_UNSUPPORTED",
@@ -45,6 +47,28 @@ fn failure(error: RuleStoreError) -> &'static str {
 enum Command {
     Status,
     Migration,
+    Setup,
+    Transfer {
+        id: Uuid,
+        group: Uuid,
+    },
+    Recovery {
+        approve: Option<String>,
+    },
+    Review {
+        plan: Box<Plan>,
+    },
+    Convert {
+        mode: usque_core::group_routing::InputMode,
+        text: String,
+    },
+    Diagnostics {
+        enabled: Option<bool>,
+    },
+    BatchPreview {
+        plan: Box<Plan>,
+        queries: Vec<review::Query>,
+    },
     Preview {
         host: Option<String>,
         ip: Option<IpAddr>,
@@ -74,33 +98,47 @@ struct Upload {
     bytes: Zeroizing<Vec<u8>>,
 }
 
-#[derive(Serialize, Clone)]
-struct Check {
-    id: Uuid,
-    timestamp: u64,
-    result: &'static str,
-    #[serde(skip)]
-    next: Instant,
-}
-
 #[derive(Default)]
 pub struct Library {
+    edits: AtomicUsize,
+    saved: AtomicU64,
     router: Mutex<Weak<Router>>,
     upload: Mutex<Option<Upload>>,
-    updates: Mutex<HashMap<Uuid, Check>>,
+    updates: Mutex<Schedule>,
+    validators: Mutex<HashMap<Uuid, Validator>>,
     refresh: tokio::sync::Mutex<()>,
     downloads: Mutex<CancellationToken>,
     writes: Arc<Mutex<()>>,
     last_sweep: Mutex<Option<Instant>>,
 }
 
+struct Edit<'a>(&'a Library);
+impl Drop for Edit<'_> {
+    fn drop(&mut self) {
+        self.0.edits.fetch_sub(1, Ordering::Release);
+    }
+}
+
 impl Library {
+    /// Invalidate in-flight downloads before a permission-changing edit
+    /// starts. New automatic work must obtain the committed revision.
+    pub fn editing(&self) -> impl Drop + '_ {
+        self.edits.fetch_add(1, Ordering::AcqRel);
+        self.cancel_downloads();
+        Edit(self)
+    }
+
+    pub fn saved(&self, profile: &Profile) {
+        if let Some(plan) = profile.group_routing.as_deref() {
+            self.saved.fetch_max(plan.revision, Ordering::Release);
+        }
+    }
     /// Home's existing diagnostics surface is the only consumer. This never
     /// exposes a sibling's observed address to rule metadata or IPC status.
     pub fn home_exit(&self, account: Uuid) -> Option<usque_core::ExitInfo> {
         let router = self.router.lock().ok()?.upgrade()?;
         let state = router.lock();
-        if !state.admitted || state.stopped || state.account != account {
+        if !state.is_admitted() || state.account != account {
             return None;
         }
         let slot = state.slot(&usque_core::group_routing::Exit::Home)?;
@@ -167,7 +205,9 @@ impl Library {
             .unwrap_or_else(|e| e.into_inner())
             .clone_from(&Weak::new());
         self.upload.lock().unwrap_or_else(|e| e.into_inner()).take();
-        self.updates
+        self.saved.store(0, Ordering::Release);
+        *self.updates.lock().unwrap_or_else(|e| e.into_inner()) = Schedule::default();
+        self.validators
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -182,20 +222,16 @@ impl Library {
         let live = router.as_ref().and_then(|r| {
             let state = r.lock();
             (!state.stopped && state.account == profile.id)
-                .then(|| (state.admitted, state.plan.as_ref().map(|p| p.revision)))
+                .then(|| (state.is_admitted(), state.plan.as_ref().map(|p| p.revision)))
         });
         let statuses = router
             .filter(|_| live.is_some())
             .map(|r| r.statuses())
             .unwrap_or_default();
-        let updates: Vec<_> = self
-            .updates
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .cloned()
-            .collect();
-        json!({"groups":statuses,"admitted":live.is_some_and(|(admitted,_)|admitted),
+        let updates = self.update_status(profile);
+        let revision = profile.group_routing.as_ref().map(|p| p.revision);
+        json!({"schema":2,"groups":statuses,"saved_revision":revision,
+            "account_id":profile.id,"capabilities":["preview","dns","bundles","manual","shared_exits","import_text","conflicts","updates","diagnostics"],"admitted":live.is_some_and(|(admitted,_)|admitted),
             "revision":live.and_then(|(_,rev)|rev),"protected_updates":online,
             "checked":updates,"catalog":usque_geo::catalog::SERVICES,
             "catalog_version":usque_geo::catalog::INDEX.lines().next()})
@@ -237,28 +273,6 @@ impl Library {
         }
     }
 
-    fn record(&self, id: Uuid, result: &'static str, delay: Duration) {
-        let mut updates = self.updates.lock().unwrap_or_else(|e| e.into_inner());
-        if updates.len() >= usque_core::group_routing::MAX_BINDINGS
-            && !updates.contains_key(&id)
-            && let Some(earliest) = updates.values().min_by_key(|c| c.next).map(|c| c.id)
-        {
-            updates.remove(&earliest);
-        }
-        updates.insert(
-            id,
-            Check {
-                id,
-                timestamp: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-                result,
-                next: Instant::now() + delay,
-            },
-        );
-    }
-
     pub async fn command(
         &self,
         raw: &str,
@@ -275,6 +289,85 @@ impl Library {
         let store = RuleStore::new(&root);
         let epoch = self.epoch();
         match command {
+            Command::Transfer { id, group } => {
+                let rule = profile
+                    .routing
+                    .rules
+                    .iter()
+                    .find(|r| r.id == id)
+                    .ok_or(INVALID)?;
+                let target = Plan::transfer_target(rule, group).ok_or(INVALID)?;
+                // Android strips the top-level settings "target" from all
+                // subscription responses. Keep that privacy boundary intact.
+                Ok(json!({"rule":rule, "destination":target}))
+            }
+            Command::Recovery { approve } => {
+                let cfg = config.clone();
+                let account = profile.id;
+                let (receipt, plan) =
+                    tokio::task::spawn_blocking(move || cfg.routing_recovery_plan(account))
+                        .await
+                        .map_err(|_| UNAVAILABLE)?
+                        .map_err(|_| "MRS_RECOVERY_UNAVAILABLE")?;
+                if let Some(plan) = plan.as_deref() {
+                    for binding in plan.domains.iter().chain(&plan.ips) {
+                        if let Some(id) = binding.source.subscription() {
+                            let url = store
+                                .read_source(id, cipher.ok_or(UNAVAILABLE)?)
+                                .map_err(failure)?;
+                            if let Source::Https {
+                                geoip: Some(key), ..
+                            } = &binding.source
+                                && usque_core::group_routing::geoip_url(key).as_deref()
+                                    != Some(url.as_str())
+                            {
+                                return Err(INVALID);
+                            }
+                        }
+                    }
+                }
+                if let Some(expected) = approve {
+                    if expected != receipt || epoch.is_cancelled() {
+                        return Err(INVALID);
+                    }
+                    let cfg = config.clone();
+                    let writes = self.writes.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _guard = writes.lock().map_err(|_| UNAVAILABLE)?;
+                        if epoch.is_cancelled() {
+                            return Err(UNAVAILABLE);
+                        }
+                        cfg.stage_routing_recovery(account, &expected)
+                            .map_err(|_| "MRS_RECOVERY_UNAVAILABLE")
+                    })
+                    .await
+                    .map_err(|_| UNAVAILABLE)??;
+                    return Ok(json!({"prepared":true}));
+                }
+                Ok(json!({"schema":32,"plan":plan,"receipt":receipt}))
+            }
+            Command::Setup => {
+                let config = config.clone();
+                tokio::task::spawn_blocking(move||{
+                    let app=config.load_read_only_or_default().map_err(|_|UNAVAILABLE)?;
+                    Ok(json!({"version":2,"recommend_full":app.group_setup_pending && !app.network.group_routing.as_ref().is_some_and(|p|p.enabled),
+                        "backup_schema":config.routing_backup_schema().ok().flatten()}))
+                }).await.map_err(|_|UNAVAILABLE)?
+            }
+            Command::Convert { mode, text } => {
+                let text = Zeroizing::new(text);
+                tokio::task::spawn_blocking(move || {
+                    serde_json::to_value(usque_core::group_routing::convert_rules(mode, &text))
+                        .map_err(|_| INVALID)
+                })
+                .await
+                .map_err(|_| UNAVAILABLE)?
+            }
+            Command::Diagnostics { enabled } => self.trace(profile, enabled),
+            Command::Review { plan } => self.review(profile, &root, plan).await,
+            Command::BatchPreview { plan, queries } => {
+                review::preview(profile, root, Some(plan), queries).await
+            }
             Command::Migration => {
                 let config = config.clone();
                 let selected = profile.geo_direct_countries.clone();
@@ -285,32 +378,15 @@ impl Library {
                         .map_err(|_| UNAVAILABLE)?;
                 Ok(json!({"regions":codes}))
             }
-            Command::Status => Ok(self.status(
-                profile,
-                warp.is_some_and(|w| w.probe_generation().is_some()),
-            )),
+            Command::Status => {
+                self.load_status(&store);
+                Ok(self.status(
+                    profile,
+                    warp.is_some_and(|w| w.probe_generation().is_some()),
+                ))
+            }
             Command::Preview { host, ip, plan } => {
-                let mut draft = profile.clone();
-                if plan.is_some() {
-                    draft.group_routing = plan;
-                }
-                tokio::task::spawn_blocking(move || {
-                    let countries = draft
-                        .geo_direct_countries
-                        .iter()
-                        .map(|name| usque_geo::CountryCode::parse(name))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|_| INVALID)?;
-                    let policy = GeoDirectPolicy::load(&root, countries)
-                        .map_err(|_| UNAVAILABLE)?
-                        .with_custom_rules(&draft)
-                        .map_err(|_| "MRS_INVALID")?
-                        .with_frozen_ads(&root);
-                    let decision = policy.preview_groups(host.as_deref(), ip).ok_or(INVALID)?;
-                    Ok(json!({"decision":decision}))
-                })
-                .await
-                .map_err(|_| UNAVAILABLE)?
+                review::preview(profile, root, plan, vec![review::Query { host, ip }]).await
             }
             Command::Import {
                 ticket,
@@ -346,7 +422,6 @@ impl Library {
                     return Err(WAITING);
                 }
                 let subscription_id = store.store_source(&url, cipher).map_err(failure)?;
-                self.record(subscription_id, "downloaded", UPDATE_INTERVAL);
                 Ok(info(
                     Source::Https {
                         digest,
@@ -360,21 +435,10 @@ impl Library {
                 ))
             }
             Command::Refresh { id } => {
-                let _guard = self.refresh.try_lock().map_err(|_| "MRS_BUSY")?;
-                let plan = profile.group_routing.as_ref().ok_or(INVALID)?;
-                let (source, kind, count) = self.fetch(plan, id, &store, cipher, warp).await?;
-                Ok(info(source, kind, count))
+                self.interactive(profile, id, &store, Some((cipher, warp)))
+                    .await
             }
-            Command::Rollback { id } => {
-                let plan = profile.group_routing.as_ref().ok_or(INVALID)?;
-                let (mut source, kind) = binding(plan, id)?;
-                source.rollback().map_err(failure)?;
-                let Source::Https { digest, .. } = &source else {
-                    return Err(INVALID);
-                };
-                let count = store.verify(digest, kind).map_err(failure)?;
-                Ok(info(source, kind, count))
-            }
+            Command::Rollback { id } => self.interactive(profile, id, &store, None).await,
         }
     }
 
@@ -397,143 +461,6 @@ impl Library {
         .await
         .map_err(|_| UNAVAILABLE)?
     }
-
-    async fn fetch(
-        &self,
-        plan: &Plan,
-        id: Uuid,
-        store: &RuleStore,
-        cipher: Option<&dyn ProfileCipher>,
-        warp: Option<&InternalNetwork>,
-    ) -> Result<(Source, Kind, usize), &'static str> {
-        let (mut source, kind) = binding(plan, id)?;
-        let Source::Https {
-            subscription_id,
-            geoip,
-            ..
-        } = &source
-        else {
-            return Err(INVALID);
-        };
-        let key = *subscription_id;
-        let curated = geoip.as_deref().map(usque_core::group_routing::geoip_url);
-        let epoch = self.epoch();
-        let result = async {
-            let url = store
-                .read_source(key, cipher.ok_or(UNAVAILABLE)?)
-                .map_err(failure)?;
-            if let Some(expected) = curated
-                && expected.as_deref() != Some(url.as_str())
-            {
-                return Err(INVALID);
-            }
-            let bytes = download(warp, &url, &epoch).await?;
-            let (digest, _, count) = self.stage(store.clone(), bytes, Some(kind), &epoch).await?;
-            let changed = source.update_to(digest).map_err(failure)?;
-            let Source::Https { digest, .. } = &source else {
-                return Err(INVALID);
-            };
-            let count = if changed {
-                count
-            } else {
-                store.verify(digest, kind).map_err(failure)?
-            };
-            Ok((source, kind, count, changed))
-        }
-        .await;
-        let _guard = self.writes.lock().map_err(|_| UNAVAILABLE)?;
-        if epoch.is_cancelled() {
-            return Err(WAITING);
-        }
-        match result {
-            Ok((source, kind, count, changed)) => {
-                self.record(
-                    key,
-                    if changed { "downloaded" } else { "current" },
-                    if changed {
-                        RETRY_INTERVAL
-                    } else {
-                        UPDATE_INTERVAL
-                    },
-                );
-                Ok((source, kind, count))
-            }
-            Err(reason) => {
-                self.record(key, reason, RETRY_INTERVAL);
-                Err(reason)
-            }
-        }
-    }
-
-    /// At most one source per tick. The caller must commit through the normal
-    /// revision-checked settings transaction, including runtime publication.
-    pub async fn due(
-        &self,
-        profile: &Profile,
-        root: &Path,
-        cipher: &dyn ProfileCipher,
-        warp: &InternalNetwork,
-    ) -> Option<Box<Plan>> {
-        let _guard = self.refresh.try_lock().ok()?;
-        let current = profile.group_routing.as_ref()?;
-        let id = {
-            let checks = self.updates.lock().ok()?;
-            current.domains.iter().chain(&current.ips).find_map(|b| {
-                let Source::Https {
-                    subscription_id, ..
-                } = &b.source
-                else {
-                    return None;
-                };
-                checks
-                    .get(subscription_id)
-                    .is_none_or(|c| c.next <= Instant::now())
-                    .then_some(b.id)
-            })?
-        };
-        let (next, _, _) = self
-            .fetch(current, id, &RuleStore::new(root), Some(cipher), Some(warp))
-            .await
-            .ok()?;
-        let mut plan = current.clone();
-        let binding = plan
-            .domains
-            .iter_mut()
-            .chain(&mut plan.ips)
-            .find(|b| b.id == id)?;
-        if next == binding.source {
-            return None;
-        }
-        binding.source = next;
-        plan.revision = Plan::next_revision(Some(current)).ok()?;
-        Some(plan)
-    }
-}
-
-fn binding(plan: &Plan, id: Uuid) -> Result<(Source, Kind), &'static str> {
-    [(&plan.domains, Kind::Domain), (&plan.ips, Kind::IpCidr)]
-        .into_iter()
-        .find_map(|(list, kind)| {
-            list.iter()
-                .find(|b| b.id == id)
-                .map(|b| (b.source.clone(), kind))
-        })
-        .ok_or(INVALID)
-}
-
-async fn download(
-    warp: Option<&InternalNetwork>,
-    url: &str,
-    epoch: &CancellationToken,
-) -> Result<Zeroizing<Vec<u8>>, &'static str> {
-    let network = warp.ok_or(WAITING)?;
-    let token = epoch.child_token();
-    let _guard = token.clone().drop_guard();
-    let response = network
-        .fetch_mrs(url, &token)
-        .await
-        .map_err(|_| "MRS_DOWNLOAD_FAILED")?;
-    Ok(Zeroizing::new(response))
 }
 
 fn info(source: Source, kind: Kind, count: usize) -> Value {

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,11 +8,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/models/app_models.dart';
 import 'package:usque/screens/group_routing_screen.dart';
+import 'package:usque/screens/home_screen.dart';
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
+import 'package:usque/widgets/tv_input_scope.dart';
 
 import 'ui_workflow_test.dart' show WorkflowEngine, workflowHost;
+
+part 'group_routing_extensions.dart';
 
 const _caps = EngineCapabilities(
   tlsFingerprints: TlsFingerprint.values,
@@ -58,7 +64,13 @@ class _Engine extends WorkflowEngine
   String? udpState;
   String? observedCountry;
   bool? admitted;
+  Completer<Map<String, Object?>>? heldStatus;
   final checks = <Map<String, Object?>>[];
+  final traceEvents = <Map<String, Object?>>[];
+  bool extended = false;
+  bool newInstall = false;
+  bool canRecover = false;
+  bool blocked = false;
   @override
   Future<String> beginControlOperation() async {
     final key = 'token-${++count}';
@@ -95,6 +107,51 @@ class _Engine extends WorkflowEngine
   ) async {
     operations.add(command);
     switch (command['op']) {
+      case 'setup':
+        return {
+          'version': 2,
+          'recommend_full': newInstall,
+          if (canRecover) 'backup_schema': 32,
+        };
+      case 'transfer':
+        final rule = storedProfiles.first.routing.rules.firstWhere(
+          (r) => r.id == command['id'],
+        );
+        return {
+          'rule': rule.toMap(),
+          'destination': GroupTarget(
+            id: '27f46f5c-1722-4d0d-8a5e-4931b85b4648',
+            group: command['group'] as String,
+            kind: TargetType.suffix,
+            value: rule.target,
+          ).toMap(),
+        };
+      case 'recovery':
+        if (command['approve'] == 'checked') return {'prepared': true};
+        return {'schema': 32, 'receipt': 'checked', 'plan': _plan.toMap()};
+      case 'review':
+        return {
+          'revision': storedProfiles.first.groupRouting?.revision ?? 0,
+          'stale': false,
+          'blocked': blocked,
+          'affected': 1,
+          'conflicts': {
+            'overlaps': <Object?>[],
+            'pools': {'contributors': <Object?>[]},
+          },
+        };
+      case 'convert':
+        final valid = command['text'] == 'example.org';
+        return {
+          'ready': valid,
+          'issues': [
+            if (!valid) {'line': 2, 'code': 'process'},
+          ],
+          'errors': valid ? 0 : 1,
+          'rows': [
+            {'line': 1, 'kind': 'exact', 'value': 'example.org'},
+          ],
+        };
       case 'migration':
         return {
           'regions': ['PT', 'JP', 'ST'],
@@ -105,9 +162,25 @@ class _Engine extends WorkflowEngine
       case 'release':
         prepared = false;
         return {'prepared': false};
+      case 'diagnostics':
+        return {
+          'total': traceEvents.length,
+          'refused': traceEvents.where((e) => e['refused'] != null).length,
+          'remaining': 30,
+          'events': traceEvents,
+        };
       case 'status':
+        if (heldStatus case final response?) {
+          heldStatus = null;
+          return response.future;
+        }
         final plan = storedProfiles.first.groupRouting;
         return {
+          if (extended) ...{
+            'schema': 2,
+            'saved_revision': plan?.revision ?? 0,
+            'protected_updates': true,
+          },
           'revision': plan?.revision,
           'checked': checks,
           'admitted': admitted ?? current.isConnected,
@@ -179,11 +252,41 @@ Future<AppController> _start(WidgetTester t, _Engine engine) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  _extensionTests();
   const channel = 'io.github.georgexie2333.usque/engine';
   const codec = StandardMethodCodec();
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   tearDown(() => messenger.setMockMessageHandler(channel, null));
+  testWidgets(
+    'stacked desktop shows prepared exits below the connection controls without scrolling',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(688, 560));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final app = await _start(
+        t,
+        _Engine(_plan.copyWith(preconnect: true))..stage = 'ready',
+      );
+      await t.pumpWidget(workflowHost(app, home: HomeScreen(controller: app)));
+      await t.pumpAndSettle();
+      final shortcut = find.byKey(const ValueKey('group-home'));
+      expect(shortcut.hitTestable(), findsOneWidget);
+      expect(t.getBottomRight(shortcut).dy, lessThanOrEqualTo(560));
+      expect(
+        find.textContaining(app.strings.get('gr_prepared')),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      expect(await app.saveGroups(_plan.copyWith(preconnect: false)), isTrue);
+      await t.pumpAndSettle();
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.linux,
+      TargetPlatform.windows,
+    }),
+  );
+
   test('desktop codec agrees with the Go grouped routing wire fixture', () {
     const control = ControlCodec();
     final req = control.buildRequestFrame(
@@ -430,6 +533,51 @@ void main() {
       expect(engine.operations.where((e) => e['op'] == 'prepare'), isEmpty);
       await t.pumpWidget(const SizedBox.shrink());
     },
+  );
+
+  testWidgets(
+    'Home refreshes group admission on connection and ignores the previous read',
+    (t) async {
+      final engine = _Engine(_plan);
+      final app = await _start(t, engine);
+      engine.current = const EngineSnapshot(
+        phase: ConnectionPhase.connectingH2,
+      );
+      await app.refreshSnapshot();
+      final old = Completer<Map<String, Object?>>();
+      engine.heldStatus = old;
+      await t.pumpWidget(
+        workflowHost(
+          app,
+          home: Scaffold(body: GroupRoutingShortcut(controller: app)),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(engine.heldStatus, isNull);
+
+      engine.stage = 'ready';
+      engine.current = const EngineSnapshot(phase: ConnectionPhase.connected);
+      await app.refreshSnapshot();
+      expect(app.snapshot.isConnected, isTrue);
+      await t.pump();
+      await t.pumpAndSettle();
+      expect(find.textContaining('1/1 · Ready'), findsOneWidget);
+
+      old.complete({'revision': _plan.revision, 'admitted': false});
+      await t.pumpAndSettle();
+      expect(find.textContaining('1/1 · Ready'), findsOneWidget);
+      int reads() =>
+          engine.operations.where((op) => op['op'] == 'status').length;
+      final before = reads();
+      await t.pump(const Duration(seconds: 4));
+      await t.pumpAndSettle();
+      expect(reads(), before + 1);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.linux,
+      TargetPlatform.windows,
+    }),
   );
 
   testWidgets(

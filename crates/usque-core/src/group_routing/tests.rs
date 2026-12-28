@@ -1,4 +1,5 @@
 use super::*;
+mod extensions;
 
 fn group(country: &str) -> Group {
     Group {

@@ -18,8 +18,7 @@ use crate::geo_direct::GeoDirectPolicy;
 const MAX_ENTRIES: usize = 8192;
 pub(super) const TTL: u32 = HINT_TTL;
 const RETIRE: Duration = Duration::from_secs(HINT_GRACE);
-const V4: u32 = u32::from_be_bytes([198, 18, 128, 0]);
-const V6: u128 = 0x2001_0002_0000_7573_7175_6500_0000_0000;
+use usque_core::group_routing::{POOL_V4 as V4, POOL_V6 as V6};
 
 pub(super) fn reserved(addr: IpAddr) -> bool {
     alias_index(addr).is_some()
@@ -78,6 +77,11 @@ impl Mappings {
 
     pub(super) fn revalidate(&mut self, policy: &GeoDirectPolicy, before: &Plan, after: &Plan) {
         let now = Instant::now();
+        let dns_changed = before.dns != after.dns
+            || before.real_ip_domains != after.real_ip_domains
+            || before.extras().dns_rules != after.extras().dns_rules
+            || before.extras().filters != after.extras().filters
+            || before.extras().service_dns != after.extras().service_dns;
         self.hints.retain(|_, hint| hint.until + RETIRE > now);
         for (&ip, hint) in &mut self.hints {
             if hint.ambiguous || hint.until <= now {
@@ -88,8 +92,20 @@ impl Mappings {
                     return false;
                 };
                 let choice = policy.group_choice(&target);
+                // A formerly real response must not fall through to Home
+                // after a switch back to synthetic DNS.
+                if (dns_changed || choice.matched != hint.choice.matched)
+                    && let Some(rules) = &policy.routing_snapshot().groups
+                    && let Some(query) = Target::dns(name)
+                    && policy
+                        .group_dns_preference(rules, name, policy.group_choice(&query))
+                        .answer
+                        == usque_core::group_routing::Answer::Fake
+                {
+                    return false;
+                }
                 choice.action == hint.choice.action
-                    && choice.group() == hint.choice.group()
+                    && choice.owner() == hint.choice.owner()
                     && (choice.action != Action::Group
                         || before.group(choice.group()).map(|g| &g.primary)
                             == after.group(choice.group()).map(|g| &g.primary))
@@ -146,7 +162,19 @@ impl Mappings {
                 .is_some_and(|s| s.ip_matches(ip).next().is_some())
     }
 
+    #[cfg(test)]
     pub(super) fn remember(&mut self, host: &str, ip: IpAddr, choice: Choice) -> bool {
+        self.remember_ttl(host, ip, choice, TTL)
+    }
+
+    pub(super) fn remember_ttl(
+        &mut self,
+        host: &str,
+        ip: IpAddr,
+        choice: Choice,
+        ttl: u32,
+    ) -> bool {
+        let lifetime = Duration::from_secs(u64::from(ttl.min(TTL)));
         let ip = ip.to_canonical();
         if reserved(ip) {
             return false;
@@ -162,7 +190,7 @@ impl Mappings {
             && hint.until + RETIRE > now
         {
             let differs =
-                hint.choice.action != choice.action || hint.choice.group() != choice.group();
+                hint.choice.action != choice.action || hint.choice.owner() != choice.owner();
             let shared = hint.host != host || !hint.others.is_empty() || hint.overflow;
             if hint.ambiguous || (shared && differs) {
                 // Do not let repeated queries keep extending a conflict.
@@ -177,7 +205,7 @@ impl Mappings {
                 }
             }
             hint.choice = choice;
-            hint.until = now + Duration::from_secs(u64::from(TTL));
+            hint.until = now + lifetime;
             return true;
         }
         self.hints.insert(
@@ -187,7 +215,7 @@ impl Mappings {
                 others: Vec::new(),
                 overflow: false,
                 choice,
-                until: now + Duration::from_secs(u64::from(TTL)),
+                until: now + lifetime,
                 ambiguous: false,
             },
         );
@@ -232,7 +260,7 @@ impl Router {
         for refill in [true, false] {
             {
                 let mut state = self.lock();
-                if state.stopped || !state.admitted {
+                if !state.is_admitted() {
                     return Err(Stage::Blocked);
                 }
                 let maps = &mut state.mappings;
@@ -254,7 +282,7 @@ impl Router {
                 {
                     let state = router.lock();
                     // A cancelled waiter may have left an in-progress refill.
-                    if state.stopped || !state.admitted {
+                    if !state.is_admitted() {
                         return Err(Stage::Blocked);
                     }
                     if !state.mappings.available.is_empty() {
@@ -385,5 +413,31 @@ mod tests {
             }
         ));
         assert!(maps.target(ip, &p).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn short_and_normal_ttls_expire_before_the_retirement_grace() {
+        let p = GeoDirectPolicy::disabled();
+        let choice = Choice {
+            action: Action::Home,
+            matched: None,
+            reason: "default",
+        };
+        for (ttl, lifetime) in [(3u32, 3), (300, 30)] {
+            let mut maps = Mappings::new(&Profile::default());
+            let ip = "203.0.113.8".parse().unwrap();
+            assert!(maps.remember_ttl("short.test", ip, choice, ttl));
+            tokio::time::advance(Duration::from_secs(lifetime - 1)).await;
+            assert_eq!(
+                maps.target(ip, &p).unwrap().host.as_deref(),
+                Some("short.test")
+            );
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(maps.target(ip, &p).is_none());
+            tokio::time::advance(Duration::from_secs(179)).await;
+            assert!(maps.target(ip, &p).is_none());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(maps.target(ip, &p).unwrap().host, None);
+        }
     }
 }

@@ -193,6 +193,25 @@ restart requires verified Resume and revocation of old permits before admitting
 new ones. Release and recovery clear both socket marks and Agent device bindings;
 uncertain cleanup retains the descriptor and retires the mark until recovery.
 
+With **Prepare exits at startup** enabled, the Engine can establish WARP
+sessions without configuring a TUN or opening proxy listeners. At Connect,
+only a clean Agent transaction can take over a matching preparation. It must
+confirm the expected physical generation and issue a live, exact grant for
+each carrier socket. The Engine keeps an owned duplicate during authorization.
+A dormant QUIC carrier pauses physical writes before firewall setup. This
+keeps keepalives from hitting the temporary block. Writes resume only after
+the entire socket batch has been authorized. A cancelled transfer leaves
+the original sockets blocked for the rest of their lifetime.
+A rejected batch releases its grants and starts fresh. The prepared groups
+stay closed to user traffic until the Agent commits and the Engine activates
+the session.
+
+Linux can select the new TUN's IPv6 address as a source before the Agent
+commits. The standby observer checks the specific operation's interface
+name, alias and TUN identity. It tracks the other IPv6 addresses and routes
+and requires the original physical source to remain present. The Agent's
+own routing checks and socket authorizations still apply.
+
 While a Linux TUN session holds its nftables guard, the host's output policy
 allows only loopback, the Usque interface, Agent-authorized Engine sockets,
 link-local neighbor discovery, configured direct exclusions and DHCP renewal.
@@ -252,6 +271,11 @@ a `Linux Agent connection rejected` warning. It contains the stage, a fixed
 paths, process identifiers, environment values or mapping names.
 
 Linux network recovery has its own protected journal under `/var/lib/usque`.
+If the Engine detects an unexpected loss of the Agent, it suspends grouped
+traffic, ends the group's open flows and pauses access to its update network.
+The TUN and firewall can remain in place. An authenticated resume and a new
+physical snapshot allow fresh requests through eligible exits. A late resume
+cannot reopen a session that has already stopped.
 The service also appends `agent-panic-v1.jsonl` there when it panics: the Agent
 version, thread label and sanitized source location only (at most 16 KiB, never
 the panic message). journald keeps the full standard-error report.
@@ -276,6 +300,22 @@ busy package managers and cancelled authorization preserve retryable input.
 Version/protocol mismatches refuse to start a mismatched privileged session.
 A signed release may advance the Agent protocol, so the installed helper still
 verifies and installs it. A manifest with an older protocol is refused.
+
+**Before upgrading or removing a deb or rpm**, save any routing drafts and
+quit Usque in every desktop session. Expect VPN and proxy connections to
+close. The package checks the installed GUI and Engine executables, asks
+their processes to exit and waits up to 20 seconds before proceeding.
+On Debian, the [previous package's removal hook runs first](https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#details-of-unpack-phase-of-installation-or-upgrade).
+Older packages can restore normal system routing while their old window
+still displays a connected status. Pause sensitive traffic until you reopen
+the upgraded app and confirm the VPN and group exits are ready. If the
+package reports a running client, close it and retry the package operation.
+
+升级或卸载 deb、rpm 前，请先保存分流草稿，在各个桌面会话中退出 Usque。
+操作期间 VPN 和代理连接会中断。安装包会核对程序文件，请求已安装的界面和引擎
+退出，最多等待 20 秒。Debian 会先执行旧包的移除脚本，旧窗口可能仍显示已连接，
+此时系统已经恢复原来的网络路由。请暂停敏感流量，升级后重新打开应用，确认 VPN
+和所需分组出口就绪后再继续。若安装包提示程序仍在运行，请将其关闭后重试。
 
 Remove deb/rpm through the package manager. AppImage service removal uses the
 installed maintenance helper's `--remove-service` operation after administrator

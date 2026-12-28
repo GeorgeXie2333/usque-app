@@ -156,8 +156,11 @@ impl PathSocket {
                 "path socket identity does not match its prepared lease",
             ));
         }
+        let io = UdpBatchIo::with_receive_pool(socket, quality, receive_pool)?.with_relay(relay);
+        #[cfg(target_os = "linux")]
+        let io = io.with_standby(egress_lease.standby_writes());
         let io_lease = Arc::new(PathIoLease {
-            io: UdpBatchIo::with_receive_pool(socket, quality, receive_pool)?.with_relay(relay),
+            io,
             _egress_lease: egress_lease,
         });
         let (sender, receiver) = mpsc::channel(PATH_RECEIVE_CHANNEL_CAPACITY);

@@ -837,6 +837,17 @@ impl InternalNetwork {
         cancel: &CancellationToken,
         purpose: HttpsPurpose,
     ) -> Result<InternalResponse, InternalHttpError> {
+        self.exchange_validated(options, cancel, purpose, None)
+            .await
+    }
+
+    async fn exchange_validated(
+        &self,
+        options: InternalRequest<'_>,
+        cancel: &CancellationToken,
+        purpose: HttpsPurpose,
+        etag: Option<&mut Option<String>>,
+    ) -> Result<InternalResponse, InternalHttpError> {
         let InternalRequest {
             url,
             method,
@@ -983,6 +994,23 @@ impl InternalNetwork {
                 "Internal HTTPS timing"
             );
             let status = response.status().as_u16();
+            if let Some(tag) = etag {
+                *tag = response
+                    .headers()
+                    .get(http::header::ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|value| {
+                        let token = value.strip_prefix("W/").unwrap_or(value);
+                        token.len() <= 256
+                            && token.len() >= 2
+                            && token.starts_with('"')
+                            && token.ends_with('"')
+                            && token[1..token.len() - 1]
+                                .bytes()
+                                .all(|b| b.is_ascii_graphic() && b != b'"')
+                    })
+                    .map(str::to_owned);
+            }
             let last_modified = response
                 .headers()
                 .get(http::header::LAST_MODIFIED)
@@ -1059,23 +1087,40 @@ impl InternalNetwork {
         &self,
         url: &str,
         cancel: &CancellationToken,
-    ) -> Result<Vec<u8>, SubscriptionFetchError> {
+        tag: Option<&str>,
+        modified: Option<&str>,
+    ) -> Result<(InternalResponse, Option<String>), InternalHttpError> {
         let epoch = self
             .probe_generation()
-            .ok_or(SubscriptionFetchError::Cancelled)?;
-        let bytes = self
-            .fetch_protected(
-                url,
-                usque_geo::mrs::MAX_FILE_BYTES,
-                0,
-                std::time::Duration::from_secs(45),
-                cancel,
-            )
-            .await?;
-        if self.probe_generation() != Some(epoch) {
-            return Err(SubscriptionFetchError::Cancelled);
+            .ok_or(InternalHttpError::Cancelled)?;
+        let url = usque_core::endpoint_subscriptions::validate_subscription_url(url)
+            .map_err(|_| InternalHttpError::Protocol)?;
+        let mut headers = Vec::new();
+        if let Some(value) = tag {
+            headers.push(("if-none-match", value));
         }
-        Ok(bytes)
+        if let Some(value) = modified {
+            headers.push(("if-modified-since", value));
+        }
+        let mut etag = None;
+        let request = InternalRequest {
+            url: &url,
+            method: http::Method::GET,
+            headers,
+            body: Bytes::new(),
+            limit: usque_geo::mrs::MAX_FILE_BYTES,
+            ipv6: None,
+        };
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(45),
+            self.exchange_validated(request, cancel, HttpsPurpose::Subscription, Some(&mut etag)),
+        )
+        .await
+        .map_err(|_| InternalHttpError::Timeout)??;
+        if self.probe_generation() != Some(epoch) {
+            return Err(InternalHttpError::Cancelled);
+        }
+        Ok((response, etag))
     }
 
     async fn fetch_protected(

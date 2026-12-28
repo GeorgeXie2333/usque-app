@@ -146,6 +146,80 @@ async fn http_connect_and_socks_tcp_share_one_exit_but_switch_independently() {
 }
 
 #[tokio::test]
+async fn platform_lease_loss_revokes_only_the_original_grouped_session() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut runtime, _packets) = memory_warp().await;
+        let profile = grouped();
+        let (p, services, mut exits) = fixture(&runtime, &profile);
+        let router = p.group_router.as_ref().unwrap();
+        let revoke = GroupRevocation::for_policy(&p);
+        let late = GroupRevocation::for_policy(&p);
+        let addr = target("chatgpt.com", "8.8.8.8");
+        let udp = router.lease(&p, addr.clone(), false, true).unwrap();
+        let dns = router.lease(&p, addr.clone(), true, false).unwrap();
+        let mut http =
+            HttpProxyFrontend::activate_services(&profile, services, listener().await).unwrap();
+        let mut chat = TcpStream::connect(http.listeners()[0]).await.unwrap();
+        // Use the fixture's remembered address. The in-memory exit has no
+        // external DNS server and cannot resolve a fresh hostname.
+        let connect = b"CONNECT 8.8.8.8:443 HTTP/1.1\r\nHost: 8.8.8.8:443\r\n\r\n";
+        chat.write_all(connect).await.unwrap();
+        assert!(headers(&mut chat).await.starts_with("HTTP/1.1 200"));
+        let mut peer = exits.recv().await.unwrap();
+        assert!(udp.current() && dns.current());
+        revoke.revoke();
+        assert!(!udp.current() && !dns.current());
+        assert!(udp.cancel.is_cancelled() && dns.cancel.is_cancelled());
+        assert!(router.lease(&p, addr.clone(), false, false).is_err());
+        assert!(chat.read_u8().await.is_err());
+        assert!(peer.read_u8().await.is_err());
+        let mut refused = TcpStream::connect(http.listeners()[0]).await.unwrap();
+        refused.write_all(connect).await.unwrap();
+        assert!(headers(&mut refused).await.starts_with("HTTP/1.1 403"));
+        assert!(exits.try_recv().is_err());
+        let (next, _, _next_exits) = fixture(&runtime, &profile);
+        late.revoke();
+        let successor = next.group_router.as_ref().unwrap();
+        assert!(successor.lease(&next, addr, false, false).is_ok());
+        drop((chat, refused));
+        http.shutdown().await;
+        runtime.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_recovery_cancels_existing_leases_and_admits_only_fresh_flows_on_resume() {
+    let (mut runtime, _packets) = memory_warp().await;
+    let profile = grouped();
+    let (p, _services, _exits) = fixture(&runtime, &profile);
+    let router = p.group_router.as_ref().unwrap();
+    let monitor = GroupRevocation::for_policy(&p);
+    let addr = target("chatgpt.com", "8.8.8.8");
+    let leases = [(false, false), (false, true), (true, false)]
+        .map(|(dns, udp)| router.lease(&p, addr.clone(), dns, udp).unwrap());
+    assert!(leases.iter().all(Lease::current));
+    monitor.linux_recovery(true);
+    assert!(
+        leases
+            .iter()
+            .all(|lease| !lease.current() && lease.cancel.is_cancelled())
+    );
+    assert!(router.statuses().is_empty());
+    assert!(router.lease(&p, addr.clone(), false, false).is_err());
+    monitor.linux_recovery(false);
+    assert!(router.lease(&p, addr.clone(), false, false).is_ok());
+    assert!(leases.iter().all(|lease| !lease.current()));
+    monitor.linux_recovery(true);
+    GroupRevocation::for_policy(&p).revoke();
+    monitor.linux_recovery(false);
+    assert!(router.lease(&p, addr, false, false).is_err());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn http_forward_releases_the_group_lease_after_the_response_body() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (mut runtime, _packets) = memory_warp().await;

@@ -498,6 +498,15 @@ def record(root: Path, version: str, architecture: str, package_format: str) -> 
     return engine_sha256
 
 
+# dpkg invokes the old prerm before the new preinst. Keep both guards so an
+# older client cannot retain a stale VPN status or proxy across replacement.
+STOP_CLIENTS = (
+    "  /usr/bin/python3 -I -S - <<'USQUE_CLIENTS'\n"
+    + Path(__file__).with_name("linux_package_clients.py").read_text(encoding="utf-8")
+    + "\nstop_installed_clients()\nUSQUE_CLIENTS"
+)
+
+
 def preinstall(package_format: str, version: str = "0.0.0", architecture: str = "amd64") -> str:
     # Exact fixed-format record check before dpkg/rpm may overwrite shared paths.
     release_version(version)
@@ -536,6 +545,7 @@ installed_version = release_version(d["version"])
 if "{version}" != "0.0.0" and installed_version > release_version("{version}"):
     raise SystemExit("Usque version rollback is not supported")
 PY
+{STOP_CLIENTS}
   /usr/lib/usque/usque-update --prepare-remove
 elif [ -e /usr/lib/usque/usque-agent ]; then
   echo 'Unrecognized Usque installation; refusing to overwrite it.' >&2
@@ -557,10 +567,11 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 systemctl daemon-reload
 """
-PREREMOVE = """#!/bin/sh
+PREREMOVE = f"""#!/bin/sh
 set -eu
 if [ -x /usr/lib/usque/usque-update ]; then
-  case "${1:-}" in
+{STOP_CLIENTS}
+  case "${{1:-}}" in
     remove|0) /usr/lib/usque/usque-update --prepare-remove --disable-service ;;
     *) /usr/lib/usque/usque-update --prepare-remove ;;
   esac

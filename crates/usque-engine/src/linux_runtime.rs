@@ -14,7 +14,7 @@ use usque_core::{Profile, chain_exit::store::ProfileCipher};
 use usque_ipc::agent_v1;
 use usque_transport::{
     DataPlaneRuntime, EndpointPinRefresher, GeoDirectPolicy, MasqueTlsIdentity, RuntimeHealth,
-    SocketProtector, TransportError, TunPacketIo,
+    SocketProtector, TransportError, TunPacketIo, group_routing::PreparedExits,
 };
 use uuid::Uuid;
 
@@ -220,6 +220,19 @@ impl Drop for StartupGuard {
         }
     }
 }
+fn can_adopt_standby(
+    profile: &Profile,
+    state: &agent_v1::AgentState,
+    generation: Option<u64>,
+) -> bool {
+    profile.frontends.tunnel
+        && profile.endpoint.preset_region.is_none()
+        && profile.subscription_endpoint.is_none()
+        && state.phase == agent_v1::AgentPhase::Clean as i32
+        && state.operation_id.is_empty()
+        && generation.is_some_and(|id| state.journal_generation.checked_add(1) == Some(id))
+}
+
 impl LinuxVpnRuntime {
     pub fn startup_failure(&self) -> Option<crate::connection_evidence::StartupFailureEvidence> {
         self.startup_failure.clone()
@@ -247,6 +260,7 @@ impl LinuxVpnRuntime {
         gate: usque_transport::VpnGateStart,
         cipher: Arc<dyn ProfileCipher>,
         attempt: StartupAttempt,
+        standby: Option<PreparedExits>,
     ) -> io::Result<Self> {
         let cancellation = gate.cancellation.clone();
         let deadline = (!gate.continuous).then(|| {
@@ -265,7 +279,9 @@ impl LinuxVpnRuntime {
             &cancellation,
             deadline,
             attempt.rollbacks.clone(),
-            Self::start_inner(profile, identity, refresher, policy, gate, cipher, attempt),
+            Self::start_inner(
+                profile, identity, refresher, policy, gate, cipher, attempt, standby,
+            ),
         )
         .await
     }
@@ -282,8 +298,9 @@ impl LinuxVpnRuntime {
         gate: usque_transport::VpnGateStart,
         cipher: Arc<dyn ProfileCipher>,
         attempt: StartupAttempt,
+        mut standby: Option<PreparedExits>,
     ) -> io::Result<Self> {
-        let telemetry = attempt.telemetry;
+        let mut telemetry = attempt.telemetry;
         let agent = LinuxAgentClient::connect().await.map_err(|e| {
             usque_ipc::linux_failure::wrap(agent_v1::LinuxFailureStage::AgentConnect, e)
         })?;
@@ -294,6 +311,19 @@ impl LinuxVpnRuntime {
             usque_ipc::linux_failure::wrap(agent_v1::LinuxFailureStage::Preflight, e)
         })?;
         let state = agent.state().await?;
+        // A recovery or a new hostname grant cannot inherit an earlier
+        // connection. Never translate generations between transactions.
+        if let Some(ticket) = standby.as_ref()
+            && (!can_adopt_standby(profile, &state, ticket.standby_generation())
+                || !ticket.matches(profile, &identity))
+            && let Some(old) = standby.take()
+        {
+            tracing::info!(
+                stage = "preflight",
+                "Linux VPN rebuilding prepared connections"
+            );
+            old.retire().await;
+        }
         if state.phase != agent_v1::AgentPhase::Clean as i32 {
             if state.operation_id.is_empty() {
                 return Err(error("Linux Agent recovery state is incomplete"));
@@ -330,6 +360,9 @@ impl LinuxVpnRuntime {
             ))
         })?;
         let mut plan = desktop_tunnel_plan::tunnel_plan(profile, &identity, &registration, true);
+        if let Some(ticket) = standby.as_mut() {
+            ticket.pause_linux_standby_writes().await;
+        }
         let operation = attempt.operation;
         let mut startup = StartupGuard {
             agent: agent.clone(),
@@ -347,17 +380,58 @@ impl LinuxVpnRuntime {
         let cancel = CancellationToken::new();
         let (failure_tx, failure) = watch::channel(None);
         let monitor = protector.monitor(cancel.clone(), failure_tx.clone());
-        let mut tunnel = match Box::pin(DataPlaneRuntime::start_with_vpngate_and_telemetry(
-            profile,
-            identity,
-            protector.clone(),
-            Some(refresher),
-            policy,
-            gate,
-            telemetry.clone(),
-        ))
-        .await
-        {
+        let startup_transport = async {
+            if let Some(ticket) = standby {
+                if !ticket.matches(profile, &identity) {
+                    tracing::info!(
+                        stage = "network",
+                        "Linux VPN rebuilding prepared connections"
+                    );
+                    ticket.retire().await;
+                } else if let Err(reason) = ticket
+                    .adopt_vpn_authority(protector.clone(), &gate.cancellation)
+                    .await
+                {
+                    let stage = match reason {
+                        TransportError::ConnectTimeout => "timeout",
+                        TransportError::UnderlyingNetworkChanged => "network",
+                        _ if !ticket.viable() => "network",
+                        _ if ticket.standby_generation() != protector.network_generation() => {
+                            "generation"
+                        }
+                        _ => "authorization",
+                    };
+                    tracing::info!(stage, "Linux VPN rebuilding prepared connections");
+                    ticket.retire().await;
+                } else {
+                    let timeline = ticket.telemetry();
+                    if let Ok(runtime) = Box::pin(ticket.activate(profile, &identity, &gate)).await
+                    {
+                        telemetry = timeline;
+                        tracing::info!("Linux VPN adopted authorized group sockets");
+                        return Ok(runtime);
+                    }
+                    tracing::info!(
+                        stage = "activation",
+                        "Linux VPN rebuilding prepared connections"
+                    );
+                }
+            }
+            if gate.cancellation.is_cancelled() {
+                return Err(TransportError::TunnelClosed);
+            }
+            Box::pin(DataPlaneRuntime::start_with_vpngate_and_telemetry(
+                profile,
+                identity,
+                protector.clone(),
+                Some(refresher),
+                policy,
+                gate,
+                telemetry.clone(),
+            ))
+            .await
+        };
+        let mut tunnel = match Box::pin(startup_transport).await {
             Ok(runtime) => runtime,
             Err(error_value) => {
                 cancel.cancel();
@@ -365,6 +439,7 @@ impl LinuxVpnRuntime {
                 return Err(io::Error::other(error_value));
             }
         };
+        protector.bind_groups(tunnel.group_revocation());
         let prepared = async {
             if plan.defer_network_configuration {
                 apply_final_network(&mut plan, &tunnel.network_parameters());
@@ -496,6 +571,9 @@ impl LinuxVpnRuntime {
         usque_transport::InternalNetwork,
         usque_transport::InternalNetwork,
     )> {
+        if self.protector.resuming() {
+            return None;
+        }
         Some((
             self.tunnel.internal_network(),
             self.tunnel.warp_internal_network(),
@@ -781,6 +859,7 @@ impl LinuxVpnRuntime {
         ))
         .await
         .map_err(io::Error::other)?;
+        self.protector.bind_groups(tunnel.group_revocation());
         let activation = async {
             if plan.defer_network_configuration {
                 apply_final_network(&mut plan, &tunnel.network_parameters());
@@ -1020,6 +1099,33 @@ fn spawn_packet_pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standby_requires_an_unchanged_clean_linux_transaction() {
+        let mut profile = Profile::default();
+        profile.frontends.tunnel = true;
+        let mut state = agent_v1::AgentState {
+            phase: agent_v1::AgentPhase::Clean as i32,
+            journal_generation: 32,
+            ..Default::default()
+        };
+        assert!(can_adopt_standby(&profile, &state, Some(33)));
+        for stale in [None, Some(0), Some(32), Some(34)] {
+            assert!(!can_adopt_standby(&profile, &state, stale));
+        }
+        state.phase = agent_v1::AgentPhase::Active as i32;
+        assert!(!can_adopt_standby(&profile, &state, Some(33)));
+        state.phase = agent_v1::AgentPhase::Clean as i32;
+        state.operation_id = Uuid::new_v4().to_string();
+        assert!(!can_adopt_standby(&profile, &state, Some(33)));
+        state.operation_id.clear();
+        state.journal_generation = u64::MAX;
+        assert!(!can_adopt_standby(&profile, &state, None));
+        state.journal_generation = 32;
+        profile.frontends.tunnel = false;
+        assert!(!can_adopt_standby(&profile, &state, Some(33)));
+    }
+
     #[tokio::test]
     async fn cancelled_startup_drains_a_late_desktop_write_and_drops_its_guard() {
         let cancel = CancellationToken::new();

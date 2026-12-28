@@ -603,6 +603,10 @@ impl DataPlaneRuntime {
         self.ads_policy().group_status()
     }
 
+    pub fn group_revocation(&self) -> crate::group_routing::GroupRevocation {
+        crate::group_routing::GroupRevocation::for_policy(self.ads_policy())
+    }
+
     pub fn grouped_home_relay(&self) -> bool {
         self.groups.as_ref().is_some_and(|g| g.has_home_relay())
     }
@@ -614,10 +618,8 @@ impl DataPlaneRuntime {
         };
         groups.attach_bridge(profile, services).await?;
         self.reconfigure_frontends(profile).await?;
-        if let Some(groups) = self.groups.as_ref() {
-            groups.admission(
-                profile.frontends.tunnel || profile.frontends.socks5 || profile.frontends.http,
-            );
+        if let Some(groups) = self.groups.as_mut() {
+            groups.promote(profile);
         }
         Ok(())
     }
@@ -1524,6 +1526,9 @@ impl DataPlaneRuntime {
                     .await
                     .map_err(|_| TransportError::VpnGate(GateFailure::Transport))?;
             }
+        }
+        if let Some(groups) = self.groups.as_mut() {
+            groups.finish_promotion();
         }
         self.activation_deadline = None;
         Ok(())

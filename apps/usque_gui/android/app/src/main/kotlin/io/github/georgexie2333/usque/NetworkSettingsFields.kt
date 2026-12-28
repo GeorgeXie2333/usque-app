@@ -66,8 +66,86 @@ internal object NetworkSettingsFields {
         if (previous.isNull(key) || current.isNull(key)) return previous.isNull(key) && current.isNull(key)
         val left = previous.optJSONObject(key) ?: return false
         val right = current.optJSONObject(key) ?: return false
-        return objectMap(left) == objectMap(right)
+        val old = routingMap(left) ?: return false
+        val saved = routingMap(right) ?: return false
+        if (old != saved) return false
+        if (left.opt("enabled") != true) return true
+        // Home, pre-existing overrides and the group must describe one grant.
+        // A matching group revision alone cannot restore a previous bypass.
+        if (previous.optString("id").isBlank() || previous.optString("id") != current.optString("id")) return false
+        if (ChainProfileFields.selection(previous) != ChainProfileFields.selection(current)) return false
+        val fields =
+            listOf("routing", "geo_direct_countries", "allow_lan", "disable_quic", "kill_switch", "private_network")
+        return fields.all {
+            convert(previous.opt(it)) == convert(current.opt(it))
+        }
     }
+
+    // Use only serde defaults shared by the engine and the recovery writer.
+    // Never sort an array or discard a nonempty field during normalization.
+    private fun routingMap(plan: JSONObject): Map<String, Any?>? {
+        val result = objectMap(plan).toMutableMap()
+        if (result["enabled"] !is Boolean || result.keys.any { it !in planFields }) return null
+        if ("revision" !in result) result["revision"] = 0
+        if ("dns" !in result) result["dns"] = "selective"
+        if ("preconnect" !in result) result["preconnect"] = false
+        if ("block_unidentified" !in result) result["block_unidentified"] = false
+        if ("real_ip_domains" !in result) result["real_ip_domains"] = emptyList<Any>()
+        val groups = plan.optJSONArray("groups")
+        if (groups != null) {
+            result["groups"] =
+                (0 until groups.length()).map {
+                    val row = objectMap(groups.optJSONObject(it) ?: return null).toMutableMap()
+                    if ("backups" !in row) row["backups"] = emptyList<Any>()
+                    if ("require_udp" !in row) row["require_udp"] = false
+                    row
+                }
+        }
+        if (plan.isNull("options")) {
+            result.remove("options")
+        } else {
+            val options = objectMap(plan.optJSONObject("options") ?: return null).toMutableMap()
+            if (options.remove("version") != 2 || options.keys.any { it !in optionFields }) return null
+            for ((field, value) in options.toMap()) {
+                if (field == "service_dns") {
+                    if (value !is Map<*, *>) return null
+                    if (value.isEmpty()) options.remove(field)
+                } else {
+                    if (value !is List<*>) return null
+                    if (value.isEmpty()) options.remove(field)
+                }
+            }
+            if (options.isEmpty()) result.remove("options") else result["options"] = options
+        }
+        return result
+    }
+
+    private val planFields =
+        setOf(
+            "revision",
+            "enabled",
+            "preconnect",
+            "dns",
+            "block_unidentified",
+            "real_ip_domains",
+            "groups",
+            "domains",
+            "ips",
+            "options",
+        )
+    private val optionFields =
+        setOf(
+            "targets",
+            "filters",
+            "dns_rules",
+            "service_dns",
+            "policies",
+            "bundles",
+            "paused_groups",
+            "paused_updates",
+            "block_quic",
+            "pinned",
+        )
 
     private fun objectMap(source: JSONObject): Map<String, Any?> =
         source.keys().asSequence().associateWith { convert(source.get(it)) }

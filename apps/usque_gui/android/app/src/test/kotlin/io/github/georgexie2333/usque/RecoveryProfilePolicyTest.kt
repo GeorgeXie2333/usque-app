@@ -62,6 +62,50 @@ class RecoveryProfilePolicyTest {
     }
 
     @Test
+    fun ruleMoveReceiptsSurviveWithoutExposingPrivateSettings() {
+        val payload =
+            JSONObject()
+                .put("target", "sensitive settings")
+                .put("network_settings", JSONObject())
+                .put("rule", JSONObject().put("target", "work.example"))
+                .put("destination", JSONObject().put("value", "work.example"))
+        val parsed = NetworkSettingsFields.decodeObject(payload.toString())
+        assertFalse(parsed.containsKey("target"))
+        assertFalse(parsed.containsKey("network_settings"))
+        assertEquals("work.example", (parsed["rule"] as Map<*, *>)["target"])
+        assertEquals("work.example", (parsed["destination"] as Map<*, *>)["value"])
+    }
+
+    @Test
+    fun groupedRecoveryNormalizesOnlyKnownDefaultsAndKeepsAuthorization() {
+        val saved = JSONObject("""{"revision":3,"enabled":true,"groups":[{"id":"a"}]}""")
+        val legacy = profile().put("group_routing", saved)
+        val current = JSONObject(legacy.toString())
+        val group = current.getJSONObject("group_routing")
+        group.put("dns", "selective").put("preconnect", false).put("real_ip_domains", JSONArray())
+        val row = group.getJSONArray("groups").getJSONObject(0)
+        row.put("require_udp", false).put("backups", JSONArray())
+        group.put("options", JSONObject("""{"version":2,"filters":[],"service_dns":{}}"""))
+        assertTrue(RecoveryProfilePolicy.canRestart(legacy, catalog(current)))
+        val local = JSONObject(current.toString()).put("allow_lan", true)
+        val other = JSONObject(current.toString()).put("id", "other")
+        assertFalse(RecoveryProfilePolicy.canRestart(legacy, catalog(local)))
+        assertNull(RecoveryProfilePolicy.retained(legacy.toString(), other.toString()))
+        for (options in listOf(
+            """{"version":2,"filters":[{"kind":"lite"}]}""",
+            """{"version":2,"block_quic":["a"]}""",
+            """{"version":2,"service_dns":{"a":"real"}}""",
+            """{"version":2,"filters":false}""",
+            """{"version":2,"unknown":[]}""",
+            """{"version":3}""",
+        )) {
+            group.put("options", JSONObject(options))
+            assertFalse(RecoveryProfilePolicy.canRestart(legacy, catalog(current)))
+        }
+        assertFalse(RecoveryProfilePolicy.canRestart(current, catalog(current)))
+    }
+
+    @Test
     fun oldRegionAndRevokedMeshCannotRestartEvenBeforeRecoveryWrite() {
         val japan = profile("JP")
         val canada = profile("CA")

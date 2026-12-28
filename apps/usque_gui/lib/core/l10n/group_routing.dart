@@ -1,6 +1,100 @@
 // Split routing. Keep source names and protocol names as supplied.
 const kGroupRoutingCatalogs = <String, Map<String, String>>{
   'en': {
+    'gr_dns_effect':
+        "DNS changes apply to new lookups once ready. Existing authorized connections stay open.",
+    'gr_recover': "Prepare a schema 32 recovery copy",
+    'gr_recover_effect':
+        "Use the group rules from before the upgrade with current accounts. Changes to groups since the upgrade will be missing from this copy. Automatic connection and preconnection will be off.",
+    'gr_recover_ready':
+        "Both files are in private app storage. The current settings remain active. Use the compatible copy only with the app and service stopped.",
+    'gr_recover_error':
+        "Check the original account, backup, rules and permissions. An existing copy cannot be overwritten.",
+    'gr_affected': "Connections that may end",
+    'gr_all': "Select all",
+    'gr_authorize': "Review sources and automatic updates",
+    'gr_backup_reset':
+        "Changing the exit clears the previous backups. Choose backups for the new exit.",
+    'gr_change_all': "Edit all linked groups",
+    'gr_clear': "No proven overlap in the sets checked",
+    'gr_compat': "Fake-IP compatibility",
+    'gr_confirm': "Subscribe and apply",
+    'gr_conflicts': "Rule conflicts",
+    'gr_convert':
+        "Change its use and remove the original routing rule. Review the new route before applying.",
+    'gr_current': "Up to date",
+    'gr_detach': "Unlink and keep the exit",
+    'gr_answer_fake': "Keep the virtual address",
+    'gr_full': "Full",
+    'gr_full_hint': "Recommended. Covers more games and video services.",
+    'gr_full_overlap': "Fully covered",
+    'gr_hand_dns': "Custom DNS exceptions",
+    'gr_import_hint':
+        "One destination per line. A URL contributes only its host. Check each entry before adding it.",
+    'gr_inherit': "Use default DNS settings",
+    'gr_invalid_line': "Check the highlighted lines",
+    'gr_keep_block': "Keep blocking these destinations",
+    'gr_last': "Last successful automatic check",
+    'gr_linked_total': "Linked total",
+    'gr_legacy': "An existing rule or protection takes priority.",
+    'gr_limit': "The list or policy is too large. Import fewer items.",
+    'gr_lite_hint': "Fewer exceptions, including time services and STUN.",
+    'gr_move': "Move to another group",
+    'gr_move_up': "Move the second set above the first to give it priority.",
+    'gr_next': "Next automatic check",
+    'gr_no_direct':
+        "Only the address returned to the app changes. The selected exit and network protection still apply.",
+    'gr_only_group':
+        "This change unlinks only this group. Other groups keep their exits.",
+    'gr_opt_in':
+        "Full is preselected. No download starts until you confirm the subscription when applying.",
+    'gr_order_error': "The action or order cannot be preserved.",
+    'gr_pair': "Link updates",
+    'gr_pair_hint':
+        "Check 2–8 subscriptions together. All files advance or roll back together.",
+    'gr_partial': "Partial overlap",
+    'gr_pause': "Pause group",
+    'gr_pause_hint': "Keep the match and block its traffic and DNS.",
+    'gr_pause_update':
+        "Pausing keeps the current rules and stops automatic checks.",
+    'gr_pending': "Waiting for the first verified download",
+    'gr_pinned': "Pin on Home",
+    'gr_policies': "Exit policies",
+    'gr_pool':
+        "Rules cover the entire virtual address pool. Adjust the ranges or use real IPs.",
+    'gr_private':
+        "Return real IPs for private names without changing the DNS server.",
+    'gr_private_ip_hint':
+        "Classify real IPs without granting direct access or excluding virtual addresses.",
+    'gr_purpose': "How to use this list",
+    'gr_quic': "Block UDP on port 443",
+    'gr_answer_real': "Return real IPs",
+    'gr_review': "Review impact",
+    'gr_routes': "My routing",
+    'gr_running': "In use",
+    'gr_same_group': "Same group",
+    'gr_saved': "Saved",
+    'gr_service_dns': "DNS for this service",
+    'gr_share': "Share an exit",
+    'gr_shared_hint':
+        "Share a preferred exit and ordered backups. UDP and pause settings stay separate.",
+    'gr_shared_ip':
+        "Include service IPs. Shared addresses may affect other services.",
+    'gr_skip': "Skip",
+    'gr_skipped': "Rolled-back version skipped",
+    'gr_special': "Special addresses",
+    'gr_staged': "Downloaded, waiting to apply",
+    'gr_targets': "Custom destinations",
+    'gr_template': "Configuration template",
+    'gr_template_hint':
+        "Only routing entries are shown. Other settings and credentials stay out of the import.",
+    'gr_trace': "Live routing decisions",
+    'gr_trace_hint':
+        "For 60 seconds, show up to 64 decisions in memory without domain names or IP addresses.",
+    'gr_uncertain': "Coverage uncertain",
+    'gr_unskip': "Allow the skipped version again",
+    'gr_unsupported': "Unsupported rule or condition",
+    'gr_updates': "Subscriptions and updates",
     'gr_reconnect':
         "Turning group routing on or off reconnects Usque. This interrupts all active connections through Usque.",
     'gr_literal':
@@ -92,6 +186,81 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Automatic updates",
   },
   'zh_CN': {
+    'gr_dns_effect': "DNS 设置就绪后对新查询生效，仍符合规则的连接会保持。",
+    'gr_recover': "准备配置版本 32 的恢复副本",
+    'gr_recover_effect': "副本使用现有账号和升级前的分组规则，不含升级后对分组的修改。副本中的自动连接和预连均关闭。",
+    'gr_recover_ready': "两份文件已存入应用私有目录，当前设置继续生效。仅在应用和服务完全退出后使用兼容副本。",
+    'gr_recover_error': "请检查原账号、备份、规则文件和授权。已有副本不能覆盖。",
+    'gr_affected': "可能中断的连接",
+    'gr_all': "全选",
+    'gr_authorize': "核对来源和自动更新",
+    'gr_backup_reset': "更换出口会清除原有备用项，请为新出口重新选择备用。",
+    'gr_change_all': "修改全部关联分组",
+    'gr_clear': "已检查的规则集未发现明确重叠",
+    'gr_compat': "Fake-IP 兼容",
+    'gr_confirm': "订阅并应用",
+    'gr_conflicts': "规则冲突",
+    'gr_convert': "更改用途将移除原分流规则，应用前请核对新的去向。",
+    'gr_current': "已是最新",
+    'gr_detach': "解除关联并保留出口",
+    'gr_answer_fake': "保留虚拟地址",
+    'gr_full': "完整版",
+    'gr_full_hint': "推荐。覆盖更多游戏和视频服务。",
+    'gr_full_overlap': "完全覆盖",
+    'gr_hand_dns': "手动 DNS 例外",
+    'gr_import_hint': "每行一个目标。粘贴网址只提取主机名，请核对后再添加。",
+    'gr_inherit': "跟随默认 DNS 设置",
+    'gr_invalid_line': "请检查标出的行",
+    'gr_keep_block': "继续阻断这些目标",
+    'gr_last': "上次自动检查成功",
+    'gr_linked_total': "关联订阅总条数",
+    'gr_legacy': "已有规则或保护条件优先。",
+    'gr_limit': "列表或配置过大，请减少条目后再导入。",
+    'gr_lite_hint': "例外较少，包含授时服务和 STUN。",
+    'gr_move': "移到其他分组",
+    'gr_move_up': "如需优先匹配第二项，请将它移到第一项前面。",
+    'gr_next': "下次自动检查",
+    'gr_no_direct': "只改变应用收到的地址，仍走所选出口并遵守网络保护设置。",
+    'gr_only_group': "仅解除本组的关联。其他组仍沿用原出口。",
+    'gr_opt_in': "已预选完整版。应用更改时确认订阅后才会下载。",
+    'gr_order_error': "无法保留原操作或顺序。",
+    'gr_pair': "关联更新",
+    'gr_pair_hint': "将 2 至 8 个订阅一起检查。所有文件一起更新、一起回退。",
+    'gr_partial': "部分重叠",
+    'gr_pause': "暂停分组",
+    'gr_pause_hint': "保留匹配并阻断本组流量和 DNS。",
+    'gr_pause_update': "暂停后保留当前规则，停止自动检查。",
+    'gr_pending': "等待首次下载和校验",
+    'gr_pinned': "首页置顶",
+    'gr_policies': "出口策略",
+    'gr_pool': "规则占满了虚拟地址池，请调整范围或改用真实 IP。",
+    'gr_private': "私有域名返回真实 IP，沿用原 DNS 服务器。",
+    'gr_private_ip_hint': "仅对真实 IP 分类，不授予直连权限，也不占用虚拟地址池。",
+    'gr_purpose': "列表用途",
+    'gr_quic': "阻断 UDP 443 端口",
+    'gr_answer_real': "返回真实 IP",
+    'gr_review': "查看影响",
+    'gr_routes': "我的分流",
+    'gr_running': "正在运行",
+    'gr_same_group': "同一分组",
+    'gr_saved': "已保存",
+    'gr_service_dns': "本服务的 DNS",
+    'gr_share': "共享出口",
+    'gr_shared_hint': "共享首选出口及备用顺序。UDP 要求和暂停状态由各组单独设置。",
+    'gr_shared_ip': "包含服务 IP。共享地址也可能影响其他服务。",
+    'gr_skip': "跳过",
+    'gr_skipped': "已跳过回退前的版本",
+    'gr_special': "特殊地址",
+    'gr_staged': "已下载，等待应用",
+    'gr_targets': "手写目标",
+    'gr_template': "配置模板",
+    'gr_template_hint': "只展示分流条目，不导入其他设置和凭据。",
+    'gr_trace': "实时匹配记录",
+    'gr_trace_hint': "在内存中展示 60 秒，最多 64 条，不记录域名或 IP 地址。",
+    'gr_uncertain': "覆盖范围无法确定",
+    'gr_unskip': "重新允许已跳过的版本",
+    'gr_unsupported': "不支持此规则或条件",
+    'gr_updates': "订阅与更新",
     'gr_reconnect': "开启或关闭分组分流会让 Usque 重新连接，所有通过 Usque 的现有连接都会中断。",
     'gr_literal': "外部 MRS 只匹配文件中的规则。内置服务还会匹配同一来源的关键词和正则表达式。",
     'gr_release_country': "此分组和它的备用出口将不再要求从{country}出站。",
@@ -169,6 +338,81 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "自动更新",
   },
   'zh_TW': {
+    'gr_dns_effect': "DNS 設定就緒後會套用至新查詢，仍符合規則的連線會保留。",
+    'gr_recover': "準備設定版本 32 的復原副本",
+    'gr_recover_effect': "副本使用目前帳號和升級前的分組規則，不含升級後的分組變更。副本的自動連線及預先連線均關閉。",
+    'gr_recover_ready': "兩份檔案已存入應用程式的私有目錄，目前設定繼續生效。僅在應用程式與服務完全停止後使用相容副本。",
+    'gr_recover_error': "請檢查原帳號、備份、規則檔案和授權。無法覆寫現有副本。",
+    'gr_affected': "可能中斷的連線",
+    'gr_all': "全選",
+    'gr_authorize': "確認來源與自動更新",
+    'gr_backup_reset': "更換出口會清除原有備援項目，請為新出口重新選擇備援。",
+    'gr_change_all': "修改所有連結的群組",
+    'gr_clear': "已檢查的規則集未發現明確重疊",
+    'gr_compat': "Fake-IP 相容性",
+    'gr_confirm': "訂閱並套用",
+    'gr_conflicts': "規則衝突",
+    'gr_convert': "變更用途會移除原分流規則。套用前請確認新的路徑。",
+    'gr_current': "已是最新版本",
+    'gr_detach': "解除連結並保留出口",
+    'gr_answer_fake': "保留虛擬位址",
+    'gr_full': "完整版",
+    'gr_full_hint': "建議使用。支援更多遊戲和影音服務。",
+    'gr_full_overlap': "完全涵蓋",
+    'gr_hand_dns': "自訂 DNS 例外",
+    'gr_import_hint': "每行一個目標。貼上網址只會擷取主機名稱，請確認後再新增。",
+    'gr_inherit': "使用預設 DNS 設定",
+    'gr_invalid_line': "請檢查標示的行",
+    'gr_keep_block': "繼續封鎖這些目標",
+    'gr_last': "上次自動檢查成功",
+    'gr_linked_total': "連結訂閱總筆數",
+    'gr_legacy': "現有規則或保護條件優先。",
+    'gr_limit': "清單或設定過大，請減少項目後再匯入。",
+    'gr_lite_hint': "例外較少，包含校時服務與 STUN。",
+    'gr_move': "移到其他群組",
+    'gr_move_up': "若要優先比對第二項，請將其移到第一項之前。",
+    'gr_next': "下次自動檢查",
+    'gr_no_direct': "僅變更應用程式收到的位址，仍使用所選出口與網路保護設定。",
+    'gr_only_group': "僅解除此群組的連結，其他群組保留原出口。",
+    'gr_opt_in': "已預選完整版。套用變更時確認訂閱後才會下載。",
+    'gr_order_error': "無法保留原有動作或順序。",
+    'gr_pair': "連結更新",
+    'gr_pair_hint': "同時檢查 2 至 8 個訂閱。所有檔案一起更新或還原。",
+    'gr_partial': "部分重疊",
+    'gr_pause': "暫停群組",
+    'gr_pause_hint': "保留比對並封鎖該群組的流量與 DNS。",
+    'gr_pause_update': "暫停後會保留現有規則並停止自動檢查。",
+    'gr_pending': "等候首次下載與驗證",
+    'gr_pinned': "釘選至首頁",
+    'gr_policies': "出口策略",
+    'gr_pool': "規則已涵蓋整個虛擬位址集區，請調整範圍或使用真實 IP。",
+    'gr_private': "私人網域名稱回傳真實 IP，沿用原 DNS 伺服器。",
+    'gr_private_ip_hint': "僅分類真實 IP，不授予直連權限，也不排除虛擬位址。",
+    'gr_purpose': "清單用途",
+    'gr_quic': "封鎖 UDP 連接埠 443",
+    'gr_answer_real': "回傳真實 IP",
+    'gr_review': "查看影響",
+    'gr_routes': "我的分流",
+    'gr_running': "使用中",
+    'gr_same_group': "同一群組",
+    'gr_saved': "已儲存",
+    'gr_service_dns': "此服務的 DNS",
+    'gr_share': "共用出口",
+    'gr_shared_hint': "共用偏好出口與備援順序。UDP 需求與暫停狀態由各群組分別設定。",
+    'gr_shared_ip': "包含服務 IP。共用位址可能影響其他服務。",
+    'gr_skip': "略過",
+    'gr_skipped': "已略過還原前的版本",
+    'gr_special': "特殊位址",
+    'gr_staged': "已下載，等待套用",
+    'gr_targets': "自訂目標",
+    'gr_template': "設定範本",
+    'gr_template_hint': "只顯示分流項目，不匯入其他設定與認證資料。",
+    'gr_trace': "即時比對紀錄",
+    'gr_trace_hint': "僅在記憶體中顯示 60 秒，最多 64 筆，不記錄網域名稱或 IP 位址。",
+    'gr_uncertain': "無法確定涵蓋範圍",
+    'gr_unskip': "重新允許略過的版本",
+    'gr_unsupported': "不支援的規則或條件",
+    'gr_updates': "訂閱與更新",
     'gr_reconnect': "開啟或關閉分組分流會讓 Usque 重新連線，所有透過 Usque 的現有連線都會中斷。",
     'gr_literal': "外部 MRS 只比對檔案內的規則。內建服務還會比對相同來源的關鍵字和規則運算式。",
     'gr_release_country': "此分組和備用出口將不再限定從{country}連出。",
@@ -246,6 +490,81 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "自動更新",
   },
   'zh_HK': {
+    'gr_dns_effect': "DNS 設定就緒後會套用至新查詢，仍符合規則的連線會保留。",
+    'gr_recover': "準備設定版本 32 的復原副本",
+    'gr_recover_effect': "副本使用目前帳號和升級前的分組規則，不含升級後的分組變更。副本的自動連線及預先連線均關閉。",
+    'gr_recover_ready': "兩份檔案已存入應用程式的私有目錄，目前設定繼續生效。僅在應用程式與服務完全停止後使用相容副本。",
+    'gr_recover_error': "請檢查原帳號、備份、規則檔案和授權。無法覆寫現有副本。",
+    'gr_affected': "可能中斷的連接",
+    'gr_all': "全選",
+    'gr_authorize': "確認來源與自動更新",
+    'gr_backup_reset': "更換出口會清除原有後備項目，請為新出口重新選擇後備。",
+    'gr_change_all': "修改所有連結的群組",
+    'gr_clear': "已檢查的規則集未發現明確重疊",
+    'gr_compat': "Fake-IP 相容性",
+    'gr_confirm': "訂閱並套用",
+    'gr_conflicts': "規則衝突",
+    'gr_convert': "變更用途會移除原分流規則。套用前請確認新的路徑。",
+    'gr_current': "已是最新版本",
+    'gr_detach': "解除連結並保留出口",
+    'gr_answer_fake': "保留虛擬地址",
+    'gr_full': "完整版",
+    'gr_full_hint': "建議使用。支援更多遊戲和影音服務。",
+    'gr_full_overlap': "完全涵蓋",
+    'gr_hand_dns': "自訂 DNS 例外",
+    'gr_import_hint': "每行一個目標。貼上網址只會擷取主機名稱，請確認後再新增。",
+    'gr_inherit': "使用預設 DNS 設定",
+    'gr_invalid_line': "請檢查標示的行",
+    'gr_keep_block': "繼續封鎖這些目標",
+    'gr_last': "上次自動檢查成功",
+    'gr_linked_total': "連結訂閱總項目數",
+    'gr_legacy': "現有規則或保護條件優先。",
+    'gr_limit': "清單或設定過大，請減少項目後再匯入。",
+    'gr_lite_hint': "例外較少，包含校時服務與 STUN。",
+    'gr_move': "移到其他群組",
+    'gr_move_up': "若要優先配對第二項，請將其移到第一項之前。",
+    'gr_next': "下次自動檢查",
+    'gr_no_direct': "僅變更應用程式收到的地址，仍使用所選出口與網絡保護設定。",
+    'gr_only_group': "僅解除此群組的連結，其他群組保留原出口。",
+    'gr_opt_in': "已預選完整版。套用變更時確認訂閱後才會下載。",
+    'gr_order_error': "無法保留原有動作或順序。",
+    'gr_pair': "連結更新",
+    'gr_pair_hint': "同時檢查 2 至 8 個訂閱。所有檔案一起更新或還原。",
+    'gr_partial': "部分重疊",
+    'gr_pause': "暫停群組",
+    'gr_pause_hint': "保留配對並封鎖該群組的流量與 DNS。",
+    'gr_pause_update': "暫停後會保留現有規則並停止自動檢查。",
+    'gr_pending': "等候首次下載與驗證",
+    'gr_pinned': "置頂於首頁",
+    'gr_policies': "出口策略",
+    'gr_pool': "規則已涵蓋整個虛擬地址池，請調整範圍或使用真實 IP。",
+    'gr_private': "私人域名回傳真實 IP，沿用原 DNS 伺服器。",
+    'gr_private_ip_hint': "僅分類真實 IP，不授予直連權限，也不排除虛擬地址。",
+    'gr_purpose': "清單用途",
+    'gr_quic': "封鎖 UDP 連接埠 443",
+    'gr_answer_real': "回傳真實 IP",
+    'gr_review': "查看影響",
+    'gr_routes': "我的分流",
+    'gr_running': "使用中",
+    'gr_same_group': "同一群組",
+    'gr_saved': "已儲存",
+    'gr_service_dns': "此服務的 DNS",
+    'gr_share': "共用出口",
+    'gr_shared_hint': "共用偏好出口與後備順序。UDP 需求與暫停狀態由各群組分別設定。",
+    'gr_shared_ip': "包含服務 IP。共用地址可能影響其他服務。",
+    'gr_skip': "略過",
+    'gr_skipped': "已略過還原前的版本",
+    'gr_special': "特殊地址",
+    'gr_staged': "已下載，等待套用",
+    'gr_targets': "自訂目標",
+    'gr_template': "設定範本",
+    'gr_template_hint': "只顯示分流項目，不匯入其他設定與認證資料。",
+    'gr_trace': "即時配對紀錄",
+    'gr_trace_hint': "僅在記憶體中顯示 60 秒，最多 64 筆，不記錄域名或 IP 地址。",
+    'gr_uncertain': "無法確定涵蓋範圍",
+    'gr_unskip': "重新允許略過的版本",
+    'gr_unsupported': "不支援的規則或條件",
+    'gr_updates': "訂閱與更新",
     'gr_reconnect': "開啟或關閉分組分流會令 Usque 重新連線，所有經 Usque 的現有連線都會中斷。",
     'gr_literal': "外部 MRS 只比對檔案內的規則。內置服務還會比對相同來源的關鍵字和正則表達式。",
     'gr_release_country': "此分組和備用出口將不再限定從{country}連出。",
@@ -323,6 +642,83 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "自動更新",
   },
   'ja': {
+    'gr_dns_effect': "DNS の変更は準備が整うと新しい問い合わせに適用されます。引き続き許可されている接続は維持されます。",
+    'gr_recover': "設定形式 32 の復旧用コピーを作成",
+    'gr_recover_effect':
+        "現在のアカウントと更新前のグループルールを使います。更新後のグループ変更は含まれません。コピーでは自動接続と事前接続がオフになります。",
+    'gr_recover_ready':
+        "2 つのファイルをアプリ専用領域に保存しました。現在の設定は変わりません。互換コピーはアプリとサービスを停止してから使ってください。",
+    'gr_recover_error': "元のアカウント、バックアップ、ルール、権限を確認してください。既存のコピーは上書きできません。",
+    'gr_affected': "終了する可能性がある接続",
+    'gr_all': "すべて選択",
+    'gr_authorize': "配信元と自動更新を確認",
+    'gr_backup_reset': "出口を変えると以前の予備候補は消去されます。新しい出口の予備候補を選んでください。",
+    'gr_change_all': "連携する全グループを編集",
+    'gr_clear': "確認したルールセットには明確な重複がありません",
+    'gr_compat': "Fake-IP の互換性",
+    'gr_confirm': "購読して適用",
+    'gr_conflicts': "ルールの競合",
+    'gr_convert': "用途を変えると元の振り分けルールが削除されます。適用前に新しい経路を確認してください。",
+    'gr_current': "最新です",
+    'gr_detach': "連携を解除して出口を維持",
+    'gr_answer_fake': "仮想アドレスを維持",
+    'gr_full': "完全版",
+    'gr_full_hint': "推奨。より多くのゲームや動画サービスに対応します。",
+    'gr_full_overlap': "すべて先に一致",
+    'gr_hand_dns': "個別の DNS 例外",
+    'gr_import_hint': "1 行に 1 つの宛先を入力します。URL からはホスト名だけを取得します。追加前に確認してください。",
+    'gr_inherit': "既定の DNS 設定を使う",
+    'gr_invalid_line': "表示された行を確認してください",
+    'gr_keep_block': "これらの宛先を引き続きブロック",
+    'gr_last': "前回の自動確認成功",
+    'gr_linked_total': "連携した購読の合計件数",
+    'gr_legacy': "既存のルールまたは保護設定が優先されます。",
+    'gr_limit': "リストまたは設定が大きすぎます。項目を減らして再度読み込んでください。",
+    'gr_lite_hint': "時刻同期や STUN など、例外を絞ったリストです。",
+    'gr_move': "別のグループへ移動",
+    'gr_move_up': "2 番目のセットを優先するには 1 番目より上に移動します。",
+    'gr_next': "次回の自動確認",
+    'gr_no_direct': "アプリに返すアドレスだけが変わります。選択した出口とネットワーク保護は有効なままです。",
+    'gr_only_group': "このグループだけ連携を解除します。他のグループは以前の出口を使い続けます。",
+    'gr_opt_in': "完全版を選択済みです。適用時に購読を承認するまでダウンロードしません。",
+    'gr_order_error': "元の動作または順序を保持できません。",
+    'gr_pair': "更新をまとめる",
+    'gr_pair_hint': "2～8 件の購読をまとめて確認し、すべてのファイルを同時に更新または復元します。",
+    'gr_partial': "一部重複",
+    'gr_pause': "グループを一時停止",
+    'gr_pause_hint': "一致条件を維持し、このグループの通信と DNS をブロックします。",
+    'gr_pause_update': "一時停止中は現在のルールを維持し、自動確認を停止します。",
+    'gr_pending': "初回のダウンロードと検証を待っています",
+    'gr_pinned': "ホームに固定",
+    'gr_policies': "出口ポリシー",
+    'gr_pool': "ルールが仮想アドレスプール全体を覆います。範囲を調整するか実際の IP を使用してください。",
+    'gr_private': "DNS サーバーを変更せずにプライベートドメインに実際の IP を返します。",
+    'gr_private_ip_hint': "実際の IP の分類専用です。直接接続を許可せず、仮想アドレスを除外しません。",
+    'gr_purpose': "リストの用途",
+    'gr_quic': "UDP ポート 443 をブロック",
+    'gr_answer_real': "実際の IP を返す",
+    'gr_review': "影響を確認",
+    'gr_routes': "自分の振り分け",
+    'gr_running': "適用中",
+    'gr_same_group': "同じグループ",
+    'gr_saved': "保存済み",
+    'gr_service_dns': "このサービスの DNS",
+    'gr_share': "出口を共有",
+    'gr_shared_hint': "優先出口と予備候補の順序を共有します。UDP と一時停止は個別に設定できます。",
+    'gr_shared_ip': "サービスの IP を含めます。共有アドレスは他のサービスにも影響する場合があります。",
+    'gr_skip': "スキップ",
+    'gr_skipped': "復元前のバージョンをスキップしました",
+    'gr_special': "特殊アドレス",
+    'gr_staged': "ダウンロード済み、適用待ち",
+    'gr_targets': "個別の宛先",
+    'gr_template': "設定テンプレート",
+    'gr_template_hint': "振り分け項目だけを表示します。他の設定や認証情報は読み込みません。",
+    'gr_trace': "リアルタイムの判定",
+    'gr_trace_hint': "60 秒間、メモリ内に最大 64 件表示します。ドメイン名や IP アドレスは記録しません。",
+    'gr_uncertain': "重複範囲は不明です",
+    'gr_unskip': "スキップしたバージョンを再度許可",
+    'gr_unsupported': "未対応のルールまたは条件",
+    'gr_updates': "購読と更新",
     'gr_reconnect': "グループ振り分けを切り替えると Usque が再接続し、Usque 経由のすべての接続が中断されます。",
     'gr_literal': "外部 MRS はファイル内のルールのみを使います。内蔵サービスでは配信元のキーワードと正規表現も使います。",
     'gr_release_country': "このグループでは予備を含め、{country} の出口が必須ではなくなります。",
@@ -404,6 +800,83 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "自動更新",
   },
   'ko': {
+    'gr_dns_effect': "DNS 설정이 준비되면 새 조회에 적용됩니다. 계속 허용되는 기존 연결은 유지됩니다.",
+    'gr_recover': "설정 버전 32 복구 사본 준비",
+    'gr_recover_effect':
+        "현재 계정과 업그레이드 전 그룹 규칙을 사용합니다. 이후 변경한 그룹 설정은 포함되지 않습니다. 사본의 자동 연결 및 사전 연결은 꺼집니다.",
+    'gr_recover_ready':
+        "두 파일을 앱 전용 저장소에 저장했습니다. 현재 설정은 유지됩니다. 앱과 서비스를 중지한 후에만 호환 사본을 사용하세요.",
+    'gr_recover_error': "기존 계정, 백업, 규칙 파일 및 권한을 확인하세요. 기존 사본을 덮어쓸 수 없습니다.",
+    'gr_affected': "종료될 수 있는 연결",
+    'gr_all': "전체 선택",
+    'gr_authorize': "출처 및 자동 업데이트 확인",
+    'gr_backup_reset': "출구를 바꾸면 기존 예비 출구가 지워집니다. 새 출구에 맞춰 예비 출구를 선택하세요.",
+    'gr_change_all': "연결된 모든 그룹 편집",
+    'gr_clear': "확인한 규칙 세트에 명확한 중복이 없습니다",
+    'gr_compat': "Fake-IP 호환성",
+    'gr_confirm': "구독 및 적용",
+    'gr_conflicts': "규칙 충돌",
+    'gr_convert': "용도를 바꾸면 기존 라우팅 규칙이 삭제됩니다. 적용 전에 새 경로를 확인하세요.",
+    'gr_current': "최신 상태",
+    'gr_detach': "연결 해제 후 출구 유지",
+    'gr_answer_fake': "가상 주소 유지",
+    'gr_full': "전체 버전",
+    'gr_full_hint': "권장합니다. 더 많은 게임과 동영상 서비스를 지원합니다.",
+    'gr_full_overlap': "전체 포함",
+    'gr_hand_dns': "사용자 지정 DNS 예외",
+    'gr_import_hint': "한 줄에 대상 하나를 입력하세요. URL에서는 호스트 이름만 추출합니다. 추가 전에 확인하세요.",
+    'gr_inherit': "기본 DNS 설정 사용",
+    'gr_invalid_line': "표시된 줄을 확인하세요",
+    'gr_keep_block': "이 대상 계속 차단",
+    'gr_last': "마지막 자동 확인 성공",
+    'gr_linked_total': "연결된 구독의 총 항목 수",
+    'gr_legacy': "기존 규칙 또는 보호 설정이 우선합니다.",
+    'gr_limit': "목록 또는 설정이 너무 큽니다. 항목 수를 줄여 가져오세요.",
+    'gr_lite_hint': "시간 동기화와 STUN 등 예외가 적습니다.",
+    'gr_move': "다른 그룹으로 이동",
+    'gr_move_up': "두 번째 세트를 우선하려면 첫 번째 세트 위로 옮기세요.",
+    'gr_next': "다음 자동 확인",
+    'gr_no_direct': "앱에 반환하는 주소만 바뀝니다. 선택한 출구와 네트워크 보호 설정은 유지됩니다.",
+    'gr_only_group': "이 그룹만 공유를 해제합니다. 다른 그룹은 기존 출구를 사용합니다.",
+    'gr_opt_in': "전체 버전이 선택되어 있습니다. 변경 적용 시 구독을 확인한 후 다운로드합니다.",
+    'gr_order_error': "기존 동작이나 순서를 유지할 수 없습니다.",
+    'gr_pair': "업데이트 묶기",
+    'gr_pair_hint': "구독 2~8개를 함께 확인합니다. 모든 파일을 동시에 업데이트하거나 되돌립니다.",
+    'gr_partial': "일부 중복",
+    'gr_pause': "그룹 일시 정지",
+    'gr_pause_hint': "일치 조건을 유지하고 그룹 트래픽과 DNS를 차단합니다.",
+    'gr_pause_update': "일시 정지하면 현재 규칙을 유지하고 자동 확인을 중지합니다.",
+    'gr_pending': "첫 다운로드 및 검증 대기 중",
+    'gr_pinned': "홈에 고정",
+    'gr_policies': "출구 정책",
+    'gr_pool': "규칙이 가상 주소 풀 전체를 차지합니다. 범위를 조정하거나 실제 IP를 사용하세요.",
+    'gr_private': "DNS 서버를 바꾸지 않고 비공개 도메인에 실제 IP를 반환합니다.",
+    'gr_private_ip_hint': "실제 IP만 분류합니다. 직접 연결을 허용하거나 가상 주소를 제외하지 않습니다.",
+    'gr_purpose': "목록 용도",
+    'gr_quic': "UDP 포트 443 차단",
+    'gr_answer_real': "실제 IP 반환",
+    'gr_review': "영향 확인",
+    'gr_routes': "내 라우팅",
+    'gr_running': "사용 중",
+    'gr_same_group': "같은 그룹",
+    'gr_saved': "저장됨",
+    'gr_service_dns': "이 서비스의 DNS",
+    'gr_share': "출구 공유",
+    'gr_shared_hint': "기본 출구와 예비 출구 순서를 공유합니다. UDP 요구 사항과 일시 정지는 그룹별로 설정합니다.",
+    'gr_shared_ip': "서비스 IP를 포함합니다. 공유 주소는 다른 서비스에 영향을 줄 수 있습니다.",
+    'gr_skip': "건너뛰기",
+    'gr_skipped': "되돌린 버전 건너뜀",
+    'gr_special': "특수 주소",
+    'gr_staged': "다운로드 완료, 적용 대기 중",
+    'gr_targets': "사용자 지정 대상",
+    'gr_template': "설정 템플릿",
+    'gr_template_hint': "라우팅 항목만 표시합니다. 다른 설정과 인증 정보는 가져오지 않습니다.",
+    'gr_trace': "실시간 라우팅 결과",
+    'gr_trace_hint': "60초 동안 메모리에 최대 64개를 표시합니다. 도메인 이름이나 IP 주소는 기록하지 않습니다.",
+    'gr_uncertain': "포함 범위 불확실",
+    'gr_unskip': "건너뛴 버전 다시 허용",
+    'gr_unsupported': "지원하지 않는 규칙 또는 조건",
+    'gr_updates': "구독 및 업데이트",
     'gr_reconnect': "그룹 라우팅을 켜거나 끄면 Usque가 다시 연결되며 Usque를 통한 모든 기존 연결이 끊어집니다.",
     'gr_literal': "외부 MRS는 파일 안의 규칙만 사용합니다. 기본 제공 서비스는 같은 출처의 키워드와 정규식도 사용합니다.",
     'gr_release_country': "이 그룹은 더 이상 예비 출구를 포함하여 {country} 출구를 요구하지 않습니다.",
@@ -485,6 +958,105 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "자동 업데이트",
   },
   'es': {
+    'gr_dns_effect':
+        "Los cambios de DNS se aplicarán a las nuevas consultas cuando estén listos. Las conexiones que sigan autorizadas se mantendrán.",
+    'gr_recover': "Preparar una copia para el esquema 32",
+    'gr_recover_effect':
+        "La copia usa las cuentas actuales y las reglas de grupo anteriores a la actualización. Omite los cambios posteriores en los grupos y desactiva la conexión automática y la preconexión.",
+    'gr_recover_ready':
+        "Los dos archivos están en el almacenamiento privado de la aplicación. La configuración actual sigue activa. Usa la copia compatible solo con la aplicación y el servicio detenidos.",
+    'gr_recover_error':
+        "Comprueba la cuenta original, la copia de seguridad, las reglas y los permisos. No se puede sobrescribir una copia existente.",
+    'gr_affected': "Conexiones que podrían cerrarse",
+    'gr_all': "Seleccionar todo",
+    'gr_authorize': "Revisar las fuentes y la actualización automática",
+    'gr_backup_reset':
+        "Al cambiar la salida se eliminan las alternativas anteriores. Elige otras para la nueva salida.",
+    'gr_change_all': "Editar todos los grupos vinculados",
+    'gr_clear':
+        "No se detectaron solapamientos seguros en las listas examinadas",
+    'gr_compat': "Compatibilidad con Fake-IP",
+    'gr_confirm': "Suscribirse y aplicar",
+    'gr_conflicts': "Conflictos entre reglas",
+    'gr_convert':
+        "El cambio de uso quitará la regla de enrutamiento original. Revisa la nueva ruta antes de aplicarla.",
+    'gr_current': "Al día",
+    'gr_detach': "Desvincular y conservar la salida",
+    'gr_answer_fake': "Conservar la dirección virtual",
+    'gr_full': "Completa",
+    'gr_full_hint': "Recomendada. Abarca más juegos y servicios de vídeo.",
+    'gr_full_overlap': "Cobertura total",
+    'gr_hand_dns': "Excepciones DNS personalizadas",
+    'gr_import_hint':
+        "Un destino por línea. De una URL solo se toma el nombre del host. Revisa las entradas antes de añadirlas.",
+    'gr_inherit': "Usar el DNS predeterminado",
+    'gr_invalid_line': "Revisa las líneas indicadas",
+    'gr_keep_block': "Seguir bloqueando estos destinos",
+    'gr_last': "Última comprobación automática correcta",
+    'gr_linked_total': "Total de las suscripciones vinculadas",
+    'gr_legacy': "Una regla o protección existente tiene prioridad.",
+    'gr_limit':
+        "La lista o configuración es demasiado grande. Importa menos entradas.",
+    'gr_lite_hint':
+        "Menos excepciones, incluidos los servicios de hora y STUN.",
+    'gr_move': "Mover a otro grupo",
+    'gr_move_up':
+        "Sube la segunda lista por encima de la primera para darle prioridad.",
+    'gr_next': "Próxima comprobación automática",
+    'gr_no_direct':
+        "Solo cambia la dirección que recibe la aplicación. Se mantienen la salida elegida y la protección de red.",
+    'gr_only_group':
+        "Solo se desvincula este grupo. Los demás conservan su salida.",
+    'gr_opt_in':
+        "La versión completa está preseleccionada. La descarga solo empieza al confirmar la suscripción al aplicar.",
+    'gr_order_error': "No se puede conservar la acción o el orden.",
+    'gr_pair': "Vincular actualizaciones",
+    'gr_pair_hint':
+        "Comprueba de 2 a 8 suscripciones juntas. Todos los archivos se actualizan o restauran a la vez.",
+    'gr_partial': "Solapamiento parcial",
+    'gr_pause': "Pausar grupo",
+    'gr_pause_hint':
+        "Conservar las coincidencias y bloquear el tráfico y el DNS del grupo.",
+    'gr_pause_update':
+        "La pausa mantiene las reglas actuales y detiene las comprobaciones automáticas.",
+    'gr_pending': "Esperando la primera descarga verificada",
+    'gr_pinned': "Fijar en Inicio",
+    'gr_policies': "Políticas de salida",
+    'gr_pool':
+        "Las reglas cubren todas las direcciones virtuales. Ajusta los intervalos o usa IP reales.",
+    'gr_private':
+        "Devuelve IP reales para nombres privados sin cambiar de servidor DNS.",
+    'gr_private_ip_hint':
+        "Clasifica IP reales sin autorizar conexiones directas ni excluir direcciones virtuales.",
+    'gr_purpose': "Uso de la lista",
+    'gr_quic': "Bloquear UDP en el puerto 443",
+    'gr_answer_real': "Devolver IP reales",
+    'gr_review': "Revisar el impacto",
+    'gr_routes': "Mis rutas",
+    'gr_running': "En uso",
+    'gr_same_group': "Mismo grupo",
+    'gr_saved': "Guardado",
+    'gr_service_dns': "DNS de este servicio",
+    'gr_share': "Compartir salida",
+    'gr_shared_hint':
+        "Comparte la salida preferida y el orden de las alternativas. Cada grupo mantiene sus requisitos UDP y sus pausas.",
+    'gr_shared_ip':
+        "Incluir las IP del servicio. Las direcciones compartidas pueden afectar a otros servicios.",
+    'gr_skip': "Omitir",
+    'gr_skipped': "Se omitió la versión revertida",
+    'gr_special': "Direcciones especiales",
+    'gr_staged': "Descarga completa, pendiente de aplicar",
+    'gr_targets': "Destinos personalizados",
+    'gr_template': "Plantilla de configuración",
+    'gr_template_hint':
+        "Solo se muestran las rutas. El resto de los ajustes y las credenciales no se importan.",
+    'gr_trace': "Decisiones de enrutamiento en vivo",
+    'gr_trace_hint':
+        "Muestra hasta 64 decisiones en memoria durante 60 segundos sin nombres de dominio ni direcciones IP.",
+    'gr_uncertain': "Cobertura incierta",
+    'gr_unskip': "Volver a permitir la versión omitida",
+    'gr_unsupported': "Regla o condición no compatible",
+    'gr_updates': "Suscripciones y actualizaciones",
     'gr_reconnect':
         "Al activar o desactivar el enrutamiento por grupos, Usque se reconectará. Se interrumpirán todas las conexiones activas a través de Usque.",
     'gr_literal':
@@ -578,6 +1150,102 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Actualizaciones automáticas",
   },
   'pt': {
+    'gr_dns_effect':
+        "As alterações de DNS serão aplicadas às novas consultas assim que estiverem prontas. As conexões que continuarem autorizadas serão mantidas.",
+    'gr_recover': "Preparar cópia de recuperação para o esquema 32",
+    'gr_recover_effect':
+        "A cópia usa as contas atuais e as regras de grupo anteriores à atualização. Alterações posteriores nos grupos ficam de fora. A conexão automática e a pré-conexão ficam desativadas.",
+    'gr_recover_ready':
+        "Os dois arquivos estão no armazenamento privado do aplicativo. As configurações atuais continuam ativas. Use a cópia compatível apenas com o aplicativo e o serviço parados.",
+    'gr_recover_error':
+        "Confira a conta original, o backup, as regras e as permissões. Uma cópia existente não pode ser substituída.",
+    'gr_affected': "Conexões que podem ser encerradas",
+    'gr_all': "Selecionar tudo",
+    'gr_authorize': "Revisar fontes e atualizações automáticas",
+    'gr_backup_reset':
+        "A troca de saída remove as alternativas anteriores. Escolha alternativas para a nova saída.",
+    'gr_change_all': "Editar todos os grupos vinculados",
+    'gr_clear': "Nenhuma sobreposição confirmada nas listas verificadas",
+    'gr_compat': "Compatibilidade com Fake-IP",
+    'gr_confirm': "Assinar e aplicar",
+    'gr_conflicts': "Conflitos de regras",
+    'gr_convert':
+        "Alterar o uso remove a regra de roteamento original. Revise a nova rota antes de aplicar.",
+    'gr_current': "Atualizado",
+    'gr_detach': "Desvincular e manter a saída",
+    'gr_answer_fake': "Manter o endereço virtual",
+    'gr_full': "Completa",
+    'gr_full_hint': "Recomendada. Abrange mais jogos e serviços de vídeo.",
+    'gr_full_overlap': "Cobertura total",
+    'gr_hand_dns': "Exceções de DNS personalizadas",
+    'gr_import_hint':
+        "Um destino por linha. Apenas o nome do host é extraído da URL. Confira os itens antes de adicionar.",
+    'gr_inherit': "Usar DNS padrão",
+    'gr_invalid_line': "Confira as linhas indicadas",
+    'gr_keep_block': "Continuar bloqueando estes destinos",
+    'gr_last': "Última verificação automática bem-sucedida",
+    'gr_linked_total': "Total das assinaturas vinculadas",
+    'gr_legacy': "Uma regra ou proteção existente tem prioridade.",
+    'gr_limit': "A lista ou configuração é grande demais. Importe menos itens.",
+    'gr_lite_hint': "Menos exceções, incluindo serviços de hora e STUN.",
+    'gr_move': "Mover para outro grupo",
+    'gr_move_up':
+        "Para priorizar a segunda lista, mova-a para cima da primeira.",
+    'gr_next': "Próxima verificação automática",
+    'gr_no_direct':
+        "Só muda o endereço retornado ao aplicativo. A saída escolhida e a proteção de rede continuam valendo.",
+    'gr_only_group':
+        "Apenas este grupo será desvinculado. Os outros mantêm suas saídas.",
+    'gr_opt_in':
+        "A versão completa está pré-selecionada. O download só começa quando você confirma a assinatura ao aplicar.",
+    'gr_order_error': "Não é possível manter a ação ou a ordem.",
+    'gr_pair': "Vincular atualizações",
+    'gr_pair_hint':
+        "Verifique de 2 a 8 assinaturas em conjunto. Todos os arquivos são atualizados ou restaurados juntos.",
+    'gr_partial': "Sobreposição parcial",
+    'gr_pause': "Pausar grupo",
+    'gr_pause_hint':
+        "Manter a correspondência e bloquear o tráfego e o DNS do grupo.",
+    'gr_pause_update':
+        "A pausa mantém as regras atuais e interrompe as verificações automáticas.",
+    'gr_pending': "Aguardando o primeiro download verificado",
+    'gr_pinned': "Fixar no início",
+    'gr_policies': "Políticas de saída",
+    'gr_pool':
+        "As regras cobrem todo o conjunto de endereços virtuais. Ajuste as faixas ou use IPs reais.",
+    'gr_private':
+        "Retorna IPs reais para nomes privados sem alterar o servidor DNS.",
+    'gr_private_ip_hint':
+        "Classifica IPs reais sem permitir acesso direto nem excluir endereços virtuais.",
+    'gr_purpose': "Uso da lista",
+    'gr_quic': "Bloquear UDP na porta 443",
+    'gr_answer_real': "Retornar IPs reais",
+    'gr_review': "Revisar impacto",
+    'gr_routes': "Minhas rotas",
+    'gr_running': "Em uso",
+    'gr_same_group': "Mesmo grupo",
+    'gr_saved': "Salvo",
+    'gr_service_dns': "DNS deste serviço",
+    'gr_share': "Compartilhar saída",
+    'gr_shared_hint':
+        "Compartilhe a saída preferida e a ordem das alternativas. Cada grupo mantém suas exigências de UDP e pausas.",
+    'gr_shared_ip':
+        "Incluir IPs do serviço. Endereços compartilhados podem afetar outros serviços.",
+    'gr_skip': "Pular",
+    'gr_skipped': "Versão revertida ignorada",
+    'gr_special': "Endereços especiais",
+    'gr_staged': "Download concluído, aguardando aplicação",
+    'gr_targets': "Destinos personalizados",
+    'gr_template': "Modelo de configuração",
+    'gr_template_hint':
+        "Só as rotas são exibidas. Outras configurações e credenciais não são importadas.",
+    'gr_trace': "Decisões de roteamento ao vivo",
+    'gr_trace_hint':
+        "Durante 60 segundos, mostra até 64 decisões na memória sem nomes de domínio ou endereços IP.",
+    'gr_uncertain': "Cobertura incerta",
+    'gr_unskip': "Permitir novamente a versão ignorada",
+    'gr_unsupported': "Regra ou condição incompatível",
+    'gr_updates': "Assinaturas e atualizações",
     'gr_reconnect':
         "Ativar ou desativar o roteamento por grupos faz o Usque se reconectar. Todas as conexões ativas pelo Usque serão interrompidas.",
     'gr_literal':
@@ -670,6 +1338,105 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Atualizações automáticas",
   },
   'fr': {
+    'gr_dns_effect':
+        "Les changements DNS s’appliqueront aux nouvelles requêtes dès qu’ils seront prêts. Les connexions qui restent autorisées seront maintenues.",
+    'gr_recover': "Préparer une copie pour le schéma 32",
+    'gr_recover_effect':
+        "La copie utilise les comptes actuels et les règles de groupe antérieures à la mise à jour. Les modifications ultérieures des groupes sont exclues. La connexion automatique et la préconnexion sont désactivées.",
+    'gr_recover_ready':
+        "Les deux fichiers sont dans le stockage privé de l’application. Les réglages actuels restent actifs. Arrêtez l’application et le service avant d’utiliser la copie compatible.",
+    'gr_recover_error':
+        "Vérifiez le compte initial, la sauvegarde, les règles et les autorisations. Impossible de remplacer une copie existante.",
+    'gr_affected': "Connexions susceptibles de se fermer",
+    'gr_all': "Tout sélectionner",
+    'gr_authorize': "Vérifier les sources et les mises à jour automatiques",
+    'gr_backup_reset':
+        "Changer de sortie efface les secours précédents. Choisissez-en pour la nouvelle sortie.",
+    'gr_change_all': "Modifier tous les groupes liés",
+    'gr_clear': "Aucun chevauchement avéré dans les listes vérifiées",
+    'gr_compat': "Compatibilité Fake-IP",
+    'gr_confirm': "S’abonner et appliquer",
+    'gr_conflicts': "Conflits de règles",
+    'gr_convert':
+        "Changer l’usage supprime la règle de routage initiale. Vérifiez le nouveau trajet avant d’appliquer.",
+    'gr_current': "À jour",
+    'gr_detach': "Dissocier et conserver la sortie",
+    'gr_answer_fake': "Conserver l’adresse virtuelle",
+    'gr_full': "Complète",
+    'gr_full_hint':
+        "Recommandée. Couvre davantage de jeux et de services vidéo.",
+    'gr_full_overlap': "Couverture totale",
+    'gr_hand_dns': "Exceptions DNS personnalisées",
+    'gr_import_hint':
+        "Une destination par ligne. Seul le nom d’hôte est extrait d’une URL. Vérifiez les entrées avant l’ajout.",
+    'gr_inherit': "Utiliser le DNS par défaut",
+    'gr_invalid_line': "Vérifiez les lignes indiquées",
+    'gr_keep_block': "Continuer à bloquer ces destinations",
+    'gr_last': "Dernière vérification automatique réussie",
+    'gr_linked_total': "Total des abonnements liés",
+    'gr_legacy': "Une règle ou une protection existante est prioritaire.",
+    'gr_limit':
+        "La liste ou la configuration est trop volumineuse. Importez moins d’éléments.",
+    'gr_lite_hint':
+        "Moins d’exceptions, dont la synchronisation horaire et STUN.",
+    'gr_move': "Déplacer vers un autre groupe",
+    'gr_move_up':
+        "Placez la seconde liste avant la première pour lui donner la priorité.",
+    'gr_next': "Prochaine vérification automatique",
+    'gr_no_direct':
+        "Seule l’adresse transmise à l’application change. La sortie choisie et la protection réseau restent actives.",
+    'gr_only_group':
+        "Seul ce groupe est dissocié. Les autres gardent leur sortie.",
+    'gr_opt_in':
+        "La version complète est présélectionnée. Le téléchargement démarre après confirmation de l’abonnement lors de l’application.",
+    'gr_order_error': "Impossible de conserver l’action ou l’ordre.",
+    'gr_pair': "Lier les mises à jour",
+    'gr_pair_hint':
+        "Vérifiez de 2 à 8 abonnements ensemble. Tous les fichiers sont mis à jour ou restaurés simultanément.",
+    'gr_partial': "Chevauchement partiel",
+    'gr_pause': "Suspendre le groupe",
+    'gr_pause_hint':
+        "Conserver la correspondance et bloquer le trafic et le DNS du groupe.",
+    'gr_pause_update':
+        "La suspension conserve les règles et arrête les vérifications automatiques.",
+    'gr_pending': "En attente du premier téléchargement vérifié",
+    'gr_pinned': "Épingler à l’accueil",
+    'gr_policies': "Politiques de sortie",
+    'gr_pool':
+        "Les règles couvrent toutes les adresses virtuelles. Ajustez les plages ou utilisez les IP réelles.",
+    'gr_private':
+        "Renvoie des IP réelles pour les noms privés sans changer de serveur DNS.",
+    'gr_private_ip_hint':
+        "Classe les IP réelles sans autoriser l’accès direct ni exclure d’adresses virtuelles.",
+    'gr_purpose': "Usage de la liste",
+    'gr_quic': "Bloquer UDP sur le port 443",
+    'gr_answer_real': "Renvoyer les IP réelles",
+    'gr_review': "Vérifier les effets",
+    'gr_routes': "Mon routage",
+    'gr_running': "En service",
+    'gr_same_group': "Même groupe",
+    'gr_saved': "Enregistré",
+    'gr_service_dns': "DNS de ce service",
+    'gr_share': "Partager une sortie",
+    'gr_shared_hint':
+        "Partagez la sortie principale et l’ordre des secours. Chaque groupe conserve ses exigences UDP et sa suspension.",
+    'gr_shared_ip':
+        "Inclure les IP du service. Les adresses partagées peuvent toucher d’autres services.",
+    'gr_skip': "Ignorer",
+    'gr_skipped': "Version annulée ignorée",
+    'gr_special': "Adresses spéciales",
+    'gr_staged': "Téléchargement terminé, application en attente",
+    'gr_targets': "Destinations personnalisées",
+    'gr_template': "Modèle de configuration",
+    'gr_template_hint':
+        "Seules les règles de routage sont affichées. Les autres réglages et identifiants sont exclus de l’importation.",
+    'gr_trace': "Routage en direct",
+    'gr_trace_hint':
+        "Jusqu’à 64 décisions en mémoire pendant 60 secondes, sans noms de domaine ni adresses IP.",
+    'gr_uncertain': "Couverture incertaine",
+    'gr_unskip': "Autoriser à nouveau la version ignorée",
+    'gr_unsupported': "Règle ou condition non prise en charge",
+    'gr_updates': "Abonnements et mises à jour",
     'gr_reconnect':
         "Activer ou désactiver le routage par groupe entraîne une reconnexion d’Usque et interrompt toutes les connexions actives via Usque.",
     'gr_literal':
@@ -766,6 +1533,102 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Mises à jour automatiques",
   },
   'nl': {
+    'gr_dns_effect':
+        "Zodra de DNS-wijzigingen klaar zijn, gelden ze voor nieuwe aanvragen. Bestaande verbindingen die nog zijn toegestaan, blijven open.",
+    'gr_recover': "Herstelkopie voor schema 32 voorbereiden",
+    'gr_recover_effect':
+        "De kopie gebruikt de huidige accounts en de groepsregels van vóór de upgrade. Latere groepswijzigingen ontbreken. Automatisch en vooraf verbinden staan uit.",
+    'gr_recover_ready':
+        "Beide bestanden staan in de privéopslag van de app. De huidige instellingen blijven actief. Gebruik de compatibele kopie pas nadat de app en de service zijn gestopt.",
+    'gr_recover_error':
+        "Controleer het oorspronkelijke account, de back-up, regels en machtigingen. Een bestaande kopie kan niet worden overschreven.",
+    'gr_affected': "Verbindingen die kunnen worden gesloten",
+    'gr_all': "Alles selecteren",
+    'gr_authorize': "Bronnen en automatische updates controleren",
+    'gr_backup_reset':
+        "Bij een andere uitgang vervallen de oude alternatieven. Kies nieuwe alternatieven.",
+    'gr_change_all': "Alle gekoppelde groepen bewerken",
+    'gr_clear': "Geen aantoonbare overlap in de gecontroleerde lijsten",
+    'gr_compat': "Compatibiliteit met Fake-IP",
+    'gr_confirm': "Abonneren en toepassen",
+    'gr_conflicts': "Conflicterende regels",
+    'gr_convert':
+        "Ander gebruik verwijdert de oorspronkelijke routeringsregel. Controleer de nieuwe route voordat je deze toepast.",
+    'gr_current': "Bijgewerkt",
+    'gr_detach': "Ontkoppelen en uitgang behouden",
+    'gr_answer_fake': "Virtueel adres behouden",
+    'gr_full': "Volledig",
+    'gr_full_hint': "Aanbevolen. Ondersteunt meer games en videodiensten.",
+    'gr_full_overlap': "Volledig afgedekt",
+    'gr_hand_dns': "Aangepaste DNS-uitzonderingen",
+    'gr_import_hint':
+        "Eén bestemming per regel. Van een URL wordt alleen de hostnaam gebruikt. Controleer de invoer voor het toevoegen.",
+    'gr_inherit': "Standaard-DNS gebruiken",
+    'gr_invalid_line': "Controleer de aangegeven regels",
+    'gr_keep_block': "Deze bestemmingen blijven blokkeren",
+    'gr_last': "Laatste geslaagde automatische controle",
+    'gr_linked_total': "Totaal van gekoppelde abonnementen",
+    'gr_legacy': "Een bestaande regel of beveiliging heeft voorrang.",
+    'gr_limit': "De lijst of configuratie is te groot. Importeer minder items.",
+    'gr_lite_hint': "Minder uitzonderingen, waaronder tijdservers en STUN.",
+    'gr_move': "Naar een andere groep verplaatsen",
+    'gr_move_up':
+        "Zet de tweede lijst boven de eerste om deze voorrang te geven.",
+    'gr_next': "Volgende automatische controle",
+    'gr_no_direct':
+        "Alleen het adres dat de app ontvangt verandert. De gekozen uitgang en netwerkbeveiliging blijven gelden.",
+    'gr_only_group':
+        "Alleen deze groep wordt ontkoppeld. Andere groepen behouden hun uitgang.",
+    'gr_opt_in':
+        "Volledig is vooraf geselecteerd. De download start pas nadat je bij het toepassen het abonnement bevestigt.",
+    'gr_order_error': "De actie of volgorde kan niet worden behouden.",
+    'gr_pair': "Updates koppelen",
+    'gr_pair_hint':
+        "Laat 2 tot 8 abonnementen samen controleren. Alle bestanden worden tegelijk bijgewerkt of hersteld.",
+    'gr_partial': "Gedeeltelijke overlap",
+    'gr_pause': "Groep pauzeren",
+    'gr_pause_hint':
+        "Behoud de overeenkomst en blokkeer het verkeer en DNS van de groep.",
+    'gr_pause_update':
+        "Pauzeren behoudt de huidige regels en stopt automatische controles.",
+    'gr_pending': "Wachten op de eerste geverifieerde download",
+    'gr_pinned': "Vastmaken op het startscherm",
+    'gr_policies': "Uitgangsbeleid",
+    'gr_pool':
+        "De regels omvatten alle virtuele adressen. Pas de bereiken aan of gebruik echte IP-adressen.",
+    'gr_private':
+        "Geef echte IP-adressen voor privénamen zonder de DNS-server te wijzigen.",
+    'gr_private_ip_hint':
+        "Classificeer echte IP-adressen zonder directe toegang toe te staan of virtuele adressen uit te sluiten.",
+    'gr_purpose': "Gebruik van de lijst",
+    'gr_quic': "UDP op poort 443 blokkeren",
+    'gr_answer_real': "Echte IP-adressen teruggeven",
+    'gr_review': "Gevolgen bekijken",
+    'gr_routes': "Mijn routes",
+    'gr_running': "In gebruik",
+    'gr_same_group': "Dezelfde groep",
+    'gr_saved': "Opgeslagen",
+    'gr_service_dns': "DNS voor deze dienst",
+    'gr_share': "Uitgang delen",
+    'gr_shared_hint':
+        "Deel de voorkeursuitgang en de volgorde van alternatieven. UDP en pauzeren blijven per groep instelbaar.",
+    'gr_shared_ip':
+        "IP-adressen van de dienst opnemen. Gedeelde adressen kunnen andere diensten beïnvloeden.",
+    'gr_skip': "Overslaan",
+    'gr_skipped': "Teruggedraaide versie overgeslagen",
+    'gr_special': "Speciale adressen",
+    'gr_staged': "Gedownload, wacht op toepassing",
+    'gr_targets': "Eigen bestemmingen",
+    'gr_template': "Configuratiesjabloon",
+    'gr_template_hint':
+        "Alleen routeringsregels worden getoond. Andere instellingen en aanmeldgegevens worden niet geïmporteerd.",
+    'gr_trace': "Actuele routeringsbeslissingen",
+    'gr_trace_hint':
+        "Toon 60 seconden maximaal 64 beslissingen in het geheugen zonder domeinnamen of IP-adressen.",
+    'gr_uncertain': "Dekking onzeker",
+    'gr_unskip': "Overgeslagen versie weer toestaan",
+    'gr_unsupported': "Niet-ondersteunde regel of voorwaarde",
+    'gr_updates': "Abonnementen en updates",
     'gr_reconnect':
         "Als je groepsroutering in- of uitschakelt, maakt Usque opnieuw verbinding. Alle actieve verbindingen via Usque worden onderbroken.",
     'gr_literal':
@@ -862,6 +1725,102 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Automatische updates",
   },
   'tr': {
+    'gr_dns_effect':
+        "DNS değişiklikleri hazır olduğunda yeni sorgulara uygulanır. İzin verilen mevcut bağlantılar açık kalır.",
+    'gr_recover': "Şema 32 için kurtarma kopyası hazırla",
+    'gr_recover_effect':
+        "Kopyada güncel hesaplar ve yükseltme öncesi grup kuralları kullanılır. Sonraki grup değişiklikleri dahil edilmez. Otomatik bağlantı ve ön bağlantı kapalıdır.",
+    'gr_recover_ready':
+        "İki dosya da uygulamanın özel alanına kaydedildi. Geçerli ayarlar etkin kalır. Uyumlu kopyayı kullanmadan önce uygulamayı ve hizmeti durdurun.",
+    'gr_recover_error':
+        "İlk hesabı, yedeği, kuralları ve izinleri kontrol edin. Var olan kopyanın üzerine yazılamaz.",
+    'gr_affected': "Sonlanabilecek bağlantılar",
+    'gr_all': "Tümünü seç",
+    'gr_authorize': "Kaynakları ve otomatik güncellemeleri incele",
+    'gr_backup_reset':
+        "Çıkış değiştirildiğinde eski yedekler silinir. Yeni çıkış için yedekleri seçin.",
+    'gr_change_all': "Bağlı tüm grupları düzenle",
+    'gr_clear': "İncelenen listelerde kesin bir örtüşme bulunmadı",
+    'gr_compat': "Fake-IP uyumluluğu",
+    'gr_confirm': "Abone ol ve uygula",
+    'gr_conflicts': "Kural çakışmaları",
+    'gr_convert':
+        "Kullanımı değiştirmek asıl yönlendirme kuralını kaldırır. Uygulamadan önce yeni yolu inceleyin.",
+    'gr_current': "Güncel",
+    'gr_detach': "Bağı kaldır ve çıkışı koru",
+    'gr_answer_fake': "Sanal adresi koru",
+    'gr_full': "Tam sürüm",
+    'gr_full_hint': "Önerilir. Daha fazla oyun ve video hizmetini kapsar.",
+    'gr_full_overlap': "Tamamen kapsanıyor",
+    'gr_hand_dns': "Özel DNS istisnaları",
+    'gr_import_hint':
+        "Her satıra bir hedef girin. URL’den yalnızca ana makine adı alınır. Eklemeden önce doğrulayın.",
+    'gr_inherit': "Varsayılan DNS ayarlarını kullan",
+    'gr_invalid_line': "Belirtilen satırları kontrol edin",
+    'gr_keep_block': "Bu hedefleri engellemeye devam et",
+    'gr_last': "Son başarılı otomatik denetim",
+    'gr_linked_total': "Bağlı aboneliklerin toplamı",
+    'gr_legacy': "Mevcut bir kural veya koruma öncelikli.",
+    'gr_limit': "Liste veya yapılandırma çok büyük. Daha az öğe içe aktarın.",
+    'gr_lite_hint': "Zaman hizmetleri ve STUN dahil daha az istisna.",
+    'gr_move': "Başka bir gruba taşı",
+    'gr_move_up':
+        "İkinci listeye öncelik vermek için ilk listenin üstüne taşıyın.",
+    'gr_next': "Sonraki otomatik denetim",
+    'gr_no_direct':
+        "Yalnızca uygulamaya döndürülen adres değişir. Seçili çıkış ve ağ koruması geçerliliğini korur.",
+    'gr_only_group':
+        "Yalnızca bu grubun bağı kaldırılır. Diğer grupların çıkışları korunur.",
+    'gr_opt_in':
+        "Tam sürüm önceden seçildi. Uygulama sırasında aboneliği onaylamadan indirme başlamaz.",
+    'gr_order_error': "Eylem veya sıra korunamıyor.",
+    'gr_pair': "Güncellemeleri bağla",
+    'gr_pair_hint':
+        "2 ila 8 aboneliği birlikte denetleyin. Tüm dosyalar birlikte güncellenir veya geri alınır.",
+    'gr_partial': "Kısmi örtüşme",
+    'gr_pause': "Grubu duraklat",
+    'gr_pause_hint':
+        "Eşleşmeyi koruyup grubun trafiğini ve DNS sorgularını engelleyin.",
+    'gr_pause_update':
+        "Duraklatınca kurallar korunur ve otomatik denetimler durur.",
+    'gr_pending': "İlk indirmenin doğrulanması bekleniyor",
+    'gr_pinned': "Ana ekrana sabitle",
+    'gr_policies': "Çıkış ilkeleri",
+    'gr_pool':
+        "Kurallar sanal adres havuzunun tamamını kapsıyor. Aralıkları düzenleyin veya gerçek IP kullanın.",
+    'gr_private':
+        "DNS sunucusunu değiştirmeden özel adlar için gerçek IP döndürür.",
+    'gr_private_ip_hint':
+        "Gerçek IP’leri sınıflandırır. Doğrudan erişim sağlamaz ve sanal adresleri dışlamaz.",
+    'gr_purpose': "Listenin amacı",
+    'gr_quic': "443 numaralı bağlantı noktasında UDP’yi engelle",
+    'gr_answer_real': "Gerçek IP döndür",
+    'gr_review': "Etkiyi incele",
+    'gr_routes': "Yönlendirmem",
+    'gr_running': "Kullanımda",
+    'gr_same_group': "Aynı grup",
+    'gr_saved': "Kaydedildi",
+    'gr_service_dns': "Bu hizmetin DNS ayarı",
+    'gr_share': "Çıkışı paylaş",
+    'gr_shared_hint':
+        "Tercih edilen çıkışı ve yedek sırasını paylaşın. Her grubun UDP ve duraklatma ayarları ayrıdır.",
+    'gr_shared_ip':
+        "Hizmet IP’lerini ekle. Paylaşılan adresler diğer hizmetleri etkileyebilir.",
+    'gr_skip': "Atla",
+    'gr_skipped': "Geri alınan sürüm atlandı",
+    'gr_special': "Özel adresler",
+    'gr_staged': "İndirildi, uygulanması bekleniyor",
+    'gr_targets': "Özel hedefler",
+    'gr_template': "Yapılandırma şablonu",
+    'gr_template_hint':
+        "Yalnızca yönlendirme girdileri gösterilir. Diğer ayarlar ve kimlik bilgileri içe aktarılmaz.",
+    'gr_trace': "Anlık yönlendirme kararları",
+    'gr_trace_hint':
+        "60 saniye boyunca bellekte en fazla 64 karar gösterir. Alan adları ve IP adresleri kaydedilmez.",
+    'gr_uncertain': "Kapsam belirsiz",
+    'gr_unskip': "Atlanan sürüme yeniden izin ver",
+    'gr_unsupported': "Desteklenmeyen kural veya koşul",
+    'gr_updates': "Abonelikler ve güncellemeler",
     'gr_reconnect':
         "Grup yönlendirmesini açıp kapatmak Usque’yi yeniden bağlar. Usque üzerinden kurulan tüm etkin bağlantılar kesilir.",
     'gr_literal':
@@ -953,6 +1912,102 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Otomatik güncellemeler",
   },
   'ru': {
+    'gr_dns_effect':
+        "Изменения DNS применятся к новым запросам после подготовки. Разрешённые соединения останутся открытыми.",
+    'gr_recover': "Подготовить копию для схемы 32",
+    'gr_recover_effect':
+        "Копия использует текущие аккаунты и правила групп до обновления. Более поздние изменения групп в неё не войдут. Автоподключение и предварительное подключение отключены.",
+    'gr_recover_ready':
+        "Оба файла сохранены в закрытом хранилище приложения. Текущие настройки продолжают действовать. Используйте совместимую копию только после остановки приложения и службы.",
+    'gr_recover_error':
+        "Проверьте исходный аккаунт, резервную копию, файлы правил и права доступа. Существующую копию нельзя перезаписать.",
+    'gr_affected': "Соединения, которые могут закрыться",
+    'gr_all': "Выбрать всё",
+    'gr_authorize': "Проверьте источники и автообновление",
+    'gr_backup_reset':
+        "При смене выхода старые резервные варианты удаляются. Выберите новые.",
+    'gr_change_all': "Изменить все связанные группы",
+    'gr_clear': "В проверенных списках явных пересечений нет",
+    'gr_compat': "Совместимость Fake-IP",
+    'gr_confirm': "Подписаться и применить",
+    'gr_conflicts': "Конфликты правил",
+    'gr_convert':
+        "Смена назначения удалит исходное правило маршрутизации. Проверьте новый маршрут перед применением.",
+    'gr_current': "Актуальная версия",
+    'gr_detach': "Отвязать и сохранить выход",
+    'gr_answer_fake': "Сохранить виртуальный адрес",
+    'gr_full': "Полная версия",
+    'gr_full_hint': "Рекомендуется. Охватывает больше игр и видеосервисов.",
+    'gr_full_overlap': "Полное перекрытие",
+    'gr_hand_dns': "Свои исключения DNS",
+    'gr_import_hint':
+        "По одному адресу на строку. Из URL берётся только имя хоста. Проверьте записи перед добавлением.",
+    'gr_inherit': "Использовать DNS по умолчанию",
+    'gr_invalid_line': "Проверьте отмеченные строки",
+    'gr_keep_block': "Продолжать блокировать эти адреса",
+    'gr_last': "Последняя успешная автопроверка",
+    'gr_linked_total': "Всего записей в связанных подписках",
+    'gr_legacy': "Действующее правило или защита имеют приоритет.",
+    'gr_limit':
+        "Список или конфигурация слишком велики. Импортируйте меньше записей.",
+    'gr_lite_hint': "Меньше исключений, включая службы времени и STUN.",
+    'gr_move': "Перенести в другую группу",
+    'gr_move_up':
+        "Чтобы дать приоритет второму списку, переместите его выше первого.",
+    'gr_next': "Следующая автопроверка",
+    'gr_no_direct':
+        "Меняется только адрес, который получает приложение. Выбранный выход и защита сети остаются в силе.",
+    'gr_only_group':
+        "Отвязывается только эта группа. Остальные сохранят свои выходы.",
+    'gr_opt_in':
+        "Предварительно выбрана полная версия. Загрузка начнётся после подтверждения подписки при применении.",
+    'gr_order_error': "Не удаётся сохранить действие или порядок.",
+    'gr_pair': "Связать обновления",
+    'gr_pair_hint':
+        "Проверять вместе от 2 до 8 подписок. Все файлы обновляются или откатываются одновременно.",
+    'gr_partial': "Частичное пересечение",
+    'gr_pause': "Приостановить группу",
+    'gr_pause_hint': "Сохранить условия и блокировать трафик и DNS группы.",
+    'gr_pause_update':
+        "Пауза сохраняет правила и останавливает автоматические проверки.",
+    'gr_pending': "Ожидание первой загрузки и проверки",
+    'gr_pinned': "Закрепить на главном экране",
+    'gr_policies': "Политики выхода",
+    'gr_pool':
+        "Правила охватывают весь пул виртуальных адресов. Измените диапазоны или используйте реальные IP.",
+    'gr_private':
+        "Возвращать реальные IP для частных имён без смены DNS-сервера.",
+    'gr_private_ip_hint':
+        "Классифицировать реальные IP без разрешения прямого доступа и исключения виртуальных адресов.",
+    'gr_purpose': "Назначение списка",
+    'gr_quic': "Блокировать UDP на порту 443",
+    'gr_answer_real': "Возвращать реальные IP",
+    'gr_review': "Проверить последствия",
+    'gr_routes': "Мои маршруты",
+    'gr_running': "Используется",
+    'gr_same_group': "Та же группа",
+    'gr_saved': "Сохранено",
+    'gr_service_dns': "DNS для этого сервиса",
+    'gr_share': "Общий выход",
+    'gr_shared_hint':
+        "Общие основной выход и порядок резервных выходов. У каждой группы свои настройки UDP и паузы.",
+    'gr_shared_ip':
+        "Включить IP сервиса. Общие адреса могут затронуть другие сервисы.",
+    'gr_skip': "Пропустить",
+    'gr_skipped': "Отменённая версия пропущена",
+    'gr_special': "Специальные адреса",
+    'gr_staged': "Загружено, ожидает применения",
+    'gr_targets': "Свои адреса",
+    'gr_template': "Шаблон конфигурации",
+    'gr_template_hint':
+        "Показаны только правила маршрутизации. Остальные настройки и учётные данные не импортируются.",
+    'gr_trace': "Текущие решения маршрутизации",
+    'gr_trace_hint':
+        "До 64 решений в памяти на 60 секунд без доменных имён и IP-адресов.",
+    'gr_uncertain': "Перекрытие не определено",
+    'gr_unskip': "Снова разрешить пропущенную версию",
+    'gr_unsupported': "Правило или условие не поддерживается",
+    'gr_updates': "Подписки и обновления",
     'gr_reconnect':
         "При включении или отключении маршрутизации по группам Usque переподключится. Все активные соединения через Usque прервутся.",
     'gr_literal':
@@ -1045,6 +2100,103 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Автообновление",
   },
   'de': {
+    'gr_dns_effect':
+        "Die DNS-Änderungen gelten nach der Vorbereitung für neue Anfragen. Weiterhin zulässige Verbindungen bleiben bestehen.",
+    'gr_recover': "Wiederherstellungskopie für Schema 32 vorbereiten",
+    'gr_recover_effect':
+        "Die Kopie enthält die aktuellen Konten und die Gruppenregeln vor dem Upgrade. Spätere Gruppenänderungen fehlen. Automatisches Verbinden und Vorverbinden sind ausgeschaltet.",
+    'gr_recover_ready':
+        "Beide Dateien liegen im privaten App-Speicher. Die aktuellen Einstellungen bleiben aktiv. Verwenden Sie die kompatible Kopie erst nach dem Beenden von App und Dienst.",
+    'gr_recover_error':
+        "Prüfen Sie das ursprüngliche Konto, die Sicherung, die Regeln und die Berechtigungen. Bestehende Kopien lassen sich nicht überschreiben.",
+    'gr_affected': "Möglicherweise beendete Verbindungen",
+    'gr_all': "Alle auswählen",
+    'gr_authorize': "Quellen und automatische Aktualisierung prüfen",
+    'gr_backup_reset':
+        "Ein anderer Ausgang löscht die bisherigen Alternativen. Wähle neue Alternativen aus.",
+    'gr_change_all': "Alle verknüpften Gruppen bearbeiten",
+    'gr_clear': "Keine eindeutige Überschneidung in den geprüften Listen",
+    'gr_compat': "Fake-IP-Kompatibilität",
+    'gr_confirm': "Abonnieren und anwenden",
+    'gr_conflicts': "Regelkonflikte",
+    'gr_convert':
+        "Eine Änderung des Zwecks entfernt die ursprüngliche Routingregel. Prüfe vor dem Anwenden die neue Route.",
+    'gr_current': "Aktuell",
+    'gr_detach': "Verknüpfung lösen und Ausgang behalten",
+    'gr_answer_fake': "Virtuelle Adresse behalten",
+    'gr_full': "Vollversion",
+    'gr_full_hint': "Empfohlen. Deckt mehr Spiele und Videodienste ab.",
+    'gr_full_overlap': "Vollständig abgedeckt",
+    'gr_hand_dns': "Eigene DNS-Ausnahmen",
+    'gr_import_hint':
+        "Ein Ziel pro Zeile. Aus URLs wird nur der Hostname übernommen. Prüfe die Einträge vor dem Hinzufügen.",
+    'gr_inherit': "Standard-DNS verwenden",
+    'gr_invalid_line': "Prüfe die angegebenen Zeilen",
+    'gr_keep_block': "Diese Ziele weiter blockieren",
+    'gr_last': "Letzte erfolgreiche automatische Prüfung",
+    'gr_linked_total': "Einträge aller verknüpften Abonnements",
+    'gr_legacy': "Eine bestehende Regel oder Schutzfunktion hat Vorrang.",
+    'gr_limit':
+        "Die Liste oder Konfiguration ist zu groß. Importiere weniger Einträge.",
+    'gr_lite_hint': "Weniger Ausnahmen, etwa für Zeitdienste und STUN.",
+    'gr_move': "In eine andere Gruppe verschieben",
+    'gr_move_up':
+        "Verschiebe die zweite Liste vor die erste, um ihr Vorrang zu geben.",
+    'gr_next': "Nächste automatische Prüfung",
+    'gr_no_direct':
+        "Nur die an die App zurückgegebene Adresse ändert sich. Ausgang und Netzwerkschutz bleiben erhalten.",
+    'gr_only_group':
+        "Nur diese Gruppe wird getrennt. Die anderen behalten ihre Ausgänge.",
+    'gr_opt_in':
+        "Die Vollversion ist vorausgewählt. Erst wenn du beim Anwenden das Abo bestätigst, startet der Download.",
+    'gr_order_error': "Aktion oder Reihenfolge lässt sich nicht beibehalten.",
+    'gr_pair': "Aktualisierungen verknüpfen",
+    'gr_pair_hint':
+        "2 bis 8 Abos gemeinsam prüfen. Alle Dateien werden zusammen aktualisiert oder zurückgesetzt.",
+    'gr_partial': "Teilweise Überschneidung",
+    'gr_pause': "Gruppe pausieren",
+    'gr_pause_hint':
+        "Treffer beibehalten und Datenverkehr sowie DNS der Gruppe blockieren.",
+    'gr_pause_update':
+        "Die Pause behält die aktuellen Regeln bei und stoppt automatische Prüfungen.",
+    'gr_pending': "Erster geprüfter Download steht aus",
+    'gr_pinned': "Auf der Startseite anheften",
+    'gr_policies': "Ausgangsrichtlinien",
+    'gr_pool':
+        "Die Regeln decken alle virtuellen Adressen ab. Passe die Bereiche an oder nutze echte IPs.",
+    'gr_private':
+        "Echte IPs für private Namen zurückgeben, ohne den DNS-Server zu wechseln.",
+    'gr_private_ip_hint':
+        "Echte IPs einordnen, ohne Direktzugriff zu erlauben oder virtuelle Adressen auszuschließen.",
+    'gr_purpose': "Zweck der Liste",
+    'gr_quic': "UDP auf Port 443 blockieren",
+    'gr_answer_real': "Echte IPs zurückgeben",
+    'gr_review': "Auswirkungen prüfen",
+    'gr_routes': "Meine Routen",
+    'gr_running': "Aktiv",
+    'gr_same_group': "Gleiche Gruppe",
+    'gr_saved': "Gespeichert",
+    'gr_service_dns': "DNS für diesen Dienst",
+    'gr_share': "Ausgang teilen",
+    'gr_shared_hint':
+        "Hauptausgang und Reihenfolge der Alternativen teilen. UDP und Pausen bleiben pro Gruppe einstellbar.",
+    'gr_shared_ip':
+        "Dienst-IPs einschließen. Geteilte Adressen können andere Dienste betreffen.",
+    'gr_skip': "Überspringen",
+    'gr_skipped': "Zurückgesetzte Version übersprungen",
+    'gr_special': "Spezielle Adressen",
+    'gr_staged': "Heruntergeladen, noch nicht angewendet",
+    'gr_targets': "Eigene Ziele",
+    'gr_template': "Konfigurationsvorlage",
+    'gr_template_hint':
+        "Nur Routingregeln werden angezeigt. Andere Einstellungen und Zugangsdaten werden nicht importiert.",
+    'gr_trace': "Aktuelle Routingentscheidungen",
+    'gr_trace_hint':
+        "Für 60 Sekunden bis zu 64 Entscheidungen im Speicher anzeigen, ohne Domainnamen oder IP-Adressen.",
+    'gr_uncertain': "Abdeckung unklar",
+    'gr_unskip': "Übersprungene Version wieder zulassen",
+    'gr_unsupported': "Nicht unterstützte Regel oder Bedingung",
+    'gr_updates': "Abos und Aktualisierungen",
     'gr_reconnect':
         "Beim Ein- oder Ausschalten des Gruppenroutings verbindet sich Usque neu. Alle aktiven Verbindungen über Usque werden unterbrochen.",
     'gr_literal':
@@ -1140,6 +2292,103 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Automatische Updates",
   },
   'fa': {
+    'gr_dns_effect':
+        "تغییرات DNS پس از آماده شدن برای درخواست‌های جدید اعمال می‌شوند. اتصال‌هایی که همچنان مجازند باز می‌مانند.",
+    'gr_recover': "آماده‌سازی نسخهٔ بازیابی برای طرح‌وارهٔ ۳۲",
+    'gr_recover_effect':
+        "این نسخه از حساب‌های فعلی و قوانین گروه‌های پیش از ارتقا استفاده می‌کند. تغییرات بعدی گروه‌ها در آن نیست. اتصال خودکار و پیش‌اتصال غیرفعال است.",
+    'gr_recover_ready':
+        "هر دو فایل در فضای خصوصی برنامه ذخیره شدند. تنظیمات فعلی فعال می‌مانند. پیش از استفاده از نسخهٔ سازگار، برنامه و سرویس را متوقف کنید.",
+    'gr_recover_error':
+        "حساب اصلی، پشتیبان، پرونده‌های قوانین و مجوزها را بررسی کنید. بازنویسی نسخهٔ موجود ممکن نیست.",
+    'gr_affected': "اتصال‌هایی که ممکن است بسته شوند",
+    'gr_all': "انتخاب همه",
+    'gr_authorize': "بررسی منابع و به‌روزرسانی خودکار",
+    'gr_backup_reset':
+        "با تغییر خروجی، گزینه‌های پشتیبان قبلی حذف می‌شوند. برای خروجی جدید پشتیبان انتخاب کنید.",
+    'gr_change_all': "ویرایش همهٔ گروه‌های پیوندی",
+    'gr_clear': "در فهرست‌های بررسی‌شده هم‌پوشانی قطعی یافت نشد",
+    'gr_compat': "سازگاری Fake-IP",
+    'gr_confirm': "اشتراک و اعمال",
+    'gr_conflicts': "تداخل قوانین",
+    'gr_convert':
+        "تغییر کاربرد، قانون مسیریابی قبلی را حذف می‌کند. پیش از اعمال، مسیر جدید را بررسی کنید.",
+    'gr_current': "به‌روز است",
+    'gr_detach': "قطع پیوند و حفظ خروجی",
+    'gr_answer_fake': "حفظ نشانی مجازی",
+    'gr_full': "نسخهٔ کامل",
+    'gr_full_hint':
+        "پیشنهادی. بازی‌ها و سرویس‌های ویدیویی بیشتری را پوشش می‌دهد.",
+    'gr_full_overlap': "پوشش کامل",
+    'gr_hand_dns': "استثناهای سفارشی DNS",
+    'gr_import_hint':
+        "در هر خط یک مقصد وارد کنید. از نشانی وب فقط نام میزبان گرفته می‌شود. پیش از افزودن بررسی کنید.",
+    'gr_inherit': "استفاده از تنظیمات پیش‌فرض DNS",
+    'gr_invalid_line': "خط‌های مشخص‌شده را بررسی کنید",
+    'gr_keep_block': "ادامهٔ مسدودسازی این مقصدها",
+    'gr_last': "آخرین بررسی خودکار موفق",
+    'gr_linked_total': "مجموع موارد اشتراک‌های پیوندخورده",
+    'gr_legacy': "قانون یا محافظت موجود اولویت دارد.",
+    'gr_limit': "فهرست یا پیکربندی بسیار بزرگ است. موارد کمتری وارد کنید.",
+    'gr_lite_hint': "استثناهای کمتر، از جمله سرویس زمان و STUN.",
+    'gr_move': "انتقال به گروه دیگر",
+    'gr_move_up':
+        "برای اولویت دادن به فهرست دوم، آن را بالاتر از اولی قرار دهید.",
+    'gr_next': "بررسی خودکار بعدی",
+    'gr_no_direct':
+        "فقط نشانی دریافتی برنامه تغییر می‌کند. خروجی انتخابی و محافظت شبکه پابرجا می‌مانند.",
+    'gr_only_group':
+        "فقط پیوند این گروه قطع می‌شود. خروجی سایر گروه‌ها حفظ می‌شود.",
+    'gr_opt_in':
+        "نسخهٔ کامل از قبل انتخاب شده است. بارگیری پس از تأیید اشتراک هنگام اعمال آغاز می‌شود.",
+    'gr_order_error': "حفظ عمل یا ترتیب اصلی ممکن نیست.",
+    'gr_pair': "پیوند به‌روزرسانی‌ها",
+    'gr_pair_hint':
+        "۲ تا ۸ اشتراک را یکجا بررسی کنید. همهٔ فایل‌ها با هم به‌روز یا بازیابی می‌شوند.",
+    'gr_partial': "هم‌پوشانی جزئی",
+    'gr_pause': "توقف موقت گروه",
+    'gr_pause_hint':
+        "شرط تطبیق را نگه دارید و ترافیک و DNS این گروه را مسدود کنید.",
+    'gr_pause_update':
+        "در توقف موقت قوانین فعلی حفظ و بررسی خودکار متوقف می‌شود.",
+    'gr_pending': "در انتظار نخستین بارگیری و تأیید",
+    'gr_pinned': "سنجاق به خانه",
+    'gr_policies': "سیاست‌های خروجی",
+    'gr_pool':
+        "قوانین همهٔ نشانی‌های مجازی را دربرمی‌گیرند. محدوده‌ها را تغییر دهید یا از IP واقعی استفاده کنید.",
+    'gr_private':
+        "برای نام‌های خصوصی بدون تغییر سرور DNS، نشانی IP واقعی برگردانید.",
+    'gr_private_ip_hint':
+        "دسته‌بندی IP واقعی بدون دادن دسترسی مستقیم یا کنار گذاشتن نشانی‌های مجازی.",
+    'gr_purpose': "کاربرد فهرست",
+    'gr_quic': "مسدود کردن UDP در درگاه ۴۴۳",
+    'gr_answer_real': "برگرداندن IP واقعی",
+    'gr_review': "بررسی تأثیر",
+    'gr_routes': "مسیریابی من",
+    'gr_running': "در حال استفاده",
+    'gr_same_group': "همان گروه",
+    'gr_saved': "ذخیره شد",
+    'gr_service_dns': "DNS این سرویس",
+    'gr_share': "اشتراک‌گذاری خروجی",
+    'gr_shared_hint':
+        "خروجی اصلی و ترتیب پشتیبان‌ها مشترک است. نیاز به UDP و وضعیت توقف برای هر گروه جداست.",
+    'gr_shared_ip':
+        "افزودن IPهای سرویس. نشانی‌های مشترک ممکن است بر سرویس‌های دیگر اثر بگذارند.",
+    'gr_skip': "رد شدن",
+    'gr_skipped': "نسخهٔ برگردانده‌شده نادیده گرفته شد",
+    'gr_special': "نشانی‌های ویژه",
+    'gr_staged': "بارگیری شد، در انتظار اعمال",
+    'gr_targets': "مقصدهای سفارشی",
+    'gr_template': "الگوی پیکربندی",
+    'gr_template_hint':
+        "فقط ورودی‌های مسیریابی نمایش داده می‌شود. تنظیمات و اطلاعات ورود دیگر وارد نمی‌شوند.",
+    'gr_trace': "تصمیم‌های زندهٔ مسیریابی",
+    'gr_trace_hint':
+        "نمایش حداکثر ۶۴ تصمیم در حافظه به مدت ۶۰ ثانیه، بدون نام دامنه یا نشانی IP.",
+    'gr_uncertain': "پوشش نامشخص",
+    'gr_unskip': "اجازهٔ دوباره به نسخهٔ ردشده",
+    'gr_unsupported': "قانون یا شرط پشتیبانی نمی‌شود",
+    'gr_updates': "اشتراک‌ها و به‌روزرسانی‌ها",
     'gr_reconnect':
         "با روشن یا خاموش کردن مسیریابی گروهی، Usque دوباره متصل می‌شود و همهٔ اتصال‌های فعال از طریق Usque قطع می‌شوند.",
     'gr_literal':
@@ -1231,6 +2480,99 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "به‌روزرسانی خودکار",
   },
   'ar': {
+    'gr_dns_effect':
+        "تُطبَّق تغييرات DNS على الاستعلامات الجديدة عند جاهزيتها. تظل الاتصالات المسموح بها مفتوحة.",
+    'gr_recover': "إعداد نسخة استرداد للمخطط 32",
+    'gr_recover_effect':
+        "تستخدم النسخة الحسابات الحالية وقواعد المجموعات السابقة للترقية. لن تشمل التغييرات اللاحقة في المجموعات. سيكون الاتصال التلقائي والمسبق معطّلين.",
+    'gr_recover_ready':
+        "حُفظ الملفان في مساحة التطبيق الخاصة. تظل الإعدادات الحالية سارية. أوقف التطبيق والخدمة قبل استخدام النسخة المتوافقة.",
+    'gr_recover_error':
+        "تحقق من الحساب الأصلي والنسخة الاحتياطية والقواعد والأذونات. لا يمكن استبدال نسخة موجودة.",
+    'gr_affected': "اتصالات قد تنتهي",
+    'gr_all': "تحديد الكل",
+    'gr_authorize': "مراجعة المصادر والتحديثات التلقائية",
+    'gr_backup_reset':
+        "يؤدي تغيير المخرج إلى إزالة البدائل السابقة. اختر بدائل للمخرج الجديد.",
+    'gr_change_all': "تعديل كل المجموعات المرتبطة",
+    'gr_clear': "لم يثبت وجود تداخل في القوائم التي تم فحصها",
+    'gr_compat': "توافق Fake-IP",
+    'gr_confirm': "الاشتراك والتطبيق",
+    'gr_conflicts': "تعارض القواعد",
+    'gr_convert':
+        "يؤدي تغيير الاستخدام إلى إزالة قاعدة التوجيه الأصلية. راجع المسار الجديد قبل التطبيق.",
+    'gr_current': "محدّث",
+    'gr_detach': "فك الارتباط والاحتفاظ بالمخرج",
+    'gr_answer_fake': "الاحتفاظ بالعنوان الافتراضي",
+    'gr_full': "النسخة الكاملة",
+    'gr_full_hint': "موصى بها. تشمل المزيد من الألعاب وخدمات الفيديو.",
+    'gr_full_overlap': "تغطية كاملة",
+    'gr_hand_dns': "استثناءات DNS مخصصة",
+    'gr_import_hint':
+        "وجهة واحدة في كل سطر. يُستخرج اسم المضيف فقط من الرابط. تحقق من العناصر قبل إضافتها.",
+    'gr_inherit': "استخدام إعدادات DNS الافتراضية",
+    'gr_invalid_line': "تحقق من الأسطر المحددة",
+    'gr_keep_block': "مواصلة حظر هذه الوجهات",
+    'gr_last': "آخر فحص تلقائي ناجح",
+    'gr_linked_total': "إجمالي عناصر الاشتراكات المرتبطة",
+    'gr_legacy': "لقاعدة أو حماية حالية أولوية أعلى.",
+    'gr_limit': "القائمة أو الإعدادات كبيرة جدًا. استورد عناصر أقل.",
+    'gr_lite_hint': "استثناءات أقل تشمل خدمات الوقت وSTUN.",
+    'gr_move': "نقل إلى مجموعة أخرى",
+    'gr_move_up': "ضع القائمة الثانية فوق الأولى لمنحها الأولوية.",
+    'gr_next': "الفحص التلقائي التالي",
+    'gr_no_direct':
+        "يتغير العنوان الذي يتلقاه التطبيق فقط. يظل المخرج المحدد وحماية الشبكة ساريين.",
+    'gr_only_group':
+        "يُفك ارتباط هذه المجموعة فقط. تحتفظ المجموعات الأخرى بمخارجها.",
+    'gr_opt_in':
+        "النسخة الكاملة محددة مسبقًا. لن يبدأ التنزيل حتى تؤكد الاشتراك عند التطبيق.",
+    'gr_order_error': "يتعذر الحفاظ على الإجراء أو الترتيب.",
+    'gr_pair': "ربط التحديثات",
+    'gr_pair_hint':
+        "افحص من اشتراكين إلى ٨ اشتراكات معًا. يتم تحديث جميع الملفات أو استعادتها معًا.",
+    'gr_partial': "تداخل جزئي",
+    'gr_pause': "إيقاف المجموعة مؤقتًا",
+    'gr_pause_hint': "الاحتفاظ بالمطابقة وحظر حركة مرور المجموعة وطلبات DNS.",
+    'gr_pause_update':
+        "يحتفظ الإيقاف المؤقت بالقواعد الحالية ويوقف الفحص التلقائي.",
+    'gr_pending': "بانتظار أول تنزيل والتحقق منه",
+    'gr_pinned': "تثبيت على الصفحة الرئيسية",
+    'gr_policies': "سياسات المخارج",
+    'gr_pool':
+        "تشمل القواعد جميع العناوين الافتراضية. غيّر النطاقات أو استخدم عناوين IP حقيقية.",
+    'gr_private': "إرجاع عناوين IP حقيقية للأسماء الخاصة دون تغيير خادم DNS.",
+    'gr_private_ip_hint':
+        "تصنيف عناوين IP الحقيقية دون السماح بالوصول المباشر أو استبعاد العناوين الافتراضية.",
+    'gr_purpose': "استخدام القائمة",
+    'gr_quic': "حظر UDP على المنفذ 443",
+    'gr_answer_real': "إرجاع عناوين IP حقيقية",
+    'gr_review': "مراجعة التأثير",
+    'gr_routes': "مساراتي",
+    'gr_running': "قيد الاستخدام",
+    'gr_same_group': "المجموعة نفسها",
+    'gr_saved': "محفوظ",
+    'gr_service_dns': "إعداد DNS لهذه الخدمة",
+    'gr_share': "مشاركة المخرج",
+    'gr_shared_hint':
+        "مشاركة المخرج المفضل وترتيب البدائل. لكل مجموعة إعدادات UDP وإيقاف مؤقت مستقلة.",
+    'gr_shared_ip':
+        "تضمين عناوين IP للخدمة. قد تؤثر العناوين المشتركة في خدمات أخرى.",
+    'gr_skip': "تخطٍّ",
+    'gr_skipped': "تم تخطي النسخة المتراجع عنها",
+    'gr_special': "عناوين خاصة",
+    'gr_staged': "اكتمل التنزيل، بانتظار التطبيق",
+    'gr_targets': "وجهات مخصصة",
+    'gr_template': "قالب إعدادات",
+    'gr_template_hint':
+        "تظهر قواعد التوجيه فقط. لا تُستورد الإعدادات الأخرى أو بيانات الدخول.",
+    'gr_trace': "قرارات التوجيه المباشرة",
+    'gr_trace_hint':
+        "عرض ما يصل إلى ٦٤ قرارًا في الذاكرة لمدة ٦٠ ثانية دون أسماء نطاقات أو عناوين IP.",
+    'gr_uncertain': "التغطية غير مؤكدة",
+    'gr_unskip': "السماح بالنسخة التي تم تخطيها مجددًا",
+    'gr_unsupported': "قاعدة أو شرط غير مدعوم",
+    'gr_updates': "الاشتراكات والتحديثات",
     'gr_reconnect':
         "عند تشغيل توجيه المجموعات أو إيقافه، يعيد Usque الاتصال وتنقطع جميع الاتصالات النشطة عبره.",
     'gr_literal':
@@ -1321,6 +2663,105 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "تحديثات تلقائية",
   },
   'id': {
+    'gr_dns_effect':
+        "Perubahan DNS berlaku untuk kueri baru setelah siap. Koneksi yang masih diizinkan tetap terbuka.",
+    'gr_recover': "Siapkan salinan pemulihan skema 32",
+    'gr_recover_effect':
+        "Salinan memakai akun saat ini dan aturan grup sebelum pemutakhiran. Perubahan grup setelahnya tidak disertakan. Koneksi otomatis dan prakoneksi dinonaktifkan.",
+    'gr_recover_ready':
+        "Kedua berkas disimpan di penyimpanan pribadi aplikasi. Pengaturan saat ini tetap berlaku. Gunakan salinan kompatibel hanya setelah aplikasi dan layanan dihentikan.",
+    'gr_recover_error':
+        "Periksa akun asli, cadangan, aturan, dan izin. Salinan yang ada tidak dapat ditimpa.",
+    'gr_affected': "Koneksi yang mungkin terputus",
+    'gr_all': "Pilih semua",
+    'gr_authorize': "Tinjau sumber dan pembaruan otomatis",
+    'gr_backup_reset':
+        "Mengganti jalur keluar akan menghapus cadangan sebelumnya. Pilih cadangan untuk jalur baru.",
+    'gr_change_all': "Edit semua grup tertaut",
+    'gr_clear':
+        "Tidak ada tumpang tindih yang terbukti pada daftar yang diperiksa",
+    'gr_compat': "Kompatibilitas Fake-IP",
+    'gr_confirm': "Berlangganan dan terapkan",
+    'gr_conflicts': "Konflik aturan",
+    'gr_convert':
+        "Mengubah fungsi akan menghapus aturan rute semula. Periksa rute baru sebelum menerapkan.",
+    'gr_current': "Sudah terbaru",
+    'gr_detach': "Lepas tautan dan pertahankan jalur keluar",
+    'gr_answer_fake': "Pertahankan alamat virtual",
+    'gr_full': "Lengkap",
+    'gr_full_hint': "Disarankan. Mencakup lebih banyak gim dan layanan video.",
+    'gr_full_overlap': "Tercakup seluruhnya",
+    'gr_hand_dns': "Pengecualian DNS khusus",
+    'gr_import_hint':
+        "Satu tujuan per baris. Hanya nama host yang diambil dari URL. Periksa sebelum menambahkan.",
+    'gr_inherit': "Gunakan DNS bawaan",
+    'gr_invalid_line': "Periksa baris yang ditandai",
+    'gr_keep_block': "Tetap blokir tujuan ini",
+    'gr_last': "Pemeriksaan otomatis terakhir yang berhasil",
+    'gr_linked_total': "Total entri langganan tertaut",
+    'gr_legacy': "Aturan atau perlindungan yang ada lebih diutamakan.",
+    'gr_limit':
+        "Daftar atau konfigurasi terlalu besar. Impor lebih sedikit entri.",
+    'gr_lite_hint':
+        "Lebih sedikit pengecualian, termasuk layanan waktu dan STUN.",
+    'gr_move': "Pindah ke grup lain",
+    'gr_move_up':
+        "Pindahkan daftar kedua ke atas daftar pertama untuk memprioritaskannya.",
+    'gr_next': "Pemeriksaan otomatis berikutnya",
+    'gr_no_direct':
+        "Hanya alamat yang diterima aplikasi yang berubah. Jalur keluar dan perlindungan jaringan tetap berlaku.",
+    'gr_only_group':
+        "Hanya grup ini yang dilepas. Grup lain tetap memakai jalur keluar semula.",
+    'gr_opt_in':
+        "Versi lengkap dipilih secara bawaan. Unduhan dimulai setelah Anda mengonfirmasi langganan saat menerapkan.",
+    'gr_order_error': "Tindakan atau urutan tidak dapat dipertahankan.",
+    'gr_pair': "Tautkan pembaruan",
+    'gr_pair_hint':
+        "Periksa 2–8 langganan sekaligus. Semua berkas diperbarui atau dipulihkan bersama.",
+    'gr_partial': "Tumpang tindih sebagian",
+    'gr_pause': "Jeda grup",
+    'gr_pause_hint':
+        "Pertahankan pencocokan serta blokir lalu lintas dan DNS grup ini.",
+    'gr_pause_update':
+        "Menjeda akan mempertahankan aturan dan menghentikan pemeriksaan otomatis.",
+    'gr_pending': "Menunggu unduhan pertama yang terverifikasi",
+    'gr_pinned': "Sematkan di Beranda",
+    'gr_policies': "Kebijakan jalur keluar",
+    'gr_pool':
+        "Aturan mencakup semua alamat virtual. Sesuaikan rentang atau gunakan IP asli.",
+    'gr_private':
+        "Berikan IP asli untuk nama privat tanpa mengubah server DNS.",
+    'gr_private_ip_hint':
+        "Klasifikasikan IP asli tanpa memberi akses langsung atau mengecualikan alamat virtual.",
+    'gr_purpose': "Fungsi daftar",
+    'gr_quic': "Blokir UDP di port 443",
+    'gr_answer_real': "Berikan IP asli",
+    'gr_review': "Tinjau dampak",
+    'gr_routes': "Rute saya",
+    'gr_running': "Sedang digunakan",
+    'gr_same_group': "Grup yang sama",
+    'gr_saved': "Tersimpan",
+    'gr_service_dns': "DNS layanan ini",
+    'gr_share': "Bagikan jalur keluar",
+    'gr_shared_hint':
+        "Bagikan jalur utama dan urutan cadangan. Persyaratan UDP dan jeda tetap diatur per grup.",
+    'gr_shared_ip':
+        "Sertakan IP layanan. Alamat bersama dapat memengaruhi layanan lain.",
+    'gr_skip': "Lewati",
+    'gr_skipped': "Versi yang dibatalkan dilewati",
+    'gr_special': "Alamat khusus",
+    'gr_staged': "Diunduh, menunggu penerapan",
+    'gr_targets': "Tujuan khusus",
+    'gr_template': "Templat konfigurasi",
+    'gr_template_hint':
+        "Hanya aturan rute yang ditampilkan. Pengaturan lain dan kredensial tidak diimpor.",
+    'gr_trace': "Keputusan rute langsung",
+    'gr_trace_hint':
+        "Tampilkan hingga 64 keputusan di memori selama 60 detik tanpa nama domain atau alamat IP.",
+    'gr_uncertain': "Cakupan belum pasti",
+    'gr_unskip': "Izinkan kembali versi yang dilewati",
+    'gr_unsupported': "Aturan atau kondisi tidak didukung",
+    'gr_updates': "Langganan dan pembaruan",
     'gr_reconnect':
         "Mengaktifkan atau menonaktifkan perutean grup membuat Usque terhubung ulang. Semua koneksi aktif melalui Usque akan terputus.",
     'gr_literal':
@@ -1412,6 +2853,104 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Pembaruan otomatis",
   },
   'it': {
+    'gr_dns_effect':
+        "Le modifiche al DNS si applicano alle nuove richieste appena sono pronte. Le connessioni che restano autorizzate rimangono aperte.",
+    'gr_recover': "Prepara una copia per lo schema 32",
+    'gr_recover_effect':
+        "La copia usa gli account attuali e le regole dei gruppi precedenti all’aggiornamento. Le modifiche successive ai gruppi sono escluse. La connessione automatica e la preconnessione sono disattivate.",
+    'gr_recover_ready':
+        "Entrambi i file si trovano nello spazio privato dell’app. Le impostazioni attuali restano attive. Usa la copia compatibile solo dopo aver arrestato l’app e il servizio.",
+    'gr_recover_error':
+        "Controlla l’account originale, il backup, le regole e le autorizzazioni. Non è possibile sovrascrivere una copia esistente.",
+    'gr_affected': "Connessioni che potrebbero chiudersi",
+    'gr_all': "Seleziona tutto",
+    'gr_authorize': "Controlla le fonti e gli aggiornamenti automatici",
+    'gr_backup_reset':
+        "Cambiare uscita rimuove le alternative precedenti. Scegli le alternative per la nuova uscita.",
+    'gr_change_all': "Modifica tutti i gruppi collegati",
+    'gr_clear': "Nessuna sovrapposizione certa negli elenchi controllati",
+    'gr_compat': "Compatibilità Fake-IP",
+    'gr_confirm': "Abbonati e applica",
+    'gr_conflicts': "Conflitti tra regole",
+    'gr_convert':
+        "Il cambio di utilizzo rimuove la regola originale. Controlla il nuovo percorso prima di applicare.",
+    'gr_current': "Aggiornato",
+    'gr_detach': "Scollega e mantieni l’uscita",
+    'gr_answer_fake': "Mantieni l’indirizzo virtuale",
+    'gr_full': "Completa",
+    'gr_full_hint': "Consigliata. Copre più giochi e servizi video.",
+    'gr_full_overlap': "Copertura completa",
+    'gr_hand_dns': "Eccezioni DNS personalizzate",
+    'gr_import_hint':
+        "Una destinazione per riga. Da un URL viene estratto solo il nome host. Controlla le voci prima di aggiungerle.",
+    'gr_inherit': "Usa il DNS predefinito",
+    'gr_invalid_line': "Controlla le righe indicate",
+    'gr_keep_block': "Continua a bloccare queste destinazioni",
+    'gr_last': "Ultima verifica automatica riuscita",
+    'gr_linked_total': "Totale delle iscrizioni collegate",
+    'gr_legacy': "Una regola o protezione esistente ha la precedenza.",
+    'gr_limit':
+        "L’elenco o la configurazione è troppo grande. Importa meno voci.",
+    'gr_lite_hint':
+        "Meno eccezioni, inclusi i servizi di sincronizzazione dell’ora e STUN.",
+    'gr_move': "Sposta in un altro gruppo",
+    'gr_move_up':
+        "Per dare priorità al secondo elenco, spostalo sopra il primo.",
+    'gr_next': "Prossima verifica automatica",
+    'gr_no_direct':
+        "Cambia solo l’indirizzo ricevuto dall’app. L’uscita scelta e la protezione di rete restano attive.",
+    'gr_only_group':
+        "Viene scollegato solo questo gruppo. Gli altri mantengono le proprie uscite.",
+    'gr_opt_in':
+        "La versione completa è preselezionata. Il download parte solo quando confermi l’abbonamento durante l’applicazione.",
+    'gr_order_error': "Impossibile conservare l’azione o l’ordine.",
+    'gr_pair': "Collega aggiornamenti",
+    'gr_pair_hint':
+        "Controlla insieme da 2 a 8 abbonamenti. Tutti i file vengono aggiornati o ripristinati insieme.",
+    'gr_partial': "Sovrapposizione parziale",
+    'gr_pause': "Sospendi gruppo",
+    'gr_pause_hint':
+        "Mantieni le corrispondenze e blocca il traffico e il DNS del gruppo.",
+    'gr_pause_update':
+        "La pausa mantiene le regole e interrompe i controlli automatici.",
+    'gr_pending': "In attesa del primo download verificato",
+    'gr_pinned': "Fissa nella pagina iniziale",
+    'gr_policies': "Criteri di uscita",
+    'gr_pool':
+        "Le regole coprono tutti gli indirizzi virtuali. Modifica gli intervalli o usa IP reali.",
+    'gr_private':
+        "Restituisci IP reali per i nomi privati senza cambiare il server DNS.",
+    'gr_private_ip_hint':
+        "Classifica gli IP reali senza consentire l’accesso diretto né escludere indirizzi virtuali.",
+    'gr_purpose': "Utilizzo dell’elenco",
+    'gr_quic': "Blocca UDP sulla porta 443",
+    'gr_answer_real': "Restituisci IP reali",
+    'gr_review': "Controlla gli effetti",
+    'gr_routes': "I miei percorsi",
+    'gr_running': "In uso",
+    'gr_same_group': "Stesso gruppo",
+    'gr_saved': "Salvato",
+    'gr_service_dns': "DNS per questo servizio",
+    'gr_share': "Condividi uscita",
+    'gr_shared_hint':
+        "Condividi l’uscita preferita e l’ordine delle alternative. UDP e sospensione restano separati per gruppo.",
+    'gr_shared_ip':
+        "Includi gli IP del servizio. Gli indirizzi condivisi possono influire su altri servizi.",
+    'gr_skip': "Salta",
+    'gr_skipped': "Versione annullata saltata",
+    'gr_special': "Indirizzi speciali",
+    'gr_staged': "Scaricato, in attesa di applicazione",
+    'gr_targets': "Destinazioni personalizzate",
+    'gr_template': "Modello di configurazione",
+    'gr_template_hint':
+        "Sono mostrate solo le regole di instradamento. Le altre impostazioni e credenziali non vengono importate.",
+    'gr_trace': "Instradamento in tempo reale",
+    'gr_trace_hint':
+        "Mostra in memoria fino a 64 decisioni per 60 secondi, senza nomi di dominio o indirizzi IP.",
+    'gr_uncertain': "Copertura incerta",
+    'gr_unskip': "Consenti di nuovo la versione saltata",
+    'gr_unsupported': "Regola o condizione non supportata",
+    'gr_updates': "Abbonamenti e aggiornamenti",
     'gr_reconnect':
         "Attivando o disattivando il routing per gruppi, Usque si riconnetterà. Tutte le connessioni attive tramite Usque verranno interrotte.",
     'gr_literal':
@@ -1506,6 +3045,101 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Aggiornamenti automatici",
   },
   'pl': {
+    'gr_dns_effect':
+        "Zmiany DNS po przygotowaniu obejmą nowe zapytania. Połączenia, które nadal są dozwolone, pozostaną otwarte.",
+    'gr_recover': "Przygotuj kopię dla schematu 32",
+    'gr_recover_effect':
+        "Kopia zawiera bieżące konta oraz reguły grup sprzed aktualizacji. Późniejsze zmiany grup są pomijane. Automatyczne i wstępne łączenie są wyłączone.",
+    'gr_recover_ready':
+        "Oba pliki są w prywatnej pamięci aplikacji. Obecne ustawienia pozostają aktywne. Użyj zgodnej kopii dopiero po zatrzymaniu aplikacji i usługi.",
+    'gr_recover_error':
+        "Sprawdź pierwotne konto, kopię zapasową, reguły i uprawnienia. Nie można nadpisać istniejącej kopii.",
+    'gr_affected': "Połączenia, które mogą zostać zakończone",
+    'gr_all': "Zaznacz wszystko",
+    'gr_authorize': "Sprawdź źródła i aktualizacje automatyczne",
+    'gr_backup_reset':
+        "Zmiana wyjścia usuwa dotychczasowe wyjścia zapasowe. Wybierz nowe.",
+    'gr_change_all': "Edytuj wszystkie powiązane grupy",
+    'gr_clear': "Nie stwierdzono jednoznacznych pokryć na sprawdzonych listach",
+    'gr_compat': "Zgodność z Fake-IP",
+    'gr_confirm': "Subskrybuj i zastosuj",
+    'gr_conflicts': "Konflikty reguł",
+    'gr_convert':
+        "Zmiana przeznaczenia usunie pierwotną regułę routingu. Sprawdź nową trasę przed zastosowaniem.",
+    'gr_current': "Aktualne",
+    'gr_detach': "Odłącz i zachowaj wyjście",
+    'gr_answer_fake': "Zachowaj adres wirtualny",
+    'gr_full': "Pełna",
+    'gr_full_hint': "Zalecana. Obejmuje więcej gier i usług wideo.",
+    'gr_full_overlap': "Pełne pokrycie",
+    'gr_hand_dns': "Własne wyjątki DNS",
+    'gr_import_hint':
+        "Jeden cel w wierszu. Z adresu URL pobierana jest tylko nazwa hosta. Sprawdź wpisy przed dodaniem.",
+    'gr_inherit': "Użyj domyślnych ustawień DNS",
+    'gr_invalid_line': "Sprawdź oznaczone wiersze",
+    'gr_keep_block': "Nadal blokuj te cele",
+    'gr_last': "Ostatnie udane sprawdzenie automatyczne",
+    'gr_linked_total': "Łącznie w powiązanych subskrypcjach",
+    'gr_legacy': "Istniejąca reguła lub ochrona ma pierwszeństwo.",
+    'gr_limit': "Lista lub konfiguracja jest za duża. Zaimportuj mniej wpisów.",
+    'gr_lite_hint': "Mniej wyjątków, w tym synchronizacja czasu i STUN.",
+    'gr_move': "Przenieś do innej grupy",
+    'gr_move_up':
+        "Aby nadać pierwszeństwo drugiej liście, przenieś ją nad pierwszą.",
+    'gr_next': "Następne sprawdzenie automatyczne",
+    'gr_no_direct':
+        "Zmienia się tylko adres zwracany aplikacji. Wybrane wyjście i ochrona sieci pozostają aktywne.",
+    'gr_only_group':
+        "Odłączona zostanie tylko ta grupa. Pozostałe zachowają swoje wyjścia.",
+    'gr_opt_in':
+        "Wstępnie wybrano pełną wersję. Pobieranie rozpocznie się po potwierdzeniu subskrypcji przy stosowaniu zmian.",
+    'gr_order_error': "Nie można zachować działania lub kolejności.",
+    'gr_pair': "Połącz aktualizacje",
+    'gr_pair_hint':
+        "Sprawdzaj razem od 2 do 8 subskrypcji. Wszystkie pliki są aktualizowane lub przywracane jednocześnie.",
+    'gr_partial': "Częściowe pokrycie",
+    'gr_pause': "Wstrzymaj grupę",
+    'gr_pause_hint': "Zachowaj dopasowania i blokuj ruch oraz DNS tej grupy.",
+    'gr_pause_update':
+        "Wstrzymanie zachowuje reguły i zatrzymuje automatyczne sprawdzanie.",
+    'gr_pending': "Oczekiwanie na pierwsze zweryfikowane pobranie",
+    'gr_pinned': "Przypnij na ekranie głównym",
+    'gr_policies': "Zasady wyjścia",
+    'gr_pool':
+        "Reguły obejmują całą pulę adresów wirtualnych. Zmień zakresy lub użyj rzeczywistych adresów IP.",
+    'gr_private':
+        "Zwracaj rzeczywiste adresy IP dla nazw prywatnych bez zmiany serwera DNS.",
+    'gr_private_ip_hint':
+        "Klasyfikuj rzeczywiste IP bez zezwalania na dostęp bezpośredni ani wykluczania adresów wirtualnych.",
+    'gr_purpose': "Przeznaczenie listy",
+    'gr_quic': "Blokuj UDP na porcie 443",
+    'gr_answer_real': "Zwracaj rzeczywiste adresy IP",
+    'gr_review': "Sprawdź skutki",
+    'gr_routes': "Moje trasy",
+    'gr_running': "W użyciu",
+    'gr_same_group': "Ta sama grupa",
+    'gr_saved': "Zapisano",
+    'gr_service_dns': "DNS dla tej usługi",
+    'gr_share': "Udostępnij wyjście",
+    'gr_shared_hint':
+        "Wspólne są preferowane wyjście i kolejność zapasowych. Ustawienia UDP i wstrzymania pozostają osobne.",
+    'gr_shared_ip':
+        "Uwzględnij adresy IP usługi. Wspólne adresy mogą wpłynąć na inne usługi.",
+    'gr_skip': "Pomiń",
+    'gr_skipped': "Pominięto wycofaną wersję",
+    'gr_special': "Adresy specjalne",
+    'gr_staged': "Pobrano, oczekuje na zastosowanie",
+    'gr_targets': "Własne cele",
+    'gr_template': "Szablon konfiguracji",
+    'gr_template_hint':
+        "Pokazano tylko reguły routingu. Pozostałe ustawienia i dane logowania nie są importowane.",
+    'gr_trace': "Decyzje routingu na żywo",
+    'gr_trace_hint':
+        "Przez 60 sekund wyświetlaj w pamięci do 64 decyzji bez nazw domen i adresów IP.",
+    'gr_uncertain': "Niepewne pokrycie",
+    'gr_unskip': "Ponownie zezwól na pominiętą wersję",
+    'gr_unsupported': "Nieobsługiwana reguła lub warunek",
+    'gr_updates': "Subskrypcje i aktualizacje",
     'gr_reconnect':
         "Włączenie lub wyłączenie routingu grupowego spowoduje ponowne połączenie Usque. Wszystkie aktywne połączenia przez Usque zostaną przerwane.",
     'gr_literal':
@@ -1599,6 +3233,99 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Aktualizacje automatyczne",
   },
   'th': {
+    'gr_dns_effect':
+        "เมื่อการตั้งค่า DNS พร้อมแล้ว จะมีผลกับคำขอใหม่ การเชื่อมต่อที่ยังได้รับอนุญาตจะทำงานต่อไป",
+    'gr_recover': "เตรียมสำเนากู้คืนสำหรับรูปแบบ 32",
+    'gr_recover_effect':
+        "สำเนานี้ใช้บัญชีปัจจุบันและกฎกลุ่มก่อนอัปเกรด ไม่รวมการเปลี่ยนแปลงกลุ่มหลังอัปเกรด ปิดการเชื่อมต่ออัตโนมัติและการเชื่อมต่อล่วงหน้าไว้ในสำเนา",
+    'gr_recover_ready':
+        "บันทึกทั้งสองไฟล์ในพื้นที่ส่วนตัวของแอปแล้ว การตั้งค่าปัจจุบันยังมีผล ให้ใช้สำเนาที่เข้ากันได้เมื่อหยุดแอปและบริการแล้วเท่านั้น",
+    'gr_recover_error':
+        "ตรวจสอบบัญชีเดิม ข้อมูลสำรอง กฎ และสิทธิ์ ไม่สามารถเขียนทับสำเนาเดิมได้",
+    'gr_affected': "การเชื่อมต่อที่อาจสิ้นสุด",
+    'gr_all': "เลือกทั้งหมด",
+    'gr_authorize': "ตรวจสอบแหล่งที่มาและการอัปเดตอัตโนมัติ",
+    'gr_backup_reset':
+        "การเปลี่ยนทางออกจะล้างตัวเลือกสำรองเดิม โปรดเลือกตัวเลือกสำรองสำหรับทางออกใหม่",
+    'gr_change_all': "แก้ไขทุกกลุ่มที่เชื่อมโยง",
+    'gr_clear': "ไม่พบการซ้อนทับที่ยืนยันได้ในรายการที่ตรวจสอบ",
+    'gr_compat': "ความเข้ากันได้กับ Fake-IP",
+    'gr_confirm': "สมัครรับข้อมูลและใช้",
+    'gr_conflicts': "กฎที่ขัดแย้งกัน",
+    'gr_convert':
+        "การเปลี่ยนการใช้งานจะลบกฎการกำหนดเส้นทางเดิม ตรวจสอบเส้นทางใหม่ก่อนใช้",
+    'gr_current': "เป็นเวอร์ชันล่าสุด",
+    'gr_detach': "ยกเลิกการเชื่อมโยงและคงทางออกไว้",
+    'gr_answer_fake': "คงที่อยู่เสมือนไว้",
+    'gr_full': "ฉบับเต็ม",
+    'gr_full_hint': "แนะนำ ครอบคลุมเกมและบริการวิดีโอมากขึ้น",
+    'gr_full_overlap': "ครอบคลุมทั้งหมด",
+    'gr_hand_dns': "ข้อยกเว้น DNS ที่กำหนดเอง",
+    'gr_import_hint':
+        "ปลายทางหนึ่งรายการต่อบรรทัด ระบบจะใช้เฉพาะชื่อโฮสต์จาก URL โปรดตรวจสอบก่อนเพิ่ม",
+    'gr_inherit': "ใช้ DNS เริ่มต้น",
+    'gr_invalid_line': "ตรวจสอบบรรทัดที่ระบุ",
+    'gr_keep_block': "บล็อกปลายทางเหล่านี้ต่อไป",
+    'gr_last': "การตรวจสอบอัตโนมัติที่สำเร็จครั้งล่าสุด",
+    'gr_linked_total': "จำนวนรายการรวมของการสมัครรับข้อมูลที่เชื่อมโยง",
+    'gr_legacy': "กฎหรือการป้องกันเดิมมีลำดับสูงกว่า",
+    'gr_limit': "รายการหรือการกำหนดค่ามีขนาดใหญ่เกินไป โปรดนำเข้าให้น้อยลง",
+    'gr_lite_hint': "ข้อยกเว้นน้อยลง รวมถึงบริการเวลาและ STUN",
+    'gr_move': "ย้ายไปกลุ่มอื่น",
+    'gr_move_up': "เลื่อนรายการที่สองขึ้นเหนือรายการแรกเพื่อให้มีลำดับสูงกว่า",
+    'gr_next': "การตรวจสอบอัตโนมัติครั้งถัดไป",
+    'gr_no_direct':
+        "เปลี่ยนเฉพาะที่อยู่ที่แอปได้รับ ยังคงใช้ทางออกที่เลือกและการป้องกันเครือข่าย",
+    'gr_only_group':
+        "ยกเลิกการเชื่อมโยงเฉพาะกลุ่มนี้ กลุ่มอื่นยังใช้ทางออกเดิม",
+    'gr_opt_in':
+        "เลือกฉบับเต็มไว้ล่วงหน้า การดาวน์โหลดจะเริ่มหลังยืนยันการสมัครรับข้อมูลเมื่อใช้การเปลี่ยนแปลง",
+    'gr_order_error': "ไม่สามารถคงการทำงานหรือลำดับเดิมไว้ได้",
+    'gr_pair': "เชื่อมโยงการอัปเดต",
+    'gr_pair_hint':
+        "ตรวจสอบการสมัครรับข้อมูล 2–8 รายการพร้อมกัน ทุกไฟล์จะอัปเดตหรือย้อนกลับพร้อมกัน",
+    'gr_partial': "ซ้อนทับบางส่วน",
+    'gr_pause': "หยุดกลุ่มชั่วคราว",
+    'gr_pause_hint':
+        "คงเงื่อนไขการจับคู่ไว้และบล็อกการรับส่งข้อมูลกับ DNS ของกลุ่ม",
+    'gr_pause_update':
+        "เมื่อหยุดชั่วคราว ระบบจะคงกฎเดิมและหยุดตรวจสอบอัตโนมัติ",
+    'gr_pending': "รอการดาวน์โหลดและตรวจสอบครั้งแรก",
+    'gr_pinned': "ปักหมุดที่หน้าหลัก",
+    'gr_policies': "นโยบายทางออก",
+    'gr_pool': "กฎครอบคลุมที่อยู่เสมือนทั้งหมด ปรับช่วงหรือใช้ IP จริง",
+    'gr_private': "ส่งคืน IP จริงสำหรับชื่อส่วนตัวโดยไม่เปลี่ยนเซิร์ฟเวอร์ DNS",
+    'gr_private_ip_hint':
+        "จัดประเภท IP จริงโดยไม่อนุญาตการเข้าถึงโดยตรงหรือยกเว้นที่อยู่เสมือน",
+    'gr_purpose': "การใช้งานรายการ",
+    'gr_quic': "บล็อก UDP ที่พอร์ต 443",
+    'gr_answer_real': "ส่งคืน IP จริง",
+    'gr_review': "ตรวจสอบผลกระทบ",
+    'gr_routes': "เส้นทางของฉัน",
+    'gr_running': "กำลังใช้งาน",
+    'gr_same_group': "กลุ่มเดียวกัน",
+    'gr_saved': "บันทึกแล้ว",
+    'gr_service_dns': "DNS สำหรับบริการนี้",
+    'gr_share': "แชร์ทางออก",
+    'gr_shared_hint':
+        "แชร์ทางออกหลักและลำดับตัวเลือกสำรอง แต่ละกลุ่มตั้งค่าข้อกำหนด UDP และการหยุดชั่วคราวแยกกัน",
+    'gr_shared_ip':
+        "รวม IP ของบริการ ที่อยู่ที่ใช้ร่วมกันอาจส่งผลต่อบริการอื่น",
+    'gr_skip': "ข้าม",
+    'gr_skipped': "ข้ามเวอร์ชันที่ย้อนกลับแล้ว",
+    'gr_special': "ที่อยู่พิเศษ",
+    'gr_staged': "ดาวน์โหลดแล้ว รอนำไปใช้",
+    'gr_targets': "ปลายทางที่กำหนดเอง",
+    'gr_template': "เทมเพลตการกำหนดค่า",
+    'gr_template_hint':
+        "แสดงเฉพาะการกำหนดเส้นทาง ไม่นำเข้าการตั้งค่าอื่นหรือข้อมูลเข้าสู่ระบบ",
+    'gr_trace': "ผลการกำหนดเส้นทางแบบสด",
+    'gr_trace_hint':
+        "แสดงผลสูงสุด 64 รายการในหน่วยความจำเป็นเวลา 60 วินาที โดยไม่เก็บชื่อโดเมนหรือที่อยู่ IP",
+    'gr_uncertain': "ยังไม่ทราบขอบเขต",
+    'gr_unskip': "อนุญาตเวอร์ชันที่ข้ามอีกครั้ง",
+    'gr_unsupported': "ไม่รองรับกฎหรือเงื่อนไขนี้",
+    'gr_updates': "การสมัครรับข้อมูลและการอัปเดต",
     'gr_reconnect':
         "การเปิดหรือปิดการกำหนดเส้นทางตามกลุ่มทำให้ Usque เชื่อมต่อใหม่ การเชื่อมต่อทั้งหมดที่ใช้งานผ่าน Usque จะหยุดลง",
     'gr_literal':
@@ -1690,6 +3417,100 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "อัปเดตอัตโนมัติ",
   },
   'uk': {
+    'gr_dns_effect':
+        "Зміни DNS застосуються до нових запитів після підготовки. З’єднання, які й надалі дозволено, залишаться відкритими.",
+    'gr_recover': "Підготувати копію для схеми 32",
+    'gr_recover_effect':
+        "Копія містить поточні облікові записи й правила груп до оновлення. Подальші зміни груп не враховуються. Автоматичне й попереднє підключення вимкнено.",
+    'gr_recover_ready':
+        "Обидва файли збережено в приватному сховищі застосунку. Поточні налаштування залишаються активними. Використовуйте сумісну копію лише після зупинки застосунку та служби.",
+    'gr_recover_error':
+        "Перевірте початковий обліковий запис, резервну копію, правила й дозволи. Наявну копію не можна перезаписати.",
+    'gr_affected': "З’єднання, які можуть завершитися",
+    'gr_all': "Вибрати все",
+    'gr_authorize': "Перевірте джерела й автоматичні оновлення",
+    'gr_backup_reset':
+        "Зміна виходу видаляє попередні резервні варіанти. Виберіть нові.",
+    'gr_change_all': "Редагувати всі пов’язані групи",
+    'gr_clear': "У перевірених списках немає доведених перетинів",
+    'gr_compat': "Сумісність із Fake-IP",
+    'gr_confirm': "Підписатися й застосувати",
+    'gr_conflicts': "Конфлікти правил",
+    'gr_convert':
+        "Зміна призначення видалить початкове правило маршрутизації. Перевірте новий маршрут перед застосуванням.",
+    'gr_current': "Актуальна версія",
+    'gr_detach': "Від’єднати й зберегти вихід",
+    'gr_answer_fake': "Зберегти віртуальну адресу",
+    'gr_full': "Повна версія",
+    'gr_full_hint': "Рекомендовано. Охоплює більше ігор і відеосервісів.",
+    'gr_full_overlap': "Повне перекриття",
+    'gr_hand_dns': "Власні винятки DNS",
+    'gr_import_hint':
+        "Одна адреса в рядку. З URL береться лише ім’я хоста. Перевірте записи перед додаванням.",
+    'gr_inherit': "Використовувати типовий DNS",
+    'gr_invalid_line': "Перевірте позначені рядки",
+    'gr_keep_block': "Продовжувати блокувати ці адреси",
+    'gr_last': "Остання успішна автоматична перевірка",
+    'gr_linked_total': "Усього записів у пов’язаних підписках",
+    'gr_legacy': "Наявне правило або захист має пріоритет.",
+    'gr_limit': "Список або конфігурація завеликі. Імпортуйте менше записів.",
+    'gr_lite_hint': "Менше винятків, зокрема служби часу й STUN.",
+    'gr_move': "Перемістити до іншої групи",
+    'gr_move_up':
+        "Щоб надати другому списку пріоритет, перемістіть його вище за перший.",
+    'gr_next': "Наступна автоматична перевірка",
+    'gr_no_direct':
+        "Змінюється лише адреса, яку отримує застосунок. Вибраний вихід і захист мережі залишаються чинними.",
+    'gr_only_group': "Від’єднається лише ця група. Інші збережуть свої виходи.",
+    'gr_opt_in':
+        "Попередньо вибрано повну версію. Завантаження почнеться після підтвердження підписки під час застосування.",
+    'gr_order_error': "Неможливо зберегти дію чи порядок.",
+    'gr_pair': "Пов’язати оновлення",
+    'gr_pair_hint':
+        "Перевіряйте разом від 2 до 8 підписок. Усі файли оновлюються або відновлюються одночасно.",
+    'gr_partial': "Часткове перекриття",
+    'gr_pause': "Призупинити групу",
+    'gr_pause_hint': "Зберегти умови збігу й заблокувати трафік та DNS групи.",
+    'gr_pause_update':
+        "Пауза зберігає чинні правила й зупиняє автоматичні перевірки.",
+    'gr_pending': "Очікування першого завантаження та перевірки",
+    'gr_pinned': "Закріпити на головному екрані",
+    'gr_policies': "Політики виходу",
+    'gr_pool':
+        "Правила охоплюють усі віртуальні адреси. Змініть діапазони або використовуйте справжні IP.",
+    'gr_private':
+        "Повертати справжні IP для приватних імен без зміни DNS-сервера.",
+    'gr_private_ip_hint':
+        "Класифікувати справжні IP без надання прямого доступу або виключення віртуальних адрес.",
+    'gr_purpose': "Призначення списку",
+    'gr_quic': "Блокувати UDP на порту 443",
+    'gr_answer_real': "Повертати справжні IP",
+    'gr_review': "Перевірити наслідки",
+    'gr_routes': "Мої маршрути",
+    'gr_running': "Використовується",
+    'gr_same_group': "Та сама група",
+    'gr_saved': "Збережено",
+    'gr_service_dns': "DNS для цього сервісу",
+    'gr_share': "Спільний вихід",
+    'gr_shared_hint':
+        "Спільні основний вихід і порядок резервних виходів. Кожна група окремо налаштовує UDP та паузу.",
+    'gr_shared_ip':
+        "Додати IP сервісу. Спільні адреси можуть вплинути на інші сервіси.",
+    'gr_skip': "Пропустити",
+    'gr_skipped': "Скасовану версію пропущено",
+    'gr_special': "Спеціальні адреси",
+    'gr_staged': "Завантажено, очікує застосування",
+    'gr_targets': "Власні адреси",
+    'gr_template': "Шаблон конфігурації",
+    'gr_template_hint':
+        "Показано лише правила маршрутизації. Інші налаштування й облікові дані не імпортуються.",
+    'gr_trace': "Рішення маршрутизації наживо",
+    'gr_trace_hint':
+        "Показувати до 64 рішень у пам’яті протягом 60 секунд без доменних імен та IP-адрес.",
+    'gr_uncertain': "Перекриття не визначено",
+    'gr_unskip': "Знову дозволити пропущену версію",
+    'gr_unsupported': "Правило або умова не підтримується",
+    'gr_updates': "Підписки й оновлення",
     'gr_reconnect':
         "Коли ви вмикаєте або вимикаєте маршрутизацію за групами, Usque підключається знову. Усі активні з’єднання через Usque перериваються.",
     'gr_literal':
@@ -1781,6 +3602,101 @@ const kGroupRoutingCatalogs = <String, Map<String, String>>{
     'gr_auto': "Автоматичні оновлення",
   },
   'vi': {
+    'gr_dns_effect':
+        "Thay đổi DNS sẽ áp dụng cho các truy vấn mới khi sẵn sàng. Các kết nối vẫn được phép sẽ được giữ nguyên.",
+    'gr_recover': "Chuẩn bị bản khôi phục cho lược đồ 32",
+    'gr_recover_effect':
+        "Bản sao dùng các tài khoản hiện tại và quy tắc nhóm trước khi nâng cấp. Các thay đổi nhóm sau đó sẽ bị bỏ qua. Tự động kết nối và kết nối trước đều tắt.",
+    'gr_recover_ready':
+        "Hai tệp đã được lưu trong vùng riêng của ứng dụng. Cài đặt hiện tại vẫn có hiệu lực. Chỉ dùng bản sao tương thích sau khi đã dừng ứng dụng và dịch vụ.",
+    'gr_recover_error':
+        "Kiểm tra tài khoản ban đầu, bản sao lưu, quy tắc và quyền. Không thể ghi đè bản sao hiện có.",
+    'gr_affected': "Kết nối có thể bị đóng",
+    'gr_all': "Chọn tất cả",
+    'gr_authorize': "Kiểm tra nguồn và cập nhật tự động",
+    'gr_backup_reset':
+        "Đổi đầu ra sẽ xóa các phương án dự phòng cũ. Hãy chọn phương án cho đầu ra mới.",
+    'gr_change_all': "Sửa mọi nhóm được liên kết",
+    'gr_clear':
+        "Không phát hiện chồng lấn rõ ràng trong các danh sách đã kiểm tra",
+    'gr_compat': "Tương thích Fake-IP",
+    'gr_confirm': "Đăng ký và áp dụng",
+    'gr_conflicts': "Xung đột quy tắc",
+    'gr_convert':
+        "Đổi mục đích sử dụng sẽ xóa quy tắc định tuyến gốc. Kiểm tra tuyến mới trước khi áp dụng.",
+    'gr_current': "Đã cập nhật",
+    'gr_detach': "Hủy liên kết và giữ đầu ra",
+    'gr_answer_fake': "Giữ địa chỉ ảo",
+    'gr_full': "Bản đầy đủ",
+    'gr_full_hint': "Khuyên dùng. Hỗ trợ thêm trò chơi và dịch vụ video.",
+    'gr_full_overlap': "Bao phủ toàn bộ",
+    'gr_hand_dns': "Ngoại lệ DNS tùy chỉnh",
+    'gr_import_hint':
+        "Mỗi dòng một đích. URL chỉ cung cấp tên máy chủ. Kiểm tra trước khi thêm.",
+    'gr_inherit': "Dùng DNS mặc định",
+    'gr_invalid_line': "Kiểm tra các dòng đã đánh dấu",
+    'gr_keep_block': "Tiếp tục chặn các đích này",
+    'gr_last': "Lần kiểm tra tự động thành công gần nhất",
+    'gr_linked_total': "Tổng số mục của các gói đăng ký liên kết",
+    'gr_legacy': "Quy tắc hoặc biện pháp bảo vệ hiện có được ưu tiên.",
+    'gr_limit': "Danh sách hoặc cấu hình quá lớn. Hãy nhập ít mục hơn.",
+    'gr_lite_hint': "Ít ngoại lệ hơn, gồm dịch vụ thời gian và STUN.",
+    'gr_move': "Chuyển sang nhóm khác",
+    'gr_move_up':
+        "Đưa danh sách thứ hai lên trên danh sách đầu tiên để ưu tiên.",
+    'gr_next': "Lần kiểm tra tự động tiếp theo",
+    'gr_no_direct':
+        "Chỉ thay đổi địa chỉ trả về cho ứng dụng. Vẫn áp dụng đầu ra đã chọn và bảo vệ mạng.",
+    'gr_only_group':
+        "Chỉ hủy liên kết nhóm này. Các nhóm khác giữ nguyên đầu ra.",
+    'gr_opt_in':
+        "Bản đầy đủ được chọn sẵn. Chỉ tải xuống sau khi bạn xác nhận đăng ký lúc áp dụng.",
+    'gr_order_error': "Không thể giữ nguyên hành động hoặc thứ tự.",
+    'gr_pair': "Liên kết cập nhật",
+    'gr_pair_hint':
+        "Kiểm tra cùng lúc từ 2 đến 8 gói đăng ký. Tất cả tệp được cập nhật hoặc khôi phục cùng nhau.",
+    'gr_partial': "Chồng lấn một phần",
+    'gr_pause': "Tạm dừng nhóm",
+    'gr_pause_hint': "Giữ điều kiện khớp và chặn lưu lượng cùng DNS của nhóm.",
+    'gr_pause_update':
+        "Tạm dừng sẽ giữ quy tắc hiện tại và ngừng kiểm tra tự động.",
+    'gr_pending': "Đang chờ lần tải và xác minh đầu tiên",
+    'gr_pinned': "Ghim vào Trang chủ",
+    'gr_policies': "Chính sách đầu ra",
+    'gr_pool':
+        "Quy tắc bao phủ toàn bộ dải địa chỉ ảo. Điều chỉnh dải hoặc dùng IP thật.",
+    'gr_private': "Trả về IP thật cho tên riêng mà không đổi máy chủ DNS.",
+    'gr_private_ip_hint':
+        "Phân loại IP thật mà không cấp quyền truy cập trực tiếp hoặc loại trừ địa chỉ ảo.",
+    'gr_purpose': "Mục đích của danh sách",
+    'gr_quic': "Chặn UDP trên cổng 443",
+    'gr_answer_real': "Trả về IP thật",
+    'gr_review': "Xem tác động",
+    'gr_routes': "Định tuyến của tôi",
+    'gr_running': "Đang sử dụng",
+    'gr_same_group': "Cùng nhóm",
+    'gr_saved': "Đã lưu",
+    'gr_service_dns': "DNS của dịch vụ này",
+    'gr_share': "Chia sẻ đầu ra",
+    'gr_shared_hint':
+        "Chia sẻ đầu ra ưu tiên và thứ tự dự phòng. Mỗi nhóm có yêu cầu UDP và trạng thái tạm dừng riêng.",
+    'gr_shared_ip':
+        "Bao gồm IP dịch vụ. Địa chỉ dùng chung có thể ảnh hưởng đến dịch vụ khác.",
+    'gr_skip': "Bỏ qua",
+    'gr_skipped': "Đã bỏ qua phiên bản bị hoàn tác",
+    'gr_special': "Địa chỉ đặc biệt",
+    'gr_staged': "Đã tải xuống, đang chờ áp dụng",
+    'gr_targets': "Đích tùy chỉnh",
+    'gr_template': "Mẫu cấu hình",
+    'gr_template_hint':
+        "Chỉ hiển thị mục định tuyến. Không nhập cài đặt khác hoặc thông tin đăng nhập.",
+    'gr_trace': "Quyết định định tuyến trực tiếp",
+    'gr_trace_hint':
+        "Hiển thị tối đa 64 quyết định trong bộ nhớ trong 60 giây, không lưu tên miền hoặc địa chỉ IP.",
+    'gr_uncertain': "Chưa rõ phạm vi",
+    'gr_unskip': "Cho phép lại phiên bản đã bỏ qua",
+    'gr_unsupported': "Quy tắc hoặc điều kiện không được hỗ trợ",
+    'gr_updates': "Đăng ký và cập nhật",
     'gr_reconnect':
         "Bật hoặc tắt định tuyến theo nhóm sẽ khiến Usque kết nối lại. Mọi kết nối đang hoạt động qua Usque sẽ bị ngắt.",
     'gr_literal':

@@ -84,6 +84,21 @@ pub(super) fn prepared_network() -> Option<usque_transport::InternalNetwork> {
     DORMANT.lock().ok()?.as_ref()?.ticket.network()
 }
 
+pub(super) fn refresh_prepared_rules(profile: &Profile) {
+    let mut dormant = DORMANT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(owner) = dormant.as_mut() {
+        let _entered = owner.runtime.enter();
+        if owner.ticket.refresh_rules(profile) {
+            return;
+        }
+    }
+    let previous = dormant.take();
+    drop(dormant);
+    if let Some(previous) = previous {
+        previous.retire();
+    }
+}
+
 pub(super) fn release_prepared() {
     let previous = DORMANT.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(previous) = previous {

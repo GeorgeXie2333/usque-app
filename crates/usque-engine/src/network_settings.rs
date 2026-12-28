@@ -1,7 +1,7 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use usque_core::network_settings::{
-    ApplyStatus, NetworkSettingsPatch, NetworkSettingsState, merge_patch, plan_application,
+    ApplyStatus, NetworkSettingsPatch, NetworkSettingsState, merge_routing_patch, plan_application,
 };
 use usque_core::{ConnectionPhase, Profile, ReconfigureClass, storage::StoreError};
 use usque_ipc::v1;
@@ -146,6 +146,11 @@ impl ControlService {
             values: profile_from_proto(values)?,
             changed_fields: request.changed_fields,
         };
+        let _group_edit = patch
+            .changed_fields
+            .iter()
+            .any(|f| f == "group_routing")
+            .then(|| self.group_library.editing());
         if patch
             .changed_fields
             .iter()
@@ -187,14 +192,10 @@ impl ControlService {
         let commit = tokio::task::spawn_blocking(move || {
             store.update(|latest| {
                 let prior_groups = latest.network.group_routing.clone();
-                let mut merged = merge_patch(latest, &edit)?;
+                let mut merged = merge_routing_patch(latest, &edit, &gate_cache)?;
                 if edit.changed_fields.iter().any(|f| f == "group_routing")
                     && let Some(plan) = merged.group_routing.as_deref()
                 {
-                    if plan.enabled {
-                        usque_core::group_routing::CompiledRules::load(plan, &gate_cache)
-                            .map_err(|err| StoreError::NetworkSettings(err.to_string()))?;
-                    }
                     for exit in plan.added_dependencies(prior_groups.as_deref()) {
                         let path = exit.path_profile(&merged)?;
                         if let Some(node) = &path.vpn_gate.selection {
@@ -272,9 +273,19 @@ impl ControlService {
         let shared = next
             .network
             .hydrate(&usque_core::config::Account::default_account());
+        self.group_library.saved(&shared);
         *config = next;
         drop(config);
-        self.retire_prepared_exits().await;
+        let retained = patch.changed_fields.as_slice() == ["group_routing"]
+            && self
+                .group_warm
+                .lock()
+                .await
+                .as_mut()
+                .is_some_and(|s| s.ticket.refresh_rules(&stored));
+        if !retained {
+            self.retire_prepared_exits().await;
+        }
 
         let stable = runtime.as_ref().is_some_and(|(_, _, health)| {
             matches!(health, usque_transport::RuntimeHealth::Connected { .. })

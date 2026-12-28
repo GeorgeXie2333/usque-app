@@ -293,20 +293,36 @@ impl ControlService {
 
 #[cfg(not(test))]
 pub(crate) async fn disconnected_probe_safe() -> bool {
+    standby_generation().await.is_some()
+}
+
+/// For a clean transaction the Linux Agent seeds the physical generation
+/// from the previous journal generation plus one. This is only a prediction
+/// for matching dormant sockets. The live Agent must still report precisely
+/// that generation and authorize every descriptor. Zero has no VPN authority.
+#[cfg(not(test))]
+pub(crate) async fn standby_generation() -> Option<u64> {
     tokio::time::timeout(Duration::from_secs(3), async {
         match LinuxAgentClient::connect().await {
-            Ok(client) => client
-                .state()
-                .await
-                .is_ok_and(|state| state.phase == AgentPhase::Clean as i32),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                !std::path::Path::new("/etc/usque/install.json").exists()
+            Ok(client) => {
+                let state = client.state().await.ok()?;
+                if state.phase != AgentPhase::Clean as i32 {
+                    return None;
+                }
+                state
+                    .journal_generation
+                    .checked_add(1)
+                    .filter(|value| *value < u64::MAX)
             }
-            Err(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (!std::path::Path::new("/etc/usque/install.json").exists()).then_some(0)
+            }
+            Err(_) => None,
         }
     })
     .await
-    .unwrap_or(false)
+    .ok()
+    .flatten()
 }
 
 async fn capture(

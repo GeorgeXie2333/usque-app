@@ -4,6 +4,31 @@ use usque_core::{IpPolicy, Profile};
 use usque_ipc::agent_v1;
 use usque_transport::{MasqueTlsIdentity, SPLIT_DNS_IPV4, SPLIT_DNS_IPV6};
 
+/// The Agent accepts at most one temporary regional preset per transaction.
+/// A group shares that transaction and cannot borrow the main endpoint's
+/// grant. Filtering here keeps an ineligible lane from cancelling the other
+/// Smart candidates. The Agent still validates every batch and socket.
+#[derive(Default)]
+pub(crate) struct RegionalPreset(Option<agent_v1::PresetEndpointPolicy>);
+
+impl RegionalPreset {
+    pub(crate) fn from_plan(plan: &agent_v1::TunnelPlan) -> Self {
+        Self(
+            plan.region_helper
+                .as_ref()
+                .and_then(|helper| helper.smart_preset.as_ref())
+                .filter(|p| !plan.vpn_chain && p.udp && !p.tcp && p.ipv4_fallback.is_empty())
+                .cloned(),
+        )
+    }
+
+    pub(crate) fn matches(&self, host: &str, port: u16) -> bool {
+        self.0.as_ref().is_some_and(|p| {
+            port != 0 && !host.is_empty() && p.hostname == host && p.port == u32::from(port)
+        })
+    }
+}
+
 pub(crate) fn tunnel_plan(
     profile: &Profile,
     identity: &MasqueTlsIdentity,
@@ -250,7 +275,8 @@ pub(crate) fn tunnel_plan_from_assignment(
         split_dns,
         vpn_chain: profile.chain_enabled(),
         defer_network_configuration: false,
-        automatic_endpoint_policy: automatic_policy.map(automatic_policy_to_proto),
+        automatic_endpoint_policy: automatic_policy
+            .map(|policy| automatic_policy_to_proto(profile, policy)),
         preset_endpoint_policy: None,
         hostname_endpoint_policy,
         region_helper: None,
@@ -329,10 +355,19 @@ pub(crate) fn apply_automatic_observation_policy(
         .into_iter()
         .map(|candidate| candidate.to_string())
         .collect();
-    plan.automatic_endpoint_policy = Some(automatic_policy_to_proto(policy));
+    plan.automatic_endpoint_policy = Some(automatic_policy_to_proto(profile, policy));
 }
 
-pub(crate) fn automatic_policy_to_proto(
+// A country path always uses HTTP/3, independently of Home. The first such
+// path can be added by a hot edit, without replacing the Agent session.
+// Include its transport only in the MASQUE policy. Endpoint selection, DNS
+// exclusions, and each socket's generation-bound grant still apply.
+fn masque_udp(profile: &Profile, home_udp: bool) -> bool {
+    home_udp || profile.active_groups().is_some()
+}
+
+fn automatic_policy_to_proto(
+    profile: &Profile,
     policy: usque_core::AutomaticEndpointPolicy,
 ) -> agent_v1::AutomaticEndpointPolicy {
     agent_v1::AutomaticEndpointPolicy {
@@ -344,7 +379,7 @@ pub(crate) fn automatic_policy_to_proto(
         ipv4: policy.ipv4,
         ipv6: policy.ipv6,
         tcp: policy.tcp,
-        udp: policy.udp,
+        udp: masque_udp(profile, policy.udp),
     }
 }
 
@@ -359,8 +394,11 @@ pub(crate) fn preset_policy(profile: &Profile, hostname: &str) -> agent_v1::Pres
         },
         tcp: profile.data_plane == usque_core::DataPlaneMode::ConnectIp
             && profile.transport != usque_core::TransportPolicy::Http3,
-        udp: profile.data_plane == usque_core::DataPlaneMode::L4Proxy
-            || profile.transport != usque_core::TransportPolicy::Http2,
+        udp: masque_udp(
+            profile,
+            profile.data_plane == usque_core::DataPlaneMode::L4Proxy
+                || profile.transport != usque_core::TransportPolicy::Http2,
+        ),
     }
 }
 
@@ -376,8 +414,11 @@ pub(crate) fn hostname_policy(
         ipv6: !matches!(profile.ip_policy, IpPolicy::Ipv4Only),
         tcp: profile.data_plane == usque_core::DataPlaneMode::ConnectIp
             && profile.transport != usque_core::TransportPolicy::Http3,
-        udp: profile.data_plane == usque_core::DataPlaneMode::L4Proxy
-            || profile.transport != usque_core::TransportPolicy::Http2,
+        udp: masque_udp(
+            profile,
+            profile.data_plane == usque_core::DataPlaneMode::L4Proxy
+                || profile.transport != usque_core::TransportPolicy::Http2,
+        ),
     }
 }
 
@@ -386,6 +427,103 @@ mod subscription_plan_tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
     use usque_core::endpoint_subscriptions::{SubscriptionEndpoint, SubscriptionEndpointHost};
+
+    #[test]
+    fn a_group_cannot_use_an_ordinary_or_different_regional_preset_grant() {
+        use usque_core::{EndpointPresetRegion as Region, EndpointPresetTier as Tier};
+        let us = Region::Us.hostname(Tier::Free);
+        let scope = agent_v1::PresetEndpointPolicy {
+            hostname: us.into(),
+            port: 443,
+            udp: true,
+            ..Default::default()
+        };
+        let mut plan = agent_v1::TunnelPlan {
+            preset_endpoint_policy: Some(scope.clone()),
+            ..Default::default()
+        };
+        assert!(!RegionalPreset::from_plan(&plan).matches(us, 443));
+        plan.region_helper = Some(agent_v1::RegionHelperPolicy {
+            smart_preset: Some(scope),
+            ..Default::default()
+        });
+        let allowed = RegionalPreset::from_plan(&plan);
+        assert!(allowed.matches(us, 443));
+        assert!(!allowed.matches(us, 2408));
+        assert!(!allowed.matches(Region::Gb.hostname(Tier::Free), 443));
+        assert!(!allowed.matches(Region::Us.hostname(Tier::Plus), 443));
+        plan.vpn_chain = true;
+        assert!(!RegionalPreset::from_plan(&plan).matches(us, 443));
+    }
+
+    #[test]
+    fn http2_home_keeps_country_warp_available_on_the_same_agent_plan() {
+        use usque_core::group_routing::{Exit, Group, Plan};
+        use usque_core::{AutomaticEndpointPolicy, EndpointPool, TransportPolicy};
+
+        let mut profile = Profile {
+            transport: TransportPolicy::Http2,
+            ip_policy: IpPolicy::Ipv4Only,
+            ..Default::default()
+        };
+        profile.endpoint.selection = usque_core::EndpointSelection::Automatic;
+        let build = |p: &Profile| {
+            tunnel_plan_from_assignment(
+                p,
+                Ipv4Addr::new(172, 16, 0, 2),
+                Ipv6Addr::UNSPECIFIED,
+                &[],
+                true,
+            )
+        };
+        let ordinary = build(&profile);
+        let mut groups = Plan::default();
+        for enabled in [false, true] {
+            groups.enabled = enabled;
+            profile.group_routing = Some(Box::new(groups.clone()));
+            let mut wire = build(&profile);
+            if !enabled {
+                assert_eq!(wire, ordinary);
+            }
+            assert_eq!(wire.endpoint_candidates, ordinary.endpoint_candidates);
+            let initial = wire.automatic_endpoint_policy.unwrap();
+            assert!(initial.tcp);
+            assert_eq!(initial.udp, enabled);
+            assert!(initial.ipv4 && !initial.ipv6);
+            let home = AutomaticEndpointPolicy::for_profile(&profile, EndpointPool::Free);
+            assert!(home.tcp && !home.udp);
+            apply_automatic_observation_policy(&mut wire, &profile, home);
+            let attached = wire.automatic_endpoint_policy.unwrap();
+            assert_eq!(attached.pool, agent_v1::AutomaticEndpointPool::Free as i32);
+            assert_eq!(attached.port, u32::from(profile.endpoint.port));
+            assert_eq!(attached.udp, enabled);
+            assert!(attached.tcp && attached.ipv4 && !attached.ipv6);
+            let preset = preset_policy(&profile, "edge.example.org");
+            let hostname = hostname_policy(&profile, "edge.example.net", 8443);
+            assert!(preset.tcp && hostname.tcp);
+            assert_eq!((preset.udp, hostname.udp), (enabled, enabled));
+            assert_eq!(hostname.port, 8443);
+            assert!(hostname.ipv4 && !hostname.ipv6);
+        }
+
+        // The first country can be added while the group router is running.
+        let before = build(&profile);
+        groups.groups.push(Group {
+            id: uuid::Uuid::new_v4(),
+            name: "Video".into(),
+            enabled: true,
+            primary: Exit::Country {
+                country: "JP".into(),
+            },
+            require_udp: false,
+            backups: vec![],
+        });
+        profile.group_routing = Some(Box::new(groups));
+        assert_eq!(build(&profile), before);
+        profile.transport = TransportPolicy::Http3;
+        let h3 = build(&profile).automatic_endpoint_policy.unwrap();
+        assert!(!h3.tcp && h3.udp);
+    }
 
     #[test]
     fn numeric_subscription_plan_is_strictly_single_stack() {

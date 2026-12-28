@@ -11,6 +11,7 @@ const _geoServices = {
   'netflix': 'Netflix',
   'telegram': 'Telegram',
   'twitter': 'X (Twitter)',
+  'XK': 'XK',
 };
 
 String _geoName(AppStrings s, String id) =>
@@ -39,6 +40,7 @@ class _GeoIpCatalogState extends State<_GeoIpCatalog> {
         )
         .toList(growable: false);
     final services = _geoServices.entries
+        .where((e) => e.key != 'XK')
         .where((entry) => entry.value.toLowerCase().contains(_filter))
         .toList(growable: false);
     final left = countries.length - _limit;
@@ -80,6 +82,14 @@ class _GeoIpCatalogState extends State<_GeoIpCatalog> {
             ),
             _gap,
           ],
+          if ('xk'.contains(_filter))
+            LinkRow(
+              key: const ValueKey('geoip-XK'),
+              icon: LucideIcons.globe,
+              title: 'GeoIP · XK',
+              subtitle: 'Loyalsoldier · XK',
+              onTap: () => Navigator.pop(context, 'XK'),
+            ),
           if (countries.isNotEmpty)
             ContentGroup(
               title: "${s.get('bypass_countries')} · ${countries.length}",
@@ -105,7 +115,7 @@ class _GeoIpCatalogState extends State<_GeoIpCatalog> {
                   ),
               ],
             ),
-          if (countries.isEmpty && services.isEmpty)
+          if (countries.isEmpty && services.isEmpty && !'xk'.contains(_filter))
             HintText(s.get('geo_search')),
         ],
       ),

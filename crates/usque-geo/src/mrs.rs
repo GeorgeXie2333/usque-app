@@ -198,6 +198,46 @@ impl RuleSet {
             .is_some_and(|&(start, _)| start <= address)
     }
 
+    /// Validated, ordered and non-overlapping ranges for offline conflict
+    /// analysis. No address expansion, including for IPv6.
+    pub fn ranges(&self) -> &[(IpAddr, IpAddr)] {
+        match &self.data {
+            Data::Ips(ranges) => ranges,
+            Data::Domains(_) => &[],
+        }
+    }
+
+    /// Enumerate a bounded set of actual terminals. The header's count is
+    /// untrusted and cannot establish complete coverage. A caller must keep
+    /// an incomplete result distinct from an empty set.
+    pub fn patterns(&self, limit: usize) -> Option<Vec<String>> {
+        let Data::Domains(d) = &self.data else {
+            return None;
+        };
+        if d.labels.len() > 512 * 1024 {
+            return None;
+        }
+        let mut output = Vec::new();
+        let mut key = Vec::with_capacity(255);
+        let mut stack = vec![(0usize, 0usize)];
+        while let Some((node, depth)) = stack.pop() {
+            key.truncate(depth);
+            if node != 0 {
+                key.push(d.labels[node - 1]);
+            }
+            if bit(&d.terminals, node) {
+                if output.len() >= limit {
+                    return None;
+                }
+                output.push(String::from_utf8(key.iter().rev().copied().collect()).ok()?);
+            }
+            for edge in (d.edges[node]..d.edges[node + 1]).rev() {
+                stack.push((edge as usize + 1, key.len()));
+            }
+        }
+        Some(output)
+    }
+
     pub fn contains_domain(&self, host: &str) -> bool {
         DomainKey::new(host).is_some_and(|query| self.match_domain(&query).is_some())
     }

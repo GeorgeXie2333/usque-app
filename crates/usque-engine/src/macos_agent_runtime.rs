@@ -229,9 +229,7 @@ impl MacAgentRuntime {
             fence.clone(),
             &physical,
             control,
-            plan.hostname_endpoint_policy
-                .as_ref()
-                .map(|p| p.hostname.clone()),
+            Some(&plan),
         )?;
         let cancel = gate.cancellation.child_token();
         gate.cancellation = cancel.clone();

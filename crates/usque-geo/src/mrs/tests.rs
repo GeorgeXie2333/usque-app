@@ -177,6 +177,10 @@ proptest! {
             if let Ok(set)=RuleSet::read_body(&body) {
                 let _=set.contains_domain("x.a.test");
                 let _=set.contains_ip(IpAddr::V6(Ipv6Addr::LOCALHOST));
+                if let Some(patterns) = set.patterns(64) {
+                    prop_assert_eq!(set.kind(), Kind::Domain);
+                    prop_assert!(patterns.len() <= 64);
+                }
             }
         }
     }

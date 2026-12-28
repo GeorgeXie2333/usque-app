@@ -216,7 +216,7 @@ pub struct ControlServiceState {
     geo_downloads: tokio::sync::RwLock<()>,
     cache_dir: PathBuf,
     group_library: usque_transport::group_routing::Library,
-    group_warm: Mutex<Option<usque_transport::group_routing::PreparedExits>>,
+    group_warm: Mutex<Option<group_routing::Standby>>,
     profile_dir: PathBuf,
     per_app_store: usque_core::PerAppProxyStore,
     per_app_epoch: Mutex<Uuid>,
@@ -1867,7 +1867,7 @@ impl ControlService {
         let mut state = self.state.lock().await;
         if let Some(active) = data_plane.as_mut() {
             let mut gate = active.runtime.gate_status();
-            if active.profile.active_groups().is_some() && active.profile.chain_enabled() {
+            if HomeExitSource::for_profile(&active.profile) == HomeExitSource::GroupRelay {
                 if let Some(exit) = self.group_library.home_exit(active.profile_id) {
                     state.set_exit_info(exit);
                 } else {
@@ -3151,7 +3151,7 @@ impl ControlService {
             vault: Arc::clone(&self.vault),
             identity: Mutex::new(warp_identity),
         });
-        let geo_policy = match load_geo_direct_policy(&profile, &self.cache_dir) {
+        let geo_policy = match self.session_policy(&profile) {
             Ok(policy) => policy,
             Err(error) => {
                 if !startup_cancel.is_cancelled() {
@@ -3160,7 +3160,6 @@ impl ControlService {
                 return Err(error);
             }
         };
-        let geo_policy = self.bind_group_paths(geo_policy);
         self.group_library.observe(&geo_policy);
         let ads_rule_revision = geo_policy.ads_revision().unwrap_or_default().to_owned();
         let ads_unavailable = profile.routing.ads_enabled && geo_policy.ads_revision().is_none();
@@ -3235,8 +3234,15 @@ impl ControlService {
         } else {
             None
         };
-        let mut prepared = self.group_warm.lock().await.take();
-        if ((profile.frontends.tunnel && !cfg!(windows)) || test_runtime.is_some())
+        let mut prepared = self.group_warm.lock().await.take().map(|s| {
+            #[cfg(target_os = "linux")]
+            if let Some(transition) = s.transition {
+                transition.begin(startup_attempt.operation);
+            }
+            s.ticket
+        });
+        if ((profile.frontends.tunnel && !cfg!(any(windows, target_os = "linux")))
+            || test_runtime.is_some())
             && let Some(ticket) = prepared.take()
         {
             ticket.retire().await;
@@ -3314,6 +3320,7 @@ impl ControlService {
                     },
                     cipher,
                     startup_attempt.clone(),
+                    prepared,
                 ))
                 .await;
                 if result.is_err() && startup_attempt.cleanup.completed() {
@@ -3324,7 +3331,10 @@ impl ControlService {
                     ]);
                 }
                 match result {
-                    Ok(runtime) => ActiveRuntime::Vpn(Box::new(runtime)),
+                    Ok(runtime) => {
+                        runtime.observe_groups(&self.group_library);
+                        ActiveRuntime::Vpn(Box::new(runtime))
+                    }
                     Err(_) if startup_cancel.is_cancelled() => {
                         let result = self.disconnect_locked().await;
                         self.retain_linux_startup(
@@ -3768,12 +3778,7 @@ impl ControlService {
         // Location is diagnostic: report Connected immediately and fill it in
         // later, matching the Android runtime. Probe failure must not delay or
         // tear down a healthy session.
-        if profile.chain_enabled() {
-            self.spawn_gate_exit_probe(profile_id, session_generation)
-                .await;
-        } else {
-            self.spawn_exit_probe(profile_id, session_generation).await;
-        }
+        self.spawn_exit_probe(&profile, session_generation).await;
         self.publish_settings_runtime(Some(profile), Some(session_generation))
             .await;
         Ok(snapshot)
@@ -3781,25 +3786,39 @@ impl ControlService {
 
     /// The lookup stays inside the session's own network. A local listener or
     /// the system stack could apply a DIRECT rule and report another exit.
-    async fn spawn_exit_probe(&self, profile_id: Uuid, session_generation: u64) {
+    async fn spawn_exit_probe(&self, profile: &Profile, session_generation: u64) {
         self.abort_exit_probe().await;
+        let profile_id = profile.id;
+        let source = HomeExitSource::for_profile(profile);
+        if source == HomeExitSource::GroupRelay {
+            // Only the group router can observe this relay's final network.
+            return;
+        }
         let state = Arc::clone(&self.state);
         let data_plane = Arc::clone(&self.data_plane);
         let network = data_plane
             .lock()
             .await
             .as_ref()
+            .filter(|active| {
+                active.profile_id == profile_id
+                    && active.session_generation == session_generation
+                    && (source == HomeExitSource::Warp
+                        || matches!(active.runtime.health(), RuntimeHealth::Connected { .. }))
+            })
             .and_then(|active| active.runtime.internal_networks())
             .map(|(network, _)| network);
         let Some(network) = network else {
             return;
         };
         *self.exit_probe_task.lock().await = Some(tokio::spawn(async move {
-            network
-                .follow_exit(|exit| {
-                    apply_exit_info(&state, &data_plane, profile_id, session_generation, exit)
-                })
-                .await;
+            let report =
+                |exit| apply_exit_info(&state, &data_plane, profile_id, session_generation, exit);
+            if source == HomeExitSource::Warp {
+                network.follow_exit(report).await;
+            } else if let Ok(exit) = network.probe_exit().await {
+                report(exit).await;
+            }
         }));
     }
 
@@ -4101,6 +4120,9 @@ impl ControlService {
             .as_ref()
             .filter(|active| {
                 active.profile_id == profile_id
+                    // The Home relay belongs to the group session. The
+                    // single-exit gate shortcut cannot replace its router.
+                    && active.profile.active_groups().is_none()
                     && (active.profile.chain_enabled()
                         || active.runtime.gate_status().stage
                             == usque_core::vpngate::GateStage::Error)
@@ -7795,6 +7817,25 @@ fn frontend_status_to_proto(status: &FrontendStatus) -> v1::FrontendStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HomeExitSource {
+    Warp,
+    Chain,
+    GroupRelay,
+}
+
+impl HomeExitSource {
+    fn for_profile(profile: &Profile) -> Self {
+        if !profile.chain_enabled() {
+            Self::Warp
+        } else if profile.active_groups().is_some() {
+            Self::GroupRelay
+        } else {
+            Self::Chain
+        }
+    }
+}
+
 async fn apply_exit_info(
     state: &Mutex<StateMachine>,
     data_plane: &DataPlaneSlot,
@@ -8110,10 +8151,16 @@ mod tests {
         assert_eq!(&frame[4..], &[10, 1, b'p', 18, 1, b'X']);
     }
 
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../usque-core/tests/fixtures/large_plan.rs"
+    ));
+
     #[test]
     fn largest_rule_set_fits_every_desktop_frame() {
         let mut config = AppConfig::default();
         config.network.routing = usque_core::config::largest_routing_settings();
+        config.network.group_routing = Some(large_group_fixture());
         while config.profiles.len() < usque_core::config::MAX_PROFILES {
             config.profiles.push(usque_core::config::Account {
                 id: uuid::Uuid::new_v4(),
@@ -8130,6 +8177,20 @@ mod tests {
         // Accounts do not repeat the device-wide rules; the shared copy has them.
         let catalog = profile_list_to_proto(&config);
         assert!(catalog.profiles.iter().all(|entry| entry.routing.is_none()));
+        assert!(
+            catalog
+                .profiles
+                .iter()
+                .all(|entry| entry.group_routing.is_none())
+        );
+        assert_eq!(
+            catalog
+                .shared_network_profile
+                .as_ref()
+                .unwrap()
+                .group_routing,
+            profile.group_routing
+        );
         assert_eq!(
             catalog.shared_network_profile.as_ref().unwrap().routing,
             profile.routing

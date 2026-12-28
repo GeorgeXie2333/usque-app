@@ -130,6 +130,11 @@ enum LeaseResource {
     Held {
         _resource: Box<dyn Send + Sync>,
     },
+    #[cfg(target_os = "linux")]
+    StandbyUdp {
+        _resource: Box<dyn Send + Sync>,
+        writes: Arc<crate::udp_io::standby::StandbyWrites>,
+    },
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     Monitored(LeaseMonitor),
 }
@@ -146,6 +151,30 @@ pub struct DirectEgressLease {
 }
 
 impl DirectEgressLease {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hold_standby_udp(
+        resource: impl Send + Sync + 'static,
+        generation: u64,
+        writes: Arc<crate::udp_io::standby::StandbyWrites>,
+    ) -> Self {
+        Self {
+            resource: Some(LeaseResource::StandbyUdp {
+                _resource: Box::new(resource),
+                writes,
+            }),
+            generation: Some(generation),
+            issued_for_generation: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn standby_writes(&self) -> Option<Arc<crate::udp_io::standby::StandbyWrites>> {
+        match self.resource.as_ref()? {
+            LeaseResource::StandbyUdp { writes, .. } => Some(writes.clone()),
+            _ => None,
+        }
+    }
+
     pub fn hold(resource: impl Send + Sync + 'static) -> Self {
         Self {
             resource: Some(LeaseResource::Held {
@@ -240,7 +269,7 @@ impl DirectEgressLease {
         Poll::Ready(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn is_issued_for(&self, generation: u64) -> bool {
         self.generation == Some(generation) && self.resource.is_some() && self.issued_for_generation
     }
@@ -712,6 +741,13 @@ pub trait SocketProtector: Send + Sync {
                     .usable_for(usque_core::IpPolicy::Ipv6Only)
             })
             == Some(true)
+    }
+
+    /// Filter Smart helper candidates before starting a race. Desktop VPNs
+    /// also require a matching regional policy on the current transaction.
+    /// A positive result never replaces the candidate and socket grants.
+    fn region_preset_eligible(&self, _host: &str, _port: u16) -> bool {
+        self.region_ipv6_available()
     }
 
     /// Monotonically increasing generation for the selected physical network.

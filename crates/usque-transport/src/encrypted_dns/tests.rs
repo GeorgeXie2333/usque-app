@@ -41,6 +41,9 @@ async fn encrypted_dns_wrapper_forwards_reconnect_observations() {
             // Android allows ordinary discovery while link details are pending.
             false
         }
+        fn region_preset_eligible(&self, name: &str, port: u16) -> bool {
+            name == "test.invalid" && port == 443
+        }
         fn subscribe_physical_network(
             &self,
         ) -> Option<tokio::sync::watch::Receiver<PhysicalNetworkSnapshot>> {
@@ -60,6 +63,8 @@ async fn encrypted_dns_wrapper_forwards_reconnect_observations() {
     )
     .unwrap();
     assert!(!wrapped.region_ipv6_available());
+    assert!(wrapped.region_preset_eligible("test.invalid", 443));
+    assert!(!wrapped.region_preset_eligible("test.invalid", 8443));
     let mut receiver = wrapped.subscribe_physical_network().unwrap();
     let generations = wrapped.subscribe_network_generation().unwrap();
     changes.send_replace(());

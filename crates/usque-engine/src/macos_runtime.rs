@@ -1111,7 +1111,7 @@ impl ControlService {
                         vault: self.vault.clone(),
                         identity: tokio::sync::Mutex::new(identity),
                     });
-                    let policy = Arc::new(crate::load_geo_direct_policy(target, &self.cache_dir)?);
+                    let policy = Arc::new(self.session_policy(target)?);
                     // Resume can change the guard even if this future loses its reply.
                     self.state
                         .lock()
@@ -1145,6 +1145,7 @@ impl ControlService {
                             .update_safety_state(protection, LockdownState::NotSupported);
                         return Err(crate::macos_agent_runtime::map_error(error));
                     }
+                    runtime.observe_groups(&self.group_library);
                 }
                 _ => return Err(error("macos_tun_owner_changed")),
             }
@@ -1217,7 +1218,7 @@ impl ControlService {
         self.publish_settings_runtime(Some(target.clone()), Some(generation))
             .await;
         if connected {
-            self.spawn_gate_exit_probe(target.id, generation).await;
+            self.spawn_exit_probe(target, generation).await;
         }
         Ok(Some(snapshot))
     }

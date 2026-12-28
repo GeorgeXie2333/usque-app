@@ -19,6 +19,12 @@ evidence requirements; [Release process](RELEASE.md) defines publication.
 
 ## Changes since v0.4.0
 
+- [Split routing](GROUP_ROUTING.md) uses schema 33. The original schema 32
+  plan keeps its service order and startup choices. Extensions add manually
+  assigned targets, shared exit policies, typed DNS exceptions and linked
+  subscription updates. The application checks the runtime revision separately
+  from the stored configuration. See [recovery limits](GROUP_ROUTING.md#prepare-for-an-offline-recovery).
+
 - [WARP exit region](WARP_EXIT_REGION.md) and [chain proxies](CHAIN_PROXY.md)
   are one choice of exit: a picker on Home switches between the default exit, a
   WARP country, saved configurations and VPN Gate countries.

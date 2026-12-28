@@ -13,9 +13,19 @@ use crate::vpngate::VpnGateSettings;
 use crate::{ConfigError, Profile};
 
 mod alias_pool;
+mod import;
+mod options;
+pub use import::{Conversion, InputMode, convert_rules};
+mod delivery;
 mod rules;
 pub use alias_pool::{AliasPool, HINT_GRACE, HINT_TTL, RetiredAliases};
-pub use rules::{CompiledRules, Match, MatchOrigin, RuleStore, RuleStoreError, geoip_url};
+pub use delivery::{Delivery, Subscription, UpdateJob};
+pub use options::*;
+pub use rules::{
+    Check, CheckDetails, CompiledRules, Conflict, Conflicts, DnsPreference, Match, MatchOrigin,
+    POOL_SIZE, POOL_V4, POOL_V6, Pending, PoolCoverage, RuleStore, RuleStoreError, Schedule,
+    UpdateResult, geoip_url,
+};
 
 pub const MAX_GROUPS: usize = 32;
 pub const MAX_BINDINGS: usize = 128;
@@ -107,6 +117,10 @@ pub struct Plan {
     /// Each list is in user-defined match order, regardless of group order.
     pub domains: Vec<Binding>,
     pub ips: Vec<Binding>,
+    /// Versioned independently of schema 32. Old writers omit this field
+    /// and cannot overwrite a plan that already contains extensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Box<Options>>,
 }
 
 pub(crate) fn valid_digest(value: &str) -> bool {
@@ -264,7 +278,7 @@ impl Plan {
                 }
             }
         }
-        let mut subscriptions = HashSet::new();
+        let mut subscriptions = std::collections::HashMap::new();
         for (rules, domain) in [(&self.domains, true), (&self.ips, false)] {
             for r in rules {
                 if r.id.is_nil()
@@ -290,7 +304,9 @@ impl Plan {
                             && geoip
                                 .as_deref()
                                 .is_none_or(|key| !domain && geoip_url(key).is_some())
-                            && subscriptions.insert(*subscription_id)
+                            && subscriptions
+                                .insert(*subscription_id, (domain, geoip))
+                                .is_none_or(|prior| prior == (domain, geoip))
                             && valid_digest(digest)
                             && previous.as_deref().is_none_or(valid_digest)
                             && skipped.as_deref().is_none_or(valid_digest)
@@ -305,10 +321,11 @@ impl Plan {
             .real_ip_domains
             .iter()
             .any(|d| crate::config::canonical_bypass_domain(d).as_deref() != Some(d.as_str()))
-            || serde_json::to_vec(self).map_err(|_| invalid())?.len() > MAX_PLAN_BYTES
+            || serde_json::to_vec(self).map_err(|_| invalid())?.len() > MAX_POLICY_BYTES
         {
             return Err(invalid());
         }
+        self.validate_options(&mut ids)?;
         Ok(())
     }
 
@@ -322,23 +339,29 @@ impl Plan {
 
     pub fn has_direct(&self, domains_only: bool) -> bool {
         self.enabled
-            && self
-                .domains
-                .iter()
-                .chain(self.ips.iter().filter(|_| !domains_only))
-                .any(|b| {
-                    b.enabled
-                        && self
-                            .group(b.group)
-                            .is_some_and(|g| g.enabled && g.primary == Exit::Direct)
-                })
+            && (self.direct_target(domains_only)
+                || self
+                    .domains
+                    .iter()
+                    .chain(self.ips.iter().filter(|_| !domains_only))
+                    .any(|b| {
+                        b.enabled
+                            && !self.paused(b.group)
+                            && self
+                                .group(b.group)
+                                .is_some_and(|g| g.enabled && g.primary == Exit::Direct)
+                    }))
     }
 
     pub fn primaries(&self) -> Vec<&Exit> {
         let mut paths = vec![&Exit::Home];
         if self.enabled {
             for g in &self.groups {
-                if g.enabled && g.primary.is_path() && !paths.contains(&&g.primary) {
+                if g.enabled
+                    && !self.paused(g.id)
+                    && g.primary.is_path()
+                    && !paths.contains(&&g.primary)
+                {
                     paths.push(&g.primary);
                 }
             }
@@ -350,7 +373,7 @@ impl Plan {
         if json.is_empty() {
             return Ok(None);
         }
-        if json.len() > MAX_PLAN_BYTES {
+        if json.len() > MAX_POLICY_BYTES {
             return Err(ConfigError::InvalidGroupRouting);
         }
         let plan: Self =

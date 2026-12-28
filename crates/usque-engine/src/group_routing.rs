@@ -11,23 +11,35 @@ use usque_transport::{
     group_routing::{Preparation, PreparedExits},
 };
 
+pub(super) struct Standby {
+    pub(super) ticket: PreparedExits,
+    #[cfg(target_os = "linux")]
+    pub(super) transition: Option<Arc<super::proxy_network::LinuxTransition>>,
+}
+
 impl ControlService {
-    pub(super) fn bind_group_paths(&self, policy: GeoDirectPolicy) -> GeoDirectPolicy {
+    /// Every new desktop data plane needs its own path factory, including a
+    /// replacement behind an existing VPN guard. Offline rule checks do not.
+    pub(super) fn session_policy(
+        &self,
+        profile: &Profile,
+    ) -> Result<GeoDirectPolicy, super::ControlServiceError> {
+        let policy = load_geo_direct_policy(profile, &self.cache_dir)?;
         let owner = Arc::downgrade(&self.inner);
-        policy.with_group_paths(Arc::new(move |profile, identity| {
+        Ok(policy.with_group_paths(Arc::new(move |profile, identity| {
             let service = ControlService {
                 inner: owner.upgrade()?,
             };
             let selected = service.prepare_gate_selection(profile).ok()?;
             let tls = service.bind_region_identity(identity, profile).ok()?;
             Some((tls, selected))
-        }))
+        })))
     }
 
     pub(super) async fn retire_prepared_exits(&self) {
         let previous = self.group_warm.lock().await.take();
         if let Some(previous) = previous {
-            previous.retire().await;
+            previous.ticket.retire().await;
         }
     }
 
@@ -39,8 +51,15 @@ impl ControlService {
             || self.state.lock().await.snapshot().phase != ConnectionPhase::Disconnected
             || self.data_plane.lock().await.is_some()
             || self.disconnect_cleanup_failed.load(Ordering::Acquire)
-            || !self.subscription_physical_fetch_permitted().await
         {
+            return None;
+        }
+        #[cfg(all(target_os = "linux", not(test)))]
+        let generation = crate::linux_observation::standby_generation().await?;
+        #[cfg(all(target_os = "linux", test))]
+        let generation = 1;
+        #[cfg(not(all(target_os = "linux", not(test))))]
+        if !self.subscription_physical_fetch_permitted().await {
             return None;
         }
         let mut profile = Box::pin(self.profile_for_startup(account)).await.ok()?;
@@ -57,13 +76,13 @@ impl ControlService {
             .lock()
             .await
             .as_ref()
-            .is_some_and(|ticket| ticket.matches(&profile, &identity))
+            .is_some_and(|s| s.ticket.matches(&profile, &identity))
         {
             return Some(());
         }
         self.retire_prepared_exits().await;
         let selected = self.prepare_gate_selection(&profile).ok()?;
-        let policy = self.bind_group_paths(load_geo_direct_policy(&profile, &self.cache_dir).ok()?);
+        let policy = self.session_policy(&profile).ok()?;
         if !profile.geo_direct_countries.is_empty() && !policy.is_enabled() {
             return None;
         }
@@ -80,24 +99,37 @@ impl ControlService {
         {
             return None;
         }
+        #[cfg(target_os = "linux")]
+        let (network, transition) = if profile.frontends.tunnel {
+            let (network, transition) = super::proxy_network::standby_network(generation);
+            (network, Some(transition))
+        } else {
+            (super::proxy_network::socket_protector(), None)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let network = super::proxy_network::socket_protector();
         let ticket = PreparedExits::start(
             &profile,
             identity,
-            super::proxy_network::socket_protector(),
+            network,
             refresher,
             Arc::new(policy.clone()),
             selected,
         )
         .ok()?;
         self.group_library.observe(&policy);
-        *self.group_warm.lock().await = Some(ticket);
+        *self.group_warm.lock().await = Some(Standby {
+            ticket,
+            #[cfg(target_os = "linux")]
+            transition,
+        });
         Some(())
     }
 
     async fn group_download_network(&self) -> Option<InternalNetwork> {
         let phase = self.state.lock().await.snapshot().phase;
         if phase == ConnectionPhase::Disconnected {
-            return self.group_warm.lock().await.as_ref()?.network();
+            return self.group_warm.lock().await.as_ref()?.ticket.network();
         }
         if !matches!(
             phase,
@@ -205,5 +237,92 @@ impl ControlService {
         }))
         .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use usque_transport::{DataPlaneRuntime, SocketHandle, SocketProtector, TransportError};
+
+    #[test]
+    fn grouped_replacement_tracks_home_without_showing_the_relay_carrier() {
+        use crate::HomeExitSource;
+        let mut profile = Profile::default();
+        assert_eq!(HomeExitSource::for_profile(&profile), HomeExitSource::Warp);
+        profile.group_routing = Some(Box::new(usque_core::group_routing::Plan {
+            enabled: true,
+            ..Default::default()
+        }));
+        assert_eq!(HomeExitSource::for_profile(&profile), HomeExitSource::Warp);
+        profile.vpn_gate.enabled = true;
+        assert_eq!(
+            HomeExitSource::for_profile(&profile),
+            HomeExitSource::GroupRelay
+        );
+        profile.group_routing.as_mut().unwrap().enabled = false;
+        assert_eq!(HomeExitSource::for_profile(&profile), HomeExitSource::Chain);
+    }
+
+    struct Offline;
+
+    impl SocketProtector for Offline {
+        fn protect(&self, _: SocketHandle) -> Result<(), String> {
+            Err("offline routing test".to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn grouped_replacement_binds_paths_and_keeps_identity_errors_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = ControlService::open_with_vault(
+            usque_core::storage::ConfigStore::new(dir.path().join("config.json")),
+            Arc::new(crate::tests::MemoryVault::default()),
+        )
+        .unwrap();
+        let mut profile = service.config_snapshot().await.active_profile().unwrap();
+        profile.group_routing = Some(Box::new(usque_core::group_routing::Plan {
+            enabled: true,
+            revision: 3,
+            ..Default::default()
+        }));
+        let key = usque_core::MasqueKeyPair::generate();
+        let identity = MasqueTlsIdentity::new(
+            key.private_sec1_der().unwrap(),
+            &key.public_spki_der().unwrap(),
+            "192.0.2.2".parse().unwrap(),
+            "2001:db8::2".parse().unwrap(),
+        )
+        .unwrap();
+
+        // Session validation runs before the cancelled carrier starts.
+        // No socket may be authorized, even if startup ordering changes.
+        let attempt = |policy| {
+            let gate = usque_transport::VpnGateStart::default();
+            gate.cancellation.cancel();
+            Box::pin(DataPlaneRuntime::start_with_vpngate(
+                &profile,
+                identity.clone(),
+                Arc::new(Offline),
+                None,
+                Arc::new(policy),
+                gate,
+            ))
+        };
+        let offline = load_geo_direct_policy(&profile, &service.cache_dir).unwrap();
+        assert!(matches!(
+            attempt(offline).await,
+            Err(TransportError::UnsupportedOperatingMode)
+        ));
+        let mut other = profile.clone();
+        other.id = uuid::Uuid::new_v4();
+        assert!(matches!(
+            attempt(service.session_policy(&other).unwrap()).await,
+            Err(TransportError::InvalidIdentity)
+        ));
+        assert!(matches!(
+            attempt(service.session_policy(&profile).unwrap()).await,
+            Err(TransportError::TunnelClosed)
+        ));
     }
 }

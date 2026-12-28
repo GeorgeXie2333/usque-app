@@ -5,10 +5,7 @@ use async_trait::async_trait;
 use std::{
     net::SocketAddr,
     os::fd::{FromRawFd, OwnedFd},
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 use tokio::sync::watch;
@@ -29,6 +26,12 @@ enum GrantPurpose {
     Other(agent_v1::DirectEgressPurpose),
 }
 
+#[derive(Default)]
+struct Recovery {
+    pending: bool,
+    groups: Option<usque_transport::group_routing::GroupRevocation>,
+}
+
 pub(crate) struct LinuxSocketProtector {
     agent: LinuxAgentClient,
     operation: Uuid,
@@ -37,10 +40,11 @@ pub(crate) struct LinuxSocketProtector {
     registration: Vec<SocketAddr>,
     automatic: bool,
     preset: Option<String>,
+    regional_preset: crate::desktop_tunnel_plan::RegionalPreset,
     hostname_policy_host: Option<String>,
     profile: String,
     retained_device: std::sync::Mutex<Option<OwnedFd>>,
-    resuming: AtomicBool,
+    recovery: Mutex<Recovery>,
 }
 impl LinuxSocketProtector {
     async fn publish_preset_batch(
@@ -95,9 +99,10 @@ impl LinuxSocketProtector {
             updates,
             registration,
             automatic: plan.automatic_endpoint_policy.is_some(),
+            regional_preset: crate::desktop_tunnel_plan::RegionalPreset::from_plan(plan),
             profile: plan.profile_id.clone(),
             retained_device: std::sync::Mutex::new(None),
-            resuming: AtomicBool::new(false),
+            recovery: Mutex::default(),
             preset: plan
                 .preset_endpoint_policy
                 .as_ref()
@@ -133,7 +138,26 @@ impl LinuxSocketProtector {
         }
     }
     pub(crate) fn resuming(&self) -> bool {
-        self.resuming.load(Ordering::Acquire)
+        match self.recovery.lock() {
+            Ok(state) => state.pending,
+            Err(_) => true,
+        }
+    }
+    pub(crate) fn bind_groups(&self, groups: usque_transport::group_routing::GroupRevocation) {
+        // Serialize binding with monitor loss so neither installation order
+        // can leave a recovering runtime open.
+        let mut state = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+        groups.linux_recovery(state.pending);
+        state.groups = Some(groups);
+    }
+    fn set_resuming(&self, pending: bool) {
+        let mut state = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+        if state.pending != pending {
+            if let Some(groups) = &state.groups {
+                groups.linux_recovery(pending);
+            }
+            state.pending = pending;
+        }
     }
     async fn resume_after_disconnect(
         &self,
@@ -204,7 +228,7 @@ impl LinuxSocketProtector {
                     Err(_) => {
                         // A clean service stop may already have removed the guard.
                         // Only an authenticated Resume can confirm it again.
-                        protector.resuming.store(true, Ordering::Release);
+                        protector.set_resuming(true);
                         protector.updates.send_modify(|snapshot| {
                             snapshot.availability = PhysicalNetworkAvailability::Unknown;
                         });
@@ -225,7 +249,7 @@ impl LinuxSocketProtector {
                                 true
                             }
                         });
-                        protector.resuming.store(false, Ordering::Release);
+                        protector.set_resuming(false);
                     }
                     None => {
                         failure.send_replace(Some(
@@ -347,6 +371,9 @@ impl SocketProtector for LinuxSocketProtector {
         // Main-table candidates are DNS ownership hints. Policy routing can
         // select a different interface/family; only exact grants authorize it.
         None
+    }
+    fn region_preset_eligible(&self, host: &str, port: u16) -> bool {
+        self.region_ipv6_available() && self.regional_preset.matches(host, port)
     }
     fn physical_dns_servers(&self) -> Vec<SocketAddr> {
         let Ok(physical) = self.physical.read() else {
@@ -850,10 +877,11 @@ mod tests {
                 registration: Vec::new(),
                 automatic: false,
                 preset: Some("us.v6.free.orangesky.dev".into()),
+                regional_preset: Default::default(),
                 hostname_policy_host: None,
                 profile: Uuid::new_v4().to_string(),
                 retained_device: std::sync::Mutex::new(None),
-                resuming: AtomicBool::new(false),
+                recovery: Mutex::default(),
             };
             let error = protector
                 .authorize_endpoint_preset_candidates("us.v6.free.orangesky.dev", &[], 7)
@@ -924,10 +952,11 @@ mod tests {
             registration: Vec::new(),
             automatic: false,
             preset: None,
+            regional_preset: Default::default(),
             hostname_policy_host: None,
             profile: Uuid::new_v4().to_string(),
             retained_device: std::sync::Mutex::new(None),
-            resuming: AtomicBool::new(false),
+            recovery: Mutex::default(),
         });
         let cancel = CancellationToken::new();
         let (failure, failed) = watch::channel(None);

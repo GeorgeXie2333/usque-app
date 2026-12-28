@@ -18,6 +18,8 @@ use crate::config::{
 use crate::identity::IdentityProvider;
 
 mod file_lock;
+mod routing_recovery;
+mod routing_snapshot;
 
 #[derive(Debug, Clone)]
 pub struct ConfigStore {
@@ -389,6 +391,8 @@ impl ConfigStore {
         crate::vpngate::clear_catalogue(&root)?;
         clear_geo_cache(&root)?;
         crate::group_routing::RuleStore::new(&root).clear()?;
+        self.clear_routing_snapshot()?;
+        self.clear_recovery_files()?;
         let snapshot = self.pre_groups_backup_path();
         if local_metadata(&snapshot)?.is_some() {
             fs::remove_file(snapshot)?;
@@ -414,8 +418,10 @@ impl ConfigStore {
             return Ok(0);
         }
         let config = self.load_config(false)?;
+        let mut pinned = self.routing_snapshot_objects()?;
+        pinned.extend(self.recovery_files()?);
         Ok(crate::group_routing::RuleStore::new(&root)
-            .reclaim(config.network.group_routing.as_deref())?)
+            .reclaim(config.network.group_routing.as_deref(), pinned)?)
     }
 
     pub fn backup_path(&self) -> PathBuf {
@@ -505,6 +511,17 @@ impl ConfigStore {
                 }
             }
         }
+        if schema < 33 {
+            if let Some(plan) = value
+                .pointer_mut("/network/group_routing")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                plan.remove("options");
+            }
+            if let Some(doc) = value.as_object_mut() {
+                doc.remove("group_setup_pending");
+            }
+        }
         let mut config = if schema < 9 {
             let mut legacy: LegacyStoredConfig = serde_json::from_value(value)?;
             migrate_legacy(&mut legacy)?;
@@ -547,7 +564,7 @@ impl ConfigStore {
         }
         if persist_migration && schema < CURRENT_SCHEMA_VERSION {
             config.validate()?;
-            self.save_validated(&config, Some(file))?;
+            self.save_validated(&config, Some((file, schema)))?;
         } else {
             config.validate_for_read()?;
         }
@@ -559,7 +576,11 @@ impl ConfigStore {
         self.save_validated(config, None)
     }
 
-    fn save_validated(&self, config: &AppConfig, original: Option<File>) -> Result<(), StoreError> {
+    fn save_validated(
+        &self,
+        config: &AppConfig,
+        original: Option<(File, u32)>,
+    ) -> Result<(), StoreError> {
         let parent = self
             .path
             .parent()
@@ -578,8 +599,15 @@ impl ConfigStore {
         }
         temporary.as_file().sync_all()?;
 
-        if let Some(original) = original {
-            Self::backup_at(original.try_clone()?, self.pre_groups_backup_path())?;
+        if let Some((original, schema)) = original {
+            self.snapshot_before_routing(
+                &original,
+                schema,
+                config.network.group_routing.as_deref(),
+            )?;
+            if schema < 32 {
+                Self::backup_at(original.try_clone()?, self.pre_groups_backup_path())?;
+            }
             self.back_up_existing(original)?;
         }
         replace_file(temporary.path(), &self.path)?;
@@ -729,6 +757,7 @@ impl AppConfig {
             .migrate_direct(&mut network.split_exclusions, &mut network.bypass_domains);
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
+            group_setup_pending: false,
             active_profile_id: legacy.active_profile_id,
             network,
             scenarios: Vec::new(),
@@ -966,6 +995,10 @@ fn migrate_app_config(config: &mut AppConfig) {
         // an unrecognized JSON field as consent to connect or import data.
         config.network.group_routing = None;
         config.schema_version = 32;
+    }
+    if config.schema_version < 33 {
+        config.group_setup_pending = false;
+        config.schema_version = 33;
     }
 }
 

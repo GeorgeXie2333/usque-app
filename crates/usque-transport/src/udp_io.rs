@@ -25,6 +25,8 @@ pub(crate) mod receive_observation;
 #[cfg(any(test, target_os = "android", target_os = "linux"))]
 mod receive_reservation;
 mod segment;
+#[cfg(target_os = "linux")]
+pub(crate) mod standby;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod unix_batch;
 
@@ -284,6 +286,8 @@ impl RecvBatch {
 
 pub struct UdpBatchIo {
     relay: Option<Arc<crate::exit_region::Relay>>,
+    #[cfg(target_os = "linux")]
+    standby: Option<Arc<standby::StandbyWrites>>,
     socket: UdpSocket,
     local_address: SocketAddr,
     mode: AtomicU8,
@@ -410,6 +414,8 @@ impl UdpBatchIo {
             quality.features().udp_segmentation_offload && segmentation_supported(&socket, mode);
         Ok(Self {
             relay: None,
+            #[cfg(target_os = "linux")]
+            standby: None,
             socket,
             local_address,
             mode: AtomicU8::new(mode as u8),
@@ -423,6 +429,12 @@ impl UdpBatchIo {
 
     pub(crate) fn with_relay(mut self, relay: Option<Arc<crate::exit_region::Relay>>) -> Self {
         self.relay = relay;
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_standby(mut self, writes: Option<Arc<standby::StandbyWrites>>) -> Self {
+        self.standby = writes;
         self
     }
 
@@ -549,6 +561,13 @@ impl UdpBatchIo {
                 _ = cancel.cancelled() => return Err(cancelled_error()),
                 ready = self.socket.writable() => ready?,
             }
+            // Only the nonblocking physical write is inside the fence. Do
+            // not hold it while waiting for I/O or a nested helper path.
+            #[cfg(target_os = "linux")]
+            let _permit = match &self.standby {
+                Some(gate) => gate.enter(cancel).await?,
+                None => None,
+            };
             let mode = self.mode();
             let result = self.socket.try_io(Interest::WRITABLE, || {
                 #[cfg(any(test, feature = "fault-injection"))]

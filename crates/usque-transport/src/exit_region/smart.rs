@@ -98,8 +98,8 @@ pub(super) async fn connect(
         load.await.map_err(|_| RegionError::DirectoryUnavailable)?;
     if let Some(region) = settings.smart_preset()
         && !intent.check.excluded().contains(PRESET)
-        && identity.endpoint_preset_tier().is_ok()
-        && protector.region_ipv6_available()
+        && let Ok(tier) = identity.endpoint_preset_tier()
+        && protector.region_preset_eligible(region.hostname(tier), profile.endpoint.port)
     {
         sources.insert(0, Source::Preset(region));
     }
@@ -148,7 +148,11 @@ pub(super) async fn connect(
     if protector.network_generation() != generation {
         return Err(TransportError::UnderlyingNetworkChanged);
     }
-    let winner = race::run(
+    // One sequential VPN Gate lane per round. The other sources never
+    // borrow this private connection, even if they use the same account.
+    let gate = tokio::sync::Mutex::new(GateUnderlay::default());
+    let expires = round.expires;
+    let result = race::run(
         sources,
         round,
         |source, cancel, deadline| {
@@ -163,33 +167,95 @@ pub(super) async fn connect(
                 deadline,
                 source: source.kind(),
             };
-            Box::pin(dial(
-                source,
-                attempt,
-                settings,
-                store,
-                &wrong,
-                &intent.check,
-            ))
+            Box::pin(dial(source, attempt, intent, &wrong, &gate))
         },
         interrupt,
     )
-    .await?;
-    if telemetry.startup_is_cancelled() || generation != protector.network_generation() {
+    .await;
+    // A sibling win, exhaustion or cancellation can leave an unused retry.
+    // Join its private WARP session before returning any application path.
+    gate.into_inner().close().await;
+    let winner = result?;
+    if telemetry.startup_is_cancelled()
+        || generation != protector.network_generation()
+        || !winner.is_alive()
+    {
         winner.shutdown().await;
         return Err(TransportError::TunnelClosed);
     }
+    if Instant::now() >= expires {
+        winner.shutdown().await;
+        return Err(RegionError::Timeout.into());
+    }
     Ok(winner)
+}
+
+#[derive(Default)]
+pub(super) struct GateUnderlay {
+    runtime: Option<Box<MasqueRuntime>>,
+    stamp: Option<(u64, Option<u64>)>,
+}
+
+impl GateUnderlay {
+    pub(super) async fn close(&mut self) {
+        self.stamp = None;
+        if let Some(mut runtime) = self.runtime.take() {
+            runtime.shutdown().await;
+        }
+    }
+
+    pub(super) async fn network(
+        &mut self,
+        attempt: &Attempt<'_>,
+        private: &Profile,
+    ) -> Result<InternalNetwork, TransportError> {
+        if attempt.cancel.is_cancelled() {
+            return Err(TransportError::TunnelClosed);
+        }
+        if attempt.protector.network_generation() != attempt.generation {
+            return Err(TransportError::UnderlyingNetworkChanged);
+        }
+        if let Some(runtime) = &self.runtime {
+            let network = runtime.internal_network();
+            if self.stamp.is_some() && network.probe_generation() == self.stamp {
+                return Ok(network);
+            }
+            self.close().await;
+        }
+        let runtime = Box::new(attempt.open_underlay(private).await?);
+        let network = runtime.internal_network();
+        self.stamp = network.probe_generation();
+        self.runtime = Some(runtime);
+        Ok(network)
+    }
+
+    async fn try_node(
+        &mut self,
+        attempt: &Attempt<'_>,
+        selection: &mut Selection<'_>,
+    ) -> Admission {
+        let private = attempt.private_profile();
+        let network = self.network(attempt, &private).await?;
+        let tunnel = attempt
+            .dial_via_helper(selection, &private, network)
+            .await?;
+        Ok(attempt.admit(tunnel))
+    }
 }
 
 async fn dial(
     source: Source,
     attempt: Attempt<'_>,
-    settings: &ExitRegionSettings,
-    store: &CatalogueStore,
+    intent: &RegionSelection,
     wrong: &std::collections::HashSet<String>,
-    check: &check::ExitCheck,
+    gate: &tokio::sync::Mutex<GateUnderlay>,
 ) -> (Option<Source>, Admission) {
+    let RegionSelection {
+        settings,
+        store,
+        check,
+        ..
+    } = intent;
     let mut selection = Selection {
         settings,
         store,
@@ -214,10 +280,19 @@ async fn dial(
         }
         Source::Gate(nodes) => {
             selection.candidates = nodes;
-            let result = Box::pin(attempt.run(&mut selection)).await;
+            let mut underlay = gate.lock().await;
+            let result = Box::pin(underlay.try_node(&attempt, &mut selection)).await;
             let mut nodes = selection.candidates.unwrap_or_default();
             let node = nodes.next().map(|node| node.id);
             let next = (nodes.len() > 0).then_some(Source::Gate(Some(nodes)));
+            // The helper itself has already stopped. Only a nonterminal
+            // failure with another node can retain the bootstrap transport.
+            let retry = next.is_some()
+                && !attempt.cancel.is_cancelled()
+                && result.as_ref().is_err_and(|error| !race::terminal(error));
+            if !retry {
+                underlay.close().await;
+            }
             (next, opened_by(result, node))
         }
         #[cfg(feature = "wireguard")]

@@ -10,6 +10,8 @@ use usque_transport::{
 
 #[cfg(target_os = "linux")]
 mod linux_routes;
+#[cfg(target_os = "linux")]
+pub(super) use linux_routes::LinuxTransition;
 #[cfg(target_os = "macos")]
 mod macos_routes;
 #[cfg(all(test, target_os = "linux"))]
@@ -70,13 +72,28 @@ impl SocketProtector for ProxyNetwork {
 }
 
 pub(super) fn socket_protector() -> Arc<dyn SocketProtector> {
+    observer(1, observe)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn standby_network(generation: u64) -> (Arc<dyn SocketProtector>, Arc<LinuxTransition>) {
+    let transition = Arc::new(LinuxTransition::default());
+    let scope = transition.clone();
+    let network = observer(generation, move || sample(Some(&scope)));
+    (network, transition)
+}
+
+fn observer(
+    generation: u64,
+    read: impl Fn() -> (u64, PhysicalNetworkAvailability) + Send + Clone + 'static,
+) -> Arc<dyn SocketProtector> {
     if cfg!(test) {
         return Arc::new(usque_transport::NoopSocketProtector);
     }
-    let (fingerprint, availability) = observe();
+    let (fingerprint, availability) = read();
     let network = Arc::new(ProxyNetwork {
         state: watch::channel(PhysicalNetworkSnapshot {
-            generation: 1,
+            generation,
             availability,
         })
         .0,
@@ -92,7 +109,8 @@ pub(super) fn socket_protector() -> Arc<dyn SocketProtector> {
             let Some(network) = weak.upgrade() else {
                 return;
             };
-            let Ok((fingerprint, availability)) = tokio::task::spawn_blocking(observe).await else {
+            let Ok((fingerprint, availability)) = tokio::task::spawn_blocking(read.clone()).await
+            else {
                 continue;
             };
             let now = SystemTime::now();
@@ -107,6 +125,15 @@ pub(super) fn socket_protector() -> Arc<dyn SocketProtector> {
 }
 
 pub(crate) fn observe() -> (u64, PhysicalNetworkAvailability) {
+    sample(
+        #[cfg(target_os = "linux")]
+        None,
+    )
+}
+
+fn sample(
+    #[cfg(target_os = "linux")] transition: Option<&LinuxTransition>,
+) -> (u64, PhysicalNetworkAvailability) {
     fn source(local: SocketAddr, remote: SocketAddr) -> Option<IpAddr> {
         let socket = UdpSocket::bind(local).ok()?;
         socket.connect(remote).ok()?;
@@ -122,13 +149,18 @@ pub(crate) fn observe() -> (u64, PhysicalNetworkAvailability) {
     );
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     v4.hash(&mut hash);
-    v6.hash(&mut hash);
     #[cfg(target_os = "linux")]
-    {
+    let v6 = {
         std::fs::read("/proc/net/route").ok().hash(&mut hash);
         let ipv6_routes = std::fs::read("/proc/net/ipv6_route").ok();
-        linux_routes::hash_ipv6_routes(ipv6_routes.as_deref(), &mut hash);
-    }
+        if let Some(transition) = transition {
+            transition.sample(v6, ipv6_routes.as_deref(), &mut hash)
+        } else {
+            linux_routes::hash_ipv6_routes(ipv6_routes.as_deref(), &mut hash);
+            v6
+        }
+    };
+    v6.hash(&mut hash);
     #[cfg(windows)]
     default_interfaces().hash(&mut hash);
     #[cfg(target_os = "macos")]

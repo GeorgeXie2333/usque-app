@@ -137,6 +137,7 @@ struct WindowsVpnSocketProtector {
     proxy_mode: AtomicBool,
     automatic_endpoints: bool,
     preset_hostname: Option<String>,
+    regional_preset: crate::desktop_tunnel_plan::RegionalPreset,
     hostname_policy_host: Option<String>,
     /// The dedicated Agent pipe that owns each probe lease. The Agent retires
     /// a lease when its pipe closes, so a crashed Engine leaves no permit.
@@ -572,6 +573,11 @@ impl SocketProtector for WindowsVpnSocketProtector {
             state.agent_generation.is_some()
                 && state.family_mask & if endpoint.is_ipv4() { 1 } else { 2 } != 0
         })
+    }
+
+    fn region_preset_eligible(&self, host: &str, port: u16) -> bool {
+        self.region_ipv6_available()
+            && (self.proxy_mode.load(Ordering::Acquire) || self.regional_preset.matches(host, port))
     }
 
     fn physical_dns_servers(&self) -> Vec<SocketAddr> {
@@ -2598,6 +2604,7 @@ impl WindowsVpnRuntime {
                         self.lifetime.clone(),
                         self.pump_failure_tx.clone(),
                         disconnected_tx,
+                        tunnel.group_revocation(),
                     ),
                 ));
             }
@@ -3166,6 +3173,11 @@ async fn prepare_vpn_protector_with_generation(
         probe_lease_pipes: std::sync::Mutex::new(std::collections::HashMap::new()),
         automatic_endpoints,
         preset_hostname,
+        regional_preset: state
+            .plan
+            .as_deref()
+            .map(crate::desktop_tunnel_plan::RegionalPreset::from_plan)
+            .unwrap_or_default(),
         hostname_policy_host,
         physical_watch: tokio::sync::watch::channel(PhysicalNetworkSnapshot::default()).0,
     });
@@ -3378,6 +3390,7 @@ async fn bind_agent_session(
         lifetime.clone(),
         pump_failure_tx.clone(),
         agent_disconnected_tx,
+        tunnel.group_revocation(),
     ));
 
     let proxy_result = async {
@@ -3633,6 +3646,7 @@ fn start_agent_liveness_watch(
     cancellation: CancellationToken,
     failure: watch::Sender<Option<WindowsPumpFailure>>,
     agent_disconnected: watch::Sender<bool>,
+    groups: usque_transport::group_routing::GroupRevocation,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut probe = [0_u8; 1];
@@ -3643,6 +3657,9 @@ fn start_agent_liveness_watch(
         if cancellation.is_cancelled() {
             return;
         }
+        // Local HTTP and SOCKS traffic does not depend on the packet ring.
+        // Revoke the same grouped session on unexpected lease loss only.
+        groups.revoke();
         mapping.signal_shutdown();
         agent_disconnected.send_replace(true);
         let message = match result {
@@ -7560,6 +7577,7 @@ mod tests {
             probe_lease_pipes: std::sync::Mutex::new(std::collections::HashMap::new()),
             automatic_endpoints: false,
             preset_hostname: None,
+            regional_preset: Default::default(),
             hostname_policy_host: None,
             physical_watch: tokio::sync::watch::channel(PhysicalNetworkSnapshot::default()).0,
         };
@@ -7640,6 +7658,7 @@ mod tests {
             probe_lease_pipes: std::sync::Mutex::new(std::collections::HashMap::new()),
             automatic_endpoints: false,
             preset_hostname: None,
+            regional_preset: Default::default(),
             hostname_policy_host: None,
             physical_watch: tokio::sync::watch::channel(PhysicalNetworkSnapshot::default()).0,
         };

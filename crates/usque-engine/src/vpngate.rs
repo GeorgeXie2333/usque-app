@@ -438,7 +438,7 @@ impl ControlService {
         let mut ads_revision = String::new();
         let result = async {
             let selected = self.prepare_gate_selection(profile)?;
-            let policy = Arc::new(crate::load_geo_direct_policy(profile, &self.cache_dir)?);
+            let policy = Arc::new(self.session_policy(profile)?);
             ads_revision = policy.ads_revision().unwrap_or_default().to_owned();
             match &mut active.runtime {
                 #[cfg(target_os = "macos")]
@@ -557,6 +557,12 @@ impl ControlService {
                 s.network = None;
             });
         }
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        if result.is_ok()
+            && let crate::active_runtime::ActiveRuntime::Vpn(runtime) = &active.runtime
+        {
+            runtime.observe_groups(&self.group_library);
+        }
         let generation = active.session_generation;
         let quality = active.runtime.subscribe_network_quality();
         *self.data_plane.lock().await = Some(active);
@@ -567,30 +573,8 @@ impl ControlService {
         }
         self.state.lock().await.update_ads_revision(ads_revision);
         self.install_network_quality_source(quality).await;
-        self.spawn_gate_exit_probe(profile.id, generation).await;
+        self.spawn_exit_probe(profile, generation).await;
         Ok(())
-    }
-    pub(crate) async fn spawn_gate_exit_probe(&self, profile_id: uuid::Uuid, generation: u64) {
-        self.abort_exit_probe().await;
-        let network = self
-            .data_plane
-            .lock()
-            .await
-            .as_ref()
-            .filter(|active| active.profile.active_groups().is_none())
-            .filter(|active| matches!(active.runtime.health(), RuntimeHealth::Connected { .. }))
-            .and_then(|active| active.runtime.internal_networks())
-            .map(|(network, _)| network);
-        let Some(network) = network else {
-            return;
-        };
-        let state = self.state.clone();
-        let data_plane = self.data_plane.clone();
-        *self.exit_probe_task.lock().await = Some(tokio::spawn(async move {
-            if let Ok(exit) = network.probe_exit().await {
-                crate::apply_exit_info(&state, &data_plane, profile_id, generation, exit).await;
-            }
-        }));
     }
     pub(crate) async fn cancel_gate_refresh(&self) {
         let mut running = self.gate_fetch_task.lock().await;

@@ -38,13 +38,14 @@ pub use data_plane::{CONSUMER_L4_SNI, DataPlaneMode, ZERO_TRUST_L4_SNI, l4_serve
 pub use endpoint_preset::{EndpointPresetRegion, EndpointPresetTier};
 pub use initial_identity::{InitialIdentityOperation, InitialIdentityPhase};
 pub use network::{ConsumerTierSubscriptions, SharedNetworkSettings};
+pub(crate) use routing::canonical_network;
 pub use routing::{
     MAX_ROUTING_RULES_PER_KIND, MAX_ROUTING_TARGET_BYTES, RoutingAction, RoutingMatch, RoutingRule,
     RoutingSettings, largest_routing_settings,
 };
 pub use tls_fingerprint::TlsFingerprint;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 32;
+pub const CURRENT_SCHEMA_VERSION: u32 = 33;
 pub const MAX_MASQUE_CONNECTIONS: u8 = 8;
 
 pub const fn default_masque_connections() -> u8 {
@@ -85,6 +86,10 @@ pub struct PendingIdentityReplacement {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppConfig {
     pub schema_version: u32,
+    /// Set only when creating a new device configuration. Absence, account
+    /// switches and migrations must never create a new subscription prompt.
+    #[serde(default)]
+    pub group_setup_pending: bool,
     pub active_profile_id: Option<Uuid>,
     /// Device-wide connection settings. Zero Trust accounts may replace only
     /// the endpoint IPv4/IPv6 pair with registered or explicitly overridden addresses.
@@ -130,6 +135,7 @@ impl Default for AppConfig {
         let account = Account::default_account();
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
+            group_setup_pending: true,
             active_profile_id: Some(account.id),
             network: SharedNetworkSettings::default(),
             scenarios: Vec::new(),

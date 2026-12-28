@@ -7,6 +7,17 @@ the existing rule editor and the defaults when groups are off.
 需要多个出口和有序 MRS 列表，请参阅[分组分流与多出口](GROUP_ROUTING.md)。
 本页说明原有规则编辑器和未启用分组时的默认行为。
 
+When group routing is on, existing manual rules keep their priority. To
+transfer a Direct or Through Usque entry, open **Split routing → My routing
+→ Custom routing rules**. Choose a group and review the scope. Applying
+changes transfers the suffix or CIDR and removes only that original entry.
+Manage explicit blocks in the original editor. See
+[group priorities and DNS](GROUP_ROUTING.md#priority-and-dns).
+
+启用分组后，原有手写规则继续优先。要移入旧直连或“通过 Usque”条目，在
+**分组分流 → 我的分流** 中打开原有规则列表，选择目标分组并核对范围。
+应用时新增分组后缀或网段规则，同时只移除对应的原条目。拦截规则仍在原编辑器管理。
+
 ## Configure rules
 
 Open **Settings → Bypass settings**. **Custom routing rules** supports individual

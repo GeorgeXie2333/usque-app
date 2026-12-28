@@ -6,7 +6,8 @@ use serde_json::Value;
 use usque_core::{
     ConnectionPhase, Profile, ReconfigureClass,
     network_settings::{
-        ApplyStatus, NetworkSettingsPatch, NetworkSettingsState, merge_patch, plan_application,
+        ApplyStatus, NetworkSettingsPatch, NetworkSettingsState, merge_routing_patch,
+        plan_application,
     },
     storage::{ConfigStore, StoreError},
 };
@@ -271,6 +272,11 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                 values: android_profile_to_core(values)?,
                 changed_fields,
             };
+            let _group_edit = patch
+                .changed_fields
+                .iter()
+                .any(|f| f == "group_routing")
+                .then(|| crate::group_routing::library().editing());
             let dir = path
                 .parent()
                 .ok_or_else(|| "invalid configuration path".to_owned())?;
@@ -298,14 +304,10 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                 // or rewrite selection because the submitted copy carries a
                 // stale or unresolved subscription.
                 let prior_groups = config.network.group_routing.clone();
-                let mut profile = merge_patch(config, &patch)?;
+                let mut profile = merge_routing_patch(config, &patch, dir)?;
                 if patch.changed_fields.iter().any(|f| f == "group_routing")
                     && let Some(plan) = profile.group_routing.as_deref()
                 {
-                    if plan.enabled {
-                        usque_core::group_routing::CompiledRules::load(plan, dir)
-                            .map_err(|err| StoreError::NetworkSettings(err.to_string()))?;
-                    }
                     for exit in plan.added_dependencies(prior_groups.as_deref()) {
                         let candidate = exit.path_profile(&profile)?;
                         if let Some(node) = &candidate.vpn_gate.selection {
@@ -376,6 +378,11 @@ pub(crate) fn command(path: &str, request: &str) -> Result<String, String> {
                 }
                 Err(error) => return Err(save_failure(error)),
             };
+            crate::group_routing::library().saved(&stored);
+            #[cfg(target_os = "android")]
+            if patch.changed_fields.as_slice() == ["group_routing"] {
+                crate::android_runtime::refresh_prepared_rules(&stored);
+            }
             let phase = match phase.as_str() {
                 "connected" => ConnectionPhase::Connected,
                 "degraded" => ConnectionPhase::Degraded,
@@ -813,13 +820,19 @@ mod tests {
         assert_eq!(get["persisted_operation_ids"], json!([operation]));
     }
 
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../usque-core/tests/fixtures/large_plan.rs"
+    ));
+
     #[test]
     fn largest_rule_set_fits_profile_requests_and_settings_results() {
         let _test = TEST_STATE.lock().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("profiles-v2.json");
         let store = ConfigStore::new(&path);
-        let config = usque_core::AppConfig::default();
+        let mut config = usque_core::AppConfig::default();
+        config.network.group_routing = Some(large_group_fixture());
         store.save(&config).unwrap();
         let profile = config.active_profile().unwrap();
         let mut desired = profile.clone();
@@ -829,6 +842,12 @@ mod tests {
         // The VpnService receives exactly one profile per connect or reconfigure.
         let profile_json = profile_value(&desired).to_string();
         assert!(profile_json.len() <= crate::MAX_ANDROID_PROFILE_BYTES);
+        assert_eq!(
+            crate::parse_android_profile(&profile_json)
+                .unwrap()
+                .group_routing,
+            desired.group_routing
+        );
         assert_eq!(
             crate::parse_android_profile(&profile_json).unwrap().routing,
             desired.routing
@@ -864,6 +883,10 @@ mod tests {
             "target",
         ] {
             assert_eq!(decoded[field]["routing"], routing);
+            assert_eq!(
+                decoded[field]["group_routing"],
+                serde_json::to_value(&desired.group_routing).unwrap()
+            );
         }
         for result in [saved, observed] {
             // Up to four profile copies; NetworkSettingsFields accepts 8 Mi chars.

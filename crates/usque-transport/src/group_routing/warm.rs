@@ -19,8 +19,11 @@ pub enum Preparation {
 }
 
 pub struct PreparedExits {
-    #[cfg(windows)]
-    authority: Option<Arc<super::windows::Handoff>>,
+    policy: Arc<GeoDirectPolicy>,
+    #[cfg(any(windows, target_os = "linux"))]
+    authority: Option<Arc<super::handoff::Handoff>>,
+    #[cfg(target_os = "linux")]
+    paused_writes: Option<crate::udp_io::standby::PausedWrites>,
     expected: Box<Profile>,
     registration: Box<MasqueTlsIdentity>,
     protector: Arc<dyn SocketProtector>,
@@ -64,12 +67,12 @@ impl PreparedExits {
         }
         let headless = dormant(profile);
         let expected = comparable(profile);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let authority = profile
             .frontends
             .tunnel
-            .then(|| super::windows::Handoff::new(protector.clone()));
-        #[cfg(windows)]
+            .then(|| super::handoff::Handoff::new(protector.clone()));
+        #[cfg(any(windows, target_os = "linux"))]
         let protector: Arc<dyn SocketProtector> = match authority.as_ref() {
             Some(owner) => owner.clone(),
             None => protector,
@@ -82,6 +85,7 @@ impl PreparedExits {
         let (ready, warp) = watch::channel(None);
         let telemetry = crate::ConnectionTelemetry::default();
         let timeline = telemetry.clone();
+        let live_policy = policy.clone();
         let job = AbortOnDropHandle::new(tokio::spawn(async move {
             let mut runtime = Box::pin(DataPlaneRuntime::start_with_vpngate_and_telemetry(
                 &headless,
@@ -110,8 +114,11 @@ impl PreparedExits {
             Ok(runtime)
         }));
         Ok(Self {
-            #[cfg(windows)]
+            policy: live_policy,
+            #[cfg(any(windows, target_os = "linux"))]
             authority,
+            #[cfg(target_os = "linux")]
+            paused_writes: None,
             expected: Box::new(expected),
             registration: Box::new(registration),
             protector,
@@ -123,15 +130,26 @@ impl PreparedExits {
         })
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn standby_generation(&self) -> Option<u64> {
         self.authority.as_ref()?;
         self.generation.filter(|_| self.viable())
     }
 
+    /// Stop dormant QUIC writes before the Agent installs its initial guard.
+    /// Only a live, fully authorized ticket may start sending again.
+    #[cfg(target_os = "linux")]
+    pub async fn pause_linux_standby_writes(&mut self) {
+        if self.paused_writes.is_none()
+            && let Some(owner) = &self.authority
+        {
+            self.paused_writes = Some(owner.writes.pause().await);
+        }
+    }
+
     /// Before local admission, the platform must authorize the exact sockets
     /// it will inherit. No pre-connect grant counts as a protected VPN grant.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub async fn adopt_vpn_authority(
         &self,
         vpn: Arc<dyn SocketProtector>,
@@ -184,8 +202,41 @@ impl PreparedExits {
             && self.viable()
     }
 
+    /// Update only the routing content of an unadmitted ticket. The caller
+    /// proves the settings mask was exactly group_routing. Registration,
+    /// profile and socket authority are still rechecked on activation.
+    pub fn refresh_rules(&mut self, profile: &Profile) -> bool {
+        let (Some(old), Some(new)) = (self.expected.active_groups(), profile.active_groups())
+        else {
+            return false;
+        };
+        if profile.id != self.expected.id
+            || !self.viable()
+            || !new.preconnect
+            || old.revision.checked_add(1) != Some(new.revision)
+            || old.groups != new.groups
+            || old.extras().paused_groups != new.extras().paused_groups
+            || old.has_direct(false) != new.has_direct(false)
+            || old.has_direct(true) != new.has_direct(true)
+        {
+            return false;
+        }
+        let mut candidate = (*self.expected).clone();
+        candidate.group_routing.clone_from(&profile.group_routing);
+        let Ok(prepared) = self.policy.prepare_routing_update(&candidate) else {
+            return false;
+        };
+        if self.policy.publish_routing_update(prepared).is_err() {
+            return false;
+        }
+        *self.expected = candidate;
+        true
+    }
+
     pub fn retire(mut self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
         self.cancel.cancel();
+        #[cfg(target_os = "linux")]
+        drop(self.paused_writes.take());
         // Shutdown owns a complete data plane. Its future should not be
         // embedded in every settings and platform rollback state machine.
         Box::pin(async move {
@@ -205,7 +256,7 @@ impl PreparedExits {
         identity: &MasqueTlsIdentity,
         gate: &VpnGateStart,
     ) -> Result<DataPlaneRuntime, TransportError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if profile.frontends.tunnel && self.authority.as_ref().is_none_or(|owner| !owner.is_live())
         {
             self.retire().await;
@@ -214,6 +265,10 @@ impl PreparedExits {
         if !self.matches(profile, identity) {
             self.retire().await;
             return Err(TransportError::InvalidIdentity);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(paused) = self.paused_writes.take() {
+            paused.resume();
         }
         if let Some(region) = &gate.region {
             self.telemetry.adopt_region_sink(region.clone());

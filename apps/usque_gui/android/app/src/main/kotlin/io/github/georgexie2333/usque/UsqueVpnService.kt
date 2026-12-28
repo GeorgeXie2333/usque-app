@@ -2717,7 +2717,10 @@ class UsqueVpnService : VpnService() {
 
     private class VpnPermissionRequired : Exception()
 
-    private fun networkSettingsRequest(request: Message) {
+    private fun networkSettingsRequest(
+        request: Message,
+        automaticGroupRefresh: Boolean = false,
+    ) {
         if (snapshotState.clearing) {
             replySettings(request, null, "NETWORK_SETTINGS_UNCONFIRMED")
             return
@@ -2740,7 +2743,7 @@ class UsqueVpnService : VpnService() {
             return
         }
         val activatingScenario = scenarioAction?.let(ScenarioFields::activates) == true
-        if ((request.what == MSG_SAVE_SETTINGS || activatingScenario) &&
+        if (!automaticGroupRefresh && (request.what == MSG_SAVE_SETTINGS || activatingScenario) &&
             phase == "disconnected" && preparedExits.get()
         ) {
             preparedExits.set(false)
@@ -3106,7 +3109,7 @@ class UsqueVpnService : VpnService() {
                 }
                 val request = Message.obtain(null, MSG_SAVE_SETTINGS)
                 request.data = Bundle().apply { putString("settings_request", patch) }
-                networkSettingsRequest(request)
+                networkSettingsRequest(request, automaticGroupRefresh = true)
             }
         }
     }

@@ -12,12 +12,19 @@ bool _observeSession(EngineSnapshot snapshot) =>
 
 class _Observation {
   const _Observation({
+    this.version = 1,
+    this.checks = const {},
+    this.protected = false,
+    this.savedRevision,
     this.byId = const {},
     this.checked = const {},
     this.admitted = false,
     this.revision,
   });
-  final Map<String, Map<Object?, Object?>> byId;
+  final int version;
+  final bool protected;
+  final int? savedRevision;
+  final Map<String, Map<Object?, Object?>> byId, checks;
   final Map<String, String> checked;
   final bool admitted;
   final int? revision;
@@ -89,6 +96,11 @@ class _Observation {
 Future<_Observation> _readObservation(AppController app) async {
   try {
     final status = await app.groupCommand({'op': 'status'});
+    final revision = status['saved_revision'] as int?;
+    if (revision != null &&
+        revision > (app.activeProfile.groupRouting?.revision ?? 0)) {
+      await app.networkSettings.refresh();
+    }
     final groups = (status['groups'] as List? ?? const [])
         .whereType<Map<Object?, Object?>>();
     final checks = (status['checked'] as List? ?? const [])
@@ -96,6 +108,13 @@ Future<_Observation> _readObservation(AppController app) async {
     return _Observation(
       admitted: status['admitted'] == true,
       revision: status['revision'] as int?,
+      savedRevision: status['saved_revision'] as int?,
+      version: status['schema'] as int? ?? 1,
+      protected: status['protected_updates'] == true,
+      checks: {
+        for (final item in checks)
+          if (item['binding'] is String) item['binding'] as String: item,
+      },
       byId: {for (final item in groups) item['id'] as String: item},
       checked: {
         for (final item in checks)
@@ -104,7 +123,13 @@ Future<_Observation> _readObservation(AppController app) async {
               DateTime.fromMillisecondsSinceEpoch(
                 seconds * 1000,
               ).toLocal().toString().split('.').first,
-            if (!const {'current', 'downloaded'}.contains(item['result'])) ...[
+            if (!const {
+              'current',
+              'downloaded',
+              'saved',
+              'skipped',
+              'queued',
+            }.contains(item['result'])) ...[
               _failureCode(app.strings, item['result']),
               app.strings.get('gr_no_update'),
             ],
@@ -112,7 +137,7 @@ Future<_Observation> _readObservation(AppController app) async {
       },
     );
   } on Object {
-    return const _Observation();
+    return const _Observation(version: 0);
   }
 }
 
@@ -125,7 +150,10 @@ class GroupRoutingShortcut extends StatelessWidget {
     selector: (app) => (
       app.supportsGroups,
       app.activeProfile.groupRouting,
-      _observeSession(app.snapshot),
+      (
+        observe: _observeSession(app.snapshot),
+        connected: app.snapshot.isConnected,
+      ),
       app.section == AppSection.home && app.routingStatusVisible,
       app.activeProfileId,
       app.correctedRegions,
@@ -154,11 +182,11 @@ class GroupRoutingShortcut extends StatelessWidget {
             Panel(
               padding: EdgeInsets.zero,
               child: _QuickEntry(
-                key: ValueKey((state.$5, state.$2?.revision)),
+                key: ValueKey(state.$5),
                 app: controller,
                 plan: state.$2 ?? const GroupRoutingPlan(),
                 visible: state.$4,
-                connected: state.$3,
+                session: state.$3,
               ),
             ),
           ],
@@ -174,17 +202,19 @@ class _QuickEntry extends StatefulWidget {
     required this.app,
     required this.plan,
     required this.visible,
-    required this.connected,
+    required this.session,
   });
   final AppController app;
   final GroupRoutingPlan plan;
-  final bool visible, connected;
+  final bool visible;
+  final ({bool observe, bool connected}) session;
   @override
   State<_QuickEntry> createState() => _QuickEntryState();
 }
 
 class _QuickEntryState extends State<_QuickEntry> {
   Timer? _timer;
+  int _generation = 0;
   _Observation _status = const _Observation();
   AppController get app => widget.app;
   AppStrings get s => app.strings;
@@ -198,8 +228,15 @@ class _QuickEntryState extends State<_QuickEntry> {
   @override
   void didUpdateWidget(_QuickEntry old) {
     super.didUpdateWidget(old);
-    if (widget.connected != old.connected) _status = const _Observation();
-    if (widget.visible != old.visible || widget.connected != old.connected) {
+    if (widget.session.observe != old.session.observe ||
+        widget.plan != old.plan) {
+      _status = const _Observation();
+    }
+    // Connecting and connected can both have usable groups. Read admission
+    // again at the transition instead of waiting for the next idle poll.
+    if (widget.visible != old.visible ||
+        widget.session != old.session ||
+        widget.plan != old.plan) {
       _schedule();
     }
   }
@@ -212,9 +249,10 @@ class _QuickEntryState extends State<_QuickEntry> {
 
   void _schedule() {
     _timer?.cancel();
+    _generation++;
     if (!widget.visible ||
         !widget.plan.enabled ||
-        (!widget.plan.preconnect && !widget.connected)) {
+        (!widget.plan.preconnect && !widget.session.observe)) {
       return;
     }
     _timer = Timer(Duration.zero, _poll);
@@ -227,9 +265,9 @@ class _QuickEntryState extends State<_QuickEntry> {
       _timer = Timer(const Duration(seconds: 4), _poll);
       return;
     }
-    final connected = widget.connected;
+    final generation = _generation;
     final state = await _readObservation(app);
-    if (!mounted || !widget.visible || connected != widget.connected) return;
+    if (!mounted || generation != _generation) return;
     setState(() => _status = state);
     _timer = Timer(const Duration(seconds: 4), _poll);
   }
@@ -237,7 +275,10 @@ class _QuickEntryState extends State<_QuickEntry> {
   @override
   Widget build(BuildContext context) {
     final groups = widget.plan.groups.where(
-      (g) => g.enabled && g.primary.kind != GroupExitKind.reject,
+      (g) =>
+          g.enabled &&
+          !widget.plan.extras.pausedGroups.contains(g.id) &&
+          g.primary.kind != GroupExitKind.reject,
     );
     final current = _status.revision == widget.plan.revision;
     final ready = current ? groups.where((g) => _status.ready(g.id)).length : 0;
@@ -250,7 +291,7 @@ class _QuickEntryState extends State<_QuickEntry> {
     );
     final stage = ready == 0
         ? (waiting ? 'gr_verifying' : 'gr_missing')
-        : widget.connected && _status.admitted
+        : widget.session.observe && _status.admitted
         ? 'ready'
         : 'gr_prepared';
     final summary = !widget.plan.enabled
@@ -259,10 +300,10 @@ class _QuickEntryState extends State<_QuickEntry> {
         ? s.get(
             widget.plan.groups.any((g) => g.enabled) ? 'gr_block' : 'gr_new',
           )
-        : !widget.connected && !widget.plan.preconnect
+        : !widget.session.observe && !widget.plan.preconnect
         ? s.get('disconnected')
         : !current
-        ? s.get(widget.connected ? 'diag_status_pending' : 'disconnected')
+        ? s.get(widget.session.observe ? 'diag_status_pending' : 'disconnected')
         : '$ready/$count · ${s.get(stage)}';
     return LinkRow(
       key: const ValueKey('group-home'),
@@ -275,8 +316,7 @@ class _QuickEntryState extends State<_QuickEntry> {
 
   Future<void> _open(BuildContext context) async {
     final profile = app.activeProfile;
-    final plan = widget.plan;
-    if (!plan.enabled || plan.groups.isEmpty) {
+    if (!widget.plan.enabled || widget.plan.groups.isEmpty) {
       await _page<void>(context, GroupRoutingScreen(controller: app));
       return;
     }
@@ -292,7 +332,6 @@ class _QuickEntryState extends State<_QuickEntry> {
         width: 560,
         content: _GroupChoices(
           app: controller,
-          plan: plan,
           names: names,
           initial: _status,
           account: profile.id,
@@ -314,8 +353,15 @@ class _QuickEntryState extends State<_QuickEntry> {
       await _page<void>(context, GroupRoutingScreen(controller: app));
       return;
     }
+    final plan = controller.activeProfile.groupRouting;
+    if (controller.activeProfileId != profile.id ||
+        plan == null ||
+        !plan.enabled ||
+        plan.extras.pausedGroups.contains(id)) {
+      return;
+    }
     final group = plan.group(id);
-    if (group == null) return;
+    if (group == null || !group.enabled) return;
     final target = await pickGroupExit(
       context,
       app,
@@ -329,7 +375,34 @@ class _QuickEntryState extends State<_QuickEntry> {
       _tell(context, s.get('gr_outdated'));
       return;
     }
-    final next = plan.replace(group.updated(primary: target));
+    if ((plan.extras.policy(group.id) != null ||
+            group.backups.isNotEmpty && target != group.primary) &&
+        !await confirmExitChange(
+          context,
+          s,
+          [
+            if (plan.extras.policy(group.id) != null) s.get('gr_only_group'),
+            if (group.backups.isNotEmpty && target != group.primary)
+              s.get('gr_backup_reset'),
+          ].join('\n'),
+          title: group.name,
+          icon: LucideIcons.unlink,
+        )) {
+      return;
+    }
+    if (!mounted ||
+        !context.mounted ||
+        profile.id != app.activeProfileId ||
+        plan != app.activeProfile.groupRouting ||
+        app.networkShortcutsLocked) {
+      return;
+    }
+    final next = plan.replace(
+      group.updated(
+        primary: target,
+        backups: group.primary != target ? const [] : group.backups,
+      ),
+    );
     final ok = await app.saveGroups(next);
     if (context.mounted && !ok) _tell(context, s.get('changes_failed'));
   }
@@ -340,13 +413,11 @@ class _QuickEntryState extends State<_QuickEntry> {
 class _GroupChoices extends StatefulWidget {
   const _GroupChoices({
     required this.app,
-    required this.plan,
     required this.names,
     required this.initial,
     required this.account,
   });
   final AppController app;
-  final GroupRoutingPlan plan;
   final Map<String, String> names;
   final _Observation initial;
   final String account;
@@ -355,6 +426,7 @@ class _GroupChoices extends StatefulWidget {
 }
 
 class _GroupChoicesState extends State<_GroupChoices> {
+  String _query = '';
   Timer? _timer;
   late _Observation _status = widget.initial;
 
@@ -375,7 +447,8 @@ class _GroupChoicesState extends State<_GroupChoices> {
     final app = widget.app;
     if (app.routingStatusVisible &&
         ModalRoute.of(context)?.isCurrent != false &&
-        (widget.plan.preconnect || _observeSession(app.snapshot))) {
+        (app.activeProfile.groupRouting?.preconnect == true ||
+            _observeSession(app.snapshot))) {
       final status = await _readObservation(app);
       if (!mounted) return;
       setState(() => _status = status);
@@ -388,10 +461,11 @@ class _GroupChoicesState extends State<_GroupChoices> {
     listenable: widget.app,
     builder: (ctx, _) {
       final s = widget.app.strings;
-      final plan = widget.plan;
+      final plan = widget.app.activeProfile.groupRouting;
       final names = widget.names;
       if (widget.account != widget.app.activeProfileId ||
-          plan.revision != widget.app.activeProfile.groupRouting?.revision) {
+          plan == null ||
+          !plan.enabled) {
         return Text(s.get('gr_outdated'));
       }
       final active = _observeSession(widget.app.snapshot) || plan.preconnect;
@@ -412,16 +486,50 @@ class _GroupChoicesState extends State<_GroupChoices> {
               title: Text(home.name),
               subtitle: Text(_status.describe(home, s, names)),
             ),
-          for (final group in plan.groups)
+          if (active &&
+              widget.app.engineCapabilities?.vpnGateCountry == true &&
+              plan.groups.any(
+                (g) =>
+                    g.enabled &&
+                    !plan.extras.pausedGroups.contains(g.id) &&
+                    (g.primary.country != null ||
+                        g.primary.gate?.country.isNotEmpty == true) &&
+                    !_status.ready(g.id),
+              ))
+            _MissingGateDirectory(app: widget.app),
+          if (plan.groups.length > 4)
+            tvTextField(
+              key: const ValueKey('group-home-search'),
+              decoration: InputDecoration(
+                labelText: s.get('routing_search'),
+                prefixIcon: const Icon(LucideIcons.search),
+              ),
+              enableSuggestions: false,
+              autocorrect: false,
+              onChanged: (text) =>
+                  setState(() => _query = text.trim().toLowerCase()),
+            ),
+          for (final group in [
+            for (final pinned in [true, false])
+              for (final g in plan.groups)
+                if (plan.extras.pinned.contains(g.id) == pinned &&
+                    '${g.name} ${_exitName(s, g.primary, names)} ${g.primary.country ?? ''}'
+                        .toLowerCase()
+                        .contains(_query))
+                  g,
+          ])
             ListTile(
               key: ValueKey('quick-${group.id}'),
               leading: _exitIcon(group.primary),
               title: Text(group.name),
+              selected: plan.extras.pinned.contains(group.id),
               subtitle: Text(
                 [
                   _exitName(s, group.primary, names),
                   if (!group.enabled)
                     s.get('off')
+                  else if (plan.extras.pausedGroups.contains(group.id))
+                    s.get('gr_paused')
                   else if (group.primary.kind != GroupExitKind.reject)
                     if (!active)
                       s.get('disconnected')
@@ -431,12 +539,83 @@ class _GroupChoicesState extends State<_GroupChoices> {
                       s.get('diag_status_pending'),
                 ].join('\n'),
               ),
-              enabled: group.enabled,
+              enabled:
+                  group.enabled && !plan.extras.pausedGroups.contains(group.id),
               trailing: const Icon(LucideIcons.chevronRight),
-              onTap: group.enabled ? () => Navigator.pop(ctx, group.id) : null,
+              onTap:
+                  group.enabled && !plan.extras.pausedGroups.contains(group.id)
+                  ? () => Navigator.pop(ctx, group.id)
+                  : null,
             ),
         ],
       );
     },
   );
+}
+
+/// A restored country selection can exist without its device-local catalogue.
+/// Inspect the cache only. A first download is always a separate user action.
+class _MissingGateDirectory extends StatefulWidget {
+  const _MissingGateDirectory({required this.app});
+  final AppController app;
+  @override
+  State<_MissingGateDirectory> createState() => _MissingGateDirectoryState();
+}
+
+class _MissingGateDirectoryState extends State<_MissingGateDirectory> {
+  late final sources = ExitRegionSources(
+    widget.app,
+    widget.app.activeProfileId,
+  );
+  bool missing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_inspect());
+  }
+
+  Future<void> _inspect() async {
+    try {
+      final local = await widget.app.listVpnGate(limit: 1);
+      if (mounted && local.fetchedAt == null && !local.refreshing) {
+        setState(() => missing = true);
+      }
+    } on Object {
+      if (mounted) setState(() => missing = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    sources.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.app.strings;
+    return ListenableBuilder(
+      listenable: sources,
+      builder: (ctx, _) =>
+          !missing ||
+              sources.gateDownloaded ||
+              sources.profileId != widget.app.activeProfileId
+          ? const SizedBox.shrink()
+          : LinkRow(
+              key: const ValueKey('routing-repair-directory'),
+              title: s.get('region_get_gate'),
+              subtitle: sources.gateFailed
+                  ? sources.gateFailureLabel(s)
+                  : 'VPN Gate',
+              icon: LucideIcons.download,
+              onTap: sources.refreshing
+                  ? null
+                  : () => sources.readGate(refresh: true),
+              details: sources.refreshing
+                  ? const LinearProgressIndicator()
+                  : null,
+            ),
+    );
+  }
 }

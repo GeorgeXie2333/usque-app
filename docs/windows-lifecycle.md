@@ -173,7 +173,10 @@ process creation time against the pre-reconciliation journal timestamp, user
 SID, installed image path and exit state. A live or unreadable owner delays
 orphan cleanup and is checked again after each grace interval. This grants no
 access. The authenticated pipe still enforces signer and ownership checks.
-The Engine reports protection as unverified on pipe loss. Resume checks the
+On unexpected Agent pipe loss, the Engine revokes the current grouped session
+before reporting protection as unverified. This also stops its HTTP and SOCKS
+flows, which can otherwise continue independently of the packet ring. A
+verified successor has a separate session. Resume checks the
 native adapter, network configuration and policy before exporting new handles.
 Missing resources require protected replacement or explicit disconnect. When
 no Engine remains, normal recovery restores network state, changes back to
@@ -478,7 +481,11 @@ thread installs an external MSI record callback and uses
 preserving system UAC and source-location dialogs while the outer window handles
 other transaction prompts. MSI can request a matching original package when its
 cached source is unavailable. Rejecting this UI configuration stops before the
-uninstall transaction; quiet automation retains its silent launcher. It then:
+uninstall transaction. Quiet automation retains its silent launcher. After a
+confirmed exit request, the Windows app stops sending connection notices while
+the Engine closes. A cancelled shutdown query leaves notices active.
+
+The uninstall transaction performs the following steps.
 
 1. asks the GUI and Engine to disconnect and exit, with a bounded force fallback for an unresponsive older build;
 2. stops the Agent;

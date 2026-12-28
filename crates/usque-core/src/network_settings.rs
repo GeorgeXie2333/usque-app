@@ -223,6 +223,61 @@ pub enum SettingsError {
     Configuration(#[from] crate::ConfigError),
 }
 
+/// Validate changes that can consume alias space inside the same storage
+/// transaction as the field merge. On error the caller discards the transaction.
+pub fn merge_routing_patch(
+    config: &mut AppConfig,
+    patch: &NetworkSettingsPatch,
+    cache: &std::path::Path,
+) -> Result<Profile, crate::storage::StoreError> {
+    use crate::group_routing::{CompiledRules, DnsRouting};
+
+    let groups = patch.changed_fields.iter().any(|f| f == "group_routing");
+    if groups
+        && patch.changed_fields.iter().any(|f| f == "routing")
+        && patch.values.routing != config.network.routing
+    {
+        let before = config
+            .active_profile()
+            .ok_or(SettingsError::AccountChanged)?;
+        let expected = patch
+            .values
+            .group_routing
+            .as_ref()
+            .map(|plan| plan.projected_routing(&before));
+        if expected.as_ref() != Some(&patch.values.routing) {
+            return Err(crate::ConfigError::GroupRoutingChanged.into());
+        }
+    }
+    let previous = if !groups
+        && config
+            .network
+            .group_routing
+            .as_deref()
+            .is_some_and(|p| p.enabled && p.dns == DnsRouting::Selective)
+        && patch
+            .changed_fields
+            .iter()
+            .any(|f| matches!(f.as_str(), "routing" | "dns_servers" | "proxy.dns_servers"))
+    {
+        config.active_profile()
+    } else {
+        None
+    };
+    let profile = merge_patch(config, patch)?;
+    if let Some(plan) = profile.active_groups()
+        && (groups
+            || previous
+                .as_ref()
+                .is_some_and(|p| CompiledRules::added_pool_exclusions(p, &profile)))
+    {
+        CompiledRules::load(plan, cache)
+            .and_then(|rules| rules.check_pools(&profile))
+            .map_err(|err| crate::storage::StoreError::NetworkSettings(err.to_string()))?;
+    }
+    Ok(profile)
+}
+
 /// Apply only explicit public fields to the latest persisted network settings.
 pub fn merge_patch(
     config: &mut AppConfig,
@@ -246,12 +301,14 @@ pub fn merge_patch_with_tier(
     let mut profile = config.network.hydrate_for_tier(account, tier);
     if patch.changed_fields.iter().any(|f| f == "group_routing") {
         let expected = crate::group_routing::Plan::next_revision(profile.group_routing.as_deref())?;
-        if patch
-            .values
-            .group_routing
-            .as_deref()
-            .is_none_or(|p| p.revision != expected)
-        {
+        if patch.values.group_routing.as_deref().is_none_or(|p| {
+            p.revision != expected
+                || (p.options.is_none()
+                    && profile
+                        .group_routing
+                        .as_ref()
+                        .is_some_and(|current| current.options.is_some()))
+        }) {
             return Err(crate::ConfigError::GroupRoutingChanged.into());
         }
     }
@@ -387,6 +444,9 @@ pub fn merge_patch_with_tier(
     normalize(&mut final_profile)?;
     if let Some(account_slot) = config.account_mut(patch.account_id) {
         *account_slot = updated_account;
+    }
+    if network.group_routing.as_deref().is_some_and(|p| p.enabled) {
+        config.group_setup_pending = false;
     }
     config.network = network;
     Ok(final_profile)
@@ -717,6 +777,131 @@ mod tests {
             values: config.active_profile().unwrap(),
             changed_fields: fields.iter().map(|value| (*value).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn moving_a_legacy_override_is_conditional_on_its_original_action_and_exact_scope() {
+        use crate::group_routing::{Exit, Group, Options, Plan, TargetKind};
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        let group = Uuid::new_v4();
+        let original = crate::RoutingRule {
+            id: Uuid::new_v4(),
+            kind: crate::RoutingMatch::Domain,
+            target: "work.example".into(),
+            action: crate::RoutingAction::Direct,
+        };
+        let deny = crate::RoutingRule {
+            id: Uuid::new_v4(),
+            kind: crate::RoutingMatch::Cidr,
+            target: "203.0.113.0/24".into(),
+            action: crate::RoutingAction::Reject,
+        };
+        config.network.routing.rules = vec![deny.clone(), original.clone()];
+        let mut request = patch(&config, &["routing", "group_routing"]);
+        let target = Plan::transfer_target(&original, group).unwrap();
+        assert_eq!(target.kind, TargetKind::Suffix);
+        assert!(Plan::transfer_target(&deny, group).is_none());
+        let plan = Plan {
+            revision: 1,
+            enabled: true,
+            groups: vec![Group {
+                id: group,
+                name: "work".into(),
+                enabled: true,
+                primary: Exit::Home,
+                backups: vec![],
+                require_udp: false,
+            }],
+            options: Some(Box::new(Options {
+                targets: vec![target],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        request.values.group_routing = Some(Box::new(plan.clone()));
+        request.values.routing = plan.projected_routing(&config.active_profile().unwrap());
+        assert_eq!(request.values.routing.rules, vec![deny]);
+        let mut stale = config.clone();
+        stale.network.routing.rules[1].action = crate::RoutingAction::Proxy;
+        assert!(merge_routing_patch(&mut stale, &request, temp.path()).is_err());
+        let mut dropped = request.clone();
+        dropped.values.routing.rules.clear();
+        assert!(merge_routing_patch(&mut config.clone(), &dropped, temp.path()).is_err());
+        let mut changed = request.clone();
+        changed
+            .values
+            .group_routing
+            .as_mut()
+            .unwrap()
+            .options
+            .as_mut()
+            .unwrap()
+            .targets[0]
+            .kind = TargetKind::Exact;
+        assert!(merge_routing_patch(&mut config.clone(), &changed, temp.path()).is_err());
+        let saved = merge_routing_patch(&mut config, &request, temp.path()).unwrap();
+        assert_eq!(saved.routing, request.values.routing);
+        assert_eq!(saved.group_routing, request.values.group_routing);
+    }
+
+    #[test]
+    fn legacy_route_edits_cannot_silently_block_an_active_alias_pool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        config.network.group_routing = Some(Box::new(crate::group_routing::Plan {
+            enabled: true,
+            revision: 7,
+            ..Default::default()
+        }));
+        for cidr in ["198.18.0.0/15", "2001:2::/48"] {
+            let mut edit = patch(&config, &["routing"]);
+            edit.values.routing.rules.push(crate::RoutingRule {
+                id: Uuid::new_v4(),
+                target: cidr.into(),
+                kind: crate::RoutingMatch::Cidr,
+                action: crate::RoutingAction::Reject,
+            });
+            let err = merge_routing_patch(&mut config.clone(), &edit, tmp.path()).unwrap_err();
+            assert!(
+                err.to_string().contains("MRS_ALIAS_POOL_EXHAUSTED"),
+                "{err}"
+            );
+            let mut legacy = config.clone();
+            legacy.network.routing = edit.values.routing.clone();
+            edit.values.routing.ads_enabled = true;
+            merge_routing_patch(&mut legacy, &edit, tmp.path()).unwrap();
+            edit.values.routing.rules.clear();
+            merge_routing_patch(&mut legacy, &edit, tmp.path()).unwrap();
+            assert!(legacy.network.routing.rules.is_empty());
+        }
+    }
+
+    #[test]
+    fn extension_writes_are_fenced_across_legacy_edits_and_unrelated_patches() {
+        let mut config = AppConfig::default();
+        let old = patch(&config, &["disable_quic"]);
+        let mut edit = patch(&config, &["group_routing"]);
+        edit.values.group_routing = Some(Box::new(crate::group_routing::Plan {
+            enabled: true,
+            revision: 1,
+            options: Some(Box::default()),
+            ..Default::default()
+        }));
+        merge_patch(&mut config, &edit).unwrap();
+        assert!(!config.group_setup_pending);
+        merge_patch(&mut config, &old).unwrap();
+        assert_eq!(config.network.group_routing, edit.values.group_routing);
+        let legacy = edit.values.group_routing.as_mut().unwrap();
+        legacy.options = None;
+        legacy.revision = 2;
+        assert!(matches!(
+            merge_patch(&mut config, &edit),
+            Err(SettingsError::Configuration(
+                crate::ConfigError::GroupRoutingChanged
+            ))
+        ));
+        assert!(config.network.group_routing.unwrap().options.is_some());
     }
 
     #[test]

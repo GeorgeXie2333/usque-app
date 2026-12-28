@@ -50,6 +50,7 @@ pub(crate) struct Session {
     context: Arc<Context>,
     relay: Option<tokio::sync::watch::Receiver<usque_core::vpngate::GateStatus>>,
     bridge: Option<TunBridge>,
+    awaiting_commit: bool,
     tasks: Vec<AbortOnDropHandle<()>>,
 }
 
@@ -64,9 +65,14 @@ impl Session {
         let router = policy
             .group_router
             .clone()
-            .ok_or(TransportError::InvalidIdentity)?;
-        if router.lock().account != profile.id || router.prepare.get().is_none() {
+            .ok_or(TransportError::UnsupportedOperatingMode)?;
+        if router.lock().account != profile.id {
             return Err(TransportError::InvalidIdentity);
+        }
+        // An offline policy cannot start exit sessions. A missing path
+        // factory says nothing about the user's WARP credentials.
+        if router.prepare.get().is_none() {
+            return Err(TransportError::UnsupportedOperatingMode);
         }
         // Never carry the home route's Arc, retries or verification state
         // into another country's TLS session.
@@ -95,6 +101,7 @@ impl Session {
             context,
             relay: None,
             bridge: None,
+            awaiting_commit: false,
             tasks: vec![manager],
         })
     }
@@ -237,7 +244,24 @@ impl Session {
         self.context.router.traffic.clone()
     }
 
-    pub(crate) fn admission(&self, enabled: bool) {
+    pub(crate) fn promote(&mut self, profile: &Profile) {
+        // Linux needs the bridge and bound listeners during platform setup.
+        // Keep their leases closed until the Agent commits and the platform
+        // owner activates this exact runtime.
+        self.awaiting_commit = cfg!(target_os = "linux") && profile.frontends.tunnel;
+        self.admission(
+            !self.awaiting_commit
+                && (profile.frontends.tunnel || profile.frontends.socks5 || profile.frontends.http),
+        );
+    }
+
+    pub(crate) fn finish_promotion(&mut self) {
+        if std::mem::take(&mut self.awaiting_commit) {
+            self.admission(true);
+        }
+    }
+
+    fn admission(&self, enabled: bool) {
         let mut state = self.context.router.lock();
         state.admitted = enabled && !state.stopped;
         state.reconcile(&self.context.policy);
@@ -402,7 +426,7 @@ impl Context {
             .prepare
             .get()
             .cloned()
-            .ok_or(TransportError::InvalidIdentity)?;
+            .ok_or(TransportError::UnsupportedOperatingMode)?;
         let identity = self.identity.clone();
         let p = profile.clone();
         let (identity, selected) = tokio::task::spawn_blocking(move || setup(&p, identity))
@@ -470,7 +494,10 @@ impl Context {
         let accepts = |exit: &Exit| *exit == slot.key || (home && state.is_home(exit));
         if let Some(plan) = &state.plan {
             for group in &plan.groups {
-                if group.enabled && (accepts(&group.primary) || group.backups.iter().any(accepts)) {
+                if group.enabled
+                    && !plan.paused(group.id)
+                    && (accepts(&group.primary) || group.backups.iter().any(accepts))
+                {
                     demand.strict |= group.primary.country().is_some();
                     demand.udp |= group.require_udp;
                 }

@@ -211,7 +211,10 @@ impl Context {
             .into_iter()
             .find_map(|addr| {
                 let peer = SocketAddr::new(addr.ip?, port);
-                Some((router.lease(&policy, addr, false, true).ok()?, peer))
+                Some((
+                    router.lease_for(&policy, addr, false, Some(port)).ok()?,
+                    peer,
+                ))
             })
             .ok_or(Stage::Blocked)?;
         let socket = tokio::select! {

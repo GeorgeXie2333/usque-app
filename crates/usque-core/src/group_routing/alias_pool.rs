@@ -12,7 +12,7 @@ use crate::storage::{ConfigStore, cache_directory_exists, local_metadata, sync_p
 const STATE: &str = "fake-ip-v1.bin";
 const LOCK: &str = "fake-ip-v1.json.lock";
 const BLOCK: u32 = 128;
-const SLOTS: usize = (32768 / BLOCK) as usize;
+const SLOTS: usize = super::POOL_SIZE / BLOCK as usize;
 const HELD: u64 = u64::MAX;
 pub const HINT_GRACE: u64 = 180;
 pub const HINT_TTL: u32 = 30;

@@ -482,7 +482,9 @@ final class DesktopIntegration: NSObject, NSWindowDelegate, UNUserNotificationCe
     panel.allowsMultipleSelection = false
     panel.canChooseDirectories = false
     panel.canChooseFiles = true
-    if rules, let mrs = UTType(filenameExtension: "mrs") { panel.allowedContentTypes = [mrs] }
+    if rules {
+      panel.allowedContentTypes = ["mrs", "txt", "yaml", "yml"].compactMap { UTType(filenameExtension: $0) }
+    }
     panel.beginSheetModal(for: window) { [weak self] response in
       self?.dialogOpen = false
       guard response == .OK, let url = panel.url else { result(nil); return }

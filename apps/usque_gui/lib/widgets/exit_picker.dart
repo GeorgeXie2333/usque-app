@@ -216,6 +216,7 @@ class _ExitPickerState extends State<_ExitPicker> {
   AppController get app => widget.app;
   late final _sources = ExitRegionSources(app, app.activeProfile.id);
   final _search = TextEditingController();
+  final _firstResult = GlobalKey();
   UsqueProfile get _profile {
     final base = app.activeProfile;
     if (!widget.group) return base;
@@ -591,12 +592,37 @@ class _ExitPickerState extends State<_ExitPicker> {
     onTap: _sources.refreshing ? null : () => _sources.readGate(refresh: true),
   );
 
+  void _filterCountries(String query) {
+    setState(() {});
+    if (query.trim().isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _search.text != query) return;
+      final result = _firstResult.currentContext;
+      if (result == null) return;
+      // The field itself can fit just above the fixed actions while the
+      // matching country is completely hidden. Keep keyboard focus in place.
+      unawaited(
+        Scrollable.ensureVisible(
+          result,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        ),
+      );
+    });
+  }
+
+  List<Widget> _searchResults(List<Widget> rows) {
+    if (rows.isNotEmpty && _search.text.trim().isNotEmpty) {
+      rows[0] = KeyedSubtree(key: _firstResult, child: rows.first);
+    }
+    return rows;
+  }
+
   Widget _searchField(AppStrings s) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 4),
     child: tvTextFormField(
       key: const ValueKey('exit-picker-search'),
       controller: _search,
-      onChanged: (_) => setState(() {}),
+      onChanged: _filterCountries,
       decoration: InputDecoration(
         isDense: true,
         prefixIcon: const Icon(LucideIcons.search, size: 18),
@@ -719,7 +745,7 @@ class _ExitPickerState extends State<_ExitPicker> {
     final recent = _search.text.isEmpty
         ? app.recentRegions.where((code) => code != target).take(5).toList()
         : const <String>[];
-    // Above the lists it filters, so typing never moves it.
+    // Keep the field before the recent and filtered rows as they change.
     if (counts.length > 8) rows.add(_searchField(s));
     if (recent.isNotEmpty) {
       rows
@@ -734,20 +760,21 @@ class _ExitPickerState extends State<_ExitPicker> {
       counts,
       target,
     ).where((code) => !recent.contains(code)).toList();
-    if (_sources.loading) {
-      rows.add(const LinearProgressIndicator());
-    } else if (listed.isEmpty && recent.isEmpty) {
-      rows.add(
-        _nothing(
-          _sources.gateFailed
-              ? _sources.gateFailureLabel(s)
-              : s.get(_search.text.isEmpty ? 'region_no_nodes' : 'gate_empty'),
-        ),
-      );
-    }
-    return rows..addAll([
-      for (final code in listed) country(code, keyPrefix: 'exit-region'),
-    ]);
+    return rows..addAll(
+      _searchResults([
+        if (_sources.loading)
+          const LinearProgressIndicator()
+        else if (listed.isEmpty && recent.isEmpty)
+          _nothing(
+            _sources.gateFailed
+                ? _sources.gateFailureLabel(s)
+                : s.get(
+                    _search.text.isEmpty ? 'region_no_nodes' : 'gate_empty',
+                  ),
+          ),
+        for (final code in listed) country(code, keyPrefix: 'exit-region'),
+      ]),
+    );
   }
 
   List<Widget> _chainRows(AppStrings s, bool locked) {
@@ -865,6 +892,7 @@ class _ExitPickerState extends State<_ExitPicker> {
     final countries = app.engineCapabilities?.vpnGateCountry == true;
     final counts = countries ? _sources.gateCountries : const <String, int>{};
     final inUse = active && gate.country.isNotEmpty ? gate.country : null;
+    final listed = _listed(s, counts, inUse);
     final node = _sources.savedServer?.matches(gate) == true
         ? _sources.savedServer
         : null;
@@ -899,28 +927,32 @@ class _ExitPickerState extends State<_ExitPicker> {
       else ...[
         if (_sources.gateFailed) _nothing(_sources.gateFailureLabel(s)),
         if (counts.length > 8) _searchField(s),
-        for (final code in _listed(s, counts, inUse))
-          ExitChoiceTile(
-            key: ValueKey('exit-gate-$code'),
-            leading: CountryFlag(
-              countryCode: code,
-              enabled: !locked || code == inUse,
-            ),
-            title: s.countryName(code),
-            value: counts[code] == null
-                ? s.get('region_none_now')
-                : s
-                      .get('exit_nodes_count')
-                      .replaceAll('{n}', '${counts[code]}'),
-            selected: code == inUse,
-            onTap: locked || code == inUse
-                ? null
-                : () => _pick(
-                    ChainExit.gate(
-                      VpnGateSettings(enabled: true, country: code),
+        ..._searchResults([
+          if (listed.isEmpty && _search.text.trim().isNotEmpty)
+            _nothing(s.get('gate_empty')),
+          for (final code in listed)
+            ExitChoiceTile(
+              key: ValueKey('exit-gate-$code'),
+              leading: CountryFlag(
+                countryCode: code,
+                enabled: !locked || code == inUse,
+              ),
+              title: s.countryName(code),
+              value: counts[code] == null
+                  ? s.get('region_none_now')
+                  : s
+                        .get('exit_nodes_count')
+                        .replaceAll('{n}', '${counts[code]}'),
+              selected: code == inUse,
+              onTap: locked || code == inUse
+                  ? null
+                  : () => _pick(
+                      ChainExit.gate(
+                        VpnGateSettings(enabled: true, country: code),
+                      ),
                     ),
-                  ),
-          ),
+            ),
+        ]),
       ],
     ];
   }

@@ -156,7 +156,12 @@ impl Attempt<'_> {
             .profile
             .active_region()
             .ok_or(RegionError::MissingHelper)?;
-        if settings.smart_preset() != Some(region) || !self.protector.region_ipv6_available() {
+        let host = region.hostname(self.identity.endpoint_preset_tier()?);
+        if settings.smart_preset() != Some(region)
+            || !self
+                .protector
+                .region_preset_eligible(host, self.profile.endpoint.port)
+        {
             return Err(RegionError::HelperUnavailable.into());
         }
         let mut private = self.private_profile();
@@ -167,7 +172,7 @@ impl Attempt<'_> {
         private.subscription_endpoint = None;
         let scope = Arc::new(Preset {
             inner: self.protector.clone(),
-            host: region.hostname(self.identity.endpoint_preset_tier()?),
+            host,
             port: private.endpoint.port,
             generation: self.generation.unwrap_or_default(),
             authorized: Mutex::default(),

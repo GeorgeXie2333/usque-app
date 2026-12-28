@@ -1860,7 +1860,14 @@ fn inspect_answers(
                     if consumed != end {
                         return Err("CNAME data length does not match its encoded name".to_owned());
                     }
-                    cnames.insert(owner, (target, ttl));
+                    if let Some((other, previous)) = cnames.get_mut(&owner) {
+                        if *other != target {
+                            return Err("conflicting DNS aliases".into());
+                        }
+                        *previous = (*previous).min(ttl);
+                    } else {
+                        cnames.insert(owner, (target, ttl));
+                    }
                 }
                 _ => {}
             }
@@ -1884,12 +1891,16 @@ fn inspect_answers(
             if !seen.insert(name.clone()) {
                 return Err("CNAME chain cycle".into());
             }
+            if cnames.contains_key(&name) && addresses.contains_key(&name) {
+                return Err("DNS alias and address share an owner".into());
+            }
             if let Some(policy) = policy {
                 let explicit_allow = matches!(
                     policy.custom_host(&question.name),
                     Some(GeoRoute::Direct | GeoRoute::Tunnel)
                 );
-                if policy.custom_host(&name) == Some(GeoRoute::Reject)
+                if !policy.group_cname_allowed(&question.name, &name)
+                    || policy.custom_host(&name) == Some(GeoRoute::Reject)
                     || !explicit_allow && policy.route_host(&name) == GeoRoute::Reject
                 {
                     return Err("routing_rejected".into());
@@ -1900,7 +1911,7 @@ fn inspect_answers(
                     let ttl = (*ttl).min(chain_ttl);
                     hints
                         .entry(*ip)
-                        .and_modify(|existing| *existing = (*existing).max(ttl))
+                        .and_modify(|existing| *existing = (*existing).min(ttl))
                         .or_insert(ttl);
                 }
             }
@@ -3245,6 +3256,36 @@ pub(crate) mod tests {
         response.extend_from_slice(&4_u16.to_be_bytes());
         response.extend_from_slice(&ip);
         response
+    }
+
+    #[test]
+    fn duplicate_addresses_keep_shortest_ttl_and_ambiguous_cnames_are_refused() {
+        let request = query(345, "origin.example");
+        let parsed = parse_query(&request).unwrap();
+        let mut response = a_response(&request, 100, [203, 0, 113, 7]);
+        let second = a_response(&request, 3, [203, 0, 113, 7]);
+        response[6..8].copy_from_slice(&2u16.to_be_bytes());
+        response.extend_from_slice(&second[parsed.question_end..]);
+        assert_eq!(
+            response_hints(&response, &parsed).unwrap(),
+            [("203.0.113.7".parse().unwrap(), 3)]
+        );
+        let mut forged = cname_response_with_unrelated_additional(&request);
+        forged[6..8].copy_from_slice(&3u16.to_be_bytes());
+        let mut extra = vec![0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 10];
+        let mut dest = Vec::new();
+        append_name(&mut dest, "elsewhere.test");
+        extra.extend((dest.len() as u16).to_be_bytes());
+        extra.extend(dest);
+        forged.splice(parsed.question_end..parsed.question_end, extra);
+        assert!(response_hints(&forged, &parsed).is_err());
+        let mut mixed = cname_response_with_unrelated_additional(&request);
+        mixed[6..8].copy_from_slice(&3u16.to_be_bytes());
+        mixed.splice(
+            parsed.question_end..parsed.question_end,
+            second[parsed.question_end..].iter().copied(),
+        );
+        assert!(response_hints(&mixed, &parsed).is_err());
     }
 
     #[test]

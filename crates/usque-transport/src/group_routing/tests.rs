@@ -7,7 +7,47 @@ use tokio::sync::{mpsc, watch};
 use usque_core::chain_exit::{ChainExitSettings, ChainSource};
 use usque_core::group_routing::{Binding, Source};
 
+mod extensions;
 mod frontends;
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn standby_tun_needs_commit_and_a_late_commit_cannot_reopen_a_revoked_session() {
+    let mut profile = grouped();
+    profile.frontends.tunnel = true;
+    profile.frontends.http = true;
+    profile.frontends.socks5 = true;
+    let key = usque_core::MasqueKeyPair::generate();
+    let identity = MasqueTlsIdentity::new(
+        key.private_sec1_der().unwrap(),
+        &key.public_spki_der().unwrap(),
+        "192.0.2.2".parse().unwrap(),
+        "2001:db8::2".parse().unwrap(),
+    )
+    .unwrap();
+    for revoke_first in [false, true] {
+        let policy = Arc::new(policy(&profile).with_group_paths(Arc::new(|_, _| None)));
+        let router = policy.group_router.as_ref().unwrap();
+        let mut session = Session::start(
+            &profile,
+            identity.clone(),
+            Arc::new(crate::NoopSocketProtector),
+            None,
+            policy.clone(),
+        )
+        .unwrap();
+        session.promote(&profile);
+        assert!(!router.lock().admitted);
+        if revoke_first {
+            GroupRevocation::for_policy(&policy).revoke();
+        }
+        session.finish_promotion();
+        assert_eq!(router.lock().admitted, !revoke_first);
+        session.shutdown().await;
+        session.finish_promotion();
+        assert!(!router.lock().admitted);
+    }
+}
 
 fn country(code: &str) -> Exit {
     Exit::Country {
@@ -531,6 +571,58 @@ async fn switching_one_group_ends_only_its_stream_and_rejects_stale_dns() {
 }
 
 #[tokio::test]
+async fn reordering_available_backups_replaces_only_the_affected_exit() {
+    let (mut runtime, _packets) = memory_warp().await;
+    let mut profile = grouped();
+    let group = &mut profile.group_routing.as_mut().unwrap().groups[0];
+    let primary = chain();
+    group.primary = primary.clone();
+    // Both backups are also used by independent groups on the same account.
+    group.backups = vec![country("US"), country("JP")];
+    let id = group.id;
+    let p = policy(&profile);
+    let router = p.group_router.as_ref().unwrap();
+    {
+        let mut state = router.lock();
+        state.admitted = true;
+        let mut down = setup(&runtime, primary, "FR");
+        down.stage = Stage::Unavailable;
+        down.path = None;
+        state.paths.insert(Uuid::new_v4(), down);
+        for code in ["US", "JP"] {
+            state
+                .paths
+                .insert(Uuid::new_v4(), setup(&runtime, country(code), code));
+        }
+        state.reconcile(&p);
+        assert_eq!(state.selected[&id].selected, Some(country("US")));
+    }
+    let old = router
+        .lease(&p, target("chatgpt.com", "8.8.8.8"), false, false)
+        .unwrap();
+    let other = router
+        .lease(&p, target("github.com", "8.8.4.4"), false, false)
+        .unwrap();
+    profile.group_routing.as_mut().unwrap().groups[0]
+        .backups
+        .reverse();
+    update(&p, &profile);
+    assert_eq!(router.lock().selected[&id].selected, Some(country("JP")));
+    assert!(old.cancel.is_cancelled());
+    assert!(other.current());
+    let new = router
+        .lease(&p, target("chatgpt.com", "8.8.8.8"), false, false)
+        .unwrap();
+    // Changing lower-priority entries has no effect on an eligible winner.
+    profile.group_routing.as_mut().unwrap().groups[0]
+        .backups
+        .truncate(1);
+    update(&p, &profile);
+    assert!(new.current() && other.current());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn ordered_backups_respect_country_udp_and_wait_for_group_idle() {
     let (mut runtime, _packets) = memory_warp().await;
     let mut profile = grouped();
@@ -564,6 +656,7 @@ async fn ordered_backups_respect_country_udp_and_wait_for_group_idle() {
         let mut wanted = vec![];
         let _ = s.choose(
             &profile.group_routing.as_ref().unwrap().groups[0],
+            None,
             Instant::now(),
             &mut wanted,
         );

@@ -6,6 +6,8 @@ import '../core/operation_uuid.dart';
 import 'chain_exit_models.dart';
 import 'vpngate_models.dart';
 
+part 'routing_options.dart';
+
 enum GroupExitKind { home, country, chain, gate, direct, reject }
 
 enum GroupSourceKind { builtin, local, https }
@@ -215,18 +217,25 @@ class GroupRoutingPlan {
     this.groups = const [],
     this.domains = const [],
     this.ips = const [],
+    this.options,
   });
   final bool enabled, preconnect, realIp, blockUnidentified;
   final int revision;
   final List<String> realIpDomains;
   final List<RoutingGroup> groups;
   final List<RuleBinding> domains, ips;
+  final RoutingOptions? options;
+  RoutingOptions get extras => options ?? const RoutingOptions();
+  Iterable<RuleBinding> get bindings => domains.followedBy(ips);
 
   factory GroupRoutingPlan.fromMap(Map<Object?, Object?> value) {
     if (!const [null, 'real', 'selective'].contains(value['dns'])) {
       throw const FormatException('Unknown group DNS mode');
     }
     return GroupRoutingPlan(
+      options: value['options'] is Map
+          ? RoutingOptions.fromMap(value['options'] as Map)
+          : null,
       enabled: value['enabled'] as bool,
       preconnect: value['preconnect'] == true,
       revision: value['revision'] as int? ?? 0,
@@ -263,7 +272,13 @@ class GroupRoutingPlan {
     List<RuleBinding>? domains,
     List<RuleBinding>? ips,
     int? revision,
+    RoutingOptions? options,
   }) => GroupRoutingPlan(
+    options: (options ?? this.options)?.clean(
+      groups: groups ?? this.groups,
+      domains: domains ?? this.domains,
+      ips: ips ?? this.ips,
+    ),
     enabled: enabled ?? this.enabled,
     revision: revision ?? this.revision,
     preconnect: preconnect ?? this.preconnect,
@@ -281,13 +296,156 @@ class GroupRoutingPlan {
         group.primary.chain?.profileId == id ||
         group.backups.any((exit) => exit.chain?.profileId == id),
   );
-  GroupRoutingPlan replace(RoutingGroup g) => copyWith(
-    groups: [
-      for (final entry in groups)
-        if (entry.id == g.id) g else entry,
-      if (group(g.id) == null) g,
-    ],
-  );
+  GroupRoutingPlan replace(RoutingGroup g) {
+    final old = group(g.id);
+    final detach =
+        old != null &&
+        (old.primary != g.primary || !listEquals(old.backups, g.backups));
+    return copyWith(
+      options: detach ? options?.detach(g.id) : options,
+      groups: [
+        for (final entry in groups)
+          if (entry.id == g.id) g else entry,
+        if (group(g.id) == null) g,
+      ],
+    );
+  }
+
+  GroupRoutingPlan share(RoutingLink link, RoutingGroup source) {
+    if (!source.primary.hasPath ||
+        link.members.isEmpty ||
+        link.members.any((id) => group(id) == null)) {
+      throw ArgumentError('Invalid shared exit');
+    }
+    var settings = extras;
+    for (final member in link.members) {
+      settings = settings.detach(member);
+    }
+    return copyWith(
+      groups: [
+        for (final g in groups)
+          if (link.members.contains(g.id))
+            g.updated(primary: source.primary, backups: source.backups)
+          else
+            g,
+      ],
+      options: settings.copyWith(
+        policies: [
+          for (final p in settings.policies)
+            if (p.id != link.id) p,
+          link,
+        ],
+      ),
+    );
+  }
+
+  GroupRoutingPlan moveGroup(String from, String to) {
+    if (from == to || group(to) == null) {
+      throw ArgumentError('Invalid replacement');
+    }
+    List<RuleBinding> move(List<RuleBinding> rows) => [
+      for (final b in rows)
+        if (b.group == from) b.updated(group: to) else b,
+    ];
+    return copyWith(
+      groups: groups.where((g) => g.id != from).toList(),
+      domains: move(domains),
+      ips: move(ips),
+      options: options?.copyWith(
+        targets: [
+          for (final t in extras.targets)
+            if (t.group == from) t.updated(group: to) else t,
+        ],
+      ),
+    );
+  }
+
+  GroupRoutingPlan applySources(Map<String, RuleSource> sources) {
+    List<RuleBinding> update(List<RuleBinding> rows) => [
+      for (final b in rows)
+        if (sources[b.id] case final v?) b.updated(source: v) else b,
+    ];
+    final switching = extras.filters.any(
+      (f) => f.kind.general && f.pending && sources.containsKey(f.id),
+    );
+    return copyWith(
+      domains: update(domains),
+      ips: update(ips),
+      options: options?.copyWith(
+        filters: [
+          for (final f in extras.filters)
+            if (sources[f.id] case final src?)
+              f.updated(source: src)
+            else if (!switching || !f.kind.general)
+              f,
+        ],
+      ),
+    );
+  }
+
+  /// Merge only verified source advances. A moved or renamed row keeps its
+  /// draft position, but a rollback, replacement or policy edit needs review.
+  GroupRoutingPlan? rebaseDownloads({
+    required GroupRoutingPlan base,
+    required GroupRoutingPlan latest,
+  }) {
+    if (revision != base.revision || latest.revision <= base.revision) {
+      return null;
+    }
+    if (this == base) return latest;
+    Map<String, RuleSource?> rows(GroupRoutingPlan value) => {
+      for (final row in value.bindings) row.id: row.source,
+      for (final row in value.extras.filters) row.id: row.source,
+    };
+    final old = rows(base);
+    final draft = rows(this);
+    final updates = <String, RuleSource>{};
+    for (final entry in rows(latest).entries) {
+      final id = entry.key;
+      final next = entry.value;
+      final prev = old[id];
+      if (mapEquals(prev?.toMap(), next?.toMap())) continue;
+      if (next == null ||
+          next.kind != GroupSourceKind.https ||
+          next.skipped != prev?.skipped ||
+          !old.containsKey(id) ||
+          !draft.containsKey(id) ||
+          !mapEquals(prev?.toMap(), draft[id]?.toMap()) ||
+          extras.pausedUpdates.contains(id) !=
+              base.extras.pausedUpdates.contains(id)) {
+        return null;
+      }
+      if (prev == null) {
+        final filter = extras.filters.where((row) => row.id == id).firstOrNull;
+        if (filter == null ||
+            filter.kind.url == null ||
+            filter.kind.general &&
+                !listEquals(
+                  extras.filters
+                      .where((row) => row.kind.general)
+                      .map((e) => e.id)
+                      .toList(),
+                  base.extras.filters
+                      .where((row) => row.kind.general)
+                      .map((e) => e.id)
+                      .toList(),
+                )) {
+          return null;
+        }
+      } else if (prev.kind != next.kind ||
+          prev.subscriptionId != next.subscriptionId ||
+          prev.geoip != next.geoip) {
+        return null;
+      }
+      updates[id] = next;
+    }
+    if (updates.isEmpty ||
+        base.applySources(updates).copyWith(revision: latest.revision) !=
+            latest) {
+      return null;
+    }
+    return applySources(updates).copyWith(revision: latest.revision);
+  }
 
   GroupRoutingPlan removeGroup(String id) => copyWith(
     groups: groups.where((g) => g.id != id).toList(),
@@ -309,11 +467,24 @@ class GroupRoutingPlan {
       source: source,
     );
     final list = [...ip ? ips : domains];
-    final before = source.service == 'line'
-        ? list.indexWhere((r) => r.source.service == 'naver')
-        : ip && source.geoip != null && source.geoip!.length > 2
+    const parents = <String, Set<String>>{
+      'line': {'naver'},
+      'youtube': {'google'},
+      'google-gemini': {'google'},
+      'googlefcm': {'google'},
+      'github-copilot': {'github', 'microsoft'},
+      'github': {'microsoft'},
+      'onedrive': {'microsoft'},
+      'icloud': {'apple'},
+      'apple-tvplus': {'apple'},
+      'whatsapp': {'meta'},
+      'instagram': {'meta'},
+    };
+    final before = ip && source.geoip != null && source.geoip!.length > 2
         ? list.indexWhere((r) => r.source.geoip?.length == 2)
-        : -1;
+        : list.indexWhere(
+            (r) => parents[source.service]?.contains(r.source.service) == true,
+          );
     list.insert(before < 0 ? list.length : before, binding);
     return ip ? copyWith(ips: list) : copyWith(domains: list);
   }
@@ -325,6 +496,7 @@ class GroupRoutingPlan {
     'dns': realIp ? 'real' : 'selective',
     'block_unidentified': blockUnidentified,
     'real_ip_domains': realIpDomains,
+    if (options != null) 'options': options!.toMap(),
     'groups': [for (final g in groups) g.toMap()],
     'domains': [for (final b in domains) b.toMap()],
     'ips': [for (final b in ips) b.toMap()],

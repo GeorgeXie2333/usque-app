@@ -49,11 +49,15 @@ The newer app saves the migrated configuration on first launch. v0.3.1 or older
 cannot read a schema-26 configuration, v0.3.3 or older cannot read schema 27,
 v0.3.4 or older cannot read schema 28, v0.3.5 or older cannot read schema 29 or 30, and
 v0.4.0 or older cannot read schema 31.
-Development builds with [group exits](GROUP_ROUTING.md) use schema 32.
-Engines limited to schema 31 cannot open the new file. Keep a secure backup
-of the old settings and credentials. The first migration keeps a separate
-`.json.before-groups.bak` alongside the original recovery backup.
-It does not enable groups, Fake-IP, preconnection or online subscriptions.
+Development builds with [group exits](GROUP_ROUTING.md) use schema 33.
+Engines limited to schema 32 cannot open the new file. Existing groups, DNS
+choices, startup settings and subscriptions are preserved. No new subscription
+is enabled by upgrading. Keep a secure backup of settings and credentials.
+The first migration from a version before 32 retains `.json.before-groups.bak`.
+The schema 33 migration adds a separate `.json.before-routing-v2.bak` and
+integrity manifest. The optional [schema 32 recovery files](GROUP_ROUTING.md#prepare-for-an-offline-recovery)
+require a verified original version 32 snapshot. Preparing files does not
+replace live settings or install an older program.
 Windows recovery journal version 6 (used since v0.3.2) cannot be read by v0.3.1 or older,
 and version 7 (used since v0.3.6-beta.1, including v0.4.0) cannot be read by v0.3.5 or older. Windows rejects installer downgrades, and there is no reverse
 migration.

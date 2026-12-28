@@ -558,7 +558,7 @@ impl GeoDirectPolicy {
         }
     }
 
-    fn is_lan_direct(&self, ip: IpAddr) -> bool {
+    pub(crate) fn is_lan_direct(&self, ip: IpAddr) -> bool {
         self.allow_lan && usque_core::config::is_lan_bypass_address(ip)
     }
 }

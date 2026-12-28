@@ -105,6 +105,28 @@ fn targets(
     Ok((h3, h2))
 }
 
+// Each Smart attempt can open two full pools, first for the temporary
+// underlay and then via the helper. Limit concurrent handshakes and NAT
+// mappings without dropping candidates or delaying the first family pair.
+fn stagger_smart(targets: &mut [RaceTarget], via_helper: bool) {
+    let mut offsets = [Duration::ZERO; 2];
+    let dual = targets.iter().any(|t| t.endpoint.is_ipv4())
+        && targets.iter().any(|t| t.endpoint.is_ipv6());
+    let interval = if via_helper {
+        // Give the relayed handshake time to confirm the switched UDP path.
+        Duration::from_secs(1)
+    } else if dual {
+        FAMILY_DELAY * 2
+    } else {
+        FAMILY_DELAY
+    };
+    for target in targets {
+        let offset = &mut offsets[usize::from(target.endpoint.is_ipv6())];
+        target.delay += *offset;
+        *offset += interval;
+    }
+}
+
 async fn run<T, F, Fut>(
     profile: Profile,
     pool: EndpointPool,
@@ -123,7 +145,10 @@ where
 {
     let generation = protector.network_generation();
     let policy = AutomaticEndpointPolicy::for_profile(&profile, pool);
-    let (h3_targets, mut h2) = targets(&profile, policy, protector.as_ref())?;
+    let (mut h3_targets, mut h2) = targets(&profile, policy, protector.as_ref())?;
+    if strict {
+        stagger_smart(&mut h3_targets, profile.active_region().is_some());
+    }
     let mut h3: VecDeque<_> = h3_targets.iter().copied().collect();
     let mut h3_completed = h3.is_empty();
     let mut h3_restart = None;
@@ -319,6 +344,118 @@ mod tests {
             ip_policy: IpPolicy::Ipv4Only,
             ..Profile::default()
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn smart_underlay_does_not_fill_the_pool_for_a_fast_first_answer() {
+        let started = Arc::<AtomicUsize>::default();
+        let seen = started.clone();
+        let result = race_automatic(
+            Profile {
+                transport: usque_core::TransportPolicy::Http3,
+                ip_policy: IpPolicy::PreferIpv4,
+                ..Profile::default()
+            },
+            EndpointPool::Free,
+            crate::socket::noop_socket_protector(),
+            Some(CancellationToken::new()),
+            Arc::new(tokio::sync::Semaphore::new(
+                recovery::AUTOMATIC_CANDIDATE_LIMIT,
+            )),
+            move |transport, endpoint, _| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert_eq!(transport, Transport::Http3);
+                    assert!(endpoint.is_ipv4());
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok(Connected)
+                }
+            },
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn smart_underlay_keeps_all_candidates_and_the_first_family_delays() {
+        for ip_policy in [
+            IpPolicy::Auto,
+            IpPolicy::PreferIpv4,
+            IpPolicy::Ipv4Only,
+            IpPolicy::Ipv6Only,
+        ] {
+            let profile = Profile {
+                transport: usque_core::TransportPolicy::Http3,
+                ip_policy,
+                ..Default::default()
+            };
+            let policy = AutomaticEndpointPolicy::for_profile(&profile, EndpointPool::Free);
+            let mut candidates = h3_targets(policy, ip_policy);
+            let before = candidates.clone();
+            stagger_smart(&mut candidates, false);
+            assert_eq!(before.len(), candidates.len());
+            let mut times = Vec::new();
+            for (candidate, old) in candidates.iter().zip(&before) {
+                assert_eq!(candidate.endpoint, old.endpoint);
+                assert!(candidate.delay >= old.delay);
+                times.push(candidate.delay);
+            }
+            times.sort_unstable();
+            assert_eq!(times[0], Duration::ZERO);
+            assert_eq!(times[1], FAMILY_DELAY);
+            assert!(
+                times
+                    .windows(2)
+                    .all(|pair| pair[1] - pair[0] == FAMILY_DELAY)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn smart_final_path_keeps_the_alternate_family_without_a_parallel_burst() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let started = Instant::now();
+        let result = race_automatic(
+            Profile {
+                transport: usque_core::TransportPolicy::Http3,
+                ip_policy: IpPolicy::PreferIpv4,
+                exit_region: Some(Box::new(usque_core::exit_region::ExitRegionSettings {
+                    enabled: true,
+                    country: "JP".into(),
+                    node: None,
+                    custom: None,
+                    direct: false,
+                })),
+                ..Profile::default()
+            },
+            EndpointPool::Free,
+            crate::socket::noop_socket_protector(),
+            Some(CancellationToken::new()),
+            Arc::new(tokio::sync::Semaphore::new(
+                recovery::AUTOMATIC_CANDIDATE_LIMIT,
+            )),
+            move |_, address, cancel| {
+                seen.lock()
+                    .unwrap()
+                    .push((started.elapsed(), address.is_ipv4()));
+                async move {
+                    if address.is_ipv4() {
+                        cancel.cancelled().await;
+                        return Err(TransportError::TunnelClosed);
+                    }
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    Ok(Connected)
+                }
+            },
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [(Duration::ZERO, true), (FAMILY_DELAY, false)]
+        );
     }
 
     #[tokio::test(start_paused = true)]

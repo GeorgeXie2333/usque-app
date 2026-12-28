@@ -42,7 +42,21 @@ catalog!(
     "rakuten",
     "shopee",
     "yandex",
-    "vk"
+    "vk",
+    "google-gemini",
+    "github-copilot",
+    "onedrive",
+    "icloud",
+    "googlefcm",
+    "apple-tvplus",
+    "tiktok",
+    "x",
+    "disney",
+    "instagram",
+    "google",
+    "microsoft",
+    "apple",
+    "meta",
 );
 
 pub struct Service {
@@ -120,6 +134,14 @@ impl Service {
             + self.keywords.len()
             + self.extras.as_ref().map_or(0, RegexSet::len)
     }
+
+    pub fn domains(&self) -> &RuleSet {
+        &self.domains
+    }
+
+    pub fn has_supplements(&self) -> bool {
+        self.extras.is_some() || !self.keywords.is_empty()
+    }
 }
 
 pub fn fingerprint(bytes: &[u8]) -> String {
@@ -136,7 +158,7 @@ mod tests {
     #[test]
     fn offline_catalog_is_complete_and_matches_its_go_fixtures() {
         assert_eq!(INDEX.lines().count(), SERVICES.len() + 1);
-        assert_eq!(SERVICES.len(), 22);
+        assert_eq!(SERVICES.len(), 36);
         for &id in SERVICES {
             let service = Service::load(id).unwrap();
             assert!(service.rule_count() > 0);

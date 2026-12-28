@@ -5,7 +5,10 @@ use crate::socket::{
     DirectEgressLease, DirectProtocol, PhysicalNetworkSnapshot, PhysicalSocketPurpose,
     PreparedTcpSocket, STALE_GENERATION_REASON, SocketHandle, SocketProtector, socket_handle,
 };
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{SocketAddr, UdpSocket};
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsFd, OwnedFd as OwnedSocket};
+#[cfg(windows)]
 use std::os::windows::io::{AsSocket, OwnedSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -34,6 +37,8 @@ struct Owner {
 
 pub(super) struct Handoff {
     barrier: RwLock<()>,
+    #[cfg(target_os = "linux")]
+    pub(super) writes: Arc<crate::udp_io::standby::StandbyWrites>,
     owner: Mutex<Owner>,
     sealed: AtomicBool,
     live: AtomicBool,
@@ -44,6 +49,8 @@ impl Handoff {
     pub(super) fn new(protector: Arc<dyn SocketProtector>) -> Arc<Self> {
         let instance = Arc::new(Self {
             barrier: RwLock::new(()),
+            #[cfg(target_os = "linux")]
+            writes: Arc::default(),
             owner: Mutex::new(Owner {
                 protector: protector.clone(),
                 endpoints: Vec::new(),
@@ -88,16 +95,18 @@ impl Handoff {
     }
     fn track(
         &self,
-        socket: &impl AsSocket,
+        #[cfg(windows)] socket: &impl AsSocket,
+        #[cfg(target_os = "linux")] socket: &impl AsFd,
         remote: SocketAddr,
         protocol: DirectProtocol,
         purpose: PhysicalSocketPurpose,
         generation: u64,
     ) -> Result<Arc<Endpoint>, String> {
-        let socket = socket
-            .as_socket()
-            .try_clone_to_owned()
-            .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let descriptor = socket.as_socket();
+        #[cfg(target_os = "linux")]
+        let descriptor = socket.as_fd();
+        let socket = descriptor.try_clone_to_owned().map_err(|e| e.to_string())?;
         let endpoint = Arc::new(Endpoint {
             remote,
             protocol,
@@ -139,6 +148,10 @@ impl Handoff {
                 .map_err(|_| STALE_GENERATION_REASON)?
                 .endpoints,
         );
+        // Keep grants local until the entire batch has passed. Cancellation,
+        // a later rejection or a generation change releases the earlier
+        // grants immediately, even if a transport is still winding down.
+        let mut pending = Vec::with_capacity(entries.len());
         for weak in entries {
             let Some(endpoint) = weak.upgrade() else {
                 continue;
@@ -166,17 +179,19 @@ impl Handoff {
             if !grant.is_issued_for(generation) {
                 return Err(STALE_GENERATION_REASON.into());
             }
-            *endpoint.grant.lock().map_err(|_| STALE_GENERATION_REASON)? = Some(grant);
+            pending.push((endpoint, grant));
         }
         if vpn.network_generation() != Some(generation)
             || self.network_generation() != Some(generation)
         {
             return Err(STALE_GENERATION_REASON.into());
         }
-        self.owner
-            .lock()
-            .map_err(|_| STALE_GENERATION_REASON)?
-            .protector = vpn.clone();
+        let mut owner = self.owner.lock().map_err(|_| STALE_GENERATION_REASON)?;
+        for (endpoint, grant) in pending {
+            *endpoint.grant.lock().map_err(|_| STALE_GENERATION_REASON)? = Some(grant);
+        }
+        owner.protector = vpn.clone();
+        drop(owner);
         self.monitor(&vpn);
         self.live.store(true, Ordering::Release);
         Ok(())
@@ -199,6 +214,10 @@ impl SocketProtector for Handoff {
     }
     fn endpoint_family_available(&self, remote: SocketAddr) -> Option<bool> {
         self.current().endpoint_family_available(remote)
+    }
+    fn region_preset_eligible(&self, host: &str, port: u16) -> bool {
+        self.permitted()
+            .is_ok_and(|owner| owner.region_preset_eligible(host, port))
     }
     fn physical_dns_servers(&self) -> Vec<SocketAddr> {
         self.current().physical_dns_servers()
@@ -247,10 +266,12 @@ impl SocketProtector for Handoff {
             return Ok((socket, lease));
         }
         let endpoint = self.track(&socket, remote, DirectProtocol::Udp, purpose, generation)?;
-        Ok((
-            socket,
-            DirectEgressLease::hold((endpoint, lease)).with_generation(generation),
-        ))
+        #[cfg(target_os = "linux")]
+        let lease =
+            DirectEgressLease::hold_standby_udp((endpoint, lease), generation, self.writes.clone());
+        #[cfg(windows)]
+        let lease = DirectEgressLease::hold((endpoint, lease)).with_generation(generation);
+        Ok((socket, lease))
     }
     async fn authorize_created_socket(
         &self,
@@ -370,12 +391,13 @@ impl SocketProtector for Handoff {
             .authorize_endpoint_hostname_candidates(host, targets, generation)
             .await
     }
+    #[cfg(windows)]
     async fn tunnel_source(
         &self,
         remote: SocketAddr,
         purpose: PhysicalSocketPurpose,
         generation: u64,
-    ) -> Result<IpAddr, String> {
+    ) -> Result<std::net::IpAddr, String> {
         if !self.is_live() {
             return Err(STALE_GENERATION_REASON.into());
         }

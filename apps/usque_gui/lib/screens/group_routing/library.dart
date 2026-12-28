@@ -23,11 +23,46 @@ const _services = <String, String>{
   'shopee': 'Shopee',
   'yandex': 'Yandex',
   'vk': 'VK',
+  'google-gemini': 'Google Gemini',
+  'github-copilot': 'GitHub Copilot',
+  'onedrive': 'OneDrive',
+  'icloud': 'iCloud',
+  'googlefcm': 'Google FCM',
+  'apple-tvplus': 'Apple TV+',
+  'tiktok': 'TikTok',
+  'x': 'X (Twitter)',
+  'disney': 'Disney',
+  'instagram': 'Instagram',
+  'google': 'Google',
+  'microsoft': 'Microsoft',
+  'apple': 'Apple',
+  'meta': 'Meta',
 };
+const _onlineServices = <String>[
+  "youtube",
+  "telegram",
+  "google",
+  "microsoft",
+  "apple",
+  "meta",
+  "netflix",
+  "github",
+  "openai",
+  "disney",
+  "tiktok",
+  "spotify",
+];
 const _aliases = <String, String>{
   'openai': 'chatgpt sora',
   'anthropic': 'claude',
   'github': 'copilot npm',
+  'google-gemini': 'bard gemini ai',
+  'googlefcm': 'push notification firebase',
+  'apple-tvplus': 'tv plus apple tv+',
+  'tiktok': 'tik tok 抖音',
+  'x': 'twitter ツイッター',
+  'meta': 'facebook instagram whatsapp',
+  'microsoft': 'windows github office',
   'telegram': 'tg تلگرام телеграм',
   'youtube': 'yt 유튜브 ユーチューブ يوتيوب',
   'bilibili': '哔哩哔哩 嗶哩嗶哩 bilibili b站',
@@ -47,8 +82,10 @@ class _Library extends StatefulWidget {
     required this.app,
     required this.plan,
     required this.profiles,
+    required this.extended,
   });
   final AppController app;
+  final bool extended;
   final GroupRoutingPlan plan;
   final Map<String, String> profiles;
   @override
@@ -64,58 +101,168 @@ class _LibraryState extends State<_Library> {
   AppStrings get s => widget.app.strings;
 
   Future<void> _bind(RuleSource source, String name, bool ip) async {
-    final plan = widget.plan;
-    RoutingGroup? chosen;
-    if (plan.groups.isNotEmpty) {
-      final id = await showDialog<String>(
-        context: context,
-        builder: (ctx) => UsqueDialog(
+    final group = await _pickGroup(
+      context,
+      widget.app,
+      widget.plan,
+      widget.profiles,
+      name: name,
+    );
+    if (!mounted || group == null) return;
+    Navigator.pop(
+      context,
+      widget.plan.replace(group).add(source, name, group.id, ip: ip),
+    );
+  }
+
+  Future<void> _service(String key, {bool online = false}) async {
+    final name = _services[key]!;
+    if (!widget.extended) {
+      await _bind(RuleSource.builtin(key), name, false);
+      return;
+    }
+    final ipKey = key == 'x' ? 'twitter' : key;
+    final supportsIp =
+        _geoServices.containsKey(ipKey) && widget.plan.bindings.length < 127;
+    final domainUrl =
+        'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/$key.mrs';
+    final ipUrl =
+        'https://raw.githubusercontent.com/Loyalsoldier/geoip/release/mrs/$ipKey.mrs';
+    var includeIp = false;
+    var real = false;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, change) => UsqueDialog(
           title: name,
-          icon: LucideIcons.route,
-          subtitle: s.get('gr_groups'),
+          icon: LucideIcons.layers3,
+          width: 580,
+          scrollTitle: true,
+          subtitle: online
+              ? 'MetaCubeX · GeoSite · MRS'
+              : 'V2Fly · 2c22408b · MRS',
           content: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final g in plan.groups)
-                ListTile(
-                  key: ValueKey('bind-${g.id}'),
-                  leading: _exitIcon(g.primary),
-                  title: Text(g.name),
-                  subtitle: Text(_exitName(s, g.primary, widget.profiles)),
-                  onTap: () => Navigator.pop(ctx, g.id),
+              ListTile(
+                title: Text(s.get('gr_domains')),
+                leading: const Icon(LucideIcons.check),
+                subtitle: Text(online ? domainUrl : s.get('gr_literal')),
+              ),
+              if (supportsIp)
+                CheckboxListTile(
+                  key: const ValueKey('service-ip'),
+                  value: includeIp,
+                  title: const Text('Loyalsoldier · GeoIP'),
+                  subtitle: Text(s.get('gr_shared_ip')),
+                  onChanged: (v) => change(() => includeIp = v == true),
                 ),
-              if (plan.groups.length < 32)
-                LinkRow(
-                  icon: LucideIcons.plus,
-                  title: s.get('gr_new'),
-                  onTap: () => Navigator.pop(ctx, ''),
+              if (includeIp)
+                Text(
+                  ipUrl,
+                  textDirection: TextDirection.ltr,
+                  style: Theme.of(ctx).textTheme.bodySmall,
                 ),
+              CheckboxListTile(
+                key: const ValueKey('service-real'),
+                value: real,
+                title: Text(s.get('gr_answer_real')),
+                subtitle: Text(s.get('gr_no_direct')),
+                onChanged: (v) => change(() => real = v == true),
+              ),
+              if (online && includeIp) HintText(s.get('gr_pair_hint')),
+              if (online || includeIp) HintText(s.get('gr_trust')),
             ],
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(s.get('cancel')),
+            _cancel(ctx, s),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(
+                s.get(online || includeIp ? 'gr_subscribe' : 'continue'),
+              ),
             ),
           ],
         ),
-      );
-      if (!mounted || id == null) return;
-      chosen = plan.group(id);
-    }
-    chosen ??= await _page<RoutingGroup>(
-      context,
-      _GroupEditor(
-        app: widget.app,
-        suggestedName: name,
-        profiles: widget.profiles,
       ),
     );
-    if (!mounted || chosen == null) return;
-    Navigator.pop(
+    if (!mounted || accepted != true) return;
+    final group = await _pickGroup(
       context,
-      plan.replace(chosen).add(source, name, chosen.id, ip: ip),
+      widget.app,
+      widget.plan,
+      widget.profiles,
+      name: name,
     );
+    if (!mounted || group == null) return;
+    setState(() {
+      busy = true;
+      _transferring = online || includeIp;
+      failure = null;
+    });
+    try {
+      final app = widget.app;
+      var domain = RuleSource.builtin(key);
+      if (online) {
+        final result = await app.groupCommand({
+          'op': 'subscribe',
+          'url': domainUrl,
+        });
+        if (!mounted) return;
+        if (result['kind'] != 'domain') {
+          throw const EngineException('MRS_TYPE_CHANGED', 'Wrong type');
+        }
+        domain = RuleSource.fromMap(result['source'] as Map);
+      }
+      final initial = widget.plan;
+      var next = initial.replace(group).add(domain, name, group.id);
+      final domainId = next.domains
+          .firstWhere((e) => !initial.domains.contains(e))
+          .id;
+      if (real) {
+        next = next.copyWith(
+          options: next.extras.preference(domainId, DnsAnswer.real),
+        );
+      }
+      if (includeIp) {
+        final result = await app.groupCommand({
+          'op': 'subscribe',
+          'geoip': ipKey,
+        });
+        if (!mounted) return;
+        final source = RuleSource.fromMap(result['source'] as Map);
+        if (result['kind'] != 'ipcidr' || source.geoip != ipKey) {
+          throw const EngineException('MRS_TYPE_CHANGED', 'Wrong type');
+        }
+        next = next.add(source, '$name · IP', group.id, ip: true);
+        if (online) {
+          final ipId = next.ips.firstWhere((e) => !initial.ips.contains(e)).id;
+          next = next.copyWith(
+            options: next.extras.copyWith(
+              bundles: [
+                ...next.extras.bundles,
+                RoutingLink(
+                  id: newOperationUuid(),
+                  name: name,
+                  members: [domainId, ipId],
+                ),
+              ],
+            ),
+          );
+        }
+      }
+      if (mounted) Navigator.pop(context, next);
+    } on Object catch (e) {
+      if (mounted) setState(() => failure = _failure(s, e));
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          _transferring = false;
+        });
+      }
+    }
   }
 
   Future<void> _external(bool subscription, {String? geoip}) async {
@@ -179,6 +326,22 @@ class _LibraryState extends State<_Library> {
         final file = picked.bytes;
         try {
           if (!mounted) return;
+          if (widget.extended &&
+              file.first != 0x28 &&
+              file.length <= 96 * 1024) {
+            final content = utf8.decode(file);
+            final next = await _page<GroupRoutingPlan>(
+              context,
+              _TargetImport(
+                app: app,
+                plan: widget.plan,
+                profiles: widget.profiles,
+                file: content,
+              ),
+            );
+            if (mounted && next != null) Navigator.pop(context, next);
+            return;
+          }
           setState(() => _transferring = true);
           await app.withControlOperation(() async {
             final ticket = newOperationUuid();
@@ -217,6 +380,30 @@ class _LibraryState extends State<_Library> {
             : 'GeoIP · ${_geoName(s, geoip)}',
       );
       if (!mounted || name == null || name.isEmpty) return;
+      if (widget.extended && geoip == null) {
+        final purpose = await _purpose(context, s, ip);
+        if (!mounted || purpose == null) return;
+        if (purpose) {
+          if (widget.plan.extras.filters.length >= 16) {
+            throw const EngineException('MRS_LIMIT', 'Filter capacity');
+          }
+          final f = CompatibilityList(
+            id: newOperationUuid(),
+            kind: ip ? FilterType.address : FilterType.domain,
+            name: name,
+            source: source,
+          );
+          Navigator.pop(
+            context,
+            widget.plan.copyWith(
+              options: widget.plan.extras.copyWith(
+                filters: [...widget.plan.extras.filters, f],
+              ),
+            ),
+          );
+          return;
+        }
+      }
       await _bind(source, name, ip);
     } on Object catch (e) {
       if (mounted) setState(() => failure = _failure(s, e));
@@ -233,7 +420,12 @@ class _LibraryState extends State<_Library> {
   @override
   Widget build(BuildContext context) {
     final entries = _services.entries
-        .where((e) => '${e.key} ${_aliases[e.key] ?? ''}'.contains(_search))
+        .take(widget.extended ? _services.length : 22)
+        .where(
+          (e) => '${e.key} ${e.value} ${_aliases[e.key] ?? ''}'
+              .toLowerCase()
+              .contains(_search),
+        )
         .toList();
     return SubPage(
       title: s.get('gr_library'),
@@ -264,7 +456,9 @@ class _LibraryState extends State<_Library> {
               LinkRow(
                 icon: LucideIcons.fileUp,
                 title: s.get('gr_local'),
-                subtitle: 'MRS · 16 MiB',
+                subtitle: widget.extended
+                    ? 'MRS · 16 MiB / TXT · YAML · 96 KiB'
+                    : 'MRS · 16 MiB',
                 onTap: busy ? null : () => _external(false),
               ),
               LinkRow(
@@ -310,26 +504,75 @@ class _LibraryState extends State<_Library> {
                       : entry.key == 'anthropic'
                       ? 'Claude'
                       : null,
-                  onTap: busy
-                      ? null
-                      : () => _bind(
-                          RuleSource.builtin(entry.key),
-                          entry.value,
-                          false,
-                        ),
+                  onTap: busy ? null : () => _service(entry.key),
                 ),
-              if (entries.isEmpty)
+            ],
+          ),
+          if (widget.extended &&
+              entries.any((e) => _onlineServices.contains(e.key))) ...[
+            _gap,
+            ContentGroup(
+              title: 'MetaCubeX · GeoSite',
+              hint: s.get('gr_auto'),
+              children: [
+                for (final entry in entries.where(
+                  (e) => _onlineServices.contains(e.key),
+                ))
+                  LinkRow(
+                    key: ValueKey('online-${entry.key}'),
+                    icon: LucideIcons.cloudDownload,
+                    title: entry.value,
+                    subtitle: s.get('gr_subscribe'),
+                    onTap: busy
+                        ? null
+                        : () => _service(entry.key, online: true),
+                  ),
+              ],
+            ),
+          ],
+          if (entries.isEmpty)
+            ContentGroup(
+              title: s.get('routing_search'),
+              children: [
                 Padding(
                   padding: const EdgeInsets.all(16),
                   child: Text(s.get('routing_search')),
                 ),
-            ],
-          ),
+              ],
+            ),
         ],
       ),
     );
   }
 }
+
+Future<bool?> _purpose(BuildContext context, AppStrings s, bool ip) =>
+    showDialog<bool>(
+      context: context,
+      builder: (ctx) => UsqueDialog(
+        icon: LucideIcons.listFilter,
+        title: s.get('gr_purpose'),
+        scrollTitle: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _dialogLink(
+              icon: LucideIcons.route,
+              title: s.get('gr_rules'),
+              subtitle: s.get('gr_order'),
+              onTap: () => Navigator.pop(ctx, false),
+            ),
+            _dialogLink(
+              icon: LucideIcons.globe,
+              title: s.get(ip ? 'gr_special' : 'gr_compat'),
+              subtitle: s.get(ip ? 'gr_private_ip_hint' : 'gr_no_direct'),
+              onTap: () => Navigator.pop(ctx, true),
+            ),
+          ],
+        ),
+        actions: [_cancel(ctx, s)],
+      ),
+    );
 
 class _RuleList extends StatefulWidget {
   const _RuleList({
@@ -402,6 +645,23 @@ class _RuleListState extends State<_RuleList> {
               title: s.chain('rename'),
               onTap: () => Navigator.pop(ctx, 'rename'),
             ),
+            if (widget.live.version == 2 && !_ip)
+              LinkRow(
+                icon: LucideIcons.globe,
+                title: s.get('gr_service_dns'),
+                subtitle: _dnsLabel(s, widget.plan.extras.serviceDns[row.id]),
+                onTap: () => Navigator.pop(ctx, 'dns'),
+              ),
+            if (widget.live.version == 2 &&
+                source.geoip == null &&
+                widget.plan.extras.bundle(row.id) == null &&
+                widget.plan.extras.filters.length < 16)
+              LinkRow(
+                icon: LucideIcons.listFilter,
+                title: s.get(_ip ? 'gr_special' : 'gr_compat'),
+                subtitle: s.get('gr_convert'),
+                onTap: () => Navigator.pop(ctx, 'convert'),
+              ),
             if (online && known) ...[
               LinkRow(
                 icon: LucideIcons.refreshCw,
@@ -437,6 +697,46 @@ class _RuleListState extends State<_RuleList> {
       ),
     );
     if (!mounted || edit == null) return;
+    if (edit == 'dns') {
+      final opt = await _servicePreference(
+        context,
+        s,
+        widget.plan.extras,
+        row.id,
+      );
+      if (mounted && opt != null) {
+        widget.onChange(widget.plan.copyWith(options: opt));
+      }
+      return;
+    }
+    if (edit == 'convert') {
+      final ok = await confirmExitChange(
+        context,
+        s,
+        s.get('gr_convert'),
+        title: s.get('gr_purpose'),
+        icon: LucideIcons.listFilter,
+      );
+      if (!mounted || !ok) return;
+      final value = widget.plan;
+      final filter = CompatibilityList(
+        id: row.id,
+        kind: _ip ? FilterType.address : FilterType.domain,
+        name: row.name,
+        enabled: row.enabled,
+        source: row.source,
+      );
+      widget.onChange(
+        value.copyWith(
+          domains: value.domains.where((b) => b.id != row.id).toList(),
+          ips: value.ips.where((b) => b.id != row.id).toList(),
+          options: value.extras.copyWith(
+            filters: [...value.extras.filters, filter],
+          ),
+        ),
+      );
+      return;
+    }
     final index = entries.indexWhere((e) => e.id == row.id);
     if (index < 0) return;
     try {
@@ -447,9 +747,9 @@ class _RuleListState extends State<_RuleList> {
           'op': edit,
           'id': row.id,
         });
-        changed = row.updated(
-          source: RuleSource.fromMap(result['source'] as Map),
-        );
+        if (!mounted) return;
+        widget.onChange(_refreshSources(widget.plan, row.id, result));
+        return;
       } else if (edit == 'rename') {
         final name = await _text(
           context,
@@ -547,7 +847,15 @@ class _RuleListState extends State<_RuleList> {
               length: entries.length,
               onTap: _working ? null : () => _open(item),
               move: (to) => _update(_move(entries, i, to)),
-              delete: () => _update([...entries]..removeAt(i)),
+              delete: () async {
+                if (widget.live.version == 2 &&
+                    !await _confirmRemove(context, s, item.name)) {
+                  return;
+                }
+                if (mounted) {
+                  _update(entries.where((v) => v.id != item.id).toList());
+                }
+              },
             );
           },
         ),

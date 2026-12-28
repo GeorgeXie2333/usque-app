@@ -156,7 +156,8 @@ std::optional<flutter::EncodableMap> ReadWarpConfiguration(
     return std::nullopt;
   }
   const COMDLG_FILTERSPEC filters[] = {
-      {rules ? L"MRS (*.mrs)" : L"JSON file (*.json)", rules ? L"*.mrs" : L"*.json"},
+      {rules ? L"MRS, TXT, YAML" : L"JSON file (*.json)",
+       rules ? L"*.mrs;*.txt;*.yaml;*.yml" : L"*.json"},
       {L"All files", L"*.*"}};
   dialog->SetFileTypes(2, filters);
   DWORD options = 0;
@@ -1095,7 +1096,10 @@ void FlutterWindow::ApplyTrayBadge(const std::string& badge) {
 bool FlutterWindow::ShowTrayNotification(const std::wstring& title,
                                          const std::wstring& body,
                                          DWORD level) {
-  if (!tray_icon_added_) return false;
+  // Restart Manager can close the Engine before Flutter finishes its own
+  // disconnect. Only suppress notices during a confirmed exit. A cancelled
+  // shutdown query never enters this state, and a failed exit clears it.
+  if (!tray_icon_added_ || exit_pending_ || force_exit_) return false;
   const HWND window = GetHandle();
   if (::IsWindowVisible(window) && !::IsIconic(window) &&
       ::GetForegroundWindow() == window) {

@@ -518,6 +518,18 @@ impl Attempt<'_> {
         private
     }
 
+    async fn open_underlay(&self, private: &Profile) -> Result<MasqueRuntime, TransportError> {
+        Box::pin(MasqueRuntime::start_with_geo_policy_and_telemetry(
+            private,
+            self.identity.on_route(None),
+            self.protector.clone(),
+            None,
+            Arc::new(GeoDirectPolicy::disabled()),
+            self.telemetry.for_region_underlay(self.cancel.clone()),
+        ))
+        .await
+    }
+
     async fn run(&self, selection: &mut Selection<'_>) -> Admission {
         let private = self.private_profile();
         let mut underlay = None;
@@ -529,15 +541,7 @@ impl Attempt<'_> {
                 self.cancel.clone(),
             )?
         } else {
-            let runtime = Box::pin(MasqueRuntime::start_with_geo_policy_and_telemetry(
-                &private,
-                self.identity.on_route(None),
-                self.protector.clone(),
-                None,
-                Arc::new(GeoDirectPolicy::disabled()),
-                self.telemetry.for_region_underlay(self.cancel.clone()),
-            ))
-            .await?;
+            let runtime = self.open_underlay(&private).await?;
             let network = runtime.internal_network();
             underlay = Some(runtime);
             network

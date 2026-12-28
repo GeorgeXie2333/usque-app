@@ -2,7 +2,10 @@
 //! shared by many groups; authorization and cancellation belong to a flow.
 mod decision;
 mod dispatch;
+#[cfg(any(windows, target_os = "linux"))]
+mod handoff;
 mod library;
+mod trace;
 pub use library::Library;
 mod mapping;
 pub(crate) use mapping::alias_index;
@@ -10,8 +13,6 @@ mod session;
 mod udp_probe;
 pub use udp_probe::UdpStatus;
 mod warm;
-#[cfg(windows)]
-mod windows;
 pub use warm::{Preparation, PreparedExits};
 #[cfg(test)]
 mod tests;
@@ -227,9 +228,11 @@ struct Flow {
     // Pending DNS is pinned to one policy revision, including aliases.
     dns: bool,
     udp: bool,
+    udp_443: bool,
 }
 
 struct State {
+    trace: trace::Trace,
     plan: Option<Arc<Plan>>,
     account: Uuid,
     home_country: Option<String>,
@@ -239,11 +242,16 @@ struct State {
     flows: HashMap<Uuid, Flow>,
     mappings: mapping::Mappings,
     admitted: bool,
+    platform_recovery: bool,
     revision: u64,
     stopped: bool,
 }
 
 impl State {
+    fn is_admitted(&self) -> bool {
+        self.admitted && !self.stopped && !self.platform_recovery
+    }
+
     // A group bound to the exact same explicit Smart region or pinned
     // relay can borrow the home session, never an inferred location.
     fn is_home(&self, key: &Exit) -> bool {
@@ -261,7 +269,13 @@ impl State {
             .any(|flow| flow.group == id && !flow.cancel.is_cancelled())
     }
 
-    fn choose(&self, g: &Group, now: Instant, wanted: &mut Vec<Exit>) -> Selection {
+    fn choose(
+        &self,
+        g: &Group,
+        previous_plan: Option<&Plan>,
+        now: Instant,
+        wanted: &mut Vec<Exit>,
+    ) -> Selection {
         let primary = &g.primary;
         let mut next = Selection {
             primary: primary.clone(),
@@ -271,6 +285,10 @@ impl State {
         };
         if !g.enabled {
             next.stage = Stage::Disabled;
+            return next;
+        }
+        if self.plan.as_deref().is_some_and(|p| p.paused(g.id)) {
+            next.stage = Stage::Blocked;
             return next;
         }
         if !primary.is_path() {
@@ -292,9 +310,18 @@ impl State {
                 None,
             )
         };
-        let standby = previous
-            .and_then(|s| s.selected.as_ref())
-            .filter(|key| g.backups.contains(key) && eligible(key).is_ok());
+        let standby = previous.and_then(|s| s.selected.as_ref()).filter(|&key| {
+            let Some(index) = g.backups.iter().position(|b| b == key) else {
+                return false;
+            };
+            // A user edit ahead of or including the selected backup takes
+            // effect immediately. Changes below it and passive health
+            // recovery must not interrupt a call on a working route.
+            previous_plan.is_none_or(|plan| {
+                plan.group(g.id)
+                    .is_some_and(|old| old.backups.starts_with(&g.backups[..=index]))
+            }) && eligible(key).is_ok()
+        });
         let ready = eligible(primary);
         if let Some(b) = standby {
             // A newly recovered preferred backup must not interrupt a call.
@@ -344,6 +371,7 @@ impl State {
     }
 
     fn reconcile(&mut self, policy: &GeoDirectPolicy) -> Vec<Exit> {
+        self.trace.expire();
         let revision = policy.routing_snapshot();
         let Some(rules) = revision.groups.as_ref() else {
             self.close();
@@ -351,15 +379,16 @@ impl State {
         };
         let plan = &rules.plan;
         let old_plan = self.plan.replace(Arc::clone(plan));
+        let changed = self.revision != revision.revision;
+        let previous_plan = old_plan.as_deref().filter(|_| changed);
         let now = Instant::now();
         let mut wanted = vec![Exit::Home];
         let next = plan
             .groups
             .iter()
-            .map(|g| (g.id, self.choose(g, now, &mut wanted)))
+            .map(|g| (g.id, self.choose(g, previous_plan, now, &mut wanted)))
             .collect::<HashMap<_, _>>();
         let previous = std::mem::replace(&mut self.selected, next);
-        let changed = self.revision != revision.revision;
         self.revision = revision.revision;
         if changed && let Some(old) = old_plan {
             self.mappings.revalidate(policy, &old, plan);
@@ -379,6 +408,8 @@ impl State {
             let keep = !flow.cancel.is_cancelled()
                 && !(changed && flow.dns)
                 && !switched
+                && choice.owner() == flow.group
+                && !(flow.udp_443 && plan.extras().block_quic.contains(&choice.owner()))
                 && match (&flow.path, current) {
                     (None, Ok(None)) => true,
                     (Some(p), Ok(Some(path))) => p.ptr_eq(&Arc::downgrade(&path)),
@@ -411,7 +442,7 @@ impl State {
         ip: Option<IpAddr>,
         udp: bool,
     ) -> Result<Option<Arc<Path>>, Stage> {
-        if !self.admitted || self.stopped {
+        if !self.is_admitted() {
             return Err(Stage::Blocked);
         }
         let (key, country, require_udp) = match choice.action {
@@ -433,14 +464,19 @@ impl State {
         slot.path.clone().map(Some).ok_or(Stage::Connecting)
     }
 
+    fn revoke_flows(&mut self) {
+        self.trace = trace::Trace::default();
+        for (_, flow) in self.flows.drain() {
+            flow.cancel.cancel()
+        }
+    }
+
     fn close(&mut self) {
+        self.revoke_flows();
         self.stopped = true;
         self.admitted = false;
         for (_, slot) in self.paths.drain() {
             slot.cancel.cancel()
-        }
-        for (_, flow) in self.flows.drain() {
-            flow.cancel.cancel()
         }
         self.mappings.retire();
     }
@@ -482,10 +518,56 @@ pub(crate) struct Router {
     changed: Notify,
 }
 
+/// A platform lease may outlive its packet pump. Its loss must only revoke
+/// the exact grouped session that was admitted under that lease.
+pub struct GroupRevocation(Weak<Router>);
+
+impl GroupRevocation {
+    pub(crate) fn for_policy(policy: &GeoDirectPolicy) -> Self {
+        Self(
+            policy
+                .group_router
+                .as_ref()
+                .map(Arc::downgrade)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Stop new dispatch and invalidate outstanding TCP, UDP and DNS leases
+    /// before publishing the platform failure. No platform calls or file I/O.
+    pub fn revoke(self) {
+        if let Some(router) = self.0.upgrade() {
+            router.lock().close();
+            router.changed.notify_one();
+        }
+    }
+
+    /// Linux can keep the TUN and guard across an Agent restart. Suspend
+    /// application leases during authenticated recovery without dismantling
+    /// their carriers or reassigning any outstanding Fake-IP addresses.
+    #[cfg(target_os = "linux")]
+    pub fn linux_recovery(&self, pending: bool) {
+        let Some(router) = self.0.upgrade() else {
+            return;
+        };
+        let mut state = router.lock();
+        if state.stopped || state.platform_recovery == pending {
+            return;
+        }
+        state.platform_recovery = pending;
+        if pending {
+            state.revoke_flows();
+        }
+        drop(state);
+        router.changed.notify_one();
+    }
+}
+
 impl Router {
     pub(crate) fn new(profile: &Profile) -> Self {
         Self {
             state: Mutex::new(State {
+                trace: trace::Trace::default(),
                 plan: None,
                 account: profile.id,
                 home_country: profile
@@ -498,6 +580,7 @@ impl Router {
                 flows: Default::default(),
                 mappings: mapping::Mappings::new(profile),
                 admitted: false,
+                platform_recovery: false,
                 revision: 0,
                 stopped: false,
             }),
@@ -537,6 +620,18 @@ impl Router {
         dns: bool,
         udp: bool,
     ) -> Result<Lease, Stage> {
+        self.lease_for(policy, target, dns, udp.then_some(0))
+    }
+
+    fn lease_for(
+        self: &Arc<Self>,
+        policy: &GeoDirectPolicy,
+        target: Target,
+        dns: bool,
+        udp_port: Option<u16>,
+    ) -> Result<Lease, Stage> {
+        let udp = udp_port.is_some();
+        let udp_443 = udp_port == Some(443);
         let mut state = self.lock();
         let revision = policy.routing_snapshot();
         if state.revision != revision.revision || state.flows.len() >= MAX_TRACKED {
@@ -544,7 +639,29 @@ impl Router {
         }
         let rules = revision.groups.as_ref().ok_or(Stage::Blocked)?;
         let choice = policy.group_choice(&target);
-        let path = state.resolve(choice, &rules.plan, target.ip, udp)?;
+        let resolved = if udp_443 && rules.plan.extras().block_quic.contains(&choice.owner()) {
+            Err(Stage::Blocked)
+        } else {
+            state.resolve(choice, &rules.plan, target.ip, udp)
+        };
+        if state.is_admitted() {
+            // Classification for the optional diagnostic view is lazy.
+            state.trace.record(resolved.as_ref().err().copied(), || {
+                let lookup = dns
+                    .then(|| {
+                        target
+                            .host
+                            .as_deref()
+                            .map(|name| policy.group_dns_preference(rules, name, choice).answer)
+                    })
+                    .flatten();
+                let special = target.ip.is_some_and(|ip| {
+                    !mapping::reserved(ip) && !rules.special_matches(ip).is_empty()
+                });
+                trace::Event::new(&target, choice, rules.plan.revision, lookup, udp, special)
+            });
+        }
+        let path = resolved?;
         let constraint = match choice.action {
             Action::Home => state.home_country.as_deref(),
             Action::Group => rules.plan.group(choice.group()).and_then(|g| {
@@ -594,6 +711,7 @@ impl Router {
                 cancel: cancel.clone(),
                 dns,
                 udp,
+                udp_443,
             },
         );
         Ok(Lease {
@@ -622,7 +740,7 @@ impl Lease {
     }
 
     fn current_locked(&self, state: &State) -> bool {
-        if self.cancel.is_cancelled() || !state.admitted || state.stopped {
+        if self.cancel.is_cancelled() || !state.is_admitted() {
             return false;
         }
         let (Some(flow), Some(plan)) = (state.flows.get(&self.id), state.plan.as_deref()) else {
@@ -705,7 +823,7 @@ impl GeoDirectPolicy {
 impl Router {
     fn statuses(&self) -> Vec<GroupStatus> {
         let state = self.lock();
-        if state.stopped {
+        if state.stopped || state.platform_recovery {
             return vec![];
         }
         let Some(plan) = state.plan.as_ref() else {
@@ -774,7 +892,7 @@ impl Router {
         )];
         for g in &plan.groups {
             let selection = state.selected.get(&g.id);
-            if g.enabled && g.primary == Exit::Home {
+            if g.enabled && !plan.paused(g.id) && g.primary == Exit::Home {
                 result.push(status(
                     g.id,
                     Some(&Exit::Home),

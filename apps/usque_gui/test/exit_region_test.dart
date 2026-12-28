@@ -17,6 +17,7 @@ import 'package:usque/state/app_controller.dart';
 import 'package:usque/state/exit_region_sources.dart';
 import 'package:usque/widgets/chain_source_picker.dart';
 import 'package:usque/widgets/country_flag.dart';
+import 'package:usque/widgets/exit_picker.dart' show pickGroupExit;
 import 'package:usque/widgets/exit_region.dart';
 import 'package:usque/widgets/home/home_exit_location.dart';
 import 'package:usque/widgets/tv_input_scope.dart';
@@ -1663,6 +1664,69 @@ void main() {
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },
+    );
+
+    testWidgets(
+      'group country search keeps its first result visible in a short window',
+      (tester) async {
+        final engine = _Engine()
+          ..countries = [
+            for (final code in 'JP US DE KR TH VN GB FR CA'.split(' '))
+              VpnGateCountry(code: code, count: 9, verifiedCount: 3),
+          ];
+        final app = await home(tester, engine, size: const Size(768, 560));
+        app.engineCapabilities = const EngineCapabilities(
+          tlsFingerprints: TlsFingerprint.values,
+          exitRegion: true,
+          vpnGateTcp: true,
+          vpnGateCountry: true,
+          chainProfileImport: true,
+        );
+        final result = pickGroupExit(
+          tester.element(_key('home-exit-location')),
+          app,
+          current: const GroupExit.country('US'),
+          immediate: true,
+        );
+        await tester.pumpAndSettle();
+        final field = _key('exit-picker-search');
+        // Font metrics vary between desktop builds. Recreate the position
+        // where the search box just fits above the fixed action bar.
+        final list = find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byType(ListView),
+        );
+        for (final side in ['region', 'gate']) {
+          if (side == 'gate') await _tap(tester, 'exit-side-chain');
+          for (var n = 0; n < 6 && field.evaluate().isEmpty; n++) {
+            await tester.drag(list, const Offset(0, -90));
+            await tester.pumpAndSettle();
+          }
+          await Scrollable.ensureVisible(tester.element(field), alignment: 1);
+          await tester.pumpAndSettle();
+          await tester.tap(field);
+          await tester.enterText(field, 'Japan');
+          await tester.pumpAndSettle();
+          expect(field.hitTestable(), findsOneWidget);
+          expect(_key('exit-$side-JP').hitTestable(), findsOneWidget);
+          expect(tester.testTextInput.isVisible, isTrue);
+          await tester.enterText(field, 'zzz-no-country');
+          await tester.pumpAndSettle();
+          expect(
+            find.text(app.strings.get('gate_empty')).hitTestable(),
+            findsOneWidget,
+          );
+        }
+        await _tap(tester, 'exit-picker-close');
+        expect(await result, isNull);
+        expect(engine.saved, isEmpty);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: TargetPlatformVariant(<TargetPlatform>{
+        TargetPlatform.windows,
+        TargetPlatform.linux,
+      }),
     );
 
     testWidgets(

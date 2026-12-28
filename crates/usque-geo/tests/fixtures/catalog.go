@@ -21,7 +21,7 @@ import (
 
 const revision = "2c22408bf551d648cad456c14499ca7a508e8952"
 const dir = "crates/usque-geo/data/services"
-const serviceNames = "openai anthropic github telegram whatsapp signal discord line kakao youtube netflix spotify twitch steam bbc bilibili aparat naver rakuten shopee yandex vk"
+const serviceNames = "openai anthropic github telegram whatsapp signal discord line kakao youtube netflix spotify twitch steam bbc bilibili aparat naver rakuten shopee yandex vk google-gemini github-copilot onedrive icloud googlefcm apple-tvplus tiktok x disney instagram google microsoft apple meta"
 
 var slug = regexp.MustCompile("^[a-z0-9-]+$")
 

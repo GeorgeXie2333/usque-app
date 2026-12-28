@@ -120,7 +120,8 @@ impl Router {
             deadline,
         } = question;
         let revision = policy.routing_snapshot();
-        let plan = &revision.groups.as_ref().ok_or(Stage::Blocked)?.plan;
+        let rules = revision.groups.as_ref().ok_or(Stage::Blocked)?;
+        let plan = &rules.plan;
         // App-selected port-53 packets may contain an untrusted resolver.
         // Answer through the configured final DNS. Never let a client grant
         // other clients an IP authorization by supplying its own answers.
@@ -129,11 +130,22 @@ impl Router {
         }
         let query = Target::dns(name).ok_or(Stage::Blocked)?;
         let choice = policy.group_choice(&query);
-        let lease = self.lease(policy, query, true, false)?;
-        let synthetic = choice.matched.is_some()
-            && matches!(choice.action, Action::Home | Action::Group)
-            && plan.uses_fake_ip(name)
-            && policy.private_network.resolver(name).is_none();
+        let lease = match self.lease(policy, query, true, false) {
+            // A denied domain has no permitted records. SERVFAIL would tell
+            // local resolvers to cache a server outage across policy changes.
+            // Keep the normal lease check and its diagnostic event, and never
+            // turn loss of authority or an unavailable exit into NODATA.
+            Err(Stage::Blocked) if choice.action == Action::Reject && choice.matched.is_some() => {
+                let state = self.lock();
+                if state.is_admitted() && state.revision == revision.revision {
+                    return Ok(split_dns::empty_dns_answer(wire));
+                }
+                return Err(Stage::Blocked);
+            }
+            lease => lease?,
+        };
+        let synthetic = policy.group_dns_preference(rules, name, choice).answer
+            == usque_core::group_routing::Answer::Fake;
         if kind == 255 || synthetic && matches!(kind, 64 | 65) {
             return Ok(split_dns::empty_dns_answer(wire));
         }
@@ -165,24 +177,43 @@ impl Router {
             _=tokio::time::sleep_until(deadline)=>return Err(lease.request_health_check(Stage::Unavailable)),
             result=lookup=>result.map_err(|reason|lease.request_health_check(reason))?,
         };
-        let addresses = split_dns::group_address_records(wire, &response, policy)
+        let mut addresses = split_dns::group_address_records(wire, &response, policy)
             .map_err(|_| Stage::Blocked)?;
-        let alias = if synthetic
-            && matches!(kind, 1 | 28)
-            && response[3] & 0x0f == 0
-            && addresses
-                .iter()
-                .any(|(ip, _)| ip.is_ipv4() == (kind == 1) && !mapping::reserved(*ip))
+        // Never consume a reservation for a rejected address. Repeat the
+        // authorization check after the asynchronous pool refill.
         {
-            Some(tokio::select! {
-                biased;
-                _ = lease.cancel.cancelled() => return Err(Stage::Blocked),
-                _ = tokio::time::sleep_until(deadline) => return Err(Stage::Blocked),
-                alias = self.alias(policy, name, kind == 1) => alias?,
-            })
-        } else {
-            None
-        };
+            let state = self.lock();
+            if !lease.current_locked(&state) || state.revision != revision.revision {
+                return Err(Stage::Blocked);
+            }
+            addresses.retain(|&(ip, _)| {
+                !mapping::reserved(ip)
+                    && Target::new(Some(name), Some(ip)).is_some_and(|target| {
+                        state
+                            .resolve(policy.group_choice(&target), plan, Some(ip), false)
+                            .is_ok()
+                    })
+            });
+        }
+        // The synthetic address represents the whole eligible RRset. Do not
+        // depend on hash-map iteration order for its shortest advertised TTL.
+        let shortest = addresses
+            .iter()
+            .filter(|(ip, _)| ip.is_ipv4() == (kind == 1))
+            .map(|(_, ttl)| *ttl)
+            .min();
+        let alias =
+            if synthetic && matches!(kind, 1 | 28) && response[3] & 0x0f == 0 && shortest.is_some()
+            {
+                Some(tokio::select! {
+                    biased;
+                    _ = lease.cancel.cancelled() => return Err(Stage::Blocked),
+                    _ = tokio::time::sleep_until(deadline) => return Err(Stage::Blocked),
+                    alias = self.alias(policy, name, kind == 1) => alias?,
+                })
+            } else {
+                None
+            };
         let mut state = self.lock();
         if !lease.current_locked(&state) || state.revision != revision.revision {
             return Err(Stage::Blocked);
@@ -202,10 +233,10 @@ impl Router {
                 continue;
             }
             if synthetic {
-                answers.push((alias.ok_or(Stage::Blocked)?, ttl));
+                answers.push((alias.ok_or(Stage::Blocked)?, shortest.unwrap_or(ttl)));
                 break;
             }
-            if state.mappings.remember(name, ip, resolved) {
+            if state.mappings.remember_ttl(name, ip, resolved, ttl) {
                 answers.push((ip, ttl))
             }
         }

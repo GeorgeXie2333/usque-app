@@ -209,7 +209,7 @@ pub fn largest_routing_settings() -> RoutingSettings {
     }
 }
 
-fn canonical_network(net: IpNet) -> IpNet {
+pub(crate) fn canonical_network(net: IpNet) -> IpNet {
     let net = net.trunc();
     if let IpNet::V6(v6) = net
         && v6.prefix_len() >= 96

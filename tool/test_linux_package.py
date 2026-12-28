@@ -3,15 +3,18 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import linux_package
+import linux_package_clients
 import linux_release_contract
 import release_contract
 
@@ -382,6 +385,97 @@ class LinuxPackageTests(unittest.TestCase):
             self.assertIn("set -eu", script)
         self.assertNotIn("purge-user-data", linux_package.PREREMOVE)
 
+    def test_native_hooks_close_clients_after_validation_before_service_recovery(self) -> None:
+        guard = linux_package.STOP_CLIENTS
+        for package_format in ("deb", "rpm"):
+            hook = linux_package.preinstall(package_format, "0.4.1")
+            self.assertLess(hook.index("rollback is not supported"), hook.index(guard))
+            self.assertLess(hook.index(guard), hook.index("usque-update --prepare-remove"))
+        removal = linux_package.PREREMOVE
+        self.assertLess(removal.index(guard), removal.index("usque-update --prepare-remove"))
+        hooks = linux_package.rpm_scriptlets("0.4.1", "amd64", "1" * 64)
+        for name in ("PREIN", "PREUN"):
+            self.assertLess(hooks[name].index("exit 0"), hooks[name].index(guard))
+        self.assertNotIn(guard, hooks["POSTIN"])
+
+    def test_client_shutdown_requires_trusted_regular_installed_images(self) -> None:
+        def metadata(mode: int, owner: int = 0) -> os.stat_result:
+            return os.stat_result((mode, 1, 2, 1, owner, 0, 0, 0, 0, 0))
+
+        folder = metadata(stat.S_IFDIR | 0o755)
+        binary = metadata(stat.S_IFREG | 0o755)
+        invalid = [
+            metadata(stat.S_IFLNK | 0o755),
+            metadata(stat.S_IFREG | 0o775),
+            metadata(stat.S_IFREG | 0o755, 1001),
+        ]
+        with patch.object(linux_package_clients, "os") as api:
+            api.lstat.side_effect = [folder] * 3 + [binary, binary]
+            self.assertEqual(
+                set(linux_package_clients._installed()),
+                {"/usr/lib/usque/usque", "/usr/lib/usque/usque-engine"},
+            )
+            for target in invalid:
+                api.lstat.side_effect = [folder] * 3 + [target]
+                with self.assertRaisesRegex(SystemExit, "executable"):
+                    linux_package_clients._installed()
+            api.lstat.side_effect = [folder, metadata(stat.S_IFDIR | 0o777)]
+            with self.assertRaisesRegex(SystemExit, "directory"):
+                linux_package_clients._installed()
+
+    def test_client_shutdown_ignores_names_copies_and_other_roots(self) -> None:
+        path = "/usr/lib/usque/usque"
+        with patch.object(linux_package_clients, "os") as api:
+            api.readlink.return_value = "/opt/other/usque"
+            self.assertFalse(linux_package_clients._matches(42, {path: object()}))
+            api.readlink.return_value = path
+            api.path.samestat.return_value = False
+            self.assertFalse(linux_package_clients._matches(42, {path: object()}))
+            api.path.samestat.return_value = True
+            api.path.samefile.return_value = False
+            self.assertFalse(linux_package_clients._matches(42, {path: object()}))
+            api.path.samefile.assert_called_once_with("/proc/42/root", "/")
+
+    def test_client_shutdown_pins_each_process_and_rechecks_after_open(self) -> None:
+        with (
+            patch.object(linux_package_clients, "os") as api,
+            patch.object(linux_package_clients, "signal") as signals,
+            patch.object(linux_package_clients, "_installed"),
+            patch.object(linux_package_clients, "_matches") as matches,
+            patch.object(linux_package_clients.time, "sleep"),
+        ):
+            signals.SIGTERM = signal.SIGTERM
+            api.geteuid.return_value = 0
+            api.listdir.side_effect = [["1", "self", "22", "23", "24"], ["22", "25"], []]
+            api.pidfd_open.side_effect = [31, 32, 33]
+            # PID 23 changed its image, 24 exited, 22 is draining, 25 relaunched.
+            matches.side_effect = [True, True, True, False, ProcessLookupError, True, True, True]
+            linux_package_clients.stop_installed_clients()
+            self.assertEqual(api.pidfd_open.call_args_list, [call(22), call(23), call(25)])
+            self.assertEqual(api.close.call_args_list, [call(31), call(32), call(33)])
+            self.assertEqual(
+                signals.pidfd_send_signal.call_args_list,
+                [call(31, signal.SIGTERM), call(33, signal.SIGTERM)],
+            )
+            api.kill.assert_not_called()
+
+    def test_unresponsive_client_blocks_replacement_without_force(self) -> None:
+        with (
+            patch.object(linux_package_clients, "os") as api,
+            patch.object(linux_package_clients, "signal") as signals,
+            patch.object(linux_package_clients, "_installed"),
+            patch.object(linux_package_clients, "_matches", return_value=True),
+            patch.object(linux_package_clients.time, "monotonic", side_effect=[1, 22]),
+        ):
+            api.geteuid.return_value = 0
+            api.listdir.return_value = ["9"]
+            api.pidfd_open.return_value = 42
+            with self.assertRaisesRegex(SystemExit, "still running"):
+                linux_package_clients.stop_installed_clients()
+            signals.pidfd_send_signal.assert_called_once_with(42, signals.SIGTERM)
+            api.close.assert_called_once_with(42)
+            api.kill.assert_not_called()
+
     @unittest.skipUnless(sys.platform == "linux", "Linux scriptlet fixture")
     def test_rpm_offline_decision_requires_both_markers_and_no_running_systemd(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -479,7 +573,9 @@ class LinuxPackageTests(unittest.TestCase):
             script = root / "hook"
             linux_package.write(
                 script,
-                linux_package.PREREMOVE.replace("/usr/lib/usque/usque-update", str(helper)),
+                linux_package.PREREMOVE.replace(linux_package.STOP_CLIENTS, "  :").replace(
+                    "/usr/lib/usque/usque-update", str(helper)
+                ),
                 0o755,
             )
             for action in ("remove", "0", "upgrade", "1", "deconfigure"):

@@ -93,9 +93,40 @@ fn protector(client: WindowsAgentClient, operation_id: Uuid) -> Arc<WindowsVpnSo
         proxy_mode: AtomicBool::new(false),
         automatic_endpoints: false,
         preset_hostname: None,
+        regional_preset: Default::default(),
         hostname_policy_host: None,
         probe_lease_pipes: std::sync::Mutex::new(std::collections::HashMap::new()),
     })
+}
+
+#[tokio::test]
+async fn physical_ipv6_does_not_grant_unrelated_groups_a_preset() {
+    use usque_core::{EndpointPresetRegion as Region, EndpointPresetTier as Tier};
+    let (client, _pipe, _) = fixture();
+    let mut owner = protector(client, Uuid::new_v4());
+    let p = Arc::get_mut(&mut owner).unwrap();
+    let us = Region::Us.hostname(Tier::Free);
+    p.physical.get_mut().unwrap().family_mask = 3;
+    p.preset_hostname = Some(us.into());
+    assert!(p.region_ipv6_available());
+    assert!(!p.region_preset_eligible(us, 443));
+    let plan = agent_v1::TunnelPlan {
+        region_helper: Some(agent_v1::RegionHelperPolicy {
+            smart_preset: Some(agent_v1::PresetEndpointPolicy {
+                hostname: us.into(),
+                port: 443,
+                udp: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    p.regional_preset = crate::desktop_tunnel_plan::RegionalPreset::from_plan(&plan);
+    assert!(p.region_preset_eligible(us, 443));
+    assert!(!p.region_preset_eligible(Region::Gb.hostname(Tier::Free), 443));
+    p.physical.get_mut().unwrap().family_mask = 1;
+    assert!(!p.region_preset_eligible(us, 443));
 }
 
 #[tokio::test]

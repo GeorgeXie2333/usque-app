@@ -410,6 +410,71 @@ async fn single_peer(socket: UdpSocket, identity: MasqueTlsIdentity, service: Se
     }
 }
 
+#[tokio::test]
+async fn smart_gate_retries_share_one_private_carrier_only_inside_a_live_round() {
+    let peer_key = usque_core::MasqueKeyPair::generate();
+    let client_key = usque_core::MasqueKeyPair::generate();
+    let identity = fixture_identity(&client_key, &peer_key);
+    let remote = fixture_identity(&peer_key, &client_key);
+    let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = server.local_addr().unwrap();
+    let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    // This peer accepts exactly one H3 connection.
+    let _peer = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(single_peer(
+        server,
+        remote,
+        Service::Tunnel(relay, address),
+    )));
+    let mut profile = Profile {
+        ip_policy: usque_core::IpPolicy::Ipv4Only,
+        ..Default::default()
+    };
+    profile.endpoint.selection = usque_core::EndpointSelection::Custom;
+    profile.endpoint.ipv4 = Ipv4Addr::LOCALHOST;
+    profile.endpoint.port = address.port();
+    profile.transport = TransportPolicy::Http3;
+    let mut telemetry = ConnectionTelemetry::default();
+    telemetry.region_race = true;
+    let protector = crate::socket::noop_socket_protector();
+    let mut attempt = Attempt {
+        profile: &profile,
+        identity: &identity,
+        generation: protector.network_generation(),
+        protector,
+        telemetry: &telemetry,
+        cancel: CancellationToken::new(),
+        deadline: Instant::now() + Duration::from_secs(10),
+        source: "vpngate",
+    };
+    let mut slot = smart::GateUnderlay::default();
+    let private = attempt.private_profile();
+    let work = async {
+        let first = slot.network(&attempt, &private).await.unwrap();
+        let stamp = first.probe_generation().expect("connected first path");
+        attempt.cancel = CancellationToken::new();
+        let next = slot.network(&attempt, &private).await.unwrap();
+        assert_eq!(next.probe_generation(), Some(stamp));
+        let generation = attempt.generation;
+        attempt.generation = Some(generation.unwrap_or_default().wrapping_add(1));
+        assert!(matches!(
+            slot.network(&attempt, &private).await,
+            Err(TransportError::UnderlyingNetworkChanged)
+        ));
+        attempt.generation = generation;
+        attempt.cancel.cancel();
+        assert!(matches!(
+            slot.network(&attempt, &private).await,
+            Err(TransportError::TunnelClosed)
+        ));
+        slot.close().await;
+        assert!(first.probe_generation().is_none());
+        assert!(next.probe_generation().is_none());
+    };
+    tokio::time::timeout(Duration::from_secs(10), work)
+        .await
+        .unwrap();
+}
+
 /// No public route is involved. The temporary H3 peer listens on IPv6
 /// loopback and supplies UDP forwarding inside CONNECT-IP. The target H3
 /// peer requires the first packets via the relay and the rest via local UDP.
