@@ -35,6 +35,7 @@ mod h3_buffer;
 mod http_proxy;
 mod icmp;
 mod internal_network;
+mod ip_packet;
 mod l4;
 mod live_ads;
 mod live_routing;
@@ -132,6 +133,7 @@ pub use h3::{
 };
 pub use http_proxy::HttpProxyRuntime;
 pub use internal_network::{InternalNetwork, SubscriptionFetchError, TunnelEdgeUdp};
+pub use ip_packet::{IpPacketRejection, IpPacketRejectionReason, TunPacketDrops};
 #[cfg(feature = "wireguard")]
 pub mod proton_vpn;
 pub use l4::performance::{TunWriteObserver, TunWriteSample};

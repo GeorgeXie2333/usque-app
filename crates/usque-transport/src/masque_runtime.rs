@@ -44,6 +44,7 @@ pub struct MasqueTunIo {
     pending_incoming: PacketBatch,
     cancellation: CancellationToken,
     quality: NetworkQualityTelemetry,
+    drops: Arc<std::sync::Mutex<crate::TunPacketDrops>>,
 }
 
 struct TunOutbound {
@@ -51,12 +52,11 @@ struct TunOutbound {
     attachment: CancellationToken,
 }
 
-async fn send_tun_outbound(
+async fn enqueue_validated_tun_packet(
     outgoing: &TrackedSender<TunOutbound>,
     cancellation: &CancellationToken,
     packet: OutboundPacket,
 ) -> Result<(), TransportError> {
-    crate::h2::validate_ip_packet(&packet)?;
     let bytes = packet.len();
     outgoing
         .send_cancellable(
@@ -94,50 +94,66 @@ impl MasqueTunIo {
     ) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + use<> {
         let outgoing = self.outgoing.clone();
         let cancellation = self.cancellation.clone();
-        async move { send_tun_outbound(&outgoing, &cancellation, packet).await }
+        async move {
+            crate::h2::validate_ip_packet(&packet)?;
+            enqueue_validated_tun_packet(&outgoing, &cancellation, packet).await
+        }
     }
 
-    /// Own one ready TUN batch in a single pending send. Packets are admitted
-    /// in order through the same validated, cancellable per-packet queue as
-    /// [`Self::start_send_packet`]; the first failure ends the batch.
+    pub(crate) fn malformed_packet_drops(&self) -> crate::TunPacketDrops {
+        *self.drops.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A device read may truncate a single datagram. Discard bad IP envelopes
+    /// before reserving capacity so neither admission path loses their neighbors.
     pub(crate) fn start_send_batch<P>(
         &self,
-        packets: Vec<P>,
+        mut packets: Vec<P>,
     ) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + use<P>
     where
         P: Into<OutboundPacket> + AsRef<[u8]> + Send + 'static,
     {
         let outgoing = self.outgoing.clone();
         let cancellation = self.cancellation.clone();
+        let drops = Arc::clone(&self.drops);
         async move {
-            if (2..=MAX_PACKET_BATCH_PACKETS).contains(&packets.len()) {
-                tokio::task::coop::consume_budget().await;
-                let size = packets.iter().try_fold(0usize, |sum, packet| {
-                    let bytes = packet.as_ref();
-                    crate::h2::validate_ip_packet(bytes).ok()?;
-                    Some(sum + bytes.len())
-                });
-                if let Some(mut ready) =
-                    size.and_then(|bytes| outgoing.try_reserve_ready(packets.len(), bytes))
-                {
-                    for packet in packets {
-                        if cancellation.is_cancelled() {
-                            return Err(TransportError::TunnelClosed);
-                        }
-                        let bytes = packet.as_ref().len();
-                        ready.send(
-                            TunOutbound {
-                                packet: packet.into(),
-                                attachment: cancellation.clone(),
-                            },
-                            bytes,
-                        );
-                    }
-                    return Ok(());
+            tokio::task::coop::consume_budget().await;
+            if cancellation.is_cancelled() || outgoing.is_closed() {
+                return Err(TransportError::TunnelClosed);
+            }
+            let mut size = 0usize;
+            packets.retain(|packet| {
+                let bytes = packet.as_ref();
+                if let Err(reason) = crate::ip_packet::validate(bytes) {
+                    drops
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .record(bytes, reason);
+                    return false;
                 }
+                size = size.saturating_add(bytes.len());
+                true
+            });
+            if (2..=MAX_PACKET_BATCH_PACKETS).contains(&packets.len())
+                && let Some(mut ready) = outgoing.try_reserve_ready(packets.len(), size)
+            {
+                for packet in packets {
+                    if cancellation.is_cancelled() {
+                        return Err(TransportError::TunnelClosed);
+                    }
+                    let bytes = packet.as_ref().len();
+                    ready.send(
+                        TunOutbound {
+                            packet: packet.into(),
+                            attachment: cancellation.clone(),
+                        },
+                        bytes,
+                    );
+                }
+                return Ok(());
             }
             for packet in packets {
-                send_tun_outbound(&outgoing, &cancellation, packet.into()).await?;
+                enqueue_validated_tun_packet(&outgoing, &cancellation, packet.into()).await?;
             }
             Ok(())
         }
@@ -898,6 +914,7 @@ impl MasqueRuntime {
         let (incoming_tx, incoming) = tracked_channel(incoming_metrics);
         self.tun_sink.send_replace(Some(incoming_tx));
         Ok(MasqueTunIo {
+            drops: Default::default(),
             outgoing,
             incoming,
             pending_incoming: PacketBatch::new(),
@@ -2298,6 +2315,7 @@ mod tests {
         let (incoming_tx, incoming) = tracked_batches(QueueKind::TransportToTun, incoming_capacity);
         (
             MasqueTunIo {
+                drops: Default::default(),
                 outgoing,
                 incoming,
                 pending_incoming: PacketBatch::new(),
@@ -2390,18 +2408,117 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ready_tun_batch_stops_at_the_first_invalid_packet() {
-        let (tun_io, mut outgoing, _incoming) = test_tun_io(8, 1);
-        let mut packets = mutable_udp_packets(2000..2002);
-        packets.push(BytesMut::from(&[0x45, 0, 0][..]));
-        packets.extend(mutable_udp_packets(2002..2003));
-        assert!(tun_io.start_send_batch(packets).await.is_err());
-        assert_eq!(source_port(&outgoing.try_recv().unwrap().packet), 2000);
-        assert_eq!(source_port(&outgoing.try_recv().unwrap().packet), 2001);
-        assert!(
-            outgoing.try_recv().is_err(),
-            "the invalid packet ends the batch"
-        );
+    async fn tun_batch_skips_only_malformed_packets_with_and_without_backpressure() {
+        for capacity in [1, 3] {
+            let (io, mut outgoing, _incoming) = test_tun_io(capacity, 1);
+            let initial = io.outgoing.available_budgets();
+            let mut packets = mutable_udp_packets(2000..2003);
+            packets.insert(0, BytesMut::new());
+            packets.insert(2, BytesMut::from(&[0x45, 0, 0][..]));
+            packets.push(BytesMut::from(&[0x70][..]));
+            let receive = async {
+                for port in 2000..2003 {
+                    let packet = outgoing.recv().await.unwrap();
+                    assert_eq!(source_port(&packet.packet), port);
+                }
+            };
+            let (sent, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::join!(io.start_send_batch(packets), receive)
+            })
+            .await
+            .unwrap();
+            sent.unwrap();
+            assert!(outgoing.try_recv().is_err());
+            assert_eq!(io.outgoing.available_budgets(), initial);
+            let drops = io.malformed_packet_drops();
+            assert_eq!(drops.count, 3);
+            assert_eq!(
+                drops.last.unwrap().reason,
+                crate::IpPacketRejectionReason::UnknownVersion
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_only_batch_keeps_the_next_packet_but_never_hides_detach_or_closure() {
+        let (io, mut outgoing, _incoming) = test_tun_io(1, 1);
+        let invalid = || vec![Bytes::from_static(&[0x45])];
+        io.start_send_batch(invalid()).await.unwrap();
+        assert!(outgoing.try_recv().is_err());
+        io.start_send_batch(vec![mux_udp_packet(2520)])
+            .await
+            .unwrap();
+        assert_eq!(source_port(&outgoing.try_recv().unwrap().packet), 2520);
+        assert_eq!(io.malformed_packet_drops().count, 1);
+        // Explicit single-packet callers still get a validation error.
+        assert!(matches!(
+            io.send_packet(&[0x45]).await,
+            Err(TransportError::MalformedIpPacket)
+        ));
+        drop(outgoing);
+        assert!(matches!(
+            io.start_send_batch(invalid()).await,
+            Err(TransportError::TunnelClosed)
+        ));
+        let (io, _outgoing, _incoming) = test_tun_io(1, 1);
+        let pending = io.start_send_batch(invalid());
+        io.cancellation.cancel();
+        assert!(matches!(pending.await, Err(TransportError::TunnelClosed)));
+        assert_eq!(io.malformed_packet_drops().count, 0);
+    }
+
+    #[tokio::test]
+    async fn android_tun_truncation_is_isolated_at_ipv4_and_ipv6_mtu_boundaries() {
+        use crate::tun_pump::{TunReadSlab, TunReadStage};
+        let mut slab = TunReadSlab::new();
+        for version in [4, 6] {
+            for length in [1280u16, 1281, 1400, 1420] {
+                let mut packet = vec![0; usize::from(length)];
+                if version == 4 {
+                    packet[0] = 0x45;
+                    packet[2..4].copy_from_slice(&length.to_be_bytes());
+                } else {
+                    packet[0] = 0x60;
+                    packet[4..6].copy_from_slice(&(length - 40).to_be_bytes());
+                }
+                for slot in [1280, 1420] {
+                    let (io, mut outgoing, _incoming) = test_tun_io(3, 1);
+                    let mut stage = TunReadStage::new();
+                    for raw in [
+                        mux_udp_packet(2000),
+                        Bytes::copy_from_slice(&packet),
+                        mux_udp_packet(2001),
+                    ] {
+                        assert!(stage.has_room(slot));
+                        slab.prepare(slot).unwrap();
+                        let read = raw.len().min(slab.read_buffer().len());
+                        slab.read_buffer()[..read].copy_from_slice(&raw[..read]);
+                        stage.push(slab.take_packet(read).unwrap());
+                    }
+                    io.start_send_batch(stage.take_batch().unwrap())
+                        .await
+                        .unwrap();
+                    assert_eq!(source_port(&outgoing.try_recv().unwrap().packet), 2000);
+                    let drops = io.malformed_packet_drops();
+                    if packet.len() > slot {
+                        assert_eq!(drops.count, 1);
+                        let last = drops.last.unwrap();
+                        assert_eq!(last.reason, crate::IpPacketRejectionReason::LengthMismatch);
+                        assert_eq!(last.ip_version, Some(version));
+                        assert_eq!(last.actual_length, slot);
+                        assert_eq!(last.declared_length, Some(packet.len()));
+                    } else {
+                        assert_eq!(drops, Default::default());
+                        assert_eq!(
+                            outgoing.try_recv().unwrap().packet.as_ref(),
+                            packet.as_slice()
+                        );
+                    }
+                    assert_eq!(source_port(&outgoing.try_recv().unwrap().packet), 2001);
+                    assert!(outgoing.try_recv().is_err());
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -3157,6 +3274,7 @@ mod tests {
         let (raw_tx, raw_rx) = tracked_bytes(QueueKind::TunToTransport, 4);
         let (_tun_incoming_tx, tun_incoming) = tracked_batches(QueueKind::TransportToTun, 1);
         let tun_io = MasqueTunIo {
+            drops: Default::default(),
             outgoing: raw_tx,
             incoming: tun_incoming,
             pending_incoming: PacketBatch::new(),

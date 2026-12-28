@@ -548,6 +548,7 @@ internal object AndroidMaintenance {
         }
         val metricsSource = stringMap(source["metrics"]).orEmpty()
         val metrics = JSONObject()
+        appendTunMetrics(metricsSource, metrics)
         if (includeLiveTimestamps) {
             metrics.put("current_smoothed_rtt_known", metricsSource["current_smoothed_rtt_known"] == true)
             val group = metricsSource["last_key_exchange"] as? String
@@ -603,6 +604,30 @@ internal object AndroidMaintenance {
         return result
     }
 
+    private fun appendTunMetrics(
+        source: Map<String, Any?>,
+        output: JSONObject,
+    ) {
+        for (key in listOf("tun_effective_mtu", "tun_read_buffer_size")) {
+            DiagnosticMetadata.unsigned(source[key])?.takeIf { it in 1280L..9000L }?.let { output.put(key, it) }
+        }
+        val drops = DiagnosticMetadata.unsigned(source["malformed_packet_drop_count"]) ?: return
+        output.put("malformed_packet_drop_count", drops)
+        if (drops == 0L || source["packet_direction"] != "tun_outbound") return
+        val reason = (source["packet_rejection_reason"] as? String)?.takeIf(TUN_REJECTION_REASONS::contains) ?: return
+        val actual = DiagnosticMetadata.unsigned(source["packet_actual_length"])?.takeIf { it <= 9000L } ?: return
+        output.put("packet_direction", "tun_outbound")
+        output.put("packet_rejection_reason", reason)
+        output.put("packet_actual_length", actual)
+        val version = DiagnosticMetadata.unsigned(source["packet_ip_version"]) ?: return
+        if (version != 4L && version != 6L) return
+        output.put("packet_ip_version", version)
+        val limit = if (version == 4L) 65535L else 65575L
+        DiagnosticMetadata.unsigned(source["packet_declared_length"])?.takeIf { it <= limit }?.let {
+            output.put("packet_declared_length", it)
+        }
+    }
+
     private fun sanitizeFailure(value: Any?): JSONObject? {
         val source = stringMap(value) ?: return null
         val code = (source["code"] as? String)?.takeIf(FAILURE_CODES::contains) ?: return null
@@ -625,6 +650,18 @@ internal object AndroidMaintenance {
         }
         (source["cause_code"] as? String)?.takeIf(FAILURE_CODES::contains)?.let { output.put("cause_code", it) }
         safeEnum(source["cause_stage"], TRANSPORT_STAGES, null)?.let { output.put("cause_stage", it) }
+        val direction = source["packet_direction"] as? String
+        val reason = source["packet_rejection_reason"] as? String
+        val inbound =
+            code == "PACKET_RECEIVE_FAILED" && stage == "packet_receive" &&
+                direction == "peer_inbound" && reason == "malformed_ip"
+        val outbound =
+            code == "PACKET_SEND_FAILED" && stage == "packet_send" &&
+                direction == "transport_outbound" && (reason == "malformed_ip" || reason == "h3_datagram_too_large")
+        if (inbound || outbound) {
+            output.put("packet_direction", direction)
+            output.put("packet_rejection_reason", reason)
+        }
         (source["sanitized_detail"] as? String)
             ?.takeIf(::safeFailureDetail)
             ?.let { detail -> output.put("sanitized_detail", detail) }
@@ -738,6 +775,8 @@ internal object AndroidMaintenance {
     private val TRANSPORTS = setOf("h2", "h3", "http2", "http3")
     private val ADDRESS_FAMILIES = setOf("ipv4", "ipv6", "dual")
     private val TRANSPORT_STAGES = DiagnosticMetadata.transportStages
+    private val TUN_REJECTION_REASONS =
+        setOf("empty", "too_large", "unknown_version", "short_header", "invalid_header_length", "length_mismatch")
     private val EVENT_TYPES = DiagnosticsContract.eventTypes
     private val CHECK_IDS = DiagnosticsContract.checkIds
     private val FAILURE_CODES = DiagnosticsContract.failureCodes

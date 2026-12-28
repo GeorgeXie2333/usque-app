@@ -441,6 +441,10 @@ impl<T> ReadyReservations<'_, T> {
 }
 
 impl<T> TrackedSender<T> {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+
     /// Speculative only. Failure does not publish, count a drop or hold any
     /// capacity. The caller must retry via ordinary cancellable admission.
     pub(crate) fn try_reserve_ready(

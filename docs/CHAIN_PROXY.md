@@ -598,6 +598,10 @@ separate policy. Endpoint resolution through the WARP tunnel is also separate.
 WireGuard defaults to inner MTU 1280, with explicit MTU in the project's 1280–9000
 range. Its imported MTU controls the final interface; it is not capped by the WARP
 interface's MTU. The WARP stack for a chain uses MTU 1280 separately from the final interface.
+Android sizes each TUN read from the network bound to that attachment, including
+after an exit change. CONNECT-IP discards a malformed local packet individually
+and continues with the remaining packets in device order. See
+[Android packet diagnostics](diagnostics-observability.md) for the retained counters.
 
 For OpenVPN UDP and WireGuard, CONNECT-IP H2 and H3 apply the same TCP MSS
 ceiling to SYN and SYN-ACK packets in both directions. With an IPv4 or IPv6 exit

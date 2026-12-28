@@ -50,7 +50,7 @@ use crate::telemetry::{ConnectionAttemptTelemetry, ConnectionEventType};
 const CONNECT_URI: &str = "https://cloudflareaccess.com/";
 const H2_ALPN: &[u8] = b"\x02h2";
 const DATAGRAM_CAPSULE_TYPE: u64 = 0;
-const MAX_CAPSULE_BYTES: usize = 65_535;
+pub(crate) const MAX_CAPSULE_BYTES: usize = 65_535;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const H2_OUTGOING_CAPACITY: usize = 1_024;
 const H2_PACKET_QUEUE_CAPACITY: usize = 1_024;
@@ -494,7 +494,7 @@ impl H2ReceiveHalf {
                 payload,
             } = capsule
             {
-                validate_ip_packet(&payload)?;
+                validate_peer_ip_packet(&payload)?;
                 self.packets.push_back(payload);
                 continue;
             }
@@ -1521,40 +1521,11 @@ pub(crate) fn encode_varint(value: u64, target: &mut BytesMut) -> Result<(), Tra
 }
 
 pub(crate) fn validate_ip_packet(packet: &[u8]) -> Result<(), TransportError> {
-    let Some(first) = packet.first() else {
-        return Err(TransportError::MalformedIpPacket);
-    };
-    if packet.len() > MAX_CAPSULE_BYTES {
-        return Err(TransportError::MalformedIpPacket);
-    }
-    match first >> 4 {
-        4 => {
-            if packet.len() < 20 {
-                return Err(TransportError::MalformedIpPacket);
-            }
-            let header_length = usize::from(first & 0x0f) * 4;
-            let total_length = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
-            if header_length < 20
-                || header_length > packet.len()
-                || total_length < header_length
-                || total_length != packet.len()
-            {
-                return Err(TransportError::MalformedIpPacket);
-            }
-            Ok(())
-        }
-        6 => {
-            if packet.len() < 40 {
-                return Err(TransportError::MalformedIpPacket);
-            }
-            let payload_length = usize::from(u16::from_be_bytes([packet[4], packet[5]]));
-            if 40_usize.saturating_add(payload_length) != packet.len() {
-                return Err(TransportError::MalformedIpPacket);
-            }
-            Ok(())
-        }
-        _ => Err(TransportError::MalformedIpPacket),
-    }
+    crate::ip_packet::validate(packet).map_err(|_| TransportError::MalformedIpPacket)
+}
+
+pub(crate) fn validate_peer_ip_packet(packet: &[u8]) -> Result<(), TransportError> {
+    crate::ip_packet::validate(packet).map_err(|_| TransportError::MalformedPeerIpPacket)
 }
 
 #[derive(Debug, Error)]
@@ -1664,6 +1635,8 @@ pub enum TransportError {
     InvalidVarint,
     #[error("a CONNECT-IP datagram did not contain a valid IP packet")]
     MalformedIpPacket,
+    #[error("the CONNECT-IP peer supplied an invalid IP packet")]
+    MalformedPeerIpPacket,
     #[error("CONNECT-IP wire protocol failed: {0}")]
     Protocol(#[from] usque_protocol::ProtocolError),
     #[error("TCP I/O failed: {0}")]
@@ -1819,6 +1792,7 @@ impl TransportError {
             Self::Http3DatagramTooLarge { .. } | Self::MalformedIpPacket => {
                 (Code::PacketSendFailed, Stage::PacketSend)
             }
+            Self::MalformedPeerIpPacket => (Code::PacketReceiveFailed, Stage::PacketReceive),
             Self::UnsupportedOperatingMode => (Code::ConfigurationInvalid, Stage::TunnelStartup),
             Self::AllEndpointsFailed(_) => match transport {
                 Some(Transport::Http3) => (Code::H3UdpUnreachable, Stage::SocketConnect),
@@ -1851,7 +1825,15 @@ impl TransportError {
             },
         };
 
-        let mut failure = TransportFailure::new(code, stage);
+        let failure = TransportFailure::new(code, stage);
+        let mut failure = match self {
+            Self::MalformedPeerIpPacket => failure.with_sanitized_detail("peer_malformed_ip"),
+            Self::MalformedIpPacket => failure.with_sanitized_detail("outbound_malformed_ip"),
+            Self::Http3DatagramTooLarge { .. } => {
+                failure.with_sanitized_detail("h3_datagram_too_large")
+            }
+            _ => failure,
+        };
         if let Self::ExitRegion(reason) = self {
             // The outer Smart supervisor alone admits another round after
             // a working carrier. Startup and manual helpers remain bounded.
@@ -2821,7 +2803,7 @@ mod tests {
         loopback.receive.framing.feed(Bytes::from(tail));
         assert!(matches!(
             loopback.receive.drain_ready_capsules(),
-            Err(TransportError::MalformedIpPacket)
+            Err(TransportError::MalformedPeerIpPacket)
         ));
         assert!(loopback.receive.packets.is_empty());
         assert_eq!(
@@ -2855,7 +2837,7 @@ mod tests {
             assert_eq!(batch.pop_front().unwrap(), packet);
             assert!(matches!(
                 loopback.receive.receive_batch().await,
-                Err(TransportError::MalformedIpPacket | TransportError::CapsuleTooLarge)
+                Err(TransportError::MalformedPeerIpPacket | TransportError::CapsuleTooLarge)
             ));
         }
     }

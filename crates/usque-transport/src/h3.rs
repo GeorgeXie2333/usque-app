@@ -2588,19 +2588,16 @@ fn decode_http_datagram_bytes(
     datagram: Bytes,
 ) -> Result<Option<Bytes>, TransportError> {
     let Some((quarter_stream_id, stream_bytes)) = decode_varint(&datagram)? else {
-        return Err(TransportError::MalformedIpPacket);
+        return Err(TransportError::InvalidVarint);
     };
     if quarter_stream_id != request_stream_id / 4 {
         return Ok(None);
     }
-    let payload = datagram
-        .get(stream_bytes..)
-        .ok_or(TransportError::MalformedIpPacket)?;
-    let datagram = IpDatagram::decode(datagram.slice(stream_bytes..stream_bytes + payload.len()))?;
+    let datagram = IpDatagram::decode(datagram.slice(stream_bytes..))?;
     if datagram.context_id != usque_protocol::DEFAULT_CONTEXT_ID {
         return Ok(None);
     }
-    validate_ip_packet(&datagram.packet)?;
+    crate::h2::validate_peer_ip_packet(&datagram.packet)?;
     Ok(Some(datagram.packet))
 }
 
@@ -2975,6 +2972,23 @@ pub(crate) mod tests {
             .await
             .expect("dropping the wait future did not abort the old actor")
             .unwrap();
+    }
+
+    #[test]
+    fn malformed_peer_ip_and_invalid_datagram_framing_remain_distinct() {
+        let error = decode_http_datagram(8, &[2, 0, 0x45]).unwrap_err();
+        assert!(matches!(error, TransportError::MalformedPeerIpPacket));
+        let failure = error.failure(Some(usque_core::Transport::Http3), None);
+        assert_eq!(
+            failure.code,
+            usque_core::TransportFailureCode::PacketReceiveFailed
+        );
+        assert_eq!(failure.stage, usque_core::TransportStage::PacketReceive);
+        assert!(matches!(
+            decode_http_datagram(8, &[0x40]),
+            Err(TransportError::InvalidVarint)
+        ));
+        assert!(decode_http_datagram(8, &[2, 1, 0x45]).unwrap().is_none());
     }
 
     #[test]

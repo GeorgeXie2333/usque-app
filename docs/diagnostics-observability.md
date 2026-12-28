@@ -167,6 +167,29 @@ supply age; absent timestamps do not produce synthetic ages. Native timeline
 mirroring runs at 1 Hz and shutdown; the full timeline is not added to ordinary
 events.
 
+On Android, `connection-timeline.json` reports `tun_effective_mtu` and
+`tun_read_buffer_size` in bytes for the attached interface. CONNECT-IP adds
+`malformed_packet_drop_count` for that attachment. A zero count means the
+device batch validator has seen no malformed packets. The count is absent
+for L4 and older clients. Replacing the attachment starts fresh counters.
+Shutdown retains the last snapshot with its original session generation.
+
+After a drop, the metrics include the last `packet_direction` (`tun_outbound`),
+`packet_rejection_reason` and `packet_actual_length`. Known IP versions (4 or 6)
+and complete base headers also supply `packet_ip_version` and
+`packet_declared_length` when available. For IPv6 the declared length includes
+the 40-byte base header. A length mismatch at the read limit can indicate
+truncation. It cannot establish how the packet became incomplete. These
+drops do not consume queue permits or increment queue overflow counters.
+No packet contents, addresses, app identifiers or per-packet log entries
+are retained.
+
+Transport failure events can separately identify `peer_inbound` malformed
+IP packets and `transport_outbound` malformed IP or oversized HTTP/3
+datagrams. The native and Android export boundaries accept only matching
+failure codes, stages and fixed packet reasons. Control framing, peer
+validation and path MTU feedback remain enforced.
+
 Android startup holds the same transport telemetry handle as the eventual
 runtime. Failure, cancellation or timeout before a runtime is created retains
 its bounded native timeline for export; a retired generation cannot overwrite

@@ -12,9 +12,40 @@ use usque_transport::{ConnectionEventType, ConnectionTimelineSnapshot};
 
 const MAX_EVENTS: usize = 256;
 const MAX_JSON_BYTES: usize = 192 * 1024;
+
+#[derive(Clone, Copy)]
+pub(super) struct TunMetrics {
+    pub(super) effective_mtu: u16,
+    pub(super) read_buffer_size: usize,
+    pub(super) drops: Option<usque_transport::TunPacketDrops>,
+}
+
+impl TunMetrics {
+    fn append_to(self, metrics: &mut Value) {
+        metrics["tun_effective_mtu"] = json!(self.effective_mtu);
+        if self.read_buffer_size != 0 {
+            metrics["tun_read_buffer_size"] = json!(self.read_buffer_size);
+        }
+        let Some(drops) = self.drops else { return };
+        metrics["malformed_packet_drop_count"] = json!(drops.count.min(i64::MAX as u64));
+        if let Some(last) = drops.last {
+            metrics["packet_direction"] = json!("tun_outbound");
+            metrics["packet_rejection_reason"] = json!(last.reason.as_str());
+            metrics["packet_actual_length"] = json!(last.actual_length);
+            if let Some(version) = last.ip_version {
+                metrics["packet_ip_version"] = json!(version);
+            }
+            if let Some(length) = last.declared_length {
+                metrics["packet_declared_length"] = json!(length);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct PublishedTimeline {
     snapshot: Arc<ConnectionTimelineSnapshot>,
+    tun: Option<TunMetrics>,
     generation: u64,
     connection_id: Option<uuid::Uuid>,
     retained: bool,
@@ -43,10 +74,11 @@ pub(super) fn publish_for(
     snapshot: ConnectionTimelineSnapshot,
     connection_id: Option<uuid::Uuid>,
     retained: bool,
+    tun: Option<TunMetrics>,
 ) {
     let slot = LATEST.get_or_init(Mutex::default);
     if let Ok(mut current) = slot.lock() {
-        current.update(generation, snapshot, connection_id, retained);
+        current.update(generation, snapshot, connection_id, retained, tun);
     }
 }
 
@@ -58,11 +90,13 @@ impl PublishedTimeline {
         snapshot: ConnectionTimelineSnapshot,
         connection_id: Option<uuid::Uuid>,
         retained: bool,
+        tun: Option<TunMetrics>,
     ) {
         if generation == 0 || generation != self.generation {
             return;
         }
         self.snapshot = Arc::new(snapshot);
+        self.tun = tun;
         self.connection_id = connection_id;
         self.retained = retained;
         self.captured_at_milliseconds = millis(
@@ -75,11 +109,11 @@ impl PublishedTimeline {
 
 #[cfg(test)]
 pub(super) fn publish(snapshot: ConnectionTimelineSnapshot) {
-    publish_for(begin(), snapshot, None, false);
+    publish_for(begin(), snapshot, None, false, None);
 }
 
 pub(super) fn json_snapshot() -> String {
-    let (snapshot, connection_id, retained, generation, captured_at) = LATEST
+    let (snapshot, connection_id, retained, generation, captured_at, tun) = LATEST
         .get()
         .and_then(|slot| slot.lock().ok())
         .map(|slot| {
@@ -89,10 +123,14 @@ pub(super) fn json_snapshot() -> String {
                 slot.retained,
                 slot.generation,
                 slot.captured_at_milliseconds,
+                slot.tun,
             )
         })
         .unwrap_or_default();
     let mut value = to_value(&snapshot);
+    if let Some(tun) = tun {
+        tun.append_to(&mut value["metrics"]);
+    }
     value["connection_instance_id"] = json!(connection_id);
     value["retained"] = json!(retained);
     value["session_generation"] = json!(generation);
@@ -118,13 +156,7 @@ fn millis(value: Duration) -> u64 {
 fn to_value(snapshot: &ConnectionTimelineSnapshot) -> Value {
     let skipped = snapshot.events.len().saturating_sub(MAX_EVENTS);
     let events: Vec<_> = snapshot.events.iter().skip(skipped).map(|event| {
-        let failure = event.failure.as_ref().map(|failure| json!({
-            "code": failure.code.as_str(), "stage": failure.stage.as_str(),
-            "cause_code": failure.cause_code.map(|code| code.as_str()),
-            "cause_stage": failure.cause_stage.map(|stage| stage.as_str()),
-            "retryable": failure.retryable, "fallback_allowed": failure.fallback_allowed,
-            "severity": failure.severity,
-        }));
+        let failure = event.failure.as_ref().map(failure_value);
         json!({
             "sequence": event.sequence.min(i64::MAX as u64),
             "timestamp_unix_milliseconds": millis(event.timestamp.duration_since(UNIX_EPOCH).unwrap_or_default()),
@@ -160,6 +192,39 @@ fn to_value(snapshot: &ConnectionTimelineSnapshot) -> Value {
             "peak_waiting_requests": metrics.peak_waiting_requests,
         }
     })
+}
+
+fn failure_value(failure: &usque_core::TransportFailure) -> Value {
+    use usque_core::{TransportFailureCode as Code, TransportStage as Stage};
+    let mut value = json!({
+        "code": failure.code.as_str(), "stage": failure.stage.as_str(),
+        "cause_code": failure.cause_code.map(|code| code.as_str()),
+        "cause_stage": failure.cause_stage.map(|stage| stage.as_str()),
+        "retryable": failure.retryable, "fallback_allowed": failure.fallback_allowed,
+        "severity": failure.severity,
+    });
+    // Never copy a free-form detail into the native timeline.
+    let rejection = match (
+        failure.code,
+        failure.stage,
+        failure.sanitized_detail.as_deref(),
+    ) {
+        (Code::PacketReceiveFailed, Stage::PacketReceive, Some("peer_malformed_ip")) => {
+            Some(("peer_inbound", "malformed_ip"))
+        }
+        (Code::PacketSendFailed, Stage::PacketSend, Some("outbound_malformed_ip")) => {
+            Some(("transport_outbound", "malformed_ip"))
+        }
+        (Code::PacketSendFailed, Stage::PacketSend, Some("h3_datagram_too_large")) => {
+            Some(("transport_outbound", "h3_datagram_too_large"))
+        }
+        _ => None,
+    };
+    if let Some((direction, reason)) = rejection {
+        value["packet_direction"] = json!(direction);
+        value["packet_rejection_reason"] = json!(reason);
+    }
+    value
 }
 
 fn event_type(event: ConnectionEventType) -> &'static str {
@@ -215,13 +280,103 @@ mod tests {
             generation: 2,
             ..Default::default()
         };
-        published.update(2, Default::default(), Some(id), false);
-        published.update(1, Default::default(), Some(uuid::Uuid::new_v4()), true);
+        let tun = TunMetrics {
+            effective_mtu: 1420,
+            read_buffer_size: 1420,
+            drops: Some(Default::default()),
+        };
+        published.update(2, Default::default(), Some(id), false, Some(tun));
+        published.update(
+            1,
+            Default::default(),
+            Some(uuid::Uuid::new_v4()),
+            true,
+            None,
+        );
         assert_eq!(published.connection_id, Some(id));
+        assert_eq!(published.tun.unwrap().effective_mtu, 1420);
         assert!(!published.retained);
-        published.update(2, Default::default(), Some(id), true);
+        published.update(2, Default::default(), Some(id), true, None);
+        assert!(published.tun.is_none());
         assert!(published.retained);
         assert!(published.captured_at_milliseconds != 0);
+    }
+
+    #[test]
+    fn tun_snapshot_distinguishes_unavailable_zero_and_the_last_rejected_packet() {
+        let mut metrics = json!({});
+        let mut tun = TunMetrics {
+            effective_mtu: 1420,
+            read_buffer_size: 1280,
+            drops: None,
+        };
+        tun.append_to(&mut metrics);
+        assert_eq!(
+            metrics,
+            json!({"tun_effective_mtu":1420, "tun_read_buffer_size":1280})
+        );
+        tun.drops = Some(Default::default());
+        tun.append_to(&mut metrics);
+        assert_eq!(metrics["malformed_packet_drop_count"], 0);
+        assert!(metrics.get("packet_direction").is_none());
+        tun.drops = Some(usque_transport::TunPacketDrops {
+            count: u64::MAX,
+            last: Some(usque_transport::IpPacketRejection {
+                reason: usque_transport::IpPacketRejectionReason::LengthMismatch,
+                ip_version: Some(6),
+                actual_length: 1280,
+                declared_length: Some(1400),
+            }),
+        });
+        let mut retained = PublishedTimeline {
+            generation: 2,
+            ..Default::default()
+        };
+        retained.update(2, Default::default(), None, true, Some(tun));
+        retained.tun.unwrap().append_to(&mut metrics);
+        assert_eq!(
+            metrics,
+            json!({
+                "tun_effective_mtu":1420, "tun_read_buffer_size":1280,
+                "malformed_packet_drop_count":i64::MAX, "packet_direction":"tun_outbound",
+                "packet_rejection_reason":"length_mismatch", "packet_ip_version":6,
+                "packet_actual_length":1280, "packet_declared_length":1400
+            })
+        );
+    }
+
+    #[test]
+    fn packet_failure_directions_require_matching_native_code_stage_and_reason() {
+        use usque_transport::TransportError;
+        for (error, direction, reason) in [
+            (
+                TransportError::MalformedPeerIpPacket,
+                "peer_inbound",
+                "malformed_ip",
+            ),
+            (
+                TransportError::MalformedIpPacket,
+                "transport_outbound",
+                "malformed_ip",
+            ),
+            (
+                TransportError::Http3DatagramTooLarge {
+                    maximum_packet_size: 1280,
+                },
+                "transport_outbound",
+                "h3_datagram_too_large",
+            ),
+        ] {
+            let mut failure = error.failure(Some(Transport::Http3), Some(AddressFamily::Ipv6));
+            let safe = failure_value(&failure);
+            assert_eq!(safe["packet_direction"], direction);
+            assert_eq!(safe["packet_rejection_reason"], reason);
+            assert!(safe.get("sanitized_detail").is_none());
+            failure.stage = TransportStage::SocketConnect;
+            assert!(failure_value(&failure).get("packet_direction").is_none());
+            failure.sanitized_detail = Some("private.example 192.0.2.1".into());
+            assert!(!failure_value(&failure).to_string().contains("private"));
+        }
     }
 
     #[test]
@@ -283,7 +438,7 @@ mod tests {
             generation: 7,
             ..Default::default()
         };
-        published.update(7, telemetry.snapshot(), None, true);
+        published.update(7, telemetry.snapshot(), None, true, None);
         let value = to_value(&published.snapshot);
         assert!(published.retained);
         assert!(published.connection_id.is_none());
@@ -296,7 +451,7 @@ mod tests {
             "H2_TCP_CONNECT_FAILED"
         );
         published.generation = 8;
-        published.update(7, Default::default(), None, false);
+        published.update(7, Default::default(), None, false, None);
         assert!(!published.snapshot.events.is_empty());
     }
 }

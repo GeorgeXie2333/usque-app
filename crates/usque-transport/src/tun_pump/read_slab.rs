@@ -58,6 +58,11 @@ impl TunReadSlab {
         &mut self.storage[..self.slot_size]
     }
 
+    /// Bytes available to a single device read, independent of the remaining slab.
+    pub fn slot_size(&self) -> usize {
+        self.slot_size
+    }
+
     pub fn take_packet(&mut self, length: usize) -> io::Result<BytesMut> {
         if length == 0 || length > self.slot_size || self.storage.len() < self.slot_size {
             return Err(io::Error::new(

@@ -18,8 +18,9 @@ use usque_transport::{
     TransportError, TunPacketIo,
 };
 
+use crate::connection_timeline::TunMetrics;
 use crate::exit_probe_task::{ExitProbeTask, run_probe};
-use crate::session_pump::{SessionDataEvent, next_session_data, wait_pending};
+use crate::session_pump::{SessionDataEvent, attachment_mtu, next_session_data, wait_pending};
 use crate::tun_reads::{read_packet, read_ready_packet, read_staged_packet_now};
 use usque_transport::tun_pump::{
     ReadyBatch, ReadyDrainError, ReadyDrainStop, ReadyWriteEvent, TunReadSlab, TunReadStage,
@@ -809,7 +810,8 @@ async fn run(
     prepared: Option<PreparedExits>,
 ) {
     let tun = match tun {
-        Some(fd) => match register_tun(fd) {
+        // Chains start without a device and attach their final network below.
+        Some(fd) => match register_tun(fd, profile.mtu) {
             Ok(tun) => Some(tun),
             Err(error) => {
                 set_error_with_code(
@@ -914,7 +916,7 @@ async fn run(
             _ = cancellation.cancelled() => {
                 if let Ok(mut runtime) = startup.await { runtime.shutdown().await; }
                 startup_telemetry.phase_cancelled_startup();
-                super::connection_timeline::publish_for(timeline_generation, startup_telemetry.snapshot(), None, true);
+                super::connection_timeline::publish_for(timeline_generation, startup_telemetry.snapshot(), None, true, None);
                 let _ = started.send(START_TRANSPORT_FAILURE);
                 return;
             }
@@ -944,6 +946,7 @@ async fn run(
                     startup_telemetry.snapshot(),
                     None,
                     true,
+                    None,
                 );
                 set_transport_failure(&status, &error, failure);
                 let _ = started.send(START_TRANSPORT_FAILURE);
@@ -1078,18 +1081,20 @@ async fn next_owned_session_data<F: Future<Output = Result<(), TransportError>>>
         observer,
         read: can_read,
     } = pending;
-    let allocated = match packet_slab.prepare(slot_size) {
-        Ok(allocated) => allocated,
-        Err(error) => return SessionDataEvent::PreparationError(error),
+    let tun_read_buffer = if let Some(io) = tun_io.as_deref() {
+        match packet_slab.prepare(slot_size) {
+            Ok(true) => io.record_platform_packet_buffer_allocation(),
+            Ok(false) => {}
+            Err(error) => return SessionDataEvent::PreparationError(error),
+        }
+        Some(packet_slab.read_buffer())
+    } else {
+        None
     };
-    if allocated && let Some(io) = tun_io.as_deref() {
-        io.record_platform_packet_buffer_allocation();
-    }
-    let tun_read_buffer = packet_slab.read_buffer();
     next_session_data(
         async {
-            match tun {
-                Some(tun) if can_read => Some(read_packet(tun, tun_read_buffer).await),
+            match (tun, tun_read_buffer) {
+                (Some(tun), Some(buffer)) if can_read => Some(read_packet(tun, buffer).await),
                 _ => {
                     std::future::pending::<()>().await;
                     None
@@ -1149,6 +1154,7 @@ async fn run_session(
 
     loop {
         let mut completed_write = None;
+        let slot_size = tun.as_ref().map_or(0, |fd| usize::from(fd.get_ref().mtu));
         // Admit staged uploads one ordered batch at a time. Reading does not
         // wait for this admission, so the device ring keeps draining meanwhile.
         if pending_send.as_ref().get_ref().is_none()
@@ -1167,6 +1173,7 @@ async fn run_session(
                 {
                     pending_send.set(None);
                     read_stage.clear();
+                    packet_slab = TunReadSlab::new();
                     pending_write = None;
                     write_sample = None;
                 }
@@ -1189,7 +1196,7 @@ async fn run_session(
             }
             event = next_owned_session_data(
                 &mut packet_slab,
-                usize::from(profile.mtu),
+                slot_size,
                 tun.as_ref(),
                 tun_io.as_mut(),
                 ticker.tick(),
@@ -1197,7 +1204,7 @@ async fn run_session(
                     send: pending_send.as_mut(),
                     write: pending_write.as_deref(),
                     observer: write_observer.as_ref(),
-                    read: read_stage.has_room(usize::from(profile.mtu)),
+                    read: read_stage.has_room(slot_size),
                 },
             ) => match event {
                 SessionDataEvent::Sent(result) => {
@@ -1243,7 +1250,6 @@ async fn run_session(
                     // Move every packet already queued on the device into the
                     // bounded stage, in device order. The device ring is small
                     // and drops on overflow, so it must not wait for admission.
-                    let slot_size = usize::from(profile.mtu);
                     read_stage.push(packet);
                     if let Some(tun) = tun.as_ref() {
                         let mut allocations = 0;
@@ -1274,7 +1280,13 @@ async fn run_session(
                 }
                 SessionDataEvent::Tick => {
                     let quality = tunnel.network_quality();
-                    super::connection_timeline::publish_for(timeline_generation, tunnel.connection_timeline(), quality.connection_id.map(|id| id.0), false);
+                    super::connection_timeline::publish_for(
+                        timeline_generation,
+                        tunnel.connection_timeline(),
+                        quality.connection_id.map(|id| id.0),
+                        false,
+                        tun_metrics(tun.as_ref(), tun_io.as_ref(), &packet_slab),
+                    );
                     update_health(&status, &tunnel, &profile);
                     update_frontends(&status, &tunnel);
                     if matches!(tunnel.health(), RuntimeHealth::Failed { .. }) {
@@ -1307,7 +1319,8 @@ async fn run_session(
         // Drain only ready packets; the existing pending slot retains a
         // WouldBlock/budget remainder without combining distinct IP packets.
         if let (Some(tun), Some(io)) = (tun.as_ref(), tun_io.as_mut()) {
-            let slot_size = usize::from(profile.mtu);
+            // A command above may have replaced the attachment this turn.
+            let slot_size = usize::from(tun.get_ref().mtu);
             let mut allocations = 0;
             let mut batch = ReadyBatch::new();
             if let Some(bytes) = completed_write {
@@ -1383,11 +1396,13 @@ async fn run_session(
         .borrow()
         .connection_id
         .map(|id| id.0);
+    let final_tun = tun_metrics(tun.as_ref(), tun_io.as_ref(), &packet_slab);
     super::connection_timeline::publish_for(
         timeline_generation,
         tunnel.connection_timeline(),
         connection_id,
         true,
+        final_tun,
     );
     gate_context.exit_probe.cancel();
     // Preserve the failing hop before cancellation changes underlay health.
@@ -1409,6 +1424,7 @@ async fn run_session(
         tunnel.connection_timeline(),
         connection_id,
         true,
+        final_tun,
     );
 }
 
@@ -1708,7 +1724,8 @@ async fn handle_runtime_command(
                 let _ = reply.send(START_TUN_FAILURE);
                 return;
             }
-            let attached = match register_tun(owned) {
+            let mtu = attachment_mtu(&next, tunnel.network_parameters().mtu);
+            let attached = match register_tun(owned, mtu) {
                 Ok(attached) => attached,
                 Err(error) => {
                     set_error(status, format!("register TUN descriptor: {error}"));
@@ -1994,20 +2011,35 @@ fn rate(current: u64, previous: u64, seconds: f64) -> u64 {
     ((current.saturating_sub(previous) as f64) / seconds).clamp(0.0, u64::MAX as f64) as u64
 }
 
-struct TunFd(OwnedFd);
+struct TunFd {
+    descriptor: OwnedFd,
+    mtu: u16,
+}
 
-fn register_tun(descriptor: OwnedFd) -> io::Result<AsyncFd<TunFd>> {
+fn tun_metrics(
+    tun: Option<&AsyncFd<TunFd>>,
+    io: Option<&TunPacketIo>,
+    slab: &TunReadSlab,
+) -> Option<TunMetrics> {
+    Some(TunMetrics {
+        effective_mtu: tun?.get_ref().mtu,
+        read_buffer_size: slab.slot_size(),
+        drops: io?.malformed_packet_drops(),
+    })
+}
+
+fn register_tun(descriptor: OwnedFd, mtu: u16) -> io::Result<AsyncFd<TunFd>> {
     // SAFETY: this descriptor is an owned dup of Java's TUN, and TunFd always
     // returns that same live descriptor. Packet I/O only borrows it; detach and
     // shutdown drop the entire AsyncFd rather than closing or replacing its
     // inner descriptor. The file description therefore stays valid and fixed
     // until deregistration. Error conversion also drops the owned duplicate.
-    unsafe { AsyncFd::register(TunFd(descriptor)) }.map_err(io::Error::from)
+    unsafe { AsyncFd::register(TunFd { descriptor, mtu }) }.map_err(io::Error::from)
 }
 
 impl AsRawFd for TunFd {
     fn as_raw_fd(&self) -> i32 {
-        self.0.as_raw_fd()
+        self.descriptor.as_raw_fd()
     }
 }
 

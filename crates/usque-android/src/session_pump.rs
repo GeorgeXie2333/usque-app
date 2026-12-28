@@ -3,6 +3,16 @@
 use std::future::Future;
 use std::pin::Pin;
 
+/// Mirror VpnService.Builder.setMtu(finalNetwork?.mtu ?: profile.mtu).
+/// After disabling a chain, the retained carrier can still use its private MTU.
+pub(super) fn attachment_mtu(profile: &usque_core::Profile, network_mtu: u16) -> u16 {
+    if profile.chain_enabled() {
+        network_mtu
+    } else {
+        profile.mtu
+    }
+}
+
 pub(super) enum SessionDataEvent<Read, Receive, Sent, Written> {
     TunRead(Read),
     TunnelReceive(Receive),
@@ -44,6 +54,29 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn reattaching_uses_the_final_mtu_only_while_the_chain_is_enabled() {
+        use usque_core::chain_exit::{ChainExitSettings, ChainSource};
+        let mut profile = usque_core::Profile {
+            mtu: 1280,
+            chain_exit: Some(ChainExitSettings {
+                enabled: true,
+                source: ChainSource::WireguardCustom,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut slab = usque_transport::tun_pump::TunReadSlab::new();
+        for network in [1420, 1280, 9000] {
+            slab.prepare(usize::from(attachment_mtu(&profile, network)))
+                .unwrap();
+            assert_eq!(slab.read_buffer().len(), usize::from(network));
+        }
+        profile.mtu = 1500;
+        profile.disable_chain();
+        assert_eq!(attachment_mtu(&profile, 1280), 1500);
+    }
 
     #[test]
     fn preparation_errors_remain_visible_to_the_session_owner() {

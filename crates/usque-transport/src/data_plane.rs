@@ -2163,6 +2163,14 @@ enum TunIoInner {
     L4(L4TunIo),
 }
 impl TunPacketIo {
+    /// CONNECT-IP validates TUN batches at admission. L4 owns separate counters.
+    pub fn malformed_packet_drops(&self) -> Option<crate::TunPacketDrops> {
+        match &self.inner {
+            TunIoInner::ConnectIp(io) => Some(io.malformed_packet_drops()),
+            TunIoInner::L4(_) => None,
+        }
+    }
+
     /// Retains a disjoint mutable slab view through CONNECT-IP header edits.
     /// L4 continues to receive its existing immutable packet representation.
     pub fn start_send_mut_packet(
@@ -2185,9 +2193,8 @@ impl TunPacketIo {
         }
     }
     /// Retains every packet of one ready TUN batch in a single owned send.
-    /// Packets keep device order and the per-packet admission, validation and
-    /// cancellation of [`Self::start_send_mut_packet`]; the first failure ends
-    /// the batch and drops its unsent tail with the future.
+    /// Invalid IP packets are discarded individually. Valid packets keep device
+    /// order. Cancellation or a closed queue still terminates the batch.
     pub fn start_send_mut_batch(
         &self,
         packets: Vec<BytesMut>,
@@ -2507,6 +2514,22 @@ pub(crate) mod tests {
         assert_eq!(final_profile(&Profile::default(), &network).mtu, 1280);
     }
 
+    #[tokio::test]
+    async fn tun_attachment_owns_its_drop_counters() {
+        let (mut runtime, _channels) = memory_warp().await;
+        let old = runtime.attach_tun().unwrap();
+        old.start_send_mut_batch(vec![BytesMut::from(&[0x45][..])])
+            .await
+            .unwrap();
+        assert_eq!(old.malformed_packet_drops().unwrap().count, 1);
+        let pending = old.start_send_mut_batch(vec![BytesMut::from(&[0x45][..])]);
+        runtime.detach_tun();
+        let current = runtime.attach_tun().unwrap();
+        assert!(matches!(pending.await, Err(TransportError::TunnelClosed)));
+        assert_eq!(current.malformed_packet_drops().unwrap().count, 0);
+        runtime.shutdown().await;
+    }
+
     #[test]
     fn chain_final_profile_uses_its_own_dns_and_underlay_retains_warp_encryption() {
         let mut profile = Profile::default();
@@ -2709,6 +2732,7 @@ pub(crate) mod tests {
         let io = TunPacketIo {
             inner: TunIoInner::L4(l4),
         };
+        assert_eq!(io.malformed_packet_drops(), None);
         let mut slab = crate::tun_pump::TunReadSlab::new();
         let packet = slab_udp(&mut slab, 1280);
         let pointer = packet.as_ptr() as usize;
