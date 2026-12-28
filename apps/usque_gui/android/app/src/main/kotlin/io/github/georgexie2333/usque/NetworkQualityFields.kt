@@ -201,6 +201,7 @@ internal object NetworkQualityFields {
             "group_routing",
             "group_runtime",
             "group_preconnect",
+            "firefox_ip_protection",
             "endpoint_subscriptions",
             "endpoint_subscription_domain_endpoints",
             "endpoint_subscription_probe",

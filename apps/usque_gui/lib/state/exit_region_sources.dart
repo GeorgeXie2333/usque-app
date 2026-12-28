@@ -15,16 +15,35 @@ typedef ProtonAccount = ({String? serverId, String serverName, int servers});
 /// One inventory per editor, shared with its country picker. No individual
 /// server, credential, or previous connection result is needed for the list.
 class ExitRegionSources extends ChangeNotifier {
-  ExitRegionSources(this.app, this.profileId, {bool includeFirefox = true}) {
-    if (includeFirefox && profileId == app.activeProfile.id) {
-      _client = app.firefoxRegionClient;
-      _pool = _client?.firefoxPool(profileId);
-      _pool?.addListener(_publish);
-    }
+  ExitRegionSources(this.app, this.profileId, {this.includeFirefox = true}) {
+    app.addListener(_onAppChanged);
+    _syncFirefox(refresh: false);
   }
 
+  final bool includeFirefox;
   FirefoxRegionClient? _client;
   ValueListenable<FirefoxPool?>? _pool;
+
+  void _onAppChanged() => _syncFirefox(refresh: true);
+
+  void _syncFirefox({required bool refresh}) {
+    if (_closed) return;
+    final nextClient = includeFirefox && profileId == app.activeProfile.id
+        ? app.firefoxRegionClient
+        : null;
+    final nextPool = nextClient?.firefoxPool(profileId);
+    if (identical(nextClient, _client) && identical(nextPool, _pool)) return;
+    _pool?.removeListener(_publish);
+    _client = nextClient;
+    _pool = nextPool;
+    _pool?.addListener(_publish);
+    if (refresh) {
+      if (nextClient case final FirefoxRegionAuthClient auth) {
+        unawaited(auth.refreshFirefoxPool(profileId));
+      }
+      _publish();
+    }
+  }
 
   FirefoxPool? get firefox {
     final pool = _pool?.value;
@@ -382,6 +401,7 @@ class ExitRegionSources extends ChangeNotifier {
   @override
   void dispose() {
     _closed = true;
+    app.removeListener(_onAppChanged);
     _pool?.removeListener(_publish);
     _poll?.cancel();
     super.dispose();

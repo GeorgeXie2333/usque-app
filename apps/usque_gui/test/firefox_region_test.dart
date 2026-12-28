@@ -521,11 +521,40 @@ void main() {
       expect(engine.pool.value?.maskedAccount, 'a***@example.test');
     },
   );
+
+  testWidgets(
+    'Firefox IP Protection appears when capabilities arrive after screen opens',
+    (tester) async {
+      final engine = _InteractiveEngine();
+      final app = await pumpWorkflow(tester, engine);
+      app.engineCapabilities = const EngineCapabilities(
+        exitRegion: true,
+        firefoxIpProtection: false,
+      );
+      await tester.pumpWidget(
+        workflowHost(app, home: ExitRegionScreen(controller: app)),
+      );
+      await tester.pumpAndSettle();
+      expect(_key('region-firefox'), findsNothing);
+      expect(engine.refreshes, 0);
+
+      app.engineCapabilities = const EngineCapabilities(
+        exitRegion: true,
+        firefoxIpProtection: true,
+      );
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      app.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(_key('region-firefox'), findsOneWidget);
+      expect(engine.refreshes, 1);
+    },
+  );
 }
 
 class _InteractiveEngine extends _Engine implements FirefoxRegionAuthClient {
   bool browserOpened = false;
   bool browserClosed = false;
+  int refreshes = 0;
   String? _step;
   String? _profileId;
 
@@ -539,7 +568,9 @@ class _InteractiveEngine extends _Engine implements FirefoxRegionAuthClient {
   String get firefoxUserAgent => 'Mozilla/5.0 Test Firefox/158.0';
 
   @override
-  Future<void> refreshFirefoxPool(String profileId) async {}
+  Future<void> refreshFirefoxPool(String profileId) async {
+    refreshes++;
+  }
 
   @override
   Future<FirefoxJobState> startFirefoxPasswordLogin({

@@ -127,6 +127,14 @@ class NetworkQualityFieldsTest {
         }
     }
 
+    @Test fun firefoxIpProtectionCapabilityRequiresExplicitBooleanSupport() {
+        val key = "firefox_ip_protection"
+        assertEquals(true, NetworkQualityFields.capabilities("{\"$key\":true}").getValue(key))
+        for (source in listOf(null, "{}", "{\"$key\":false}", "{\"$key\":\"true\"}", "invalid")) {
+            assertEquals(false, NetworkQualityFields.capabilities(source).getValue(key))
+        }
+    }
+
     @Test fun warpExitCapabilityRequiresExplicitBooleanSupport() {
         val key = "warp_ipv4_only"
         assertEquals(true, NetworkQualityFields.capabilities("{\"$key\":true}").getValue(key))
