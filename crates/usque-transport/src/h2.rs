@@ -1453,8 +1453,7 @@ fn take_complete_capsule(
     result
 }
 
-#[cfg(test)]
-fn decode_capsule(buffer: &[u8]) -> Result<Option<(u64, Bytes, usize)>, TransportError> {
+pub(crate) fn decode_capsule(buffer: &[u8]) -> Result<Option<(u64, Bytes, usize)>, TransportError> {
     let Some((capsule_type, type_length)) = decode_varint(buffer)? else {
         return Ok(None);
     };
@@ -1480,7 +1479,7 @@ fn decode_capsule(buffer: &[u8]) -> Result<Option<(u64, Bytes, usize)>, Transpor
     )))
 }
 
-fn decode_varint(buffer: &[u8]) -> Result<Option<(u64, usize)>, TransportError> {
+pub(crate) fn decode_varint(buffer: &[u8]) -> Result<Option<(u64, usize)>, TransportError> {
     let Some(first) = buffer.first().copied() else {
         return Ok(None);
     };
@@ -1495,7 +1494,7 @@ fn decode_varint(buffer: &[u8]) -> Result<Option<(u64, usize)>, TransportError> 
     Ok(Some((value, length)))
 }
 
-fn encode_varint(value: u64, target: &mut BytesMut) -> Result<(), TransportError> {
+pub(crate) fn encode_varint(value: u64, target: &mut BytesMut) -> Result<(), TransportError> {
     let length = match value {
         0..=63 => 1,
         64..=16_383 => 2,

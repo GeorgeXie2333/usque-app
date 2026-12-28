@@ -37,6 +37,8 @@ impl TcpDialer for SocksTrace {
 /// trace or ordinary WARP connection can be substituted on failure.
 pub(super) async fn helper_country(helper: &Helper, cancel: &CancellationToken) -> Option<String> {
     let (network, v6) = match helper {
+        // The grant covers exactly one UDP destination. No TCP trace on this path.
+        Helper::Firefox(_) => return None,
         Helper::Tunnel(network, allows) => {
             let RuntimeHealth::Connected { path, .. } = network.health_snapshot() else {
                 return None;

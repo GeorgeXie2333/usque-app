@@ -1,6 +1,24 @@
 // Region copy uses the same locale identifiers as the country picker.
 const kExitRegionCatalogs = <String, Map<String, String>>{
   'en': {
+    'firefox_unavailable': "Native sign-in is temporarily unavailable",
+    'firefox_info':
+        "This helper is intended only for the WARP handshake. Viewing this notice does not sign you in, connect to a proxy or use your quota.",
+    'firefox_risk':
+        "Mozilla has not authorized usque-app to use its services. If you use Mozilla services through usque-app, you do so at your own risk. Your account may be restricted, quota may be used and service may stop.",
+    'firefox_rate': "Mozilla is limiting requests. Try again later.",
+    'firefox_once': "Only for this WARP handshake",
+    'firefox_notice':
+        "Usque is independent. Mozilla checks your account and may restrict access. Sign in on Mozilla’s page. Your network may see this connection before WARP starts. Usque keeps temporary credentials in memory only. You can cancel and still use WARP.",
+    'firefox_check':
+        "I understand and accept these risks. I have permission to use this account. I agree to let Usque check my eligibility and quota and get the server list.",
+    'firefox_review':
+        "Fastly sees your public IP and the WARP endpoint. The attempt may use quota. Once the handshake finishes, WARP must work directly over HTTP/3. Your exit country may differ.",
+    'firefox_allow': "Allow a proxy pass only for this handshake.",
+    'firefox_terms': "Terms",
+    'firefox_privacy': "Privacy",
+    'firefox_quota': "Remaining quota · {n}",
+    'firefox_stop': "Withdraw and stop",
     'region_recovery_wait': "DIRECT rules apply · Retrying in {n} s",
     'region_recovery_refresh': "Refreshing servers",
     'region_title': "WARP exit region",
@@ -83,6 +101,23 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Advanced: always use one temporary server to open WARP, without choosing a country. Only the server's location at setup is shown; the final WARP exit may be elsewhere.",
   },
   'zh_CN': {
+    'firefox_unavailable': "原生登录暂不可用",
+    'firefox_info': "此节点仅用于协助 WARP 握手。查看说明不会登录 Mozilla 账号、连接代理或消耗额度。",
+    'firefox_risk':
+        "usque-app 未获得 Mozilla 授权。若你选择通过 usque-app 使用 Mozilla 服务，须自行承担账号受限、额度消耗和服务中断等风险。",
+    'firefox_rate': "Mozilla 已限制请求频率，请稍后再试。",
+    'firefox_once': "仅用于本次 WARP 握手",
+    'firefox_notice':
+        "Usque 是独立客户端。Mozilla 负责账号核验，可能限制访问。请在 Mozilla 页面登录。登录时 WARP 可能尚未建立，本地网络可能看到这次连接。Usque 仅在内存中暂存凭证。取消后仍可使用普通 WARP。",
+    'firefox_check':
+        "我已知悉 usque-app 未获授权，并自愿承担上述风险。我有权使用此账号，同意本次核验资格、查询额度并获取节点列表。",
+    'firefox_review':
+        "Fastly 可见你的公网 IP 和目标 WARP 端点。尝试可能消耗额度。握手后仍需直连 HTTP/3，实际出口可能与所选地区不同。",
+    'firefox_allow': "我已核对账号和节点，同意申请代理凭证，仅用于本次握手。",
+    'firefox_terms': "服务条款",
+    'firefox_privacy': "隐私声明",
+    'firefox_quota': "剩余额度 · {n}",
+    'firefox_stop': "撤回并停止",
     'region_recovery_wait': "直连规则生效 · {n} 秒后重试",
     'region_recovery_refresh': "正在刷新服务器列表",
     'region_title': "WARP 出口地区",
@@ -150,6 +185,23 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "高级：固定用一个辅助节点建立 WARP 连接，不指定国家。只显示建连时节点的实测地区，最终出口可能位于其他地区。",
   },
   'zh_TW': {
+    'firefox_unavailable': "原生登入暫時無法使用",
+    'firefox_info': "此節點僅用於協助 WARP 交握。查看說明不會登入 Mozilla 帳號、連線至代理伺服器或消耗額度。",
+    'firefox_risk':
+        "usque-app 未獲 Mozilla 授權。若你選擇透過 usque-app 使用 Mozilla 服務，須自行承擔帳號受限、額度消耗及服務中斷等風險。",
+    'firefox_rate': "Mozilla 已限制請求頻率，請稍後再試。",
+    'firefox_once': "僅用於這次 WARP 交握",
+    'firefox_notice':
+        "Usque 是獨立用戶端。Mozilla 負責驗證帳號，也可能限制存取。請在 Mozilla 網頁登入。登入時 WARP 可能尚未啟用，本機網路可能看見此連線。Usque 僅在記憶體暫存憑證。取消後仍可使用一般 WARP。",
+    'firefox_check':
+        "我已知悉 usque-app 未獲授權，並願意承擔上述風險。我有權使用此帳號，並同意此次驗證資格、查詢額度及取得伺服器清單。",
+    'firefox_review':
+        "Fastly 可看見你的公用 IP 和 WARP 端點。嘗試可能消耗額度。交握後仍須以 HTTP/3 直連，實際出口可能與所選地區不同。",
+    'firefox_allow': "我已核對帳號和伺服器，並同意取得僅供這次交握的代理憑證。",
+    'firefox_terms': "服務條款",
+    'firefox_privacy': "隱私權聲明",
+    'firefox_quota': "剩餘額度 · {n}",
+    'firefox_stop': "撤回並停止",
     'region_recovery_wait': "直連規則生效 · {n} 秒後重試",
     'region_recovery_refresh': "正在重新整理伺服器清單",
     'region_title': "WARP 出口地區",
@@ -217,6 +269,23 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
   },
   'zh_HK': {
+    'firefox_unavailable': "原生登入暫時無法使用",
+    'firefox_info': "此節點只用於協助 WARP 握手。查看說明不會登入 Mozilla 帳戶、連接代理伺服器或消耗額度。",
+    'firefox_risk':
+        "usque-app 未獲 Mozilla 授權。如你選擇透過 usque-app 使用 Mozilla 服務，須自行承擔帳戶受限、額度消耗及服務中斷等風險。",
+    'firefox_rate': "Mozilla 已限制請求次數，請稍後再試。",
+    'firefox_once': "只用於今次 WARP 握手",
+    'firefox_notice':
+        "Usque 是獨立用戶端。Mozilla 負責驗證帳戶，亦可能限制存取。請在 Mozilla 網頁登入。登入時 WARP 可能尚未啟用，本機網絡可能看見這次連線。Usque 只在記憶體暫存憑證。取消後仍可使用一般 WARP。",
+    'firefox_check':
+        "我明白 usque-app 未獲授權，並願意承擔上述風險。我有權使用此帳戶，並同意今次驗證資格、查詢額度及取得伺服器清單。",
+    'firefox_review':
+        "Fastly 可看見你的公用 IP 和 WARP 端點。嘗試可能耗用限額。握手後仍須以 HTTP/3 直連，實際出口可能與所選地區不同。",
+    'firefox_allow': "我已核對帳戶和伺服器，並同意取得只供今次握手的代理憑證。",
+    'firefox_terms': "服務條款",
+    'firefox_privacy': "私隱聲明",
+    'firefox_quota': "剩餘限額 · {n}",
+    'firefox_stop': "撤回並停止",
     'region_recovery_wait': "直連規則生效 · {n} 秒後重試",
     'region_recovery_refresh': "正在重新整理伺服器列表",
     'region_title': "WARP 出口地區",
@@ -284,6 +353,24 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "進階：固定使用一個輔助節點建立 WARP 連線，不指定國家。只顯示建立連線時節點的實測地區，最終出口可能位於其他地區。",
   },
   'ja': {
+    'firefox_unavailable': "現在、アプリからはログインできません",
+    'firefox_info':
+        "このノードは WARP のハンドシェイク専用です。説明を読むだけでは、ログインもプロキシへの接続も行われず、利用枠も消費しません。",
+    'firefox_risk':
+        "usque-app は Mozilla の許可を得ていません。usque-app 経由で Mozilla のサービスを利用する場合、アカウントの制限、利用枠の消費、サービスの中断などのリスクは利用者が負います。",
+    'firefox_rate': "Mozilla がリクエストを制限しています。後でもう一度お試しください。",
+    'firefox_once': "今回の WARP ハンドシェイクのみ",
+    'firefox_notice':
+        "Usque は独立したクライアントです。Mozilla がアカウントを確認し、利用を制限する場合があります。Mozilla のページでログインしてください。WARP の起動前は接続先がネットワークに見える場合があります。認証情報は一時的にメモリ内だけに保持します。キャンセルしても通常の WARP は使えます。",
+    'firefox_check':
+        "これらのリスクを理解し、引き受けます。このアカウントを使用する権限があり、利用資格と残りの利用枠の確認およびサーバー一覧の取得に同意します。",
+    'firefox_review':
+        "Fastly には公開 IP と WARP エンドポイントが見えます。通信量を消費する場合があります。接続後は HTTP/3 の直接通信が必要です。出口の国が異なることがあります。",
+    'firefox_allow': "今回のハンドシェイクに限りプロキシ認証情報の取得を許可します。",
+    'firefox_terms': "利用規約",
+    'firefox_privacy': "プライバシー",
+    'firefox_quota': "残りの通信量 · {n}",
+    'firefox_stop': "同意を撤回して停止",
     'region_recovery_wait': "DIRECT ルール有効 · {n} 秒後に再試行",
     'region_recovery_refresh': "サーバー一覧を更新中",
     'region_title': "WARP の出口地域",
@@ -357,6 +444,24 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "詳細設定：国を選ばず、特定の一時サーバーで WARP 接続を開きます。表示されるのは接続時に確認したサーバーの地域のみで、最終的な出口は別の地域になる場合があります。",
   },
   'ko': {
+    'firefox_unavailable': "현재 앱에서 로그인할 수 없습니다",
+    'firefox_info':
+        "이 노드는 WARP 핸드셰이크만 지원합니다. 이 안내를 읽어도 로그인하거나 프록시에 연결하거나 할당량을 사용하지 않습니다.",
+    'firefox_risk':
+        "usque-app은 Mozilla의 승인을 받지 않았습니다. usque-app을 통해 Mozilla 서비스를 이용하면 계정 제한, 할당량 소모, 서비스 중단 등의 위험을 본인이 부담합니다.",
+    'firefox_rate': "Mozilla가 요청을 제한하고 있습니다. 나중에 다시 시도하세요.",
+    'firefox_once': "이번 WARP 핸드셰이크에만 사용",
+    'firefox_notice':
+        "Usque는 독립 클라이언트입니다. Mozilla는 계정을 확인하고 접근을 제한할 수 있습니다. Mozilla 페이지에서 로그인하세요. WARP 시작 전에는 네트워크에서 연결을 볼 수 있습니다. 임시 인증 정보는 메모리에만 보관합니다. 취소해도 일반 WARP를 사용할 수 있습니다.",
+    'firefox_check':
+        "이러한 위험을 이해하고 감수합니다. 이 계정을 사용할 권한이 있으며 자격과 잔여 할당량 확인 및 서버 목록 조회에 동의합니다.",
+    'firefox_review':
+        "Fastly에서 공인 IP와 WARP 엔드포인트를 볼 수 있습니다. 데이터 한도가 차감될 수 있습니다. 핸드셰이크 후에는 HTTP/3 직접 연결이 필요합니다. 출구 국가가 다를 수 있습니다.",
+    'firefox_allow': "이번 핸드셰이크에만 프록시 인증 정보 발급을 허용합니다.",
+    'firefox_terms': "이용 약관",
+    'firefox_privacy': "개인정보 처리방침",
+    'firefox_quota': "남은 할당량 · {n}",
+    'firefox_stop': "동의 철회 및 중지",
     'region_recovery_wait': "DIRECT 규칙 적용 중 · {n}초 후 다시 시도",
     'region_recovery_refresh': "서버 목록 업데이트 중",
     'region_title': "WARP 출구 지역",
@@ -429,6 +534,27 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "고급: 국가를 지정하지 않고 특정 임시 서버 하나로 WARP 연결을 엽니다. 연결 시 측정한 서버 위치만 표시되며 최종 출구는 다를 수 있습니다.",
   },
   'es': {
+    'firefox_unavailable':
+        "Inicio de sesión en la aplicación no disponible por ahora",
+    'firefox_info':
+        "Este nodo solo ayuda a establecer la conexión inicial de WARP. Leer este aviso no inicia sesión, no conecta a un proxy ni consume cuota.",
+    'firefox_risk':
+        "Mozilla no ha autorizado a usque-app a usar sus servicios. Si usas los servicios de Mozilla a través de usque-app, asumes el riesgo de restricciones en tu cuenta, consumo de cuota e interrupciones del servicio.",
+    'firefox_rate':
+        "Mozilla está limitando las solicitudes. Inténtalo más tarde.",
+    'firefox_once': "Solo para esta conexión inicial de WARP",
+    'firefox_notice':
+        "Usque es independiente. Mozilla verifica la cuenta y puede restringir el acceso. Inicia sesión en la página de Mozilla. La red puede ver la conexión antes de que se active WARP. Usque guarda las credenciales temporales solo en memoria. Cancelar no afecta al uso normal de WARP.",
+    'firefox_check':
+        "Entiendo y acepto estos riesgos. Tengo permiso para usar esta cuenta y acepto que se comprueben mi acceso y cuota y se obtenga la lista de servidores.",
+    'firefox_review':
+        "Fastly ve tu IP pública y el destino de WARP. El intento puede consumir cuota. Después se necesita una conexión HTTP/3 directa. El país de salida puede variar.",
+    'firefox_allow':
+        "Permito solicitar credenciales de proxy solo para esta conexión inicial.",
+    'firefox_terms': "Condiciones",
+    'firefox_privacy': "Privacidad",
+    'firefox_quota': "Cuota restante · {n}",
+    'firefox_stop': "Retirar el permiso y detener",
     'region_recovery_wait': "Reglas DIRECT activas · Reintento en {n} s",
     'region_recovery_refresh': "Actualizando servidores",
     'region_title': "Región de salida de WARP",
@@ -511,6 +637,26 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avanzado: usa siempre un servidor temporal para abrir WARP, sin elegir país. Solo se muestra la ubicación del servidor durante la conexión; la salida final de WARP puede estar en otro lugar.",
   },
   'pt': {
+    'firefox_unavailable': "Login no aplicativo indisponível no momento",
+    'firefox_info':
+        "Este servidor auxilia apenas na conexão inicial do WARP. Ler este aviso não inicia sessão, não conecta a um proxy nem consome sua cota.",
+    'firefox_risk':
+        "A Mozilla não autorizou o usque-app a usar seus serviços. Se você usar os serviços da Mozilla pelo usque-app, assume o risco de restrições na conta, consumo da cota e interrupção do serviço.",
+    'firefox_rate':
+        "A Mozilla está limitando as solicitações. Tente mais tarde.",
+    'firefox_once': "Só para a negociação inicial do WARP",
+    'firefox_notice':
+        "O Usque é independente. A Mozilla verifica a conta e pode restringir o acesso. Entre na página da Mozilla. A rede pode ver a conexão antes de o WARP iniciar. As credenciais temporárias ficam apenas na memória. Cancelar não afeta o uso normal do WARP.",
+    'firefox_check':
+        "Entendo e aceito esses riscos. Tenho autorização para usar esta conta e aceito a verificação do acesso e da cota e a obtenção da lista de servidores.",
+    'firefox_review':
+        "A Fastly vê seu IP público e o destino do WARP. A tentativa pode consumir a cota. Depois é preciso conectar diretamente por HTTP/3. O país de saída pode variar.",
+    'firefox_allow':
+        "Autorizo credenciais de proxy apenas para esta negociação inicial.",
+    'firefox_terms': "Termos",
+    'firefox_privacy': "Privacidade",
+    'firefox_quota': "Cota restante · {n}",
+    'firefox_stop': "Revogar e parar",
     'region_recovery_wait': "Regras DIRECT ativas · Nova tentativa em {n} s",
     'region_recovery_refresh': "Atualizando servidores",
     'region_title': "Região de saída do WARP",
@@ -594,6 +740,26 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avançado: sempre usa um servidor temporário para abrir o WARP, sem escolher país. Só a localização do servidor na conexão é exibida; a saída final do WARP pode estar em outro lugar.",
   },
   'fr': {
+    'firefox_unavailable':
+        "Connexion au compte indisponible dans l’application pour le moment",
+    'firefox_info':
+        "Ce serveur sert uniquement à établir la connexion initiale de WARP. Lire cet avis ne vous connecte ni au compte ni au proxy et ne consomme pas de quota.",
+    'firefox_risk':
+        "Mozilla n’a pas autorisé usque-app à utiliser ses services. En utilisant les services de Mozilla via usque-app, vous assumez les risques de restriction du compte, de consommation du quota et d’interruption du service.",
+    'firefox_rate': "Mozilla limite les requêtes. Réessayez plus tard.",
+    'firefox_once': "Pour cette négociation WARP uniquement",
+    'firefox_notice':
+        "Usque est indépendant. Mozilla vérifie le compte et peut en limiter l’accès. Connectez-vous sur la page de Mozilla. Le réseau peut voir la connexion avant le démarrage de WARP. Les identifiants temporaires restent en mémoire uniquement. Annuler ne bloque pas WARP.",
+    'firefox_check':
+        "Je comprends et j’accepte ces risques. J’ai le droit d’utiliser ce compte et j’accepte la vérification de mon accès et de mon quota ainsi que la récupération de la liste des serveurs.",
+    'firefox_review':
+        "Fastly voit votre IP publique et la destination WARP. La tentative peut consommer du quota. Une connexion HTTP/3 directe est ensuite nécessaire. Le pays de sortie peut varier.",
+    'firefox_allow':
+        "J’autorise un jeton de proxy pour cette négociation uniquement.",
+    'firefox_terms': "Conditions",
+    'firefox_privacy': "Confidentialité",
+    'firefox_quota': "Quota restant · {n}",
+    'firefox_stop': "Révoquer et arrêter",
     'region_recovery_wait': "Règles DIRECT actives · Nouvel essai dans {n} s",
     'region_recovery_refresh': "Actualisation des serveurs",
     'region_title': "Région de sortie WARP",
@@ -677,6 +843,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avancé : utilise toujours un serveur temporaire pour ouvrir WARP, sans choisir de pays. Seule la position du serveur à la connexion est affichée ; la sortie WARP finale peut se trouver ailleurs.",
   },
   'nl': {
+    'firefox_unavailable': "Aanmelden in de app is tijdelijk niet beschikbaar",
+    'firefox_info':
+        "Deze server helpt alleen bij het opzetten van de WARP-verbinding. Als je dit bericht leest, meld je je niet aan, maak je geen verbinding met een proxy en verbruik je geen tegoed.",
+    'firefox_risk':
+        "Mozilla heeft usque-app geen toestemming gegeven om zijn diensten te gebruiken. Gebruik van Mozilla-diensten via usque-app is op eigen risico. Je account kan worden beperkt, je tegoed kan afnemen en de dienst kan uitvallen.",
+    'firefox_rate':
+        "Mozilla beperkt het aantal verzoeken. Probeer het later opnieuw.",
+    'firefox_once': "Alleen voor deze WARP-handshake",
+    'firefox_notice':
+        "Usque is onafhankelijk. Mozilla controleert het account en kan de toegang beperken. Meld aan op de pagina van Mozilla. Het netwerk kan de verbinding zien voordat WARP start. Tijdelijke inloggegevens blijven alleen in het geheugen. Annuleren heeft geen invloed op normaal WARP-gebruik.",
+    'firefox_check':
+        "Ik begrijp en aanvaard deze risico’s. Ik mag dit account gebruiken en geef toestemming om mijn toegang en tegoed te controleren en de serverlijst op te halen.",
+    'firefox_review':
+        "Fastly ziet je openbare IP en het WARP-eindpunt. De poging kan je tegoed verbruiken. Daarna is direct HTTP/3 nodig. Het land van de uitgang kan afwijken.",
+    'firefox_allow': "Vraag alleen voor deze handshake een proxytoken aan.",
+    'firefox_terms': "Voorwaarden",
+    'firefox_privacy': "Privacyverklaring",
+    'firefox_quota': "Resterend tegoed · {n}",
+    'firefox_stop': "Intrekken en stoppen",
     'region_recovery_wait': "DIRECT-regels actief · Opnieuw over {n} s",
     'region_recovery_refresh': "Servers vernieuwen",
     'region_title': "WARP-uitgangsregio",
@@ -762,6 +947,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Geavanceerd: gebruikt altijd één tijdelijke server om WARP te openen, zonder land te kiezen. Alleen de locatie van de server bij het verbinden wordt getoond; de uiteindelijke WARP-uitgang kan elders liggen.",
   },
   'tr': {
+    'firefox_unavailable':
+        "Uygulamada oturum açma geçici olarak kullanılamıyor",
+    'firefox_info':
+        "Bu sunucu sadece ilk WARP bağlantısına yardımcı olur. Bu açıklamayı okumak oturum açmaz, proxy bağlantısı kurmaz ve kota tüketmez.",
+    'firefox_risk':
+        "Mozilla, usque-app’e hizmetlerini kullanma yetkisi vermemiştir. Mozilla hizmetlerini usque-app üzerinden kullanırsanız hesap kısıtlaması, kota tüketimi ve hizmet kesintisi gibi riskleri üstlenirsiniz.",
+    'firefox_rate': "Mozilla istekleri sınırlıyor. Daha sonra tekrar deneyin.",
+    'firefox_once': "Yalnızca bu WARP el sıkışması için",
+    'firefox_notice':
+        "Usque bağımsızdır. Mozilla hesabı doğrular ve erişimi sınırlayabilir. Mozilla sayfasında oturum açın. WARP başlamadan önce ağınız bağlantıyı görebilir. Geçici kimlik bilgileri yalnızca bellekte tutulur. İptal etmek normal WARP kullanımını etkilemez.",
+    'firefox_check':
+        "Bu riskleri anlıyor ve kabul ediyorum. Hesabı kullanma yetkim var. Uygunluğun ve kotanın denetlenmesine ve sunucu listesinin alınmasına izin veriyorum.",
+    'firefox_review':
+        "Fastly genel IP adresinizi ve WARP uç noktasını görür. Deneme kota harcayabilir. Sonrasında doğrudan HTTP/3 bağlantısı gerekir. Çıkış ülkesi farklı olabilir.",
+    'firefox_allow': "Yalnızca bu el sıkışması için vekil sunucu izni alınsın.",
+    'firefox_terms': "Koşullar",
+    'firefox_privacy': "Gizlilik",
+    'firefox_quota': "Kalan kota · {n}",
+    'firefox_stop': "İzni geri çek ve durdur",
     'region_recovery_wait':
         "DIRECT kuralları etkin · {n} sn sonra yeniden denenecek",
     'region_recovery_refresh': "Sunucular yenileniyor",
@@ -846,6 +1050,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Gelişmiş: Ülke seçmeden WARP'ı açmak için her zaman tek bir geçici sunucu kullanır. Yalnızca bağlantı sırasındaki sunucu konumu gösterilir; son WARP çıkışı başka yerde olabilir.",
   },
   'ru': {
+    'firefox_unavailable': "Вход через приложение временно недоступен",
+    'firefox_info':
+        "Этот узел нужен только для установки соединения WARP. При просмотре уведомления вход в аккаунт и подключение к прокси не выполняются, квота не расходуется.",
+    'firefox_risk':
+        "Mozilla не давала usque-app разрешения на использование своих сервисов. Вы пользуетесь сервисами Mozilla через usque-app на свой риск. Возможны ограничения аккаунта, расход квоты и перебои в работе сервиса.",
+    'firefox_rate': "Mozilla ограничивает частоту запросов. Попробуйте позже.",
+    'firefox_once': "Только для этого рукопожатия WARP",
+    'firefox_notice':
+        "Usque — независимый клиент. Mozilla проверяет аккаунт и может ограничить доступ. Вход проходит на странице Mozilla. До запуска WARP сеть может видеть подключение. Временные данные доступа остаются только в памяти. Отмена не мешает обычной работе WARP.",
+    'firefox_check':
+        "Я понимаю и принимаю эти риски. У меня есть право использовать аккаунт. Разрешаю проверить доступ и остаток квоты и получить список серверов.",
+    'firefox_review':
+        "Fastly видит ваш публичный IP и адрес узла WARP. Попытка может израсходовать часть квоты. Затем нужен прямой доступ по HTTP/3. Страна выхода может отличаться.",
+    'firefox_allow':
+        "Разрешаю запросить доступ к прокси только для этого рукопожатия.",
+    'firefox_terms': "Условия",
+    'firefox_privacy': "Конфиденциальность",
+    'firefox_quota': "Остаток квоты · {n}",
+    'firefox_stop': "Отозвать и остановить",
     'region_recovery_wait': "Правила DIRECT действуют · Повтор через {n} с",
     'region_recovery_refresh': "Обновление списка серверов",
     'region_title': "Регион выхода WARP",
@@ -929,6 +1152,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Расширенно: всегда использует один временный сервер для открытия WARP, без выбора страны. Показывается только местоположение сервера при подключении; итоговый выход WARP может быть в другом месте.",
   },
   'de': {
+    'firefox_unavailable':
+        "Die Anmeldung in der App ist derzeit nicht verfügbar",
+    'firefox_info':
+        "Dieser Server hilft nur beim Aufbau der WARP-Verbindung. Das Lesen dieses Hinweises meldet dich nicht an, stellt keine Proxyverbindung her und verbraucht kein Kontingent.",
+    'firefox_risk':
+        "Mozilla hat usque-app keine Genehmigung zur Nutzung seiner Dienste erteilt. Die Nutzung der Mozilla-Dienste über usque-app erfolgt auf eigenes Risiko. Dein Konto kann eingeschränkt, dein Kontingent verbraucht und der Dienst unterbrochen werden.",
+    'firefox_rate': "Mozilla begrenzt die Anfragen. Versuche es später erneut.",
+    'firefox_once': "Nur für diesen WARP-Handshake",
+    'firefox_notice':
+        "Usque ist unabhängig. Mozilla prüft das Konto und kann den Zugriff einschränken. Melde dich bei Mozilla an. Das Netzwerk kann die Verbindung vor dem Start von WARP sehen. Temporäre Zugangsdaten bleiben nur im Arbeitsspeicher. Abbrechen hat keine Auswirkungen auf normales WARP.",
+    'firefox_check':
+        "Ich verstehe und akzeptiere diese Risiken. Ich darf das Konto nutzen und stimme der Prüfung von Zugriff und Kontingent sowie dem Abruf der Serverliste zu.",
+    'firefox_review':
+        "Fastly sieht deine öffentliche IP und den WARP-Endpunkt. Der Versuch kann Datenvolumen verbrauchen. Danach ist eine direkte HTTP/3-Verbindung nötig. Das Ausgangsland kann abweichen.",
+    'firefox_allow': "Proxyzugriff nur für diesen Handshake anfordern.",
+    'firefox_terms': "Bedingungen",
+    'firefox_privacy': "Datenschutz",
+    'firefox_quota': "Verbleibendes Volumen · {n}",
+    'firefox_stop': "Widerrufen und stoppen",
     'region_recovery_wait': "DIRECT-Regeln aktiv · Neuer Versuch in {n} s",
     'region_recovery_refresh': "Serverliste wird aktualisiert",
     'region_title': "WARP-Ausgangsregion",
@@ -1013,6 +1255,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Erweitert: Öffnet WARP immer über einen bestimmten temporären Server, ohne Land. Angezeigt wird nur der Standort des Servers beim Verbindungsaufbau; der endgültige WARP-Ausgang kann woanders liegen.",
   },
   'fa': {
+    'firefox_unavailable': "ورود از داخل برنامه فعلاً در دسترس نیست",
+    'firefox_info':
+        "این گره فقط به برقراری اتصال اولیهٔ WARP کمک می‌کند. خواندن این پیام باعث ورود به حساب، اتصال به پروکسی یا مصرف سهمیه نمی‌شود.",
+    'firefox_risk':
+        "برنامهٔ usque-app از Mozilla مجوز نگرفته است. اگر از طریق usque-app از خدمات Mozilla استفاده کنید، خطر محدود شدن حساب، مصرف سهمیه و قطع سرویس را خودتان می‌پذیرید.",
+    'firefox_rate':
+        "Mozilla تعداد درخواست‌ها را محدود کرده است. بعداً دوباره تلاش کنید.",
+    'firefox_once': "فقط برای همین دست‌دهی WARP",
+    'firefox_notice':
+        "Usque مستقل است. Mozilla حساب را بررسی می‌کند و ممکن است دسترسی را محدود کند. در صفحهٔ Mozilla وارد شوید. شبکه ممکن است پیش از شروع WARP اتصال را ببیند. اطلاعات موقت ورود فقط در حافظه می‌ماند. لغو اثری بر WARP عادی ندارد.",
+    'firefox_check':
+        "این خطرها را درک می‌کنم و می‌پذیرم. اجازهٔ استفاده از این حساب را دارم و با بررسی دسترسی و سهمیه و دریافت فهرست سرورها موافقم.",
+    'firefox_review':
+        "Fastly نشانی IP عمومی و مقصد WARP را می‌بیند. این تلاش ممکن است از سهمیه کم کند. سپس اتصال مستقیم HTTP/3 لازم است. کشور خروجی ممکن است متفاوت باشد.",
+    'firefox_allow': "درخواست مجوز پراکسی را فقط برای همین دست‌دهی می‌پذیرم.",
+    'firefox_terms': "شرایط استفاده",
+    'firefox_privacy': "حریم خصوصی",
+    'firefox_quota': "سهمیهٔ باقی‌مانده · {n}",
+    'firefox_stop': "لغو مجوز و توقف",
     'region_recovery_wait': "قوانین DIRECT فعال است · تلاش مجدد تا {n} ثانیه",
     'region_recovery_refresh': "در حال تازه‌سازی سرورها",
     'region_title': "منطقه خروجی WARP",
@@ -1096,6 +1357,24 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "پیشرفته: بدون انتخاب کشور، همیشه از یک سرور موقت برای باز کردن WARP استفاده می‌کند. فقط مکان سرور در زمان اتصال نمایش داده می‌شود؛ خروجی نهایی WARP ممکن است جای دیگری باشد.",
   },
   'ar': {
+    'firefox_unavailable': "تسجيل الدخول من التطبيق غير متاح مؤقتًا",
+    'firefox_info':
+        "تساعد هذه العقدة في إنشاء اتصال WARP الأولي فقط. لا تؤدي قراءة هذا الإشعار إلى تسجيل الدخول أو الاتصال بخادم وكيل أو استهلاك الحصة.",
+    'firefox_risk':
+        "لم تمنح Mozilla تطبيق usque-app إذنًا لاستخدام خدماتها. إذا استخدمت خدمات Mozilla عبر usque-app فإنك تتحمل مخاطر تقييد حسابك واستهلاك حصتك وانقطاع الخدمة.",
+    'firefox_rate': "تحدّ Mozilla من عدد الطلبات. حاول لاحقًا.",
+    'firefox_once': "لمصافحة WARP هذه فقط",
+    'firefox_notice':
+        "Usque تطبيق مستقل. تتحقق Mozilla من الحساب وقد تقيّد الوصول. سجّل دخولك في صفحة Mozilla. قد ترى الشبكة الاتصال قبل بدء WARP. تبقى بيانات الاعتماد المؤقتة في الذاكرة فقط. لا يؤثر الإلغاء على استخدام WARP العادي.",
+    'firefox_check':
+        "أفهم هذه المخاطر وأقبلها. لدي إذن باستخدام الحساب وأوافق على التحقق من الأهلية والحصة وجلب قائمة الخوادم.",
+    'firefox_review':
+        "ترى Fastly عنوان IP العام ونقطة اتصال WARP. قد تستهلك المحاولة جزءًا من الحصة. يلزم بعدها اتصال HTTP/3 مباشر. قد يختلف بلد الخروج.",
+    'firefox_allow': "أسمح بطلب إذن الوكيل لهذه المصافحة فقط.",
+    'firefox_terms': "الشروط",
+    'firefox_privacy': "الخصوصية",
+    'firefox_quota': "الحصة المتبقية · {n}",
+    'firefox_stop': "سحب الإذن والتوقف",
     'region_recovery_wait': "قواعد DIRECT سارية · إعادة المحاولة بعد {n} ث",
     'region_recovery_refresh': "جارٍ تحديث الخوادم",
     'region_title': "منطقة خروج WARP",
@@ -1177,6 +1456,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'متقدم: يستخدم دائمًا خادمًا مؤقتًا واحدًا لفتح WARP دون اختيار بلد. يُعرض موقع الخادم عند الاتصال فقط، وقد يكون مخرج WARP النهائي في مكان آخر.',
   },
   'id': {
+    'firefox_unavailable': "Login di aplikasi untuk sementara tidak tersedia",
+    'firefox_info':
+        "Server ini hanya membantu membuat koneksi awal WARP. Membaca pemberitahuan ini tidak membuat Anda masuk, terhubung ke proksi, atau memakai kuota.",
+    'firefox_risk':
+        "Mozilla belum memberikan izin kepada usque-app untuk menggunakan layanannya. Jika memakai layanan Mozilla melalui usque-app, Anda menanggung sendiri risiko pembatasan akun, pemakaian kuota, dan gangguan layanan.",
+    'firefox_rate': "Mozilla membatasi permintaan. Coba lagi nanti.",
+    'firefox_once': "Hanya untuk jabat tangan WARP ini",
+    'firefox_notice':
+        "Usque bersifat independen. Mozilla memverifikasi akun dan dapat membatasi akses. Masuk di halaman Mozilla. Jaringan dapat melihat koneksi sebelum WARP aktif. Kredensial sementara hanya disimpan di memori. Pembatalan tidak memengaruhi WARP biasa.",
+    'firefox_check':
+        "Saya memahami dan menerima risiko ini. Saya berhak memakai akun ini dan setuju untuk memeriksa akses serta kuota dan mengambil daftar server.",
+    'firefox_review':
+        "Fastly melihat IP publik dan titik akhir WARP Anda. Percobaan dapat memakai kuota. Selanjutnya perlu koneksi HTTP/3 langsung. Negara keluar bisa berbeda.",
+    'firefox_allow':
+        "Izinkan permintaan kredensial proksi hanya untuk jabat tangan ini.",
+    'firefox_terms': "Ketentuan",
+    'firefox_privacy': "Privasi",
+    'firefox_quota': "Sisa kuota · {n}",
+    'firefox_stop': "Cabut izin dan hentikan",
     'region_recovery_wait': "Aturan DIRECT aktif · Coba lagi dalam {n} dtk",
     'region_recovery_refresh': "Memperbarui server",
     'region_title': "Wilayah keluar WARP",
@@ -1262,6 +1560,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'Lanjutan: selalu memakai satu server sementara untuk membuka WARP, tanpa memilih negara. Hanya lokasi server saat terhubung yang ditampilkan; pintu keluar WARP akhir bisa berada di tempat lain.',
   },
   'it': {
+    'firefox_unavailable': "Accesso dall’app temporaneamente non disponibile",
+    'firefox_info':
+        "Questo server aiuta solo a stabilire la connessione iniziale a WARP. Leggere questo avviso non comporta accesso all’account, connessione a un proxy o consumo della quota.",
+    'firefox_risk':
+        "Mozilla non ha autorizzato usque-app a usare i suoi servizi. Se usi i servizi di Mozilla tramite usque-app, ti assumi i rischi di restrizioni sull’account, consumo della quota e interruzioni del servizio.",
+    'firefox_rate': "Mozilla sta limitando le richieste. Riprova più tardi.",
+    'firefox_once': "Solo per questo handshake WARP",
+    'firefox_notice':
+        "Usque è indipendente. Mozilla verifica l’account e può limitare l’accesso. Accedi sulla pagina di Mozilla. La rete può vedere la connessione prima dell’avvio di WARP. Le credenziali temporanee restano solo in memoria. Annullare non impedisce di usare WARP normalmente.",
+    'firefox_check':
+        "Comprendo e accetto questi rischi. Posso usare questo account e acconsento alla verifica dell’accesso e della quota e al recupero dell’elenco dei server.",
+    'firefox_review':
+        "Fastly vede il tuo IP pubblico e l’endpoint WARP. Il tentativo può consumare la quota. Poi serve una connessione diretta HTTP/3. Il paese di uscita può variare.",
+    'firefox_allow':
+        "Autorizzo la richiesta di credenziali proxy solo per questo handshake.",
+    'firefox_terms': "Condizioni",
+    'firefox_privacy': "Informativa sulla privacy",
+    'firefox_quota': "Quota residua · {n}",
+    'firefox_stop': "Revoca e interrompi",
     'region_recovery_wait': "Regole DIRECT attive · Riprova tra {n} s",
     'region_recovery_refresh': "Aggiornamento server",
     'region_title': "Area di uscita WARP",
@@ -1346,6 +1663,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Avanzato: usa sempre un server temporaneo per aprire WARP, senza scegliere un paese. Viene mostrata solo la posizione del server durante la connessione; l’uscita WARP finale può trovarsi altrove.",
   },
   'pl': {
+    'firefox_unavailable': "Logowanie w aplikacji jest tymczasowo niedostępne",
+    'firefox_info':
+        "Ten serwer pomaga jedynie w nawiązaniu połączenia WARP. Wyświetlenie tej informacji nie powoduje logowania, połączenia z serwerem proxy ani zużycia limitu.",
+    'firefox_risk':
+        "Mozilla nie udzieliła usque-app zgody na korzystanie ze swoich usług. Korzystasz z usług Mozilli przez usque-app na własne ryzyko. Możliwe są ograniczenia konta, zużycie limitu i przerwy w działaniu usługi.",
+    'firefox_rate': "Mozilla ogranicza liczbę żądań. Spróbuj ponownie później.",
+    'firefox_once': "Tylko do tego uzgodnienia WARP",
+    'firefox_notice':
+        "Usque jest niezależnym klientem. Mozilla sprawdza konto i może ograniczyć dostęp. Zaloguj się na stronie Mozilli. Sieć może zobaczyć połączenie przed uruchomieniem WARP. Tymczasowe dane dostępu pozostają tylko w pamięci. Anulowanie nie wpływa na zwykłe działanie WARP.",
+    'firefox_check':
+        "Rozumiem i akceptuję te zagrożenia. Mam prawo używać konta i zgadzam się na sprawdzenie dostępu i pozostałego limitu oraz pobranie listy serwerów.",
+    'firefox_review':
+        "Fastly widzi publiczny adres IP i punkt końcowy WARP. Próba może zużyć część limitu. Potem wymagane jest bezpośrednie połączenie HTTP/3. Kraj wyjścia może być inny.",
+    'firefox_allow':
+        "Zezwalam na uzyskanie dostępu do proxy tylko na czas tego uzgodnienia.",
+    'firefox_terms': "Warunki",
+    'firefox_privacy': "Prywatność",
+    'firefox_quota': "Pozostały limit · {n}",
+    'firefox_stop': "Wycofaj zgodę i zatrzymaj",
     'region_recovery_wait': "Reguły DIRECT są aktywne · Ponowienie za {n} s",
     'region_recovery_refresh': "Odświeżanie serwerów",
     'region_title': "Region wyjścia WARP",
@@ -1429,6 +1765,24 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Zaawansowane: zawsze używa jednego serwera tymczasowego do otwarcia WARP, bez wyboru kraju. Widać tylko lokalizację serwera przy łączeniu; końcowe wyjście WARP może być gdzie indziej.",
   },
   'th': {
+    'firefox_unavailable': "ขณะนี้ยังเข้าสู่ระบบในแอปไม่ได้",
+    'firefox_info':
+        "เซิร์ฟเวอร์นี้ใช้ช่วยเริ่มการเชื่อมต่อ WARP เท่านั้น การอ่านประกาศนี้จะไม่เข้าสู่ระบบ ไม่เชื่อมต่อพร็อกซี และไม่ใช้โควตา",
+    'firefox_risk':
+        "usque-app ไม่ได้รับอนุญาตจาก Mozilla หากเลือกใช้บริการของ Mozilla ผ่าน usque-app คุณต้องรับความเสี่ยงเอง ทั้งการถูกจำกัดบัญชี การใช้โควตา และบริการหยุดชะงัก",
+    'firefox_rate': "Mozilla จำกัดจำนวนคำขอ โปรดลองอีกครั้งภายหลัง",
+    'firefox_once': "ใช้เฉพาะการจับมือ WARP ครั้งนี้",
+    'firefox_notice':
+        "Usque เป็นไคลเอนต์อิสระ Mozilla ตรวจสอบบัญชีและอาจจำกัดสิทธิ์ โปรดเข้าสู่ระบบในหน้า Mozilla เครือข่ายอาจเห็นการเชื่อมต่อก่อน WARP เริ่มทำงาน ข้อมูลยืนยันตัวตนชั่วคราวจะอยู่ในหน่วยความจำเท่านั้น การยกเลิกไม่กระทบการใช้งาน WARP ปกติ",
+    'firefox_check':
+        "ฉันเข้าใจและยอมรับความเสี่ยงเหล่านี้ ฉันมีสิทธิ์ใช้บัญชีนี้และยินยอมให้ตรวจสอบสิทธิ์และโควตาที่เหลือ รวมทั้งดึงรายชื่อเซิร์ฟเวอร์",
+    'firefox_review':
+        "Fastly เห็น IP สาธารณะและปลายทาง WARP การลองเชื่อมต่ออาจใช้โควตา หลังจากนั้นต้องเชื่อมต่อ HTTP/3 โดยตรง ประเทศทางออกอาจแตกต่างกัน",
+    'firefox_allow': "อนุญาตให้ขอสิทธิ์พร็อกซีสำหรับการจับมือครั้งนี้เท่านั้น",
+    'firefox_terms': "ข้อกำหนด",
+    'firefox_privacy': "ความเป็นส่วนตัว",
+    'firefox_quota': "โควตาคงเหลือ · {n}",
+    'firefox_stop': "ถอนความยินยอมและหยุด",
     'region_recovery_wait': "ใช้กฎ DIRECT อยู่ · ลองใหม่ใน {n} วินาที",
     'region_recovery_refresh': "กำลังรีเฟรชรายชื่อเซิร์ฟเวอร์",
     'region_title': 'ภูมิภาคทางออกของ WARP',
@@ -1511,6 +1865,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         'ขั้นสูง: ใช้เซิร์ฟเวอร์ชั่วคราวเครื่องเดียวเปิด WARP เสมอโดยไม่เลือกประเทศ แสดงเฉพาะตำแหน่งเซิร์ฟเวอร์ขณะเชื่อมต่อ ทางออก WARP สุดท้ายอาจอยู่ที่อื่น',
   },
   'uk': {
+    'firefox_unavailable': "Вхід через застосунок тимчасово недоступний",
+    'firefox_info':
+        "Цей вузол допомагає лише встановити з’єднання WARP. Перегляд повідомлення не виконує вхід до облікового запису, не підключає до проксі й не витрачає квоту.",
+    'firefox_risk':
+        "Mozilla не надавала usque-app дозволу на використання своїх сервісів. Ви користуєтеся сервісами Mozilla через usque-app на власний ризик. Можливі обмеження облікового запису, витрати квоти й перебої в роботі сервісу.",
+    'firefox_rate': "Mozilla обмежує частоту запитів. Спробуйте пізніше.",
+    'firefox_once': "Лише для цього рукостискання WARP",
+    'firefox_notice':
+        "Usque — незалежний клієнт. Mozilla перевіряє обліковий запис і може обмежити доступ. Увійдіть на сторінці Mozilla. До запуску WARP мережа може бачити з’єднання. Тимчасові дані доступу залишаються лише в пам’яті. Скасування не заважає звичайній роботі WARP.",
+    'firefox_check':
+        "Я розумію та приймаю ці ризики. Маю право користуватися цим обліковим записом і дозволяю перевірити доступ і залишок квоти та отримати список серверів.",
+    'firefox_review':
+        "Fastly бачить вашу публічну IP-адресу й кінцеву точку WARP. Спроба може витратити частину квоти. Далі потрібне пряме з’єднання HTTP/3. Країна виходу може відрізнятися.",
+    'firefox_allow':
+        "Дозволяю запит доступу до проксі лише для цього рукостискання.",
+    'firefox_terms': "Умови",
+    'firefox_privacy': "Приватність",
+    'firefox_quota': "Залишок квоти · {n}",
+    'firefox_stop': "Відкликати та зупинити",
     'region_recovery_wait': "Правила DIRECT діють · Повтор через {n} с",
     'region_recovery_refresh': "Оновлення списку серверів",
     'region_title': "Регіон виходу WARP",
@@ -1594,6 +1967,25 @@ const kExitRegionCatalogs = <String, Map<String, String>>{
         "Розширено: завжди використовує один тимчасовий сервер для відкриття WARP, без вибору країни. Показується лише розташування сервера під час підключення; остаточний вихід WARP може бути деінде.",
   },
   'vi': {
+    'firefox_unavailable': "Tạm thời không thể đăng nhập trong ứng dụng",
+    'firefox_info':
+        "Máy chủ này chỉ hỗ trợ thiết lập kết nối WARP ban đầu. Việc xem thông báo này không đăng nhập, kết nối với proxy hay tiêu hao hạn mức.",
+    'firefox_risk':
+        "Mozilla chưa cho phép usque-app sử dụng dịch vụ của mình. Nếu dùng dịch vụ Mozilla qua usque-app, bạn tự chịu rủi ro về việc tài khoản bị hạn chế, tiêu hao hạn mức và gián đoạn dịch vụ.",
+    'firefox_rate': "Mozilla đang giới hạn số yêu cầu. Hãy thử lại sau.",
+    'firefox_once': "Chỉ dùng cho lần bắt tay WARP này",
+    'firefox_notice':
+        "Usque là ứng dụng độc lập. Mozilla xác minh tài khoản và có thể hạn chế quyền truy cập. Hãy đăng nhập trên trang Mozilla. Mạng có thể thấy kết nối trước khi WARP khởi động. Thông tin xác thực tạm thời chỉ nằm trong bộ nhớ. Hủy không ảnh hưởng đến WARP thông thường.",
+    'firefox_check':
+        "Tôi hiểu và chấp nhận các rủi ro này. Tôi có quyền dùng tài khoản này và đồng ý cho phép kiểm tra quyền truy cập, hạn mức và lấy danh sách máy chủ.",
+    'firefox_review':
+        "Fastly thấy IP công khai và điểm cuối WARP. Lần thử có thể tiêu tốn hạn mức. Sau đó cần kết nối HTTP/3 trực tiếp. Quốc gia đầu ra có thể khác.",
+    'firefox_allow':
+        "Chỉ cho phép yêu cầu thông tin xác thực proxy cho lần bắt tay này.",
+    'firefox_terms': "Điều khoản",
+    'firefox_privacy': "Quyền riêng tư",
+    'firefox_quota': "Hạn mức còn lại · {n}",
+    'firefox_stop': "Rút lại và dừng",
     'region_recovery_wait': "Áp dụng quy tắc DIRECT · Thử lại sau {n} giây",
     'region_recovery_refresh': "Đang làm mới danh sách máy chủ",
     'region_title': 'Khu vực lối ra WARP',

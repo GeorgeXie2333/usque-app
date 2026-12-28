@@ -161,10 +161,14 @@ impl ExitCheck {
 }
 
 impl RegionRoute {
+    pub(crate) fn is_firefox(&self) -> bool {
+        matches!(self, Self::Relay(setup) if setup.firefox().is_some())
+    }
+
     pub(crate) fn check(&self) -> Option<&ExitCheck> {
         match self {
             Self::Selection(selection) => Some(&selection.check),
-            Self::Relay(_) => None,
+            Self::Relay(setup) => setup.firefox().map(|once| &once.check),
         }
     }
 }
@@ -178,15 +182,15 @@ pub(crate) async fn watch(
     telemetry: ConnectionTelemetry,
     cancel: CancellationToken,
 ) {
-    let RegionRoute::Selection(selection) = route.as_ref() else {
+    let Some(check) = route.check() else {
         return;
     };
-    let mut carriers = selection.check.carrier.subscribe();
+    let mut carriers = check.carrier.subscribe();
     loop {
         let carrier = *carriers.borrow_and_update();
         let lookup = async {
             if carrier > 0 {
-                look_up(selection, &network, ipv4, &telemetry, carrier, &cancel).await;
+                look_up(&route, &network, ipv4, &telemetry, carrier, &cancel).await;
             }
             // Nothing is left to do for this carrier.
             std::future::pending::<()>().await;
@@ -201,13 +205,20 @@ pub(crate) async fn watch(
 }
 
 async fn look_up(
-    selection: &RegionSelection,
+    route: &RegionRoute,
     network: &InternalNetwork,
     ipv4: bool,
     telemetry: &ConnectionTelemetry,
     carrier: u64,
     cancel: &CancellationToken,
 ) {
+    let Some(check) = route.check() else {
+        return;
+    };
+    let target = match route {
+        RegionRoute::Selection(selection) => selection.settings.target_country(),
+        RegionRoute::Relay(_) => None,
+    };
     for pause in LOOKUPS {
         tokio::time::sleep(pause).await;
         if network.wait_until_ready().await.is_err() {
@@ -225,16 +236,16 @@ async fn look_up(
         let Some(country) = warp_exit(&answer, family) else {
             continue;
         };
-        match (selection.settings.target_country(), country) {
+        match (target, country) {
             (Some(target), Some(country)) if country != target => {
                 tracing::info!("WARP exit region differs from the chosen one; trying another way");
-                selection.check.reject(carrier);
+                check.reject(carrier);
                 return;
             }
             // Cloudflare does not know this address. Ask again before giving up.
             (Some(_), None) => continue,
             (_, country) => {
-                selection.check.verify();
+                check.verify();
                 telemetry.set_region_exit(country);
                 return;
             }

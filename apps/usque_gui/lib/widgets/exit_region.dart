@@ -52,6 +52,7 @@ String regionSourceLabel(String kind) => switch (kind) {
   'openvpn' => 'OpenVPN',
   'wireguard' => 'WireGuard',
   'socks5' => 'SOCKS5',
+  'firefox' => 'Firefox IP Protection',
   _ => kind,
 };
 

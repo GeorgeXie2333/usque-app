@@ -17,6 +17,7 @@ type AllowsPeer = Box<dyn Fn(std::net::IpAddr) -> bool + Send + Sync>;
 pub(crate) enum Helper {
     Tunnel(Box<InternalNetwork>, Option<AllowsPeer>),
     Socks(Arc<ProxyDialer>),
+    Firefox(Box<firefox::OneShot>),
 }
 
 impl Helper {
@@ -48,6 +49,13 @@ struct ManualObservation {
 }
 
 impl Setup {
+    pub(super) fn firefox(&self) -> Option<&firefox::OneShot> {
+        match &self.helper {
+            Helper::Firefox(once) => Some(once),
+            _ => None,
+        }
+    }
+
     pub(super) fn new(helper: Helper, manual: bool) -> Self {
         Self {
             helper,
@@ -82,6 +90,9 @@ impl Setup {
     }
 
     pub(crate) fn permits(&self, peer: SocketAddr) -> bool {
+        if let Some(once) = self.firefox() {
+            return once.peer == peer;
+        }
         let Helper::Tunnel(network, allowed) = &self.helper else {
             return true;
         };
@@ -106,12 +117,13 @@ impl Setup {
     ) -> Result<Arc<Relay>, TransportError> {
         let deadline = Instant::now() + Duration::from_secs(8);
         let work = async {
-            let (udp, control) = match &self.helper {
+            let channel = match &self.helper {
+                Helper::Firefox(once) => Channel::ConnectUdp(once.take(peer)?),
                 Helper::Tunnel(net, _) => {
                     if !self.permits(peer) {
                         return Err(DialError::InvalidTarget);
                     }
-                    (net.bind_protocol_udp(peer, cancel).await?, None)
+                    Channel::Udp(net.bind_protocol_udp(peer, cancel).await?, None)
                 }
                 Helper::Socks(proxy) => {
                     let (mut control, server) = proxy.control_server(deadline, cancel).await?;
@@ -123,12 +135,12 @@ impl Setup {
                         super::direct::relay_address(&proxy.network, server, &host, port, cancel)
                             .await?;
                     let udp = proxy.network.bind_protocol_udp(address, cancel).await?;
-                    (udp, Some(Mutex::new(control)))
+                    Channel::Udp(udp, Some(Mutex::new(control)))
                 }
             };
             Ok::<_, DialError>(Arc::new(Relay {
                 peer,
-                channel: RwLock::new(Some(Channel { udp, control })),
+                channel: RwLock::new(Some(channel)),
                 observation: self.observation.clone(),
                 switching: CancellationToken::new(),
                 switched: CancellationToken::new(),
@@ -143,14 +155,18 @@ impl Setup {
     }
 }
 
-struct Channel {
-    udp: InternalUdp,
-    control: Option<Mutex<TcpStream>>,
+enum Channel {
+    Udp(InternalUdp, Option<Mutex<TcpStream>>),
+    ConnectUdp(Box<firefox::ConnectUdp>),
 }
 
 impl Channel {
     async fn send(&self, peer: SocketAddr, payload: &[u8]) -> Result<(), DialError> {
-        let packet = if self.control.is_some() {
+        let (udp, control) = match self {
+            Self::ConnectUdp(stream) => return stream.send(payload).await,
+            Self::Udp(udp, control) => (udp, control),
+        };
+        let packet = if control.is_some() {
             crate::proxy_udp::encode_datagram(
                 &TcpTarget::address(peer),
                 payload,
@@ -160,19 +176,21 @@ impl Channel {
         } else {
             Bytes::copy_from_slice(payload)
         };
-        self.udp.send_owned(packet).await
+        udp.send_owned(packet).await
     }
 
     async fn receive(&self, peer: SocketAddr) -> Result<Bytes, DialError> {
-        let Some(control) = &self.control else {
-            return self.udp.recv().await;
+        let (udp, control) = match self {
+            Self::ConnectUdp(stream) => return stream.receive().await,
+            Self::Udp(udp, None) => return udp.recv().await,
+            Self::Udp(udp, Some(control)) => (udp, control),
         };
         let mut control = control.lock().await;
         loop {
             let data = tokio::select! {
                 biased;
                 _ = control.read_u8() => return Err(DialError::Closed),
-                result = self.udp.recv() => result?,
+                result = udp.recv() => result?,
             };
             let (source, data) = crate::proxy_udp::decode(data)?;
             if source.socket_address() == Some(peer) {
@@ -211,8 +229,10 @@ impl Relay {
         }
         self.switching.cancel();
         let mut guard = self.channel.write().await;
-        if let Some(mut old) = guard.take() {
-            old.udp.shutdown().await;
+        match guard.take() {
+            Some(Channel::Udp(mut udp, _control)) => udp.shutdown().await,
+            Some(Channel::ConnectUdp(stream)) => stream.close().await,
+            None => {}
         }
         self.switched.cancel();
         Ok(())

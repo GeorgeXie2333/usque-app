@@ -13,6 +13,7 @@ import '../models/app_models.dart';
 import '../models/endpoint_subscriptions.dart';
 import '../models/scenarios.dart';
 import '../services/engine_client.dart';
+import '../services/firefox_region_client.dart';
 import '../services/gui_startup_observation.dart';
 import '../services/linux_preferences_store.dart';
 import '../services/update_downloader.dart';
@@ -37,6 +38,12 @@ enum ProfilesDestination { root, accounts, subscriptions }
 enum ProfilesTab { scenes, subscriptions }
 
 class AppController extends ChangeNotifier {
+  FirefoxRegionClient? get firefoxRegionClient {
+    final engine = _engine;
+    if (_clearing || _disposed || engine is! FirefoxRegionClient) return null;
+    return engine as FirefoxRegionClient;
+  }
+
   final settingsNavigationRequests = ValueNotifier<int>(0);
 
   void requestSettingsNavigation() {

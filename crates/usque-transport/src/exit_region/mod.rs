@@ -2,6 +2,7 @@
 //! underlay for a helper. Only B is ever returned to the application's stack.
 pub(crate) mod check;
 pub(crate) mod direct;
+pub mod firefox;
 mod preset;
 mod probe;
 mod race;

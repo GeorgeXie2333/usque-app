@@ -1078,7 +1078,8 @@ impl ManagedTunnelRuntime {
         crate::encrypted_dns::validate_direct_dns_support(&profile.direct_dns)?;
         let identity = Arc::new(identity);
         let mut telemetry = telemetry;
-        telemetry.join_on_shutdown |= profile.active_region().is_some();
+        telemetry.join_on_shutdown |=
+            profile.active_region().is_some() || identity.is_firefox_helper();
         telemetry.reset_attempt();
         let initial = if telemetry.continuous_connection() {
             None
@@ -1344,7 +1345,9 @@ async fn connect_initial_with_refresh(
     .await
     {
         Ok((tunnel, family)) => Ok((tunnel, family, identity, false)),
-        Err(TransportError::EndpointPinMismatch) if profile.active_region().is_none() => {
+        Err(TransportError::EndpointPinMismatch)
+            if profile.active_region().is_none() && !identity.is_firefox_helper() =>
+        {
             let Some(pin_refresher) = pin_refresher else {
                 return Err(TransportError::EndpointPinMismatch);
             };
@@ -1475,6 +1478,25 @@ async fn connect_with_policy(
 ) -> Result<(MasqueTunnel, AddressFamily), TransportError> {
     if profile.active_region().is_some() {
         return crate::exit_region::connect(profile, identity, protector, telemetry).await;
+    }
+    if identity.is_firefox_helper() {
+        if profile.chain_enabled()
+            || profile.transport != TransportPolicy::Http3
+            || profile.masque_connections != 1
+            || telemetry.continuous_connection()
+        {
+            return Err(crate::exit_region::RegionError::MissingHelper.into());
+        }
+        let (tunnel, family) = Box::pin(connect_single_with_policy(
+            profile, identity, protector, telemetry,
+        ))
+        .await?;
+        if !matches!(&tunnel, MasqueTunnel::Http3(h3) if h3.region_switched()) {
+            crate::endpoint_race::RaceConnection::shutdown(tunnel).await;
+            return Err(crate::exit_region::RegionError::HelperUnavailable.into());
+        }
+        telemetry.finish_region_round(Some("firefox"));
+        return Ok((tunnel, family));
     }
     let count = profile.masque_connections;
     if !(1..=usque_core::MAX_MASQUE_CONNECTIONS).contains(&count) {
@@ -2936,7 +2958,7 @@ async fn run_transport_supervisor(
         let active_path = warp_path(&profile, active_transport, active_family);
         // A regional carrier publishes only inside the pump, after checking
         // that the admitted generation is still the one being opened.
-        if profile.active_region().is_none() {
+        if profile.active_region().is_none() && !identity.is_firefox_helper() {
             let _ = health_tx.send(RuntimeHealth::Connected {
                 path: active_path,
                 reconnect_count,
@@ -2967,6 +2989,13 @@ async fn run_transport_supervisor(
             ActiveOutcome::Shutdown
         } else {
             match outcome {
+                // A Firefox approval allows migration of this QUIC session only.
+                // Loss of the carrier requires a fresh foreground approval.
+                ActiveOutcome::Reconnect(failure) | ActiveOutcome::Terminal(failure)
+                    if identity.is_firefox_helper() =>
+                {
+                    ActiveOutcome::Terminal(failure)
+                }
                 ActiveOutcome::Reconnect(failure) => {
                     tracing::debug!(transport = ?active_transport, stage = ?failure.stage,
                         failure_code = failure.code.as_str(), "MASQUE active carrier lost");
@@ -3054,7 +3083,10 @@ async fn run_transport_supervisor(
                     reason,
                     failure: failure.clone(),
                 });
-                if pin_refresh_attempted || profile.active_region().is_some() {
+                if pin_refresh_attempted
+                    || profile.active_region().is_some()
+                    || identity.is_firefox_helper()
+                {
                     let message = failure.code.to_string();
                     let _ = health_tx.send(RuntimeHealth::Failed {
                         last_path: active_path,
@@ -3468,7 +3500,7 @@ async fn pump_active_tunnel(
             .on_path(active_transport, active_path.endpoint_family),
         );
     }
-    let regional = profile.active_region().is_some();
+    let regional = profile.active_region().is_some() || identity.is_firefox_helper();
     let rebind = migration_handle.as_ref().is_some_and(|h| h.enabled())
         && protector.supports_masque_udp_rebind()
         && !protector.requires_owned_sockets();

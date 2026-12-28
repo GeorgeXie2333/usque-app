@@ -1,5 +1,5 @@
 //! Private, deterministic peers. No user account, system TUN or external traffic.
-mod loopback;
+pub(super) mod loopback;
 #[cfg(feature = "wireguard")]
 mod wireguard;
 use super::*;

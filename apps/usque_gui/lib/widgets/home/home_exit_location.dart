@@ -95,8 +95,17 @@ class ExitLocationView {
         interactive: interactive,
       );
     }
-    final mode = interactive ? exitMode(profile) : ExitMode.automatic;
     final region = snapshot.region;
+    // The one-shot helper has no saved exit to describe this live session.
+    final firefox =
+        app.firefoxRegionClient != null &&
+        region?.source == 'firefox' &&
+        snapshot.isConnected;
+    final mode = firefox
+        ? ExitMode.manual
+        : interactive
+        ? exitMode(profile)
+        : ExitMode.automatic;
     final target = mode == ExitMode.smart ? profile.exitRegion!.country : null;
 
     if (snapshot.isConnected) {
@@ -117,7 +126,11 @@ class ExitLocationView {
       // The session starts before Cloudflare has named its country. Until then
       // the row names the one this session was opened for.
       final reported =
-          (regional ? region?.countryFor(profile.exitRegion) : null) ??
+          (firefox
+              ? _code(region?.verifiedCountry)
+              : regional
+              ? region?.countryFor(profile.exitRegion)
+              : null) ??
           (target != null &&
                   region != null &&
                   !region.searching &&

@@ -11,7 +11,7 @@ import org.json.JSONObject
 internal object RegionStatusFields {
     private const val MAX_JSON_BYTES = 2 * 1024
     private const val MAX_ATTEMPTS = 16
-    private val SOURCES = listOf("ipv6", "proton", "vpngate", "openvpn", "wireguard", "socks5")
+    private val SOURCES = listOf("ipv6", "proton", "vpngate", "openvpn", "wireguard", "socks5", "firefox")
     private val outcomes = setOf("refreshing", "updated", "failed", "cancelled")
     private val counters =
         setOf("round", "ipv6_candidates", "proton_candidates", "gate_candidates", "gate_age_seconds")
@@ -94,6 +94,11 @@ internal object RegionStatusFields {
         if (retryAt != null && retryAt !is Int && retryAt !is Long) return null
         val retry = (retryAt as? Number)?.toLong() ?: 0L
         if (retry !in 0..253_402_300_799_999L) return null
+        // A one-shot handshake is never one of the Smart candidates.
+        if (winner == "firefox" || "firefox" in sources) {
+            if (target.isNotEmpty() || maxAttempts != 1 || retry != 0L || sources != listOf("firefox")) return null
+            if (winner.isNotEmpty() && winner != "firefox") return null
+        }
         val facts = recovery(source.keys().asSequence().associateWith { source.opt(it) })
         return linkedMapOf<String, Any>(
             "retry_at_unix_ms" to retry,

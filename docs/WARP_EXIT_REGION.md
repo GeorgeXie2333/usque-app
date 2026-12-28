@@ -143,6 +143,11 @@ reconnection. Home shows the country Cloudflare reports.
 
 ### Server
 
+**Firefox IP Protection** opens a [risk notice](FIREFOX_IP_PROTECTION_CONSENT.md).
+You can also read it during initial setup. Mozilla has not authorized usque-app.
+Native sign-in is currently unavailable. Reading the notice does not select a
+server, use your quota or change your connection.
+
 Pick a helper without choosing a country. Usque measures the helper's location
 through its own connection. If the lookup fails, **Region unknown** is shown
 and migration continues. The session carries traffic as soon as its migration
@@ -298,6 +303,9 @@ Usque 断开该辅助节点，取消其余尝试并等待清理完成，随后�
 出口不符的节点计入当轮 5 个候选名额。已经承载流量的 Smart 会话在本轮耗尽后仍会重试所选地区。重连后公网 IP 可能变化，不同网站对地区的判断也可能不同：首页显示 Cloudflare 报告的国家。
 
 ### 指定节点
+
+选择 **Firefox IP Protection** 可查看[风险说明](FIREFOX_IP_PROTECTION_CONSENT.md)，首次设置时也可查看。
+usque-app 未获得 Mozilla 授权，原生登录暂不可用。查看说明不会选中节点、消耗额度或改变现有连接。
 
 直接选择辅助节点，无需选择国家。Usque 通过辅助链查询该节点的实际出口地区。查询失败时显示**地区未知**，继续迁移。
 迁移完成后会话立即承载流量，不限制出口国家。**首页**与 WARP 直连和 Smart 模式一样，显示实测的 WARP 出口国家和国旗。

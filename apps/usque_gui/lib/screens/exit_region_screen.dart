@@ -16,6 +16,7 @@ import '../widgets/common.dart';
 import '../widgets/country_flag.dart';
 import '../widgets/exit_region.dart';
 import '../widgets/exit_region_explainer.dart';
+import '../widgets/firefox_region_dialog.dart';
 import '../widgets/home/home_exit_location.dart';
 import '../widgets/proton_vpn_panel.dart';
 import '../widgets/save_changes_bar.dart';
@@ -337,11 +338,27 @@ class _ExitRegionScreenState extends State<ExitRegionScreen> {
 
   Widget _sourceGroup({required bool setup}) {
     final s = app.strings;
+    final firefox = app.firefoxRegionClient;
     String available(int count) => "${s.get('gate_servers')} · $count";
     return ContentGroup(
       title: s.get('region_sources'),
       hint: setup ? s.get('region_setup') : null,
       children: [
+        if (!_scene && (setup || _mode == _Mode.manual))
+          LinkRow(
+            key: const ValueKey('region-firefox'),
+            title: 'Firefox IP Protection',
+            subtitle: s.get(
+              firefox == null ? 'firefox_unavailable' : 'firefox_once',
+            ),
+            icon: LucideIcons.globe,
+            onTap:
+                _busy ||
+                    (firefox != null &&
+                        app.snapshot.phase != ConnectionPhase.disconnected)
+                ? null
+                : () => showFirefoxRegionDialog(context, app, firefox),
+          ),
         if (app.engineCapabilities?.chainProtonVpn == true)
           LinkRow(
             key: const ValueKey('region-proton-setup'),

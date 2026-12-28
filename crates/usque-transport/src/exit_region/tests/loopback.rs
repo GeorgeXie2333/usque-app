@@ -96,6 +96,31 @@ struct Trace {
     answer: Arc<tokio::sync::Notify>,
 }
 
+pub(in crate::exit_region) async fn firefox_peer(
+    server: UdpSocket,
+    relay: SocketAddr,
+    identity: MasqueTlsIdentity,
+    tls: rustls::ServerConfig,
+    served: tokio::sync::oneshot::Sender<()>,
+) {
+    let answer = Arc::new(tokio::sync::Notify::new());
+    answer.notify_one();
+    peer(
+        server,
+        relay,
+        identity,
+        Trace {
+            tls,
+            country: "JP",
+            ipv6: false,
+            served,
+            answer,
+        },
+        None,
+    )
+    .await;
+}
+
 impl Trace {
     async fn serve(self, listener: crate::stack_tcp::OnceListener, client: SocketAddr) {
         let stream = listener.accept(client).await.unwrap();

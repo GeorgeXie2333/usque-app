@@ -174,6 +174,7 @@ class RegionStatus {
     'openvpn',
     'wireguard',
     'socks5',
+    'firefox',
   };
   static final _country = RegExp(r'^[A-Z]{2}$');
 
@@ -219,6 +220,16 @@ class RegionStatus {
         sources.any((kind) => kind is! String || !kinds.contains(kind)) ||
         sources.toSet().length != sources.length) {
       return null;
+    }
+    if (source == 'firefox' || sources.contains('firefox')) {
+      if (target != null && target != '' ||
+          max != 1 ||
+          retry != 0 ||
+          sources.length != 1 ||
+          sources.single != 'firefox' ||
+          source.isNotEmpty && source != 'firefox') {
+        return null;
+      }
     }
     return RegionStatus(
       searching: searching,
