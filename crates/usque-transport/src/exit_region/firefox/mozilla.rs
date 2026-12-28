@@ -185,35 +185,69 @@ impl MozillaClient {
         port: u16,
         protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<TcpStream, ApiError> {
-        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
             .await
             .map_err(|_| ApiError::Network)?
+            .filter(|addr| {
+                #[cfg(test)]
+                {
+                    (self.allow_loopback && addr.ip().is_loopback())
+                        || usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(
+                            addr.ip(),
+                        )
+                }
+                #[cfg(not(test))]
+                {
+                    usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(addr.ip())
+                }
+            })
             .collect();
-        if addrs.is_empty() {
+        if resolved.is_empty() {
             return Err(ApiError::Network);
         }
-        for addr in addrs {
-            #[cfg(test)]
-            let permitted = self.allow_loopback && addr.ip().is_loopback()
-                || usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(addr.ip());
-            #[cfg(not(test))]
-            let permitted =
-                usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(addr.ip());
-            if !permitted {
-                continue;
+        // Interleave IPv4 and IPv6 addresses (starting with IPv4 so broken IPv6
+        // never stalls the dial) and race them with a 250ms Happy Eyeballs stagger.
+        let v4: Vec<SocketAddr> = resolved.iter().copied().filter(|a| a.is_ipv4()).collect();
+        let v6: Vec<SocketAddr> = resolved.iter().copied().filter(|a| a.is_ipv6()).collect();
+        let mut ordered = Vec::with_capacity(resolved.len());
+        let max = v4.len().max(v6.len());
+        for i in 0..max {
+            if let Some(addr) = v4.get(i).copied() {
+                ordered.push(addr);
             }
-            let socket = match addr {
-                SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
-                SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+            if let Some(addr) = v6.get(i).copied() {
+                ordered.push(addr);
             }
-            .map_err(|_| ApiError::Network)?;
-            if let Some(protector) = protector {
-                let _ = protector.protect(crate::socket::socket_handle(&socket));
-            }
-            if let Ok(Ok(stream)) =
-                tokio::time::timeout(Duration::from_secs(12), socket.connect(addr)).await
-            {
+        }
+        ordered.truncate(8);
+
+        let mut tasks = tokio::task::JoinSet::new();
+        for (idx, addr) in ordered.into_iter().enumerate() {
+            let prot = protector.cloned();
+            let delay = Duration::from_millis(250 * idx as u64);
+            tasks.spawn(async move {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let socket = match addr {
+                    SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+                    SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+                }
+                .map_err(|_| ApiError::Network)?;
+                if let Some(protector) = &prot {
+                    let _ = protector.protect(crate::socket::socket_handle(&socket));
+                }
+                let stream = tokio::time::timeout(Duration::from_secs(6), socket.connect(addr))
+                    .await
+                    .map_err(|_| ApiError::Network)?
+                    .map_err(|_| ApiError::Network)?;
                 let _ = stream.set_nodelay(true);
+                Ok::<TcpStream, ApiError>(stream)
+            });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok(Ok(stream)) = joined {
+                tasks.abort_all();
                 return Ok(stream);
             }
         }
@@ -227,6 +261,23 @@ impl MozillaClient {
         headers: Vec<(HeaderName, HeaderValue)>,
         body: Option<Zeroizing<Vec<u8>>>,
         max_response_bytes: usize,
+    ) -> Result<(StatusCode, HeaderMap, Zeroizing<Vec<u8>>), ApiError> {
+        self.send_http1_protected(method, raw_url, headers, body, max_response_bytes, None)
+            .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "direct HTTP/1.1 request carries method, url, headers, body, size bound, and optional socket protector"
+    )]
+    async fn send_http1_protected(
+        &self,
+        method: Method,
+        raw_url: &str,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        body: Option<Zeroizing<Vec<u8>>>,
+        max_response_bytes: usize,
+        protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<(StatusCode, HeaderMap, Zeroizing<Vec<u8>>), ApiError> {
         let url = Url::parse(raw_url).map_err(|_| ApiError::Protocol)?;
         if url.scheme() != "https" || url.host_str().is_none() {
@@ -245,7 +296,7 @@ impl MozillaClient {
         };
 
         let work = async {
-            let tcp = self.connect_tcp(host, port, None).await?;
+            let tcp = self.connect_tcp(host, port, protector).await?;
             let server_name = rustls::pki_types::ServerName::try_from(host.to_owned())
                 .map_err(|_| ApiError::Protocol)?;
             let tls = TlsConnector::from(self.tls_http1.clone())
@@ -402,14 +453,18 @@ impl MozillaClient {
         })
     }
 
-    pub async fn refresh_firefox_version(&self) {
+    pub async fn refresh_firefox_version_protected(
+        &self,
+        protector: Option<&Arc<dyn SocketProtector>>,
+    ) {
         let Ok((status, _, body)) = self
-            .send_http1(
+            .send_http1_protected(
                 Method::GET,
                 &self.endpoints.product_details,
                 Self::control_headers(false),
                 None,
                 MAX_JSON_BODY,
+                protector,
             )
             .await
         else {
@@ -446,14 +501,18 @@ impl MozillaClient {
         }
     }
 
-    pub async fn fetch_server_list(&self) -> Result<Vec<Node>, ApiError> {
+    pub async fn fetch_server_list_protected(
+        &self,
+        protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<Vec<Node>, ApiError> {
         let (status, _, body) = self
-            .send_http1(
+            .send_http1_protected(
                 Method::GET,
                 &self.endpoints.server_list,
                 Self::control_headers(false),
                 None,
                 MAX_SERVER_LIST_BODY,
+                protector,
             )
             .await?;
         if status != StatusCode::OK {
@@ -797,7 +856,11 @@ impl MozillaClient {
         Self::parse_oauth_tokens(&token_reply, None)
     }
 
-    pub async fn fxa_refresh_token(&self, refresh_token: &str) -> Result<OAuthTokens, ApiError> {
+    pub async fn fxa_refresh_token_protected(
+        &self,
+        refresh_token: &str,
+        protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<OAuthTokens, ApiError> {
         let body = Zeroizing::new(
             serde_json::to_vec(&serde_json::json!({
                 "client_id": FIREFOX_CLIENT_ID,
@@ -809,24 +872,26 @@ impl MozillaClient {
         );
         let primary = format!("{}/oauth/token", self.endpoints.fxa_auth_base);
         let first = self
-            .send_http1(
+            .send_http1_protected(
                 Method::POST,
                 &primary,
                 Self::oauth_json_headers(),
                 Some(body.clone()),
                 MAX_JSON_BODY,
+                protector,
             )
             .await;
         match first {
             Ok((StatusCode::OK, _, reply)) => Self::parse_oauth_tokens(&reply, Some(refresh_token)),
             Ok((StatusCode::NOT_ACCEPTABLE, _, _)) | Err(ApiError::Network) => {
                 let (status, _, reply) = self
-                    .send_http1(
+                    .send_http1_protected(
                         Method::POST,
                         &self.endpoints.fxa_oauth_token,
                         Self::oauth_json_headers(),
                         Some(body),
                         MAX_JSON_BODY,
+                        protector,
                     )
                     .await?;
                 if status != StatusCode::OK {
@@ -921,11 +986,15 @@ impl MozillaClient {
         })
     }
 
-    pub async fn guardian_activate(&self, access_token: &str) -> Result<(), ApiError> {
+    pub async fn guardian_activate_protected(
+        &self,
+        access_token: &str,
+        protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<(), ApiError> {
         let url = format!("{}/api/v1/fpn/activate", self.endpoints.guardian_base);
         let headers = Self::guardian_headers(access_token)?;
         let (status, _, _) = self
-            .send_http1(Method::POST, &url, headers, None, MAX_JSON_BODY)
+            .send_http1_protected(Method::POST, &url, headers, None, MAX_JSON_BODY, protector)
             .await?;
         match status {
             StatusCode::OK => Ok(()),
@@ -960,21 +1029,30 @@ impl MozillaClient {
         }
     }
 
-    pub async fn guardian_check_quota(
+    pub async fn guardian_check_quota_protected(
         &self,
         access_token: &str,
         allow_activate: bool,
+        protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<QuotaReading, ApiError> {
-        match self.guardian_quota_once(Method::HEAD, access_token).await {
+        match self
+            .guardian_quota_once(Method::HEAD, access_token, protector)
+            .await
+        {
             Ok(reading) => Ok(reading),
             Err(ApiError::NotEntitled) if allow_activate => {
-                self.guardian_activate(access_token).await?;
-                match self.guardian_quota_once(Method::HEAD, access_token).await {
+                self.guardian_activate_protected(access_token, protector)
+                    .await?;
+                match self
+                    .guardian_quota_once(Method::HEAD, access_token, protector)
+                    .await
+                {
                     Ok(reading) => Ok(reading),
                     // Some accounts refuse HEAD on /api/v1/fpn/token even after activation;
                     // match ArmanVPN's RefreshProxyUsage fallback to GET once to read headers.
                     Err(ApiError::NotEntitled) => {
-                        self.guardian_quota_once(Method::GET, access_token).await
+                        self.guardian_quota_once(Method::GET, access_token, protector)
+                            .await
                     }
                     Err(other) => Err(other),
                 }
@@ -987,11 +1065,12 @@ impl MozillaClient {
         &self,
         method: Method,
         access_token: &str,
+        protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<QuotaReading, ApiError> {
         let url = format!("{}/api/v1/fpn/token", self.endpoints.guardian_base);
         let headers = Self::guardian_headers(access_token)?;
         let (status, reply_headers, _) = self
-            .send_http1(method, &url, headers, None, MAX_JSON_BODY)
+            .send_http1_protected(method, &url, headers, None, MAX_JSON_BODY, protector)
             .await?;
         let quota = Self::parse_quota_headers(&reply_headers);
         match status {
@@ -1016,14 +1095,15 @@ impl MozillaClient {
         }
     }
 
-    pub async fn guardian_issue_pass(
+    pub async fn guardian_issue_pass_protected(
         &self,
         access_token: &str,
+        protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<(ProxyPass, QuotaReading), ApiError> {
         let url = format!("{}/api/v1/fpn/token", self.endpoints.guardian_base);
         let headers = Self::guardian_headers(access_token)?;
         let (status, reply_headers, body) = self
-            .send_http1(Method::GET, &url, headers, None, MAX_JSON_BODY)
+            .send_http1_protected(Method::GET, &url, headers, None, MAX_JSON_BODY, protector)
             .await?;
         let received_at = Instant::now();
         let received_unix = SystemTime::now()
@@ -1040,7 +1120,7 @@ impl MozillaClient {
                 struct PassBody {
                     token: String,
                     #[serde(default)]
-                    expires_at: Option<i64>,
+                    expires_at: Option<serde_json::Value>,
                 }
                 let parsed: PassBody =
                     serde_json::from_slice(&body).map_err(|_| ApiError::Protocol)?;
@@ -1049,10 +1129,14 @@ impl MozillaClient {
                 }
                 let lifetime = fxa::parse_proxy_pass_lifetime(&parsed.token, received_unix)
                     .or_else(|| {
-                        parsed.expires_at.and_then(|exp| {
-                            let rem = exp - received_unix;
-                            (rem > 0).then(|| Duration::from_secs(rem as u64))
-                        })
+                        parsed
+                            .expires_at
+                            .as_ref()
+                            .and_then(serde_json::Value::as_i64)
+                            .and_then(|exp| {
+                                let rem = exp - received_unix;
+                                (rem > 0).then(|| Duration::from_secs(rem as u64))
+                            })
                     })
                     .ok_or(ApiError::Protocol)?;
                 let expires = received_at
@@ -1101,6 +1185,7 @@ impl MozillaClient {
         Ok(Relay {
             authority: node.authority.clone(),
             stream,
+            user_agent: self.user_agent(),
         })
     }
 }

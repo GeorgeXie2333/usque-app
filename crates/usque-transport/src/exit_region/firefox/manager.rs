@@ -118,7 +118,11 @@ impl LiveMozillaProvider {
             .unwrap_or(0)
     }
 
-    async fn current_access(&self, force_refresh: bool) -> Result<Zeroizing<String>, Error> {
+    async fn current_access(
+        &self,
+        force_refresh: bool,
+        protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<Zeroizing<String>, Error> {
         let mut guard = self.creds.lock().await;
         let now = Self::now_unix();
         if !force_refresh && guard.stored.expires_at_unix > now + REFRESH_LEAD_SECS {
@@ -126,7 +130,7 @@ impl LiveMozillaProvider {
         }
         let tokens = self
             .client
-            .fxa_refresh_token(&guard.stored.refresh_token)
+            .fxa_refresh_token_protected(&guard.stored.refresh_token, protector)
             .await
             .map_err(|e| e.to_firefox_error())?;
         guard.stored.access_token = tokens.access_token.as_str().to_owned();
@@ -137,6 +141,15 @@ impl LiveMozillaProvider {
         guard.stored.scope = tokens.scope;
         let _ = self.store.save(&guard.stored);
         Ok(Zeroizing::new(guard.stored.access_token.clone()))
+    }
+
+    fn resolve_protector(
+        &self,
+        explicit: Option<&Arc<dyn SocketProtector>>,
+    ) -> Option<Arc<dyn SocketProtector>> {
+        explicit
+            .cloned()
+            .or_else(|| self.protector.lock().ok().and_then(|g| g.clone()))
     }
 }
 
@@ -164,9 +177,10 @@ impl Provider for LiveMozillaProvider {
     }
 
     async fn eligible_nodes(&self, _access: &str) -> Result<(String, Vec<Node>), Error> {
+        let protector = self.resolve_protector(None);
         let nodes = self
             .client
-            .fetch_server_list()
+            .fetch_server_list_protected(protector.as_ref())
             .await
             .map_err(|e| e.to_firefox_error())?;
         let label = self.creds.lock().await.stored.masked_account.clone();
@@ -177,13 +191,19 @@ impl Provider for LiveMozillaProvider {
         &self,
         _access: &str,
         method: Method,
+        explicit_protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<Response<Option<ProxyPass>>, Error> {
-        let mut access = self.current_access(false).await?;
+        let protector = self.resolve_protector(explicit_protector);
+        let mut access = self.current_access(false, protector.as_ref()).await?;
         let mut refreshed = false;
         let mut activated = false;
         loop {
             match method {
-                Method::HEAD => match self.client.guardian_check_quota(&access, !activated).await {
+                Method::HEAD => match self
+                    .client
+                    .guardian_check_quota_protected(&access, !activated, protector.as_ref())
+                    .await
+                {
                     Ok(quota) => {
                         if let Ok(mut slot) = self.remaining_bytes.lock() {
                             *slot = quota.remaining_bytes;
@@ -196,19 +216,23 @@ impl Provider for LiveMozillaProvider {
                     }
                     Err(ApiError::TokenInvalid) if !refreshed => {
                         refreshed = true;
-                        access = self.current_access(true).await?;
+                        access = self.current_access(true, protector.as_ref()).await?;
                     }
                     Err(ApiError::NotEntitled) if !activated => {
                         activated = true;
                         self.client
-                            .guardian_activate(&access)
+                            .guardian_activate_protected(&access, protector.as_ref())
                             .await
                             .map_err(|e| e.to_firefox_error())?;
                     }
                     Err(ApiError::Network) => return Err(Error::Proxy),
                     Err(e) => return Err(e.to_firefox_error()),
                 },
-                Method::GET => match self.client.guardian_issue_pass(&access).await {
+                Method::GET => match self
+                    .client
+                    .guardian_issue_pass_protected(&access, protector.as_ref())
+                    .await
+                {
                     Ok((pass, quota)) => {
                         if let Ok(mut slot) = self.remaining_bytes.lock() {
                             *slot = quota.remaining_bytes;
@@ -221,12 +245,12 @@ impl Provider for LiveMozillaProvider {
                     }
                     Err(ApiError::TokenInvalid) if !refreshed => {
                         refreshed = true;
-                        access = self.current_access(true).await?;
+                        access = self.current_access(true, protector.as_ref()).await?;
                     }
                     Err(ApiError::NotEntitled) if !activated => {
                         activated = true;
                         self.client
-                            .guardian_activate(&access)
+                            .guardian_activate_protected(&access, protector.as_ref())
                             .await
                             .map_err(|e| e.to_firefox_error())?;
                     }
@@ -238,8 +262,12 @@ impl Provider for LiveMozillaProvider {
         }
     }
 
-    async fn dial(&self, node: &Node) -> Result<Relay, Error> {
-        let protector = self.protector.lock().ok().and_then(|g| g.clone());
+    async fn dial(
+        &self,
+        node: &Node,
+        explicit_protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<Relay, Error> {
+        let protector = self.resolve_protector(explicit_protector);
         self.client.dial_relay(node, protector.as_ref()).await
     }
 }
@@ -391,9 +419,14 @@ impl FirefoxManager {
         let Ok(Some(mut stored)) = self.store.load(profile_id) else {
             return Ok(None);
         };
+        let protector = self.protector.lock().ok().and_then(|g| g.clone());
         let now = LiveMozillaProvider::now_unix();
         if stored.expires_at_unix <= now + REFRESH_LEAD_SECS {
-            match self.client.fxa_refresh_token(&stored.refresh_token).await {
+            match self
+                .client
+                .fxa_refresh_token_protected(&stored.refresh_token, protector.as_ref())
+                .await
+            {
                 Ok(tokens) => {
                     stored.access_token = tokens.access_token.as_str().to_owned();
                     if let Some(refresh) = tokens.refresh_token {
@@ -419,15 +452,21 @@ impl FirefoxManager {
         mut stored: StoredSession,
     ) -> Result<PoolSnapshot, ApiError> {
         let profile_id = stored.profile_id;
-        self.client.refresh_firefox_version().await;
+        let protector = self.protector.lock().ok().and_then(|g| g.clone());
+        self.client
+            .refresh_firefox_version_protected(protector.as_ref())
+            .await;
         let quota = match self
             .client
-            .guardian_check_quota(&stored.access_token, true)
+            .guardian_check_quota_protected(&stored.access_token, true, protector.as_ref())
             .await
         {
             Ok(q) => q,
             Err(ApiError::TokenInvalid) => {
-                let tokens = self.client.fxa_refresh_token(&stored.refresh_token).await?;
+                let tokens = self
+                    .client
+                    .fxa_refresh_token_protected(&stored.refresh_token, protector.as_ref())
+                    .await?;
                 let now = LiveMozillaProvider::now_unix();
                 stored.access_token = tokens.access_token.as_str().to_owned();
                 if let Some(refresh) = tokens.refresh_token {
@@ -437,12 +476,15 @@ impl FirefoxManager {
                 stored.scope = tokens.scope;
                 let _ = self.store.save(&stored);
                 self.client
-                    .guardian_check_quota(&stored.access_token, true)
+                    .guardian_check_quota_protected(&stored.access_token, true, protector.as_ref())
                     .await?
             }
             Err(e) => return Err(e),
         };
-        let nodes = self.client.fetch_server_list().await?;
+        let nodes = self
+            .client
+            .fetch_server_list_protected(protector.as_ref())
+            .await?;
         super::validate_nodes(&nodes).map_err(|_| ApiError::Protocol)?;
 
         let remaining_slot = Arc::new(Mutex::new(quota.remaining_bytes));

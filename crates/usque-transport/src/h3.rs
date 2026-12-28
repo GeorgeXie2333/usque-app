@@ -662,7 +662,7 @@ async fn connect_h3_application(
     // QUIC path. Only the handshake's datagram transport is temporary.
     let relay = match identity.region.as_deref() {
         Some(crate::exit_region::RegionRoute::Relay(helper)) if l4.is_none() => {
-            Some(Box::pin(helper.open(endpoint, &cancellation)).await?)
+            Some(Box::pin(helper.open(endpoint, &protector, &cancellation)).await?)
         }
         Some(_) => return Err(crate::exit_region::RegionError::MissingHelper.into()),
         None => None,

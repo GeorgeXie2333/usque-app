@@ -1,7 +1,9 @@
 //! Separate the signed-in session from the short-lived relay pass.
 //! Only the loopback test provider exists. No public client ID or login URL.
 use super::{Error, Node, oauth::Registration};
+use crate::SocketProtector;
 use http::{Method, Response, StatusCode};
+use std::sync::Arc;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
@@ -20,6 +22,7 @@ pub(super) struct ProxyPass {
 pub(super) struct Relay {
     pub authority: http::uri::Authority,
     pub stream: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
+    pub user_agent: String,
 }
 
 /// The provider owns account verification, eligibility checks and authenticated
@@ -42,8 +45,13 @@ pub(super) trait Provider: Send + Sync {
         &self,
         access: &str,
         method: Method,
+        protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<Response<Option<ProxyPass>>, Error>;
-    async fn dial(&self, node: &Node) -> Result<Relay, Error>;
+    async fn dial(
+        &self,
+        node: &Node,
+        protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<Relay, Error>;
 }
 
 pub(super) fn valid_token(token: &str) -> bool {
@@ -82,8 +90,11 @@ fn remaining(response: &Response<Option<ProxyPass>>) -> Result<Option<u64>, Erro
 pub(super) async fn check_quota(
     provider: &dyn Provider,
     login: &Login,
+    protector: Option<&Arc<dyn SocketProtector>>,
 ) -> Result<Option<u64>, Error> {
-    let response = provider.guardian_token(&login.access, Method::HEAD).await?;
+    let response = provider
+        .guardian_token(&login.access, Method::HEAD, protector)
+        .await?;
     let bytes = remaining(&response)?;
     if response.body().is_some() {
         return Err(Error::Account);
@@ -91,8 +102,14 @@ pub(super) async fn check_quota(
     Ok(bytes)
 }
 
-pub(super) async fn issue_pass(provider: &dyn Provider, login: &Login) -> Result<ProxyPass, Error> {
-    let response = provider.guardian_token(&login.access, Method::GET).await?;
+pub(super) async fn issue_pass(
+    provider: &dyn Provider,
+    login: &Login,
+    protector: Option<&Arc<dyn SocketProtector>>,
+) -> Result<ProxyPass, Error> {
+    let response = provider
+        .guardian_token(&login.access, Method::GET, protector)
+        .await?;
     remaining(&response)?;
     let pass = response.into_body().ok_or(Error::Account)?;
     if pass.expires <= Instant::now() || !valid_token(&pass.token) || pass.token == login.access {

@@ -106,12 +106,20 @@ impl Setup {
     pub(crate) async fn open(
         &self,
         peer: SocketAddr,
+        protector: &Arc<dyn SocketProtector>,
         cancel: &CancellationToken,
     ) -> Result<Arc<Relay>, TransportError> {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let timeout_budget = match &self.helper {
+            // Firefox issues a fresh Guardian ProxyPass before dialing the Fastly H2 relay.
+            Helper::Firefox(_) => Duration::from_secs(20),
+            Helper::Tunnel(..) | Helper::Socks(_) => Duration::from_secs(8),
+        };
+        let deadline = Instant::now() + timeout_budget;
         let work = async {
             let channel = match &self.helper {
-                Helper::Firefox(candidate) => Channel::ConnectUdp(candidate.open(peer).await?),
+                Helper::Firefox(candidate) => {
+                    Channel::ConnectUdp(candidate.open(peer, Some(protector)).await?)
+                }
                 Helper::Tunnel(net, _) => {
                     if !self.permits(peer) {
                         return Err(DialError::InvalidTarget);

@@ -225,6 +225,7 @@ impl Provider for Guardian {
         &self,
         access: &str,
         method: Method,
+        _protector: Option<&Arc<dyn SocketProtector>>,
     ) -> Result<Response<Option<ProxyPass>>, Error> {
         assert_eq!(access, "mock-account-only");
         let mut remaining = self.remaining;
@@ -269,7 +270,11 @@ impl Provider for Guardian {
         Ok(reply.body(body).unwrap())
     }
 
-    async fn dial(&self, node: &Node) -> Result<Relay, Error> {
+    async fn dial(
+        &self,
+        node: &Node,
+        _protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<Relay, Error> {
         self.calls.dial.fetch_add(1, Ordering::Relaxed);
         let (address, client) = self.proxy.as_ref().expect("unexpected relay connection");
         assert!(address.ip().is_loopback());
@@ -281,6 +286,7 @@ impl Provider for Guardian {
         Ok(Relay {
             authority: node.authority.clone(),
             stream,
+            user_agent: fxa::firefox_user_agent(fxa::DEFAULT_FIREFOX_MAJOR),
         })
     }
 }
@@ -381,9 +387,11 @@ async fn one_enrollment_supplies_only_the_matching_smart_country_until_removed()
     assert_eq!(calls.login.load(Ordering::Relaxed), 1);
     assert_eq!(calls.issue.load(Ordering::Relaxed), 0);
     assert!(!candidate.permits("192.168.1.4:443".parse().unwrap()));
+    assert!(!candidate.permits("162.159.198.2:2408".parse().unwrap()));
+    assert!(candidate.permits("162.159.198.2:443".parse().unwrap()));
     pool.revoke();
     assert!(pool.counts(p.id).is_empty());
-    assert!(candidate.open(peer).await.is_err());
+    assert!(candidate.open(peer, None).await.is_err());
     assert_eq!(calls.issue.load(Ordering::Relaxed), 0);
 }
 
@@ -466,7 +474,7 @@ async fn unknown_quota_is_disclosed_and_unusable_passes_never_reach_the_relay() 
         assert_eq!(ready.remaining_bytes, None);
         let node = candidates(&ready, &p).remove(0);
         assert_eq!(
-            node.associate(p.endpoint.ipv4_socket()).await.err(),
+            node.associate(p.endpoint.ipv4_socket(), None).await.err(),
             Some(error)
         );
         assert!(ready.counts(p.id).is_empty());
@@ -486,7 +494,7 @@ async fn expiry_and_removal_cancel_a_pending_grant() {
             .await
             .unwrap();
         let node = candidates(&pool, &p).remove(0);
-        let (result, ()) = tokio::join!(node.open(p.endpoint.ipv4_socket()), async {
+        let (result, ()) = tokio::join!(node.open(p.endpoint.ipv4_socket(), None), async {
             tokio::task::yield_now().await;
             if withdraw {
                 pool.revoke();
@@ -507,7 +515,7 @@ async fn proxy(
     relay: UdpSocket,
     target: SocketAddr,
     status: u16,
-    capsules: bool,
+    capsule_header: Option<&'static str>,
 ) -> usize {
     assert!(target.ip().is_loopback());
     let (stream, from) = listener.accept().await.unwrap();
@@ -540,8 +548,8 @@ async fn proxy(
     );
     assert_eq!(request.headers()["capsule-protocol"], "?1");
     let mut response = http::Response::builder().status(status);
-    if capsules {
-        response = response.header("capsule-protocol", "?1");
+    if let Some(value) = capsule_header {
+        response = response.header("capsule-protocol", value);
     }
     let mut tx = reply
         .send_response(response.body(()).unwrap(), false)
@@ -640,7 +648,12 @@ async fn loopback_handshake(interactive: bool) {
         let relay = UdpSocket::bind(local).await.unwrap();
         let via = relay.local_addr().unwrap();
         let helper = AbortOnDropHandle::new(tokio::spawn(proxy(
-            listener.clone(), server_tls.clone(), relay, target, 200, true,
+            listener.clone(),
+            server_tls.clone(),
+            relay,
+            target,
+            200,
+            if round == 1 { Some("?1") } else { None },
         )));
         let (tls, client) = crate::encrypted_dns::tests::test_certificates(
             DirectDnsMode::PhysicalSystem,
@@ -720,7 +733,7 @@ async fn loopback_handshake(interactive: bool) {
 
 #[tokio::test]
 async fn failed_extended_connect_never_falls_back_to_a_direct_warp_dial() {
-    for (status, capsules) in [(407, true), (200, false)] {
+    for (status, capsule_header) in [(407, Some("?1")), (200, Some("?0"))] {
         let local = (Ipv4Addr::LOCALHOST, 0);
         let target = UdpSocket::bind(local).await.unwrap();
         let addr = target.local_addr().unwrap();
@@ -741,11 +754,11 @@ async fn failed_extended_connect_never_falls_back_to_a_direct_warp_dial() {
             relay,
             addr,
             status,
-            capsules,
+            capsule_header,
         )));
         let node = candidates(&ready, &p).remove(0);
-        assert!(node.open(addr).await.is_err());
-        assert!(node.open(addr).await.is_err());
+        assert!(node.open(addr, None).await.is_err());
+        assert!(node.open(addr, None).await.is_err());
         assert_eq!(helper.await.unwrap(), 0);
         assert!(target.try_recv_from(&mut [0; 128]).is_err());
         assert_eq!(calls.issue.load(Ordering::Relaxed), 1);
@@ -1139,4 +1152,89 @@ async fn mozilla_manager_password_2fa_pkce_activate_and_persist_roundtrip() {
         )
         .await;
     assert!(after_remove.pool.is_none());
+}
+
+#[tokio::test]
+async fn guardian_pass_uses_socket_protector_and_tolerates_non_integer_expires_at() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use http_body_util::Full;
+    use hyper_util::rt::TokioIo;
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountingProtector(AtomicUsize);
+    impl SocketProtector for CountingProtector {
+        fn protect(&self, _socket: crate::SocketHandle) -> Result<(), String> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (server_tls, client_tls) = crate::encrypted_dns::tests::test_certificates(
+        DirectDnsMode::PhysicalSystem,
+        "127.0.0.1",
+        false,
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let jwt = format!(
+        "{}.{}.sig",
+        URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256"}"#),
+        URL_SAFE_NO_PAD.encode(format!(r#"{{"iat":{now},"exp":{}}}"#, now + 600)),
+    );
+    let jwt_for_server = jwt.clone();
+    let _server = AbortOnDropHandle::new(tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let tls = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls))
+            .accept(stream)
+            .await
+            .unwrap();
+        let service =
+            hyper::service::service_fn(move |_req: http::Request<hyper::body::Incoming>| {
+                let token = jwt_for_server.clone();
+                async move {
+                    let body = serde_json::json!({
+                        "token": token,
+                        "expires_at": "2026-12-29T05:00:00Z",
+                    });
+                    Ok::<_, std::convert::Infallible>(
+                        http::Response::builder()
+                            .status(200)
+                            .header("x-quota-remaining", "1048576")
+                            .body(Full::new(Bytes::from(serde_json::to_vec(&body).unwrap())))
+                            .unwrap(),
+                    )
+                }
+            });
+        let _ = hyper::server::conn::http1::Builder::new()
+            .keep_alive(false)
+            .serve_connection(TokioIo::new(tls), service)
+            .await;
+    }));
+
+    let base = format!("https://127.0.0.1:{}", addr.port());
+    let endpoints = mozilla::Endpoints {
+        fxa_auth_base: base.clone(),
+        fxa_oauth_token: base.clone(),
+        guardian_base: base.clone(),
+        server_list: base.clone(),
+        product_details: base,
+    };
+    let client = mozilla::MozillaClient::with_test_config(
+        endpoints,
+        Arc::new(client_tls.clone()),
+        Arc::new(client_tls),
+    );
+    let protector_impl = Arc::new(CountingProtector(AtomicUsize::new(0)));
+    let protector: Arc<dyn SocketProtector> = protector_impl.clone();
+    let (pass, quota) = client
+        .guardian_issue_pass_protected("fxa-access-token", Some(&protector))
+        .await
+        .expect("pass with string expires_at should parse via JWT claims");
+    assert_eq!(pass.token.as_str(), jwt);
+    assert_eq!(quota.remaining_bytes, Some(1_048_576));
+    assert!(protector_impl.0.load(Ordering::Relaxed) >= 1);
 }

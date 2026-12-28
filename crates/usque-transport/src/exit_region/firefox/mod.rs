@@ -145,7 +145,7 @@ impl FirefoxHelper {
                     return Err(Error::Account);
                 }
                 validate_nodes(&nodes)?;
-                let remaining = check_quota(self.provider.as_ref(), &account).await?;
+                let remaining = check_quota(self.provider.as_ref(), &account, Some(&protector)).await?;
                 Ok::<_, Error>((label, nodes, remaining))
             } => result?,
         };
@@ -286,6 +286,12 @@ pub(crate) struct Candidate {
     taken: AtomicBool,
 }
 
+/// UDP destination ports permitted by Mozilla's Fastly CONNECT-UDP relays
+/// (other ports return HTTP 502 `Proxy-Status: destination_ip_prohibited`).
+pub(crate) fn is_fastly_udp_port(port: u16) -> bool {
+    matches!(port, 80 | 443 | 3478 | 8080 | 8443 | 49152..=65534)
+}
+
 impl Candidate {
     pub(super) fn revoked(&self) -> CancellationToken {
         self.session.revoked.clone()
@@ -296,27 +302,39 @@ impl Candidate {
             && !self.session.revoked.is_cancelled()
             && Instant::now() < self.session.expires
             && ((cfg!(test) && peer.ip().is_loopback())
-                || usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(peer.ip()))
+                || (is_fastly_udp_port(peer.port())
+                    && usque_core::endpoint_subscriptions::is_usable_public_endpoint_ip(peer.ip())))
     }
 
     /// Called only after the native WARP dial has resolved and authorized its
     /// concrete endpoint. Sibling endpoints cannot spend a second pass.
-    pub(super) async fn open(&self, peer: SocketAddr) -> Result<Box<ConnectUdp>, DialError> {
+    pub(super) async fn open(
+        &self,
+        peer: SocketAddr,
+        protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<Box<ConnectUdp>, DialError> {
         if !self.permits(peer) || self.taken.swap(true, Ordering::AcqRel) {
             return Err(DialError::InvalidTarget);
         }
         // Keep the TLS/H2 future out of the recursive Smart/endpoint race type.
         let association: std::pin::Pin<Box<dyn Future<Output = _> + Send + '_>> =
-            Box::pin(self.associate(peer));
+            Box::pin(self.associate(peer, protector));
         tokio::select! {
             biased;
             _ = self.session.revoked.cancelled() => Err(DialError::Closed),
             _ = tokio::time::sleep_until(self.session.expires) => Err(DialError::Closed),
-            result = association => result.map(Box::new).map_err(|_| DialError::Closed),
+            result = association => result.map(Box::new).map_err(|err| {
+                tracing::warn!(reason = %err, "firefox region helper association failed");
+                DialError::Closed
+            }),
         }
     }
 
-    async fn associate(&self, peer: SocketAddr) -> Result<ConnectUdp, Error> {
+    async fn associate(
+        &self,
+        peer: SocketAddr,
+        protector: Option<&Arc<dyn SocketProtector>>,
+    ) -> Result<ConnectUdp, Error> {
         let session = &self.session;
         let node = &session.nodes[self.index];
         let login = session
@@ -325,7 +343,7 @@ impl Candidate {
             .map_err(|_| Error::Cancelled)?
             .clone()
             .ok_or(Error::Cancelled)?;
-        let pass = match issue_pass(session.provider.as_ref(), &login).await {
+        let pass = match issue_pass(session.provider.as_ref(), &login, protector).await {
             Ok(pass) => pass,
             Err(e) => {
                 // A rejected, exhausted or throttled login must not be retried
@@ -342,7 +360,7 @@ impl Candidate {
             if !self.permits(peer) {
                 return Err(Error::Cancelled);
             }
-            let relay = session.provider.dial(node).await?;
+            let relay = session.provider.dial(node, protector).await?;
             if relay.authority != node.authority || !self.permits(peer) {
                 return Err(Error::Stale);
             }

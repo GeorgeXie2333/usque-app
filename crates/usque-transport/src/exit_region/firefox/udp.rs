@@ -61,18 +61,41 @@ fn next_packet(bytes: &mut BytesMut) -> Result<Option<Bytes>, DialError> {
     Ok(None)
 }
 
+fn valid_capsule_protocol_header(headers: &http::HeaderMap) -> bool {
+    let mut values = headers.get_all("capsule-protocol").iter();
+    let Some(first) = values.next() else {
+        // RFC 9298 §3.4: Capsule-Protocol is optional in 2xx CONNECT-UDP responses
+        // (Fastly's live relay returns 200 without requiring it).
+        return true;
+    };
+    if values.next().is_some() {
+        return false;
+    }
+    let Ok(raw) = first.to_str() else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    trimmed == "?1" || trimmed.starts_with("?1;")
+}
+
 impl ConnectUdp {
     pub(super) async fn open(
         relay: Relay,
         pass: ProxyPass,
         peer: SocketAddr,
     ) -> Result<Self, DialError> {
-        let Relay { stream, authority } = relay;
+        let Relay {
+            stream,
+            authority,
+            user_agent,
+        } = relay;
         if stream.get_ref().1.alpn_protocol() != Some(b"h2") {
             return Err(DialError::Protocol);
         }
         let (client, mut conn) = h2::client::Builder::new()
-            .max_header_list_size(16 * 1024)
+            .max_header_list_size(64 * 1024)
+            .initial_window_size(1 << 20)
+            .initial_connection_window_size(4 << 20)
             .handshake::<_, Bytes>(stream)
             .await
             .map_err(|_| DialError::Network)?;
@@ -105,15 +128,17 @@ impl ConnectUdp {
             HeaderValue::from_bytes(credential.as_bytes()).map_err(|_| DialError::Protocol)?;
         auth.set_sensitive(true);
         drop(credential);
+        let ua = if user_agent.is_empty() {
+            super::fxa::firefox_user_agent(super::fxa::DEFAULT_FIREFOX_MAJOR)
+        } else {
+            user_agent
+        };
         let request = Request::connect(uri)
             .version(Version::HTTP_2)
             .extension(h2::ext::Protocol::from_static("connect-udp"))
             .header("capsule-protocol", "?1")
             .header(PROXY_AUTHORIZATION, auth)
-            .header(
-                http::header::USER_AGENT,
-                super::fxa::firefox_user_agent(super::fxa::DEFAULT_FIREFOX_MAJOR),
-            )
+            .header(http::header::USER_AGENT, ua)
             .body(())
             .map_err(|_| DialError::Protocol)?;
         let (response, sender) = client
@@ -121,20 +146,14 @@ impl ConnectUdp {
             .map_err(|_| DialError::Closed)?;
         let response = response.await.map_err(|_| DialError::Closed)?;
         if !response.status().is_success() {
+            tracing::warn!(
+                status = response.status().as_u16(),
+                "firefox connect-udp relay rejected target"
+            );
             return Err(DialError::Rejected(response.status().as_u16()));
         }
-        if !response
-            .headers()
-            .get("capsule-protocol")
-            .is_some_and(|v| v == "?1")
-            || response
-                .headers()
-                .get_all("capsule-protocol")
-                .iter()
-                .count()
-                != 1
-            || response.body().is_end_stream()
-        {
+        if !valid_capsule_protocol_header(response.headers()) || response.body().is_end_stream() {
+            tracing::warn!("firefox connect-udp relay returned invalid capsule framing");
             return Err(DialError::Protocol);
         }
         Ok(Self {
