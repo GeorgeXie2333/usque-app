@@ -11,17 +11,21 @@ import '../state/app_controller.dart';
 import '../widgets/animated_index_stack.dart';
 import '../widgets/controller_selector.dart';
 import '../widgets/desktop_shortcuts.dart';
+import '../widgets/home_navigation.dart';
 import '../widgets/section_navigator.dart';
 import '../widgets/tv_input_scope.dart';
 import '../widgets/tv_shell_navigation.dart';
 import '../widgets/usque_logo.dart';
 import 'diagnostics_screen.dart';
+import 'exit_region_screen.dart';
+import 'group_routing_screen.dart';
 import 'home_screen.dart';
 import 'profiles_screen.dart';
 import 'proxy_section.dart';
 import 'settings_screen.dart';
 
 const double _railMinWidth = 78;
+const double _iconRailWidth = 64;
 const double _railMinExtendedWidth = 232;
 const double _railLogoSize = 30;
 
@@ -76,7 +80,7 @@ class ShellScreen extends StatefulWidget {
 
   final AppController controller;
 
-  /// Width at which the bottom bar gives way to the side rail.
+  /// Below this width desktop keeps icons and handhelds use a bottom bar.
   static const double railBreakpoint = 760;
 
   /// Width at which the rail can afford to show labels beside the icons.
@@ -87,7 +91,9 @@ class ShellScreen extends StatefulWidget {
   /// Width of the side rail and its divider in a shell [width] wide, or zero
   /// when the shell uses a bottom bar.
   static double railExtent(double width) {
-    if (width < railBreakpoint) return 0;
+    if (width < railBreakpoint) {
+      return usesDesktopShell ? _iconRailWidth + 1 : 0;
+    }
     return (width >= extendedBreakpoint
             ? _railMinExtendedWidth + _destinationPadding.horizontal
             : _railMinWidth) +
@@ -117,8 +123,6 @@ class _ShellScreenState extends State<ShellScreen> {
   };
   final _subpageOpen = <AppSection>{};
   bool _changingSection = false;
-  bool _openingChainProxy = false;
-  bool _openingDiagnostics = false;
   bool _profilesNavigationScheduled = false;
   PageRoute<void>? _accountsRoute;
   late final bool Function() _nativeNetworkActionGuard =
@@ -158,7 +162,7 @@ class _ShellScreenState extends State<ShellScreen> {
     controller.settingsNavigationRequests.addListener(_openNativeSettings);
     controller.addListener(_profilesRequested);
     _profilesRequested();
-    if (desktopShortcutsSupported) {
+    if (usesDesktopShell) {
       HardwareKeyboard.instance.addHandler(_handleShortcut);
     }
   }
@@ -226,7 +230,7 @@ class _ShellScreenState extends State<ShellScreen> {
     }
     controller.settingsNavigationRequests.removeListener(_openNativeSettings);
     controller.removeListener(_profilesRequested);
-    if (desktopShortcutsSupported) {
+    if (usesDesktopShell) {
       HardwareKeyboard.instance.removeHandler(_handleShortcut);
     }
     super.dispose();
@@ -281,6 +285,7 @@ class _ShellScreenState extends State<ShellScreen> {
 
   /// Pops the current section's subpage through its unsaved-changes guard.
   bool _leaveSubpage() {
+    if (_changingSection || !routeChainIsCurrent(context)) return false;
     final section = controller.section;
     if (!_subpageOpen.contains(section)) return false;
     final sectionNavigator = _sectionNavigators[section]?.currentState;
@@ -302,65 +307,62 @@ class _ShellScreenState extends State<ShellScreen> {
     });
   };
 
-  Future<void> _openChainProxy() async {
-    if (_openingChainProxy) return;
-    _openingChainProxy = true;
-    final selectedController = controller;
-    try {
-      if (!await _selectSection(AppSection.proxy)) return;
-      // First visits mount lazily. Wait for the section's navigator and state
-      // before its subpage starts foreground work.
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted ||
-          controller != selectedController ||
-          controller.section != AppSection.proxy) {
-        return;
-      }
-      unawaited(_proxySection.currentState?.openChainProxy());
-    } finally {
-      _openingChainProxy = false;
+  void _openFromHome(HomeDestination page) {
+    if (!mounted ||
+        controller.section != AppSection.home ||
+        !routeChainIsCurrent(context)) {
+      return;
     }
+    final section = switch (page) {
+      HomeDestination.groups ||
+      HomeDestination.diagnostics => AppSection.settings,
+      HomeDestination.region || HomeDestination.chain => AppSection.proxy,
+    };
+    unawaited(_selectSection(section, homePage: page));
   }
 
-  /// Opens Diagnostics inside Settings, so desktop navigation stays visible
-  /// and Back returns to the Settings list, then starts a Standard run.
-  Future<void> _openDiagnostics() async {
-    if (_openingDiagnostics) return;
-    _openingDiagnostics = true;
-    final selectedController = controller;
-    try {
-      if (!await _selectSection(AppSection.settings)) return;
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted ||
-          controller != selectedController ||
-          controller.section != AppSection.settings) {
-        return;
-      }
-      final section = _sectionNavigators[AppSection.settings]?.currentState;
-      // An open Settings subpage keeps its unsaved-changes guard.
-      if (section == null || !await section.closeSubpages()) return;
-      final navigator = section.navigator;
-      if (!mounted || controller != selectedController || navigator == null) {
-        return;
-      }
-      startStandardDiagnostics(controller);
-      unawaited(
-        navigator.push<void>(
-          MaterialPageRoute<void>(
-            settings: const RouteSettings(name: '/settings/diagnostics'),
-            builder: (_) => DiagnosticsScreen(controller: controller),
-          ),
-        ),
-      );
-    } finally {
-      _openingDiagnostics = false;
+  /// Back takes the user to the owning list, just like opening its row.
+  bool _pushHomePage(AppSection section, HomeDestination page) {
+    final target = _sectionNavigators[section]?.currentState;
+    final stack = target?.navigator;
+    if (target == null ||
+        stack == null ||
+        target.closing ||
+        target.popupOpen ||
+        stack.canPop()) {
+      return false;
     }
+    final Widget child;
+    switch (page) {
+      case HomeDestination.chain:
+        final proxy = _proxySection.currentState;
+        if (proxy == null) return false;
+        unawaited(proxy.openChainProxy());
+        return true;
+      case HomeDestination.diagnostics:
+        startStandardDiagnostics(controller);
+        child = DiagnosticsScreen(controller: controller);
+      case HomeDestination.groups:
+        child = GroupRoutingScreen(controller: controller);
+      case HomeDestination.region:
+        child = ExitRegionScreen(controller: controller);
+    }
+    unawaited(
+      stack.push<void>(
+        MaterialPageRoute<void>(
+          settings: RouteSettings(name: '/${section.name}/${page.name}'),
+          builder: (_) => child,
+        ),
+      ),
+    );
+    return true;
   }
 
   Future<bool> _selectSection(
     AppSection section, {
     bool openAccounts = false,
     bool openSubscriptions = false,
+    HomeDestination? homePage,
   }) async {
     // An explicit rail/keyboard action supersedes an unhandled launch request.
     controller.takeProfilesDestination();
@@ -383,6 +385,18 @@ class _ShellScreenState extends State<ShellScreen> {
         controller.setProfilesTab(ProfilesTab.subscriptions);
       }
       controller.selectSection(section);
+      if (homePage != null) {
+        // Keep the navigation lock through lazy mounting. Never cover a
+        // newer dialog or an editor that appeared during the frame.
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted ||
+            controller != selectedController ||
+            controller.section != section ||
+            !routeChainIsCurrent(context)) {
+          return false;
+        }
+        return _pushHomePage(section, homePage);
+      }
       if (openAccounts) {
         await WidgetsBinding.instance.endOfFrame;
         if (!mounted ||
@@ -520,14 +534,18 @@ class _ShellScreenState extends State<ShellScreen> {
           strings.get('proxy'),
           strings.get('settings'),
         ];
+        final desktop = usesDesktopShell;
+        final home = HomeScreen(
+          key: const ValueKey<String>('home-page'),
+          controller: controller,
+          onOpenChainProxy: () => _openFromHome(HomeDestination.chain),
+          onOpenDiagnostics: () => _openFromHome(HomeDestination.diagnostics),
+        );
         final pages = <Widget>[
-          // Home subscribes per block, so it takes the controller directly.
-          HomeScreen(
-            key: const ValueKey<String>('home-page'),
-            controller: controller,
-            onOpenChainProxy: () => unawaited(_openChainProxy()),
-            onOpenDiagnostics: () => unawaited(_openDiagnostics()),
-          ),
+          if (desktop)
+            DesktopHomeNavigation(onOpen: _openFromHome, child: home)
+          else
+            home,
           SectionNavigator(
             key: _sectionNavigators[AppSection.profiles],
             active: section == AppSection.profiles,
@@ -621,7 +639,9 @@ class _ShellScreenState extends State<ShellScreen> {
 
         return LayoutBuilder(
           builder: (context, constraints) {
-            final useRail = constraints.maxWidth >= ShellScreen.railBreakpoint;
+            final narrow = constraints.maxWidth < ShellScreen.railBreakpoint;
+            final iconsOnly = desktop && narrow;
+            final useRail = desktop || !narrow;
             final extended =
                 constraints.maxWidth >= ShellScreen.extendedBreakpoint;
             final tv = TvInputScope.enabled(context);
@@ -633,34 +653,36 @@ class _ShellScreenState extends State<ShellScreen> {
             Widget rail(ValueChanged<int> onSelected) => NavigationRail(
               extended: extended,
               scrollable: true,
-              minWidth: _railMinWidth,
+              minWidth: iconsOnly ? _iconRailWidth : _railMinWidth,
               minExtendedWidth: _railMinExtendedWidth,
               selectedIndex: selected,
               onDestinationSelected: onSelected,
-              labelType: extended
+              labelType: extended || iconsOnly
                   ? NavigationRailLabelType.none
                   : NavigationRailLabelType.all,
-              leading: _RailLeading(extended: extended),
+              leading: iconsOnly
+                  ? const SizedBox(height: 12)
+                  : _RailLeading(extended: extended),
               destinations: List<NavigationRailDestination>.generate(
                 labels.length,
                 (index) => NavigationRailDestination(
+                  // Icon-only navigation hides the label in a non-focusable
+                  // subtree. Restore arrow-key focus from the visible icon.
                   icon: Tooltip(
-                    message: fullLabels[index],
-                    excludeFromSemantics: true,
-                    child: destinationIcon(index),
-                  ),
-                  selectedIcon: Tooltip(
+                    key: desktop ? _destinationKeys[sections[index]] : null,
                     message: fullLabels[index],
                     excludeFromSemantics: true,
                     child: destinationIcon(index),
                   ),
                   label: Tooltip(
-                    key: _destinationKeys[sections[index]],
+                    key: desktop ? null : _destinationKeys[sections[index]],
                     message: fullLabels[index],
                     excludeFromSemantics: true,
-                    child: Text(labels[index]),
+                    child: Text(iconsOnly ? fullLabels[index] : labels[index]),
                   ),
-                  padding: _destinationPadding,
+                  padding: iconsOnly
+                      ? const EdgeInsets.symmetric(vertical: 4)
+                      : _destinationPadding,
                 ),
               ),
             );
@@ -774,7 +796,7 @@ class _ShellScreenState extends State<ShellScreen> {
                       ),
                     ),
             );
-            if (!desktopShortcutsSupported) return scaffold;
+            if (!desktop) return scaffold;
             return Listener(
               behavior: HitTestBehavior.translucent,
               onPointerDown: (event) {

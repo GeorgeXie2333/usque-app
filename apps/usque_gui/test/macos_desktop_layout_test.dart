@@ -202,7 +202,7 @@ void main() {
             expect(find.byType(ShellScreen), findsOneWidget);
             expect(find.byType(WindowTitleBar), findsNothing);
             expect(
-              find.byType(size.width >= 760 ? NavigationRail : NavigationBar),
+              find.byType(NavigationRail),
               findsOneWidget,
               reason: '${section.name} navigation must remain reachable',
             );

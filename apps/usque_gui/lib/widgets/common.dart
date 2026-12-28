@@ -181,11 +181,8 @@ class PageFrame extends StatelessWidget {
   }
 }
 
-/// A full-screen route pushed over the shell.
-///
-/// Repeats the shell's page grammar — back link, large title, optional
-/// subtitle, trailing actions — instead of a Material app bar, so a pushed
-/// screen reads as the same instrument rather than a different app.
+/// A section detail with a back link, title and optional actions. Back asks
+/// the nearest navigator so deeper editors return to their parent draft.
 class SubPage extends StatelessWidget {
   const SubPage({
     required this.title,

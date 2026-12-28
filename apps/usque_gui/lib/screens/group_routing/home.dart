@@ -314,10 +314,16 @@ class _QuickEntryState extends State<_QuickEntry> {
     );
   }
 
+  Future<void> _manage(BuildContext context) async {
+    if (!DesktopHomeNavigation.open(context, HomeDestination.groups)) {
+      await _page<void>(context, GroupRoutingScreen(controller: app));
+    }
+  }
+
   Future<void> _open(BuildContext context) async {
     final profile = app.activeProfile;
     if (!widget.plan.enabled || widget.plan.groups.isEmpty) {
-      await _page<void>(context, GroupRoutingScreen(controller: app));
+      await _manage(context);
       return;
     }
     final names = await _profileNames(app);
@@ -350,7 +356,7 @@ class _QuickEntryState extends State<_QuickEntry> {
     );
     if (id == null || !mounted || !context.mounted) return;
     if (id.isEmpty) {
-      await _page<void>(context, GroupRoutingScreen(controller: app));
+      await _manage(context);
       return;
     }
     final plan = controller.activeProfile.groupRouting;

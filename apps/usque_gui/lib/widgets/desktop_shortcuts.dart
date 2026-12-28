@@ -2,9 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-/// Keyboard shortcuts are a desktop convention; Android and TV keep D-pad
-/// and system navigation only.
-bool get desktopShortcutsSupported =>
+/// Desktop navigation and shortcuts follow the platform even in a small
+/// window. A wide phone, tablet or TV keeps its own navigation behavior.
+bool get usesDesktopShell =>
     defaultTargetPlatform == TargetPlatform.windows ||
     defaultTargetPlatform == TargetPlatform.linux ||
     defaultTargetPlatform == TargetPlatform.macOS;
@@ -67,7 +67,7 @@ class _PageShortcutState extends State<PageShortcut> {
   @override
   void initState() {
     super.initState();
-    if (desktopShortcutsSupported) {
+    if (usesDesktopShell) {
       HardwareKeyboard.instance.addHandler(_handle);
       _registered = true;
     }

@@ -9,6 +9,7 @@ import '../services/engine_client.dart';
 import '../state/app_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/tv_text_input.dart';
+import '../widgets/unsaved_changes_guard.dart';
 import '../widgets/usque_dialog.dart';
 
 typedef _Record = Map<String, Object?>;
@@ -521,12 +522,17 @@ class _Editor extends StatefulWidget {
 
 class _EditorState extends State<_Editor> {
   final _fields = <String, TextEditingController>{};
+  late final _fieldChanges = Listenable.merge(_fields.values.toList());
+  late final Map<String, String> _initialText;
+  late final (String, String?, bool, bool) _initialOptions;
   late String _kindName;
   late bool _managed, _https;
   String? _egress, _error;
   bool _saving = false;
   String t(String key) => widget.controller.strings.get('tunnel$key');
   String value(String key) => _fields[key]?.text.trim() ?? '';
+  (String, String?, bool, bool) get _options =>
+      (_kindName, _egress, _managed, _https);
   @override
   void initState() {
     super.initState();
@@ -556,6 +562,8 @@ class _EditorState extends State<_Editor> {
         },
       );
     }
+    _initialOptions = _options;
+    _initialText = _fields.map((key, field) => MapEntry(key, field.text));
   }
 
   @override
@@ -643,6 +651,23 @@ class _EditorState extends State<_Editor> {
   );
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _fieldChanges,
+      builder: (context, child) => UnsavedChangesGuard(
+        strings: widget.controller.strings,
+        dirty:
+            _options != _initialOptions ||
+            _fields.entries.any(
+              (entry) => entry.value.text != _initialText[entry.key],
+            ),
+        saving: _saving,
+        child: child!,
+      ),
+      child: _editor(),
+    );
+  }
+
+  Widget _editor() {
     final strings = widget.controller.strings;
     final web = _kindName != 'private';
     return SubPage(

@@ -180,7 +180,9 @@ class _GroupEditorState extends State<_GroupEditor> {
     final strict = group.primary.country != null;
     final existing = widget.initial;
     final dirty = existing == null
-        ? _name.text.isNotEmpty || group.primary.kind != GroupExitKind.home
+        ? _name.text.isNotEmpty ||
+              group.primary.kind != GroupExitKind.home ||
+              (usesDesktopShell && !group.enabled)
         : _name.text.trim() != existing.name ||
               jsonEncode(existing.toMap()) != jsonEncode(group.toMap());
     return UnsavedChangesGuard(

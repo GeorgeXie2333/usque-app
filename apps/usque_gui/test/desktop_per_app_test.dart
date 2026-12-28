@@ -16,6 +16,7 @@ import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
 
 import 'app_test.dart' show FakeEngineClient;
+import 'ui_workflow_test.dart' show workflowHost;
 
 const _caps = EngineCapabilities(
   desktopPerAppDrafts: true,
@@ -858,6 +859,41 @@ void main() {
       await tester.tap(target);
       await tester.pumpAndSettle();
     }
+
+    sessionTest('sidebar protects typed application paths and new selections', (
+      tester,
+    ) async {
+      final engine = _SessionEngine();
+      final app = AppController(engine)
+        ..engineCapabilities = _sessionCaps
+        ..section = AppSection.settings;
+      addTearDown(app.dispose);
+      await tester.pumpWidget(workflowHost(app));
+      await tester.pumpAndSettle();
+      Future<void> tap(String label) async {
+        final target = find.text(app.strings.get(label)).last;
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('per_app_proxy');
+      const path = r'C:\Apps\viewer.exe';
+      final input = find.byKey(const ValueKey('per-app-add-path-input'));
+      await tester.enterText(input, path);
+      await tester.pump();
+      await tap('nav_home');
+      await tap('keep_editing');
+      expect(tester.widget<TextField>(input).controller!.text, path);
+      await click(tester, 'per-app-add-path-button');
+      expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+      await tap('nav_settings');
+      await tap('discard_changes');
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(engine.saved, isNull);
+      expect(engine.changes, 0);
+    });
 
     sessionTest('edit both lists without leaving Include or granting on save', (
       tester,

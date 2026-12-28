@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:usque/models/app_models.dart';
 import 'package:usque/screens/tunnel_hosts_screen.dart';
 import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
 
 import 'endpoint_selection_test.dart' show EndpointEngine, screen;
-import 'ui_workflow_test.dart' show workflowHost;
+import 'ui_workflow_test.dart' show fieldWithLabel, workflowHost;
 
 class _HostEngine extends EndpointEngine implements TunnelHostClient {
+  Completer<void>? pendingSave;
   Completer<Map<String, Object?>>? pendingList;
   Object? listError;
   Object? saveError;
@@ -53,6 +55,7 @@ class _HostEngine extends EndpointEngine implements TunnelHostClient {
           'epoch': 'fresh',
         };
       case 'save':
+        await pendingSave?.future;
         if (saveError case final error?) throw error;
         return {};
       case 'review':
@@ -70,6 +73,53 @@ class _HostEngine extends EndpointEngine implements TunnelHostClient {
 }
 
 void main() {
+  testWidgets(
+    'desktop tunnel draft guards Back, rail and an in-flight save',
+    (t) async {
+      final engine = _HostEngine();
+      final app = await screen(t, engine)
+        ..section = AppSection.settings;
+      await t.pumpWidget(workflowHost(app));
+      await t.pumpAndSettle();
+      final s = app.strings;
+      Future<void> tap(String text) async {
+        final control = find.text(text).last;
+        await t.ensureVisible(control);
+        await t.pumpAndSettle();
+        await t.tap(control);
+        await t.pumpAndSettle();
+      }
+
+      await tap('Cloudflare Tunnel');
+      await tap(s.get('edit'));
+      final name = fieldWithLabel(s.get('tunnelName'));
+      await t.enterText(name, 'Work');
+      await t.pump();
+      await tap(s.get('nav_home'));
+      await tap(s.get('keep_editing'));
+      expect(find.text('Work'), findsOneWidget);
+      await t.enterText(name, 'Docs');
+      await t.pumpAndSettle();
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.text(s.get('discard_changes_title')), findsNothing);
+      await tap(s.get('edit'));
+      await t.enterText(name, 'New title');
+      engine.pendingSave = Completer<void>();
+      await tap(s.get('tunnelOffline'));
+      expect(engine.hostCalls, contains('save'));
+      await tap(s.get('nav_home'));
+      expect(app.section, AppSection.settings);
+      expect(find.text('New title'), findsOneWidget);
+      engine.pendingSave!.complete();
+      await t.pumpAndSettle();
+      expect(find.text('New title'), findsNothing);
+      await tap(s.get('nav_home'));
+      expect(app.section, AppSection.home);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets('audit3 no editor with a permanently missing epoch', (
     tester,
   ) async {

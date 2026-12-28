@@ -12,6 +12,7 @@ import '../services/engine_client.dart'
 import '../state/app_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/tv_text_input.dart';
+import '../widgets/unsaved_changes_guard.dart';
 import '../widgets/usque_dialog.dart';
 import 'desktop_per_app_session.dart';
 
@@ -567,6 +568,22 @@ class _PerAppProxyScreenState extends State<PerAppProxyScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isAndroid) return _editor(context);
+    final saved = _saved;
+    final changed =
+        saved != null && !_selection.sameDesktopSelection(saved.settings);
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _customPath,
+      child: _desktop(context),
+      builder: (context, path, child) => UnsavedChangesGuard(
+        strings: widget.controller.strings,
+        dirty: changed || path.text.trim().isNotEmpty,
+        saving: _saving || _sessionBusy,
+        child: child!,
+      ),
+    );
+  }
+
+  Widget _desktop(BuildContext context) {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {

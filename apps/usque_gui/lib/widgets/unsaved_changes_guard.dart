@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/app_strings.dart';
+import 'common.dart' show SubPage;
 import 'section_navigator.dart';
 import 'tv_input_scope.dart';
 import 'usque_dialog.dart';
@@ -69,7 +70,7 @@ class UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
   }
 
   /// Shares the route's discard decision with navigation outside this route.
-  Future<bool> confirmLeave() async {
+  Future<bool> confirmLeave({bool identifyPage = false}) async {
     if (TvInputScope.maybeOf(context)?.consumeBack(context) ?? false) {
       return false;
     }
@@ -77,7 +78,7 @@ class UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
     if (_discarding || !widget.dirty) return true;
     final pending = _confirmation;
     if (pending != null) return pending;
-    final confirmation = _confirmDiscard();
+    final confirmation = _confirmDiscard(identifyPage);
     _confirmation = confirmation;
     try {
       return await confirmation;
@@ -86,16 +87,31 @@ class UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
     }
   }
 
-  Future<bool> _confirmDiscard() async {
+  Future<bool> _confirmDiscard(bool identifyPage) async {
     final strings = widget.strings;
+    final body = Text(
+      widget.discardBody ?? strings.get('discard_changes_body'),
+    );
+    final page = widget.child;
     final discard = await showDialog<bool>(
       context: context,
       builder: (context) => UsqueDialog(
         icon: LucideIcons.filePen,
         title: widget.discardTitle ?? strings.get('discard_changes_title'),
-        content: Text(
-          widget.discardBody ?? strings.get('discard_changes_body'),
-        ),
+        content: identifyPage && page is SubPage
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    page.title,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  body,
+                ],
+              )
+            : body,
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, true),
@@ -128,8 +144,15 @@ class UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
     onPopInvokedWithResult: (didPop, _) async {
       if (didPop) return;
       final navigator = Navigator.of(context);
+      final route = ModalRoute.of(context);
       if (await confirmLeave() && mounted && navigator.mounted) {
-        if (navigator.canPop()) navigator.pop();
+        // Repeated back requests may share a decision. Only the requesting
+        // route may consume it, never the parent or a newer editor.
+        if (route?.isCurrent == true && navigator.canPop()) {
+          navigator.pop();
+        } else {
+          cancelLeave();
+        }
       }
     },
     child: widget.child,

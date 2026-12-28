@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import 'desktop_shortcuts.dart';
 import 'tv_input_scope.dart';
 import 'unsaved_changes_guard.dart';
 
@@ -130,20 +131,29 @@ class SectionNavigatorState extends State<SectionNavigator> {
       // Dismiss local popups such as dropdown menus before asking, without
       // closing any page until every guard agrees.
       navigator.popUntil((route) => route is PageRoute);
-      for (final guard in _guards.reversed.toList()) {
-        if (!guard.mounted) continue;
+      final guards = _guards.reversed.where((guard) {
+        if (!guard.mounted) return false;
         final route = ModalRoute.of(guard.context);
-        if (route == null || !route.isActive || route.isFirst) continue;
+        return route != null && route.isActive && !route.isFirst;
+      }).toList();
+      if (usesDesktopShell && guards.any((guard) => guard.widget.saving)) {
+        return false;
+      }
+      final multiple =
+          usesDesktopShell &&
+          guards.where((guard) => guard.widget.dirty).length > 1;
+      final top = pages.last;
+      for (final guard in guards) {
+        if (!guard.mounted) continue;
         confirmed.add(guard);
-        if (!await guard.confirmLeave()) return false;
-        if (!mounted) return false;
+        if (!await guard.confirmLeave(identifyPage: multiple)) return false;
+        if (!mounted || !top.isCurrent) return false;
       }
       // An earlier page may have begun saving while a later confirmation was
       // open. All pages must still permit the same departure before any pop.
       if (confirmed.any((guard) => guard.mounted && !guard.canLeave)) {
         return false;
       }
-      final top = _observer.pages.last;
       navigator.popUntil((route) => route.isFirst);
       departed = true;
       if (top is TransitionRoute) await top.completed;

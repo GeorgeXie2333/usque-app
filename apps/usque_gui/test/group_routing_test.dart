@@ -2,21 +2,29 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show Tristate;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kBackMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:usque/models/app_models.dart';
+import 'package:usque/screens/chain_proxy_screen.dart';
+import 'package:usque/screens/exit_region_screen.dart';
 import 'package:usque/screens/group_routing_screen.dart';
 import 'package:usque/screens/home_screen.dart';
+import 'package:usque/screens/proxy_screen.dart';
+import 'package:usque/screens/settings_screen.dart';
 import 'package:usque/services/control_codec.dart';
 import 'package:usque/services/engine_client.dart';
 import 'package:usque/state/app_controller.dart';
 import 'package:usque/widgets/tv_input_scope.dart';
+import 'package:usque/widgets/tv_shell_navigation.dart';
+import 'package:usque/widgets/usque_dialog.dart';
 
 import 'ui_workflow_test.dart' show WorkflowEngine, workflowHost;
 
 part 'group_routing_extensions.dart';
+part 'group_routing_navigation.dart';
 
 const _caps = EngineCapabilities(
   tlsFingerprints: TlsFingerprint.values,
@@ -253,6 +261,7 @@ Future<AppController> _start(WidgetTester t, _Engine engine) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _extensionTests();
+  _navigationTests();
   const channel = 'io.github.georgexie2333.usque/engine';
   const codec = StandardMethodCodec();
   final messenger =

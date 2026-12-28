@@ -22,6 +22,7 @@ import 'exit_choice_tile.dart';
 import 'exit_proton_servers.dart';
 import 'exit_region.dart';
 import 'exit_region_explainer.dart';
+import 'home_navigation.dart';
 import 'proton_vpn_panel.dart' show loadCachedProtonServers;
 import 'tv_text_input.dart';
 import 'usque_dialog.dart';
@@ -56,6 +57,7 @@ Future<void> showExitPicker(
     case final ExitChoice choice:
       await applyExitChoice(context, app, choice);
     case _Page.region:
+      if (DesktopHomeNavigation.open(context, HomeDestination.region)) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => ExitRegionScreen(controller: app)),
       );
@@ -88,6 +90,10 @@ Future<GroupExit?> pickGroupExit(
   );
   if (!context.mounted) return null;
   if (selected == _Page.region || selected == _Page.chain) {
+    final destination = selected == _Page.region
+        ? HomeDestination.region
+        : HomeDestination.chain;
+    if (DesktopHomeNavigation.open(context, destination)) return null;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => selected == _Page.chain
